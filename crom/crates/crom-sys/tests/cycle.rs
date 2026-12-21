@@ -88,15 +88,16 @@ fn last_error() -> String {
 
 fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
     crom_schedule_t {
+        size: std::mem::size_of::<crom_schedule_t>(),
         period_ns: period_ms * MS,
         deadline_ns: 0,
         max_cycles,
-        handle_signals: false,
-        pin_cpu: false,
+        handle_signals: 0,
+        pin_cpu: 0,
         realtime: CROM_REALTIME_OFF,
         cpu: 0,
         start_state: 0,
-        managed: false,
+        managed: 0,
         on_miss: CROM_MISS_WARN,
         miss_after: 0,
         miss_within: 0,
@@ -126,8 +127,16 @@ fn create_named(component: *mut crom_component_t, name: &str, schedule: crom_sch
 }
 
 fn begin(cycle: *mut crom_cycle_t, inputs: &[*mut crom_in_t]) -> crom_tick_t {
-    let mut tick =
-        crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1, time_reset: -1, mode_changed: -1 };
+    let mut tick = crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: -1,
+        stop: -1,
+        cycle: 99,
+        now_ns: -1,
+        late_ns: -1,
+        time_reset: -1,
+        mode_changed: -1,
+    };
     let status = unsafe { crom_cycle_begin(cycle, inputs.as_ptr(), inputs.len(), &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     tick
@@ -139,6 +148,7 @@ fn end(cycle: *mut crom_cycle_t, inputs: &[*mut crom_in_t]) {
 
 fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
     let mut r = crom_run_report_t {
+        size: std::mem::size_of::<crom_run_report_t>(),
         stop: -1,
         steps: 0,
         held: 0,
@@ -160,7 +170,12 @@ fn set(out: *mut crom_out_t, text: &str) {
 type Read = unsafe extern "C" fn(*mut crom_in_t, *mut *const u8, *mut usize, *mut crom_sample_info_t, *mut bool) -> i32;
 
 fn read(f: Read, input: *mut crom_in_t) -> Option<String> {
-    let (mut data, mut len, mut info, mut available) = (null(), 0usize, crom_sample_info_t::default(), false);
+    let (mut data, mut len, mut info, mut available) = (
+        null(),
+        0usize,
+        crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
+        false,
+    );
     assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
     available.then(|| String::from_utf8(unsafe { std::slice::from_raw_parts(data, len) }.to_vec()).unwrap())
 }
@@ -294,15 +309,16 @@ fn stopping_deadlines_and_reports() {
     let cycle = create(
         t.component,
         crom_schedule_t {
+            size: std::mem::size_of::<crom_schedule_t>(),
             period_ns: 20 * MS,
             deadline_ns: 5 * MS,
             max_cycles: 0,
-            handle_signals: false,
-            pin_cpu: false,
+            handle_signals: 0,
+            pin_cpu: 0,
             realtime: CROM_REALTIME_OFF,
             cpu: 0,
             start_state: 0,
-            managed: false,
+            managed: 0,
             on_miss: CROM_MISS_WARN,
             miss_after: 0,
             miss_within: 0,
@@ -343,15 +359,16 @@ fn stopping_deadlines_and_reports() {
 fn a_request_to_shut_down_ends_the_cycles() {
     let t = Test::new();
     let slow = crom_schedule_t {
+        size: std::mem::size_of::<crom_schedule_t>(),
         period_ns: 5_000 * MS,
         deadline_ns: 0,
         max_cycles: 0,
-        handle_signals: true,
-        pin_cpu: false,
+        handle_signals: 1,
+        pin_cpu: 0,
         realtime: CROM_REALTIME_OFF,
         cpu: 0,
         start_state: 0,
-        managed: false,
+        managed: 0,
         on_miss: CROM_MISS_WARN,
         miss_after: 0,
         miss_within: 0,
@@ -413,7 +430,16 @@ fn misuse_is_an_error_and_changes_nothing() {
     let input = t.input("/t");
     let good = schedule(1, 0);
     let mut cycle: *mut crom_cycle_t = null_mut();
-    let untouched = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7, mode_changed: 7 };
+    let untouched = crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: 7,
+        stop: 7,
+        cycle: 7,
+        now_ns: 7,
+        late_ns: 7,
+        time_reset: 7,
+        mode_changed: 7,
+    };
     let mut tick = untouched;
 
     // Schedules that make no sense.
@@ -433,13 +459,14 @@ fn misuse_is_an_error_and_changes_nothing() {
     }
     // A flag that is neither true nor false, as C code may leave it.
     let mut raw = [0u8; std::mem::size_of::<crom_schedule_t>()];
-    raw[..8].copy_from_slice(&MS.to_ne_bytes());
-    // period (8 bytes), deadline (8) and max_cycles (8) come first.
-    raw[24] = 7;
+    raw[..8].copy_from_slice(&std::mem::size_of::<crom_schedule_t>().to_ne_bytes());
+    raw[8..16].copy_from_slice(&MS.to_ne_bytes());
+    // Its size (8 bytes), period (8), deadline (8) and max_cycles (8) come first.
+    raw[32] = 7;
     assert_eq!(unsafe { crom_cycle_create(t.component, raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("handle_signals"), "{}", last_error());
-    raw[24] = 0;
-    raw[25] = 3;
+    raw[32] = 0;
+    raw[33] = 3;
     assert_eq!(unsafe { crom_cycle_create(t.component, raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("pin_cpu"), "{}", last_error());
     for bad in [-1, 3, i32::MAX] {
@@ -514,11 +541,18 @@ fn real_time_when_asked_for() {
         assert_eq!(crom::rt::current_priority(), None, "the thread was left in real time");
 
         // Required and tied to a processor that is not there: nothing runs.
-        let impossible =
-            crom_schedule_t { realtime: CROM_REALTIME_REQUIRED, pin_cpu: true, cpu: 1023, ..schedule(5, 0) };
+        let impossible = crom_schedule_t { realtime: CROM_REALTIME_REQUIRED, pin_cpu: 1, cpu: 1023, ..schedule(5, 0) };
         let cycle = create(component, impossible);
-        let mut tick =
-            crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7, mode_changed: 7 };
+        let mut tick = crom_tick_t {
+            size: std::mem::size_of::<crom_tick_t>(),
+            kind: 7,
+            stop: 7,
+            cycle: 7,
+            now_ns: 7,
+            late_ns: 7,
+            time_reset: 7,
+            mode_changed: 7,
+        };
         assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_ERR_IO, "{}", last_error());
         assert!(tick.kind == 7 && !last_error().is_empty());
         unsafe { crom_cycle_destroy(cycle) };
@@ -577,8 +611,16 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
         if tick.kind == CROM_TICK_STOP {
             break;
         }
-        let mut stage =
-            crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0, time_reset: 0, mode_changed: 0 };
+        let mut stage = crom_tick_t {
+            size: std::mem::size_of::<crom_tick_t>(),
+            kind: -1,
+            stop: -1,
+            cycle: 0,
+            now_ns: 0,
+            late_ns: 0,
+            time_reset: 0,
+            mode_changed: 0,
+        };
         // First stage: publishes the number of the cycle.
         assert_eq!(
             unsafe { crom_cycle_begin_within(first, whole, null(), 0, &mut stage) },
@@ -599,7 +641,16 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
     assert_eq!(seen, ["1", "2", "3"]);
     assert_eq!((report(whole).steps, report(first).steps, report(second).steps), (3, 3, 3));
     // Misuse.
-    let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7, mode_changed: 7 };
+    let mut tick = crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: 7,
+        stop: 7,
+        cycle: 7,
+        now_ns: 7,
+        late_ns: 7,
+        time_reset: 7,
+        mode_changed: 7,
+    };
     let calls = unsafe {
         [
             ("no stage", crom_cycle_begin_within(null_mut(), whole, null(), 0, &mut tick)),
@@ -623,8 +674,16 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
 }
 
 fn begin_within(cycle: *mut crom_cycle_t, whole: *mut crom_cycle_t) -> crom_tick_t {
-    let mut tick =
-        crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1, time_reset: -1, mode_changed: -1 };
+    let mut tick = crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: -1,
+        stop: -1,
+        cycle: 99,
+        now_ns: -1,
+        late_ns: -1,
+        time_reset: -1,
+        mode_changed: -1,
+    };
     let status = unsafe { crom_cycle_begin_within(cycle, whole, null(), 0, &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     tick
@@ -636,7 +695,16 @@ fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
     let main = create(t.component, schedule(5, 0));
     let fast = create_named(t.component, "fast", schedule(1, 0));
     // The fast ones follow: nothing runs until the main cycles made the component active.
-    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0, time_reset: 0, mode_changed: 0 };
+    let mut tick = crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: -1,
+        stop: -1,
+        cycle: 0,
+        now_ns: 0,
+        late_ns: 0,
+        time_reset: 0,
+        mode_changed: 0,
+    };
     let whole = create(null_mut(), schedule(1, 0));
     assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
     assert_eq!(begin_within(fast, whole).kind, CROM_TICK_REST);
@@ -757,8 +825,16 @@ fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
             end(third, &[]);
         }
         // More often than its sequence: an error that says so, every time.
-        let mut none =
-            crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7, mode_changed: 7 };
+        let mut none = crom_tick_t {
+            size: std::mem::size_of::<crom_tick_t>(),
+            kind: 7,
+            stop: 7,
+            cycle: 7,
+            now_ns: 7,
+            late_ns: 7,
+            time_reset: 7,
+            mode_changed: 7,
+        };
         let status = unsafe { crom_cycle_begin_within(hurried, whole, null(), 0, &mut none) };
         assert_eq!(status, CROM_ERR_ARGUMENT);
         assert!(last_error().contains("more often than its sequence"), "{}", last_error());
@@ -787,7 +863,7 @@ fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
 fn a_stage_is_handed_its_transitions() {
     let t = Test::new();
     let whole = create(null_mut(), schedule(2, 0));
-    let managed = crom_schedule_t { managed: true, ..schedule(2, 0) };
+    let managed = crom_schedule_t { managed: 1, ..schedule(2, 0) };
     let stage = create(t.component, managed);
     assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
     // To where it starts, one transition at a time, in this same cycle of the sequence.
@@ -930,7 +1006,7 @@ fn a_group_runs_the_code_of_each_member_in_order() {
     said();
     member_b.refuse.set(Some(CROM_TRANSITION_ACTIVATE));
     let whole = create(null_mut(), schedule(2, 0));
-    let stage = create(t.component, crom_schedule_t { managed: true, ..schedule(2, 0) });
+    let stage = create(t.component, crom_schedule_t { managed: 1, ..schedule(2, 0) });
     unsafe {
         let mut made = false;
         assert_eq!(

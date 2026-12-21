@@ -19,17 +19,18 @@
 // told in full: for programs that manage others, not for the step of a component.
 
 import { CromError, Status } from '@crom/types';
-import { check, koffi, lib, text } from './lib.ts';
+import { check, decodeList, koffi, lib, text } from './lib.ts';
 
-const CPort = koffi.struct('crom_remote_port_t', { kind: 'const char *', declared: 'const char *', current: 'const char *', ros_type: 'const char *' });
+const CPort = koffi.struct('crom_remote_port_t', { size: 'size_t', kind: 'const char *', declared: 'const char *', current: 'const char *', ros_type: 'const char *' });
 const CComponent = koffi.struct('crom_remote_component_t', {
+  size: 'size_t',
   node: 'const char *',
   pid: 'uint32_t',
   machine: 'const char *',
   ports: 'const void *',
   port_count: 'size_t',
 });
-const CChange = koffi.struct('crom_remote_change_t', { kind: 'const char *', port: 'const char *', before: 'const char *', now: 'const char *' });
+const CChange = koffi.struct('crom_remote_change_t', { size: 'size_t', kind: 'const char *', port: 'const char *', before: 'const char *', now: 'const char *' });
 const CRule = koffi.struct('crom_remote_rule_t', { port: 'const char *', topic: 'const char *' });
 export const REMOTE_LAYOUT: Record<string, unknown> = {
   crom_remote_port_t: CPort,
@@ -68,7 +69,8 @@ export interface RemoteChange {
 }
 
 function list<T>(pointer: unknown, type: unknown, count: number | bigint): T[] {
-  return Number(count) === 0 || !pointer ? [] : (koffi.decode(pointer, type as never, Number(count)) as T[]);
+  // A list the library gives: stepped by the size of its first (Aud-23).
+  return decodeList(pointer, type, Number(count)) as T[];
 }
 
 function nanoseconds(seconds: number, what: string): bigint {

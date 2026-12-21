@@ -15,9 +15,17 @@
 --  The C interface of CROM (libcrom_c), declaration by declaration. See crom/crom.h.
 
 with Interfaces.C;
+with System;
 with Interfaces.C.Strings;
 
 private package Crom.C is
+
+   --  A list the library gives, copied: stepped by the size of its first (Aud-23), which may
+   --  be larger than the record this binding knows.
+   generic
+      type Element is private;
+      type List is array (Positive range <>) of Element;
+   function Listed (First : System.Address; Count : Natural) return List;
 
    use Interfaces;
    use Interfaces.C;
@@ -29,7 +37,11 @@ private package Crom.C is
       elsif Long_Float (D) <= -1.0E9 then Integer_64'First
       else Integer_64 (Long_Float (D) * 1.0E9));
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Options_Size return size_t;
+
    type Options is record
+      Size : size_t := Options_Size;
       Capacity        : size_t;
       Max_Readers     : Unsigned_32;
       Depth           : Unsigned_32;
@@ -44,10 +56,14 @@ private package Crom.C is
    end record
      with Convention => C;
 
-   function Options_Default return Options
+   function Options_Default (O : access Options) return int
      with Import, Convention => C, External_Name => "crom_options_default";
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Sample_Info_Size return size_t;
+
    type Sample_Info is record
+      Size : size_t := Sample_Info_Size;
       Seq      : Unsigned_64;
       Stamp_Ns : Integer_64;
       Writer   : Unsigned_64;
@@ -62,8 +78,10 @@ private package Crom.C is
      (Data : System.Address; Len : size_t; Info : access constant Sample_Info; User : System.Address)
      with Convention => C;
 
-   function Abi_Version return unsigned
-     with Import, Convention => C, External_Name => "crom_abi_version";
+   function Abi_Major return unsigned
+     with Import, Convention => C, External_Name => "crom_abi_major";
+   function Abi_Minor return unsigned
+     with Import, Convention => C, External_Name => "crom_abi_minor";
 
    function Last_Error return Strings.chars_ptr
      with Import, Convention => C, External_Name => "crom_last_error";
@@ -214,7 +232,11 @@ private package Crom.C is
 
    --  Cycles.
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Schedule_Size return size_t;
+
    type Schedule is record
+      Size : size_t := Schedule_Size;
       Period_Ns      : Integer_64;
       Deadline_Ns    : Integer_64;
       Max_Cycles     : Unsigned_64;
@@ -240,7 +262,11 @@ private package Crom.C is
    Tick_Step : constant := 0;
    Tick_Stop : constant := 2;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Tick_Size return size_t;
+
    type Tick is record
+      Size : size_t := Tick_Size;
       Kind    : Integer_32;
       Stop    : Integer_32;
       Cycle   : Unsigned_64;
@@ -251,7 +277,11 @@ private package Crom.C is
    end record
      with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Run_Report_Size return size_t;
+
    type Run_Report is record
+      Size : size_t := Run_Report_Size;
       Stop            : Integer_32;
       Steps           : Unsigned_64;
       Held            : Unsigned_64;
@@ -402,7 +432,11 @@ private package Crom.C is
    type Step_Fn is access function (User : System.Address; Step : System.Address; T : access constant Tick) return int
      with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Stage_Size return size_t;
+
    type Stage is record
+      Size : size_t := Stage_Size;
       Component   : System.Address;
       Cycle       : System.Address;
       Period_Ns   : Integer_64;
@@ -441,7 +475,11 @@ private package Crom.C is
      with Import, Convention => C, External_Name => "crom_activity_destroy";
 
    --  Other components seen and asked (D-123).
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Cycle_View_Size return size_t;
+
    type Cycle_View is record
+      Size : size_t := Cycle_View_Size;
       Name             : Strings.chars_ptr;
       Role             : Strings.chars_ptr;
       Period_Ns        : Integer_64;
@@ -461,7 +499,11 @@ private package Crom.C is
    end record
      with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Component_View_Size return size_t;
+
    type Component_View is record
+      Size : size_t := Component_View_Size;
       Node        : Strings.chars_ptr;
       State       : Integer_32;
       Cause       : Strings.chars_ptr;
@@ -472,11 +514,15 @@ private package Crom.C is
    end record
      with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Topic_View_Size return size_t;
+
    type Topic_View is record
+      Size : size_t := Topic_View_Size;
       Writers : Unsigned_32;
       Hz      : double;
       Age_Ns  : Integer_64;
-      Size    : Integer_64;
+      Message_Size : Integer_64;
       Memory  : Unsigned_64;
       Lag     : Integer_64;
    end record
@@ -557,7 +603,11 @@ private package Crom.C is
    --  Guarded states (D-98).
    type Guarded_Body is access procedure (User : System.Address) with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Guarded_Stats_Size return size_t;
+
    type Guarded_Stats is record
+      Size : size_t := Guarded_Stats_Size;
       Uses        : Unsigned_64;
       Waits       : Unsigned_64;
       Max_Wait_Ns : Integer_64;
@@ -689,11 +739,19 @@ private package Crom.C is
      with Import, Convention => C, External_Name => "crom_mailbox_receiver_destroy";
 
    --  Rewiring from outside: answers of structures that belong to the answer.
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Remote_Port_Size return size_t;
+
    type Remote_Port is record
+      Size : size_t := Remote_Port_Size;
       Kind, Declared, Current, Ros_Type : Strings.chars_ptr;
    end record with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Remote_Component_Size return size_t;
+
    type Remote_Component is record
+      Size : size_t := Remote_Component_Size;
       Node       : Strings.chars_ptr;
       Pid        : Unsigned_32;
       Machine    : Strings.chars_ptr;
@@ -701,7 +759,11 @@ private package Crom.C is
       Port_Count : size_t;
    end record with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Remote_Change_Size return size_t;
+
    type Remote_Change is record
+      Size : size_t := Remote_Change_Size;
       Kind, Port, Before, Now : Strings.chars_ptr;
    end record with Convention => C;
 
@@ -738,7 +800,11 @@ private package Crom.C is
      with Import, Convention => C, External_Name => "crom_remote_free";
 
    --  The modes of the system (D-105): answers of structures that belong to the answer.
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Mode_Status_Size return size_t;
+
    type Mode_Status is record
+      Size : size_t := Mode_Status_Size;
       Number        : Unsigned_64;
       Asked         : Strings.chars_ptr;
       Reached       : Strings.chars_ptr;
@@ -750,7 +816,11 @@ private package Crom.C is
       Name_Count    : size_t;
    end record with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Mode_Event_Size return size_t;
+
    type Mode_Event is record
+      Size : size_t := Mode_Event_Size;
       Wall_Ns, Domain_Ns : Integer_64;
       From, To, Cause    : Strings.chars_ptr;
       Phase              : Integer_32;
@@ -818,7 +888,11 @@ private package Crom.C is
    end record
      with Convention => C;
 
+   --  Its size in bytes, set when one is made (Aud-23).
+   function Param_Options_Size return size_t;
+
    type Param_Options is record
+      Size : size_t := Param_Options_Size;
       Description : System.Address;
       Read_Only   : unsigned_char;
       Has_Range   : unsigned_char;

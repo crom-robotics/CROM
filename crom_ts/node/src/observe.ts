@@ -31,11 +31,12 @@ import {
   type ServiceListAnswer,
   type ActionListAnswer,
 } from '@crom/types';
-import { check, koffi, lib, taken, text, toldError } from './lib.ts';
+import { check, decodeList, koffi, lib, sized, taken, text, toldError } from './lib.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
 
 const CCycleView = koffi.struct('crom_cycle_view_t', {
+  size: 'size_t',
   name: 'const char *',
   role: 'const char *',
   period_ns: 'int64_t',
@@ -54,6 +55,7 @@ const CCycleView = koffi.struct('crom_cycle_view_t', {
   lock_max_hold_ns: 'int64_t',
 });
 const CComponentView = koffi.struct('crom_component_view_t', {
+  size: 'size_t',
   node: 'const char *',
   state: 'int32_t',
   cause: 'const char *',
@@ -63,10 +65,11 @@ const CComponentView = koffi.struct('crom_component_view_t', {
   cycle_count: 'size_t',
 });
 const CTopicView = koffi.struct('crom_topic_view_t', {
+  size: 'size_t',
   writers: 'uint32_t',
   hz: 'double',
   age_ns: 'int64_t',
-  size: 'int64_t',
+  message_size: 'int64_t',
   memory: 'uint64_t',
   lag: 'int64_t',
 });
@@ -81,7 +84,7 @@ export const OBSERVE_LAYOUT: Record<string, unknown> = {
 const observeComponent = lib.func('int crom_observe_component(void *, const char *, _Out_ void **, _Out_ void **)');
 const observedFree = lib.func('void crom_observed_free(void *)');
 const watchCreate = lib.func('int crom_topic_watch_create(void *, const char *, _Out_ void **)');
-const watchLook = lib.func('int crom_topic_watch_look(void *, _Out_ crom_topic_view_t *)');
+const watchLook = lib.func('int crom_topic_watch_look(void *, _Inout_ crom_topic_view_t *)');
 const watchDestroy = lib.func('void crom_topic_watch_destroy(void *)');
 const viewSystem = lib.func('int crom_system_view(void *, const char *, const char *, _Out_ void **)');
 const systemWatchCreate = lib.func('int crom_system_watch_create(void *, _Out_ void **)');
@@ -170,7 +173,7 @@ export function observe(component: unknown, node: string): ComponentView {
   try {
     const v = koffi.decode(view[0], CComponentView) as Record<string, unknown>;
     const count = Number(v['cycle_count']);
-    const cycles = count === 0 ? [] : (koffi.decode(v['cycles'], CCycleView, count) as Record<string, unknown>[]);
+    const cycles = decodeList(v['cycles'], CCycleView, count);
     return {
       node: (v['node'] as string | null) ?? '',
       state: STATES[Number(v['state'])],
@@ -217,14 +220,14 @@ export class TopicWatch {
   /** The topic now; its rate is since the look before. */
   look(): TopicView {
     if (!this.handle) throw new CromError(Status.Closed, `the watch of ${this.topic} is closed`);
-    const v: Record<string, unknown> = {};
+    const v = sized(CTopicView);
     check(watchLook(this.handle, v));
     const maybe = (n: unknown) => (Number(n) < 0 ? undefined : Number(n));
     return {
       writers: Number(v['writers']),
       hz: maybe(v['hz']),
       age: Number(v['age_ns']) < 0 ? undefined : seconds(v['age_ns']),
-      size: maybe(v['size']),
+      size: maybe(v['message_size']),
       memory: big(v['memory']),
       lag: maybe(v['lag']),
     };

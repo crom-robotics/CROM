@@ -59,7 +59,7 @@ package body Crom.Generic_Topics is
    procedure Take (I : in out Generic_Input; Data : out Crom.Bytes.Buffer; Available : out Boolean) is
       Where  : aliased System.Address := System.Null_Address;
       Len    : aliased Interfaces.C.size_t := 0;
-      Info   : aliased Crom.C.Sample_Info := (0, 0, 0);
+      Info   : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0);
       Is_One : aliased Interfaces.C.unsigned_char := 0;
    begin
       Check

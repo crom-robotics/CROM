@@ -40,8 +40,37 @@
 extern "C" {
 #endif
 
-/* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 30u
+/* Version of this interface (Aud-23); crom_abi_major() and crom_abi_minor() give those of
+ * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
+ * only adds functions, and fields at the end of the structs that start with their size. */
+#define CROM_ABI_MAJOR 1u
+#define CROM_ABI_MINOR 0u
+
+/* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
+ * its size says, and writes no more. Where the caller gives one, it sets its size:
+ * `crom_schedule_t s = CROM_SCHEDULE_INIT;`, or zeroes and `s.size = sizeof s`. A struct
+ * the library gives may be larger than the one a program was built with: in a list it
+ * gives, go from one to the next with CROM_AT(list, i), which steps by the size of the
+ * first. */
+#ifdef __cplusplus
+#define CROM_SIZED(type) ([] {type sized{}; sized.size = sizeof(type); return sized;}())
+#else
+#define CROM_SIZED(type) {.size = sizeof(type)}
+#endif
+#define CROM_AT(list, i) \
+  ((__typeof__(&(list)[0]))((const char *)(list) + (size_t)(i) * (list)[0].size))
+
+/* Each struct a caller gives, with its size set and the rest zero (the options are then
+ * filled with crom_options_default(), a schedule with crom_schedule_hz() or _every()). */
+#define CROM_OPTIONS_INIT CROM_SIZED(crom_options_t)
+#define CROM_SCHEDULE_INIT CROM_SIZED(crom_schedule_t)
+#define CROM_PARAM_OPTIONS_INIT CROM_SIZED(crom_param_options_t)
+#define CROM_STAGE_INIT CROM_SIZED(crom_stage_t)
+#define CROM_TICK_INIT CROM_SIZED(crom_tick_t)
+#define CROM_RUN_REPORT_INIT CROM_SIZED(crom_run_report_t)
+#define CROM_SAMPLE_INFO_INIT CROM_SIZED(crom_sample_info_t)
+#define CROM_GUARDED_STATS_INIT CROM_SIZED(crom_guarded_stats_t)
+#define CROM_TOPIC_VIEW_INIT CROM_SIZED(crom_topic_view_t)
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -99,6 +128,9 @@ typedef struct crom_out_t crom_out_t;
 /* Settings of one connection. */
 typedef struct crom_options_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* Largest message in bytes. Zero: what its type says if it has a largest size, and
    * otherwise a small start that grows when a message does not fit. Declared, it is
    * where an elastic topic starts, and all there is in a fixed one. */
@@ -136,6 +168,9 @@ typedef struct crom_options_t
 /* Where a sample comes from. */
 typedef struct crom_sample_info_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* Sequence number given by its writer, starting at 1. */
   uint64_t seq;
   /* Source timestamp, nanoseconds since the Unix epoch. */
@@ -159,7 +194,8 @@ typedef void (* crom_sample_fn)(
   const uint8_t * data, size_t len, const crom_sample_info_t * info, void * user);
 
 /* Version of the interface the library implements. */
-uint32_t crom_abi_version(void);
+uint32_t crom_abi_major(void);
+uint32_t crom_abi_minor(void);
 
 /* Text of the last failure in this thread; an empty string if there was none.
  * Valid until the next failing call in this thread. Never null. */
@@ -172,8 +208,8 @@ const char * crom_last_error(void);
  * whose waiting calls run in a pool thread), where crom_last_error() would not see it. */
 
 /* Messages as large as their type needs, 64 readers, memory that grows when needed,
- * ROS default QoS. */
-crom_options_t crom_options_default(void);
+ * ROS default QoS: written into `options`, whose size is set (CROM_OPTIONS_INIT). */
+crom_status_t crom_options_default(crom_options_t * options);
 
 /* Creates a component in the domain given by the environment (ROS_DOMAIN_ID,
  * CROM_SHM_DIR). `node_namespace` may be null for the root namespace. */
@@ -283,6 +319,9 @@ typedef struct crom_remote_t crom_remote_t;
  * `declared` is the name it was declared with, which names it in a rule. */
 typedef struct crom_remote_port_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * kind;
   const char * declared;
   const char * current;
@@ -292,6 +331,9 @@ typedef struct crom_remote_port_t
 /* A component that can be rewired; `machine:/node` names it from another machine. */
 typedef struct crom_remote_component_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * node;
   uint32_t pid;
   const char * machine;
@@ -302,6 +344,9 @@ typedef struct crom_remote_component_t
 /* What a rule did to a port (`kind` as in crom_remote_port_t). */
 typedef struct crom_remote_change_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * kind;
   const char * port;
   const char * before;
@@ -379,6 +424,9 @@ typedef struct crom_modes_answer_t crom_modes_answer_t;
  * are the modes, from the most capable to the safest. */
 typedef struct crom_mode_status_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   uint64_t number;
   const char * asked;
   const char * reached;
@@ -394,6 +442,9 @@ typedef struct crom_mode_status_t
  * for no mode) and to, why, how it ended, how long it took, and what failed. */
 typedef struct crom_mode_event_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   int64_t wall_ns;
   int64_t domain_ns;
   const char * from;
@@ -560,6 +611,9 @@ typedef enum crom_realtime_t
 /* When the cycles run. All zeroes but the period is a plain schedule. */
 typedef struct crom_schedule_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* Time between two cycles, in nanoseconds: more than zero, at most a day. */
   int64_t period_ns;
   /* How long a cycle may take, from its scheduled start, before it counts as late.
@@ -709,6 +763,9 @@ typedef enum crom_stop_t
 /* What crom_cycle_begin() found. */
 typedef struct crom_tick_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* A crom_tick_kind_t. */
   int32_t kind;
   /* With CROM_TICK_STOP, a crom_stop_t; with CROM_TICK_TRANSITION, a crom_transition_t. */
@@ -733,6 +790,9 @@ typedef struct crom_tick_t
 /* What happened during the cycles so far. */
 typedef struct crom_run_report_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* Why they ended: a crom_stop_t. */
   int32_t stop;
   /* Cycles in which the step ran. */
@@ -1190,6 +1250,9 @@ typedef struct crom_param_value_t
 /* What a parameter admits. */
 typedef struct crom_param_options_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * description;  /* what it is for; may be null */
   uint8_t read_only;         /* 1: nobody changes it after it is declared */
   uint8_t has_range;         /* 1: `min` and `max` are the limits of a number */
@@ -1241,6 +1304,9 @@ typedef struct crom_asked_t crom_asked_t;
 /* One cycle of a component (its page in `crom ps`). */
 typedef struct crom_cycle_view_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * name;         /* the component, or component:activity */
   const char * role;         /* "loop rt", or empty */
   int64_t period_ns;
@@ -1262,6 +1328,9 @@ typedef struct crom_cycle_view_t
 /* A component as its pages say it. */
 typedef struct crom_component_view_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   const char * node;
   int32_t state;             /* 1 unconfigured, 2 inactive, 3 active, 4 finalized; 0 none */
   const char * cause;        /* why a reaction took it out of work, or that it is stuck */
@@ -1274,10 +1343,13 @@ typedef struct crom_component_view_t
 /* A topic as its slots say it on this machine. */
 typedef struct crom_topic_view_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   uint32_t writers;          /* live writers here (the daemon, for what comes from outside, apart) */
   double hz;                 /* publications per second since the look before; -1 at the first */
   int64_t age_ns;            /* since its newest message; -1 if none */
-  int64_t size;              /* of its newest message, in bytes; -1 if none */
+  int64_t message_size;      /* of its newest message, in bytes; -1 if none */
   uint64_t memory;           /* shared memory it takes, in bytes */
   int64_t lag;               /* messages its slowest live reader is behind; -1 if none reads */
 } crom_topic_view_t;
@@ -1403,6 +1475,9 @@ typedef bool (*crom_transition_fn)(void * user, int32_t transition);
 /* One component of a loop, or what an activity does. */
 typedef struct crom_stage_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   /* Whose cycles they are (a loop; not used by an activity). */
   crom_component_t * component;
   /* Not its main cycles but others with this name (a loop); NULL for the main ones. */
@@ -1503,6 +1578,9 @@ void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
  * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. */
 typedef struct crom_guarded_stats_t
 {
+  /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
+   * the library gives it, what it wrote of it. */
+  size_t size;
   uint64_t uses;       /* times it was used */
   uint64_t waits;      /* how many of them found it held by another and waited */
   int64_t max_wait_ns; /* the longest wait */

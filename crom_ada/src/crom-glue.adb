@@ -44,7 +44,8 @@ package body Crom.Glue is
    function To_C (Opt : Options) return Crom.C.Options is
    begin
       return
-        (Capacity        => Interfaces.C.size_t (Opt.Capacity),
+        (Size            => Crom.C.Options_Size,
+         Capacity        => Interfaces.C.size_t (Opt.Capacity),
          Max_Readers     => Interfaces.Unsigned_32 (Opt.Max_Readers),
          Depth           => Interfaces.Unsigned_32 (Opt.Depth),
          Reliable        => Boolean'Pos (Opt.Reliable),

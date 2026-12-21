@@ -24,7 +24,9 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 30;
+   --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
+   ABI_Major : constant := 1;
+   ABI_Minor : constant := 0;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -54,10 +56,11 @@ package body Crom is
    procedure Check_Library is
       use type Interfaces.C.unsigned;
    begin
-      if Crom.C.Abi_Version /= ABI_Version then
+      if Crom.C.Abi_Major /= ABI_Major or else Natural (Crom.C.Abi_Minor) + 1 <= ABI_Minor then
          raise Internal_Error with
-           "libcrom_c implements interface" & Interfaces.C.unsigned'Image (Crom.C.Abi_Version)
-           & ", but this program was built for interface" & Integer'Image (ABI_Version);
+           "libcrom_c implements interface" & Interfaces.C.unsigned'Image (Crom.C.Abi_Major) & "."
+           & Interfaces.C.unsigned'Image (Crom.C.Abi_Minor) & ", but this program was built for interface"
+           & Integer'Image (ABI_Major) & "." & Integer'Image (ABI_Minor);
       end if;
       --  The defaults of a connection are the core's (D-118): Default_Options says them too.
       declare
@@ -65,10 +68,11 @@ package body Crom is
          use type Interfaces.Unsigned_64;
          use type Interfaces.C.size_t;
          use type Interfaces.C.unsigned_char;
-         Core : constant Crom.C.Options := Crom.C.Options_Default;
+         Core : aliased Crom.C.Options;
          D    : Options renames Default_Options;
          function B (V : Interfaces.C.unsigned_char) return Boolean is (V /= 0);
       begin
+         Check (Integer (Crom.C.Options_Default (Core'Access)));
          if Core.Capacity /= Interfaces.C.size_t (D.Capacity)
            or else Core.Max_Readers /= Interfaces.Unsigned_32 (D.Max_Readers)
            or else Core.Depth /= Interfaces.Unsigned_32 (D.Depth)
@@ -366,12 +370,13 @@ package body Crom is
       Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
-      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0, 0, 0);
-      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0, 0);
+      Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
-        (Period_Ns      => To_Ns (S.Period),
+        (Size           => Crom.C.Schedule_Size,
+         Period_Ns      => To_Ns (S.Period),
          Deadline_Ns    => To_Ns (S.Deadline),
          Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
          Handle_Signals => Boolean'Pos (S.Handle_Signals),
@@ -728,6 +733,7 @@ package body Crom is
       pragma Warnings (On, "*never assigned a value*");
    begin
       Size ("crom_options_t", C.Options'Object_Size / 8, C.Options'Alignment);
+      Field ("crom_options_t.size", R0.Size'Position, R0.Size'Size / 8);
       Field ("crom_options_t.capacity", R0.Capacity'Position, R0.Capacity'Size / 8);
       Field ("crom_options_t.max_readers", R0.Max_Readers'Position, R0.Max_Readers'Size / 8);
       Field ("crom_options_t.depth", R0.Depth'Position, R0.Depth'Size / 8);
@@ -740,21 +746,25 @@ package body Crom is
       Field ("crom_options_t.integrity", R0.Integrity'Position, R0.Integrity'Size / 8);
       Field ("crom_options_t.valid_for_ns", R0.Valid_For_Ns'Position, R0.Valid_For_Ns'Size / 8);
       Size ("crom_sample_info_t", C.Sample_Info'Object_Size / 8, C.Sample_Info'Alignment);
+      Field ("crom_sample_info_t.size", R1.Size'Position, R1.Size'Size / 8);
       Field ("crom_sample_info_t.seq", R1.Seq'Position, R1.Seq'Size / 8);
       Field ("crom_sample_info_t.stamp_ns", R1.Stamp_Ns'Position, R1.Stamp_Ns'Size / 8);
       Field ("crom_sample_info_t.writer", R1.Writer'Position, R1.Writer'Size / 8);
       Size ("crom_remote_port_t", C.Remote_Port'Object_Size / 8, C.Remote_Port'Alignment);
+      Field ("crom_remote_port_t.size", R2.Size'Position, R2.Size'Size / 8);
       Field ("crom_remote_port_t.kind", R2.Kind'Position, R2.Kind'Size / 8);
       Field ("crom_remote_port_t.declared", R2.Declared'Position, R2.Declared'Size / 8);
       Field ("crom_remote_port_t.current", R2.Current'Position, R2.Current'Size / 8);
       Field ("crom_remote_port_t.ros_type", R2.Ros_Type'Position, R2.Ros_Type'Size / 8);
       Size ("crom_remote_component_t", C.Remote_Component'Object_Size / 8, C.Remote_Component'Alignment);
+      Field ("crom_remote_component_t.size", R3.Size'Position, R3.Size'Size / 8);
       Field ("crom_remote_component_t.node", R3.Node'Position, R3.Node'Size / 8);
       Field ("crom_remote_component_t.pid", R3.Pid'Position, R3.Pid'Size / 8);
       Field ("crom_remote_component_t.machine", R3.Machine'Position, R3.Machine'Size / 8);
       Field ("crom_remote_component_t.ports", R3.Ports'Position, R3.Ports'Size / 8);
       Field ("crom_remote_component_t.port_count", R3.Port_Count'Position, R3.Port_Count'Size / 8);
       Size ("crom_remote_change_t", C.Remote_Change'Object_Size / 8, C.Remote_Change'Alignment);
+      Field ("crom_remote_change_t.size", R4.Size'Position, R4.Size'Size / 8);
       Field ("crom_remote_change_t.kind", R4.Kind'Position, R4.Kind'Size / 8);
       Field ("crom_remote_change_t.port", R4.Port'Position, R4.Port'Size / 8);
       Field ("crom_remote_change_t.before", R4.Before'Position, R4.Before'Size / 8);
@@ -763,6 +773,7 @@ package body Crom is
       Field ("crom_remote_rule_t.port", R5.Port'Position, R5.Port'Size / 8);
       Field ("crom_remote_rule_t.topic", R5.Topic'Position, R5.Topic'Size / 8);
       Size ("crom_mode_status_t", C.Mode_Status'Object_Size / 8, C.Mode_Status'Alignment);
+      Field ("crom_mode_status_t.size", R6.Size'Position, R6.Size'Size / 8);
       Field ("crom_mode_status_t.number", R6.Number'Position, R6.Number'Size / 8);
       Field ("crom_mode_status_t.asked", R6.Asked'Position, R6.Asked'Size / 8);
       Field ("crom_mode_status_t.reached", R6.Reached'Position, R6.Reached'Size / 8);
@@ -773,6 +784,7 @@ package body Crom is
       Field ("crom_mode_status_t.names", R6.Names'Position, R6.Names'Size / 8);
       Field ("crom_mode_status_t.name_count", R6.Name_Count'Position, R6.Name_Count'Size / 8);
       Size ("crom_mode_event_t", C.Mode_Event'Object_Size / 8, C.Mode_Event'Alignment);
+      Field ("crom_mode_event_t.size", R7.Size'Position, R7.Size'Size / 8);
       Field ("crom_mode_event_t.wall_ns", R7.Wall_Ns'Position, R7.Wall_Ns'Size / 8);
       Field ("crom_mode_event_t.domain_ns", R7.Domain_Ns'Position, R7.Domain_Ns'Size / 8);
       Field ("crom_mode_event_t.from", R7.From'Position, R7.From'Size / 8);
@@ -783,6 +795,7 @@ package body Crom is
       Field ("crom_mode_event_t.detail", R7.Detail'Position, R7.Detail'Size / 8);
       Field ("crom_mode_event_t.detail_count", R7.Detail_Count'Position, R7.Detail_Count'Size / 8);
       Size ("crom_schedule_t", C.Schedule'Object_Size / 8, C.Schedule'Alignment);
+      Field ("crom_schedule_t.size", R8.Size'Position, R8.Size'Size / 8);
       Field ("crom_schedule_t.period_ns", R8.Period_Ns'Position, R8.Period_Ns'Size / 8);
       Field ("crom_schedule_t.deadline_ns", R8.Deadline_Ns'Position, R8.Deadline_Ns'Size / 8);
       Field ("crom_schedule_t.max_cycles", R8.Max_Cycles'Position, R8.Max_Cycles'Size / 8);
@@ -804,6 +817,7 @@ package body Crom is
       Field
         ("crom_schedule_t.daemon_lost_after_ns", R8.Daemon_Lost_After_Ns'Position, R8.Daemon_Lost_After_Ns'Size / 8);
       Size ("crom_tick_t", C.Tick'Object_Size / 8, C.Tick'Alignment);
+      Field ("crom_tick_t.size", R9.Size'Position, R9.Size'Size / 8);
       Field ("crom_tick_t.kind", R9.Kind'Position, R9.Kind'Size / 8);
       Field ("crom_tick_t.stop", R9.Stop'Position, R9.Stop'Size / 8);
       Field ("crom_tick_t.cycle", R9.Cycle'Position, R9.Cycle'Size / 8);
@@ -812,6 +826,7 @@ package body Crom is
       Field ("crom_tick_t.time_reset", R9.Time_Reset'Position, R9.Time_Reset'Size / 8);
       Field ("crom_tick_t.mode_changed", R9.Mode_Changed'Position, R9.Mode_Changed'Size / 8);
       Size ("crom_run_report_t", C.Run_Report'Object_Size / 8, C.Run_Report'Alignment);
+      Field ("crom_run_report_t.size", R10.Size'Position, R10.Size'Size / 8);
       Field ("crom_run_report_t.stop", R10.Stop'Position, R10.Stop'Size / 8);
       Field ("crom_run_report_t.steps", R10.Steps'Position, R10.Steps'Size / 8);
       Field ("crom_run_report_t.held", R10.Held'Position, R10.Held'Size / 8);
@@ -822,6 +837,7 @@ package body Crom is
       Field ("crom_run_report_t.realtime_priority", R10.Realtime'Position, R10.Realtime'Size / 8);
       Field ("crom_run_report_t.budget_overruns", R10.Budget_Overruns'Position, R10.Budget_Overruns'Size / 8);
       Size ("crom_cycle_view_t", C.Cycle_View'Object_Size / 8, C.Cycle_View'Alignment);
+      Field ("crom_cycle_view_t.size", R14.Size'Position, R14.Size'Size / 8);
       Field ("crom_cycle_view_t.name", R14.Name'Position, R14.Name'Size / 8);
       Field ("crom_cycle_view_t.role", R14.Role'Position, R14.Role'Size / 8);
       Field ("crom_cycle_view_t.period_ns", R14.Period_Ns'Position, R14.Period_Ns'Size / 8);
@@ -839,6 +855,7 @@ package body Crom is
       Field ("crom_cycle_view_t.lock_max_wait_ns", R14.Lock_Max_Wait_Ns'Position, R14.Lock_Max_Wait_Ns'Size / 8);
       Field ("crom_cycle_view_t.lock_max_hold_ns", R14.Lock_Max_Hold_Ns'Position, R14.Lock_Max_Hold_Ns'Size / 8);
       Size ("crom_component_view_t", C.Component_View'Object_Size / 8, C.Component_View'Alignment);
+      Field ("crom_component_view_t.size", R15.Size'Position, R15.Size'Size / 8);
       Field ("crom_component_view_t.node", R15.Node'Position, R15.Node'Size / 8);
       Field ("crom_component_view_t.state", R15.State'Position, R15.State'Size / 8);
       Field ("crom_component_view_t.cause", R15.Cause'Position, R15.Cause'Size / 8);
@@ -847,16 +864,18 @@ package body Crom is
       Field ("crom_component_view_t.cycles", R15.Cycles'Position, R15.Cycles'Size / 8);
       Field ("crom_component_view_t.cycle_count", R15.Cycle_Count'Position, R15.Cycle_Count'Size / 8);
       Size ("crom_topic_view_t", C.Topic_View'Object_Size / 8, C.Topic_View'Alignment);
+      Field ("crom_topic_view_t.size", R16.Size'Position, R16.Size'Size / 8);
       Field ("crom_topic_view_t.writers", R16.Writers'Position, R16.Writers'Size / 8);
       Field ("crom_topic_view_t.hz", R16.Hz'Position, R16.Hz'Size / 8);
       Field ("crom_topic_view_t.age_ns", R16.Age_Ns'Position, R16.Age_Ns'Size / 8);
-      Field ("crom_topic_view_t.size", R16.Size'Position, R16.Size'Size / 8);
+      Field ("crom_topic_view_t.message_size", R16.Message_Size'Position, R16.Message_Size'Size / 8);
       Field ("crom_topic_view_t.memory", R16.Memory'Position, R16.Memory'Size / 8);
       Field ("crom_topic_view_t.lag", R16.Lag'Position, R16.Lag'Size / 8);
       Size ("crom_port_t", C.Port'Object_Size / 8, C.Port'Alignment);
       Field ("crom_port_t.kind", R11.Kind'Position, R11.Kind'Size / 8);
       Field ("crom_port_t.handle", R11.Handle'Position, R11.Handle'Size / 8);
       Size ("crom_stage_t", C.Stage'Object_Size / 8, C.Stage'Alignment);
+      Field ("crom_stage_t.size", R12.Size'Position, R12.Size'Size / 8);
       Field ("crom_stage_t.component", R12.Component'Position, R12.Component'Size / 8);
       Field ("crom_stage_t.cycle", R12.Cycle'Position, R12.Cycle'Size / 8);
       Field ("crom_stage_t.period_ns", R12.Period_Ns'Position, R12.Period_Ns'Size / 8);
@@ -868,6 +887,7 @@ package body Crom is
       Field ("crom_stage_t.transition", R12.Transition'Position, R12.Transition'Size / 8);
       Field ("crom_stage_t.user", R12.User'Position, R12.User'Size / 8);
       Size ("crom_guarded_stats_t", C.Guarded_Stats'Object_Size / 8, C.Guarded_Stats'Alignment);
+      Field ("crom_guarded_stats_t.size", R13.Size'Position, R13.Size'Size / 8);
       Field ("crom_guarded_stats_t.uses", R13.Uses'Position, R13.Uses'Size / 8);
       Field ("crom_guarded_stats_t.waits", R13.Waits'Position, R13.Waits'Size / 8);
       Field ("crom_guarded_stats_t.max_wait_ns", R13.Max_Wait_Ns'Position, R13.Max_Wait_Ns'Size / 8);

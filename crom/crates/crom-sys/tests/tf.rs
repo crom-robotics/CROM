@@ -207,10 +207,15 @@ fn a_buffer_takes_what_its_component_knows() {
 #[test]
 fn the_cycles_of_a_component_take_the_transforms_in() {
     let t = Test::new();
-    let schedule = crom_schedule_t { period_ns: MS, max_cycles: 3, ..unsafe { std::mem::zeroed() } };
+    let schedule = crom_schedule_t {
+        size: std::mem::size_of::<crom_schedule_t>(),
+        period_ns: MS,
+        max_cycles: 3,
+        ..Default::default()
+    };
     let mut cycle = null_mut();
     assert_eq!(unsafe { crom_cycle_create(t.asker, &schedule, &mut cycle) }, CROM_OK, "{}", last_error());
-    let mut tick: crom_tick_t = unsafe { std::mem::zeroed() };
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
     for i in 0..3 {
         assert_eq!(t.send("odom", "base", T0 + i * MS, planar(i as f64, 0.0, 0.0)), CROM_OK);
         assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
@@ -226,7 +231,8 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
     let mut other = null_mut();
     assert_eq!(unsafe { crom_tf_create(t.asker, &mut other) }, CROM_OK, "{}", last_error());
     unsafe { crom_tf_destroy(other) };
-    let unbounded = crom_schedule_t { period_ns: MS, ..unsafe { std::mem::zeroed() } };
+    let unbounded =
+        crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), period_ns: MS, ..Default::default() };
     // The first cycles are over: the component may have main cycles again.
     unsafe { crom_cycle_destroy(cycle) };
     let cycle = null_mut();
@@ -243,7 +249,8 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
 #[test]
 fn each_cycle_of_a_component_keeps_its_own_picture_of_the_frames() {
     let t = Test::new();
-    let schedule = crom_schedule_t { period_ns: MS, ..unsafe { std::mem::zeroed() } };
+    let schedule =
+        crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), period_ns: MS, ..Default::default() };
     let (name, mut main, mut fast, mut fast_tf) = (c("fast"), null_mut(), null_mut(), null_mut());
     unsafe {
         assert_eq!(crom_cycle_create(t.asker, &schedule, &mut main), CROM_OK, "{}", last_error());
@@ -257,7 +264,7 @@ fn each_cycle_of_a_component_keeps_its_own_picture_of_the_frames() {
             _ => None,
         }
     };
-    let mut tick: crom_tick_t = unsafe { std::mem::zeroed() };
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
     let step = |cycle: *mut crom_cycle_t, tick: &mut crom_tick_t| {
         assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, tick) }, CROM_OK, "{}", last_error());
         assert_eq!(tick.kind, CROM_TICK_STEP);
@@ -297,10 +304,15 @@ fn the_time_is_the_one_of_the_domain() {
     let simulator = crom_shm::ClockWriter::claim(&t.dir, crom_shm::ClockSource::Simulation, T0, 0.0).unwrap().unwrap();
     assert_eq!(unsafe { crom_now_ns(t.asker, &mut now) }, CROM_OK);
     assert_eq!(now, T0);
-    let schedule = crom_schedule_t { period_ns: MS, max_cycles: 2, ..unsafe { std::mem::zeroed() } };
+    let schedule = crom_schedule_t {
+        size: std::mem::size_of::<crom_schedule_t>(),
+        period_ns: MS,
+        max_cycles: 2,
+        ..Default::default()
+    };
     let mut cycle = null_mut();
     assert_eq!(unsafe { crom_cycle_create(t.asker, &schedule, &mut cycle) }, CROM_OK, "{}", last_error());
-    let mut tick: crom_tick_t = unsafe { std::mem::zeroed() };
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
     assert_eq!((tick.kind, tick.now_ns), (CROM_TICK_STEP, T0));
     assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);

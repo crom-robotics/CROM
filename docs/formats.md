@@ -90,11 +90,13 @@ machine, traces, modes, rewiring) escapes its fields as the texts between proces
 ## The C interface
 
 A program of C, C++, Python, Ada or TypeScript is built for one version of the interface
-(`CROM_ABI_VERSION`), and refuses a library of another one when it loads it. The newest
+(`CROM_ABI_MAJOR`.`CROM_ABI_MINOR`), and refuses a library of another major, or of an older
+minor, when it loads it. The newest
 version always has its line here: a test of `crom-sys` compares it with the header.
 
 | ABI | What changed |
 |---|---|
+| 1.0 | the C interface of CROM 1.0 (Aud-23): the structs that may grow start with `size_t size` (`CROM_..._INIT`), and the library reads and writes no more of them than that; a list the library gives is stepped by the size of its first (`CROM_AT`); `crom_options_default` writes into a struct; versions are major.minor (`crom_abi_major`, `crom_abi_minor`): a program built for 1.N runs with any 1.M, M >= N; `crom_topic_view_t.message_size`; `crom_action_timeout`; flags of the options and schedules read as bytes, 0 or 1 |
 | 30 | the simplicity of D-136: `crom_server_wait`, a server that serves without a rate of its own; `crom_service_timeout`, the time of a call with none given; `crom_type_room`, the size of a shared value or a mailbox from its type |
 | 29 | `crom_schedule_t.on_daemon_lost` and `daemon_lost_after_ns`: what the cycles do when the daemon of the domain is gone, and `CROM_STOP_DAEMON_LOST` (Aud-9) |
 | 28 | `crom_options_t.valid_for_ns`: how long each message of an output is good for after it is published, and `crom_in_expired`, whether a value a binding keeps is past it (Aud-8) |

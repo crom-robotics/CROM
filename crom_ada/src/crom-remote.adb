@@ -27,6 +27,9 @@ package body Crom.Remote is
    type Change_Array is array (Positive range <>) of Crom.C.Remote_Change with Convention => C;
    type Component_Array is array (Positive range <>) of Crom.C.Remote_Component with Convention => C;
    type Port_Array is array (Positive range <>) of Crom.C.Remote_Port with Convention => C;
+   function Change_List is new Crom.C.Listed (Crom.C.Remote_Change, Change_Array);
+   function Component_List is new Crom.C.Listed (Crom.C.Remote_Component, Component_Array);
+   function Port_List is new Crom.C.Listed (Crom.C.Remote_Port, Port_Array);
 
    function Text (P : Interfaces.C.Strings.chars_ptr) return Unbounded_String is
      (To_Unbounded_String (Interfaces.C.Strings.Value (P)));
@@ -45,7 +48,7 @@ package body Crom.Remote is
    begin
       if Count > 0 then
          declare
-            Items : constant Change_Array (1 .. Natural (Count)) with Import, Address => Changes;
+            Items : constant Change_Array := Change_List (Changes, Natural (Count));
          begin
             for C of Items loop
                Result.Append
@@ -72,7 +75,7 @@ package body Crom.Remote is
       begin
          if Count > 0 then
             declare
-               Items : constant Component_Array (1 .. Natural (Count)) with Import, Address => Components;
+               Items : constant Component_Array := Component_List (Components, Natural (Count));
             begin
                for C of Items loop
                   declare
@@ -81,7 +84,7 @@ package body Crom.Remote is
                   begin
                      if C.Port_Count > 0 then
                         declare
-                           Its : constant Port_Array (1 .. Natural (C.Port_Count)) with Import, Address => C.Ports;
+                           Its : constant Port_Array := Port_List (C.Ports, Natural (C.Port_Count));
                         begin
                            for P of Its loop
                               One.Ports.Append

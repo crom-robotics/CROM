@@ -62,41 +62,52 @@
 namespace crom
 {
 
+namespace detail
+{
+// The defaults of a connection, as the core says them (crom_options_default).
+inline crom_options_t options_default()
+{
+  crom_options_t options = CROM_OPTIONS_INIT;
+  crom_options_default(&options);
+  return options;
+}
+}  // namespace detail
+
 /// Settings of one connection; its defaults are the core's (crom_options_default, D-118).
 struct Options
 {
   /// Largest message in bytes. Zero (the default): what its type says if it has a largest
   /// size, and otherwise a small start that grows when a message does not fit. Declared, it
   /// is where an elastic topic starts, and all there is in a fixed one.
-  std::size_t capacity{crom_options_default().capacity};
+  std::size_t capacity{detail::options_default().capacity};
   /// How many readers a written topic admits at once.
-  std::uint32_t max_readers{crom_options_default().max_readers};
+  std::uint32_t max_readers{detail::options_default().max_readers};
   /// How many of them reading at once the writer never waits for. Zero (the default): a
   /// few to start with, more if they are needed; in a fixed topic, eight.
-  std::uint32_t wait_free_readers{crom_options_default().wait_free_readers};
+  std::uint32_t wait_free_readers{detail::options_default().wait_free_readers};
   /// The memory of a written topic is reserved whole from the start and never made again:
   /// what does not fit is an error. What real time needs.
-  bool fixed{crom_options_default().fixed};
+  bool fixed{detail::options_default().fixed};
   /// History depth announced on the ROS graph.
-  std::uint32_t depth{crom_options_default().depth};
+  std::uint32_t depth{detail::options_default().depth};
   /// Reliable (default) or best effort, as announced on the ROS graph.
-  bool reliable{crom_options_default().reliable};
+  bool reliable{detail::options_default().reliable};
   /// Transient local or volatile (default), as announced on the ROS graph.
-  bool transient_local{crom_options_default().transient_local};
+  bool transient_local{detail::options_default().transient_local};
   /// For an output: how many of its last messages are kept besides the latest one, so that
   /// a reader that drains the topic misses none. Zero keeps only the latest value.
-  std::uint32_t history{crom_options_default().history};
+  std::uint32_t history{detail::options_default().history};
   /// Never leaves this machine: an output is not sent outside, an input is not fed from
   /// outside, even when a node outside publishes the topic.
-  bool local{crom_options_default().local};
+  bool local{detail::options_default().local};
   /// Its messages are checked: an output adds a check to each one, an input refuses what
   /// does not match (damaged, of another topic, without a check) as if it had not come. Every
   /// writer of the topic must add it: declare it where it is written too, or in the system.
-  bool integrity{crom_options_default().integrity};
+  bool integrity{detail::options_default().integrity};
   /// For an output: how long each message is good for after it is published. Older, the
   /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
   /// as with a stale input. Zero (the default): for ever.
-  std::chrono::nanoseconds valid_for{static_cast<std::int64_t>(crom_options_default().valid_for_ns)};
+  std::chrono::nanoseconds valid_for{static_cast<std::int64_t>(detail::options_default().valid_for_ns)};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -146,7 +157,7 @@ inline void check(crom_status_t status)
 
 inline crom_options_t to_c(const Options & options)
 {
-  crom_options_t c = crom_options_default();
+  crom_options_t c = options_default();
   c.history = options.history;
   c.capacity = options.capacity;
   c.max_readers = options.max_readers;
@@ -556,7 +567,7 @@ public:
   {
     const std::uint8_t * data = nullptr;
     std::size_t size = 0;
-    crom_sample_info_t info{};
+    crom_sample_info_t info = CROM_SAMPLE_INFO_INIT;
     bool available = false;
     detail::check(crom_in_take(handle_.get(), &data, &size, &info, &available));
     if (available) {
@@ -584,7 +595,7 @@ public:
   {
     const std::uint8_t * data = nullptr;
     std::size_t size = 0;
-    crom_sample_info_t info{};
+    crom_sample_info_t info = CROM_SAMPLE_INFO_INIT;
     bool available = false;
     detail::check(crom_in_latest(handle_.get(), &data, &size, &info, &available));
     if (!available) {
@@ -2013,8 +2024,12 @@ private:
     c_ = next;
     return *this;
   }
-  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0,
-                     0, 0, CROM_STUCK_WARN, CROM_MISS_WARN, 0};
+  // Its size set and the rest zero: what a zero says (not said), the signals handled.
+  crom_schedule_t c_ = [] {
+      crom_schedule_t made = CROM_SCHEDULE_INIT;
+      made.handle_signals = true;
+      return made;
+    }();
 };
 
 /// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.
@@ -2641,13 +2656,13 @@ public:
   /// The topic now; its rate since the look before. Outside a step.
   TopicView look()
   {
-    crom_topic_view_t v{};
+    crom_topic_view_t v = CROM_TOPIC_VIEW_INIT;
     detail::check(crom_topic_watch_look(handle_.get(), &v));
     TopicView out;
     out.writers = v.writers;
     if (v.hz >= 0) {out.hz = v.hz;}
     if (v.age_ns >= 0) {out.age = std::chrono::nanoseconds(v.age_ns);}
-    if (v.size >= 0) {out.size = static_cast<std::size_t>(v.size);}
+    if (v.message_size >= 0) {out.size = static_cast<std::size_t>(v.message_size);}
     out.memory = v.memory;
     if (v.lag >= 0) {out.lag = static_cast<std::uint64_t>(v.lag);}
     return out;
@@ -2859,7 +2874,7 @@ public:
     const std::unique_ptr<crom_modes_answer_t, decltype(&crom_modes_answer_free)> owned(answer, &crom_modes_answer_free);
     std::vector<ModeEvent> out;
     for (std::size_t i = 0; i < count; ++i) {
-      const auto & e = events[i];
+      const auto & e = *CROM_AT(events, i);
       ModeEvent made;
       made.wall_ns = e.wall_ns;
       made.domain_ns = e.domain_ns;
@@ -3264,7 +3279,7 @@ public:
   {
     detail::ParamScratch scratch;
     const crom_param_value_t value = detail::ParamCodec<T>::to_c(default_value, scratch);
-    crom_param_options_t c{};
+    crom_param_options_t c = CROM_PARAM_OPTIONS_INIT;
     c.description = options.description.c_str();
     c.read_only = options.read_only ? 1 : 0;
     c.has_range = options.range ? 1 : 0;
@@ -3337,7 +3352,7 @@ public:
     if (v->stuck_ns >= 0) {out.stuck = std::chrono::nanoseconds(v->stuck_ns);}
     out.pid = v->pid;
     for (std::size_t i = 0; i < v->cycle_count; ++i) {
-      const crom_cycle_view_t & c = v->cycles[i];
+      const crom_cycle_view_t & c = *CROM_AT(v->cycles, i);
       using ns = std::chrono::nanoseconds;
       out.cycles.push_back(
         CycleView{c.name, c.role, ns(c.period_ns), ns(c.deadline_ns), c.cycle, c.steps, c.held, c.deadline_misses,
@@ -3613,7 +3628,7 @@ private:
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
     for (;; ) {
-      crom_tick_t tick{};
+      crom_tick_t tick = CROM_TICK_INIT;
       detail::check(crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick));
       if (tick.kind == CROM_TICK_STOP) {
         break;
@@ -3639,7 +3654,7 @@ private:
 
   static RunReport report_of(crom_cycle_t * cycle)
   {
-    crom_run_report_t c{};
+    crom_run_report_t c = CROM_RUN_REPORT_INIT;
     detail::check(crom_cycle_report(cycle, &c));
     return report_from(c);
   }
@@ -3684,11 +3699,16 @@ private:
   // The header this was compiled with and the library in use must speak the same interface.
   static void check_library()
   {
-    if (crom_abi_version() != CROM_ABI_VERSION) {
+    // A program built for 1.N runs with a library 1.M, M >= N (Aud-23).
+    // Compared signed: a minor of 0 would make an unsigned `<` always false, which warns.
+    if (crom_abi_major() != CROM_ABI_MAJOR ||
+      static_cast<std::int64_t>(crom_abi_minor()) < static_cast<std::int64_t>(CROM_ABI_MINOR))
+    {
       throw Error(
               Status::Internal,
-              "libcrom_c implements interface " + std::to_string(crom_abi_version()) +
-              ", but this program was built for interface " + std::to_string(CROM_ABI_VERSION));
+              "libcrom_c implements interface " + std::to_string(crom_abi_major()) + "." +
+              std::to_string(crom_abi_minor()) + ", but this program was built for interface " +
+              std::to_string(CROM_ABI_MAJOR) + "." + std::to_string(CROM_ABI_MINOR));
     }
   }
 
@@ -3942,7 +3962,7 @@ inline crom_loop_t * Sequence::make_loop(
     code.runner = &runner;
     code.step = stage.step_;
     code.on_transition = stage.on_transition_;
-    crom_stage_t c{};
+    crom_stage_t c = CROM_STAGE_INIT;
     c.component = stage.component_;
     c.cycle = stage.cycle_ ? stage.cycle_->c_str() : nullptr;
     c.period_ns = stage.period_ ? stage.period_->count() : 0;
@@ -3965,8 +3985,8 @@ inline SequenceReport Sequence::run(const Schedule & schedule)
   std::deque<detail::StageCode> codes;
   std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(
     make_loop("sequence", schedule.c_, stages_, codes, runner));
-  crom_run_report_t whole{};
-  std::vector<crom_run_report_t> each(stages_.size());
+  crom_run_report_t whole = CROM_RUN_REPORT_INIT;
+  std::vector<crom_run_report_t> each(stages_.size(), CROM_RUN_REPORT_INIT);
   const crom_status_t status = crom_loop_run(looped.get(), &whole, each.data(), each.size());
   runner.finish(status);
   SequenceReport report;
@@ -4122,7 +4142,7 @@ inline RunReports run_all(
     auto & code = codes.emplace_back();
     code.runner = &runner;
     code.step = activity->step_;
-    crom_stage_t c{};
+    crom_stage_t c = CROM_STAGE_INIT;
     c.ports = activity->ports_.data();
     c.port_count = activity->ports_.size();
     c.step = &detail::StageCode::step_fn;
@@ -4168,7 +4188,7 @@ inline RunReports run_all(
   for (Loop * looped : loops) {
     room += 1 + looped->stages_.size();
   }
-  std::vector<crom_run_report_t> reports(room);
+  std::vector<crom_run_report_t> reports(room, CROM_RUN_REPORT_INIT);
   const crom_status_t status = crom_run(
     component, static_cast<std::int32_t>(start),
     driver.on_transition ? &detail::StageCode::transition_fn : nullptr, &driver, activity_handles.data(),
@@ -4585,7 +4605,7 @@ public:
   /// What it measured.
   GuardedStats stats() const
   {
-    crom_guarded_stats_t c{};
+    crom_guarded_stats_t c = CROM_GUARDED_STATS_INIT;
     detail::check(crom_guarded_stats(handle_.get(), &c));
     return GuardedStats{c.uses, c.waits, std::chrono::nanoseconds(c.max_wait_ns), std::chrono::nanoseconds(c.max_hold_ns)};
   }
@@ -4720,8 +4740,9 @@ inline std::vector<Remapped> remapped(crom_remote_t * answer, const crom_remote_
   std::vector<Remapped> out;
   out.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
-    const std::string kind = list[i].kind;
-    out.push_back(Remapped{kind == "out", list[i].port, list[i].before, list[i].now, kind});
+    const crom_remote_change_t & change = *CROM_AT(list, i);
+    const std::string kind = change.kind;
+    out.push_back(Remapped{kind == "out", change.port, change.before, change.now, kind});
   }
   return out;
 }
@@ -4740,9 +4761,10 @@ inline std::vector<Component> ports()
   std::vector<Component> out;
   out.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
-    Component component{list[i].node, list[i].pid, {}, list[i].machine};
-    for (std::size_t j = 0; j < list[i].port_count; ++j) {
-      const crom_remote_port_t & p = list[i].ports[j];
+    const crom_remote_component_t & given = *CROM_AT(list, i);
+    Component component{given.node, given.pid, {}, given.machine};
+    for (std::size_t j = 0; j < given.port_count; ++j) {
+      const crom_remote_port_t & p = *CROM_AT(given.ports, j);
       const std::string kind = p.kind;
       component.ports.push_back(Port{kind == "out", p.declared, p.current, p.ros_type, kind});
     }

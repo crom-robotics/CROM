@@ -62,9 +62,9 @@ fn last_error() -> String {
 }
 
 fn every_ms(ms: i64) -> crom_schedule_t {
-    let mut schedule = crom_schedule_t::default();
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_schedule_every(ms * 1_000_000, &mut schedule) }, CROM_OK);
-    schedule.handle_signals = false;
+    schedule.handle_signals = 0;
     schedule
 }
 
@@ -119,6 +119,7 @@ unsafe extern "C" fn record_transition(user: *mut c_void, transition: i32) -> bo
 
 fn stage(book: &Book, ports: &[crom_port_t]) -> crom_stage_t {
     crom_stage_t {
+        size: std::mem::size_of::<crom_stage_t>(),
         component: null_mut(),
         cycle: null(),
         period_ns: 0,
@@ -149,7 +150,7 @@ fn activities_run_from_c_with_the_life_cycle_driven_here() {
     let a = activity(component, "fast", 1, &stage(&fast, &[]));
     let b = activity(component, "slow", 10, &stage(&slow, &[]));
     let driver = Book::default();
-    let mut reports = [crom_run_report_t::default(); 2];
+    let mut reports = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 2];
     let status = unsafe {
         crom_run(
             component,
@@ -271,8 +272,8 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     let mut orphan = stage(&books[0].0, &[]);
     orphan.component = null_mut();
     assert_eq!(unsafe { crom_loop_add(alone, &orphan) }, CROM_ERR_ARGUMENT);
-    let mut whole = crom_run_report_t::default();
-    let mut stages = [crom_run_report_t::default(); 2];
+    let mut whole = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
+    let mut stages = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 2];
     assert_eq!(unsafe { crom_loop_run(alone, &mut whole, stages.as_mut_ptr(), 2) }, CROM_OK, "{}", last_error());
     assert_eq!((whole.stop, whole.steps, stages[0].steps, stages[1].steps), (CROM_STOP_MAX_CYCLES, 10, 10, 10));
     // In each cycle, a and then b.
@@ -298,7 +299,7 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     let stopper = Book::default();
     stopper.stop_after.store(10, Ordering::SeqCst);
     let act = activity(first, "stopper", 3, &stage(&stopper, &[]));
-    let mut reports = [crom_run_report_t::default(); 4];
+    let mut reports = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 4];
     let status = unsafe {
         crom_run(first, 0, None, null_mut(), [act].as_ptr(), 1, [looped].as_ptr(), 1, reports.as_mut_ptr(), 4)
     };
@@ -493,7 +494,7 @@ fn a_guarded_state_is_shared_from_c_by_the_activities_declared_only() {
     assert_eq!(mine, vec![CROM_OK; 20]);
     assert!(!theirs.is_empty() && theirs.iter().all(|s| *s == CROM_ERR_ACTIVITY), "{theirs:?}");
     assert_eq!((map_side.cells.load(Ordering::SeqCst), other_side.cells.load(Ordering::SeqCst)), (20, 0));
-    let mut stats = crom_guarded_stats_t::default();
+    let mut stats = crom_guarded_stats_t { size: std::mem::size_of::<crom_guarded_stats_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
     assert_eq!((stats.uses, stats.waits), (21, 0), "{stats:?}");
     assert!(stats.max_hold_ns > 0);

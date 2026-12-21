@@ -206,6 +206,7 @@ fn what_a_parameter_admits_is_enforced() {
     let t = Test::new();
     let description = c("how fast, in m/s");
     let limits = crom_param_options_t {
+        size: std::mem::size_of::<crom_param_options_t>(),
         description: description.as_ptr(),
         read_only: 0,
         has_range: 1,
@@ -219,8 +220,15 @@ fn what_a_parameter_admits_is_enforced() {
     assert!(last_error().contains("between 0 and 2"), "{}", last_error());
     assert_eq!(unsafe { crom_param_set(speed, &double(f64::NAN)) }, CROM_ERR_ARGUMENT);
     assert_eq!(get(speed).double_value, 2.0);
-    let fixed =
-        crom_param_options_t { description: null(), read_only: 1, has_range: 0, required: 0, min: 0.0, max: 0.0 };
+    let fixed = crom_param_options_t {
+        size: std::mem::size_of::<crom_param_options_t>(),
+        description: null(),
+        read_only: 1,
+        has_range: 0,
+        required: 0,
+        min: 0.0,
+        max: 0.0,
+    };
     let wheels = t.declare("wheels", &integer(4), &fixed);
     assert_eq!(unsafe { crom_param_set(wheels, &integer(3)) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("read only"), "{}", last_error());
@@ -261,8 +269,15 @@ fn misuse_is_refused_and_harms_nobody() {
     assert!(t.refused("x", &array(CROM_PARAM_BOOL_ARRAY, &[1u8, 2]), null()).contains("neither true nor false"));
     let missing: [*const c_char; 2] = [name.as_ptr(), null()];
     assert!(t.refused("x", &array(CROM_PARAM_STRING_ARRAY, &missing), null()).contains("null"));
-    let bad_flag =
-        crom_param_options_t { description: null(), read_only: 7, has_range: 0, required: 0, min: 0.0, max: 0.0 };
+    let bad_flag = crom_param_options_t {
+        size: std::mem::size_of::<crom_param_options_t>(),
+        description: null(),
+        read_only: 7,
+        has_range: 0,
+        required: 0,
+        min: 0.0,
+        max: 0.0,
+    };
     assert!(t.refused("x", &good, &bad_flag).contains("neither true nor false"));
     // None of that declared anything.
     let x = t.declare("x", &good, null());

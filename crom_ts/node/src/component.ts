@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, koffi, lib, text, toldError } from './lib.ts';
+import { check, copied, koffi, lib, sized, text, toldError } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -51,6 +51,7 @@ import {
 } from './observe.ts';
 
 const Schedule = koffi.struct('crom_schedule_t', {
+  size: 'size_t',
   period_ns: 'int64_t',
   deadline_ns: 'int64_t',
   max_cycles: 'uint64_t',
@@ -72,6 +73,7 @@ const Schedule = koffi.struct('crom_schedule_t', {
   daemon_lost_after_ns: 'int64_t',
 });
 const Tick = koffi.struct('crom_tick_t', {
+  size: 'size_t',
   kind: 'int32_t',
   stop: 'int32_t',
   cycle: 'uint64_t',
@@ -81,6 +83,7 @@ const Tick = koffi.struct('crom_tick_t', {
   mode_changed: 'int32_t',
 });
 const Report = koffi.struct('crom_run_report_t', {
+  size: 'size_t',
   stop: 'int32_t',
   steps: 'uint64_t',
   held: 'uint64_t',
@@ -91,8 +94,9 @@ const Report = koffi.struct('crom_run_report_t', {
   realtime_priority: 'int32_t',
   budget_overruns: 'uint64_t',
 });
-const SampleInfo = koffi.struct('crom_sample_info_t', { seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
+const SampleInfo = koffi.struct('crom_sample_info_t', { size: 'size_t', seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
 const COptions = koffi.struct('crom_options_t', {
+  size: 'size_t',
   capacity: 'size_t',
   max_readers: 'uint32_t',
   depth: 'uint32_t',
@@ -136,7 +140,7 @@ const connectIn = lib.func(
 const connectOut = lib.func(
   'int crom_connect_out(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
 );
-const optionsDefault = lib.func('crom_options_t crom_options_default()');
+const optionsDefault = lib.func('int crom_options_default(_Inout_ crom_options_t *)');
 const outCapacity = lib.func('size_t crom_out_capacity(void *)');
 const logN = lib.func('int crom_log_n(void *, int32_t, const uint8_t *, size_t)');
 const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 } as const;
@@ -153,13 +157,13 @@ const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
 const inWait = lib.func('int crom_in_wait(void *, int64_t, _Out_ bool *)');
-const inLatest = lib.func('int crom_in_latest(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
+const inLatest = lib.func('int crom_in_latest(void *, _Out_ void **, _Out_ size_t *, _Inout_ crom_sample_info_t *, _Out_ bool *)');
 const inRemap = lib.func('int crom_in_remap(void *, const char *, int64_t, _Out_ bool *)');
 const outRemap = lib.func('int crom_out_remap(void *, const char *)');
 const REMAP_AT_ONCE = -1n;
-const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
+const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *, _Inout_ crom_sample_info_t *, _Out_ bool *)');
 const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void *)');
-const scheduleHz = lib.func('int crom_schedule_hz(double, _Out_ crom_schedule_t *)');
+const scheduleHz = lib.func('int crom_schedule_hz(double, _Inout_ crom_schedule_t *)');
 const scheduleSet = lib.func('int crom_schedule_set(_Inout_ crom_schedule_t *, int32_t, int64_t)');
 const scheduleCheck = lib.func('int crom_schedule_check(const crom_schedule_t *)');
 // What crom_schedule_set sets, the library judging it (D-118).
@@ -173,10 +177,10 @@ const MISSES: Record<Miss, number> = { warn: 0, deactivate: 1, fault: 2, stop: 3
 const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
 const cycleCreateNamed = lib.func('int crom_cycle_create_named(void *, const char *, const crom_schedule_t *, _Out_ void **)');
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
-const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Out_ crom_tick_t *, _Out_ void **)');
+const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Inout_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
 const bridgeStop = lib.func('int crom_bridge_stop(void *)');
-const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Out_ crom_run_report_t *)');
+const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Inout_ crom_run_report_t *)');
 
 const TICK_STEP = 0;
 const TICK_HELD = 1;
@@ -285,7 +289,8 @@ export function cOptions(options: Options | undefined): Record<string, unknown> 
   for (const key of Object.keys(options)) {
     if (!OPTION_KEYS.has(key)) throw new CromError(Status.Argument, `options: unknown setting '${key}'`);
   }
-  const c = optionsDefault() as Record<string, unknown>;
+  const c = sized(COptions);
+  check(optionsDefault(c));
   const whole = (key: keyof Options, field: string, limit: number) => {
     const value = options[key];
     if (value === undefined) return;
@@ -390,7 +395,7 @@ export class In<T = Message> {
   private read(fn: typeof inLatest): T | undefined {
     const data: unknown[] = [null];
     const len = [0];
-    const info: Record<string, unknown> = {};
+    const info = sized(SampleInfo);
     const available = [false];
     check(fn(this.use(), data, len, info, available));
     if (!available[0]) return undefined;
@@ -625,7 +630,7 @@ function reaction(value: unknown, what: string, counts: number): number[] {
 
 // The schedule of a run: rate, limits and reactions, judged by the library.
 function scheduleOf(options: RunOptions): Record<string, unknown> {
-  const schedule: Record<string, unknown> = {};
+  const schedule = sized(Schedule);
   check(scheduleHz(options.hz, schedule));
   schedule['handle_signals'] = false;
   if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
@@ -660,7 +665,7 @@ function scheduleOf(options: RunOptions): Record<string, unknown> {
 
 function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
   return new Promise((resolve, reject) => {
-    const tick: Record<string, number> = {};
+    const tick = sized(Tick);
     const said: unknown[] = [null];
     bridgeNext.async(bridge, WAIT_FOREVER, tick, said, (error: unknown, status: number) => {
       if (error) return reject(error);
@@ -765,7 +770,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   } finally {
     owner.runs--;
     for (const i of given) i.runs--;
-    const report: Record<string, number> = {};
+    const report = sized(Report) as Record<string, number>;
     bridgeDestroy(bridge, report);
     if (thrown === undefined) {
       // eslint-disable-next-line no-unsafe-finally

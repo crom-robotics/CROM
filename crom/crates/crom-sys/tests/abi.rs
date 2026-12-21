@@ -88,7 +88,12 @@ fn sample(
     f: unsafe extern "C" fn(*mut crom_in_t, *mut *const u8, *mut usize, *mut crom_sample_info_t, *mut bool) -> i32,
     input: *mut crom_in_t,
 ) -> Option<(Vec<u8>, crom_sample_info_t)> {
-    let (mut data, mut len, mut info, mut available) = (null(), 0usize, crom_sample_info_t::default(), false);
+    let (mut data, mut len, mut info, mut available) = (
+        null(),
+        0usize,
+        crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
+        false,
+    );
     assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
     available.then(|| (unsafe { std::slice::from_raw_parts(data, len) }.to_vec(), info))
 }
@@ -101,12 +106,16 @@ fn set(out: *mut crom_out_t, bytes: &[u8]) -> u64 {
 
 #[test]
 fn versions_and_defaults() {
-    assert_eq!(crom_abi_version(), ABI_VERSION);
+    assert_eq!((crom_abi_major(), crom_abi_minor()), (ABI_MAJOR, ABI_MINOR));
     let header = include_str!("../include/crom/crom.h");
-    assert!(header.contains(&format!("#define CROM_ABI_VERSION {ABI_VERSION}u")), "header and library disagree");
-    let o = crom_options_default();
-    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, true, false));
-    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local, o.integrity), (0, false, 0, false, false));
+    assert!(
+        header.contains(&format!("#define CROM_ABI_MAJOR {ABI_MAJOR}u"))
+            && header.contains(&format!("#define CROM_ABI_MINOR {ABI_MINOR}u")),
+        "header and library disagree"
+    );
+    let o = options_default();
+    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, 1, 0));
+    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local, o.integrity), (0, 0, 0, 0, 0));
     assert_eq!(o.valid_for_ns, 0, "a message is good for ever unless its writer says");
 }
 
@@ -206,7 +215,7 @@ fn set_take_latest_and_drain() {
 fn a_message_is_good_for_what_its_writer_says() {
     let t = TestDir::new();
     let component = t.component("node");
-    let options = crom_options_t { valid_for_ns: 40_000_000, ..crom_options_default() };
+    let options = crom_options_t { valid_for_ns: 40_000_000, ..options_default() };
     let out = connect_out(component, "/cmd", Some(options));
     let input = connect_in(component, "/cmd");
     set(out, b"go");
@@ -221,7 +230,7 @@ fn a_message_is_good_for_what_its_writer_says() {
 fn writing_in_place() {
     let t = TestDir::new();
     let component = t.component("node");
-    let options = crom_options_t { capacity: 32, fixed: true, ..crom_options_default() };
+    let options = crom_options_t { capacity: 32, fixed: 1, ..options_default() };
     let out = connect_out(component, "/in_place", Some(options));
     let input = connect_in(component, "/in_place");
 
@@ -270,7 +279,7 @@ fn writing_in_place() {
 fn writing_in_place_into_an_elastic_output_grows_it() {
     let t = TestDir::new();
     let component = t.component("node");
-    let options = crom_options_t { capacity: 32, ..crom_options_default() };
+    let options = crom_options_t { capacity: 32, ..options_default() };
     let out = connect_out(component, "/elastic", Some(options));
     let input = connect_in(component, "/elastic");
     // Says how much it needs; fills only when the buffer is large enough.
@@ -371,8 +380,13 @@ fn null_pointers_are_errors_not_crashes() {
     let out = connect_out(component, "/t", None);
     let input = connect_in(component, "/t");
     let (name, ty, dir) = (c("x"), c(TYPE), t.c());
-    let (mut flag, mut seq, mut len, mut data, mut info) =
-        (true, 77u64, 5usize, null::<u8>(), crom_sample_info_t::default());
+    let (mut flag, mut seq, mut len, mut data, mut info) = (
+        true,
+        77u64,
+        5usize,
+        null::<u8>(),
+        crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
+    );
     let mut comp_out: *mut crom_component_t = null_mut();
     let mut in_out: *mut crom_in_t = null_mut();
     let mut out_out: *mut crom_out_t = null_mut();
@@ -526,11 +540,12 @@ fn bad_text_and_bad_values_are_refused() {
 
     // Options whose flags hold garbage (a C caller can leave anything in a bool).
     let mut raw = [0u8; std::mem::size_of::<crom_options_t>()];
-    let options = crom_options_default();
+    let options = options_default();
     unsafe {
         std::ptr::copy_nonoverlapping((&options as *const crom_options_t).cast::<u8>(), raw.as_mut_ptr(), raw.len())
     };
-    let flag_offset = std::mem::size_of::<usize>() + 8;
+    // After its size, the capacity, max_readers and depth.
+    let flag_offset = 2 * std::mem::size_of::<usize>() + 8;
     for garbage in [2u8, 0x80, 0xff] {
         for which in 0..3 {
             let mut bytes = raw;
@@ -543,8 +558,8 @@ fn bad_text_and_bad_values_are_refused() {
             assert_eq!(status, CROM_ERR_ARGUMENT, "flag {which} = {garbage}");
         }
         // And `fixed` and `integrity`, at the end.
-        let probe = crom_options_default();
-        let at = |field: *const bool| field as usize - std::ptr::addr_of!(probe) as usize;
+        let probe = options_default();
+        let at = |field: *const u8| field as usize - std::ptr::addr_of!(probe) as usize;
         for (name, offset) in [("fixed", at(&probe.fixed)), ("integrity", at(&probe.integrity))] {
             let mut bytes = raw;
             bytes[offset] = garbage;
@@ -576,7 +591,7 @@ fn bad_text_and_bad_values_are_refused() {
 fn type_clashes_and_full_topics() {
     let t = TestDir::new();
     let component = t.component("node");
-    let narrow = crom_options_t { max_readers: 1, capacity: 16, fixed: true, ..crom_options_default() };
+    let narrow = crom_options_t { max_readers: 1, capacity: 16, fixed: 1, ..options_default() };
     let out = connect_out(component, "/t", Some(narrow));
     let (topic, other_type) = (c("/t"), c("std_msgs/msg/Int32"));
     let mut input = null_mut();
@@ -674,9 +689,16 @@ fn the_newest_interface_has_its_line_in_the_formats_document() {
         .lines()
         .skip_while(|l| !l.starts_with("| ABI |"))
         .take_while(|l| l.starts_with('|'))
-        .filter_map(|l| l.strip_prefix("| ")?.split(' ').next()?.parse::<u32>().ok())
+        .filter_map(|l| {
+            let version = l.strip_prefix("| ")?.split(' ').next()?;
+            // The versions before 1.0 were one number.
+            match version.split_once('.') {
+                Some((major, minor)) => Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)),
+                None => Some((0, version.parse::<u32>().ok()?)),
+            }
+        })
         .max();
-    assert_eq!(newest, Some(ABI_VERSION), "docs/formats.md: the newest ABI is not {ABI_VERSION}");
+    assert_eq!(newest, Some((ABI_MAJOR, ABI_MINOR)), "docs/formats.md: the newest ABI is not {ABI_MAJOR}.{ABI_MINOR}");
 }
 
 #[test]
@@ -868,9 +890,9 @@ fn rates_and_throttles_are_the_cores() {
 #[test]
 fn schedules_are_built_and_checked_by_the_core() {
     unsafe {
-        let mut s = std::mem::zeroed::<crom_schedule_t>();
+        let mut s = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
         assert_eq!(crom_schedule_hz(200.0, &mut s), CROM_OK);
-        assert_eq!((s.period_ns, s.deadline_ns, s.max_cycles, s.handle_signals), (5_000_000, 0, 0, true));
+        assert_eq!((s.period_ns, s.deadline_ns, s.max_cycles, s.handle_signals), (5_000_000, 0, 0, 1));
         assert_eq!(crom_schedule_check(&s), CROM_OK);
         assert_eq!(crom_schedule_hz(1.0 / 86_400.0, &mut s), CROM_OK, "one cycle a day");
         assert_eq!(s.period_ns, 86_400_000_000_000);
@@ -887,7 +909,7 @@ fn schedules_are_built_and_checked_by_the_core() {
         assert_eq!(crom_schedule_check(null()), CROM_ERR_ARGUMENT);
         // Checked as a cycle would: reactions, and zeroes that are not "nothing declared".
         let good = {
-            let mut g = std::mem::zeroed::<crom_schedule_t>();
+            let mut g = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
             assert_eq!(crom_schedule_every(1_000_000, &mut g), CROM_OK);
             g
         };
@@ -1015,7 +1037,7 @@ fn time_has_one_set_of_rules_for_every_language() {
 #[test]
 fn fields_whose_zero_means_not_said_are_given_through_the_library() {
     // SAFETY: a schedule of zeroes is a valid one (no flag set).
-    let mut s: crom_schedule_t = unsafe { std::mem::zeroed() };
+    let mut s = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_schedule_every(10_000_000, &mut s) }, CROM_OK);
     // Each, more than zero, and the schedule still holds together.
     assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_DEADLINE, 8_000_000) }, CROM_OK);
@@ -1037,4 +1059,48 @@ fn fields_whose_zero_means_not_said_are_given_through_the_library() {
     assert_eq!(unsafe { crom_schedule_set(&mut s, 99, 1) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_schedule_set(null_mut(), CROM_SCHEDULE_DEADLINE, 1) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_schedule_check(&s) }, CROM_OK);
+}
+
+#[test]
+fn structs_are_read_and_written_no_further_than_their_size() {
+    // Aud-23: a program built against a later 1.x passes a longer struct, one built against
+    // an earlier one a shorter one; the library takes what it knows and writes no further.
+    #[repr(C)]
+    struct Longer {
+        options: crom_options_t,
+        later: [u64; 4],
+    }
+    let size = std::mem::size_of::<crom_options_t>();
+    // Written: no further than the size it says, and that size stays.
+    let mut longer =
+        Longer { options: crom_options_t { size: size + 32, ..options_default() }, later: [0xAAAA_AAAA_AAAA_AAAA; 4] };
+    assert_eq!(unsafe { crom_options_default(&mut longer.options) }, CROM_OK, "{}", last_error());
+    assert_eq!(
+        (longer.options.size, longer.options.max_readers, longer.later),
+        (size + 32, 64, [0xAAAA_AAAA_AAAA_AAAA; 4])
+    );
+    // Read: the fields this side knows, whatever comes after.
+    let dir = TestDir::new();
+    let component = dir.component("sized");
+    let (name, ty) = (c("/sized"), c(TYPE));
+    let mut output = null_mut();
+    longer.options.capacity = 256;
+    let status = unsafe { crom_connect_out(component, name.as_ptr(), ty.as_ptr(), &longer.options, &mut output) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    unsafe { crom_out_destroy(output) };
+    // Smaller than the struct of 1.0, or not set: refused, saying why.
+    for wrong in [0, 8, size - 1] {
+        let mut short = options_default();
+        short.size = wrong;
+        let mut output = null_mut();
+        let status = unsafe { crom_connect_out(component, name.as_ptr(), ty.as_ptr(), &short, &mut output) };
+        assert_eq!(status, CROM_ERR_ARGUMENT, "{wrong}");
+        assert!(last_error().contains("is its size set"), "{}", last_error());
+        assert!(output.is_null());
+        assert_eq!(unsafe { crom_options_default(&mut short) }, CROM_ERR_ARGUMENT);
+        assert_eq!(short.size, wrong, "a refused struct is left as it was");
+    }
+    unsafe { crom_component_destroy(component) };
+    // The versions: major.minor, as the header says.
+    assert_eq!((crom_abi_major(), crom_abi_minor()), (ABI_MAJOR, ABI_MINOR));
 }

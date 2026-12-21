@@ -2234,7 +2234,7 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
     kept = os.environ.get('CROM_ABI_LAYOUT_FILE', beside)
     with open(kept) as f:
         lines = f.read().split('\n')
-    assert lines[0] == f'abi {lib.ABI_VERSION}', 'crom_py is of another version of the C interface'
+    assert lines[0] == f'abi {lib.ABI_MAJOR}.{lib.ABI_MINOR}', 'crom_py is of another version of the C interface'
     sizes, offsets = {}, {}
     for line in filter(None, lines[1:]):
         name, a, b = line.split(' ')

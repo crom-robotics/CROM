@@ -69,7 +69,8 @@ package body Crom.Parameters is
       Description : constant String := Ada.Strings.Unbounded.To_String (Opt.Description);
       Said        : aliased Interfaces.C.char_array := To_C (Description, "the description of a parameter");
       C_Opt       : aliased constant Crom.C.Param_Options :=
-        (Description => (if Description = "" then System.Null_Address else Said'Address),
+        (Size        => Crom.C.Param_Options_Size,
+         Description => (if Description = "" then System.Null_Address else Said'Address),
          Read_Only   => Boolean'Pos (Opt.Read_Only),
          Has_Range   => Boolean'Pos (Opt.Has_Range),
          Required    => Boolean'Pos (Opt.Required),

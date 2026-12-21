@@ -66,6 +66,9 @@ fn phase(p: Phase) -> i32 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct crom_mode_status_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// The number of the last request.
     pub number: u64,
     /// The mode it asked for.
@@ -90,6 +93,9 @@ pub struct crom_mode_status_t {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct crom_mode_event_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// When, by the wall clock.
     pub wall_ns: i64,
     /// When, by the clock of the domain.
@@ -179,6 +185,7 @@ pub unsafe extern "C" fn crom_modes_status(
         if let Some(s) = said {
             let (missing, missing_count) = built.kept.keep_list(&s.missing)?;
             let made = crom_mode_status_t {
+                size: std::mem::size_of::<crom_mode_status_t>(),
                 number: s.number,
                 asked: built.kept.keep(&s.asked)?,
                 reached: built.kept.keep_maybe(s.reached.as_deref())?,
@@ -192,6 +199,7 @@ pub unsafe extern "C" fn crom_modes_status(
             built.status.push(made);
         } else {
             let made = crom_mode_status_t {
+                size: std::mem::size_of::<crom_mode_status_t>(),
                 number: 0,
                 asked: built.kept.keep("")?,
                 reached: std::ptr::null(),
@@ -232,6 +240,7 @@ pub unsafe extern "C" fn crom_modes_history(
         for e in &history {
             let (detail, detail_count) = built.kept.keep_list(&e.detail)?;
             let made = crom_mode_event_t {
+                size: std::mem::size_of::<crom_mode_event_t>(),
                 wall_ns: e.wall_ns,
                 domain_ns: e.domain_ns,
                 from: built.kept.keep_maybe(e.from.as_deref())?,

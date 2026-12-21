@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The layout of the C interface, written once (D-118 I): what a C compiler makes of every
-//! struct of `crom.h` is kept in `abi/layout.txt`, under its `CROM_ABI_VERSION`. The library
+//! struct of `crom.h` is kept in `abi/layout.txt`, under its `CROM_ABI_MAJOR`.`CROM_ABI_MINOR`. The library
 //! (here), Python and Ada compare their own structs with it: a field added, moved or of
 //! another size where one of them did not follow is a failed test, not corrupt memory.
 //! Changing a layout without a new version of the interface is refused too.
@@ -104,11 +104,43 @@ fn kept() -> PathBuf {
     manifest().join("abi/layout.txt")
 }
 
+// A kept layout: its version (major, minor) and, by struct, its size, its alignment and its
+// fields in order, with their offsets and sizes.
+type Fields = Vec<(String, usize, usize)>;
+struct Layout {
+    version: (u32, u32),
+    structs: std::collections::BTreeMap<String, (usize, usize, Fields)>,
+}
+
+fn parse_layout(text: &str) -> Layout {
+    let mut lines = text.lines();
+    let head = lines.next().unwrap_or_default().trim_start_matches("abi ");
+    let version = match head.split_once('.') {
+        Some((major, minor)) => (major.parse().unwrap_or(0), minor.parse().unwrap_or(0)),
+        // The versions before 1.0 were one number.
+        None => (0, head.parse().unwrap_or(0)),
+    };
+    let mut structs: std::collections::BTreeMap<String, (usize, usize, Fields)> = Default::default();
+    for line in lines {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [name, a, b] = parts[..] else { continue };
+        let (a, b) = (a.parse().unwrap_or(0), b.parse().unwrap_or(0));
+        match name.split_once('.') {
+            Some((t, field)) => structs.entry(t.to_string()).or_default().2.push((field.to_string(), a, b)),
+            None => {
+                let entry = structs.entry(name.to_string()).or_default();
+                (entry.0, entry.1) = (a, b);
+            }
+        }
+    }
+    Layout { version, structs }
+}
+
 #[test]
 fn the_layout_of_the_header_is_the_one_kept_under_its_version() {
     let found = structs(&header());
     assert!(found.len() >= 19, "{found:?}");
-    let layout = format!("abi {ABI_VERSION}\n{}", compiled_layout(&found));
+    let layout = format!("abi {ABI_MAJOR}.{ABI_MINOR}\n{}", compiled_layout(&found));
     if std::env::var("CROM_ABI_LAYOUT").as_deref() == Ok("write") {
         std::fs::write(kept(), &layout).unwrap();
     }
@@ -116,14 +148,62 @@ fn the_layout_of_the_header_is_the_one_kept_under_its_version() {
     if was == layout {
         return;
     }
-    let version_was = was.lines().next().unwrap_or_default();
+    let (was, now) = (parse_layout(&was), parse_layout(&layout));
     assert_ne!(
-        version_was,
-        format!("abi {ABI_VERSION}"),
-        "the layout of the C interface changed under the same version: raise CROM_ABI_VERSION (crom.h, \
-         crom-sys, crom_py, crom_ada) and write abi/layout.txt again with CROM_ABI_LAYOUT=write"
+        was.version, now.version,
+        "the layout of the C interface changed under the same version: raise CROM_ABI_MINOR (or, if it \
+         breaks what is there, CROM_ABI_MAJOR) in crom.h and crom-sys, and write abi/layout.txt again with \
+         CROM_ABI_LAYOUT=write"
     );
-    panic!("CROM_ABI_VERSION is new: write abi/layout.txt with CROM_ABI_LAYOUT=write");
+    // Within a major version (Aud-23), a struct keeps every field where it was; only one that
+    // starts with its size may grow, and only at its end.
+    if was.version.0 == now.version.0 && was.version.0 >= 1 {
+        for (name, (size, align, fields)) in &was.structs {
+            let Some((now_size, now_align, now_fields)) = now.structs.get(name) else {
+                panic!("{name} went away within major version {}", now.version.0)
+            };
+            assert_eq!(align, now_align, "{name}: its alignment changed");
+            assert!(now_fields.starts_with(fields), "{name}: a field moved or changed: {fields:?} -> {now_fields:?}");
+            if now_size != size {
+                assert!(
+                    fields.first().is_some_and(|f| f.0 == "size"),
+                    "{name} grew, and it does not start with its size"
+                );
+            }
+        }
+    }
+    panic!("the version of the C interface is new: write abi/layout.txt with CROM_ABI_LAYOUT=write");
+}
+
+#[test]
+fn the_structs_that_grow_start_with_their_size_and_the_others_are_fixed() {
+    // Aud-23: these start with `size_t size`; the others never grow, as each says.
+    let sized = [
+        "crom_options_t",
+        "crom_sample_info_t",
+        "crom_remote_port_t",
+        "crom_remote_component_t",
+        "crom_remote_change_t",
+        "crom_mode_status_t",
+        "crom_mode_event_t",
+        "crom_schedule_t",
+        "crom_tick_t",
+        "crom_run_report_t",
+        "crom_param_options_t",
+        "crom_cycle_view_t",
+        "crom_component_view_t",
+        "crom_topic_view_t",
+        "crom_stage_t",
+        "crom_guarded_stats_t",
+    ];
+    let now = parse_layout(&format!("abi 0\n{}", compiled_layout(&structs(&header()))));
+    for (name, (_, _, fields)) in &now.structs {
+        let starts_sized = fields.first().is_some_and(|f| f.0 == "size" && f.1 == 0);
+        assert_eq!(starts_sized, sized.contains(&name.as_str()), "{name}: {fields:?}");
+    }
+    for name in sized {
+        assert!(now.structs.contains_key(name), "{name} is not in the header");
+    }
 }
 
 #[test]

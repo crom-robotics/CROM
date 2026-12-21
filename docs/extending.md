@@ -57,7 +57,8 @@ the mailbox of its daemon) is an interface: it changes between versions without 
 ## Versions it can rely on
 
 - **The C interface:** a binding refuses a library of another version when it loads it
-  (`crom_abi_version()` against the `CROM_ABI_VERSION` it was built for), and says which.
+  (`crom_abi_major()`/`crom_abi_minor()` against the `CROM_ABI_MAJOR`/`CROM_ABI_MINOR` it was
+  built for: the same major, a minor no older), and says which.
   An extension in C checks the same.
 - **The answers:** every JSON answer has `"version"`, the version of its format (1). Read it,
   and refuse one you do not know instead of guessing: fields are only added within a

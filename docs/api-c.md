@@ -92,7 +92,21 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_cdr_text` | the one rule for the text of a CDR string, for the codecs of every language: UTF-8 without NUL, and its characters for bounds |
 | `crom_monotonic_ns`, `crom_cycle_trace` | a stretch of a step with a name, in the execution trace |
 | `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`, `crom_shutdown_clear` | starting and stopping a program as in ROS 2 (D-129): `crom_init(argc, argv)` takes SIGINT and SIGTERM (a second one ends the process) and gives `argv` to the components; `while (crom_ok())`; `crom_shutdown(reason)` asks for the stop and every wait of the library wakes; `crom_why` says what stopped it (a signal and its number, or the reason given), the first cause kept. A language with its own signal handlers (Python, Node) calls `crom_init` when the program asks, or around a call that waits |
-| `crom_options_default`, `crom_abi_version`, `crom_last_error` | |
+| `crom_options_default`, `crom_abi_major`, `crom_abi_minor`, `crom_last_error` | |
 
-The header documents each one. `CROM_ABI_VERSION` in the header must match
-`crom_abi_version()` in the library.
+The header documents each one. A program built for `CROM_ABI_MAJOR`.`CROM_ABI_MINOR` runs with a
+library of the same major and a minor no older (`crom_abi_major()`, `crom_abi_minor()`).
+
+### Structs that may grow
+
+A struct that may gain fields in 1.x starts with `size_t size`, the size the program was
+built with; the library reads and writes no more of it than that. Start one with its
+`CROM_..._INIT` macro (or set `size = sizeof(...)` yourself), and fill the options with
+`crom_options_default(&options)`. A list the library gives (mode events, cycle views,
+remote components) is stepped with `CROM_AT(list, i)`, by the size of its first element:
+
+```c
+crom_options_t options = CROM_OPTIONS_INIT;
+crom_options_default(&options);
+crom_schedule_t schedule = CROM_SCHEDULE_INIT;
+```

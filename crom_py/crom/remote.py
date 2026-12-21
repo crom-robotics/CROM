@@ -71,17 +71,17 @@ class Remapped:
 
 
 class _Port(ctypes.Structure):
-    _fields_ = [('kind', ctypes.c_char_p), ('declared', ctypes.c_char_p), ('current', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('kind', ctypes.c_char_p), ('declared', ctypes.c_char_p), ('current', ctypes.c_char_p),
                 ('ros_type', ctypes.c_char_p)]
 
 
 class _Component(ctypes.Structure):
-    _fields_ = [('node', ctypes.c_char_p), ('pid', ctypes.c_uint32), ('machine', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('node', ctypes.c_char_p), ('pid', ctypes.c_uint32), ('machine', ctypes.c_char_p),
                 ('ports', ctypes.POINTER(_Port)), ('port_count', ctypes.c_size_t)]
 
 
 class _Change(ctypes.Structure):
-    _fields_ = [('kind', ctypes.c_char_p), ('port', ctypes.c_char_p), ('before', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('kind', ctypes.c_char_p), ('port', ctypes.c_char_p), ('before', ctypes.c_char_p),
                 ('now', ctypes.c_char_p)]
 
 
@@ -98,7 +98,7 @@ def _answer(call, item):
     answer, items, count = ctypes.c_void_p(), ctypes.POINTER(item)(), ctypes.c_size_t()
     _lib.check(call(ctypes.byref(answer), ctypes.byref(items), ctypes.byref(count)))
     try:
-        return [items[i] for i in range(count.value)], answer
+        return [_lib.at(items, i) for i in range(count.value)], answer
     except BaseException:
         _lib.lib.crom_remote_free(answer)
         raise
@@ -119,7 +119,7 @@ def ports():
     try:
         return [Component(_text(c.node), c.pid,
                           tuple(Port(_text(p.kind) == 'out', _text(p.declared), _text(p.current), _text(p.ros_type),
-                                     _text(p.kind)) for p in (c.ports[j] for j in range(c.port_count))),
+                                     _text(p.kind)) for p in (_lib.at(c.ports, j) for j in range(c.port_count))),
                           _text(c.machine)) for c in found]
     finally:
         _lib.lib.crom_remote_free(answer)

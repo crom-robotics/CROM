@@ -38,7 +38,7 @@ PENDING, DONE, NOT_DONE = 0, 1, 2
 
 
 class _CycleView(ctypes.Structure):
-    _fields_ = [('name', ctypes.c_char_p), ('role', ctypes.c_char_p), ('period_ns', ctypes.c_int64),
+    _fields_ = [('size', ctypes.c_size_t), ('name', ctypes.c_char_p), ('role', ctypes.c_char_p), ('period_ns', ctypes.c_int64),
                 ('deadline_ns', ctypes.c_int64), ('cycle', ctypes.c_uint64), ('steps', ctypes.c_uint64),
                 ('held', ctypes.c_uint64), ('deadline_misses', ctypes.c_uint64), ('skipped', ctypes.c_uint64),
                 ('last_step_ns', ctypes.c_int64), ('max_step_ns', ctypes.c_int64), ('max_late_ns', ctypes.c_int64),
@@ -47,14 +47,14 @@ class _CycleView(ctypes.Structure):
 
 
 class _ComponentView(ctypes.Structure):
-    _fields_ = [('node', ctypes.c_char_p), ('state', ctypes.c_int32), ('cause', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('node', ctypes.c_char_p), ('state', ctypes.c_int32), ('cause', ctypes.c_char_p),
                 ('stuck_ns', ctypes.c_int64), ('pid', ctypes.c_uint32),
                 ('cycles', ctypes.POINTER(_CycleView)), ('cycle_count', ctypes.c_size_t)]
 
 
-class _TopicView(ctypes.Structure):
-    _fields_ = [('writers', ctypes.c_uint32), ('hz', ctypes.c_double), ('age_ns', ctypes.c_int64),
-                ('size', ctypes.c_int64), ('memory', ctypes.c_uint64), ('lag', ctypes.c_int64)]
+class _TopicView(_lib.Sized):
+    _fields_ = [('size', ctypes.c_size_t), ('writers', ctypes.c_uint32), ('hz', ctypes.c_double),
+                ('age_ns', ctypes.c_int64), ('message_size', ctypes.c_int64), ('memory', ctypes.c_uint64), ('lag', ctypes.c_int64)]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -132,7 +132,7 @@ def observe(component, node):
                             c.held, c.deadline_misses, c.skipped, c.last_step_ns / 1e9, c.max_step_ns / 1e9,
                             c.max_late_ns / 1e9, c.rt_priority, c.lock_waits, c.lock_max_wait_ns / 1e9,
                             c.lock_max_hold_ns / 1e9)
-                  for c in (v.cycles[i] for i in range(v.cycle_count))]
+                  for c in (_lib.at(v.cycles, i) for i in range(v.cycle_count))]
         return ComponentView(_text(v.node), _STATES.get(v.state), _text(v.cause),
                              None if v.stuck_ns < 0 else v.stuck_ns / 1e9, v.pid, cycles)
     finally:
@@ -155,7 +155,7 @@ class TopicWatch:
         v = _TopicView()
         _lib.check(_lib.lib.crom_topic_watch_look(self._pointer, ctypes.byref(v)))
         return TopicView(v.writers, None if v.hz < 0 else v.hz, None if v.age_ns < 0 else v.age_ns / 1e9,
-                         None if v.size < 0 else v.size, v.memory, None if v.lag < 0 else v.lag)
+                         None if v.message_size < 0 else v.message_size, v.memory, None if v.lag < 0 else v.lag)
 
 
 class SystemWatch:

@@ -19,8 +19,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CromError, Status } from '@crom/types';
 
-/** The version of the C interface this package was written for. */
-export const ABI_VERSION = 30;
+/** The version of the C interface this package was written for (Aud-23): it runs with a
+ * library of the same major version and this minor or a later one. */
+export const ABI_MAJOR = 1;
+export const ABI_MINOR = 0;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');
@@ -41,18 +43,36 @@ function where(): string {
 
 export const lib = koffi.load(where());
 
-const abiVersion = lib.func('uint32_t crom_abi_version(void)');
+const abiMajor = lib.func('uint32_t crom_abi_major(void)');
+const abiMinor = lib.func('uint32_t crom_abi_minor(void)');
 export const lastError = lib.func('const char * crom_last_error(void)');
 export const stringFree = lib.func('void crom_string_free(void *)');
 
 {
-  const found = abiVersion();
-  if (found !== ABI_VERSION) {
+  const [major, minor] = [abiMajor() as number, abiMinor() as number];
+  if (major !== ABI_MAJOR || minor < ABI_MINOR) {
     throw new CromError(
       Status.Internal,
-      `libcrom_c implements interface ${found}, but this package was written for interface ${ABI_VERSION}`,
+      `libcrom_c implements interface ${major}.${minor}, but this package was written for interface ${ABI_MAJOR}.${ABI_MINOR}`,
     );
   }
+}
+
+/** @internal A struct of the C interface that starts with its size (Aud-23), as this package
+ * knows it: what it hands to the library, so that no more of it is read or written. */
+export function sized(type: unknown): Record<string, unknown> {
+  return { size: koffi.sizeof(type as never) };
+}
+
+/** @internal A list the library gives: stepped by the size of its first (Aud-23), which may
+ * be larger than the struct this package knows. */
+export function decodeList(pointer: unknown, type: unknown, count: number): Record<string, unknown>[] {
+  if (count === 0 || !pointer) return [];
+  const first = koffi.decode(pointer, type as never) as Record<string, unknown>;
+  const step = Number(first['size']);
+  const all = [first];
+  for (let i = 1; i < count; i++) all.push(koffi.decode(pointer, i * step, type as never) as Record<string, unknown>);
+  return all;
 }
 
 /** Turns a failed call of the C interface into a CromError. */

@@ -36,7 +36,8 @@ package body Crom.Activities is
    end To_Duration;
 
    function To_C (S : Schedule) return Crom.C.Schedule is
-     (Period_Ns      => To_Ns (S.Period),
+     (Size           => Crom.C.Schedule_Size,
+      Period_Ns      => To_Ns (S.Period),
       Deadline_Ns    => To_Ns (S.Deadline),
       Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
       Handle_Signals => Boolean'Pos (S.Handle_Signals),
@@ -143,7 +144,8 @@ package body Crom.Activities is
    end On_Transition_C;
 
    function Stage_Of (K : not null access Code; Ports : Port_Set) return Crom.C.Stage is
-     (Component   => System.Null_Address,
+     (Size        => Crom.C.Stage_Size,
+      Component   => System.Null_Address,
       Cycle       => System.Null_Address,
       Period_Ns   => 0,
       Deadline_Ns => 0,
@@ -282,9 +284,9 @@ package body Crom.Activities is
    function Length (Q : Sequence) return Natural is (Q.Count);
 
    procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
-      Total  : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0, 0);
+      Total  : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (0, 0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0));
       Status : Interfaces.C.int;
    begin
       if Q.Handle = System.Null_Address then
@@ -342,7 +344,7 @@ package body Crom.Activities is
         (others => System.Null_Address);
       Count            : constant Natural := Report_Count (Activities, Loops);
       Each             : array (1 .. Natural'Max (Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (0, 0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0));
       Driver           : aliased Code;
       Status           : Interfaces.C.int;
    begin

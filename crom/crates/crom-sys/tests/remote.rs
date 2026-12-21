@@ -131,7 +131,7 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
         let port = port;
         while !s.load(Ordering::SeqCst) {
             let (mut data, mut len, mut available) = (null(), 0usize, false);
-            let mut info = crom_sample_info_t::default();
+            let mut info = crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() };
             unsafe { crom_in_take(port.0, &mut data, &mut len, &mut info, &mut available) };
             std::thread::sleep(std::time::Duration::from_millis(1));
         }

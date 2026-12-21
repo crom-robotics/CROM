@@ -28,6 +28,7 @@ const CParamValue = koffi.struct('crom_param_value_t', {
   count: 'size_t',
 });
 const CParamOptions = koffi.struct('crom_param_options_t', {
+  size: 'size_t',
   description: 'const char *',
   read_only: 'uint8_t',
   has_range: 'uint8_t',
@@ -227,6 +228,7 @@ export class Param {
       value = value.map((x) => BigInt(x as number));
     }
     const opts: Record<string, unknown> = {
+      size: koffi.sizeof(CParamOptions),
       description: options.description ?? '',
       read_only: options.readOnly ? 1 : 0,
       required: options.required ? 1 : 0,

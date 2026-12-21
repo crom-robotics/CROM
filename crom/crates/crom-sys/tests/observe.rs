@@ -129,7 +129,7 @@ fn other_components_and_topics_are_seen_and_asked_from_c() {
     // Its topic, without subscribing: no rate at the first look, about 50 Hz later.
     let (topic, mut watch) = (c("/speed"), null_mut());
     assert_eq!(unsafe { crom_topic_watch_create(me, topic.as_ptr(), &mut watch) }, CROM_OK, "{}", last_error());
-    let mut v = crom_topic_view_t::default();
+    let mut v = crom_topic_view_t { size: std::mem::size_of::<crom_topic_view_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_topic_watch_look(watch, &mut v) }, CROM_OK);
     assert_eq!((v.writers, v.hz), (1, -1.0));
     std::thread::sleep(Duration::from_millis(400));

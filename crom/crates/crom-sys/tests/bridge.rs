@@ -30,14 +30,14 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     let (name, d) = (c("node"), c(&dir));
     let mut component = null_mut();
     assert_eq!(unsafe { crom_component_create_in(name.as_ptr(), null(), 5, d.as_ptr(), &mut component) }, CROM_OK);
-    let mut schedule = crom_schedule_t::default();
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_schedule_every(10_000_000, &mut schedule) }, CROM_OK);
-    schedule.handle_signals = false;
+    schedule.handle_signals = 0;
     let mut cycle = null_mut();
     assert_eq!(unsafe { crom_cycle_create(component, &schedule, &mut cycle) }, CROM_OK);
     let mut bridge = null_mut();
     assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
-    let mut tick = crom_tick_t::default();
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
     for n in 1..=5 {
         assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick, null_mut()) }, CROM_OK);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, n));
@@ -72,7 +72,7 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     let mut other = null_mut();
     assert_eq!(unsafe { crom_bridge_start(null_mut(), null(), 0, &mut other) }, CROM_ERR_ARGUMENT);
     assert!(other.is_null());
-    let mut report = crom_run_report_t::default();
+    let mut report = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
     unsafe { crom_bridge_destroy(bridge, &mut report) };
     assert!(report.steps >= 5, "{report:?}");
     unsafe {

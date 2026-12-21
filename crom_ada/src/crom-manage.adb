@@ -42,10 +42,10 @@ package body Crom.Manage is
       declare
          V : Crom.C.Component_View
            with Import, Address => View;
-         type Cycle_Array is array (1 .. Integer (V.Cycle_Count)) of Crom.C.Cycle_View
+         type Cycle_Array is array (Positive range <>) of Crom.C.Cycle_View
            with Convention => C;
-         Cycles : Cycle_Array
-           with Import, Address => V.Cycles;
+         function Cycle_List is new Crom.C.Listed (Crom.C.Cycle_View, Cycle_Array);
+         Cycles : constant Cycle_Array := Cycle_List (V.Cycles, Natural (V.Cycle_Count));
          Result : Component_View;
       begin
          Result.Node := Text (V.Node);
@@ -82,7 +82,7 @@ package body Crom.Manage is
    end Create;
 
    function Look (W : in out Topic_Watch) return Topic_View is
-      V : aliased Crom.C.Topic_View := (0, 0.0, 0, 0, 0, 0);
+      V : aliased Crom.C.Topic_View := (Crom.C.Topic_View_Size, 0, 0.0, 0, 0, 0, 0);
    begin
       if W.Handle = System.Null_Address then
          raise Argument_Error with "this topic watch was not created";
@@ -92,7 +92,8 @@ package body Crom.Manage is
         (Writers => Natural (V.Writers), Has_Hz => Long_Float (V.Hz) >= 0.0,
          Hz      => Long_Float'Max (Long_Float (V.Hz), 0.0), Has_Age => V.Age_Ns >= 0,
          Age     => (if V.Age_Ns >= 0 then Span (V.Age_Ns) else 0.0),
-         Size    => (if V.Size >= 0 then Integer (Interfaces.Integer_64'Min (V.Size, Interfaces.Integer_64 (Integer'Last)))
+         Size    => (if V.Message_Size >= 0
+                     then Integer (Interfaces.Integer_64'Min (V.Message_Size, Interfaces.Integer_64 (Integer'Last)))
                      else -1),
          Memory  => V.Memory);
    end Look;

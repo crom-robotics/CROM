@@ -87,7 +87,7 @@ package body Crom.Activities.Guarded_States is
    end To_Duration;
 
    function Statistics (G : Guarded) return Stats is
-      S : aliased Crom.C.Guarded_Stats := (0, 0, 0, 0);
+      S : aliased Crom.C.Guarded_Stats := (Crom.C.Guarded_Stats_Size, 0, 0, 0, 0);
    begin
       if G.Handle = System.Null_Address then
          raise Argument_Error with "this guarded state was not created";

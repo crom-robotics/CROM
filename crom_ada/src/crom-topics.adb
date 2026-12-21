@@ -164,7 +164,7 @@ package body Crom.Topics is
    procedure Take (I : in out Input) is
       Data      : aliased System.Address := System.Null_Address;
       Len       : aliased Interfaces.C.size_t := 0;
-      Info      : aliased Crom.C.Sample_Info := (0, 0, 0);
+      Info      : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0);
       Available : aliased Interfaces.C.unsigned_char := 0;
    begin
       Check

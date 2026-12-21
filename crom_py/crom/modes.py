@@ -82,14 +82,14 @@ class ModeOutcome:
 
 
 class _Status(ctypes.Structure):
-    _fields_ = [('number', ctypes.c_uint64), ('asked', ctypes.c_char_p), ('reached', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('number', ctypes.c_uint64), ('asked', ctypes.c_char_p), ('reached', ctypes.c_char_p),
                 ('phase', ctypes.c_int32), ('cause', ctypes.c_char_p),
                 ('missing', ctypes.POINTER(ctypes.c_char_p)), ('missing_count', ctypes.c_size_t),
                 ('names', ctypes.POINTER(ctypes.c_char_p)), ('name_count', ctypes.c_size_t)]
 
 
 class _Event(ctypes.Structure):
-    _fields_ = [('wall_ns', ctypes.c_int64), ('domain_ns', ctypes.c_int64), ('from_mode', ctypes.c_char_p),
+    _fields_ = [('size', ctypes.c_size_t), ('wall_ns', ctypes.c_int64), ('domain_ns', ctypes.c_int64), ('from_mode', ctypes.c_char_p),
                 ('to', ctypes.c_char_p), ('cause', ctypes.c_char_p), ('phase', ctypes.c_int32),
                 ('took_ns', ctypes.c_int64), ('detail', ctypes.POINTER(ctypes.c_char_p)),
                 ('detail_count', ctypes.c_size_t)]
@@ -157,7 +157,7 @@ class Modes:
         try:
             return [ModeEvent(e.wall_ns, e.domain_ns, _text(e.from_mode), _text(e.to), _text(e.cause),
                           _PHASES[e.phase], e.took_ns / 1e9, _list(e.detail, e.detail_count))
-                    for e in (events[i] for i in range(count.value))]
+                    for e in (_lib.at(events, i) for i in range(count.value))]
         finally:
             _lib.lib.crom_modes_answer_free(answer)
 

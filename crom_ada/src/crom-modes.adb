@@ -26,6 +26,7 @@ package body Crom.Modes is
 
    type Chars_Array is array (Positive range <>) of Interfaces.C.Strings.chars_ptr with Convention => C;
    type Event_Array is array (Positive range <>) of Crom.C.Mode_Event with Convention => C;
+   function Event_List is new Crom.C.Listed (Crom.C.Mode_Event, Event_Array);
 
    function Text (P : Interfaces.C.Strings.chars_ptr) return Unbounded_String is
      (if P = Interfaces.C.Strings.Null_Ptr then Null_Unbounded_String
@@ -127,7 +128,7 @@ package body Crom.Modes is
                                             Count'Access)));
       if Count > 0 then
          declare
-            Items : constant Event_Array (1 .. Natural (Count)) with Import, Address => Events;
+            Items : constant Event_Array := Event_List (Events, Natural (Count));
          begin
             for E of Items loop
                Result.Append

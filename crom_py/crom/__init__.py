@@ -51,7 +51,8 @@ _REMAP_AT_ONCE = -1
 _SCHEDULE_DEADLINE, _SCHEDULE_BUDGET, _SCHEDULE_MAX_CYCLES = 1, 2, 3
 _SCHEDULE_STUCK_WARN, _SCHEDULE_STUCK_EXIT = 4, 5
 # The defaults of a connection are the core's, read once (D-118): never written here again.
-_DEFAULTS = _lib.lib.crom_options_default()
+_DEFAULTS = _lib.COptions()
+_lib.check(_lib.lib.crom_options_default(ctypes.byref(_DEFAULTS)))
 
 __all__ = [
     'BytesView',
@@ -2915,7 +2916,7 @@ class Sequence:
             pointer = self._loop(name, schedule, runner)
             try:
                 whole = _lib.CRunReport()
-                each = (_lib.CRunReport * max(len(self._stages), 1))()
+                each = _lib.sized_array(_lib.CRunReport, max(len(self._stages), 1))
                 status = _lib.lib.crom_loop_run(pointer, ctypes.byref(whole), each, len(self._stages))
             finally:
                 _lib.lib.crom_loop_destroy(pointer)
@@ -3139,7 +3140,7 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
         for looped in loops:
             made_loops.append(looped._stages._loop(looped._name, looped._schedule, runner))
         room = len(activities) + sum(1 + len(looped) for looped in loops)
-        reports = (_lib.CRunReport * max(room, 1))()
+        reports = _lib.sized_array(_lib.CRunReport, max(room, 1))
         status = _lib.lib.crom_run(
             None if component is None else component._get(), _STATES[start], runner.transition(on_transition), None,
             (ctypes.c_void_p * max(len(made_activities), 1))(*made_activities), len(made_activities),

@@ -16,9 +16,10 @@
 // also in a step; how it went, looked at in later steps or waited for away from Node.
 
 import { CromError, Status } from '@crom/types';
-import { check, koffi, lib, taken, text, toldError } from './lib.ts';
+import { check, decodeList, koffi, lib, taken, text, toldError } from './lib.ts';
 
 const CStatus = koffi.struct('crom_mode_status_t', {
+  size: 'size_t',
   number: 'uint64_t',
   asked: 'const char *',
   reached: 'const char *',
@@ -30,6 +31,7 @@ const CStatus = koffi.struct('crom_mode_status_t', {
   name_count: 'size_t',
 });
 const CEvent = koffi.struct('crom_mode_event_t', {
+  size: 'size_t',
   wall_ns: 'int64_t',
   domain_ns: 'int64_t',
   from: 'const char *',
@@ -231,7 +233,7 @@ export class Modes {
     try {
       check(modesHistory(this.open(), last, answer, events, count));
       const n = Number(count[0]);
-      const list = n === 0 || !events[0] ? [] : (koffi.decode(events[0], CEvent, n) as Record<string, unknown>[]);
+      const list = decodeList(events[0], CEvent, n);
       return list.map((e) => ({
         wallNs: BigInt(e['wall_ns'] as number | bigint),
         domainNs: BigInt(e['domain_ns'] as number | bigint),

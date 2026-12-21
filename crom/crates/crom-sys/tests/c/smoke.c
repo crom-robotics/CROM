@@ -71,10 +71,13 @@ int main(int argc, char ** argv)
   if (argc != 2) {
     return 2;
   }
-  CHECK(crom_abi_version() == CROM_ABI_VERSION);
+  CHECK(crom_abi_major() == CROM_ABI_MAJOR);
+  (void)crom_abi_minor();
   CHECK(strcmp(crom_last_error(), "") == 0);
 
-  crom_options_t options = crom_options_default();
+  crom_options_t options = CROM_OPTIONS_INIT;
+  CHECK(crom_options_default(&options) == CROM_OK);
+  CHECK(options.size == sizeof options);
   CHECK(options.capacity == 0 && options.max_readers == 64 && options.depth == 10);
   CHECK(options.wait_free_readers == 0 && !options.fixed && !options.integrity);
   CHECK(options.reliable && !options.transient_local);
@@ -97,7 +100,10 @@ int main(int argc, char ** argv)
   bool flag = true;
   const uint8_t * data = (const uint8_t *)"untouched";
   size_t len = 99;
-  crom_sample_info_t info = {7, 7, 7};
+  crom_sample_info_t info = CROM_SAMPLE_INFO_INIT;
+  info.seq = 7;
+  info.stamp_ns = 7;
+  info.writer = 7;
   CHECK(crom_in_updated(in, &flag) == CROM_OK && !flag);
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && !flag && data == NULL && len == 0);
   CHECK(!crom_in_has_writer(in) && crom_in_writers(in) == 0);
@@ -136,10 +142,14 @@ int main(int argc, char ** argv)
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && info.seq == 3);
 
   /* Three cycles at 1 kHz on a picture of the input. */
-  crom_schedule_t schedule = {1000000, 0, 3, false, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0, 0, 0, CROM_STUCK_WARN, CROM_MISS_WARN, 0};
+  /* Its size set, the rest zero (what a zero says: not said), then what it asks. */
+  crom_schedule_t schedule = CROM_SCHEDULE_INIT;
+  CHECK(crom_schedule_every(1000000, &schedule) == CROM_OK);
+  schedule.max_cycles = 3;
+  schedule.handle_signals = false;
   crom_cycle_t * cycle = NULL;
-  crom_tick_t tick;
-  crom_run_report_t report;
+  crom_tick_t tick = CROM_TICK_INIT;
+  crom_run_report_t report = CROM_RUN_REPORT_INIT;
   uint64_t steps = 0;
   CHECK(crom_cycle_create(component, &schedule, &cycle) == CROM_OK && cycle != NULL);
   CHECK(crom_out_set(out, (const uint8_t *)"cycle", 5, NULL) == CROM_OK);

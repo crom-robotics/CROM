@@ -19,7 +19,8 @@ import enum
 import math
 import os
 
-ABI_VERSION = 30
+# The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
+ABI_MAJOR, ABI_MINOR = 1, 0
 
 
 class Status(enum.IntEnum):
@@ -51,8 +52,33 @@ class Error(Exception):
         self.status = Status(status)
 
 
-class COptions(ctypes.Structure):
+class Sized(ctypes.Structure):
+    """A struct of the C interface that starts with its size (Aud-23): set when it is made,
+    so that the library reads and writes no more of it than this module knows."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.size = ctypes.sizeof(self)
+
+
+def sized_array(cls, count):
+    """`count` structs of `cls` for the library to write, each with its size set."""
+    array = (cls * count)()
+    for item in array:
+        item.size = ctypes.sizeof(cls)
+    return array
+
+
+def at(pointer, i):
+    """The `i`-th of a list the library gives: stepped by the size of its first (Aud-23),
+    which may be larger than the struct this module knows."""
+    first = pointer[0]
+    return type(first).from_address(ctypes.addressof(first) + i * first.size)
+
+
+class COptions(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('capacity', ctypes.c_size_t),
         ('max_readers', ctypes.c_uint32),
         ('depth', ctypes.c_uint32),
@@ -67,8 +93,9 @@ class COptions(ctypes.Structure):
     ]
 
 
-class CSampleInfo(ctypes.Structure):
+class CSampleInfo(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('seq', ctypes.c_uint64),
         ('stamp_ns', ctypes.c_int64),
         ('writer', ctypes.c_uint64),
@@ -79,8 +106,9 @@ class CGoalId(ctypes.Structure):
     _fields_ = [('bytes', ctypes.c_uint8 * 16)]
 
 
-class CSchedule(ctypes.Structure):
+class CSchedule(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('period_ns', ctypes.c_int64),
         ('deadline_ns', ctypes.c_int64),
         ('max_cycles', ctypes.c_uint64),
@@ -103,8 +131,9 @@ class CSchedule(ctypes.Structure):
     ]
 
 
-class CTick(ctypes.Structure):
+class CTick(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('kind', ctypes.c_int32),
         ('stop', ctypes.c_int32),
         ('cycle', ctypes.c_uint64),
@@ -115,8 +144,9 @@ class CTick(ctypes.Structure):
     ]
 
 
-class CRunReport(ctypes.Structure):
+class CRunReport(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('stop', ctypes.c_int32),
         ('steps', ctypes.c_uint64),
         ('held', ctypes.c_uint64),
@@ -164,10 +194,11 @@ class CStampedTransform(ctypes.Structure):
         ('transform', CTransform), ('stamp_ns', ctypes.c_int64), ('extrapolated', ctypes.c_bool)]
 
 
-class CParamOptions(ctypes.Structure):
+class CParamOptions(Sized):
     """crom_param_options_t."""
 
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('description', ctypes.c_char_p),
         ('read_only', ctypes.c_uint8),
         ('has_range', ctypes.c_uint8),
@@ -200,8 +231,9 @@ class CPort(ctypes.Structure):
     _fields_ = [('kind', ctypes.c_int32), ('handle', ctypes.c_void_p)]
 
 
-class CStage(ctypes.Structure):
+class CStage(Sized):
     _fields_ = [
+        ('size', ctypes.c_size_t),
         ('component', ctypes.c_void_p),
         ('cycle', ctypes.c_char_p),
         ('period_ns', ctypes.c_int64),
@@ -238,8 +270,9 @@ def _declare(lib):
     void_p, char_p, size_t = c.c_void_p, c.c_char_p, c.c_size_t
     out_ptr = c.POINTER(void_p)
     signatures = {
-        'crom_abi_version': (c.c_uint32, []),
-        'crom_options_default': (COptions, []),
+        'crom_abi_major': (c.c_uint32, []),
+        'crom_abi_minor': (c.c_uint32, []),
+        'crom_options_default': (c.c_int, [c.POINTER(COptions)]),
         'crom_last_error': (char_p, []),
         'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
         'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
@@ -500,10 +533,10 @@ def _declare(lib):
 
 lib = _load()
 _declare(lib)
-if lib.crom_abi_version() != ABI_VERSION:
+if lib.crom_abi_major() != ABI_MAJOR or lib.crom_abi_minor() < ABI_MINOR:
     raise ImportError(
-        f'the CROM library implements interface {lib.crom_abi_version()}, '
-        f'but this module was written for interface {ABI_VERSION}')
+        f'the CROM library implements interface {lib.crom_abi_major()}.{lib.crom_abi_minor()}, '
+        f'but this module was written for interface {ABI_MAJOR}.{ABI_MINOR}')
 
 
 def fail_transition(error):

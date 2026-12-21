@@ -97,6 +97,7 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
     // An activity of the process, run from another thread; it starts unconfigured.
     let book = Box::leak(Box::new(Book::default()));
     let stage = crom_stage_t {
+        size: std::mem::size_of::<crom_stage_t>(),
         component: null_mut(),
         cycle: null(),
         period_ns: 0,
@@ -108,16 +109,16 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
         transition: None,
         user: book as *const Book as *mut c_void,
     };
-    let mut schedule = crom_schedule_t::default();
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_schedule_every(5_000_000, &mut schedule) }, CROM_OK);
-    schedule.handle_signals = false;
+    schedule.handle_signals = 0;
     let (name, mut activity) = (c("tick"), null_mut());
     let status = unsafe { crom_activity_create(null_mut(), name.as_ptr(), &schedule, &stage, &mut activity) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     let user = book as *const Book as usize;
     let given = activity as usize;
     let running = std::thread::spawn(move || {
-        let mut report = crom_run_report_t::default();
+        let mut report = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
         let status = unsafe {
             crom_run(
                 null_mut(),

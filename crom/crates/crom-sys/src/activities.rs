@@ -19,7 +19,7 @@
 
 use crate::{
     argument, bytes, crom_component_t, crom_in_t, crom_out_t, crom_run_report_t, crom_status_t, crom_tick_t, guard,
-    handle, maybe_text, out, put_maybe, schedule_of, shared, stop_code, text, Fail, Out, OutArray, TfList, CROM_OK,
+    handle, maybe_text, out, put_maybe, schedule_of, shared, stop_code, text, Fail, Out, TfList, CROM_OK,
     CROM_TICK_STEP,
 };
 use crom::{
@@ -43,7 +43,8 @@ pub const CROM_PORT_MAILBOX_RECEIVER: i32 = 5;
 /// A sender to a mailbox (a `crom_mailbox_sender_t`).
 pub const CROM_PORT_MAILBOX_SENDER: i32 = 6;
 
-/// A port given to a stage or an activity: what it is, and its handle.
+/// A port given to a stage or an activity: what it is, and its handle. Fixed: it never grows
+/// (a new kind of port is a new `kind`), so lists of them need no element size (Aud-23).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_port_t {
@@ -68,6 +69,8 @@ pub type crom_transition_fn = unsafe extern "C" fn(user: *mut c_void, transition
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_stage_t {
+    /// Its size in bytes, as whoever made it knows it (Aud-23): `CROM_STAGE_INIT` sets it.
+    pub size: usize,
     /// Whose cycles they are (a loop); ignored for an activity.
     pub component: *mut crom_component_t,
     /// Not its main cycles but others with this name (a loop); NULL for the main ones.
@@ -162,6 +165,7 @@ unsafe impl Send for Code {}
 impl Code {
     fn step(&self, label: &str, ctx: &Ctx<'_>) -> Result<(), Error> {
         let tick = crom_tick_t {
+            size: std::mem::size_of::<crom_tick_t>(),
             kind: CROM_TICK_STEP,
             stop: 0,
             cycle: ctx.number(),
@@ -226,9 +230,26 @@ unsafe fn port_list(ports: *const crom_port_t, count: usize) -> Result<Vec<RawPo
         .collect()
 }
 
+// What a stage asks for when its caller does not know a field: nothing at all.
+pub(crate) fn stage_base() -> crom_stage_t {
+    crom_stage_t {
+        size: std::mem::size_of::<crom_stage_t>(),
+        component: std::ptr::null_mut(),
+        cycle: std::ptr::null(),
+        period_ns: 0,
+        deadline_ns: 0,
+        start_state: 0,
+        ports: std::ptr::null(),
+        port_count: 0,
+        step: None,
+        transition: None,
+        user: std::ptr::null_mut(),
+    }
+}
+
 // What a stage gives, checked: its handles, texts and ports.
 struct Stage<'a> {
-    given: &'a crom_stage_t,
+    given: crom_stage_t,
     component: Option<&'a crom_component_t>,
     cycle: Option<&'a str>,
     step: crom_step_fn,
@@ -241,7 +262,10 @@ unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_loop: bool) -> Result<Stag
     // SAFETY: a non-null stage is readable, its component a handle made by this library, its
     // cycle a NUL-terminated text and its ports `port_count` of them, as the header requires.
     unsafe {
-        let given = shared(stage, "stage")?;
+        if stage.is_null() {
+            return Err(argument("stage is null"));
+        }
+        let given = crate::sized::read(stage).map_err(|e| argument(&format!("stage: {e}")))?;
         let (component, cycle) = if in_loop {
             (Some(shared(given.component, "stage: component")?), maybe_text(given.cycle, "stage: cycle")?)
         } else {
@@ -347,13 +371,19 @@ pub unsafe extern "C" fn crom_loop_run(
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library, a writable `whole` if
         // not null and `stage_count` writable reports at `stages` if not null.
-        let (looped, whole, mut stages) =
-            unsafe { (handle(looped, "loop")?, Out::new(whole), OutArray::new(stages, stage_count)) };
+        let (looped, whole, stages) = unsafe {
+            (handle(looped, "loop")?, crate::sized::Out::new(whole), crate::sized::OutList::new(stages, stage_count))
+        };
+        let mut stages = stages.map_err(|e| argument(&format!("stages: {e}")))?;
         let inner = looped.inner.take().ok_or_else(|| argument("the loop already ran"))?;
         let report = inner.run_alone()?;
-        put_maybe(whole, report_c(&report.whole));
+        if let Some(mut whole) = whole {
+            whole.put(&report_c(&report.whole)).map_err(|e| argument(&format!("whole: {e}")))?;
+        }
         for (i, (_, stage)) in report.stages.iter().enumerate().take(stage_count) {
-            stages.put(i, report_c(stage));
+            if let Some(stages) = stages.as_mut() {
+                stages.put(i, &report_c(stage));
+            }
         }
         Ok(())
     })
@@ -440,7 +470,7 @@ pub unsafe extern "C" fn crom_run(
         // SAFETY: the header's contract: handles made by this library, `activity_count` and
         // `loop_count` of them in the lists, and `report_count` writable reports at `reports`
         // if not null.
-        let (component, start, taken_activities, taken_loops, mut reports) = unsafe {
+        let (component, start, taken_activities, taken_loops, reports) = unsafe {
             let component = if component.is_null() { crate::process()? } else { shared(component, "component")? };
             let start = start?.unwrap_or(State::Active);
             let (activity_list, loop_list) = (handles(activities, activity_count)?, handles(loops, loop_count)?);
@@ -452,8 +482,9 @@ pub unsafe extern "C" fn crom_run(
                 .iter()
                 .map(|p| handle(*p, "loop")?.inner.take().ok_or_else(|| argument("a loop already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
-            (component, start, taken_activities, taken_loops, OutArray::new(reports, report_count))
+            (component, start, taken_activities, taken_loops, crate::sized::OutList::new(reports, report_count))
         };
+        let mut reports = reports.map_err(|e| argument(&format!("reports: {e}")))?;
         if taken_activities.is_empty() && taken_loops.is_empty() {
             return Err(argument("a run needs at least one activity or loop"));
         }
@@ -475,7 +506,9 @@ pub unsafe extern "C" fn crom_run(
             .iter()
             .chain(done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
         for (i, report) in all.enumerate().take(report_count) {
-            reports.put(i, report_c(report));
+            if let Some(reports) = reports.as_mut() {
+                reports.put(i, &report_c(report));
+            }
         }
         Ok(())
     })
@@ -505,6 +538,7 @@ unsafe fn handles<'a, T>(list: *const *mut T, count: usize) -> Result<&'a [*mut 
 pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
     let ns = |d: Duration| crom::Duration::from(d).nanoseconds();
     crom_run_report_t {
+        size: std::mem::size_of::<crom_run_report_t>(),
         stop: stop_code(r.stop),
         steps: r.steps,
         held: r.held,
@@ -607,6 +641,9 @@ pub struct crom_guarded_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct crom_guarded_stats_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Times it was used.
     pub uses: u64,
     /// How many of them found it held by another and waited.
@@ -689,15 +726,20 @@ pub unsafe extern "C" fn crom_guarded_stats(
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `stats`.
-        let (guarded, mut stats) = unsafe { (shared(guarded, "guarded")?, out(stats, "stats")?) };
+        let (guarded, mut stats) = unsafe {
+            (shared(guarded, "guarded")?, crate::sized::Out::new(stats).ok_or_else(|| argument("stats is null"))?)
+        };
         let s = guarded.inner.stats();
         let ns = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
-        stats.put(crom_guarded_stats_t {
-            uses: s.uses,
-            waits: s.waits,
-            max_wait_ns: ns(s.max_wait),
-            max_hold_ns: ns(s.max_hold),
-        });
+        stats
+            .put(&crom_guarded_stats_t {
+                size: std::mem::size_of::<crom_guarded_stats_t>(),
+                uses: s.uses,
+                waits: s.waits,
+                max_wait_ns: ns(s.max_wait),
+                max_hold_ns: ns(s.max_hold),
+            })
+            .map_err(|e| argument(&format!("stats: {e}")))?;
         Ok(())
     })
 }

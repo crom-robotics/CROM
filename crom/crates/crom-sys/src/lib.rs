@@ -57,8 +57,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-/// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 30;
+/// Version of the interface (Aud-23), `CROM_ABI_MAJOR` and `CROM_ABI_MINOR` in the header. A
+/// program built for 1.N runs with a library 1.M, M >= N: a minor version only adds functions
+/// and fields at the end of the structs that start with their size.
+pub const ABI_MAJOR: u32 = 1;
+/// See [`ABI_MAJOR`].
+pub const ABI_MINOR: u32 = 0;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -148,6 +152,9 @@ pub struct crom_out_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct crom_options_t {
+    /// Its size in bytes, as whoever made it knows it (Aud-23): `crom_options_default()`
+    /// and `CROM_OPTIONS_INIT` set it.
+    pub size: usize,
     /// Largest message in bytes.
     pub capacity: usize,
     /// Readers a written topic admits at once.
@@ -155,19 +162,19 @@ pub struct crom_options_t {
     /// History depth announced on the ROS graph.
     pub depth: u32,
     /// Reliable or best effort.
-    pub reliable: bool,
+    pub reliable: u8,
     /// Transient local or volatile.
-    pub transient_local: bool,
+    pub transient_local: u8,
     /// Never leaves this machine.
-    pub local: bool,
+    pub local: u8,
     /// For an output: how many of its last messages are kept for readers that drain.
     pub history: u32,
     /// Readers at once the writer never waits for.
     pub wait_free_readers: u32,
     /// Reserved whole, never made again.
-    pub fixed: bool,
+    pub fixed: u8,
     /// Checked (D-110).
-    pub integrity: bool,
+    pub integrity: u8,
     /// For an output: how long each message is good for after it is published, in
     /// nanoseconds (Aud-8); 0: for ever.
     pub valid_for_ns: u64,
@@ -177,6 +184,9 @@ pub struct crom_options_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct crom_sample_info_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Sequence number given by its writer.
     pub seq: u64,
     /// Source timestamp, nanoseconds since the Unix epoch.
@@ -346,6 +356,156 @@ unsafe fn out<'a, T: Copy>(pointer: *mut T, what: &str) -> Result<Out<'a, T>, Fa
     unsafe { Out::new(pointer) }.ok_or_else(|| argument(&format!("{what} is null")))
 }
 
+// The structs of the interface that grow (Aud-23): each starts with `size_t size`, how much of
+// it whoever made it knows. A program built against an older 1.x passes a shorter one; the
+// library reads what is there over its defaults and writes no further than that. This is
+// the one place that copies them by bytes.
+// The structs that start with their size, each with what the library takes for what its
+// caller does not know: `plain` for those a caller fills (every field valid for any bits),
+// `written` for those the library writes. The layout test checks, against the header, that
+// each is `#[repr(C)]` as C sees it and starts with `size`.
+macro_rules! sized {
+    ($($kind:ident $t:ty => $base:expr),* $(,)?) => {
+        $(
+            // SAFETY: `#[repr(C)]` with `size: usize` first (the layout test checks it against
+            // the header); `$base` is a valid value; a `plain` one holds only integers,
+            // pointers and `u8` flags, valid for any bits.
+            unsafe impl sized::Sized for $t {
+                fn base() -> Self {
+                    $base
+                }
+                const SINCE_1_0: usize = std::mem::size_of::<$t>();
+            }
+            sized!(@$kind $t);
+        )*
+    };
+    (@plain $t:ty) => {
+        // SAFETY: as said above.
+        unsafe impl sized::Plain for $t {}
+    };
+    (@written $t:ty) => {};
+}
+
+mod sized {
+    use std::mem::{size_of, MaybeUninit};
+
+    /// A struct that starts with its size. SAFETY (implementor): `#[repr(C)]`, `size: usize`
+    /// its first field, and `base()` a valid value of it.
+    pub(crate) unsafe trait Sized: Copy {
+        /// What the library takes for what the caller does not know.
+        fn base() -> Self;
+        /// The smallest size it takes: the whole struct of 1.0. When fields are added at
+        /// the end in a 1.x, this stays the size of 1.0.
+        const SINCE_1_0: usize;
+    }
+
+    fn too_small(given: usize, at_least: usize) -> String {
+        format!("a struct of {given} bytes, smaller than the {at_least} of CROM 1.0: is its size set?")
+    }
+
+    /// A struct the caller fills. SAFETY (implementor): every field is valid for any bits
+    /// (its flags are `u8` here, the `bool` of C: whoever takes them checks 0 or 1).
+    pub(crate) unsafe trait Plain: Sized {}
+
+    // What the caller passes, as this side knows it: its first `size` bytes over `base()`.
+    // SAFETY (caller): `at` is non-null, aligned, and readable for the `size` it starts with.
+    pub(crate) unsafe fn read<T: Plain>(at: *const T) -> Result<T, String> {
+        let mut copy = MaybeUninit::new(T::base());
+        // SAFETY: the caller's contract: an aligned struct that starts with its size and has
+        // that many bytes; at most that many, and at most this side's, are copied over a
+        // valid value, and any bits are valid in it (Plain).
+        unsafe {
+            let given = at.cast::<usize>().read();
+            if given < T::SINCE_1_0 {
+                return Err(too_small(given, T::SINCE_1_0));
+            }
+            let known = given.min(size_of::<T>());
+            std::ptr::copy_nonoverlapping(at.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(), known);
+            copy.as_mut_ptr().cast::<usize>().write(size_of::<T>());
+            Ok(copy.assume_init())
+        }
+    }
+
+    /// Where a call writes up to `len` structs that start with their size, an array of the
+    /// caller: the size of its first is the step from one to the next (the `sizeof` of the
+    /// caller), and none is written further than that.
+    pub(crate) struct OutList<'a, T: Sized> {
+        at: *mut u8,
+        len: usize,
+        step: usize,
+        lent: std::marker::PhantomData<&'a mut [T]>,
+    }
+
+    impl<T: Sized> OutList<'_, T> {
+        // None for null or none. SAFETY (caller): a non-null `at` is aligned and refers to
+        // `len` structs of the caller, each writable for the size the first starts with.
+        pub(crate) unsafe fn new(at: *mut T, len: usize) -> Result<Option<Self>, String> {
+            if at.is_null() || len == 0 {
+                return Ok(None);
+            }
+            // SAFETY: forwarded from the caller: the first is there and starts with its size.
+            let step = unsafe { at.cast::<usize>().read() };
+            if step < T::SINCE_1_0 || step % std::mem::align_of::<T>() != 0 {
+                return Err(too_small(step, T::SINCE_1_0));
+            }
+            if len.checked_mul(step).map_or(true, |bytes| bytes > isize::MAX as usize) {
+                return Err("too many of them".to_string());
+            }
+            Ok(Some(Self { at: at.cast::<u8>(), len, step, lent: std::marker::PhantomData }))
+        }
+
+        /// Writes the `i`th (nothing past the end), and its size: the step.
+        pub(crate) fn put(&mut self, i: usize, value: &T) {
+            if i >= self.len {
+                return;
+            }
+            let known = self.step.min(size_of::<T>());
+            let mut sized = *value;
+            // SAFETY: `new` checked `len` structs of `step` bytes at `at`, aligned; the `i`th
+            // takes `known` bytes of a valid `sized`, whose size is then the step.
+            unsafe {
+                let at = self.at.add(i * self.step);
+                std::ptr::copy_nonoverlapping((&mut sized as *mut T).cast::<u8>(), at, known);
+                at.cast::<usize>().write(self.step);
+            }
+        }
+    }
+
+    /// Where a call writes a struct that starts with its size: checked at its entry, written
+    /// later without unsafe, no further than the size the caller set.
+    pub(crate) struct Out<'a, T: Sized> {
+        at: *mut T,
+        lent: std::marker::PhantomData<&'a mut T>,
+    }
+
+    impl<T: Sized> Out<'_, T> {
+        // None for null. SAFETY (caller): a non-null `at` is aligned and writable for the
+        // size it starts with, for the call, as the header requires.
+        pub(crate) unsafe fn new(at: *mut T) -> Option<Self> {
+            (!at.is_null()).then_some(Self { at, lent: std::marker::PhantomData })
+        }
+
+        pub(crate) fn put(&mut self, value: &T) -> Result<(), String> {
+            let skip = size_of::<usize>();
+            // SAFETY: `new` was given an aligned struct, writable for the size it starts with;
+            // bytes `skip..known` of a valid `value` go into it, its size stays.
+            unsafe {
+                let given = self.at.cast::<usize>().read();
+                if given < T::SINCE_1_0 {
+                    return Err(too_small(given, T::SINCE_1_0));
+                }
+                let known = given.min(size_of::<T>());
+                std::ptr::copy_nonoverlapping(
+                    (value as *const T).cast::<u8>().add(skip),
+                    self.at.cast::<u8>().add(skip),
+                    known.saturating_sub(skip),
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 mod outputs {
     use std::marker::PhantomData;
 
@@ -397,41 +557,44 @@ fn c_topic(topic: &str) -> CString {
     CString::new(topic).unwrap_or_default()
 }
 
+sized! {
+    // What a caller fills (Plain: integers, pointers and `u8` flags), and its defaults.
+    plain crom_options_t => options_default(),
+    plain crom_schedule_t => schedule_with(Duration::from_secs(1)),
+    plain activities::crom_stage_t => activities::stage_base(),
+    plain crom_param_options_t => param_options_base(),
+    // What the library writes where its caller says, no further than its size.
+    written crom_tick_t => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
+    written crom_run_report_t => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
+    written crom_sample_info_t => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
+    written activities::crom_guarded_stats_t => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
+    written observe::crom_topic_view_t => observe::crom_topic_view_t { size: std::mem::size_of::<observe::crom_topic_view_t>(), ..Default::default() },
+}
+
+// Options of a parameter that say nothing.
+fn param_options_base() -> crom_param_options_t {
+    crom_param_options_t {
+        size: std::mem::size_of::<crom_param_options_t>(),
+        description: std::ptr::null(),
+        read_only: 0,
+        has_range: 0,
+        required: 0,
+        min: 0.0,
+        max: 0.0,
+    }
+}
+
 // Null is the default options.
-unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
-    if pointer.is_null() {
+unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
+    if given.is_null() {
         return Ok(Options::default());
     }
-    // Field by field and the flags as bytes: a C caller may leave in a `bool` something
-    // that is neither 0 nor 1, which Rust must never read as a `bool`.
-    // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
-    let (
-        history,
-        capacity,
-        max_readers,
-        depth,
-        reliable,
-        transient_local,
-        local,
-        wait_free_readers,
-        fixed,
-        integrity,
-        valid_for_ns,
-    ) = unsafe {
-        (
-            std::ptr::addr_of!((*pointer).history).read(),
-            std::ptr::addr_of!((*pointer).capacity).read(),
-            std::ptr::addr_of!((*pointer).max_readers).read(),
-            std::ptr::addr_of!((*pointer).depth).read(),
-            std::ptr::addr_of!((*pointer).reliable).cast::<u8>().read(),
-            std::ptr::addr_of!((*pointer).transient_local).cast::<u8>().read(),
-            std::ptr::addr_of!((*pointer).local).cast::<u8>().read(),
-            std::ptr::addr_of!((*pointer).wait_free_readers).read(),
-            std::ptr::addr_of!((*pointer).fixed).cast::<u8>().read(),
-            std::ptr::addr_of!((*pointer).integrity).cast::<u8>().read(),
-            std::ptr::addr_of!((*pointer).valid_for_ns).read(),
-        )
-    };
+    // SAFETY: the header's contract: a struct of the size it starts with.
+    let o = unsafe { sized::read(given) }.map_err(|e| argument(&format!("options: {e}")))?;
+    let (history, capacity, max_readers, depth, valid_for_ns) =
+        (o.history, o.capacity, o.max_readers, o.depth, o.valid_for_ns);
+    let (reliable, transient_local, local, wait_free_readers, fixed, integrity) =
+        (o.reliable, o.transient_local, o.local, o.wait_free_readers, o.fixed, o.integrity);
     if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
@@ -451,7 +614,12 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
 }
 
 fn info(i: SampleInfo) -> crom_sample_info_t {
-    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp.nanoseconds(), writer: i.writer }
+    crom_sample_info_t {
+        size: std::mem::size_of::<crom_sample_info_t>(),
+        seq: i.seq,
+        stamp_ns: i.stamp.nanoseconds(),
+        writer: i.writer,
+    }
 }
 
 /// `CROM_REMAP_AT_ONCE`: `crom_in_remap` switches without waiting for data.
@@ -467,10 +635,16 @@ pub(crate) fn timeout(ns: i64, what: &str) -> Result<Duration, Fail> {
         .map_err(|_| argument(&format!("{what} cannot be negative (0 does not wait, CROM_WAIT_FOREVER has no limit)")))
 }
 
-/// Version of the interface the library implements.
+/// The major version of the interface the library implements.
 #[no_mangle]
-pub extern "C" fn crom_abi_version() -> u32 {
-    ABI_VERSION
+pub extern "C" fn crom_abi_major() -> u32 {
+    ABI_MAJOR
+}
+
+/// The minor version of the interface the library implements.
+#[no_mangle]
+pub extern "C" fn crom_abi_minor() -> u32 {
+    ABI_MINOR
 }
 
 /// Text of the last failure in this thread.
@@ -481,19 +655,30 @@ pub extern "C" fn crom_last_error() -> *const c_char {
 
 /// Default connection settings.
 #[no_mangle]
-pub extern "C" fn crom_options_default() -> crom_options_t {
+pub unsafe extern "C" fn crom_options_default(options: *mut crom_options_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable struct of the size it starts with.
+        let mut options = unsafe { sized::Out::new(options) }.ok_or_else(|| argument("options is null"))?;
+        options.put(&options_default()).map_err(|e| argument(&format!("options: {e}")))
+    })
+}
+
+/// The defaults of a connection, as this side knows them (for the tests of this crate).
+#[doc(hidden)]
+pub fn options_default() -> crom_options_t {
     let o = Options::default();
     crom_options_t {
+        size: std::mem::size_of::<crom_options_t>(),
         capacity: o.capacity,
         max_readers: o.max_readers,
         depth: o.depth,
-        reliable: o.reliable,
-        transient_local: o.transient_local,
-        local: o.local,
+        reliable: u8::from(o.reliable),
+        transient_local: u8::from(o.transient_local),
+        local: u8::from(o.local),
         history: o.history,
         wait_free_readers: o.wait_free_readers,
-        fixed: o.fixed,
-        integrity: o.integrity,
+        fixed: u8::from(o.fixed),
+        integrity: u8::from(o.integrity),
         valid_for_ns: o.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
     }
 }
@@ -833,6 +1018,9 @@ pub unsafe extern "C" fn crom_types_installed(json: *mut *mut c_char) -> crom_st
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_remote_port_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// `in`, `out` (a topic it reads or writes), `server`, `client` (a service),
     /// `action_server` or `action_client` (an action, moved with all its parts).
     pub kind: *const c_char,
@@ -848,6 +1036,9 @@ pub struct crom_remote_port_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_remote_component_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Its full name.
     pub node: *const c_char,
     /// Its process.
@@ -864,6 +1055,9 @@ pub struct crom_remote_component_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_remote_change_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// What the port is, as [`crom_remote_port_t::kind`] says.
     pub kind: *const c_char,
     /// The port, by the name it was declared with.
@@ -936,6 +1130,7 @@ impl crom_remote_t {
         for c in list {
             for p in &c.ports {
                 let port = crom_remote_port_t {
+                    size: std::mem::size_of::<crom_remote_port_t>(),
                     kind: answer.kept.keep(p.kind.name())?,
                     declared: answer.kept.keep(&p.declared)?,
                     current: answer.kept.keep(&p.current)?,
@@ -947,6 +1142,7 @@ impl crom_remote_t {
         let mut first = 0;
         for c in list {
             let component = crom_remote_component_t {
+                size: std::mem::size_of::<crom_remote_component_t>(),
                 node: answer.kept.keep(&c.node)?,
                 pid: c.pid,
                 machine: answer.kept.keep(&c.machine)?,
@@ -963,6 +1159,7 @@ impl crom_remote_t {
         let mut answer = Self::new();
         for d in done {
             let change = crom_remote_change_t {
+                size: std::mem::size_of::<crom_remote_change_t>(),
                 kind: answer.kept.keep(d.kind.name())?,
                 port: answer.kept.keep(&d.port)?,
                 before: answer.kept.keep(&d.before)?,
@@ -1267,11 +1464,16 @@ unsafe fn lent<'a>(data: *mut *const u8, len: *mut usize, available: *mut bool) 
 }
 
 // A sample handed out; its info only if there is one.
-fn give_sample(found: Option<(&[u8], SampleInfo)>, lent: Lent<'_>, mut sample_info: Out<'_, crom_sample_info_t>) {
+fn give_sample(
+    found: Option<(&[u8], SampleInfo)>,
+    lent: Lent<'_>,
+    mut sample_info: sized::Out<'_, crom_sample_info_t>,
+) -> Result<(), Fail> {
     if let Some((_, i)) = &found {
-        sample_info.put(info(*i));
+        sample_info.put(&info(*i)).map_err(|e| argument(&format!("info: {e}")))?;
     }
     lent.put(found.map(|(bytes, _)| bytes));
+    Ok(())
 }
 
 /// The newest sample, if not taken yet.
@@ -1289,12 +1491,12 @@ pub unsafe extern "C" fn crom_in_take(
             (
                 out(data, "data")?,
                 out(len, "len")?,
-                out(sample_info, "info")?,
+                sized::Out::new(sample_info).ok_or_else(|| argument("info is null"))?,
                 out(available, "available")?,
                 handle(input, "input")?,
             )
         };
-        give_sample(input.inner.take()?, Lent { data, len, available }, sample_info);
+        give_sample(input.inner.take()?, Lent { data, len, available }, sample_info)?;
         Ok(())
     })
 }
@@ -1350,12 +1552,12 @@ pub unsafe extern "C" fn crom_in_latest(
             (
                 out(data, "data")?,
                 out(len, "len")?,
-                out(sample_info, "info")?,
+                sized::Out::new(sample_info).ok_or_else(|| argument("info is null"))?,
                 out(available, "available")?,
                 handle(input, "input")?,
             )
         };
-        give_sample(input.inner.latest()?, Lent { data, len, available }, sample_info);
+        give_sample(input.inner.latest()?, Lent { data, len, available }, sample_info)?;
         Ok(())
     })
 }
@@ -1500,6 +1702,9 @@ pub unsafe extern "C" fn crom_out_remap(output: *mut crom_out_t, topic: *const c
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct crom_schedule_t {
+    /// Its size in bytes, as whoever made it knows it (Aud-23): `CROM_SCHEDULE_INIT`,
+    /// `crom_schedule_hz` and `crom_schedule_every` expect it set.
+    pub size: usize,
     /// Time between two cycles, in nanoseconds: more than zero, at most a day.
     pub period_ns: i64,
     /// How long a cycle may take from its scheduled start; zero for the period.
@@ -1507,9 +1712,9 @@ pub struct crom_schedule_t {
     /// Stop after this many cycles; zero for no limit.
     pub max_cycles: u64,
     /// Whether SIGINT and SIGTERM end the cycles in order.
-    pub handle_signals: bool,
+    pub handle_signals: u8,
     /// Whether the cycles are tied to processor `cpu`, with or without real time.
-    pub pin_cpu: bool,
+    pub pin_cpu: u8,
     /// One of the `CROM_REALTIME_` values.
     pub realtime: i32,
     /// The processor the cycles are tied to, if `pin_cpu`.
@@ -1517,7 +1722,7 @@ pub struct crom_schedule_t {
     /// The state the component starts in: a `CROM_STATE_` value, or zero for active.
     pub start_state: i32,
     /// Whether the caller is told of every transition (`CROM_TICK_TRANSITION`).
-    pub managed: bool,
+    pub managed: u8,
     /// What to do when the deadline is missed `miss_after` times in the last `miss_within`
     /// cycles: a `CROM_MISS_` value (zero: warn, at most every ten seconds).
     pub on_miss: i32,
@@ -1632,6 +1837,9 @@ pub const CROM_STOP_DAEMON_LOST: i32 = 7;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct crom_tick_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// One of the `CROM_TICK_` values.
     pub kind: i32,
     /// With `CROM_TICK_STOP`, one of the `CROM_STOP_` values.
@@ -1652,6 +1860,9 @@ pub struct crom_tick_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct crom_run_report_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Why they ended: one of the `CROM_STOP_` values.
     pub stop: i32,
     /// Cycles in which the step ran.
@@ -1798,51 +2009,21 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     if schedule.is_null() {
         return Err(argument("schedule is null"));
     }
-    // Field by field and the flags as bytes, as with the options.
-    // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
-    let (
-        start_state,
-        managed,
-        period_ns,
-        deadline_ns,
-        max_cycles,
-        signals,
-        pin,
-        realtime,
-        cpu,
-        on_miss,
-        after,
-        within,
-        on_stale,
-        stale_after,
-        budget_ns,
-        stuck_after_ns,
-        on_stuck,
-        on_daemon_lost,
-        daemon_lost_after_ns,
-    ) = unsafe {
-        (
-            std::ptr::addr_of!((*schedule).start_state).read(),
-            std::ptr::addr_of!((*schedule).managed).cast::<u8>().read(),
-            std::ptr::addr_of!((*schedule).period_ns).read(),
-            std::ptr::addr_of!((*schedule).deadline_ns).read(),
-            std::ptr::addr_of!((*schedule).max_cycles).read(),
-            std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
-            std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
-            std::ptr::addr_of!((*schedule).realtime).read(),
-            std::ptr::addr_of!((*schedule).cpu).read(),
-            std::ptr::addr_of!((*schedule).on_miss).read(),
-            std::ptr::addr_of!((*schedule).miss_after).read(),
-            std::ptr::addr_of!((*schedule).miss_within).read(),
-            std::ptr::addr_of!((*schedule).on_stale).read(),
-            std::ptr::addr_of!((*schedule).stale_after).read(),
-            std::ptr::addr_of!((*schedule).budget_ns).read(),
-            std::ptr::addr_of!((*schedule).stuck_after_ns).read(),
-            std::ptr::addr_of!((*schedule).on_stuck).read(),
-            std::ptr::addr_of!((*schedule).on_daemon_lost).read(),
-            std::ptr::addr_of!((*schedule).daemon_lost_after_ns).read(),
-        )
-    };
+    // SAFETY: the header's contract: a struct of the size it starts with.
+    let c = unsafe { sized::read(schedule) }.map_err(|e| argument(&format!("schedule: {e}")))?;
+    let (start_state, managed, period_ns, deadline_ns, max_cycles) =
+        (c.start_state, c.managed, c.period_ns, c.deadline_ns, c.max_cycles);
+    let (signals, pin, realtime, cpu, on_miss, after, within) =
+        (c.handle_signals, c.pin_cpu, c.realtime, c.cpu, c.on_miss, c.miss_after, c.miss_within);
+    let (on_stale, stale_after, budget_ns, stuck_after_ns, on_stuck, on_daemon_lost, daemon_lost_after_ns) = (
+        c.on_stale,
+        c.stale_after,
+        c.budget_ns,
+        c.stuck_after_ns,
+        c.on_stuck,
+        c.on_daemon_lost,
+        c.daemon_lost_after_ns,
+    );
     if managed > 1 {
         return Err(argument("schedule: managed is neither true nor false"));
     }
@@ -2015,7 +2196,7 @@ pub unsafe extern "C" fn crom_bridge_next(
         // a writable `error` if not null.
         let (mut tick, bridge) = unsafe {
             told = Out::new(error);
-            (out(tick, "tick")?, shared(bridge, "bridge")?)
+            (sized::Out::new(tick).ok_or_else(|| argument("tick is null"))?, shared(bridge, "bridge")?)
         };
         let limit = if timeout_ns == CROM_WAIT_FOREVER { None } else { Some(timeout(timeout_ns, "timeout")?) };
         let found = match bridge.inner.next(limit) {
@@ -2025,7 +2206,7 @@ pub unsafe extern "C" fn crom_bridge_next(
             Some(crom::bridge::Turn::Stop(s)) => Begin::Stop(s),
             Some(crom::bridge::Turn::Failed(why)) => return Err(Fail(CROM_ERR_INTERNAL, why)),
         };
-        tick.put(tick_of(found));
+        tick.put(&tick_of(found)).map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     });
     tell(told, status)
@@ -2064,7 +2245,7 @@ pub unsafe extern "C" fn crom_bridge_destroy(bridge: *mut crom_bridge_t, report:
     if !bridge.is_null() {
         // SAFETY: a non-null handle was made by this library and is destroyed once; a
         // non-null `report` is writable.
-        let (owned, report) = unsafe { (Box::from_raw(bridge), Out::new(report)) };
+        let (owned, report) = unsafe { (Box::from_raw(bridge), sized::Out::new(report)) };
         let _ = catch_unwind(AssertUnwindSafe(move || {
             owned.inner.stop();
             // Its end comes at its next turn: a cycle at work, or one that waits to be.
@@ -2075,7 +2256,7 @@ pub unsafe extern "C" fn crom_bridge_destroy(bridge: *mut crom_bridge_t, report:
             let done = owned.inner.report();
             drop(owned);
             if let (Some(mut out), Some(r)) = (report, done) {
-                out.put(crate::activities::report_c(&r));
+                let _ = out.put(&crate::activities::report_c(&r));
             }
         }));
     }
@@ -2086,6 +2267,7 @@ fn tick_of(found: Begin) -> crom_tick_t {
     let quiet = |kind, stop| crom_tick_t { kind, stop, ..crom_tick_t::default() };
     match found {
         Begin::Step(t) => crom_tick_t {
+            size: std::mem::size_of::<crom_tick_t>(),
             kind: CROM_TICK_STEP,
             stop: CROM_STOP_STEP,
             cycle: t.cycle,
@@ -2119,10 +2301,15 @@ pub unsafe extern "C" fn crom_cycle_begin(
     guard(|| {
         // SAFETY: the header's contract: handles made by this library, `count` inputs in
         // `inputs_list` and a writable `tick`.
-        let (mut tick, given, cycle) =
-            unsafe { (out(tick, "tick")?, inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
+        let (mut tick, given, cycle) = unsafe {
+            (
+                sized::Out::new(tick).ok_or_else(|| argument("tick is null"))?,
+                inputs(inputs_list, count)?,
+                handle(cycle, "cycle")?,
+            )
+        };
         let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
-        tick.put(tick_of(cycle.inner.begin(&mut ports)?));
+        tick.put(&tick_of(cycle.inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
 }
@@ -2146,10 +2333,17 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
         // SAFETY: the header's contract: handles made by this library, `count` inputs in
         // `inputs_list` and a writable `tick`.
         let (mut tick, (), given, whole, cycle) = unsafe {
-            (out(tick, "tick")?, itself?, inputs(inputs_list, count)?, shared(whole, "whole")?, handle(cycle, "cycle")?)
+            (
+                sized::Out::new(tick).ok_or_else(|| argument("tick is null"))?,
+                itself?,
+                inputs(inputs_list, count)?,
+                shared(whole, "whole")?,
+                handle(cycle, "cycle")?,
+            )
         };
         let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
-        tick.put(tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?));
+        tick.put(&tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?))
+            .map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
 }
@@ -2237,19 +2431,23 @@ pub unsafe extern "C" fn crom_cycle_stop(cycle: *mut crom_cycle_t) -> crom_statu
 pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mut crom_run_report_t) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `report`.
-        let (mut report, cycle) = unsafe { (out(report, "report")?, handle(cycle, "cycle")?) };
+        let (mut report, cycle) =
+            unsafe { (sized::Out::new(report).ok_or_else(|| argument("report is null"))?, handle(cycle, "cycle")?) };
         let r = cycle.inner.report();
-        report.put(crom_run_report_t {
-            stop: stop_code(r.stop),
-            steps: r.steps,
-            held: r.held,
-            deadline_misses: r.deadline_misses,
-            skipped: r.skipped,
-            max_step_ns: nanos(r.max_step),
-            max_late_ns: nanos(r.max_late),
-            realtime_priority: r.realtime.unwrap_or(0),
-            budget_overruns: r.budget_overruns,
-        });
+        report
+            .put(&crom_run_report_t {
+                size: std::mem::size_of::<crom_run_report_t>(),
+                stop: stop_code(r.stop),
+                steps: r.steps,
+                held: r.held,
+                deadline_misses: r.deadline_misses,
+                skipped: r.skipped,
+                max_step_ns: nanos(r.max_step),
+                max_late_ns: nanos(r.max_late),
+                realtime_priority: r.realtime.unwrap_or(0),
+                budget_overruns: r.budget_overruns,
+            })
+            .map_err(|e| argument(&format!("report: {e}")))?;
         Ok(())
     })
 }
@@ -2796,6 +2994,9 @@ pub struct crom_param_value_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_param_options_t {
+    /// Its size in bytes, as whoever made it knows it (Aud-23): `CROM_PARAM_OPTIONS_INIT`
+    /// sets it.
+    pub size: usize,
     /// What it is for; may be null.
     pub description: *const c_char,
     /// 1 if nobody changes it after it is declared.
@@ -2885,7 +3086,11 @@ pub unsafe extern "C" fn crom_param_declare(
         // a readable value, readable options if not null (their description NUL-terminated if
         // not null) and a writable `param`.
         let (mut param, name, default, given, description, component) = unsafe {
-            let given = opts.as_ref().copied();
+            let given = if opts.is_null() {
+                None
+            } else {
+                Some(sized::read(opts).map_err(|e| argument(&format!("options: {e}")))?)
+            };
             (
                 out(param, "param")?,
                 text(name, "name")?,
@@ -4243,6 +4448,13 @@ pub unsafe extern "C" fn crom_schedule_set(schedule: *mut crom_schedule_t, what:
         // as crom_schedule_check does.
         unsafe {
             use std::ptr::{addr_of, addr_of_mut};
+            // Only a schedule of 1.0 or later has every field it writes (Aud-23).
+            let given = p.cast::<usize>().read();
+            if given < <crom_schedule_t as sized::Sized>::SINCE_1_0 {
+                return Err(argument(&format!(
+                    "schedule: {given} bytes, smaller than a schedule of 1.0: is its size set?"
+                )));
+            }
             let was = (
                 addr_of!((*p).deadline_ns).read(),
                 addr_of!((*p).budget_ns).read(),
@@ -4276,15 +4488,16 @@ pub unsafe extern "C" fn crom_schedule_set(schedule: *mut crom_schedule_t, what:
 // signals, handled).
 fn schedule_with(period: Duration) -> crom_schedule_t {
     crom_schedule_t {
+        size: std::mem::size_of::<crom_schedule_t>(),
         period_ns: crom::Duration::from(period).nanoseconds(),
         deadline_ns: 0,
         max_cycles: 0,
-        handle_signals: true,
-        pin_cpu: false,
+        handle_signals: 1,
+        pin_cpu: 0,
         realtime: CROM_REALTIME_OFF,
         cpu: 0,
         start_state: 0,
-        managed: false,
+        managed: 0,
         on_miss: CROM_MISS_WARN,
         miss_after: 0,
         miss_within: 0,
@@ -4303,12 +4516,12 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
 pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_t) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a writable `schedule`.
-        let mut schedule = unsafe { out(schedule, "schedule") }?;
+        let mut schedule = unsafe { sized::Out::new(schedule) }.ok_or_else(|| argument("schedule is null"))?;
         let built = Schedule::hz(hz);
         built.validate().map_err(|_| {
             argument(&format!("a schedule of {hz} Hz: a positive number of hertz, from one cycle a day to 1e9"))
         })?;
-        schedule.put(schedule_with(built.period()));
+        schedule.put(&schedule_with(built.period())).map_err(|e| argument(&format!("schedule: {e}")))?;
         Ok(())
     })
 }
@@ -4318,14 +4531,14 @@ pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_
 pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom_schedule_t) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a writable `schedule`.
-        let mut schedule = unsafe { out(schedule, "schedule") }?;
+        let mut schedule = unsafe { sized::Out::new(schedule) }.ok_or_else(|| argument("schedule is null"))?;
         let period = u64::try_from(period_ns)
             .ok()
             .map(|ns| Schedule::every(Duration::from_nanos(ns)))
             .filter(|built| built.validate().is_ok())
             .map(|built| built.period())
             .ok_or_else(|| argument("the period of a schedule must be more than zero and at most a day"))?;
-        schedule.put(schedule_with(period));
+        schedule.put(&schedule_with(period)).map_err(|e| argument(&format!("schedule: {e}")))?;
         Ok(())
     })
 }

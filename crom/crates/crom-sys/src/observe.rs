@@ -28,6 +28,9 @@ use std::ffi::{c_char, CString};
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_cycle_view_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// The name of its page: the component, or `component:activity`.
     pub name: *const c_char,
     /// Its role (`loop rt`), empty if none.
@@ -66,6 +69,9 @@ pub struct crom_cycle_view_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_component_view_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Its full name.
     pub node: *const c_char,
     /// Its life cycle: 1 unconfigured, 2 inactive, 3 active, 4 finalized; 0 if it says none.
@@ -86,6 +92,9 @@ pub struct crom_component_view_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct crom_topic_view_t {
+    /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
+    /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
+    pub size: usize,
     /// Live writers on this machine (the daemon, for what comes from outside, apart).
     pub writers: u32,
     /// Publications per second since the look before; -1 at the first look.
@@ -93,7 +102,7 @@ pub struct crom_topic_view_t {
     /// How long ago its newest message was published; -1 if none.
     pub age_ns: i64,
     /// Size of its newest message in bytes; -1 if none.
-    pub size: i64,
+    pub message_size: i64,
     /// Shared memory it takes, in bytes.
     pub memory: u64,
     /// How many messages its slowest live reader is behind; -1 if none reads.
@@ -162,6 +171,7 @@ pub unsafe extern "C" fn crom_observe_component(
         for c in &seen.cycles {
             let s = c.status;
             let cycle = crom_cycle_view_t {
+                size: std::mem::size_of::<crom_cycle_view_t>(),
                 name: built.kept.keep(&c.name)?,
                 role: built.kept.keep(&c.role)?,
                 period_ns: ns(s.period_ns),
@@ -182,6 +192,7 @@ pub unsafe extern "C" fn crom_observe_component(
             built.cycles.push(cycle);
         }
         let made = crom_component_view_t {
+            size: std::mem::size_of::<crom_component_view_t>(),
             node: built.kept.keep(&seen.node)?,
             state: seen.state.map_or(0, |s| s as i32),
             cause: built.kept.keep(&seen.cause)?,
@@ -233,16 +244,19 @@ pub unsafe extern "C" fn crom_topic_watch_look(
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `view`.
-        let (mut view, watch) = unsafe { (out(view, "view")?, handle(watch, "watch")?) };
+        let (mut view, watch) =
+            unsafe { (crate::sized::Out::new(view).ok_or_else(|| argument("view is null"))?, handle(watch, "watch")?) };
         let seen = watch.inner.look();
-        view.put(crom_topic_view_t {
+        view.put(&crom_topic_view_t {
+            size: std::mem::size_of::<crom_topic_view_t>(),
             writers: u32::try_from(seen.writers).unwrap_or(u32::MAX),
             hz: seen.hz.unwrap_or(-1.0),
             age_ns: seen.age.map_or(-1, crate::nanos),
-            size: seen.size.map_or(-1, |s| i64::try_from(s).unwrap_or(i64::MAX)),
+            message_size: seen.size.map_or(-1, |s| i64::try_from(s).unwrap_or(i64::MAX)),
             memory: u64::try_from(seen.memory).unwrap_or(u64::MAX),
             lag: seen.lag.map_or(-1, ns),
-        });
+        })
+        .map_err(|e| argument(&format!("view: {e}")))?;
         Ok(())
     })
 }

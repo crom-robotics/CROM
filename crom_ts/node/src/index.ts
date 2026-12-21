@@ -30,7 +30,7 @@ export type {
   ResultOf,
   Services,
 } from '@crom/types';
-export { ABI_VERSION } from './lib.ts';
+export { ABI_MAJOR, ABI_MINOR } from './lib.ts';
 export { describe, installedTypes, message, typeDefinition } from './messages.ts';
 export type { InstalledTypes } from './messages.ts';
 export { Component, Cycle, In, Out, LAYOUT, now, run } from './component.ts';
