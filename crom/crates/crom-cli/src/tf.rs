@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `crom tf` (D-90): the frames of the domain as the core sees them (`TfBuffer`,
+//! `crom tf` (D-90): the frames of the domain as the core sees them (`Tf`,
 //! `TfTree::frame_info`), drawn, listed, echoed, and a static transform told. What comes
 //! from ROS 2 through cromd is seen the same.
 
 use crate::json::Value;
 use crom::types::Source;
-use crom::{Component, FrameInfo, Stamped, TfBuffer, TfTree, Time, Transform};
+use crom::{Component, FrameInfo, StampedTransform, Tf, TfTree, Time, Transform};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const LOOK_EVERY: Duration = Duration::from_millis(20);
 
 /// Listens to `/tf` and `/tf_static` for `wait`: what was told by then.
-pub fn listen<S: Source>(component: &mut Component<S>, wait: Duration) -> Result<TfBuffer, String> {
+pub fn listen<S: Source>(component: &mut Component<S>, wait: Duration) -> Result<Tf, String> {
     let mut tf = component.tf().map_err(|e| e.to_string())?;
     let until = Instant::now() + wait;
     loop {
@@ -65,7 +65,7 @@ fn how(f: &FrameInfo, now: Time) -> String {
         return "static".to_string();
     }
     let rate = f.hz.map(|hz| format!("{hz:.1} Hz"));
-    let age = f.newest.map(|t| age_text(now.nanos().saturating_sub(t.nanos())));
+    let age = f.newest.map(|t| age_text(now.nanoseconds().saturating_sub(t.nanoseconds())));
     match (rate, age) {
         (Some(r), Some(a)) => format!("{r}, {a} old"),
         (None, Some(a)) => format!("told once, {a} old"),
@@ -205,7 +205,7 @@ pub fn frames_json(frames: &[FrameInfo], now: Time) -> String {
                     (
                         "age_s",
                         f.newest.map_or(Value::Null, |t| {
-                            Value::Num(now.nanos().saturating_sub(t.nanos()).max(0) as f64 / 1e9)
+                            Value::Num(now.nanoseconds().saturating_sub(t.nanoseconds()).max(0) as f64 / 1e9)
                         }),
                     ),
                 ])
@@ -216,18 +216,18 @@ pub fn frames_json(frames: &[FrameInfo], now: Time) -> String {
 }
 
 /// `crom tf echo <source> <target>`, as `tf2_echo`: where `target` is in `source`.
-pub fn echo_text(source: &str, target: &str, found: &Stamped, now: Time) -> String {
+pub fn echo_text(source: &str, target: &str, found: &StampedTransform, now: Time) -> String {
     let t = found.transform;
     let [x, y, z] = t.translation;
     let [qx, qy, qz, qw] = t.rotation;
     let [r, p, w] = t.rpy();
     let deg = |a: f64| a.to_degrees();
-    let at = found.stamp.nanos();
+    let at = found.stamp.nanoseconds();
     // Between frames that never move, the transform holds at any instant.
     let when = if at == 0 {
         "Static".to_string()
     } else {
-        format!("At {:.3} s ({} old)", at as f64 / 1e9, age_text(now.nanos().saturating_sub(at)))
+        format!("At {:.3} s ({} old)", at as f64 / 1e9, age_text(now.nanoseconds().saturating_sub(at)))
     };
     format!(
         "{when}{}, {target} in {source}:\n\
@@ -243,16 +243,19 @@ pub fn echo_text(source: &str, target: &str, found: &Stamped, now: Time) -> Stri
 }
 
 /// One transform of `echo` as a line of JSON, checked against its shape.
-pub fn echo_json(source: &str, target: &str, found: &Stamped, now: Time) -> String {
+pub fn echo_json(source: &str, target: &str, found: &StampedTransform, now: Time) -> String {
     let t = found.transform;
-    let at = found.stamp.nanos();
+    let at = found.stamp.nanoseconds();
     let list = |v: &[f64]| Value::List(v.iter().map(|x| Value::Num(*x)).collect());
     let said = Value::answer(vec![
         ("source", Value::Str(source.to_string())),
         ("target", Value::Str(target.to_string())),
         ("static", Value::Bool(at == 0)),
         ("stamp_s", if at == 0 { Value::Null } else { Value::Num(at as f64 / 1e9) }),
-        ("age_s", if at == 0 { Value::Null } else { Value::Num(now.nanos().saturating_sub(at).max(0) as f64 / 1e9) }),
+        (
+            "age_s",
+            if at == 0 { Value::Null } else { Value::Num(now.nanoseconds().saturating_sub(at).max(0) as f64 / 1e9) },
+        ),
         ("extrapolated", Value::Bool(found.extrapolated)),
         ("translation", list(&t.translation)),
         ("quaternion", list(&t.rotation)),
@@ -268,7 +271,7 @@ pub fn echo<S: Source>(
     target: &str,
     every: Duration,
     limits: crate::Limits,
-    mut found: impl FnMut(&Stamped, Time),
+    mut found: impl FnMut(&StampedTransform, Time),
     mut waiting: impl FnMut(&str),
 ) -> Result<u64, String> {
     // Ctrl-C ends it in order.

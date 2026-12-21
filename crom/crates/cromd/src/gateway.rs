@@ -2034,7 +2034,7 @@ fn follow_clock(
         .declare_subscriber(&format!("{prefix}**"), move |s| {
             if let Some(now) = clock_time(&prefix, own, &s) {
                 if let Some(driver) = held.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    driver.set(crom::Time::from_nanos(now), 0.0);
+                    driver.set(crom::Time::from_nanoseconds(now), 0.0);
                 }
             }
         })

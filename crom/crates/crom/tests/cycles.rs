@@ -169,7 +169,7 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
         let quick = scope.spawn(|| {
             c.run_as("fast", every(1), (), |ctx, ()| {
                 fast.fetch_add(1, Ordering::SeqCst);
-                assert!(ctx.cycle() >= 1);
+                assert!(ctx.number() >= 1);
                 Ok(())
             })
             .unwrap()
@@ -357,7 +357,7 @@ fn paced(t: &TestDomain, cycles: u64, periods_us: &[u64]) -> (Vec<Vec<u64>>, cro
     let mut sequence = Sequence::new();
     sequence
         .add(&counter, (), |ctx, ()| {
-            now.store(ctx.cycle(), Ordering::SeqCst);
+            now.store(ctx.number(), Ordering::SeqCst);
             Ok(())
         })
         .unwrap();
@@ -410,7 +410,7 @@ fn a_stage_goes_at_a_rate_of_its_own_without_drift() {
         sequence.add(&a, (), |_, ()| Ok(())).unwrap();
         sequence
             .add(&b, (), |ctx, ()| {
-                if ctx.cycle() == 2 {
+                if ctx.number() == 2 {
                     ctx.stop();
                 }
                 assert_eq!(ctx.period(), Duration::from_millis(10));
@@ -499,7 +499,7 @@ fn a_stage_that_falls_behind_does_not_catch_up() {
     sequence
         .add(&stall, (), |ctx, ()| {
             // One cycle of the sequence takes as long as five of the other's.
-            if ctx.cycle() == 3 {
+            if ctx.number() == 3 {
                 std::thread::sleep(Duration::from_millis(52));
             }
             Ok(())
@@ -538,7 +538,7 @@ fn a_stage_runs_its_code_for_its_transitions_and_can_refuse() {
                 match event {
                     Event::Transition(transition) => said(format!("a {}", transition.name())),
                     Event::Step(ctx) => {
-                        if ctx.cycle() == 1 {
+                        if ctx.number() == 1 {
                             said("a step".to_string());
                         }
                         if stop.load(Ordering::SeqCst) {
@@ -569,7 +569,7 @@ fn a_stage_runs_its_code_for_its_transitions_and_can_refuse() {
         // One that starts further back than the others, and has no code for its transitions.
         sequence
             .add(&c, (), |ctx, ()| {
-                if ctx.cycle() == 1 {
+                if ctx.number() == 1 {
                     said("c step".to_string());
                 }
                 Ok(())

@@ -90,12 +90,12 @@ impl Time {
     pub const MAX: Time = Time(i64::MAX);
 
     /// From nanoseconds since the Unix epoch.
-    pub const fn from_nanos(ns: i64) -> Self {
+    pub const fn from_nanoseconds(ns: i64) -> Self {
         Time(ns)
     }
 
     /// Nanoseconds since the Unix epoch.
-    pub const fn nanos(self) -> i64 {
+    pub const fn nanoseconds(self) -> i64 {
         self.0
     }
 
@@ -129,7 +129,7 @@ impl Duration {
     pub const MIN: Duration = Duration(i64::MIN);
 
     /// From nanoseconds.
-    pub const fn from_nanos(ns: i64) -> Self {
+    pub const fn from_nanoseconds(ns: i64) -> Self {
         Duration(ns)
     }
 
@@ -139,12 +139,12 @@ impl Duration {
     }
 
     /// From seconds, rounded to the nanosecond; saturated. `None` for NaN.
-    pub fn from_secs_f64(seconds: f64) -> Option<Self> {
+    pub fn from_seconds(seconds: f64) -> Option<Self> {
         ns_from_secs(seconds).map(Duration)
     }
 
     /// Nanoseconds.
-    pub const fn nanos(self) -> i64 {
+    pub const fn nanoseconds(self) -> i64 {
         self.0
     }
 
@@ -320,29 +320,29 @@ mod tests {
 
     #[test]
     fn instants_and_spans_saturate_instead_of_overflowing() {
-        let t = Time::from_nanos(10);
-        assert_eq!(t + Duration::from_nanos(5), Time::from_nanos(15));
-        assert_eq!(t - Duration::from_nanos(15), Time::from_nanos(-5));
-        assert_eq!(Time::from_nanos(3) - t, Duration::from_nanos(-7));
-        assert_eq!(Time::MAX + Duration::from_nanos(1), Time::MAX);
-        assert_eq!(Time::from_nanos(i64::MIN) - Time::MAX, Duration::MIN);
+        let t = Time::from_nanoseconds(10);
+        assert_eq!(t + Duration::from_nanoseconds(5), Time::from_nanoseconds(15));
+        assert_eq!(t - Duration::from_nanoseconds(15), Time::from_nanoseconds(-5));
+        assert_eq!(Time::from_nanoseconds(3) - t, Duration::from_nanoseconds(-7));
+        assert_eq!(Time::MAX + Duration::from_nanoseconds(1), Time::MAX);
+        assert_eq!(Time::from_nanoseconds(i64::MIN) - Time::MAX, Duration::MIN);
         assert_eq!(-Duration::MIN, Duration::MAX);
         assert_eq!(Duration::MIN.abs(), Duration::MAX);
-        assert_eq!(Duration::MAX + Duration::from_nanos(1), Duration::MAX);
+        assert_eq!(Duration::MAX + Duration::from_nanoseconds(1), Duration::MAX);
         assert_eq!(Duration::from_millis(i64::MAX), Duration::MAX);
         let mut d = Duration::from_millis(2);
         d -= Duration::from_millis(5);
         assert!(d.is_negative() && d.to_std().is_none());
         assert_eq!(Duration::from_millis(2).to_std(), Some(std::time::Duration::from_millis(2)));
         assert_eq!(Duration::from(std::time::Duration::from_secs(u64::MAX)), Duration::MAX);
-        assert_eq!(Duration::from_secs_f64(0.5).unwrap().scaled(3.0), Some(Duration::from_millis(1500)));
+        assert_eq!(Duration::from_seconds(0.5).unwrap().scaled(3.0), Some(Duration::from_millis(1500)));
     }
 
     #[test]
     fn they_print_in_seconds() {
-        assert_eq!(Time::from_nanos(1_700_000_000_000_000_001).to_string(), "1700000000.000000001");
-        assert_eq!(Time::from_nanos(-1).to_string(), "-0.000000001");
-        assert_eq!(Duration::from_nanos(-1_500_000_000).to_string(), "-1.500000000s");
+        assert_eq!(Time::from_nanoseconds(1_700_000_000_000_000_001).to_string(), "1700000000.000000001");
+        assert_eq!(Time::from_nanoseconds(-1).to_string(), "-0.000000001");
+        assert_eq!(Duration::from_nanoseconds(-1_500_000_000).to_string(), "-1.500000000s");
         assert_eq!(Duration::MIN.to_string(), "-9223372036.854775808s");
     }
 }

@@ -16,7 +16,7 @@
 //! asked of its daemon, and their history.
 
 use crate::views::Answer as _;
-use crom::modes::{Event, Phase, Status, Table};
+use crom::modes::{ModeEvent, ModeStatus, Phase, Table};
 use crom::Domain;
 use crom::DomainTable as _;
 use std::time::Duration;
@@ -246,7 +246,7 @@ fn set(
             None => e,
         })?;
     match outcome {
-        crom::modes::Outcome::Reached => Ok(format!("{}\n", named(&host, outcome.text(mode)))),
+        crom::modes::ModeOutcome::Reached => Ok(format!("{}\n", named(&host, outcome.text(mode)))),
         _ => Err(named(&host, outcome.text(mode))),
     }
 }
@@ -258,7 +258,7 @@ fn who() -> String {
 /// The line of `crom ps` on the modes, when the domain has them.
 pub fn ps_line(domain: &Domain) -> Option<String> {
     let table = Table::read(domain).ok().flatten()?;
-    let status = Status::read(domain);
+    let status = ModeStatus::read(domain);
     let mut text = show(&table, status.as_ref(), daemon_runs(domain));
     // Its first line only: what it is in, and how the last change went.
     text.truncate(text.find('\n').map_or(text.len(), |n| n + 1));
@@ -269,7 +269,7 @@ pub fn ps_line(domain: &Domain) -> Option<String> {
 }
 
 /// The modes, the one it is in, and how the last change went.
-pub fn show(table: &Table, status: Option<&Status>, daemon: bool) -> String {
+pub fn show(table: &Table, status: Option<&ModeStatus>, daemon: bool) -> String {
     let mut out = String::new();
     if let Some(s) = status {
         let line = match (s.phase, &s.reached) {
@@ -316,7 +316,7 @@ pub fn show(table: &Table, status: Option<&Status>, daemon: bool) -> String {
 }
 
 /// One change of the history in words.
-pub fn event_line(e: &Event) -> String {
+pub fn event_line(e: &ModeEvent) -> String {
     let took = e.took.as_secs_f64() * 1e3;
     let mut line = format!(
         "{}  {} -> {}  {}  {} in {took:.0} ms\n",

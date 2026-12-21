@@ -68,7 +68,9 @@ impl TestDomain {
     }
 
     fn simulator(&self, now_ns: i64) -> ClockDriver {
-        ClockDriver::claim(&self.domain(), ClockSource::Simulation, Time::from_nanos(now_ns), 0.0).unwrap().unwrap()
+        ClockDriver::claim(&self.domain(), ClockSource::Simulation, Time::from_nanoseconds(now_ns), 0.0)
+            .unwrap()
+            .unwrap()
     }
 }
 
@@ -88,7 +90,7 @@ fn stepping(component: &Component<MemorySource>, period_ms: u64, steps: mpsc::Se
     loop {
         match cycle.begin(&mut ()).unwrap() {
             Begin::Step(tick) => {
-                if steps.send(tick.now.nanos()).is_err() {
+                if steps.send(tick.now.nanoseconds()).is_err() {
                     cycle.stop();
                 }
                 cycle.end(&mut ());
@@ -116,20 +118,20 @@ fn the_clock_is_the_systems_until_somebody_drives_it() {
     let clock = component.clock().clone();
     assert_eq!(clock.source(), ClockSource::System);
     let wall = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
-    assert!((clock.now().nanos() - wall()).abs() < 1_000_000_000);
+    assert!((clock.now().nanoseconds() - wall()).abs() < 1_000_000_000);
 
     // The system needs nobody, and a clock has one source.
     assert!(ClockDriver::claim(&t.domain(), ClockSource::System, Time::ZERO, 1.0).is_err());
     let simulator = t.simulator(T0);
     assert!(ClockDriver::claim(&t.domain(), ClockSource::Replay, Time::ZERO, 1.0).unwrap().is_none());
     // Every copy of the clock says the same, also the ones taken before.
-    assert_eq!((clock.source(), clock.now().nanos()), (ClockSource::Simulation, T0));
-    assert_eq!(t.component("other").now().nanos(), T0);
-    assert_eq!(clock.age_of(Time::from_nanos(T0 - 5 * MS)), Duration::from_millis(5));
-    assert_eq!(clock.age_of(Time::from_nanos(T0 + 5 * MS)), Duration::ZERO);
+    assert_eq!((clock.source(), clock.now().nanoseconds()), (ClockSource::Simulation, T0));
+    assert_eq!(t.component("other").now().nanoseconds(), T0);
+    assert_eq!(clock.age_of(Time::from_nanoseconds(T0 - 5 * MS)), Duration::from_millis(5));
+    assert_eq!(clock.age_of(Time::from_nanoseconds(T0 + 5 * MS)), Duration::ZERO);
     drop(simulator);
     assert_eq!(clock.source(), ClockSource::System);
-    assert!((clock.now().nanos() - wall()).abs() < 1_000_000_000);
+    assert!((clock.now().nanoseconds() - wall()).abs() < 1_000_000_000);
 }
 
 #[test]
@@ -143,16 +145,16 @@ fn what_is_published_is_stamped_with_the_clock_of_the_domain() {
     out.set(&message).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     out.set(&message).unwrap();
-    simulator.set(Time::from_nanos(T0 + 7 * MS), 0.0);
+    simulator.set(Time::from_nanoseconds(T0 + 7 * MS), 0.0);
     out.set(&message).unwrap();
     let mut stamps = Vec::new();
-    input.drain(|_, info| stamps.push(info.stamp.nanos())).unwrap();
+    input.drain(|_, info| stamps.push(info.stamp.nanoseconds())).unwrap();
     assert_eq!(stamps, [T0, T0, T0 + 7 * MS]);
     // Once nobody drives the clock, the stamps are those of the system again.
     drop(simulator);
     out.set(&message).unwrap();
     let mut stamps = Vec::new();
-    input.drain(|_, info| stamps.push(info.stamp.nanos())).unwrap();
+    input.drain(|_, info| stamps.push(info.stamp.nanoseconds())).unwrap();
     assert_eq!(stamps.len(), 1);
     assert!(stamps[0] > T0 / 2 && stamps[0] != T0 + 7 * MS, "{stamps:?}");
 }
@@ -169,27 +171,27 @@ fn cycles_are_instants_of_the_clock_that_is_driven() {
         assert_eq!(steps_within(&rx, Duration::from_millis(150)), [T0]);
         // One cycle per 10 ms of that time, whatever the clock on the wall says.
         for tick in 1..=5 {
-            simulator.set(Time::from_nanos(T0 + tick * 10 * MS), 0.0);
+            simulator.set(Time::from_nanoseconds(T0 + tick * 10 * MS), 0.0);
             assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + tick * 10 * MS], "tick {tick}");
         }
         // Time that advances less than a period brings no cycle.
-        simulator.set(Time::from_nanos(T0 + 55 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 + 55 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [] as [i64; 0]);
-        simulator.set(Time::from_nanos(T0 + 60 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 + 60 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 60 * MS]);
         // A simulator with coarser steps than the period: one cycle per step of its time,
         // and the instants in between are counted as skipped, not replayed.
-        simulator.set(Time::from_nanos(T0 + 100 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 + 100 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 100 * MS]);
-        simulator.set(Time::from_nanos(T0 + 135 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 + 135 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 135 * MS]);
-        simulator.set(Time::from_nanos(T0 + 140 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 + 140 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 140 * MS]);
 
         // The simulator starts again: time goes back, and the cycles go on from there.
-        simulator.set(Time::from_nanos(T0 - 1000 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 - 1000 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 - 1000 * MS]);
-        simulator.set(Time::from_nanos(T0 - 990 * MS), 0.0);
+        simulator.set(Time::from_nanoseconds(T0 - 990 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 - 990 * MS]);
 
         // The simulator leaves: the same cycles, by the clock of the system.
@@ -211,16 +213,17 @@ fn cycles_are_instants_of_the_clock_that_is_driven() {
 fn a_clock_with_a_pace_brings_the_cycles_by_itself() {
     let t = TestDomain::new();
     // A recording played ten times faster than it was made.
-    let player = ClockDriver::claim(&t.domain(), ClockSource::Replay, Time::from_nanos(T0), 10.0).unwrap().unwrap();
+    let player =
+        ClockDriver::claim(&t.domain(), ClockSource::Replay, Time::from_nanoseconds(T0), 10.0).unwrap().unwrap();
     let component = t.component("node");
     let (tx, rx) = mpsc::channel();
     std::thread::scope(|scope| {
-        let asked = component.now().nanos();
+        let asked = component.now().nanoseconds();
         let running = scope.spawn(|| stepping(&component, 10, tx));
         let begun = Instant::now();
         let steps = steps_within(&rx, Duration::from_millis(300));
         let took = begun.elapsed();
-        let reached = component.now().nanos();
+        let reached = component.now().nanoseconds();
         // 100 Hz of a time that goes ten times faster: about a thousand per second.
         let expected = took.as_millis() as usize;
         assert!(steps.len() >= expected * 6 / 10 && steps.len() <= expected + 20, "{} steps in {took:?}", steps.len());
@@ -232,11 +235,11 @@ fn a_clock_with_a_pace_brings_the_cycles_by_itself() {
         let lasted = (steps[steps.len() - 1] - steps[0]) / MS;
         assert!(lasted >= 10 * (steps.len() as i64 - 2), "{} steps in {lasted} ms of that time", steps.len());
         // Paused: no cycles. Going on: cycles again, from where it was.
-        let paused_at = component.now().nanos();
-        player.set(Time::from_nanos(paused_at), 0.0);
+        let paused_at = component.now().nanoseconds();
+        player.set(Time::from_nanoseconds(paused_at), 0.0);
         steps_within(&rx, Duration::from_millis(50));
         assert_eq!(steps_within(&rx, Duration::from_millis(100)), [] as [i64; 0]);
-        player.set(Time::from_nanos(paused_at), 1.0);
+        player.set(Time::from_nanoseconds(paused_at), 1.0);
         let after = steps_within(&rx, Duration::from_millis(200));
         assert!((10..=22).contains(&after.len()), "{} steps in 200 ms at 100 Hz", after.len());
         assert!(after[0] >= paused_at && after[0] < paused_at + 50 * MS, "{after:?} after {paused_at}");
@@ -256,12 +259,12 @@ fn freshness_is_judged_by_the_clock_of_the_domain() {
     out.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]).unwrap();
     let mut cycle = Cycle::for_component(&reader, schedule(10)).unwrap();
     let mut next = |simulator: &ClockDriver, now: i64| {
-        simulator.set(Time::from_nanos(now), 0.0);
+        simulator.set(Time::from_nanoseconds(now), 0.0);
         let begun = cycle.begin(&mut (&mut input,)).unwrap();
         cycle.end(&mut (&mut input,));
         match begun {
-            Begin::Step(tick) => (true, tick.now.nanos()),
-            Begin::Held(tick) => (false, tick.now.nanos()),
+            Begin::Step(tick) => (true, tick.now.nanoseconds()),
+            Begin::Held(tick) => (false, tick.now.nanoseconds()),
             other => panic!("{other:?}"),
         }
     };
@@ -286,29 +289,34 @@ fn transforms_start_afresh_when_time_is_reset() {
     let mut tf = asker.tf().unwrap();
     told.send_static("base", "laser", Transform::from_translation(0.5, 0.0, 0.0)).unwrap();
     for i in 0..=10 {
-        told.send("odom", "base", Time::from_nanos(T0 + i * 10 * MS), Transform::from_translation(i as f64, 0.0, 0.0))
-            .unwrap();
+        told.send(
+            "odom",
+            "base",
+            Time::from_nanoseconds(T0 + i * 10 * MS),
+            Transform::from_translation(i as f64, 0.0, 0.0),
+        )
+        .unwrap();
     }
     tf.update().unwrap();
-    simulator.set(Time::from_nanos(T0 + 100 * MS), 0.0);
+    simulator.set(Time::from_nanoseconds(T0 + 100 * MS), 0.0);
     // "Now" is the time of the simulator: the transforms told at its instants answer it.
-    let now = asker.now().nanos();
-    assert_eq!(tf.at("odom", "laser", Time::from_nanos(now)).unwrap().transform.translation[0], 10.5);
+    let now = asker.now().nanoseconds();
+    assert_eq!(tf.at("odom", "laser", Time::from_nanoseconds(now)).unwrap().transform.translation[0], 10.5);
 
     // The simulation starts again, an hour before: what was known about the frames that
     // move belongs to a time that is gone. What never moves is still true.
-    simulator.set(Time::from_nanos(T0 - 3_600_000 * MS), 0.0);
-    told.send("odom", "base", Time::from_nanos(T0 - 3_600_000 * MS), Transform::from_translation(-7.0, 0.0, 0.0))
+    simulator.set(Time::from_nanoseconds(T0 - 3_600_000 * MS), 0.0);
+    told.send("odom", "base", Time::from_nanoseconds(T0 - 3_600_000 * MS), Transform::from_translation(-7.0, 0.0, 0.0))
         .unwrap();
     tf.update().unwrap();
-    let now = asker.now().nanos();
-    assert_eq!(tf.at("odom", "laser", Time::from_nanos(now)).unwrap().transform.translation[0], -6.5);
-    assert!(tf.at("odom", "base", Time::from_nanos(T0 + 50 * MS)).is_err(), "the old time is not answered");
+    let now = asker.now().nanoseconds();
+    assert_eq!(tf.at("odom", "laser", Time::from_nanoseconds(now)).unwrap().transform.translation[0], -6.5);
+    assert!(tf.at("odom", "base", Time::from_nanoseconds(T0 + 50 * MS)).is_err(), "the old time is not answered");
     assert_eq!(tf.latest("base", "laser").unwrap().transform.translation[0], 0.5);
     // Time that only passes forgets nothing.
-    simulator.set(Time::from_nanos(T0 - 3_600_000 * MS + 20 * MS), 0.0);
+    simulator.set(Time::from_nanoseconds(T0 - 3_600_000 * MS + 20 * MS), 0.0);
     tf.update().unwrap();
-    assert!(tf.at("odom", "base", Time::from_nanos(T0 - 3_600_000 * MS)).is_ok());
+    assert!(tf.at("odom", "base", Time::from_nanoseconds(T0 - 3_600_000 * MS)).is_ok());
 }
 
 #[test]
@@ -331,7 +339,7 @@ fn a_step_is_told_once_when_the_time_starts_again() {
     assert_eq!([step(), step(), step()], [false; 3]);
     // A simulator takes over (ten times faster, so that cycles come): told once.
     let simulator =
-        ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0), 10.0).unwrap().unwrap();
+        ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanoseconds(T0), 10.0).unwrap().unwrap();
     assert_eq!([step(), step(), step()], [true, false, false]);
     // Paused (a little ahead: an instant before the one the clock says would be a jump
     // back) and then going on, faster: time only passed, nothing to forget.
@@ -344,7 +352,7 @@ fn a_step_is_told_once_when_the_time_starts_again() {
     assert!(!step());
     let epoch = component.time_epoch();
     // It starts again, an hour before: told once, and the epoch says it outside a step too.
-    simulator.set(Time::from_nanos(T0 - 3_600_000 * MS), 10.0);
+    simulator.set(Time::from_nanoseconds(T0 - 3_600_000 * MS), 10.0);
     assert_eq!([step(), step()], [true, false]);
     assert_ne!(component.time_epoch(), epoch);
     // Nobody drives it any more: the system's again, told once.
@@ -361,11 +369,11 @@ fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     drop(simulator);
     std::fs::write(t.dir.join(".clock"), page).unwrap();
     let clock = crom::Clock::of(&t.domain()).unwrap();
-    assert_eq!((clock.source(), clock.now().nanos()), (ClockSource::Simulation, T0));
+    assert_eq!((clock.source(), clock.now().nanoseconds()), (ClockSource::Simulation, T0));
     // The next component that starts gives the clock back to the system.
     let _component = t.component("node");
     assert_eq!(clock.source(), ClockSource::System);
-    assert!(clock.now().nanos() > T0 / 2 && clock.now().nanos() != T0);
+    assert!(clock.now().nanoseconds() > T0 / 2 && clock.now().nanoseconds() != T0);
 }
 
 // Runs something when it goes away, also when a test fails on its way.
@@ -392,7 +400,7 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
     let parts = [("charlie", 10u64), ("alpha", 10), ("bravo", 20)];
     let ready = Arc::new(Barrier::new(parts.len() + 1));
     // The source of time is there before anybody runs: no cycle runs on its own.
-    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, Time::from_nanos(T0)).unwrap().unwrap();
+    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, Time::from_nanoseconds(T0)).unwrap().unwrap();
     let threads: Vec<_> = parts
         .iter()
         .enumerate()
@@ -426,12 +434,12 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
                                     state = state
                                         .wrapping_mul(31)
                                         .wrapping_add(said)
-                                        .wrapping_add(info.stamp.nanos() as u64);
+                                        .wrapping_add(info.stamp.nanoseconds() as u64);
                                 }
                             }
                             std::thread::sleep(Duration::from_micros((state ^ jitter) % 700));
                             out.set(&state.to_le_bytes()).unwrap();
-                            trace.lock().unwrap().push((name.clone(), tick.now.nanos(), state));
+                            trace.lock().unwrap().push((name.clone(), tick.now.nanoseconds(), state));
                             cycle.end(&mut ());
                         }
                         Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
@@ -444,8 +452,8 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
     ready.wait();
     let mut now = T0;
     for _ in 0..instants {
-        lockstep.advance(Time::from_nanos(now));
-        let next = lockstep.run_due(&|| false).unwrap().map(Time::nanos).expect("three components run cycles");
+        lockstep.advance(Time::from_nanoseconds(now));
+        let next = lockstep.run_due(&|| false).unwrap().map(Time::nanoseconds).expect("three components run cycles");
         assert!(next > now, "time only goes on");
         // Steps of 5 ms at most: instants at which nobody is due are instants too.
         now = next.min(now + 5 * MS);
@@ -484,8 +492,8 @@ fn in_lockstep_the_same_run_gives_the_same_results_bit_by_bit() {
 fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer() {
     let t = TestDomain::new();
     // Nobody runs cycles: there is nobody to wait for.
-    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, Time::from_nanos(T0)).unwrap().unwrap();
-    assert_eq!(lockstep.now().nanos(), T0);
+    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, Time::from_nanoseconds(T0)).unwrap().unwrap();
+    assert_eq!(lockstep.now().nanoseconds(), T0);
     assert_eq!(lockstep.run_due(&|| false).unwrap(), None);
     // One source at a time, and the system needs none.
     assert!(Lockstep::claim(&t.domain(), ClockSource::Simulation, Time::ZERO).unwrap().is_none());
@@ -521,8 +529,8 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
         let mut now = T0;
         let mut seen = Vec::new();
         while seen.len() < 5 {
-            lockstep.advance(Time::from_nanos(now));
-            if let Some(next) = lockstep.run_due(&|| false).unwrap().map(Time::nanos) {
+            lockstep.advance(Time::from_nanoseconds(now));
+            if let Some(next) = lockstep.run_due(&|| false).unwrap().map(Time::nanoseconds) {
                 now = next;
             }
             seen.extend(rx.try_iter());
@@ -550,7 +558,7 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
             }
             cycle.end(&mut ());
         });
-        lockstep.advance(Time::from_nanos(now));
+        lockstep.advance(Time::from_nanoseconds(now));
         let begun = Instant::now();
         let error = loop {
             match lockstep.run_due(&|| false) {
@@ -578,7 +586,7 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
 #[test]
 fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn() {
     let t = TestDomain::new();
-    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0)).unwrap().unwrap();
+    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, Time::from_nanoseconds(T0)).unwrap().unwrap();
     let (first, second, alone) = (t.component("first"), t.component("second"), t.component("alone"));
     let seen: Mutex<Vec<(&str, i64)>> = Mutex::new(Vec::new());
     let done = AtomicBool::new(false);
@@ -597,7 +605,7 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
                         if done.load(Ordering::SeqCst) {
                             ctx.stop();
                         } else {
-                            seen.lock().unwrap().push((name, ctx.now().nanos()));
+                            seen.lock().unwrap().push((name, ctx.now().nanoseconds()));
                         }
                         Ok(())
                     })
@@ -613,7 +621,7 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
                         if done.load(Ordering::SeqCst) {
                             cycle.stop();
                         } else {
-                            seen.lock().unwrap().push(("alone", tick.now.nanos()));
+                            seen.lock().unwrap().push(("alone", tick.now.nanoseconds()));
                         }
                         cycle.end(&mut ());
                     }
@@ -630,8 +638,8 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
         }
         let mut now = T0;
         for _ in 0..5 {
-            lockstep.advance(Time::from_nanos(now));
-            now = lockstep.run_due(&|| false).unwrap().map(Time::nanos).expect("somebody runs cycles");
+            lockstep.advance(Time::from_nanoseconds(now));
+            now = lockstep.run_due(&|| false).unwrap().map(Time::nanoseconds).expect("somebody runs cycles");
         }
         // Each instant: the component on its own (its name comes first), then the
         // sequence, whose two components run in their order; at the rate of each.
@@ -663,7 +671,7 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
 #[test]
 fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
     let t = TestDomain::new();
-    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0)).unwrap().unwrap();
+    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, Time::from_nanoseconds(T0)).unwrap().unwrap();
     let (every_cycle, third, uneven) = (t.component("a_every"), t.component("b_third"), t.component("c_uneven"));
     let seen: Mutex<Vec<(&str, i64)>> = Mutex::new(Vec::new());
     let done = AtomicBool::new(false);
@@ -680,7 +688,7 @@ fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
                         if done.load(Ordering::SeqCst) {
                             ctx.stop();
                         } else {
-                            seen.lock().unwrap().push((name, ctx.now().nanos()));
+                            seen.lock().unwrap().push((name, ctx.now().nanoseconds()));
                         }
                         Ok(())
                     })
@@ -696,8 +704,8 @@ fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
         }
         let mut now = T0;
         for _ in 0..8 {
-            lockstep.advance(Time::from_nanos(now));
-            now = lockstep.run_due(&|| false).unwrap().map(Time::nanos).expect("somebody runs cycles");
+            lockstep.advance(Time::from_nanoseconds(now));
+            now = lockstep.run_due(&|| false).unwrap().map(Time::nanoseconds).expect("somebody runs cycles");
         }
         // Simulated time: the same instants every time, whatever the machine is doing.
         let of = |name: &str| -> Vec<i64> {
@@ -730,10 +738,10 @@ fn the_age_of_a_value_is_counted_by_the_clock_of_the_domain() {
     out.set(&[0, 1, 0, 0, 2, 0, 0, 0, b'a', 0]).unwrap();
     assert!(typed.take().unwrap().is_some());
     assert_eq!(typed.age(), Some(Duration::ZERO));
-    simulator.set(Time::from_nanos(T0 + 2_000 * MS), 0.0);
+    simulator.set(Time::from_nanoseconds(T0 + 2_000 * MS), 0.0);
     assert_eq!(typed.age(), Some(Duration::from_secs(2)));
     // Back before the stamp: stamped ahead, zero.
-    simulator.set(Time::from_nanos(T0 - MS), 0.0);
+    simulator.set(Time::from_nanoseconds(T0 - MS), 0.0);
     assert_eq!(typed.age(), Some(Duration::ZERO));
 }
 
@@ -744,8 +752,9 @@ fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() 
     // wait (pace 1) or hardly any (pace 50: the cycles are back to back on the wall).
     for pace in [1.0, 50.0] {
         let t = TestDomain::new();
-        let _simulator =
-            ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0), pace).unwrap().unwrap();
+        let _simulator = ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanoseconds(T0), pace)
+            .unwrap()
+            .unwrap();
         let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
         let mut input = reader.connect_in_bytes("/data", TEXT, Options::default()).unwrap();
         input.set_max_age(Some(Duration::from_millis(500)));
@@ -806,21 +815,21 @@ fn a_pin_is_read_one_way_and_written_back_the_same() {
 
 #[test]
 fn a_pin_needs_the_daemon_and_lasts_in_its_file() {
-    use crom::clock::{pin, pinned, Pin};
+    use crom::clock::{pin, pinned, unpin, Pin};
     let t = TestDomain::new();
     let domain = t.domain();
     domain.ensure_private().unwrap();
-    let refused = pin(&domain, Some(&Pin::Sim)).unwrap_err();
+    let refused = pin(&domain, &Pin::Sim).unwrap_err();
     assert!(matches!(refused, Error::Unanswered { .. }) && refused.to_string().contains("no cromd"), "{refused}");
     assert_eq!(pinned(&domain), None);
     let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap().unwrap();
-    pin(&domain, Some(&Pin::Gazebo("warehouse".into()))).unwrap();
+    pin(&domain, &Pin::Gazebo("warehouse".into())).unwrap();
     assert_eq!(pinned(&domain), Some(Pin::Gazebo("warehouse".into())));
-    pin(&domain, Some(&Pin::System)).unwrap();
+    pin(&domain, &Pin::System).unwrap();
     assert_eq!(pinned(&domain), Some(Pin::System), "a pin replaces the one before");
-    pin(&domain, None).unwrap();
+    unpin(&domain).unwrap();
     assert_eq!(pinned(&domain), None);
-    pin(&domain, None).unwrap();
+    unpin(&domain).unwrap();
     // A file nobody can read as a pin is no pin.
     std::fs::write(domain.daemon_clock_pin(), "nonsense\n").unwrap();
     assert_eq!(pinned(&domain), None);
@@ -838,7 +847,7 @@ fn the_time_starts_again_unless_a_source_holds_it_or_a_seal_forbids_it() {
     let second = crom::clock::restart(&domain).unwrap();
     assert_eq!(second.before, first.after);
     // Held by a simulator: its time, not restarted here.
-    let held = ClockDriver::claim(&domain, ClockSource::Simulation, Time::from_nanos(T0), 0.0).unwrap().unwrap();
+    let held = ClockDriver::claim(&domain, ClockSource::Simulation, Time::from_nanoseconds(T0), 0.0).unwrap().unwrap();
     let e = crom::clock::restart(&domain).unwrap_err();
     assert!(matches!(e, Error::Parameter { .. }) && e.to_string().contains("held by its source"), "{e}");
     drop(held);

@@ -783,7 +783,7 @@ impl Ctx<'_> {
     }
 
     /// Number of this cycle, starting at 1. Cycles that were held count.
-    pub fn cycle(&self) -> u64 {
+    pub fn number(&self) -> u64 {
         self.tick.cycle
     }
 
@@ -1760,7 +1760,7 @@ impl Cycle {
                         Entry::Inactive => continue,
                     }
                 }
-                clock.sleep_until(Time::from_nanos(next), SLEEP_SLICE)?;
+                clock.sleep_until(Time::from_nanoseconds(next), SLEEP_SLICE)?;
                 continue;
             }
             if self.logical.take().is_some() {
@@ -1834,7 +1834,7 @@ impl Cycle {
         }
         let tick = Tick {
             cycle: self.number,
-            now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
+            now: self.clock.as_ref().map_or_else(|| Time::from_nanoseconds(now_ns()), Clock::now),
             late,
             time_reset,
             mode_changed,
@@ -2132,7 +2132,7 @@ impl Cycle {
                     transition,
                     self.state,
                     target,
-                    self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos()),
+                    self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds()),
                 );
             }
             let made = line(format_args!("{}: {} -> {}", transition.name(), self.state.name(), target.name()));
@@ -2188,7 +2188,7 @@ impl Cycle {
         // Held: no step runs, so the next one is told of a reset meanwhile.
         let tick = Tick {
             cycle: self.number,
-            now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
+            now: self.clock.as_ref().map_or_else(|| Time::from_nanoseconds(now_ns()), Clock::now),
             late,
             time_reset: false,
             mode_changed: false,
@@ -2457,7 +2457,7 @@ impl Cycle {
     // What happens to these cycles, told as the core tells it (crate::report): written whole,
     // at once, and without allocating.
     fn say(&self, kind: Kind, level: crate::log::Level, text: &str) {
-        let stamp = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
+        let stamp = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds());
         self.teller.tell(kind, level, &self.label, stamp, text);
     }
 

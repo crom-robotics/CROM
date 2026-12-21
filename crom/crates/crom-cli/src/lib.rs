@@ -275,12 +275,12 @@ pub fn topic_hz<S: Source>(
             if let Some(stamp) = last {
                 rate.skipped += steps - 1;
                 published += steps;
-                let period = ((info.stamp.nanos() - stamp) as f64 / 1e9 / steps as f64).max(0.0);
+                let period = ((info.stamp.nanoseconds() - stamp) as f64 / 1e9 / steps as f64).max(0.0);
                 rate.min_period = rate.min_period.min(period);
                 rate.max_period = rate.max_period.max(period);
             }
-            first.get_or_insert(info.stamp.nanos());
-            last = Some(info.stamp.nanos());
+            first.get_or_insert(info.stamp.nanoseconds());
+            last = Some(info.stamp.nanoseconds());
         }
     }
     if let (Some(t0), Some(t1)) = (first, last) {
@@ -811,10 +811,12 @@ fn checked_pin(text: &str) -> Result<String, String> {
 /// `domain` keeps the clock with, for as long as it lives.
 pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
     let pin = pin.map(crom::clock::Pin::parse).transpose().map_err(|e| e.to_string())?;
-    crom::clock::pin(domain, pin.as_ref()).map_err(|e| match e {
-        crom::Error::Unanswered { reason, .. } => format!("{reason}, start a component first"),
-        e => format!("cannot pin the clock: {e}"),
-    })?;
+    pin.as_ref().map_or_else(|| crom::clock::unpin(domain), |pin| crom::clock::pin(domain, pin)).map_err(
+        |e| match e {
+            crom::Error::Unanswered { reason, .. } => format!("{reason}, start a component first"),
+            e => format!("cannot pin the clock: {e}"),
+        },
+    )?;
     Ok(match pin {
         Some(crom::clock::Pin::Gazebo(world)) => format!(
             "the clock of domain {} is pinned to gazebo world '{world}', driven in lockstep while its cromd lives\n",

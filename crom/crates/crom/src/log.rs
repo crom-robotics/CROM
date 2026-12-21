@@ -195,7 +195,7 @@ impl Logger {
         if level < self.level {
             return false;
         }
-        let stamp_ns = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
+        let stamp_ns = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds());
         let text = &*shown(text);
         if self.console {
             self.teller.tell(crate::blackbox::Kind::Log, level, &self.name, stamp_ns, text);

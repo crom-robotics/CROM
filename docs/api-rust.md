@@ -766,9 +766,9 @@ moves as one, with all its parts. Example: `switchboard`.
 ## The clock of the domain from outside: `crom::clock`
 
 ```rust
-crom::clock::pin(&domain, Some(&crom::clock::Pin::parse("sim")?))?;   // what crom clock pin does
+crom::clock::pin(&domain, &crom::clock::Pin::parse("sim")?)?;         // what crom clock pin does
 let now = crom::clock::pinned(&domain);                              // Some(Pin::Sim)
-crom::clock::pin(&domain, None)?;                                    // crom clock unpin
+crom::clock::unpin(&domain)?;                                        // crom clock unpin
 let done = crom::clock::restart(&domain)?;                           // crom fault clock-reset
 ```
 

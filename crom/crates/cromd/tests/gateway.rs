@@ -357,7 +357,7 @@ fn external_data_reaches_local_readers() {
     });
     assert_eq!(first, Text("from outside".into()));
     // Sent, by the clock of whoever sent it, in 1970: stamped with the time of this machine.
-    let stamp = input.info().unwrap().stamp.nanos();
+    let stamp = input.info().unwrap().stamp.nanoseconds();
     assert!(stamp > 1_700_000_000_000_000_000 && input.age().unwrap() < Duration::from_secs(5), "{stamp}");
     assert!(input.has_writer());
     // Counted after the sample is in shared memory: the count may trail the reader.
@@ -585,7 +585,7 @@ fn victim_component_entry() {
     // they are doing in a file of its own.
     let schedule = crom::Schedule::every(Duration::from_millis(2)).max_cycles(15_000).handle_signals(false);
     c.run(schedule, (&mut out, &mut input), |ctx, (out, input)| {
-        out.set(&Text(format!("alive {}", ctx.cycle())))?;
+        out.set(&Text(format!("alive {}", ctx.number())))?;
         // Holding the value keeps a buffer of /shared pinned.
         let _ = input.get()?;
         Ok(())
@@ -1112,7 +1112,7 @@ fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrive
     let mut input = c.connect_in_with::<Text>("/latched", latched).unwrap();
     let mut got = Vec::new();
     eventually("the past", || {
-        input.drain(|text, info| got.push((text.0.clone(), info.stamp.nanos()))).unwrap();
+        input.drain(|text, info| got.push((text.0.clone(), info.stamp.nanoseconds()))).unwrap();
         (got.len() >= 2).then_some(())
     });
     assert_eq!(got, [("first".to_string(), 1_001), ("second".to_string(), 1_002)]);
@@ -1202,13 +1202,13 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().cloned()
     });
-    assert_eq!(input.info().unwrap().stamp.nanos(), 100_030_000_000);
+    assert_eq!(input.info().unwrap().stamp.nanoseconds(), 100_030_000_000);
     // And what a component publishes, with it too.
     let mut out = c.connect_out::<Text>("/said").unwrap();
     let mut back = c.connect_in::<Text>("/said").unwrap();
     out.set(&Text("now".into())).unwrap();
     back.get().unwrap();
-    assert_eq!(back.info().unwrap().stamp.nanos(), 100_030_000_000);
+    assert_eq!(back.info().unwrap().stamp.nanoseconds(), 100_030_000_000);
 
     // The simulator starts again: time goes back, and everybody is told it was reset.
     simulator.put(&clock_message(1, 0), None).unwrap();
@@ -1766,7 +1766,7 @@ fn driving_gazebo_the_cycles_run_at_their_instants_and_the_world_waits_for_them(
                     if n == 3 {
                         std::thread::sleep(Duration::from_millis(300));
                     }
-                    seen.lock().unwrap().push((tick.now.nanos(), before, time.load(Ordering::SeqCst)));
+                    seen.lock().unwrap().push((tick.now.nanoseconds(), before, time.load(Ordering::SeqCst)));
                     if n == 9 {
                         cycle.stop();
                     }
@@ -1872,7 +1872,7 @@ fn driving_gazebo_what_the_world_publishes_at_an_instant_is_there_for_the_cycles
     while seen.len() < 60 {
         if let Begin::Step(tick) = cycle.begin(&mut ()).unwrap() {
             let latest = scan.get().unwrap().map(ns);
-            seen.push((tick.now.nanos(), latest));
+            seen.push((tick.now.nanoseconds(), latest));
             cycle.end(&mut ());
         }
     }
@@ -1917,9 +1917,9 @@ fn ask_mode(domain: &Domain, number: u64, mode: &str) {
     crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
 }
 
-fn mode_is(domain: &Domain, number: u64, mode: &str) -> crom::modes::Status {
+fn mode_is(domain: &Domain, number: u64, mode: &str) -> crom::modes::ModeStatus {
     eventually(&format!("mode {mode} (request {number})"), || {
-        crom::modes::Status::read(domain)
+        crom::modes::ModeStatus::read(domain)
             .filter(|s| s.number >= number && s.asked == mode && s.phase == crom::modes::Phase::Reached)
     })
 }
@@ -2007,7 +2007,7 @@ fn the_rules_wait_while_the_system_settles() {
     crom::manage::transition(&domain, "/camera", crom::Transition::Deactivate, Duration::from_secs(2)).unwrap();
     std::thread::sleep(Duration::from_millis(300).saturating_sub(reached.elapsed()));
     if reached.elapsed() < Duration::from_millis(700) {
-        assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "nominal", "acted while settling");
+        assert_eq!(crom::modes::ModeStatus::read(&domain).unwrap().asked, "nominal", "acted while settling");
     }
     // Then it acts.
     let s = mode_is(&domain, 0, "degraded");
@@ -2031,7 +2031,7 @@ fn a_step_is_told_once_that_another_mode_was_reached() {
     let pilot = std::thread::spawn(move || {
         let _ = c.run(crom::Schedule::hz(100.0), (), |ctx, _| {
             if ctx.mode_changed() {
-                seen.lock().unwrap().push(ctx.cycle());
+                seen.lock().unwrap().push(ctx.number());
             }
             Ok(())
         });
@@ -2136,7 +2136,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     assert!(s.cause.starts_with("rule lost /camera: it is inactive"), "{}", s.cause);
     // A rule never goes up: lost again in degraded, nothing changes.
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "degraded");
+    assert_eq!(crom::modes::ModeStatus::read(&domain).unwrap().asked, "degraded");
 
     // The camera finalized, nominal cannot be reached: to the safe mode, saying why.
     crom::manage::transition(&domain, "/camera", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
@@ -2147,7 +2147,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     assert_eq!(life(&domain, "/pilot"), Some(Inactive));
     // A mode there is not: said, and nothing changes.
     ask_mode(&domain, 4, "flying");
-    let s = eventually("request 4 refused", || crom::modes::Status::read(&domain).filter(|s| s.number == 4));
+    let s = eventually("request 4 refused", || crom::modes::ModeStatus::read(&domain).filter(|s| s.number == 4));
     assert_eq!(s.phase, crom::modes::Phase::Failed);
     assert_eq!(life(&domain, "/stopper"), Some(Active));
 
@@ -2194,7 +2194,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     assert_eq!(modes.names().unwrap(), ["nominal", "degraded", "safe_stop"]);
     assert_eq!(modes.current().unwrap().as_deref(), Some("safe_stop"));
     let asked: Arc<Mutex<Option<crom::modes::ModeRequest>>> = Arc::default();
-    let ended: Arc<Mutex<Option<crom::modes::Outcome>>> = Arc::default();
+    let ended: Arc<Mutex<Option<crom::modes::ModeOutcome>>> = Arc::default();
     {
         let (asked, ended) = (asked.clone(), ended.clone());
         let mut manager = manager;
@@ -2216,12 +2216,12 @@ fn the_daemon_keeps_the_modes_of_the_system() {
         assert!(longest < Duration::from_millis(5), "a step waited {longest:?}");
     }
     // degraded needs the lidar and the pilot, both there: reached, asked by the manager.
-    assert_eq!(ended.lock().unwrap().clone(), Some(crom::modes::Outcome::Reached));
+    assert_eq!(ended.lock().unwrap().clone(), Some(crom::modes::ModeOutcome::Reached));
     assert_eq!(life(&domain, "/pilot"), Some(Active));
     assert_eq!(modes.current().unwrap().as_deref(), Some("degraded"));
     assert_eq!(modes.history(1).unwrap()[0].cause, "/mode_manager");
     // From outside a step, waiting: back to the safe mode.
-    assert_eq!(modes.set("safe_stop").wait(Duration::from_secs(5)).unwrap(), crom::modes::Outcome::Reached);
+    assert_eq!(modes.set("safe_stop").wait(Duration::from_secs(5)).unwrap(), crom::modes::ModeOutcome::Reached);
     assert_eq!(life(&domain, "/stopper"), Some(Active));
     // A mode there is not: said by the request, at once.
     let e = modes.set("flying").wait(Duration::from_secs(5)).unwrap_err().to_string();
@@ -2309,7 +2309,7 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     ask_mode(&domain, 1, "normal");
     mode_is(&domain, 1, "normal");
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "normal");
+    assert_eq!(crom::modes::ModeStatus::read(&domain).unwrap().asked, "normal");
 
     // A change that takes longer than `within` goes safe too: tested with D-108 (a request
     // that times out is withdrawn or known to be under way).
@@ -2369,10 +2369,10 @@ fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     assert!(s.cause.starts_with("failed going to fast: /slow"), "{}", s.cause);
     assert!(s.cause.contains("/slow did not take deactivate in time: withdrawn"), "{}", s.cause);
     // The request is told it will never happen, not only that it failed (D-121).
-    assert_eq!(s.how, Some(crom::modes::How::Withdrawn));
+    assert_eq!(s.how, Some(crom::modes::ModeHow::Withdrawn));
     match crom::modes::outcome(Some(&s), "fast", 1) {
-        Some(crom::modes::Outcome::NotReached { now, how, .. }) => {
-            assert_eq!((now.as_deref(), how), (Some("safe_stop"), crom::modes::How::Withdrawn));
+        Some(crom::modes::ModeOutcome::NotReached { now, how, .. }) => {
+            assert_eq!((now.as_deref(), how), (Some("safe_stop"), crom::modes::ModeHow::Withdrawn));
         }
         other => panic!("{other:?}"),
     }
@@ -2380,7 +2380,7 @@ fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     // Past its step: the withdrawn deactivation never happens; safe stays as it is.
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(life(&domain, "/slow"), Some(Active), "a withdrawn transition was made late");
-    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "safe_stop");
+    assert_eq!(crom::modes::ModeStatus::read(&domain).unwrap().asked, "safe_stop");
 
     crom::modes::Table::remove(&domain).unwrap();
     for n in ["/slow", "/stopper"] {
@@ -2692,7 +2692,7 @@ fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does
         said(&domain, "/pilot").filter(|s| s.restarts == 1 && life(&domain, "/pilot") == Some(Active))
     });
     std::thread::sleep(Duration::from_millis(300));
-    let s = crom::modes::Status::read(&domain).unwrap();
+    let s = crom::modes::ModeStatus::read(&domain).unwrap();
     assert_eq!((s.asked.as_str(), s.phase), ("nominal", crom::modes::Phase::Reached), "{s:?}");
     // Once more: its restarts give up, and the rule takes the system to safe.
     falls.store(1, Ordering::SeqCst);

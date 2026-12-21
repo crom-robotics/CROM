@@ -54,7 +54,7 @@ impl Clock {
 
     /// The time, by the clock of the domain.
     pub fn now(&self) -> Time {
-        Time::from_nanos(self.0.now_ns())
+        Time::from_nanoseconds(self.0.now_ns())
     }
 
     /// Who drives the clock, and what it last said.
@@ -81,7 +81,7 @@ impl Clock {
     /// `longest` goes by; returns what the clock says then. With time that stands still
     /// (a simulator that is paused) it returns after `longest`: the caller looks again.
     pub fn sleep_until(&self, instant: Time, longest: Duration) -> Result<ClockState, Error> {
-        self.0.sleep_until(instant.nanos(), longest).map_err(Error::Shm)
+        self.0.sleep_until(instant.nanoseconds(), longest).map_err(Error::Shm)
     }
 }
 
@@ -139,9 +139,18 @@ impl std::fmt::Display for Pin {
     }
 }
 
-/// Pins the clock of `domain` for as long as its daemon lives; `None` takes the pin away.
-/// The daemon is told at once. An error if no daemon serves the domain.
-pub fn pin(domain: &Domain, pin: Option<&Pin>) -> Result<(), Error> {
+/// Pins the clock of `domain` for as long as its daemon lives. The daemon is told at once.
+/// An error if no daemon serves the domain.
+pub fn pin(domain: &Domain, pin: &Pin) -> Result<(), Error> {
+    set_pin(domain, Some(pin))
+}
+
+/// Takes the pin of the clock of `domain` away: it follows its source again.
+pub fn unpin(domain: &Domain) -> Result<(), Error> {
+    set_pin(domain, None)
+}
+
+fn set_pin(domain: &Domain, pin: Option<&Pin>) -> Result<(), Error> {
     if !crate::daemon::held(domain) {
         return Err(Error::Unanswered {
             name: "cromd".into(),
@@ -222,19 +231,19 @@ impl ClockDriver {
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
-        Ok(ClockWriter::claim(domain.shm_dir(), source, now.nanos(), pace).map_err(Error::Shm)?.map(ClockDriver))
+        Ok(ClockWriter::claim(domain.shm_dir(), source, now.nanoseconds(), pace).map_err(Error::Shm)?.map(ClockDriver))
     }
 
     /// "It is `now`, and time goes on at `pace`." An instant before the one the clock
     /// says is a reset.
     pub fn set(&self, now: Time, pace: f64) {
-        self.0.set(now.nanos(), pace);
+        self.0.set(now.nanoseconds(), pace);
     }
 
     /// The same, for a jump that is not the passing of time (a simulator that starts
     /// again, a recording played from its start): cycles and buffers start afresh.
     pub fn reset(&self, now: Time, pace: f64) {
-        self.0.reset(now.nanos(), pace);
+        self.0.reset(now.nanoseconds(), pace);
     }
 }
 
@@ -277,7 +286,8 @@ impl Lockstep {
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
-        let Some(driver) = ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now.nanos()).map_err(Error::Shm)?
+        let Some(driver) =
+            ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now.nanoseconds()).map_err(Error::Shm)?
         else {
             return Ok(None);
         };
@@ -289,7 +299,7 @@ impl Lockstep {
     /// the system for a moment. What follows a simulator does this once it can drive it.
     pub fn take_over(driver: ClockDriver, domain: &Domain, now: Time) -> Self {
         let ClockDriver(writer) = driver;
-        writer.set(now.nanos(), 0.0);
+        writer.set(now.nanoseconds(), 0.0);
         writer.set_lockstep(true);
         Lockstep::with(writer, domain, now)
     }
@@ -307,7 +317,7 @@ impl Lockstep {
             driver: Some(driver),
             status_dir: domain.status_dir(),
             watched: BTreeMap::new(),
-            now_ns: now.nanos(),
+            now_ns: now.nanoseconds(),
             patience: DEFAULT_LOCKSTEP_PATIENCE,
         }
     }
@@ -320,7 +330,7 @@ impl Lockstep {
 
     /// The instant the clock stands at.
     pub fn now(&self) -> Time {
-        Time::from_nanos(self.now_ns)
+        Time::from_nanoseconds(self.now_ns)
     }
 
     /// Moves the clock to `now`. No cycle runs yet: what belongs to that instant can
@@ -328,17 +338,17 @@ impl Lockstep {
     /// instant before the current one is a reset of time.
     pub fn advance(&mut self, now: Time) {
         if let Some(driver) = &self.driver {
-            driver.set(now.nanos(), 0.0);
+            driver.set(now.nanoseconds(), 0.0);
         }
-        self.now_ns = now.nanos();
+        self.now_ns = now.nanoseconds();
     }
 
     /// Starts time again at `now`: cycles and buffers start afresh.
     pub fn reset(&mut self, now: Time) {
         if let Some(driver) = &self.driver {
-            driver.reset(now.nanos(), 0.0);
+            driver.reset(now.nanoseconds(), 0.0);
         }
-        self.now_ns = now.nanos();
+        self.now_ns = now.nanoseconds();
     }
 
     // The cycles of the domain that are running, the new ones included.
@@ -415,7 +425,7 @@ impl Lockstep {
                     .map(|(_, _, next)| *next)
                     .filter(|next| *next != i64::MAX)
                     .min()
-                    .map(Time::from_nanos));
+                    .map(Time::from_nanoseconds));
             };
             // Its turn: when it has run, it tells that its next cycle is later.
             if let Some(driver) = &self.driver {

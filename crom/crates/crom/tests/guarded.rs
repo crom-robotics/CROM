@@ -138,8 +138,8 @@ fn the_activities_declared_share_it_and_the_others_may_not_while_they_run() {
         let grid = grid.clone();
         map.step((), move |ctx, _| {
             // Paints every cell with the number of the cycle: never seen half painted.
-            grid.with(|cells| cells.iter_mut().for_each(|c| *c = ctx.cycle()))?;
-            if ctx.cycle() >= 50 {
+            grid.with(|cells| cells.iter_mut().for_each(|c| *c = ctx.number()))?;
+            if ctx.number() >= 50 {
                 ctx.stop();
             }
             Ok(())
@@ -228,7 +228,7 @@ fn late_program() {
         let grid = grid.clone();
         map.step((), move |ctx, _| {
             grid.with(|_| std::thread::sleep(Duration::from_millis(12)))?;
-            if ctx.cycle() >= 15 {
+            if ctx.number() >= 15 {
                 ctx.stop();
             }
             Ok(())
@@ -242,7 +242,7 @@ fn late_program() {
             .step((), move |ctx, _| {
                 grid.with(|cells| cells[0] += 1)?;
                 // Its own page, once it waited a few times: what `crom ps` reads.
-                if ctx.cycle() == 40 {
+                if ctx.number() == 40 {
                     let found = crom_shm::scan_status(&dir).unwrap();
                     *page.lock().unwrap() =
                         found.into_iter().find(|(_, i)| i.name.ends_with("control")).map(|(_, i)| i.status);

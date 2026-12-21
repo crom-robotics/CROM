@@ -18,7 +18,7 @@
 //! on meanwhile. It sleeps until asked, until the daemon has news (a process died, a page
 //! changed), or until a watched topic would turn stale.
 
-use crom::modes::{Condition, Event, How, Phase, Request, Status, Table};
+use crom::modes::{Condition, ModeEvent, ModeHow, ModeStatus, Phase, Request, Table};
 use crom::supervise::Seen;
 use crom::{Domain, State, Transition};
 use std::collections::BTreeMap;
@@ -124,11 +124,11 @@ struct Watched {
 }
 
 // Why a step of a change failed, and what kind of reason that is (D-121).
-fn refused(e: crom::manage::Refused) -> (How, String) {
+fn refused(e: crom::manage::Refused) -> (ModeHow, String) {
     let how = match e {
-        crom::manage::Refused::Withdrawn(..) => How::Withdrawn,
-        crom::manage::Refused::InProgress(..) => How::InProgress,
-        _ => How::Failed,
+        crom::manage::Refused::Withdrawn(..) => ModeHow::Withdrawn,
+        crom::manage::Refused::InProgress(..) => ModeHow::InProgress,
+        _ => ModeHow::Failed,
     };
     (how, e.to_string())
 }
@@ -144,7 +144,7 @@ struct Keeper {
     current: Option<String>,
     // Until when the rules wait after the last mode reached (`settle`, D-121).
     settled: Instant,
-    status: Status,
+    status: ModeStatus,
     watched: BTreeMap<String, Watched>,
     // What it answers the watchdog with (Aud-9): busy while a change waits for its components.
     pulse: Option<Arc<crate::health::Pulse>>,
@@ -177,7 +177,7 @@ impl Keeper {
             .ok()
             .and_then(|t| Request::decode(&t))
             .map_or(0, |r| r.number);
-        let status = Status {
+        let status = ModeStatus {
             number,
             asked: table.initial.clone(),
             reached: None,
@@ -382,7 +382,7 @@ impl Keeper {
         let from = self.current.clone();
         let started = Instant::now();
         let started_ns = crom_shm::monotonic_now_ns();
-        self.status = Status {
+        self.status = ModeStatus {
             number: self.status.number,
             asked: to.to_string(),
             reached: self.current.clone(),
@@ -452,8 +452,8 @@ impl Keeper {
     }
 
     // The steps of the change, each with what is left of `deadline`.
-    fn change(&mut self, to: &str, deadline: Instant) -> Result<(), (How, String)> {
-        let failed = |why: String| (How::Failed, why);
+    fn change(&mut self, to: &str, deadline: Instant) -> Result<(), (ModeHow, String)> {
+        let failed = |why: String| (ModeHow::Failed, why);
         let plan = self.table.change(self.current.as_deref(), to).ok_or_else(|| failed(format!("no mode '{to}'")))?;
         let within = self.table.within;
         let left = || {
@@ -531,7 +531,7 @@ impl Keeper {
     fn say(&mut self, from: Option<&str>, to: &str, cause: &str, phase: Phase, took: Duration, detail: &[String]) {
         let wall_ns = crom_shm::system_now_ns();
         let domain_ns = crom_shm::ClockReader::open(self.domain.shm_dir()).map_or(wall_ns, |c| c.now_ns());
-        let event = Event {
+        let event = ModeEvent {
             wall_ns,
             domain_ns,
             from: from.map(str::to_string),

@@ -589,7 +589,7 @@ fn a_change_from_outside_is_applied_between_two_steps_never_inside_one() {
                 // Long enough for a change to be asked for while the step runs.
                 std::thread::sleep(Duration::from_millis(3));
                 let after = *speed.get();
-                seen.lock().unwrap().push((ctx.cycle(), before, after, news));
+                seen.lock().unwrap().push((ctx.number(), before, after, news));
                 if stop.load(Ordering::SeqCst) {
                     ctx.stop();
                 }

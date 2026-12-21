@@ -391,7 +391,7 @@ impl ClockAnswer {
     /// Of `domain`, now.
     pub fn take(domain: &Domain) -> Result<Self, String> {
         let clock = crate::Clock::of(domain).map_err(|e| e.to_string())?;
-        let (state, now) = (clock.state(), clock.now().nanos());
+        let (state, now) = (clock.state(), clock.now().nanoseconds());
         // A daemon that holds the domain says what it keeps ("running" until it says more).
         let report = crate::daemon::held(domain).then(|| crate::daemon_state::ClockReport::read(domain));
         let daemon =
@@ -532,7 +532,7 @@ pub fn lifecycle_get(view: &View, node: &str) -> Result<Value, String> {
     ]))
 }
 
-fn status(s: &crate::modes::Status) -> Value {
+fn status(s: &crate::modes::ModeStatus) -> Value {
     Value::obj(vec![
         ("number", Value::Int(i64::try_from(s.number).unwrap_or(i64::MAX))),
         ("asked", Value::Str(s.asked.clone())),
@@ -585,7 +585,7 @@ fn table(t: &crate::modes::Table) -> Value {
     ])
 }
 
-fn event(e: &crate::modes::Event) -> Value {
+fn event(e: &crate::modes::ModeEvent) -> Value {
     Value::obj(vec![
         ("wall_ns", Value::Int(e.wall_ns)),
         ("domain_ns", Value::Int(e.domain_ns)),

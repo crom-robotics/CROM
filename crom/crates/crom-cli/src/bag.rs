@@ -176,12 +176,12 @@ fn follow(
                 let taken = Taken::Message {
                     channel,
                     seq: info.seq,
-                    stamp_ns: info.stamp.nanos(),
+                    stamp_ns: info.stamp.nanoseconds(),
                     writer: info.writer,
                     data: bytes.to_vec(),
                     arrived: Instant::now(),
                 };
-                if info.stamp.nanos() < since_ns {
+                if info.stamp.nanoseconds() < since_ns {
                     before.insert(info.writer, taken);
                 } else {
                     held.fetch_add(bytes.len(), Ordering::Relaxed);
@@ -274,7 +274,7 @@ pub fn record<S: Source, R: Source>(
     // By the clock of the domain: what is recorded while a recording is played with its
     // clock is in the time of that recording.
     let clock = component.clock().clone();
-    let started = (Instant::now(), u64::try_from(clock.now().nanos()).unwrap_or(0));
+    let started = (Instant::now(), u64::try_from(clock.now().nanoseconds()).unwrap_or(0));
     // Topic, type, messages, missed, the last sequence number of each writer; by channel.
     let mut topics: Vec<(RecordedTopic, BTreeMap<u64, u64>)> = Vec::new();
     let mut waiting: Vec<Taken> = Vec::new();
@@ -470,7 +470,7 @@ impl Replayed {
             if stop() {
                 return Ok(false);
             }
-            let now = self.clock.now().nanos();
+            let now = self.clock.now().nanoseconds();
             if let Some(told) = &mut self.told {
                 // Nobody listening is no reason to stop playing.
                 let _ = told.set(&clock_message(now));
@@ -478,7 +478,7 @@ impl Replayed {
             if now >= until_ns {
                 return Ok(true);
             }
-            self.clock.sleep_until(crom::Time::from_nanos(until_ns), CLOCK_PERIOD).map_err(|e| e.to_string())?;
+            self.clock.sleep_until(crom::Time::from_nanoseconds(until_ns), CLOCK_PERIOD).map_err(|e| e.to_string())?;
         }
     }
 }
@@ -570,10 +570,14 @@ pub fn play<S: Source>(
         false => None,
         true => {
             let domain = component.domain().clone();
-            let driver =
-                crom::ClockDriver::claim(&domain, crom::ClockSource::Replay, crom::Time::from_nanos(start_ns), 0.0)
-                    .map_err(|e| e.to_string())?
-                    .ok_or(taken)?;
+            let driver = crom::ClockDriver::claim(
+                &domain,
+                crom::ClockSource::Replay,
+                crom::Time::from_nanoseconds(start_ns),
+                0.0,
+            )
+            .map_err(|e| e.to_string())?
+            .ok_or(taken)?;
             let told = tell_clock(component, &mut say);
             say("The clock of the domain follows the recording");
             Some(Replayed { driver, clock: component.clock().clone(), told })
@@ -584,9 +588,10 @@ pub fn play<S: Source>(
         false => None,
         true => {
             let domain = component.domain().clone();
-            let lockstep = crom::Lockstep::claim(&domain, crom::ClockSource::Replay, crom::Time::from_nanos(start_ns))
-                .map_err(|e| e.to_string())?
-                .ok_or(taken)?;
+            let lockstep =
+                crom::Lockstep::claim(&domain, crom::ClockSource::Replay, crom::Time::from_nanoseconds(start_ns))
+                    .map_err(|e| e.to_string())?
+                    .ok_or(taken)?;
             let told = tell_clock(component, &mut say);
             say("The clock of the domain follows the recording, in lockstep with the components");
             Some((lockstep, told))
@@ -600,10 +605,10 @@ pub fn play<S: Source>(
         let mut stopped = false;
         if let Some(replayed) = &replayed {
             // From its first instant, at its pace: again when it is played again.
-            replayed.driver.reset(crom::Time::from_nanos(start_ns), options.rate);
+            replayed.driver.reset(crom::Time::from_nanoseconds(start_ns), options.rate);
         }
         if let Some((lockstep, _)) = &mut locked {
-            lockstep.reset(crom::Time::from_nanos(start_ns));
+            lockstep.reset(crom::Time::from_nanoseconds(start_ns));
         }
         // In lockstep: lets the cycles due at the instant the clock stands at run, and
         // then the ones due before `until`, each at its instant; then moves the clock
@@ -615,15 +620,15 @@ pub fn play<S: Source>(
                 if stop() {
                     return Ok(false);
                 }
-                let next = due.map(crom::Time::nanos).filter(|due| *due < until).unwrap_or(until);
-                if next <= lockstep.now().nanos() {
+                let next = due.map(crom::Time::nanoseconds).filter(|due| *due < until).unwrap_or(until);
+                if next <= lockstep.now().nanoseconds() {
                     return Ok(true);
                 }
                 let after = next.saturating_sub(start_ns) as f64 / options.rate;
                 if !sleep_until(begun + Duration::from_nanos(after as u64), stop) {
                     return Ok(false);
                 }
-                lockstep.advance(crom::Time::from_nanos(next));
+                lockstep.advance(crom::Time::from_nanoseconds(next));
                 if let Some(told) = told {
                     let _ = told.set(&clock_message(next));
                 }
@@ -643,7 +648,7 @@ pub fn play<S: Source>(
             let after = log_ns.saturating_sub(found.start_ns) as f64 / options.rate;
             let reached = match (&mut locked, &mut replayed) {
                 // What belongs to an instant is published before its cycles run.
-                (Some(locked), _) if instant > locked.0.now().nanos() => step_to(locked, instant)?,
+                (Some(locked), _) if instant > locked.0.now().nanoseconds() => step_to(locked, instant)?,
                 (Some(_), _) => true,
                 // Each message at its instant of the clock it drives.
                 (None, Some(replayed)) => replayed.sleep_until(instant, stop)?,
@@ -659,7 +664,7 @@ pub fn play<S: Source>(
         })?;
         if let (Some(locked), false) = (&mut locked, stopped) {
             // The cycles of the last instant see its messages too.
-            let last = locked.0.now().nanos();
+            let last = locked.0.now().nanoseconds();
             stopped = !step_to(locked, last)?;
         }
         if stopped {

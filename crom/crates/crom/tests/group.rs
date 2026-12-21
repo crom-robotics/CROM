@@ -342,7 +342,7 @@ fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
     let report = c
         .run_managed(every(2).managed(true).start_in(State::Active), (), |event, ()| {
             if let Event::Step(ctx) = event {
-                if ctx.cycle() >= 3 {
+                if ctx.number() >= 3 {
                     ctx.stop();
                 }
             }

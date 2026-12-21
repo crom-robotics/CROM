@@ -665,7 +665,7 @@ fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
     let (mut news, mut ended) = (0, None);
     let report = client_side
         .run(schedule, &mut client, |ctx, client| {
-            if ctx.cycle() == 1 {
+            if ctx.number() == 1 {
                 // Waiting for a goal to end is not for a step: refused, and nothing is sent.
                 let refused = client.ask(&FibonacciGoal { order: 3 }, LONG, |_| {});
                 assert!(matches!(refused, Err(Error::WouldBlock { what, .. }) if what.contains("send()")));
@@ -677,7 +677,7 @@ fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
             // ...and look in the cycles that follow.
             news += usize::from(client.feedback()?.is_some());
             if let Some(outcome) = client.result()? {
-                ended = Some((ctx.cycle(), outcome));
+                ended = Some((ctx.number(), outcome));
             }
             simple_step(&mut server, &mut sequence)
         })

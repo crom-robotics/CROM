@@ -164,9 +164,9 @@ impl Code {
         let tick = crom_tick_t {
             kind: CROM_TICK_STEP,
             stop: 0,
-            cycle: ctx.cycle(),
-            now_ns: ctx.now().nanos(),
-            late_ns: crom::Duration::from(ctx.late()).nanos(),
+            cycle: ctx.number(),
+            now_ns: ctx.now().nanoseconds(),
+            late_ns: crom::Duration::from(ctx.late()).nanoseconds(),
             time_reset: i32::from(ctx.time_reset()),
             mode_changed: i32::from(ctx.mode_changed()),
         };
@@ -505,7 +505,7 @@ unsafe fn handles<'a, T>(list: *const *mut T, count: usize) -> Result<&'a [*mut 
 }
 
 pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
-    let ns = |d: Duration| crom::Duration::from(d).nanos();
+    let ns = |d: Duration| crom::Duration::from(d).nanoseconds();
     crom_run_report_t {
         stop: stop_code(r.stop),
         steps: r.steps,

@@ -15,7 +15,7 @@
 //! `crom tf` (D-90): the frames drawn, listed and echoed, and a static transform told,
 //! as text and as JSON, against transforms told by components of the test.
 
-use crom::{Component, Domain, FrameInfo, Stamped, Time, Transform};
+use crom::{Component, Domain, FrameInfo, StampedTransform, Time, Transform};
 use crom_cli::tf::{echo_json, echo_text, frames_json, list_text, tree_text};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -24,7 +24,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn frame(name: &str, parent: Option<&str>, fixed: bool, hz: Option<f64>, newest: Option<i64>) -> FrameInfo {
-    FrameInfo { name: name.into(), parent: parent.map(str::to_string), fixed, hz, newest: newest.map(Time::from_nanos) }
+    FrameInfo {
+        name: name.into(),
+        parent: parent.map(str::to_string),
+        fixed,
+        hz,
+        newest: newest.map(Time::from_nanoseconds),
+    }
 }
 
 // Two trees: a robot with branches and a frame of its own.
@@ -45,7 +51,7 @@ const NOW: i64 = 10_000_000_000;
 
 #[test]
 fn the_frames_are_drawn_down_and_across_from_every_root_or_from_one() {
-    let now = Time::from_nanos(NOW);
+    let now = Time::from_nanoseconds(NOW);
     let down = tree_text(&forest(), None, false, now).unwrap();
     assert_eq!(
         down,
@@ -84,15 +90,15 @@ fn a_branch_with_branches_keeps_its_lines_across() {
         frame("b", Some("root"), false, None, None),
         frame("root", None, false, None, None),
     ];
-    let text = tree_text(&frames, None, true, Time::from_nanos(0)).unwrap();
+    let text = tree_text(&frames, None, true, Time::from_nanoseconds(0)).unwrap();
     assert_eq!(text, "root ─┬─ a ─┬─ a1\n      │     └─ a2\n      └─ b\n");
-    let text = tree_text(&frames, None, false, Time::from_nanos(0)).unwrap();
+    let text = tree_text(&frames, None, false, Time::from_nanoseconds(0)).unwrap();
     assert_eq!(text, "root\n├── a\n│   ├── a1\n│   └── a2\n└── b\n");
 }
 
 #[test]
 fn the_list_has_a_line_per_frame_and_json_says_the_same() {
-    let now = Time::from_nanos(NOW);
+    let now = Time::from_nanoseconds(NOW);
     let text = list_text(&forest(), now).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "frame        parent     told");
@@ -115,12 +121,12 @@ fn the_list_has_a_line_per_frame_and_json_says_the_same() {
 
 #[test]
 fn echo_says_where_the_target_is_in_the_source_with_its_age() {
-    let moving = Stamped {
+    let moving = StampedTransform {
         transform: Transform::from_xyz_rpy([1.0, -2.0, 0.5], 0.0, 0.0, std::f64::consts::FRAC_PI_2),
-        stamp: Time::from_nanos(9_750_000_000),
+        stamp: Time::from_nanoseconds(9_750_000_000),
         extrapolated: false,
     };
-    let text = echo_text("map", "base_link", &moving, Time::from_nanos(NOW));
+    let text = echo_text("map", "base_link", &moving, Time::from_nanoseconds(NOW));
     assert_eq!(
         text,
         "At 9.750 s (250 ms old), base_link in map:\n\
@@ -129,18 +135,19 @@ fn echo_says_where_the_target_is_in_the_source_with_its_age() {
          \x20           in RPY (radian) [0.000, 0.000, 1.571]\n\
          \x20           in RPY (degree) [0.000, 0.000, 90.000]\n"
     );
-    let guessed = Stamped { extrapolated: true, ..moving };
-    assert!(echo_text("map", "base_link", &guessed, Time::from_nanos(NOW))
+    let guessed = StampedTransform { extrapolated: true, ..moving };
+    assert!(echo_text("map", "base_link", &guessed, Time::from_nanoseconds(NOW))
         .starts_with("At 9.750 s (250 ms old), extrapolated,"));
-    let fixed = Stamped { stamp: Time::from_nanos(0), ..moving };
-    assert!(echo_text("base_link", "laser", &fixed, Time::from_nanos(NOW)).starts_with("Static, laser in base_link:\n"));
-    let json = crom_cli::json::parse(&echo_json("map", "base_link", &moving, Time::from_nanos(NOW))).unwrap();
+    let fixed = StampedTransform { stamp: Time::from_nanoseconds(0), ..moving };
+    assert!(echo_text("base_link", "laser", &fixed, Time::from_nanoseconds(NOW))
+        .starts_with("Static, laser in base_link:\n"));
+    let json = crom_cli::json::parse(&echo_json("map", "base_link", &moving, Time::from_nanoseconds(NOW))).unwrap();
     assert_eq!(json.get("static"), Some(&crom_cli::json::Value::Bool(false)));
     assert_eq!(json.get("stamp_s").unwrap().as_f64(), Some(9.75));
     assert!((json.get("age_s").unwrap().as_f64().unwrap() - 0.25).abs() < 1e-9);
     let rpy = json.get("rpy").unwrap().as_list().unwrap();
     assert!((rpy[2].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-    let json = crom_cli::json::parse(&echo_json("base_link", "laser", &fixed, Time::from_nanos(NOW))).unwrap();
+    let json = crom_cli::json::parse(&echo_json("base_link", "laser", &fixed, Time::from_nanoseconds(NOW))).unwrap();
     assert_eq!(json.get("stamp_s"), Some(&crom_cli::json::Value::Null));
     assert_eq!(json.get("age_s"), Some(&crom_cli::json::Value::Null));
 }
@@ -284,7 +291,7 @@ fn a_static_transform_is_told_until_ctrl_c_and_seen_by_components() {
         assert!(Instant::now() < deadline, "the static transform never came");
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert_eq!(seen.stamp, Time::from_nanos(0));
+    assert_eq!(seen.stamp, Time::from_nanoseconds(0));
     let t = seen.transform;
     assert!((t.translation[0] - 0.2).abs() < 1e-12 && (t.translation[2] - 0.3).abs() < 1e-12);
     assert!((t.rpy()[2] - 0.5).abs() < 1e-12);

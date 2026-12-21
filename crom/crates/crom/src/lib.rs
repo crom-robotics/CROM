@@ -167,7 +167,7 @@ pub use run::{
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket, SERVICE_TIMEOUT};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
-pub use tf::{FrameInfo, Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
+pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
 pub use throttle::Throttle;
 pub use time::{ns_from_msg, ns_to_msg, Duration, Time};
 pub use watch::{Stuck, STUCK_EXIT};

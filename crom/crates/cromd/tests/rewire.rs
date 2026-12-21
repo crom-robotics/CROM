@@ -319,13 +319,13 @@ fn the_modes_of_another_machine_are_seen_and_changed_through_the_daemons() {
     table.write(&a.domain).unwrap();
     crom_shm::Epoch::open(a.domain.shm_dir()).unwrap().ring_daemon();
     eventually("A to keep its own modes", || {
-        crom::modes::Status::read(&a.domain).filter(|s| s.phase == Phase::Reached)
+        crom::modes::ModeStatus::read(&a.domain).filter(|s| s.phase == Phase::Reached)
     });
     let e = remote::mode_set(&b.domain, None, "off", "test").unwrap_err();
     assert_eq!(e, "several machines have modes (robot-a, robot-b): say which with --machine");
     let (host, _) = remote::mode_set(&b.domain, Some("robot-a"), "off", "test on robot-b").unwrap();
     assert_eq!(host, "robot-a");
     eventually("A to reach off", || {
-        crom::modes::Status::read(&a.domain).filter(|s| s.asked == "off" && s.phase == Phase::Reached)
+        crom::modes::ModeStatus::read(&a.domain).filter(|s| s.asked == "off" && s.phase == Phase::Reached)
     });
 }

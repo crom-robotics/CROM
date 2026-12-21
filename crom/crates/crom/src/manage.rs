@@ -313,14 +313,14 @@ pub fn set_parameters<S: Source>(
 
 /// How a request to another component ended (D-123).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
+pub enum AskedOutcome {
     /// Done: the transition made, the parameters taken.
     Done,
     /// Not done: what kind of reason (refused or failed; withdrawn, it will never be made;
     /// or still in progress when time ran out, D-108) and why.
     NotDone {
         /// The kind of reason.
-        how: crate::modes::How,
+        how: crate::modes::ModeHow,
         /// Why, in words.
         why: String,
     },
@@ -334,7 +334,7 @@ enum Job {
 #[derive(Default)]
 struct Desk {
     jobs: std::collections::VecDeque<(u64, Job)>,
-    done: std::collections::BTreeMap<u64, Answer>,
+    done: std::collections::BTreeMap<u64, AskedOutcome>,
     // Requests nobody follows any more: their answers are not kept.
     dropped: std::collections::BTreeSet<u64>,
     next: u64,
@@ -371,8 +371,8 @@ impl Office {
             let (key, job) = job;
             let answer = match job {
                 Job::Transition(node, t) => match transition(&self.domain, &node, t, self.timeout) {
-                    Ok(_) => Answer::Done,
-                    Err(e) => Answer::NotDone { how: how_of(&e), why: e.to_string() },
+                    Ok(_) => AskedOutcome::Done,
+                    Err(e) => AskedOutcome::NotDone { how: how_of(&e), why: e.to_string() },
                 },
                 Job::Parameters(node, values) => {
                     if asker.is_none() {
@@ -383,16 +383,16 @@ impl Office {
                             .ok();
                     }
                     match asker.as_mut() {
-                        None => Answer::NotDone {
-                            how: crate::modes::How::Failed,
+                        None => AskedOutcome::NotDone {
+                            how: crate::modes::ModeHow::Failed,
                             why: "no component to ask parameters with".into(),
                         },
                         Some(c) => {
                             let values: Vec<(&str, ParamValue)> =
                                 values.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
                             match set_parameters(c, &node, &values, self.timeout) {
-                                Ok(()) => Answer::Done,
-                                Err(why) => Answer::NotDone { how: crate::modes::How::Failed, why },
+                                Ok(()) => AskedOutcome::Done,
+                                Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why },
                             }
                         }
                     }
@@ -408,11 +408,11 @@ impl Office {
     }
 }
 
-fn how_of(e: &Refused) -> crate::modes::How {
+fn how_of(e: &Refused) -> crate::modes::ModeHow {
     match e {
-        Refused::Withdrawn(..) => crate::modes::How::Withdrawn,
-        Refused::InProgress(..) => crate::modes::How::InProgress,
-        _ => crate::modes::How::Failed,
+        Refused::Withdrawn(..) => crate::modes::ModeHow::Withdrawn,
+        Refused::InProgress(..) => crate::modes::ModeHow::InProgress,
+        _ => crate::modes::ModeHow::Failed,
     }
 }
 
@@ -473,12 +473,12 @@ pub struct Asked {
 
 impl Asked {
     /// How it went; `None` while it is being made. Never waits: also inside a step.
-    pub fn outcome(&self) -> Option<Answer> {
+    pub fn outcome(&self) -> Option<AskedOutcome> {
         self.office.desk().done.get(&self.key).cloned()
     }
 
     /// Waits at most `timeout` for how it went (outside a step).
-    pub fn wait(&self, timeout: Duration) -> Result<Answer, crate::Error> {
+    pub fn wait(&self, timeout: Duration) -> Result<AskedOutcome, crate::Error> {
         crate::run::may_wait("a request to another component", "wait", "outcome() in a later cycle")?;
         let deadline = Instant::now() + timeout;
         let mut desk = self.office.desk();

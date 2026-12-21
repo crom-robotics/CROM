@@ -20,7 +20,7 @@ use crate::{
     argument, crom_component_t, crom_param_value_t, crom_status_t, guard, handle, maybe_text, out, param_value, shared,
     text, Fail, Kept, Out, CROM_ERR_ARGUMENT, CROM_ERR_IO, CROM_ERR_WOULD_BLOCK,
 };
-use crom::manage::{Answer, Asked, Manager, Refused};
+use crom::manage::{Asked, AskedOutcome, Manager, Refused};
 use crom::observe::TopicWatch;
 use std::ffi::{c_char, CString};
 
@@ -344,12 +344,12 @@ pub unsafe extern "C" fn crom_manager_set_parameters(
 }
 
 // How a request went, as the outputs of the interface say it.
-fn said(answer: Option<Answer>, phase: &mut Out<i32>, how: Option<&mut Out<i32>>, why: &mut Out<*mut c_char>) {
+fn said(answer: Option<AskedOutcome>, phase: &mut Out<i32>, how: Option<&mut Out<i32>>, why: &mut Out<*mut c_char>) {
     why.put(std::ptr::null_mut());
     let (p, h, w) = match answer {
         None => (CROM_ASKED_PENDING, 0, None),
-        Some(Answer::Done) => (CROM_ASKED_DONE, 0, None),
-        Some(Answer::NotDone { how, why }) => (CROM_ASKED_NOT_DONE, crate::modes::how_code(how), Some(why)),
+        Some(AskedOutcome::Done) => (CROM_ASKED_DONE, 0, None),
+        Some(AskedOutcome::NotDone { how, why }) => (CROM_ASKED_NOT_DONE, crate::modes::how_code(how), Some(why)),
     };
     phase.put(p);
     if let Some(out) = how {

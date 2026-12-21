@@ -15,8 +15,8 @@
 //! Other components and topics seen from a program, and asked things without waiting
 //! (D-123).
 
-use crom::manage::{Answer, Refused};
-use crom::modes::How;
+use crom::manage::{AskedOutcome, Refused};
+use crom::modes::ModeHow;
 use crom::observe::{component, TopicWatch};
 use crom::{Component, Domain, ParamValue, Schedule, State, Transition};
 use std::path::PathBuf;
@@ -102,7 +102,7 @@ fn a_topic_is_measured_without_subscribing() {
     let stopping = stop.clone();
     let talker = std::thread::spawn(move || {
         let _ = c.run(Schedule::hz(100.0).handle_signals(false), &mut out, |ctx, out| {
-            out.set(&crom::msg::StdString::new(format!("hello {}", ctx.cycle())))?;
+            out.set(&crom::msg::StdString::new(format!("hello {}", ctx.number())))?;
             if stopping.load(Ordering::SeqCst) {
                 ctx.stop();
             }
@@ -151,22 +151,22 @@ fn other_components_are_asked_without_waiting() {
     let manager = crom::manage::Manager::new(&domain, Duration::from_secs(3)).unwrap();
     // Parameters, judged by the pilot: one it takes, one out of its range.
     let fine = manager.set_parameters("/pilot", &[("max_speed", ParamValue::Double(0.5))]);
-    assert_eq!(fine.wait(Duration::from_secs(5)).unwrap(), Answer::Done);
+    assert_eq!(fine.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
     eventually("max_speed 0.5", || (*speed.lock().unwrap() == 0.5).then_some(()));
     let wrong = manager.set_parameters("/pilot", &[("max_speed", ParamValue::Double(9.0))]);
     match wrong.wait(Duration::from_secs(5)).unwrap() {
-        Answer::NotDone { how: How::Failed, why } => assert!(why.contains("/pilot"), "{why}"),
+        AskedOutcome::NotDone { how: ModeHow::Failed, why } => assert!(why.contains("/pilot"), "{why}"),
         other => panic!("{other:?}"),
     }
     // A transition, then one it cannot make from there, then to nobody.
     let down = manager.transition("/pilot", Transition::Deactivate);
-    assert_eq!(down.wait(Duration::from_secs(5)).unwrap(), Answer::Done);
+    assert_eq!(down.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
     assert_eq!(component(&domain, "/pilot").unwrap().state, Some(State::Inactive));
     let again = manager.transition("/pilot", Transition::Deactivate);
-    assert!(matches!(again.wait(Duration::from_secs(5)).unwrap(), Answer::NotDone { how: How::Failed, .. }));
+    assert!(matches!(again.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::NotDone { how: ModeHow::Failed, .. }));
     let nobody = manager.transition("/nobody", Transition::Activate);
     match nobody.wait(Duration::from_secs(5)).unwrap() {
-        Answer::NotDone { how: How::Failed, why } => assert!(why.contains("/nobody"), "{why}"),
+        AskedOutcome::NotDone { how: ModeHow::Failed, why } => assert!(why.contains("/nobody"), "{why}"),
         other => panic!("{other:?}"),
     }
     // From a step: asked and looked at without waiting; waiting there is refused.
@@ -177,7 +177,7 @@ fn other_components_are_asked_without_waiting() {
         Ok(())
     });
     assert!(refused.is_ok(), "{refused:?}");
-    assert_eq!(up.wait(Duration::from_secs(5)).unwrap(), Answer::Done);
+    assert_eq!(up.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
     // A request dropped before its answer: nothing is kept for it.
     drop(manager.transition("/pilot", Transition::Deactivate));
     let _ = crom::manage::transition(&domain, "/pilot", Transition::Shutdown, Duration::from_secs(3));

@@ -119,10 +119,10 @@ fn the_step_runs_at_the_rate_without_drift() {
     let mut cycles = Vec::new();
     let report = c
         .run(every(5).max_cycles(40), (), |ctx, _| {
-            cycles.push(ctx.cycle());
+            cycles.push(ctx.number());
             assert_eq!(ctx.period(), Duration::from_millis(5));
             // Work of varying length inside the period must not shift the schedule.
-            std::thread::sleep(Duration::from_micros(300 * (ctx.cycle() % 4)));
+            std::thread::sleep(Duration::from_micros(300 * (ctx.number() % 4)));
             Ok(())
         })
         .unwrap();
@@ -154,8 +154,8 @@ fn a_cycle_works_on_a_picture_of_its_inputs() {
             let fresh = (input.updated()?, dynamic.updated()?, bytes.updated()?);
             let taken = bytes.take()?.map(|(b, info)| (b.to_vec(), info.seq));
             // What is published during the step is for the next cycle.
-            out.set(&text(&format!("from cycle {}", ctx.cycle())))?;
-            out.set(&text(&format!("again from cycle {}", ctx.cycle())))?;
+            out.set(&text(&format!("from cycle {}", ctx.number())))?;
+            out.set(&text(&format!("again from cycle {}", ctx.number())))?;
             assert_eq!(input.get()?.cloned(), before, "the picture changed during the step");
             assert_eq!(input.updated()?, fresh.0, "the picture changed during the step");
             let dynamic_value = dynamic.get()?.map(|v| format!("{v:?}")).unwrap_or_default();
@@ -194,7 +194,7 @@ fn a_cycle_without_news_says_so_and_keeps_the_value() {
     let mut log = Vec::new();
     c.run(every(1).max_cycles(4), (&mut input, &mut bytes), |ctx, (input, bytes)| {
         log.push((input.updated()?, input.get()?.cloned(), bytes.updated()?, bytes.take()?.is_some()));
-        if ctx.cycle() == 2 {
+        if ctx.number() == 2 {
             out.set(&text("news"))?;
         }
         Ok(())
@@ -497,7 +497,7 @@ fn late_cycles_are_counted_and_not_replayed() {
         .run(every(40).deadline(Duration::from_millis(16)).max_cycles(6), (), |ctx, _| {
             starts.push((start.elapsed(), ctx.late()));
             // Cycle 2 takes three and a half periods; cycle 4 breaks the deadline only.
-            match ctx.cycle() {
+            match ctx.number() {
                 2 => std::thread::sleep(Duration::from_millis(140)),
                 4 => std::thread::sleep(Duration::from_millis(24)),
                 _ => {}
@@ -553,8 +553,8 @@ fn the_step_can_stop_the_run_and_knows_its_cycle() {
             let now = ctx.now();
             std::thread::sleep(Duration::from_micros(200));
             assert_eq!(ctx.now(), now, "the time of a cycle is one");
-            times.push(now.nanos());
-            if ctx.cycle() == 3 {
+            times.push(now.nanoseconds());
+            if ctx.number() == 3 {
                 ctx.stop();
             }
             Ok(())
@@ -624,7 +624,7 @@ fn a_producer_and_a_consumer_at_different_rates() {
         std::thread::spawn(move || {
             let mut out = c.connect_out::<Text>("/count").unwrap();
             c.run(every(1), &mut out, |ctx, out| {
-                out.set(&Text(ctx.cycle().to_string()))?;
+                out.set(&Text(ctx.number().to_string()))?;
                 if done.load(Ordering::SeqCst) {
                     ctx.stop();
                 }
@@ -862,7 +862,9 @@ fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, cro
     assert!(sequence.is_empty());
     macro_rules! add_sensor {
         () => {
-            sequence.add(&sensor, &mut raw_out, |ctx, out| out.set(&Text(ctx.cycle().to_string())).map(|_| ())).unwrap()
+            sequence
+                .add(&sensor, &mut raw_out, |ctx, out| out.set(&Text(ctx.number().to_string())).map(|_| ()))
+                .unwrap()
         };
     }
     macro_rules! add_filter {
@@ -882,7 +884,7 @@ fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, cro
             sequence
                 .add(&control, &mut filtered_in, |ctx, input| {
                     if let Some(reading) = input.get()? {
-                        seen.borrow_mut().push((ctx.cycle(), reading.0.parse().unwrap()));
+                        seen.borrow_mut().push((ctx.number(), reading.0.parse().unwrap()));
                     }
                     Ok(())
                 })
@@ -934,12 +936,12 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
     let mut fed = slow.connect_in::<Text>("/feed").unwrap();
     let observed = std::cell::RefCell::new((Vec::new(), Vec::new()));
     let mut sequence = Sequence::new();
-    sequence.add(&feeder, &mut feed, |ctx, out| out.set(&Text(ctx.cycle().to_string())).map(|_| ())).unwrap();
+    sequence.add(&feeder, &mut feed, |ctx, out| out.set(&Text(ctx.number().to_string())).map(|_| ())).unwrap();
     sequence.add(&picky, &mut starving, |_, _| panic!("a step ran on an input that breaks its contract")).unwrap();
     sequence
         .add(&slow, &mut fed, |ctx, input| {
-            assert_eq!(input.get()?.map(|m| m.0.clone()), Some(ctx.cycle().to_string()));
-            if ctx.cycle() == 3 {
+            assert_eq!(input.get()?.map(|m| m.0.clone()), Some(ctx.number().to_string()));
+            if ctx.number() == 3 {
                 // Seen from outside while they run: one line and one trace per component.
                 let mut names: Vec<String> =
                     crom_shm::scan_status(&domain.status_dir()).unwrap().into_iter().map(|(_, s)| s.name).collect();
@@ -991,8 +993,8 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
     let mut sequence = Sequence::new();
     sequence
         .add(&a, (), |ctx, _| {
-            ran.borrow_mut().push(("a", ctx.cycle()));
-            if ctx.cycle() == 3 {
+            ran.borrow_mut().push(("a", ctx.number()));
+            if ctx.number() == 3 {
                 ctx.stop();
             }
             Ok(())
@@ -1000,7 +1002,7 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
         .unwrap();
     sequence
         .add(&b, (), |ctx, _| {
-            ran.borrow_mut().push(("b", ctx.cycle()));
+            ran.borrow_mut().push(("b", ctx.number()));
             Ok(())
         })
         .unwrap();
@@ -1014,13 +1016,13 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
     let mut sequence = Sequence::new();
     sequence
         .add(&a, (), |ctx, _| {
-            ran.borrow_mut().push(("a", ctx.cycle()));
+            ran.borrow_mut().push(("a", ctx.number()));
             Ok(())
         })
         .unwrap();
     sequence
         .add(&b, (), |ctx, _| {
-            if ctx.cycle() == 2 {
+            if ctx.number() == 2 {
                 return Err(Error::Io(std::io::Error::other("the step failed")));
             }
             Ok(())
@@ -1028,7 +1030,7 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
         .unwrap();
     sequence
         .add(&a, (), |ctx, _| {
-            ran.borrow_mut().push(("again", ctx.cycle()));
+            ran.borrow_mut().push(("again", ctx.number()));
             Ok(())
         })
         .unwrap()
@@ -1050,7 +1052,7 @@ fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
     let mut refused = None;
     let report = c
         .run(every(1).max_cycles(3), &mut input, |ctx, input| {
-            if ctx.cycle() == 1 {
+            if ctx.number() == 1 {
                 refused = Some(input.wait(Duration::from_secs(20)));
             }
             // Looking is always allowed, and so is a wait of no time at all.
@@ -1235,7 +1237,7 @@ fn a_stage_of_a_real_time_sequence_finds_a_writer_that_comes_later() {
     sequence
         .add(&feeder, (), |ctx, _| {
             // The writer appears while the sequence already runs.
-            if ctx.cycle() == 3 {
+            if ctx.number() == 3 {
                 *writer.borrow_mut() = Some(late_writer.connect_out::<Text>("/late_pose")?);
             }
             if let Some(out) = writer.borrow_mut().as_mut() {
@@ -1417,7 +1419,7 @@ fn a_step_that_does_not_end_is_said_and_its_cause_is_seen() {
         });
         let report = c
             .run(every(20).on_stuck(ms(300), crom::Stuck::Warn).max_cycles(3), (), |ctx, _| {
-                if ctx.cycle() == 2 {
+                if ctx.number() == 2 {
                     std::thread::sleep(ms(900));
                 }
                 Ok(())

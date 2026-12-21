@@ -128,7 +128,7 @@ impl DomainBox {
             pid: self.pid,
             mono_ns: crom_shm::monotonic_now_ns(),
             wall_ns: crom_shm::system_now_ns(),
-            domain_ns: self.clock.now().nanos(),
+            domain_ns: self.clock.now().nanoseconds(),
         };
         let important = level >= Level::Warn;
         self.ring.append(&head, event, important);

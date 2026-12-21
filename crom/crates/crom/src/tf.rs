@@ -346,7 +346,7 @@ pub struct FrameInfo {
 
 /// A transform between two frames at an instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Stamped {
+pub struct StampedTransform {
     /// What takes data in the source frame to the target frame.
     pub transform: Transform,
     /// The instant it holds at; zero for frames that never move with respect to each other.
@@ -430,7 +430,7 @@ impl Frame {
 
 /// The transforms between frames, along time: what is known, and what is asked of it.
 ///
-/// It does not read or write anything: [`TfBuffer`] feeds one from `/tf` and
+/// It does not read or write anything: [`Tf`] feeds one from `/tf` and
 /// `/tf_static`. Useful on its own to work with transforms that come from elsewhere.
 #[derive(Debug)]
 pub struct TfTree {
@@ -527,7 +527,7 @@ impl TfTree {
         fixed: bool,
         writer: u64,
     ) -> bool {
-        let stamp_ns = stamp.nanos();
+        let stamp_ns = stamp.nanoseconds();
         let (parent, child) = (clean(parent), clean(child));
         let Some(rotation) = normalized(transform.rotation) else { return false };
         if parent.is_empty()
@@ -585,7 +585,7 @@ impl TfTree {
             parent: f.parent().map(|p| self.frames[p].name.clone()),
             fixed,
             hz,
-            newest: f.samples.back().map(|s| Time::from_nanos(s.stamp)).filter(|_| !fixed),
+            newest: f.samples.back().map(|s| Time::from_nanoseconds(s.stamp)).filter(|_| !fixed),
         })
     }
 
@@ -650,12 +650,12 @@ impl TfTree {
 
     /// The latest transform there is between two frames: what takes data in `source` to
     /// `target`, at the latest instant every frame in between has something about.
-    pub fn latest(&self, target: &str, source: &str) -> Result<Stamped, TfError> {
+    pub fn latest(&self, target: &str, source: &str) -> Result<StampedTransform, TfError> {
         let paths = self.paths(target, source)?;
         let when = self.latest_common(&paths);
-        Ok(Stamped {
+        Ok(StampedTransform {
             transform: self.evaluate(&paths, when)?,
-            stamp: Time::from_nanos(when.unwrap_or(0)),
+            stamp: Time::from_nanoseconds(when.unwrap_or(0)),
             extrapolated: false,
         })
     }
@@ -664,15 +664,15 @@ impl TfTree {
     /// interpolated. A little ahead of the latest one (see [`TfTree::set_future_extrapolation`])
     /// it is what the frames would do by going on at the speed they had; further ahead, or
     /// before what is kept, it is an error.
-    pub fn at(&self, target: &str, source: &str, when: Time) -> Result<Stamped, TfError> {
-        let when_ns = when.nanos();
+    pub fn at(&self, target: &str, source: &str, when: Time) -> Result<StampedTransform, TfError> {
+        let when_ns = when.nanoseconds();
         let paths = self.paths(target, source)?;
         let Some(latest) = self.latest_common(&paths) else {
             // Frames that never move with respect to each other: the same at any instant.
-            return Ok(Stamped { transform: self.evaluate(&paths, None)?, stamp: when, extrapolated: false });
+            return Ok(StampedTransform { transform: self.evaluate(&paths, None)?, stamp: when, extrapolated: false });
         };
         match self.evaluate(&paths, Some(when_ns)) {
-            Ok(transform) => Ok(Stamped { transform, stamp: when, extrapolated: false }),
+            Ok(transform) => Ok(StampedTransform { transform, stamp: when, extrapolated: false }),
             Err(error @ TfError::Extrapolation { .. }) => {
                 let ahead = when_ns.saturating_sub(latest);
                 if ahead <= 0 || ahead > self.horizon(&paths) {
@@ -690,11 +690,11 @@ impl TfTree {
                 // is held (D-122).
                 let since = latest - self.window_ns;
                 if !paths.0.iter().chain(&paths.1).all(|f| self.frames[*f].one_writer_since(since)) {
-                    return Ok(Stamped { transform: last, stamp: when, extrapolated: true });
+                    return Ok(StampedTransform { transform: last, stamp: when, extrapolated: true });
                 }
                 let step = before.inverse().then(&last);
                 let transform = last.then(&step.power(ahead as f64 / self.window_ns as f64));
-                Ok(Stamped { transform, stamp: when, extrapolated: true })
+                Ok(StampedTransform { transform, stamp: when, extrapolated: true })
             }
             Err(error) => Err(error),
         }
@@ -709,9 +709,9 @@ impl TfTree {
         source: &str,
         source_at: Time,
         fixed: &str,
-    ) -> Result<Stamped, TfError> {
+    ) -> Result<StampedTransform, TfError> {
         let (to_target, from_source) = (self.at(target, fixed, target_at)?, self.at(fixed, source, source_at)?);
-        Ok(Stamped {
+        Ok(StampedTransform {
             transform: to_target.transform.then(&from_source.transform),
             stamp: target_at,
             extrapolated: to_target.extrapolated || from_source.extrapolated,
@@ -737,7 +737,7 @@ pub fn encode_tf_message(transforms: &[FrameTransform], out: &mut Vec<u8>) -> Re
     let mut w = Writer::new(out);
     w.len(transforms.len())?;
     for t in transforms {
-        let stamp_ns = t.stamp.nanos();
+        let stamp_ns = t.stamp.nanoseconds();
         let (sec, nanosec) = crate::time::ns_to_msg(stamp_ns);
         w.i32(sec);
         w.u32(nanosec);
@@ -773,10 +773,10 @@ pub fn decode_tf_message(bytes: &[u8], mut each: impl FnMut(&str, &str, i64, Tra
 /// ```
 ///
 /// A lookup never waits. Handed to [`Component::run`], the buffer takes in what arrived
-/// when each cycle begins, and holds still during the step; otherwise [`TfBuffer::update`]
+/// when each cycle begins, and holds still during the step; otherwise [`Tf::update`]
 /// does it.
 #[derive(Debug)]
-pub struct TfBuffer {
+pub struct Tf {
     tree: TfTree,
     moving: BytesIn,
     fixed: BytesIn,
@@ -785,7 +785,7 @@ pub struct TfBuffer {
     epoch: u32,
 }
 
-impl TfBuffer {
+impl Tf {
     /// Takes in the transforms that arrived. Returns how many messages there were.
     pub fn update(&mut self) -> Result<usize, Error> {
         // Time was reset (a simulator that starts again, a recording played from its
@@ -801,7 +801,7 @@ impl TfBuffer {
             input.drain(|bytes, info| {
                 // A message that is not one is the business of whoever sent it.
                 let read = decode_tf_message(bytes, |parent, child, stamp, transform| {
-                    tree.set_from(parent, child, Time::from_nanos(stamp), transform, fixed, info.writer);
+                    tree.set_from(parent, child, Time::from_nanoseconds(stamp), transform, fixed, info.writer);
                 });
                 if let Err(e) = read {
                     first_error.get_or_insert(e);
@@ -826,17 +826,17 @@ impl TfBuffer {
     }
 
     /// The transform between two frames at an instant. See [`TfTree::at`].
-    pub fn at(&self, target: &str, source: &str, when: Time) -> Result<Stamped, TfError> {
+    pub fn at(&self, target: &str, source: &str, when: Time) -> Result<StampedTransform, TfError> {
         self.tree.at(target, source, when)
     }
 
     /// The latest transform there is between two frames. See [`TfTree::latest`].
-    pub fn latest(&self, target: &str, source: &str) -> Result<Stamped, TfError> {
+    pub fn latest(&self, target: &str, source: &str) -> Result<StampedTransform, TfError> {
         self.tree.latest(target, source)
     }
 }
 
-impl Port for TfBuffer {
+impl Port for Tf {
     fn begin_cycle(&mut self, _now: Time) -> Result<PortState, Error> {
         // A transform that cannot be read does not stop the cycle: the others are in.
         match self.update() {
@@ -914,11 +914,11 @@ impl TfBroadcaster {
 
 impl<S: Source> Component<S> {
     /// The transforms between frames, read from `/tf` and `/tf_static`.
-    pub fn tf(&mut self) -> Result<TfBuffer, Error> {
+    pub fn tf(&mut self) -> Result<Tf, Error> {
         let moving = Options { depth: TF_DEPTH, ..Options::default() };
         let fixed = Options { transient_local: true, ..moving };
         let clock = self.clock().clone();
-        Ok(TfBuffer {
+        Ok(Tf {
             epoch: clock.state().epoch,
             clock,
             tree: TfTree::new(),
@@ -1029,7 +1029,7 @@ mod tests {
             assert!(tree.set(
                 "odom",
                 "base",
-                Time::from_nanos(t),
+                Time::from_nanoseconds(t),
                 Transform::from_xy_yaw(moved, 0.0, moved * 0.1),
                 false
             ));
@@ -1037,18 +1037,18 @@ mod tests {
         assert!(tree.set(
             "map",
             "odom",
-            Time::from_nanos(1_000 * MS),
+            Time::from_nanoseconds(1_000 * MS),
             Transform::from_translation(10.0, 0.0, 0.0),
             false
         ));
         assert!(tree.set(
             "map",
             "odom",
-            Time::from_nanos(1_100 * MS),
+            Time::from_nanoseconds(1_100 * MS),
             Transform::from_translation(10.0, 1.0, 0.0),
             false
         ));
-        assert!(tree.set("elsewhere", "island", Time::from_nanos(1_000 * MS), Transform::IDENTITY, false));
+        assert!(tree.set("elsewhere", "island", Time::from_nanoseconds(1_000 * MS), Transform::IDENTITY, false));
         tree
     }
 
@@ -1063,32 +1063,32 @@ mod tests {
         assert!(tree.has_frame("/laser") && !tree.has_frame("camera"));
         // At an instant that was told: exactly what was told.
         let t = 1_050 * MS;
-        let base = tree.at("odom", "base", Time::from_nanos(t)).unwrap();
+        let base = tree.at("odom", "base", Time::from_nanoseconds(t)).unwrap();
         assert!(same(&base.transform, &Transform::from_xy_yaw(0.05, 0.0, 0.005)) && !base.extrapolated);
-        assert_eq!(base.stamp.nanos(), t);
+        assert_eq!(base.stamp.nanoseconds(), t);
         // Between two that were told: in between. The laser rides on the base, and the
         // map sees all of it through odom, which is half way of its own motion.
-        let between = tree.at("odom", "base", Time::from_nanos(1_055 * MS)).unwrap().transform;
+        let between = tree.at("odom", "base", Time::from_nanoseconds(1_055 * MS)).unwrap().transform;
         assert!(same(&between, &Transform::from_xy_yaw(0.055, 0.0, 0.0055)), "{between:?}");
-        let laser = tree.at("map", "laser", Time::from_nanos(t)).unwrap().transform;
+        let laser = tree.at("map", "laser", Time::from_nanoseconds(t)).unwrap().transform;
         let expected = Transform::from_translation(10.0, 0.5, 0.0)
             .then(&Transform::from_xy_yaw(0.05, 0.0, 0.005))
             .then(&Transform::from_translation(0.2, 0.0, 0.3));
         assert!(same(&laser, &expected), "{laser:?}");
         // The other way round is the inverse, and a frame to itself is nothing.
-        assert!(same(&tree.at("laser", "map", Time::from_nanos(t)).unwrap().transform, &expected.inverse()));
-        assert!(same(&tree.at("base", "base", Time::from_nanos(t)).unwrap().transform, &Transform::IDENTITY));
+        assert!(same(&tree.at("laser", "map", Time::from_nanoseconds(t)).unwrap().transform, &expected.inverse()));
+        assert!(same(&tree.at("base", "base", Time::from_nanoseconds(t)).unwrap().transform, &Transform::IDENTITY));
         // Sideways, through the frame they share.
-        let sideways = tree.at("laser", "odom", Time::from_nanos(t)).unwrap().transform;
+        let sideways = tree.at("laser", "odom", Time::from_nanoseconds(t)).unwrap().transform;
         let to_base = Transform::from_xy_yaw(0.05, 0.0, 0.005).then(&Transform::from_translation(0.2, 0.0, 0.3));
         assert!(same(&sideways, &to_base.inverse()));
         // Frames that never move with respect to each other: the same at any instant.
-        let fixed = tree.at("base", "laser", Time::from_nanos(5 * MS)).unwrap();
+        let fixed = tree.at("base", "laser", Time::from_nanoseconds(5 * MS)).unwrap();
         assert!(same(&fixed.transform, &Transform::from_translation(0.2, 0.0, 0.3)));
-        assert_eq!(tree.latest("base", "laser").unwrap().stamp.nanos(), 0);
+        assert_eq!(tree.latest("base", "laser").unwrap().stamp.nanoseconds(), 0);
         // The latest there is: the latest instant every frame in between knows about.
         let latest = tree.latest("map", "base").unwrap();
-        assert_eq!(latest.stamp.nanos(), 1_100 * MS);
+        assert_eq!(latest.stamp.nanoseconds(), 1_100 * MS);
         assert!(same(
             &latest.transform,
             &Transform::from_translation(10.0, 1.0, 0.0).then(&Transform::from_xy_yaw(0.1, 0.0, 0.01))
@@ -1100,49 +1100,49 @@ mod tests {
         let mut tree = robot();
         assert_eq!(tree.at("map", "camera", Time::ZERO), Err(TfError::UnknownFrame("camera".into())));
         assert_eq!(tree.latest("nowhere", "map"), Err(TfError::UnknownFrame("nowhere".into())));
-        let apart = tree.at("map", "island", Time::from_nanos(1_000 * MS)).unwrap_err();
+        let apart = tree.at("map", "island", Time::from_nanoseconds(1_000 * MS)).unwrap_err();
         assert_eq!(apart, TfError::NotConnected { target: "map".into(), source: "island".into() });
         assert!(apart.to_string().contains("not connected"));
         // Before what is kept: an error that says of which frame, and what is known.
-        let past = tree.at("odom", "base", Time::from_nanos(900 * MS)).unwrap_err();
+        let past = tree.at("odom", "base", Time::from_nanoseconds(900 * MS)).unwrap_err();
         assert_eq!(
             past,
             TfError::Extrapolation { frame: "base".into(), asked_ns: 900 * MS, known_ns: (1_000 * MS, 1_100 * MS) }
         );
         assert!(past.to_string().contains("the past"));
         // A little ahead: the frames go on at the speed they had.
-        let ahead = tree.at("odom", "base", Time::from_nanos(1_120 * MS)).unwrap();
-        assert!(ahead.extrapolated && ahead.stamp.nanos() == 1_120 * MS);
+        let ahead = tree.at("odom", "base", Time::from_nanoseconds(1_120 * MS)).unwrap();
+        assert!(ahead.extrapolated && ahead.stamp.nanoseconds() == 1_120 * MS);
         assert!((ahead.transform.translation[0] - 0.12).abs() < 1e-4, "{:?}", ahead.transform);
         assert!((ahead.transform.yaw() - 0.012).abs() < 1e-6);
         // Through the whole chain too: odom was moving sideways in the map.
-        let whole = tree.at("map", "base", Time::from_nanos(1_150 * MS)).unwrap();
+        let whole = tree.at("map", "base", Time::from_nanoseconds(1_150 * MS)).unwrap();
         assert!(whole.extrapolated);
         assert!((whole.transform.translation[1] - 1.5).abs() < 0.01, "{:?}", whole.transform);
         // Too far ahead, or with guessing turned off: an error, as in tf2.
-        let far = tree.at("odom", "base", Time::from_nanos(1_151 * MS)).unwrap_err();
+        let far = tree.at("odom", "base", Time::from_nanoseconds(1_151 * MS)).unwrap_err();
         assert!(
             matches!(&far, TfError::Extrapolation { frame, .. } if frame == "base")
                 && far.to_string().contains("the future")
         );
         tree.set_future_extrapolation(Duration::ZERO);
-        assert!(tree.at("odom", "base", Time::from_nanos(1_101 * MS)).is_err());
-        assert!(tree.at("odom", "base", Time::from_nanos(1_100 * MS)).is_ok());
+        assert!(tree.at("odom", "base", Time::from_nanoseconds(1_101 * MS)).is_err());
+        assert!(tree.at("odom", "base", Time::from_nanoseconds(1_100 * MS)).is_ok());
         // Further ahead if asked for, and over a longer stretch of the past.
         tree.set_future_extrapolation(Duration::from_millis(500));
         tree.set_extrapolation_window(Duration::from_millis(100));
         tree.set_extrapolation_window(Duration::ZERO);
-        let long = tree.at("odom", "base", Time::from_nanos(1_500 * MS)).unwrap();
+        let long = tree.at("odom", "base", Time::from_nanoseconds(1_500 * MS)).unwrap();
         assert!((long.transform.translation[0] - 0.5).abs() < 2e-3, "{:?}", long.transform);
         // A frame with one transform only has no speed to go on at.
         let mut lonely = TfTree::new();
-        lonely.set("a", "b", Time::from_nanos(1_000 * MS), Transform::IDENTITY, false);
-        assert!(lonely.at("a", "b", Time::from_nanos(1_000 * MS)).is_ok());
-        assert!(lonely.at("a", "b", Time::from_nanos(1_010 * MS)).is_err());
+        lonely.set("a", "b", Time::from_nanoseconds(1_000 * MS), Transform::IDENTITY, false);
+        assert!(lonely.at("a", "b", Time::from_nanoseconds(1_000 * MS)).is_ok());
+        assert!(lonely.at("a", "b", Time::from_nanoseconds(1_010 * MS)).is_err());
         // Something seen a while ago, where is it now: through a frame that does not move.
         tree.set_future_extrapolation(Duration::ZERO);
         let then_to_now = tree
-            .at_through("base", Time::from_nanos(1_100 * MS), "base", Time::from_nanos(1_000 * MS), "odom")
+            .at_through("base", Time::from_nanoseconds(1_100 * MS), "base", Time::from_nanoseconds(1_000 * MS), "odom")
             .unwrap();
         assert!(same(&then_to_now.transform, &Transform::from_xy_yaw(0.1, 0.0, 0.01).inverse()));
     }
@@ -1156,15 +1156,15 @@ mod tests {
         let told = |second: u64| {
             let mut tree = TfTree::new();
             for i in 0..=20 {
-                let t = Time::from_nanos(i * 50 * MS);
+                let t = Time::from_nanoseconds(i * 50 * MS);
                 assert!(tree.set_from("map", "odom", t, Transform::from_translation(0.0, 0.0, 0.0), false, 1));
             }
-            let b = Time::from_nanos(1_040 * MS);
+            let b = Time::from_nanoseconds(1_040 * MS);
             assert!(tree.set_from("map", "odom", b, Transform::from_translation(2.0, 0.0, 0.0), false, second));
             tree
         };
         let x_at = |tree: &TfTree, ms: i64| {
-            let found = tree.at("map", "odom", Time::from_nanos(ms * MS)).unwrap();
+            let found = tree.at("map", "odom", Time::from_nanoseconds(ms * MS)).unwrap();
             assert!(found.extrapolated);
             found.transform.translation[0]
         };
@@ -1180,7 +1180,7 @@ mod tests {
             assert!(other.set_from(
                 "map",
                 "odom",
-                Time::from_nanos(i * MS),
+                Time::from_nanoseconds(i * MS),
                 Transform::from_translation(x, 0.0, 0.0),
                 false,
                 2
@@ -1196,7 +1196,7 @@ mod tests {
             assert!(tree.set(
                 "odom",
                 "base",
-                Time::from_nanos(t),
+                Time::from_nanoseconds(t),
                 Transform::from_translation(t as f64 / 1e9, 0.0, 0.0),
                 false
             ));
@@ -1206,11 +1206,11 @@ mod tests {
 
     #[test]
     fn how_far_ahead_follows_how_often_the_frames_are_told() {
-        let latest = |tree: &TfTree| tree.latest("odom", "base").unwrap().stamp.nanos();
+        let latest = |tree: &TfTree| tree.latest("odom", "base").unwrap().stamp.nanoseconds();
         let answers = |tree: &TfTree, ahead: i64| {
             let when = latest(tree) + ahead;
-            tree.at("odom", "base", Time::from_nanos(when)).map(|found| {
-                assert!(found.extrapolated && found.stamp.nanos() == when);
+            tree.at("odom", "base", Time::from_nanoseconds(when)).map(|found| {
+                assert!(found.extrapolated && found.stamp.nanoseconds() == when);
                 // Going on at one metre per second.
                 assert!((found.transform.translation[0] - when as f64 / 1e9).abs() < 1e-6, "{found:?}");
             })
@@ -1237,7 +1237,7 @@ mod tests {
         assert!(late.set(
             "odom",
             "base",
-            Time::from_nanos(after_gap),
+            Time::from_nanoseconds(after_gap),
             Transform::from_translation(after_gap as f64 / 1e9, 0.0, 0.0),
             false
         ));
@@ -1257,7 +1257,7 @@ mod tests {
             assert!(shuffled.set(
                 "odom",
                 "base",
-                Time::from_nanos(t),
+                Time::from_nanoseconds(t),
                 Transform::from_translation(t as f64 / 1e9, 0.0, 0.0),
                 false
             ));
@@ -1283,39 +1283,39 @@ mod tests {
         // Zero turns it off, whatever the interval: an error, as in tf2.
         raised.set_future_extrapolation(Duration::ZERO);
         assert!(answers(&raised, 1).is_err());
-        assert!(raised.at("odom", "base", Time::from_nanos(latest(&raised))).is_ok());
+        assert!(raised.at("odom", "base", Time::from_nanoseconds(latest(&raised))).is_ok());
 
         // Through a chain, the slowest frame sets it: odom in the map is told every
         // 100 ms, base in odom every 10 ms.
         let mut chain = told_every(10 * MS, 1_000 * MS, 31);
         for t in [1_000 * MS, 1_100 * MS, 1_200 * MS, 1_300 * MS] {
-            assert!(chain.set("map", "odom", Time::from_nanos(t), Transform::IDENTITY, false));
+            assert!(chain.set("map", "odom", Time::from_nanoseconds(t), Transform::IDENTITY, false));
         }
-        let base_latest = chain.latest("map", "base").unwrap().stamp.nanos();
+        let base_latest = chain.latest("map", "base").unwrap().stamp.nanoseconds();
         assert_eq!(base_latest, 1_300 * MS);
-        assert!(chain.at("map", "base", Time::from_nanos(base_latest + 150 * MS)).is_ok());
-        assert!(chain.at("map", "base", Time::from_nanos(base_latest + 150 * MS + 1)).is_err());
+        assert!(chain.at("map", "base", Time::from_nanoseconds(base_latest + 150 * MS)).is_ok());
+        assert!(chain.at("map", "base", Time::from_nanoseconds(base_latest + 150 * MS + 1)).is_err());
         // Without the slow one, the fast one alone: the minimum.
-        assert!(chain.at("odom", "base", Time::from_nanos(base_latest + 50 * MS)).is_ok());
-        assert!(chain.at("odom", "base", Time::from_nanos(base_latest + 50 * MS + 1)).is_err());
+        assert!(chain.at("odom", "base", Time::from_nanoseconds(base_latest + 50 * MS)).is_ok());
+        assert!(chain.at("odom", "base", Time::from_nanoseconds(base_latest + 50 * MS + 1)).is_err());
         // A fixed frame on the way changes nothing.
         assert!(chain.set("base", "laser", Time::ZERO, Transform::IDENTITY, true));
-        assert!(chain.at("map", "laser", Time::from_nanos(base_latest + 150 * MS)).is_ok());
-        assert!(chain.at("map", "laser", Time::from_nanos(base_latest + 150 * MS + 1)).is_err());
+        assert!(chain.at("map", "laser", Time::from_nanoseconds(base_latest + 150 * MS)).is_ok());
+        assert!(chain.at("map", "laser", Time::from_nanoseconds(base_latest + 150 * MS + 1)).is_err());
         // When time is reset, what was learnt about the intervals goes with the rest.
         chain.forget_moving();
-        assert!(chain.at("odom", "base", Time::from_nanos(5_000 * MS)).is_err());
+        assert!(chain.at("odom", "base", Time::from_nanoseconds(5_000 * MS)).is_err());
         for step in 0..=5i64 {
             assert!(chain.set(
                 "odom",
                 "base",
-                Time::from_nanos(5_000 * MS + step * 10 * MS),
+                Time::from_nanoseconds(5_000 * MS + step * 10 * MS),
                 Transform::IDENTITY,
                 false
             ));
         }
-        assert!(chain.at("odom", "base", Time::from_nanos(5_100 * MS)).is_ok());
-        assert!(chain.at("odom", "base", Time::from_nanos(5_100 * MS + 1)).is_err());
+        assert!(chain.at("odom", "base", Time::from_nanoseconds(5_100 * MS)).is_ok());
+        assert!(chain.at("odom", "base", Time::from_nanoseconds(5_100 * MS + 1)).is_err());
     }
 
     #[test]
@@ -1334,21 +1334,41 @@ mod tests {
         // Out of order, and twice for one instant: sorted, and the last word counts.
         tree.set_cache(Duration::from_secs(1));
         for (t, x) in [(3_000, 3.0), (2_200, 1.0), (2_600, 2.0), (2_600, 2.5)] {
-            assert!(tree.set("a", "c", Time::from_nanos(t * MS), Transform::from_translation(x, 0.0, 0.0), false));
+            assert!(tree.set(
+                "a",
+                "c",
+                Time::from_nanoseconds(t * MS),
+                Transform::from_translation(x, 0.0, 0.0),
+                false
+            ));
         }
-        let x = |tree: &TfTree, t: i64| tree.at("a", "c", Time::from_nanos(t * MS)).map(|s| s.transform.translation[0]);
+        let x = |tree: &TfTree, t: i64| {
+            tree.at("a", "c", Time::from_nanoseconds(t * MS)).map(|s| s.transform.translation[0])
+        };
         assert_eq!((x(&tree, 2_600), x(&tree, 2_400), x(&tree, 2_200)), (Ok(2.5), Ok(1.75), Ok(1.0)));
         // Older than what is kept: not taken. And what was kept that long is let go
         // when something newer arrives.
-        assert!(!tree.set("a", "c", Time::from_nanos(1_900 * MS), good, false));
-        assert!(tree.set("a", "c", Time::from_nanos(3_500 * MS), Transform::from_translation(3.5, 0.0, 0.0), false));
+        assert!(!tree.set("a", "c", Time::from_nanoseconds(1_900 * MS), good, false));
+        assert!(tree.set(
+            "a",
+            "c",
+            Time::from_nanoseconds(3_500 * MS),
+            Transform::from_translation(3.5, 0.0, 0.0),
+            false
+        ));
         assert!(x(&tree, 2_200).is_err(), "more than a second before the newest");
         assert_eq!(x(&tree, 2_600), Ok(2.5));
         // What moved is not fixed any more, and the other way round.
-        assert!(tree.set("a", "b", Time::from_nanos(5_000 * MS), Transform::from_translation(1.0, 0.0, 0.0), false));
-        assert!(tree.at("a", "b", Time::from_nanos(4_000 * MS)).is_err());
+        assert!(tree.set(
+            "a",
+            "b",
+            Time::from_nanoseconds(5_000 * MS),
+            Transform::from_translation(1.0, 0.0, 0.0),
+            false
+        ));
+        assert!(tree.at("a", "b", Time::from_nanoseconds(4_000 * MS)).is_err());
         assert!(tree.set("a", "b", Time::ZERO, good, true));
-        assert!(tree.at("a", "b", Time::from_nanos(4_000 * MS)).is_ok());
+        assert!(tree.at("a", "b", Time::from_nanoseconds(4_000 * MS)).is_ok());
         // Frames that go in circles do not hang a lookup.
         tree.set("x", "y", Time::ZERO, good, true);
         tree.set("y", "x", Time::ZERO, good, true);
@@ -1361,7 +1381,7 @@ mod tests {
             FrameTransform {
                 parent: "map".into(),
                 child: "odom".into(),
-                stamp: Time::from_nanos(1_765_112_345_123_456_789),
+                stamp: Time::from_nanoseconds(1_765_112_345_123_456_789),
                 transform: Transform::from_xy_yaw(1.0, -2.0, 0.5),
             },
             FrameTransform {
@@ -1378,7 +1398,7 @@ mod tests {
             got.push(FrameTransform {
                 parent: parent.into(),
                 child: child.into(),
-                stamp: Time::from_nanos(stamp_ns),
+                stamp: Time::from_nanoseconds(stamp_ns),
                 transform,
             });
         })
@@ -1435,11 +1455,17 @@ mod tests {
     fn what_is_known_of_each_frame_is_its_parent_whether_it_moves_and_how_often() {
         let mut tree = TfTree::new();
         assert_eq!(tree.frame_info("map"), None);
-        tree.set("map", "odom", Time::from_nanos(0), Transform::IDENTITY, true);
+        tree.set("map", "odom", Time::from_nanoseconds(0), Transform::IDENTITY, true);
         for i in 0..20 {
-            tree.set("odom", "base_link", Time::from_nanos(1_000_000_000 + i * 50_000_000), Transform::IDENTITY, false);
+            tree.set(
+                "odom",
+                "base_link",
+                Time::from_nanoseconds(1_000_000_000 + i * 50_000_000),
+                Transform::IDENTITY,
+                false,
+            );
         }
-        tree.set("base_link", "laser", Time::from_nanos(2_000_000_000), Transform::IDENTITY, false);
+        tree.set("base_link", "laser", Time::from_nanoseconds(2_000_000_000), Transform::IDENTITY, false);
         let map = tree.frame_info("map").unwrap();
         assert_eq!((map.parent, map.fixed, map.hz, map.newest), (None, false, None, None));
         let odom = tree.frame_info("/odom").unwrap();
@@ -1451,12 +1477,12 @@ mod tests {
         let base = tree.frame_info("base_link").unwrap();
         assert_eq!((base.parent.as_deref(), base.fixed), (Some("odom"), false));
         assert!((base.hz.unwrap() - 20.0).abs() < 1e-9, "{:?}", base.hz);
-        assert_eq!(base.newest, Some(Time::from_nanos(1_950_000_000)));
+        assert_eq!(base.newest, Some(Time::from_nanoseconds(1_950_000_000)));
         // Told once: no rate yet.
         let laser = tree.frame_info("laser").unwrap();
-        assert_eq!((laser.hz, laser.newest), (None, Some(Time::from_nanos(2_000_000_000))));
+        assert_eq!((laser.hz, laser.newest), (None, Some(Time::from_nanoseconds(2_000_000_000))));
         // A moving frame that becomes fixed says so.
-        tree.set("odom", "base_link", Time::from_nanos(0), Transform::IDENTITY, true);
+        tree.set("odom", "base_link", Time::from_nanoseconds(0), Transform::IDENTITY, true);
         let base = tree.frame_info("base_link").unwrap();
         assert_eq!((base.fixed, base.hz, base.newest), (true, None, None));
     }

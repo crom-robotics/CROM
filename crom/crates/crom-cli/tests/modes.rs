@@ -343,7 +343,7 @@ fn cromd_gives_the_domain_its_modes_before_anything_or_does_not_run() {
     // In the domain, and kept: it tries its initial mode at once (nobody runs: it fails,
     // and says so).
     let status = loop {
-        if let Some(s) = crom::modes::Status::read(&domain).filter(|s| s.phase != crom::modes::Phase::Changing) {
+        if let Some(s) = crom::modes::ModeStatus::read(&domain).filter(|s| s.phase != crom::modes::Phase::Changing) {
             break s;
         }
         assert!(start.elapsed() < Duration::from_secs(10), "the modes were not kept");

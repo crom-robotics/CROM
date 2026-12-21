@@ -35,11 +35,11 @@ fn a_fake_daemon_is_found_by_what_needs_one() {
     let domain = t.domain();
     assert!(!crom::daemon::held(&domain));
     let pin = crom::clock::Pin::Sim;
-    assert!(crom::clock::pin(&domain, Some(&pin)).is_err(), "no daemon yet");
+    assert!(crom::clock::pin(&domain, &pin).is_err(), "no daemon yet");
     {
         let _daemon = FakeDaemon::of(&domain);
         assert!(crom::daemon::held(&domain));
-        crom::clock::pin(&domain, Some(&pin)).unwrap();
+        crom::clock::pin(&domain, &pin).unwrap();
         assert_eq!(crom::clock::pinned(&domain), Some(pin));
     }
     assert!(!crom::daemon::held(&domain), "let go when dropped");

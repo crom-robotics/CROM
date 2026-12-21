@@ -362,10 +362,10 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
     // It counts its own steps: on a busy machine a cycle a slow step ran over is skipped.
     let planned = AtomicU64::new(0);
     plan.step((target.writer().unwrap(), events.sender()), move |ctx, (target, events)| {
-        *target.write() = pair(ctx.cycle());
+        *target.write() = pair(ctx.number());
         target.publish()?;
-        if ctx.cycle() % 10 == 0 {
-            events.send(&Pair { a: ctx.cycle(), b: 0, note: "stop".into() })?;
+        if ctx.number() % 10 == 0 {
+            events.send(&Pair { a: ctx.number(), b: 0, note: "stop".into() })?;
         }
         if planned.fetch_add(1, Ordering::SeqCst) + 1 == 100 {
             ctx.stop();
@@ -446,7 +446,7 @@ fn a_writer_and_a_receiver_are_used_only_by_their_activity_while_it_runs() {
                 let published = writer.lock().unwrap().publish().map(|_| ());
                 let drained = receiver.lock().unwrap().drain(|_| {}).map(|_| ());
                 results.lock().unwrap().push((published, drained));
-                if ctx.cycle() >= 5 {
+                if ctx.number() >= 5 {
                     ctx.stop();
                 }
                 Ok(())
@@ -608,9 +608,9 @@ fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
     let mailbox = crom::MailboxBytes::new("/events", 64, 8).unwrap();
     let mut plan = c.activity("plan", every(1)).unwrap();
     plan.step((shared.writer().unwrap(), mailbox.sender()), |ctx, (target, events)| {
-        target.publish(&ctx.cycle().to_le_bytes())?;
-        events.send(&ctx.cycle().to_le_bytes())?;
-        if ctx.cycle() >= 60 {
+        target.publish(&ctx.number().to_le_bytes())?;
+        events.send(&ctx.number().to_le_bytes())?;
+        if ctx.number() >= 60 {
             ctx.stop();
         }
         Ok(())
@@ -635,7 +635,7 @@ fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
                 while let Some(bytes) = events.take()? {
                     taken.lock().unwrap().push(u64::from_le_bytes(bytes.try_into().unwrap()));
                 }
-                if ctx.cycle() >= 20 {
+                if ctx.number() >= 20 {
                     ctx.stop();
                 }
                 Ok(())

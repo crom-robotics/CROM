@@ -205,7 +205,7 @@ fn the_first_error_of_an_activity_ends_the_run_and_is_returned() {
     good.step((), |_, _| Ok(())).unwrap();
     let mut bad = c.activity("bad", every(2)).unwrap();
     bad.step((), |ctx, _| {
-        if ctx.cycle() == 3 {
+        if ctx.number() == 3 {
             return Err(Error::Argument("the step failed on purpose".into()));
         }
         Ok(())
@@ -229,7 +229,7 @@ fn an_activity_that_panics_ends_the_run_instead_of_hanging_it() {
     good.step((), |_, _| Ok(())).unwrap();
     let mut bad = c.activity("bad", every(2)).unwrap();
     bad.step((), |ctx, _| {
-        if ctx.cycle() == 3 {
+        if ctx.number() == 3 {
             panic!("a step that breaks");
         }
         Ok(())
@@ -278,7 +278,7 @@ fn an_output_is_written_only_by_its_activity_while_it_runs() {
                 if let Ok(mut out) = out.try_lock() {
                     refused.lock().unwrap().push(out.set(&Text("from elsewhere".into())));
                 }
-                if ctx.cycle() >= 40 {
+                if ctx.number() >= 40 {
                     ctx.stop();
                 }
                 Ok(())
@@ -489,8 +489,8 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
                 overlaps.fetch_add(1, Ordering::SeqCst);
             }
             threads.lock().unwrap().push(std::thread::current().id());
-            order.lock().unwrap().push(format!("a{}", ctx.cycle()));
-            out.set(&Text(ctx.cycle().to_string()))?;
+            order.lock().unwrap().push(format!("a{}", ctx.number()));
+            out.set(&Text(ctx.number().to_string()))?;
             Ok(())
         })
         .unwrap();
@@ -501,8 +501,8 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
             threads.lock().unwrap().push(std::thread::current().id());
             // What a published in this same cycle is here already.
             let seen = input.get()?.map(|t| t.0.clone());
-            order.lock().unwrap().push(format!("b{}:{}", ctx.cycle(), seen.unwrap_or_default()));
-            if ctx.cycle() >= 200 {
+            order.lock().unwrap().push(format!("b{}:{}", ctx.number(), seen.unwrap_or_default()));
+            if ctx.number() >= 200 {
                 ctx.stop();
             }
             Ok(())

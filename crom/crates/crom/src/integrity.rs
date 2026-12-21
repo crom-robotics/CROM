@@ -165,7 +165,7 @@ impl Refused {
         }
         let Some(n) = self.rarely.due() else { return };
         let text = line(format_args!("{}", refusal_words(n, &self.topic, "", why, SAY_EVERY)));
-        let stamp = self.clock.as_ref().map_or_else(crate::io::now_ns, |c| c.now().nanos());
+        let stamp = self.clock.as_ref().map_or_else(crate::io::now_ns, |c| c.now().nanoseconds());
         self.teller.tell(Kind::Integrity, Level::Error, &self.who, stamp, text.as_str());
     }
 }

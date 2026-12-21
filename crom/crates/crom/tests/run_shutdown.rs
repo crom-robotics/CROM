@@ -56,7 +56,7 @@ fn signals_and_requests_stop_a_run_in_order() {
         let start = Instant::now();
         let report = c
             .run(slow, (), |ctx, _| {
-                if ctx.cycle() == 1 {
+                if ctx.number() == 1 {
                     let status = std::process::Command::new("kill").args([signal, &pid]).status().unwrap();
                     assert!(status.success());
                     // The signal is here by now; the step goes on to its end.

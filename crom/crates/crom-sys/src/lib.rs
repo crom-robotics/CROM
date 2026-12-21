@@ -40,7 +40,7 @@
 use crom::{
     Begin, BytesActionClient, BytesActionServer, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Clock,
     Component, Cycle, Domain, Error, GoalId, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions,
-    ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform,
+    ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Tf, TfBroadcaster, Ticket, Transform,
     WhenBusy,
 };
 mod activities;
@@ -98,7 +98,7 @@ pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
 pub const CROM_ERR_MODE: crom_status_t = 16;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
-type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
+type TfList = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
 
 /// A component. Each of its cycles runs in its own thread, so what a step may call (the
 /// time, saying something) does not wait for what another thread sets up.
@@ -449,7 +449,7 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
 }
 
 fn info(i: SampleInfo) -> crom_sample_info_t {
-    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp.nanos(), writer: i.writer }
+    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp.nanoseconds(), writer: i.writer }
 }
 
 /// `CROM_REMAP_AT_ONCE`: `crom_in_remap` switches without waiting for data.
@@ -1088,7 +1088,7 @@ pub unsafe extern "C" fn crom_clock_pin(pin: *const c_char) -> crom_status_t {
         let pin = unsafe { maybe_text(pin, "pin")? };
         let pin = pin.map(crom::clock::Pin::parse).transpose()?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
-        crom::clock::pin(&domain, pin.as_ref())?;
+        pin.as_ref().map_or_else(|| crom::clock::unpin(&domain), |pin| crom::clock::pin(&domain, pin))?;
         Ok(())
     })
 }
@@ -1305,7 +1305,7 @@ pub unsafe extern "C" fn crom_in_age(input: *const crom_in_t, age_ns: *mut i64, 
         let (mut age_ns, mut available, input) =
             unsafe { (out(age_ns, "age_ns")?, out(available, "available")?, shared(input, "input")?) };
         let age = input.inner.age();
-        age_ns.put(age.map_or(0, |a| crom::Duration::from(a).nanos()));
+        age_ns.put(age.map_or(0, |a| crom::Duration::from(a).nanoseconds()));
         available.put(age.is_some());
         Ok(())
     })
@@ -1723,7 +1723,7 @@ unsafe fn inputs<'a>(pointer: *const *mut crom_in_t, count: usize) -> Result<Inp
 }
 
 fn nanos(d: Duration) -> i64 {
-    crom::Duration::from(d).nanos()
+    crom::Duration::from(d).nanoseconds()
 }
 
 fn stop_code(stop: Stop) -> i32 {
@@ -2087,7 +2087,7 @@ fn tick_of(found: Begin) -> crom_tick_t {
             kind: CROM_TICK_STEP,
             stop: CROM_STOP_STEP,
             cycle: t.cycle,
-            now_ns: t.now.nanos(),
+            now_ns: t.now.nanoseconds(),
             late_ns: nanos(t.late),
             time_reset: i32::from(t.time_reset),
             mode_changed: i32::from(t.mode_changed),
@@ -2096,7 +2096,7 @@ fn tick_of(found: Begin) -> crom_tick_t {
             kind: CROM_TICK_HELD,
             stop: CROM_STOP_STEP,
             cycle: t.cycle,
-            now_ns: t.now.nanos(),
+            now_ns: t.now.nanoseconds(),
             late_ns: nanos(t.late),
             ..crom_tick_t::default()
         },
@@ -3606,7 +3606,7 @@ pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *
             let component = if component.is_null() { process()? } else { shared(component, "component")? };
             (out(now_ns, "now_ns")?, component)
         };
-        now_ns.put(component.clock.now().nanos());
+        now_ns.put(component.clock.now().nanoseconds());
         Ok(())
     })
 }
@@ -3614,13 +3614,13 @@ pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *
 /// `a + b` nanoseconds, saturated instead of overflowing (D-92).
 #[no_mangle]
 pub extern "C" fn crom_ns_add(a: i64, b: i64) -> i64 {
-    (crom::Duration::from_nanos(a) + crom::Duration::from_nanos(b)).nanos()
+    (crom::Duration::from_nanoseconds(a) + crom::Duration::from_nanoseconds(b)).nanoseconds()
 }
 
 /// `a - b` nanoseconds, saturated.
 #[no_mangle]
 pub extern "C" fn crom_ns_sub(a: i64, b: i64) -> i64 {
-    (crom::Duration::from_nanos(a) - crom::Duration::from_nanos(b)).nanos()
+    (crom::Duration::from_nanoseconds(a) - crom::Duration::from_nanoseconds(b)).nanoseconds()
 }
 
 /// `ns` times `factor`, rounded to the nanosecond and saturated; a NaN factor is an error.
@@ -3629,9 +3629,10 @@ pub unsafe extern "C" fn crom_ns_scale(ns: i64, factor: f64, scaled: *mut i64) -
     guard(|| {
         // SAFETY: the header's contract: a writable `scaled`.
         let mut scaled = unsafe { out(scaled, "scaled") }?;
-        let done =
-            crom::Duration::from_nanos(ns).scaled(factor).ok_or_else(|| argument("the factor is not a number"))?;
-        scaled.put(done.nanos());
+        let done = crom::Duration::from_nanoseconds(ns)
+            .scaled(factor)
+            .ok_or_else(|| argument("the factor is not a number"))?;
+        scaled.put(done.nanoseconds());
         Ok(())
     })
 }
@@ -3642,8 +3643,8 @@ pub unsafe extern "C" fn crom_ns_from_seconds(seconds: f64, ns: *mut i64) -> cro
     guard(|| {
         // SAFETY: the header's contract: a writable `ns`.
         let mut ns = unsafe { out(ns, "ns") }?;
-        let done = crom::Duration::from_secs_f64(seconds).ok_or_else(|| argument("the seconds are not a number"))?;
-        ns.put(done.nanos());
+        let done = crom::Duration::from_seconds(seconds).ok_or_else(|| argument("the seconds are not a number"))?;
+        ns.put(done.nanoseconds());
         Ok(())
     })
 }
@@ -3655,7 +3656,7 @@ pub unsafe extern "C" fn crom_ns_to_msg(ns: i64, sec: *mut i32, nanosec: *mut u3
     guard(|| {
         // SAFETY: the header's contract: two writable outputs.
         let (mut sec, mut nanosec) = unsafe { (out(sec, "sec")?, out(nanosec, "nanosec")?) };
-        let (s, n) = crom::Duration::from_nanos(ns).to_msg();
+        let (s, n) = crom::Duration::from_nanoseconds(ns).to_msg();
         sec.put(s);
         nanosec.put(n);
         Ok(())
@@ -3665,7 +3666,7 @@ pub unsafe extern "C" fn crom_ns_to_msg(ns: i64, sec: *mut i32, nanosec: *mut u3
 /// The nanoseconds of what `builtin_interfaces/Time` or `Duration` say.
 #[no_mangle]
 pub extern "C" fn crom_ns_from_msg(sec: i32, nanosec: u32) -> i64 {
-    crom::Duration::from_msg(sec, nanosec).nanos()
+    crom::Duration::from_msg(sec, nanosec).nanoseconds()
 }
 
 /// A rigid transform: a rotation (a unit quaternion: x, y, z, w), then a translation.
@@ -3692,7 +3693,7 @@ pub struct crom_stamped_transform_t {
 
 /// The transforms between frames, as a component knows them.
 pub struct crom_tf_t {
-    inner: Arc<Mutex<TfBuffer>>,
+    inner: Arc<Mutex<Tf>>,
 }
 
 /// What tells where frames are.
@@ -3714,7 +3715,7 @@ fn span(ns: i64, what: &str) -> Result<Duration, Fail> {
 }
 
 impl crom_tf_t {
-    fn buffer(&self) -> std::sync::MutexGuard<'_, TfBuffer> {
+    fn buffer(&self) -> std::sync::MutexGuard<'_, Tf> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -3787,12 +3788,12 @@ pub unsafe extern "C" fn crom_tf_update(tf: *mut crom_tf_t) -> crom_status_t {
 
 fn looked_up(
     mut out: Out<'_, crom_stamped_transform_t>,
-    found: Result<crom::Stamped, crom::TfError>,
+    found: Result<crom::StampedTransform, crom::TfError>,
 ) -> Result<(), Fail> {
     let found = found.map_err(|e| Fail(CROM_ERR_TRANSFORM, e.to_string()))?;
     out.put(crom_stamped_transform_t {
         transform: transform_out(found.transform),
-        stamp_ns: found.stamp.nanos(),
+        stamp_ns: found.stamp.nanoseconds(),
         extrapolated: found.extrapolated,
     });
     Ok(())
@@ -3812,7 +3813,7 @@ pub unsafe extern "C" fn crom_tf_at(
         // and a writable `found`.
         let (found, target, source, tf) =
             unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
-        looked_up(found, tf.buffer().at(target, source, crom::Time::from_nanos(when_ns)))
+        looked_up(found, tf.buffer().at(target, source, crom::Time::from_nanoseconds(when_ns)))
     })
 }
 
@@ -3860,9 +3861,9 @@ pub unsafe extern "C" fn crom_tf_at_through(
             found,
             tf.buffer().tree().at_through(
                 target,
-                crom::Time::from_nanos(target_ns),
+                crom::Time::from_nanoseconds(target_ns),
                 source,
-                crom::Time::from_nanos(source_ns),
+                crom::Time::from_nanoseconds(source_ns),
                 fixed,
             ),
         )
@@ -3918,7 +3919,7 @@ pub unsafe extern "C" fn crom_tf_set(
                 handle(tf, "tf")?,
             )
         };
-        taken.put(tf.buffer().tree_mut().set(parent, child, crom::Time::from_nanos(stamp_ns), transform, fixed));
+        taken.put(tf.buffer().tree_mut().set(parent, child, crom::Time::from_nanoseconds(stamp_ns), transform, fixed));
         Ok(())
     })
 }
@@ -3999,7 +4000,7 @@ pub unsafe extern "C" fn crom_tf_send(
             )
         };
         sound(parent, child, &transform)?;
-        broadcaster?.inner.send(parent, child, crom::Time::from_nanos(stamp_ns), transform)?;
+        broadcaster?.inner.send(parent, child, crom::Time::from_nanoseconds(stamp_ns), transform)?;
         Ok(())
     })
 }
@@ -4145,7 +4146,7 @@ pub unsafe extern "C" fn crom_rate_missed(rate: *const crom_rate_t) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn crom_rate_period_ns(rate: *const crom_rate_t) -> i64 {
     // SAFETY: a non-null handle was created by this library.
-    unsafe { rate.as_ref() }.map_or(0, |r| crom::Duration::from(r.inner.period()).nanos())
+    unsafe { rate.as_ref() }.map_or(0, |r| crom::Duration::from(r.inner.period()).nanoseconds())
 }
 
 /// Destroys a rate; null is nothing.
@@ -4267,7 +4268,7 @@ pub unsafe extern "C" fn crom_schedule_set(schedule: *mut crom_schedule_t, what:
 // signals, handled).
 fn schedule_with(period: Duration) -> crom_schedule_t {
     crom_schedule_t {
-        period_ns: crom::Duration::from(period).nanos(),
+        period_ns: crom::Duration::from(period).nanoseconds(),
         deadline_ns: 0,
         max_cycles: 0,
         handle_signals: true,

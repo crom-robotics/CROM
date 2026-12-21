@@ -155,7 +155,7 @@ fn corrupted_bytes_keep_their_header_and_stamps_move() {
     t.fault("/x", Kind::Stamp(500_000_000), 0, None);
     out.set(&num(1)).unwrap();
     let (_, info) = reader.take().unwrap().unwrap();
-    let ahead = info.stamp.nanos() - c.clock().now().nanos();
+    let ahead = info.stamp.nanoseconds() - c.clock().now().nanoseconds();
     assert!((400_000_000..=500_000_000).contains(&ahead), "{ahead}");
 }
 

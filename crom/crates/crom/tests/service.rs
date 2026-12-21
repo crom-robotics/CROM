@@ -426,7 +426,7 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
     let report = client_side
         .run(schedule, &mut client, |ctx, client| {
             assert!(crom::in_step());
-            if ctx.cycle() == 1 {
+            if ctx.number() == 1 {
                 // What waits is refused, with what to use instead, and sends nothing.
                 for result in [
                     client.ask_within(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
@@ -442,7 +442,7 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
             }
             // ...and look in the cycles that follow, without waiting.
             if let Some(answer) = client.answer()? {
-                answers.push((ctx.cycle(), answer.sum));
+                answers.push((ctx.number(), answer.sum));
             }
             // The server of this test lives in the same thread: it serves between looks.
             server.serve(add)?;

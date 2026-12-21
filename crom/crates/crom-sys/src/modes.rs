@@ -16,7 +16,7 @@
 //! `crom::modes::ModeRequest` do, adapted. Every rule is in the core.
 
 use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Out};
-use crom::modes::{How, ModeRequest, Modes, Outcome, Phase};
+use crom::modes::{ModeHow, ModeOutcome, ModeRequest, Modes, Phase};
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -45,12 +45,12 @@ pub const CROM_MODE_HOW_IN_PROGRESS: i32 = 3;
 /// Another change was asked meanwhile.
 pub const CROM_MODE_HOW_SUPERSEDED: i32 = 4;
 
-pub(crate) fn how_code(h: How) -> i32 {
+pub(crate) fn how_code(h: ModeHow) -> i32 {
     match h {
-        How::Failed => CROM_MODE_HOW_FAILED,
-        How::Withdrawn => CROM_MODE_HOW_WITHDRAWN,
-        How::InProgress => CROM_MODE_HOW_IN_PROGRESS,
-        How::Superseded => CROM_MODE_HOW_SUPERSEDED,
+        ModeHow::Failed => CROM_MODE_HOW_FAILED,
+        ModeHow::Withdrawn => CROM_MODE_HOW_WITHDRAWN,
+        ModeHow::InProgress => CROM_MODE_HOW_IN_PROGRESS,
+        ModeHow::Superseded => CROM_MODE_HOW_SUPERSEDED,
     }
 }
 
@@ -238,7 +238,7 @@ pub unsafe extern "C" fn crom_modes_history(
                 to: built.kept.keep(&e.to)?,
                 cause: built.kept.keep(&e.cause)?,
                 phase: phase(e.phase),
-                took_ns: crom::Duration::from(e.took).nanos(),
+                took_ns: crom::Duration::from(e.took).nanoseconds(),
                 detail,
                 detail_count,
             };
@@ -324,7 +324,7 @@ struct Said<'a> {
 }
 
 impl Said<'_> {
-    fn put(&mut self, outcome: Option<Outcome>) {
+    fn put(&mut self, outcome: Option<ModeOutcome>) {
         self.phase.put(CROM_MODE_CHANGING);
         self.now.put(std::ptr::null_mut());
         self.why.put(std::ptr::null_mut());
@@ -334,8 +334,8 @@ impl Said<'_> {
         let owned = |t: &str| CString::new(t.replace('\0', " ")).unwrap_or_default().into_raw();
         match outcome {
             None => {}
-            Some(Outcome::Reached) => self.phase.put(CROM_MODE_REACHED),
-            Some(Outcome::NotReached { now: mode, why: reason, how: kind }) => {
+            Some(ModeOutcome::Reached) => self.phase.put(CROM_MODE_REACHED),
+            Some(ModeOutcome::NotReached { now: mode, why: reason, how: kind }) => {
                 self.phase.put(CROM_MODE_FAILED);
                 if let Some(m) = mode {
                     self.now.put(owned(&m));

@@ -668,9 +668,9 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
     // What the listener sees while it is played: the stamps, and what "now" is.
     let watch = || {
         let mut seen = seen.borrow_mut();
-        input.borrow_mut().drain(|_, info| seen.0.push(info.stamp.nanos())).unwrap();
+        input.borrow_mut().drain(|_, info| seen.0.push(info.stamp.nanoseconds())).unwrap();
         if clock.source() == crom::ClockSource::Replay {
-            seen.1.push(clock.now().nanos());
+            seen.1.push(clock.now().nanoseconds());
             if seen.2.is_empty() {
                 seen.2 = crom_cli::clock_report(&t.domain()).unwrap();
             }
@@ -763,7 +763,7 @@ fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
                         if !playing.load(Ordering::SeqCst) {
                             return;
                         }
-                        let offset = tick.now.nanos() - start as i64;
+                        let offset = tick.now.nanoseconds() - start as i64;
                         // Only the steps in the time of the recording: before it is
                         // played, the clock is the one of the system.
                         if (0..1_000_000_000).contains(&offset) {

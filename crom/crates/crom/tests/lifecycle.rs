@@ -198,7 +198,7 @@ fn a_managed_component_runs_its_code_for_every_transition_and_can_refuse() {
                     if log.last().map(String::as_str) != Some("step") {
                         log.push("step".to_string());
                     }
-                    let _ = ctx.cycle();
+                    let _ = ctx.number();
                     Ok(())
                 }
             })
@@ -303,7 +303,7 @@ fn a_component_of_a_sequence_that_is_not_active_sits_out() {
     sequence
         .add(&a, (), |ctx, _| {
             counts.0.fetch_add(1, Ordering::SeqCst);
-            if ctx.cycle() >= 400 || asked.load(Ordering::SeqCst) == 3 {
+            if ctx.number() >= 400 || asked.load(Ordering::SeqCst) == 3 {
                 ctx.stop();
             }
             Ok(())

@@ -356,7 +356,7 @@ impl Phase {
 
 /// Why a change did not reach the mode asked for (D-121).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum How {
+pub enum ModeHow {
     /// A component refused, failed or was not there.
     Failed,
     /// A component did not take its transition in time, and it was withdrawn: it will never
@@ -368,25 +368,27 @@ pub enum How {
     Superseded,
 }
 
-impl How {
+impl ModeHow {
     /// Its word.
     pub fn word(self) -> &'static str {
         match self {
-            How::Failed => "failed",
-            How::Withdrawn => "withdrawn",
-            How::InProgress => "in_progress",
-            How::Superseded => "superseded",
+            ModeHow::Failed => "failed",
+            ModeHow::Withdrawn => "withdrawn",
+            ModeHow::InProgress => "in_progress",
+            ModeHow::Superseded => "superseded",
         }
     }
 
-    fn from_word(word: &str) -> Option<How> {
-        [How::Failed, How::Withdrawn, How::InProgress, How::Superseded].into_iter().find(|h| h.word() == word)
+    fn from_word(word: &str) -> Option<ModeHow> {
+        [ModeHow::Failed, ModeHow::Withdrawn, ModeHow::InProgress, ModeHow::Superseded]
+            .into_iter()
+            .find(|h| h.word() == word)
     }
 }
 
 /// What the daemon says of the modes (`.cromd.mode`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Status {
+pub struct ModeStatus {
     /// The number of the last request it took (0: none, the start).
     pub number: u64,
     /// The mode asked for.
@@ -400,13 +402,13 @@ pub struct Status {
     /// What failed, or what is missing to be in `asked`: one line each.
     pub missing: Vec<String>,
     /// Why the change asked did not reach it, kept down the fallbacks (D-121).
-    pub how: Option<How>,
+    pub how: Option<ModeHow>,
 }
 
 /// The version of the text of the status of the modes.
 const STATUS_VERSION: u32 = 2;
 
-impl Status {
+impl ModeStatus {
     /// As the file holds it.
     pub fn encode(&self) -> String {
         let mut w = Writer::new("mode-status", STATUS_VERSION);
@@ -424,9 +426,9 @@ impl Status {
         w.finish()
     }
 
-    /// Reads what [`Status::encode`] wrote.
-    pub fn decode(text: &str) -> Option<Status> {
-        let mut status = Status {
+    /// Reads what [`ModeStatus::encode`] wrote.
+    pub fn decode(text: &str) -> Option<ModeStatus> {
+        let mut status = ModeStatus {
             number: 0,
             asked: String::new(),
             reached: None,
@@ -446,7 +448,7 @@ impl Status {
                 "phase" => status.phase = Phase::from_word(value)?,
                 "cause" => status.cause = value.to_string(),
                 "missing" => status.missing.push(value.to_string()),
-                "how" => status.how = Some(How::from_word(value)?),
+                "how" => status.how = Some(ModeHow::from_word(value)?),
                 _ => return None,
             }
         }
@@ -454,14 +456,14 @@ impl Status {
     }
 
     /// What the daemon of `domain` says, if it says anything.
-    pub fn read(domain: &Domain) -> Option<Status> {
-        Status::decode(&std::fs::read_to_string(domain.daemon_mode()).ok()?)
+    pub fn read(domain: &Domain) -> Option<ModeStatus> {
+        ModeStatus::decode(&std::fs::read_to_string(domain.daemon_mode()).ok()?)
     }
 }
 
 /// A change of mode in the history (`crom mode log`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
+pub struct ModeEvent {
     /// When, on the wall: nanoseconds since 1970.
     pub wall_ns: i64,
     /// When, on the clock of the domain.
@@ -480,7 +482,7 @@ pub struct Event {
     pub detail: Vec<String>,
 }
 
-impl Event {
+impl ModeEvent {
     /// One line: fields apart by tabs, what failed apart by `; `.
     pub fn encode(&self) -> String {
         let mut fields = vec![
@@ -498,12 +500,12 @@ impl Event {
         escaped.join("\t") + "\n"
     }
 
-    /// Reads one line [`Event::encode`] wrote.
-    pub fn decode(line: &str) -> Option<Event> {
+    /// Reads one line [`ModeEvent::encode`] wrote.
+    pub fn decode(line: &str) -> Option<ModeEvent> {
         let f: Vec<String> =
             line.trim_end_matches('\n').split('\t').map(record::unescape).collect::<Result<_, _>>().ok()?;
         let [wall, domain, from, to, cause, phase, took, detail @ ..] = f.as_slice() else { return None };
-        Some(Event {
+        Some(ModeEvent {
             wall_ns: wall.parse().ok()?,
             domain_ns: domain.parse().ok()?,
             from: Some(from.to_string()).filter(|f| f != "-"),
@@ -518,13 +520,13 @@ impl Event {
 
 /// Asks the daemon of `domain` for mode `mode`, on behalf of `by`: the number of the
 /// request, above every one asked and answered before (the highest wins). The daemon is
-/// woken; how it went is in [`Status::read`] once its number reaches this one.
+/// woken; how it went is in [`ModeStatus::read`] once its number reaches this one.
 pub fn ask(domain: &Domain, mode: &str, by: &str) -> Result<u64, String> {
     // The number is taken and written under one lock: two asking at once get two numbers.
     let mut number = 0;
     crom_shm::files::update_atomic(&domain.daemon_mode_request(), crom_shm::files::Durable::No, |old| {
         let before = old.and_then(|b| Request::decode(&String::from_utf8_lossy(b)));
-        let answered = Status::read(domain).map_or(0, |s| s.number);
+        let answered = ModeStatus::read(domain).map_or(0, |s| s.number);
         number = before.map_or(0, |r| r.number).max(answered) + 1;
         Request { number, mode: mode.to_string(), by: by.to_string() }.encode().into_bytes()
     })
@@ -542,9 +544,9 @@ pub struct Look {
     /// Its modes.
     pub table: Table,
     /// What its daemon says of them.
-    pub status: Option<Status>,
+    pub status: Option<ModeStatus>,
     /// Its changes, oldest first (only when asked for).
-    pub log: Vec<Event>,
+    pub log: Vec<ModeEvent>,
 }
 
 impl Look {
@@ -552,7 +554,7 @@ impl Look {
     pub fn here(domain: &Domain, host: &str, log: bool) -> Option<Look> {
         let table = Table::read(domain).ok().flatten()?;
         let log = if log { history(domain) } else { Vec::new() };
-        Some(Look { host: host.to_string(), table, status: Status::read(domain), log })
+        Some(Look { host: host.to_string(), table, status: ModeStatus::read(domain), log })
     }
 
     /// As it travels: `machine\t<host>`, then each line of the table after `T\t`, of the
@@ -578,11 +580,11 @@ impl Look {
     /// are left out.
     pub fn decode_all(text: &str) -> Vec<Look> {
         let mut out = Vec::new();
-        let mut block: Option<(String, String, String, Vec<Event>)> = None;
-        let finish = |block: Option<(String, String, String, Vec<Event>)>, out: &mut Vec<Look>| {
+        let mut block: Option<(String, String, String, Vec<ModeEvent>)> = None;
+        let finish = |block: Option<(String, String, String, Vec<ModeEvent>)>, out: &mut Vec<Look>| {
             if let Some((host, table, status, log)) = block {
                 if let Ok(table) = Table::decode(&table) {
-                    out.push(Look { host, table, status: Status::decode(&status), log });
+                    out.push(Look { host, table, status: ModeStatus::decode(&status), log });
                 }
             }
         };
@@ -601,7 +603,7 @@ impl Look {
                     b.2.push_str(rest);
                     b.2.push('\n');
                 }
-                ("L", Some(b)) => b.3.extend(Event::decode(rest)),
+                ("L", Some(b)) => b.3.extend(ModeEvent::decode(rest)),
                 _ => {}
             }
         }
@@ -612,7 +614,7 @@ impl Look {
 
 /// How a change asked by a program ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
+pub enum ModeOutcome {
     /// The mode asked for is the one there is.
     Reached,
     /// It is not: the mode it is in (if any) and why.
@@ -623,33 +625,35 @@ pub enum Outcome {
         why: String,
         /// What kind of reason it is: withdrawn (never happens) or in progress when time
         /// ran out, a failure, or another change.
-        how: How,
+        how: ModeHow,
     },
 }
 
 /// How a change asked as `number` for `mode` ended, by what the daemon says; `None`
 /// while it is being made.
-pub fn outcome(status: Option<&Status>, mode: &str, number: u64) -> Option<Outcome> {
+pub fn outcome(status: Option<&ModeStatus>, mode: &str, number: u64) -> Option<ModeOutcome> {
     let status = status.filter(|s| s.number >= number)?;
     if status.number > number {
-        return Some(Outcome::NotReached {
+        return Some(ModeOutcome::NotReached {
             now: status.reached.clone(),
             why: format!("another change was asked meanwhile (to {})", status.asked),
-            how: How::Superseded,
+            how: ModeHow::Superseded,
         });
     }
-    let how = status.how.unwrap_or(How::Failed);
+    let how = status.how.unwrap_or(ModeHow::Failed);
     match status.phase {
-        Phase::Reached if status.asked == mode => Some(Outcome::Reached),
+        Phase::Reached if status.asked == mode => Some(ModeOutcome::Reached),
         // It failed, and a fallback or the safe mode was reached instead.
-        Phase::Reached => Some(Outcome::NotReached { now: Some(status.asked.clone()), why: status.cause.clone(), how }),
+        Phase::Reached => {
+            Some(ModeOutcome::NotReached { now: Some(status.asked.clone()), why: status.cause.clone(), how })
+        }
         Phase::Failed => {
             let mut why = status.cause.clone();
             for line in &status.missing {
                 why.push_str("; ");
                 why.push_str(line);
             }
-            Some(Outcome::NotReached { now: status.reached.clone(), why, how })
+            Some(ModeOutcome::NotReached { now: status.reached.clone(), why, how })
         }
         Phase::Changing => None,
     }
@@ -717,7 +721,7 @@ struct Work {
 struct Sent {
     at: Option<(String, u64)>,
     mode: String,
-    outcome: Option<Outcome>,
+    outcome: Option<ModeOutcome>,
     failed: Option<String>,
 }
 
@@ -756,12 +760,12 @@ impl Modes {
 
     /// What the daemon says: the mode asked for, the one reached, where the change stands,
     /// why, and what is missing.
-    pub fn status(&self) -> Result<Option<Status>, crate::Error> {
+    pub fn status(&self) -> Result<Option<ModeStatus>, crate::Error> {
         Ok(self.look(false)?.status)
     }
 
     /// The last `n` changes, oldest first.
-    pub fn history(&self, n: usize) -> Result<Vec<Event>, crate::Error> {
+    pub fn history(&self, n: usize) -> Result<Vec<ModeEvent>, crate::Error> {
         let log = self.look(true)?.log;
         Ok(log[log.len().saturating_sub(n)..].to_vec())
     }
@@ -880,7 +884,7 @@ impl Shared {
         }
     }
 
-    fn status_of(&self, host: &str) -> Option<Status> {
+    fn status_of(&self, host: &str) -> Option<ModeStatus> {
         look_of(&self.domain, host)?.status
     }
 }
@@ -947,7 +951,7 @@ pub fn set_and_wait(
     mode: &str,
     by: &str,
     timeout: Option<Duration>,
-) -> Result<(String, Outcome), String> {
+) -> Result<(String, ModeOutcome), String> {
     let (host, number) = send(domain, machine, mode, by)?;
     let here = host == crate::remote::machine_label(None);
     let start = std::time::Instant::now();
@@ -969,13 +973,13 @@ pub fn set_and_wait(
     }
 }
 
-impl Outcome {
+impl ModeOutcome {
     /// In words, for `mode`: `reached`, or where it is and why not.
     pub fn text(&self, mode: &str) -> String {
         match self {
-            Outcome::Reached => format!("{mode}: reached"),
-            Outcome::NotReached { now: Some(now), why, .. } => format!("{mode}: not reached: in {now} ({why})"),
-            Outcome::NotReached { now: None, why, .. } => format!("{mode}: not reached ({why})"),
+            ModeOutcome::Reached => format!("{mode}: reached"),
+            ModeOutcome::NotReached { now: Some(now), why, .. } => format!("{mode}: not reached: in {now} ({why})"),
+            ModeOutcome::NotReached { now: None, why, .. } => format!("{mode}: not reached ({why})"),
         }
     }
 }
@@ -989,7 +993,7 @@ pub struct ModeRequest {
 impl ModeRequest {
     /// How it ended, if it did; never waits (also inside a step). An error if it could
     /// not even be asked (no modes, no such mode, no daemon to take it).
-    pub fn outcome(&self) -> Result<Option<Outcome>, crate::Error> {
+    pub fn outcome(&self) -> Result<Option<ModeOutcome>, crate::Error> {
         let work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
         let s = work.sent.get(&self.key).cloned().unwrap_or_default();
         match s.failed {
@@ -999,7 +1003,7 @@ impl ModeRequest {
     }
 
     /// Waits at most `timeout` for how it ended: outside a step.
-    pub fn wait(&self, timeout: Duration) -> Result<Outcome, crate::Error> {
+    pub fn wait(&self, timeout: Duration) -> Result<ModeOutcome, crate::Error> {
         let until = std::time::Instant::now() + timeout;
         loop {
             if let Some(done) = self.outcome()? {
@@ -1020,15 +1024,15 @@ pub const TABLE_VERSION: u32 = 2;
 pub const LOG_KEPT: usize = 1000;
 
 /// Adds `event` to the history of `domain`, which keeps the last [`LOG_KEPT`].
-pub fn log(domain: &Domain, event: &Event) -> std::io::Result<()> {
+pub fn log(domain: &Domain, event: &ModeEvent) -> std::io::Result<()> {
     domain.ensure_private().map_err(std::io::Error::other)?;
     crom_shm::files::Journal::new(domain.modes_log(), LOG_KEPT).add(event.encode().trim_end_matches('\n'))
 }
 
 /// The history of `domain`, oldest first (lines that do not read are left out).
-pub fn history(domain: &Domain) -> Vec<Event> {
+pub fn history(domain: &Domain) -> Vec<ModeEvent> {
     let text = std::fs::read_to_string(domain.modes_log()).unwrap_or_default();
-    text.lines().filter_map(Event::decode).collect()
+    text.lines().filter_map(ModeEvent::decode).collect()
 }
 
 impl crom_core::table::DomainTable for Table {
@@ -1185,28 +1189,28 @@ mod tests {
         assert_eq!(Request::decode(&r.encode()), Some(r));
         assert_eq!(Request::decode("x\tm\n"), None);
         assert_eq!(Request::decode("3\t\n"), None);
-        let s = Status {
+        let s = ModeStatus {
             number: 3,
             asked: "nominal".into(),
             reached: Some("degraded".into()),
             phase: Phase::Failed,
             cause: "crom mode set\t(x)".into(),
             missing: vec!["/camera: activate refused".into(), "/pilot: inactive".into()],
-            how: Some(How::Withdrawn),
+            how: Some(ModeHow::Withdrawn),
         };
         // Whole, tabs and all (D-118): it was cut before.
-        assert_eq!(Status::decode(&s.encode()), Some(s.clone()));
+        assert_eq!(ModeStatus::decode(&s.encode()), Some(s.clone()));
         // Each reason by its word; a status of version 1 has none.
-        for how in [How::Failed, How::Withdrawn, How::InProgress, How::Superseded] {
-            let s = Status { how: Some(how), ..s.clone() };
-            assert_eq!(Status::decode(&s.encode()).unwrap().how, Some(how));
+        for how in [ModeHow::Failed, ModeHow::Withdrawn, ModeHow::InProgress, ModeHow::Superseded] {
+            let s = ModeStatus { how: Some(how), ..s.clone() };
+            assert_eq!(ModeStatus::decode(&s.encode()).unwrap().how, Some(how));
         }
-        let old = Status::decode("crom-mode-status\t1\nnumber\t1\nasked\tm\nphase\treached\n").unwrap();
+        let old = ModeStatus::decode("crom-mode-status\t1\nnumber\t1\nasked\tm\nphase\treached\n").unwrap();
         assert_eq!(old.how, None);
-        assert_eq!(Status::decode("asked\tm\nhow\tmaybe\n"), None);
-        assert_eq!(Status::decode("asked\tm\nphase\tlost\n"), None);
-        assert_eq!(Status::decode("number\t1\n"), None);
-        let e = Event {
+        assert_eq!(ModeStatus::decode("asked\tm\nhow\tmaybe\n"), None);
+        assert_eq!(ModeStatus::decode("asked\tm\nphase\tlost\n"), None);
+        assert_eq!(ModeStatus::decode("number\t1\n"), None);
+        let e = ModeEvent {
             wall_ns: 1,
             domain_ns: 2,
             from: None,
@@ -1216,18 +1220,19 @@ mod tests {
             took: Duration::from_millis(12),
             detail: vec![],
         };
-        assert_eq!(Event::decode(&e.encode()), Some(e.clone()));
-        let e = Event { from: Some("a".into()), phase: Phase::Failed, detail: vec!["x; y".into(), "z".into()], ..e };
-        let back = Event::decode(&e.encode()).unwrap();
+        assert_eq!(ModeEvent::decode(&e.encode()), Some(e.clone()));
+        let e =
+            ModeEvent { from: Some("a".into()), phase: Phase::Failed, detail: vec!["x; y".into(), "z".into()], ..e };
+        let back = ModeEvent::decode(&e.encode()).unwrap();
         assert_eq!(back.detail, ["x; y", "z"], "each detail whole");
-        assert_eq!(Event::decode("1\t2\n"), None);
+        assert_eq!(ModeEvent::decode("1\t2\n"), None);
     }
 
     // How a request ended, as a program is told (D-121): reached; in a fallback because a
     // transition was withdrawn or is in progress; failed; or another change came.
     #[test]
     fn a_request_is_told_what_kind_of_reason_kept_it_from_its_mode() {
-        let status = |number, asked: &str, phase, how| Status {
+        let status = |number, asked: &str, phase, how| ModeStatus {
             number,
             asked: asked.into(),
             reached: Some("degraded".into()),
@@ -1236,24 +1241,27 @@ mod tests {
             missing: vec![],
             how,
         };
-        assert_eq!(outcome(Some(&status(3, "nominal", Phase::Reached, None)), "nominal", 3), Some(Outcome::Reached));
+        assert_eq!(
+            outcome(Some(&status(3, "nominal", Phase::Reached, None)), "nominal", 3),
+            Some(ModeOutcome::Reached)
+        );
         assert_eq!(outcome(Some(&status(3, "nominal", Phase::Changing, None)), "nominal", 3), None);
         assert_eq!(outcome(Some(&status(2, "nominal", Phase::Reached, None)), "nominal", 3), None, "not taken yet");
-        let ended = |s: Status| match outcome(Some(&s), "nominal", 3) {
-            Some(Outcome::NotReached { now, how, .. }) => (now, how),
+        let ended = |s: ModeStatus| match outcome(Some(&s), "nominal", 3) {
+            Some(ModeOutcome::NotReached { now, how, .. }) => (now, how),
             other => panic!("{other:?}"),
         };
         let in_degraded = Some("degraded".to_string());
         assert_eq!(
-            ended(status(3, "degraded", Phase::Reached, Some(How::Withdrawn))),
-            (in_degraded.clone(), How::Withdrawn)
+            ended(status(3, "degraded", Phase::Reached, Some(ModeHow::Withdrawn))),
+            (in_degraded.clone(), ModeHow::Withdrawn)
         );
         assert_eq!(
-            ended(status(3, "degraded", Phase::Reached, Some(How::InProgress))),
-            (in_degraded.clone(), How::InProgress)
+            ended(status(3, "degraded", Phase::Reached, Some(ModeHow::InProgress))),
+            (in_degraded.clone(), ModeHow::InProgress)
         );
-        assert_eq!(ended(status(3, "nominal", Phase::Failed, None)), (in_degraded.clone(), How::Failed));
-        assert_eq!(ended(status(4, "degraded", Phase::Reached, None)), (in_degraded, How::Superseded));
+        assert_eq!(ended(status(3, "nominal", Phase::Failed, None)), (in_degraded.clone(), ModeHow::Failed));
+        assert_eq!(ended(status(4, "degraded", Phase::Reached, None)), (in_degraded, ModeHow::Superseded));
     }
 
     // A reason goes with who asks; one too long fails the request at once (D-121).
@@ -1276,7 +1284,7 @@ mod tests {
     fn the_history_keeps_the_last_changes() {
         let dir = std::env::temp_dir().join(format!("crom-modes-log-{}", std::process::id()));
         let domain = Domain::with_dir(9, &dir).unwrap();
-        let event = |n: i64| Event {
+        let event = |n: i64| ModeEvent {
             wall_ns: n,
             domain_ns: n,
             from: None,
@@ -1300,7 +1308,7 @@ mod tests {
     #[test]
     fn what_a_machine_has_travels_whole() {
         let t = table();
-        let status = Status {
+        let status = ModeStatus {
             number: 2,
             asked: "degraded".into(),
             reached: Some("degraded".into()),
@@ -1309,7 +1317,7 @@ mod tests {
             missing: vec![],
             how: None,
         };
-        let event = Event {
+        let event = ModeEvent {
             wall_ns: 5,
             domain_ns: 6,
             from: Some("nominal".into()),

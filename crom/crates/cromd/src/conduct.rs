@@ -273,7 +273,7 @@ impl SimTime {
         self.now.store(now, Ordering::SeqCst);
         self.seen.fetch_add(1, Ordering::SeqCst);
         if let Some(driver) = locked(&self.follow).as_ref() {
-            driver.set(Time::from_nanos(now), 0.0);
+            driver.set(Time::from_nanoseconds(now), 0.0);
         }
         let _held = locked(&self.lock);
         self.moved.notify_all();
@@ -593,7 +593,7 @@ impl Round {
             .wait(seen, |_| true, self.patience, &self.stop)
             .ok_or(("/clock says nothing".to_string(), true))?;
         let driver = locked(&self.time.follow).take().ok_or(("the clock is not held".to_string(), true))?;
-        let mut lockstep = Lockstep::take_over(driver, &self.domain, Time::from_nanos(start));
+        let mut lockstep = Lockstep::take_over(driver, &self.domain, Time::from_nanoseconds(start));
         lockstep.set_patience(self.patience);
         self.arrivals.start();
         *locked(&self.status) =
@@ -618,7 +618,7 @@ impl Round {
             if stopped() {
                 return Ok(());
             }
-            let now = lockstep.now().nanos();
+            let now = lockstep.now().nanoseconds();
             rounds += 1;
             let behind = self.outflow.wait(&mut readers, FLOW_PATIENCE);
             out_late += u64::from(!behind.is_empty());
@@ -632,7 +632,7 @@ impl Round {
                 }
             }
             // The world runs to the next instant a cycle is due, and stops there.
-            let target = next.map_or(now + IDLE_STEP, |t| t.nanos()).min(now + IDLE_STEP).max(now + 1);
+            let target = next.map_or(now + IDLE_STEP, |t| t.nanoseconds()).min(now + IDLE_STEP).max(now + 1);
             let seen = self.time.seen.load(Ordering::SeqCst);
             let asked = self.world.ask(Control::RunTo(target));
             let reached = asked.and_then(|()| {
@@ -664,9 +664,9 @@ impl Round {
                     crom::Level::Warn,
                     &format!("gazebo: the world started again, at {reached} ns (it was at {now} ns)"),
                 );
-                lockstep.reset(Time::from_nanos(reached));
+                lockstep.reset(Time::from_nanoseconds(reached));
             } else {
-                lockstep.advance(Time::from_nanos(reached));
+                lockstep.advance(Time::from_nanoseconds(reached));
             }
         }
     }

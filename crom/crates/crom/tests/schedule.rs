@@ -103,7 +103,7 @@ fn child_first_of_an_order() {
     let report = first
         .run(every(50).max_cycles(25), out_port, |ctx, out_port| {
             starts.lock().unwrap().push(now());
-            out_port.set(&ExampleString::new(ctx.cycle().to_string())).map(|_| ())
+            out_port.set(&ExampleString::new(ctx.number().to_string())).map(|_| ())
         })
         .unwrap();
     assert_eq!(report.steps, 25);
@@ -186,7 +186,7 @@ fn relayed_components(work: Duration) -> Relayed {
                 .run(every(50).max_cycles(30), out, |ctx, out| {
                     let start = now();
                     std::thread::sleep(work);
-                    out.set(&ExampleString::new(ctx.cycle().to_string()))?;
+                    out.set(&ExampleString::new(ctx.number().to_string()))?;
                     f.lock().unwrap().push((start, now(), None));
                     Ok(())
                 })
@@ -201,7 +201,7 @@ fn relayed_components(work: Duration) -> Relayed {
                     let start = now();
                     let got = input.get()?.map(|m| m.data.clone());
                     sc.lock().unwrap().push((start, now(), got));
-                    if ctx.cycle() == 20 {
+                    if ctx.number() == 20 {
                         let all = crom_shm::scan_status(&td.domain().status_dir()).unwrap();
                         *r.lock().unwrap() = all.into_iter().map(|(_, i)| i.role).collect();
                     }

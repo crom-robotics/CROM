@@ -50,7 +50,7 @@ fn a_forwarder_runs_on_the_processor_its_writer_is_tied_to() {
         let mut out = c.connect_out::<Text>("/tied_out").unwrap();
         let schedule = crom::Schedule::every(Duration::from_millis(10)).cpu(cpu).handle_signals(false);
         c.run(schedule, &mut out, |ctx, out| {
-            out.set(&Text(format!("tied {}", ctx.cycle())))?;
+            out.set(&Text(format!("tied {}", ctx.number())))?;
             if done.load(Ordering::Relaxed) {
                 ctx.stop();
             }

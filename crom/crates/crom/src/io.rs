@@ -389,7 +389,7 @@ impl Sources {
         let sample = source.reader.current()?;
         Some((
             sample.bytes(),
-            SampleInfo { seq: sample.seq(), stamp: Time::from_nanos(sample.stamp()), writer: source.key },
+            SampleInfo { seq: sample.seq(), stamp: Time::from_nanoseconds(sample.stamp()), writer: source.key },
         ))
     }
 
@@ -413,7 +413,7 @@ impl Sources {
         let Some((faults, clock)) = &self.delay else { return false };
         let Some(delay) = faults.delay(&self.topic) else { return false };
         let Some((_, info)) = self.sample(index) else { return false };
-        let age = clock.now().nanos().saturating_sub(info.stamp.nanos());
+        let age = clock.now().nanoseconds().saturating_sub(info.stamp.nanoseconds());
         age < crom_shm::signed_ns_of(delay)
     }
 
@@ -481,7 +481,7 @@ impl Sources {
         for index in 0..self.list.len() {
             if let Some((_, info)) = self.sample(index) {
                 if info.seq > self.list[index].taken {
-                    events.push(Event { stamp: info.stamp.nanos(), source: index, seq: info.seq, range: None });
+                    events.push(Event { stamp: info.stamp.nanoseconds(), source: index, seq: info.seq, range: None });
                 }
             }
         }
@@ -495,7 +495,7 @@ impl Sources {
             let found = match event.range {
                 Some((start, end)) => Some((
                     &arena[start..end],
-                    SampleInfo { seq: event.seq, stamp: Time::from_nanos(event.stamp), writer: key },
+                    SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key },
                 )),
                 None => self.sample(event.source),
             };
@@ -624,7 +624,7 @@ impl Snapshot {
         match self.pending.or(decoded) {
             None => PortState::Missing,
             Some(info) => {
-                let age = u64::try_from(now.nanos().saturating_sub(info.stamp.nanos())).unwrap_or(0);
+                let age = u64::try_from(now.nanoseconds().saturating_sub(info.stamp.nanoseconds())).unwrap_or(0);
                 if Duration::from_nanos(age) > max_age {
                     PortState::Stale
                 } else {
@@ -1138,7 +1138,7 @@ impl RawOut {
         } else {
             bytes
         };
-        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
+        let stamp = self.clock.now().nanoseconds().saturating_add(fault.stamp_ns);
         // Checked as it was given: a fault that changed its bytes is a damage the check shows.
         let (signer, given) = (signer(&self.record), good);
         let mut check = Check::NONE;
@@ -1202,7 +1202,7 @@ impl RawOut {
             self.reshape(room)?;
         };
         loan.truncate(len);
-        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
+        let stamp = self.clock.now().nanoseconds().saturating_add(fault.stamp_ns);
         // Checked as it was encoded, before a fault changes it (D-110).
         let check = signer(&self.record).map_or(Check::NONE, |topic| Check::of(topic, loan_seq, stamp, &loan));
         if fault.corrupt {
