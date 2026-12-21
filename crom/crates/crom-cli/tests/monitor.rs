@@ -841,8 +841,8 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     let thread = std::thread::spawn(move || {
         let schedule = Schedule::hz(500.0).handle_signals(false).managed(true).start_in(State::Unconfigured);
         pump.run_managed(schedule, (), |event, _| match event {
-            // It has no water to pump until it is configured twice.
-            Event::Transition(Transition::Cleanup) => Err(Error::Io(std::io::Error::other("stuck"))),
+            // It says no to a cleanup: it stays where it is.
+            Event::Transition(Transition::Cleanup) => Err(crom::refuse("stuck")),
             _ => Ok(()),
         })
         .unwrap()
@@ -880,6 +880,27 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     assert_eq!(set("/pump", Transition::Shutdown).unwrap(), "/pump: inactive -> finalized\n");
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Finalized);
     assert!(set("/pump", Transition::Activate).unwrap_err().contains("no local component"));
+
+    // Code that fails (not a refusal) ends the run, and whoever asked is told so.
+    let mut valve = t.component("/", "valve");
+    let thread = std::thread::spawn(move || {
+        let schedule = Schedule::hz(500.0).handle_signals(false).managed(true).start_in(State::Unconfigured);
+        valve.run_managed(schedule, (), |event, _| match event {
+            Event::Transition(Transition::Configure) => Err(Error::Io(std::io::Error::other("rusted"))),
+            _ => Ok(()),
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while monitor::lifecycle_get(&t.view(), "/valve").is_err() {
+        assert!(Instant::now() < deadline, "the valve never appeared");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        set("/valve", Transition::Configure).unwrap_err(),
+        "/valve failed to configure: its code failed and its run ends"
+    );
+    let ended = thread.join().unwrap().unwrap_err().to_string();
+    assert!(ended.contains("its code for configure failed") && ended.contains("rusted"), "{ended}");
 }
 
 #[test]

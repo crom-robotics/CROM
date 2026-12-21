@@ -297,6 +297,9 @@ pub const TRANSITION_INVALID: u64 = 1;
 pub const TRANSITION_FAILED: u64 = 2;
 /// The request is not a transition.
 pub const TRANSITION_UNKNOWN: u64 = 3;
+/// Its code for the transition failed (not refused): it stays where it was and its run
+/// ends with the error (D-136, B-6).
+pub const TRANSITION_ERROR: u64 = 4;
 
 impl Transition {
     /// Every transition.
@@ -2084,8 +2087,10 @@ impl Cycle {
     fn finish_transition(&mut self, mut accepted: bool) {
         let Some((request, transition, mut target)) = self.awaiting.take() else { return };
         // Its code failed, said in this thread (`crom_transition_fail`): refused, and kept.
+        let mut errored = false;
         if let Some(reason) = crate::group::take_failed() {
             accepted = false;
+            errored = true;
             let reason = format!("its code for {} failed: {reason}", transition.name());
             self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
             self.fail(reason);
@@ -2125,6 +2130,7 @@ impl Cycle {
         // A follower's code that failed ends the run of whoever drives the group.
         if let Some(reason) = self.life.as_ref().filter(|_| !self.follows).and_then(|life| life.take_failure()) {
             self.fail(reason);
+            errored = !accepted;
         }
         if accepted {
             if let Some(lifecycle) = &mut self.lifecycle {
@@ -2153,7 +2159,7 @@ impl Cycle {
             // Starting to work: the schedule starts now, with nothing owed.
             self.scheduled = self.fresh_start();
             self.pace = None;
-        } else {
+        } else if !errored {
             let refused = line(format_args!("{} refused: stays {}", transition.name(), self.state.name()));
             self.teller.keep(Kind::Lifecycle, crate::log::Level::Warn, &self.label, refused.as_str());
             // What was left to reach the starting state makes no sense any more.
@@ -2161,7 +2167,12 @@ impl Cycle {
         }
         // The state first: whoever asked reads it as soon as it has the answer.
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
-        self.answer(request, if accepted { TRANSITION_OK } else { TRANSITION_FAILED });
+        let answer = match (accepted, errored) {
+            (true, _) => TRANSITION_OK,
+            (false, true) => TRANSITION_ERROR,
+            (false, false) => TRANSITION_FAILED,
+        };
+        self.answer(request, answer);
     }
 
     // Lets a step of the group start, if the group is active and not held out: counted in

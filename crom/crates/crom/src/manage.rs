@@ -35,6 +35,8 @@ pub enum Refused {
     Invalid(String, Option<State>, Transition),
     /// It tried, and its code said no: it stays where it was.
     Failed(String, Option<State>, Transition),
+    /// Its code for the transition failed: its run ends (D-136, B-6).
+    Errored(String, Transition),
     /// It answered something that is not an answer.
     Unknown(String, u64),
     /// It did not take the transition in time, and it was withdrawn: it will never be made
@@ -57,6 +59,7 @@ impl std::fmt::Display for Refused {
             Refused::Several(node, n) => write!(f, "{n} processes have a component called '{node}'"),
             Refused::Invalid(node, s, t) => write!(f, "{node} is {}: it cannot {} from there", name(s), t.name()),
             Refused::Failed(node, s, t) => write!(f, "{node} refused to {}: it stays {}", t.name(), name(s)),
+            Refused::Errored(node, t) => write!(f, "{node} failed to {}: its code failed and its run ends", t.name()),
             Refused::Unknown(node, code) => write!(f, "{node} did not understand the request (answer {code})"),
             Refused::Withdrawn(node, t) => {
                 write!(f, "{node} did not take {} in time: withdrawn, it will not be made", t.name())
@@ -185,6 +188,7 @@ pub fn transition(
         Ok(crate::run::TRANSITION_OK) => Ok((before, before.and_then(|s| transition.from(s)))),
         Ok(crate::run::TRANSITION_INVALID) => Err(Refused::Invalid(node.to_string(), before, transition)),
         Ok(crate::run::TRANSITION_FAILED) => Err(Refused::Failed(node.to_string(), before, transition)),
+        Ok(crate::run::TRANSITION_ERROR) => Err(Refused::Errored(node.to_string(), transition)),
         Ok(other) => Err(Refused::Unknown(node.to_string(), other)),
         Err(crom_shm::RequestError::Timeout) => Err(Refused::Withdrawn(node.to_string(), transition)),
         Err(crom_shm::RequestError::InProgress) => Err(Refused::InProgress(node.to_string(), transition)),

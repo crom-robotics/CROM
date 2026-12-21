@@ -375,7 +375,9 @@ crom: /heater refused to cleanup: it stays inactive
 ```
 
 The second one is the heater saying no: its code for that transition refuses while it is
-hot. A transition that does not start from the state the component is in is refused before
+hot (`crom::refuse`). Code that fails instead (any other error) ends the component's run,
+and the answer says so (`/heater failed to cleanup: its code failed and its run ends`). A
+transition that does not start from the state the component is in is refused before
 it reaches the component (`/heater is inactive: it cannot configure from there`).
 `crom lifecycle set /heater shutdown` ends it in order. `crom ps` shows the state of every
 component next to its cycles.
