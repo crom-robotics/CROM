@@ -67,8 +67,8 @@ impl Drop for Writer {
 }
 
 // Runs cycles of 2 ms that read /t, kills the writer once a step sees it, and returns how
-// long after that a step saw it gone.
-fn seen_gone_after(writer: &mut Writer) -> Duration {
+// long after that a step saw it gone. It is killed only once `ready` says so.
+fn seen_gone_after(writer: &mut Writer, ready: impl Fn() -> bool) -> Duration {
     let mut c = component(&writer.dir, "reader");
     let mut input = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
     let start = Instant::now();
@@ -78,7 +78,7 @@ fn seen_gone_after(writer: &mut Writer) -> Duration {
         assert!(start.elapsed() < Duration::from_secs(20), "never seen gone");
         let writers = input.writers();
         match killed {
-            None if writers == 1 && input.get()?.is_some() => {
+            None if writers == 1 && input.get()?.is_some() && ready() => {
                 writer.child.kill().unwrap();
                 writer.child.wait().unwrap();
                 killed = Some(Instant::now());
@@ -96,10 +96,20 @@ fn seen_gone_after(writer: &mut Writer) -> Duration {
     gone.unwrap()
 }
 
+// Whether the watcher of `dir` has in hand every process with a lifeline there.
+fn in_hand(dir: &Path) -> bool {
+    let Some(view) = crom_shm::lifeline::WatchView::open(dir) else { return false };
+    let listed = crom_shm::lifeline::listed(dir);
+    !listed.is_empty()
+        && listed.iter().all(|&(pid, start)| {
+            crom_shm::lifeline::Lifeline::open(dir, pid, start).is_some_and(|l| l.watched_by(view.watching()))
+        })
+}
+
 #[test]
 fn without_the_daemon_a_dead_writer_is_seen_between_cycles() {
     let mut writer = Writer::start("alone");
-    let after = seen_gone_after(&mut writer);
+    let after = seen_gone_after(&mut writer, || true);
     // Looked at every 100 ms, between cycles.
     assert!(after < Duration::from_millis(500), "{after:?}");
 }
@@ -108,7 +118,9 @@ fn without_the_daemon_a_dead_writer_is_seen_between_cycles() {
 fn with_the_daemon_a_dead_writer_is_seen_at_once() {
     let mut writer = Writer::start("watched");
     let watcher = crom_shm::lifeline::Watcher::start(&writer.dir).unwrap();
-    let after = seen_gone_after(&mut writer);
+    // Killed once the daemon has every process in hand: before, it is found as without it.
+    let dir = writer.dir.clone();
+    let after = seen_gone_after(&mut writer, || in_hand(&dir));
     // The kernel tells the daemon; the step sees it in the next cycles.
     assert!(after < Duration::from_millis(100), "{after:?}");
     drop(watcher);
