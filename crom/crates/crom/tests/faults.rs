@@ -208,7 +208,8 @@ fn steps_of_a_component_take_longer_and_a_transition_from_outside_is_refused() {
         let shut = crom::manage::transition(&domain, "/picky", Transition::Shutdown, Duration::from_secs(5));
         (refused, shut)
     });
-    let _ = picky.run(Schedule::hz(50.0), (), |_, _| Ok(()));
+    // Bounded: if the shutdown is not made, the test fails saying why instead of hanging.
+    let _ = picky.run(Schedule::hz(50.0).max_cycles(1500), (), |_, _| Ok(()));
     let (refused, shut) = asker.join().unwrap();
     assert!(matches!(refused, Err(crom::manage::Refused::Failed(_, _, Transition::Deactivate))), "{refused:?}");
     assert!(shut.is_ok(), "shutdown is not refused: {shut:?}");
