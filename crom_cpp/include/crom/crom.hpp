@@ -4188,6 +4188,22 @@ std::size_t encoded_size(const T & message)
 }
 }  // namespace detail
 
+namespace detail
+{
+// The room of a shared value or a mailbox: `given` bytes, or the largest message of the
+// type (the core says which, and why when it cannot); the prototype must fit in it.
+template<typename T>
+std::size_t room_of(const std::string & name, const T & prototype, std::size_t given)
+{
+  std::size_t room = 0;
+  check(crom_type_room(name.c_str(), Wire<T>::type::TYPE, given, &room));
+  if (room < encoded_size(prototype)) {
+    throw Error(Status::TooLarge, name + ": the prototype does not fit in " + std::to_string(room) + " bytes");
+  }
+  return room;
+}
+}  // namespace detail
+
 template<typename T>
 class SharedWriter;
 template<typename T>
@@ -4195,7 +4211,8 @@ class SharedReader;
 
 /// The latest value of something, between the activities of a component (D-87): one
 /// writer, up to 16 readers, and nobody ever waits. The memory is the core's, taken when
-/// it is made: values as large as the prototype fit, or as `capacity` bytes if given.
+/// it is made: every value of its type fits; a type without a largest message (a string or
+/// a sequence without a bound) needs `capacity`, in bytes.
 ///
 ///     crom::Shared<Twist> target("target", Twist{});
 ///     auto writer = target.writer();   // give it to one activity: target.write() ... publish()
@@ -4207,10 +4224,7 @@ public:
   explicit Shared(const std::string & name, const T & prototype = T{}, std::size_t capacity = 0)
   : prototype_(prototype)
   {
-    const std::size_t room = capacity != 0 ? capacity : detail::encoded_size(prototype);
-    if (room < detail::encoded_size(prototype)) {
-      throw Error(Status::TooLarge, name + ": the prototype does not fit in the room given");
-    }
+    const std::size_t room = detail::room_of(name, prototype, capacity);
     crom_shared_t * made = nullptr;
     detail::check(crom_shared_create(name.c_str(), room, &made));
     handle_ = std::shared_ptr<crom_shared_t>(made, detail::SharedDeleter{});
@@ -4311,7 +4325,8 @@ class MailboxReceiver;
 
 /// Notices between the activities of a component (D-87): any sends, the one that holds the
 /// receiver takes them in order, each once, and sending never waits (send() says false
-/// when it is full). `capacity` messages, each as large as the prototype (or `size`).
+/// when it is full). `capacity` messages, each any message of its type; a type without a
+/// largest message (a string or a sequence without a bound) needs `size`, in bytes.
 template<typename T>
 class Mailbox
 {
@@ -4319,7 +4334,7 @@ public:
   Mailbox(const std::string & name, std::size_t capacity, const T & prototype = T{}, std::size_t size = 0)
   : prototype_(prototype)
   {
-    const std::size_t room = size != 0 ? size : detail::encoded_size(prototype);
+    const std::size_t room = detail::room_of(name, prototype, size);
     crom_mailbox_t * made = nullptr;
     detail::check(crom_mailbox_create(name.c_str(), capacity, room, &made));
     handle_ = std::shared_ptr<crom_mailbox_t>(made, detail::MailboxDeleter{});

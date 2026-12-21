@@ -368,10 +368,11 @@ one per activity, then for each sequence its whole and one per component. The ha
 ports and the activities and sequences must outlive the run. `Sequence.Run` runs one alone,
 in the calling task. `activities.adb` in `crom_examples` is a complete program.
 
-Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`
-with a capacity in bytes; one `Shared_Writer`, whose `Publish` never waits; up to 16
+Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`,
+as large as the largest message of the type, or with a capacity in bytes for a type without
+one; one `Shared_Writer`, whose `Publish` never waits; up to 16
 `Shared_Reader`, whose `Get` gives one value for the whole step) and `Mailbox` (`Create` with
-how many messages of how many bytes; any `Mailbox_Sender`, whose `Send` is `False` when it is
+how many messages, and of how many bytes when the type has no largest message; any `Mailbox_Sender`, whose `Send` is `False` when it is
 full; one `Mailbox_Receiver`, drained with `Drain_Mailbox`). A message that does not fit is
 `Crom.Too_Large_Error`.
 

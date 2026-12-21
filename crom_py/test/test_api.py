@@ -2088,12 +2088,12 @@ def test_a_loop_runs_alone_and_sequences_go_through_the_core(domain):
 
 
 def test_shared_values_and_mailboxes_say_what_does_not_fit():
-    small = crom.Shared('small', String, prototype=String(data='abc'))
+    small = crom.Shared('small', String, capacity=12, prototype=String(data='abc'))
     writer, reader = small.writer(), small.reader()
     assert reader.get() is None and reader.seq == 0
     assert writer.publish(String(data='xyz')) == 1
     assert reader.get().data == 'xyz' and reader.seq == 1
-    assert status_of(writer.publish, String(data='longer than the prototype')) == crom.Status.TOO_LARGE
+    assert status_of(writer.publish, String(data='longer than its room')) == crom.Status.TOO_LARGE
     assert reader.get().data == 'xyz'
     assert status_of(writer.publish, Image()) == crom.Status.MESSAGE
     # One writer.
@@ -2101,9 +2101,19 @@ def test_shared_values_and_mailboxes_say_what_does_not_fit():
     assert status_of(crom.Shared, 'tiny', String, capacity=2, prototype=String(data='abc')) == \
         crom.Status.TOO_LARGE
     assert status_of(crom.Shared, 'odd', String, capacity=0) == crom.Status.ARGUMENT
-    assert status_of(crom.Shared, 'odd', String, prototype=Image()) == crom.Status.MESSAGE
+    assert status_of(crom.Shared, 'odd', String, capacity=64, prototype=Image()) == crom.Status.MESSAGE
+    # A type with a largest message needs no size; one without needs it, and is told so.
+    color = crom.message('std_msgs/msg/ColorRGBA')
+    colors = crom.Shared('colors', color)
+    assert colors.writer().publish(color(r=1.0, a=1.0)) == 1
+    assert crom.Mailbox('colors', color, 2).sender().send(color(g=1.0))
+    for make in (lambda: crom.Shared('text', String), lambda: crom.Mailbox('texts', String, 2)):
+        with pytest.raises(crom.Error) as refused:
+            make()
+        assert refused.value.status == crom.Status.ARGUMENT
+        assert 'give the size' in str(refused.value) and 'without a bound' in str(refused.value)
 
-    box = crom.Mailbox('box', String, 2, prototype=String(data='abc'))
+    box = crom.Mailbox('box', String, 2, size=12, prototype=String(data='abc'))
     sender, receiver = box.sender(), box.receiver()
     assert box.sender().send(String(data='one')) and sender.send(String(data='two'))
     assert not sender.send(String(data='six')), 'full: nothing sent, nothing waited'
@@ -2114,7 +2124,7 @@ def test_shared_values_and_mailboxes_say_what_does_not_fit():
     # One receiver.
     assert status_of(box.receiver) == crom.Status.ARGUMENT
     for capacity in (0, -1, 2.0, True):
-        assert status_of(crom.Mailbox, 'bad', String, capacity) == crom.Status.ARGUMENT
+        assert status_of(crom.Mailbox, 'bad', String, capacity, size=64) == crom.Status.ARGUMENT
 
 
 def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain):

@@ -145,6 +145,9 @@ package Crom.Topics is
    type Shared_Reader is new Crom.Any_Port with private;
 
    procedure Create (S : in out Shared; Name : String; Capacity : Positive);
+   --  As large as the largest message of the type; a type without one (a string or a
+   --  sequence without a bound) needs Capacity: Argument_Error says so.
+   procedure Create (S : in out Shared; Name : String);
    --  Its writer: there is one (Argument_Error the second time).
    procedure Writer (S : in out Shared; W : in out Shared_Writer'Class);
    --  One more reader.
@@ -167,6 +170,8 @@ package Crom.Topics is
    type Mailbox_Receiver is new Crom.Any_Port with private;
 
    procedure Create (B : in out Mailbox; Name : String; Capacity : Positive; Size : Positive);
+   --  Each as large as the largest message of the type; a type without one needs Size.
+   procedure Create (B : in out Mailbox; Name : String; Capacity : Positive);
    --  A sender: as many as wanted.
    procedure Sender (B : in out Mailbox; S : in out Mailbox_Sender'Class);
    --  Its receiver: there is one.

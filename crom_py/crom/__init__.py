@@ -3158,28 +3158,28 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
     return out
 
 
-def _room(cls, prototype, size, what):
-    # Room for values as large as the prototype, or `size` bytes if given.
+def _room(name, cls, prototype, size, what):
+    # Room for every message of the type, or `size` bytes if given: the core says which.
     if prototype is None:
         prototype = cls()
     elif not isinstance(prototype, cls):
         raise Error(Status.MESSAGE, f'expected {cls.TYPE}, got {type(prototype).__name__}')
-    needed = len(_encode(prototype))
-    if size is None:
-        return needed
-    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
         raise Error(Status.ARGUMENT, f'{what} is a positive number of bytes')
-    if size < needed:
-        raise Error(Status.TOO_LARGE, f'{what}: the prototype does not fit in {size} bytes')
-    return size
+    room = ctypes.c_size_t()
+    _lib.check(_lib.lib.crom_type_room(
+        _lib.text(name, 'the name'), _lib.text(cls.TYPE, 'the type'), size or 0, ctypes.byref(room)))
+    if room.value < len(_encode(prototype)):
+        raise Error(Status.TOO_LARGE, f'{what}: the prototype does not fit in {room.value} bytes')
+    return room.value
 
 
 class Shared(_Handle):
     """The latest value of something between the activities of a component (D-87).
 
     One writer, up to 16 readers, nobody waits; a reader sees one value for a whole step.
-    Values as large as ``prototype`` fit (by default an empty message), or as ``capacity``
-    bytes if given::
+    Every value of its type fits; a type without a largest message (a string or a sequence
+    without a bound) needs ``capacity``, its size in bytes::
 
         target = crom.Shared('target', Twist, capacity=256)
         writer = target.writer()     # give it to one activity: writer.publish(value)
@@ -3190,7 +3190,7 @@ class Shared(_Handle):
 
     def __init__(self, name, message_type, *, capacity=None, prototype=None):
         cls = _message_class(message_type)
-        room = _room(cls, prototype, capacity, 'capacity')
+        room = _room(name, cls, prototype, capacity, 'capacity')
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_shared_create(
             _lib.text(name, 'the name of the shared value'), room, ctypes.byref(pointer)))
@@ -3267,8 +3267,9 @@ class Mailbox(_Handle):
     """Notices between the activities of a component (D-87).
 
     Anybody sends; the one that holds the receiver takes them in order, each once; sending
-    never waits (``send`` says ``False`` when it is full). ``capacity`` messages, each as
-    large as ``prototype`` (by default an empty message) or ``size`` bytes::
+    never waits (``send`` says ``False`` when it is full). ``capacity`` messages, each any
+    message of its type; a type without a largest message (a string or a sequence without a
+    bound) needs ``size``, in bytes::
 
         aborts = crom.Mailbox('aborts', String, 8, size=512)
         sender, receiver = aborts.sender(), aborts.receiver()
@@ -3278,7 +3279,7 @@ class Mailbox(_Handle):
 
     def __init__(self, name, message_type, capacity, *, size=None, prototype=None):
         cls = _message_class(message_type)
-        room = _room(cls, prototype, size, 'size')
+        room = _room(name, cls, prototype, size, 'size')
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
             raise Error(Status.ARGUMENT, 'the capacity of a mailbox is a positive number of messages')
         pointer = ctypes.c_void_p()

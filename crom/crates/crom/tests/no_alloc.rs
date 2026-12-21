@@ -314,9 +314,9 @@ fn reading_messages_with_strings_and_sequences_does_not_allocate() {
 
 #[test]
 fn shared_states_and_mailboxes_do_not_allocate_once_warm() {
-    let shared = crom::Shared::new("/state", Reading { count: 0, value: 0.0 }).unwrap();
+    let shared = crom::Shared::with_capacity("/state", Reading { count: 0, value: 0.0 }, 64).unwrap();
     let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
-    let mailbox = crom::Mailbox::new("/events", 4, Reading { count: 0, value: 0.0 }).unwrap();
+    let mailbox = crom::Mailbox::with_size("/events", 4, Reading { count: 0, value: 0.0 }, 64).unwrap();
     let (mut sender, mut receiver) = (mailbox.sender(), mailbox.receiver().unwrap());
     // Warm: every buffer and cell has been used once.
     for n in 0..8 {

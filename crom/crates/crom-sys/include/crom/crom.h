@@ -1456,6 +1456,11 @@ crom_status_t crom_step_stop(crom_step_t * step);
 /* In a step: records a stretch of it in the trace, between two crom_monotonic_ns(). */
 crom_status_t crom_step_trace(crom_step_t * step, const char * name, uint64_t start_ns, uint64_t end_ns);
 
+/* The room in bytes of `name`, a shared value or a mailbox of `ros_type`: `given` when it is
+ * not 0, otherwise the largest message of the installed type. A type without one (a string or
+ * a sequence without a bound) is CROM_ERR_ARGUMENT, and crom_last_error() says to give it. */
+crom_status_t crom_type_room(const char * name, const char * ros_type, size_t given, size_t * room);
+
 /* The latest value of something between activities: one writer, up to 16 readers, nobody
  * waits. Messages of `capacity` bytes at most (more is CROM_ERR_TOO_LARGE). */
 crom_status_t crom_shared_create(const char * name, size_t capacity, crom_shared_t ** shared);

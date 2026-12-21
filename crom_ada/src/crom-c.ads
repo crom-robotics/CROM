@@ -623,6 +623,10 @@ private package Crom.C is
      (Step : System.Address; Name : char_array; Start_Ns : Unsigned_64; End_Ns : Unsigned_64) return int
      with Import, Convention => C, External_Name => "crom_step_trace";
 
+   function Type_Room
+     (Name : char_array; ROS_Type : char_array; Given : size_t; Room : access size_t) return int
+     with Import, Convention => C, External_Name => "crom_type_room";
+
    function Shared_Create (Name : char_array; Capacity : size_t; Handle : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_shared_create";
 

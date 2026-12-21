@@ -96,7 +96,7 @@ if(BUILD_TESTING)
   crom_cpp_test(test_api)
   crom_cpp_generate_for_tests(test_api
     std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance
-    rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty
+    rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty std_msgs/msg/ColorRGBA
     example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
 
   # Without sanitizers: it replaces operator new to count what reading allocates.

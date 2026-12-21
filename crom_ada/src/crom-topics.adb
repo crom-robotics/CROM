@@ -347,6 +347,27 @@ package body Crom.Topics is
       return Crom.CDR.Size (W);
    end Encode_In;
 
+   --  The largest message of the type, as the core knows it, or why it does not.
+   function Room_Of (Name : String) return Positive is
+      Room : aliased Interfaces.C.size_t := 0;
+   begin
+      Check
+        (Integer
+           (Crom.C.Type_Room
+              (To_C (Name, "the name"), To_C (Type_Name, "the type"), 0, Room'Access)));
+      return Positive (Room);
+   end Room_Of;
+
+   procedure Create (S : in out Shared; Name : String) is
+   begin
+      Create (S, Name, Room_Of (Name));
+   end Create;
+
+   procedure Create (B : in out Mailbox; Name : String; Capacity : Positive) is
+   begin
+      Create (B, Name, Capacity, Room_Of (Name));
+   end Create;
+
    procedure Create (S : in out Shared; Name : String; Capacity : Positive) is
       Handle : aliased System.Address := System.Null_Address;
    begin

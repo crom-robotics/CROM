@@ -471,6 +471,7 @@ def _declare(lib):
         'crom_ns_to_msg': (c.c_int, [c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_uint32)]),
         'crom_ns_from_msg': (c.c_int64, [c.c_int32, c.c_uint32]),
         'crom_step_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
+        'crom_type_room': (c.c_int, [char_p, char_p, size_t, c.POINTER(size_t)]),
         'crom_shared_create': (c.c_int, [char_p, size_t, out_ptr]),
         'crom_shared_writer': (c.c_int, [void_p, out_ptr]),
         'crom_shared_reader': (c.c_int, [void_p, out_ptr]),

@@ -2295,6 +2295,28 @@ procedure Test_Api is
       exception
          when Crom.Argument_Error => null;
       end;
+      --  A type with a largest message needs no size; one without needs it, and is told so.
+      declare
+         Nothing : Empties.Shared;
+         Texts   : Strings.Shared;
+         Notes   : Strings.Mailbox;
+      begin
+         Empties.Create (Nothing, "nothing");
+         begin
+            Strings.Create (Texts, "texts");
+            Check (False, "a shared string without a size");
+         exception
+            when E : Crom.Argument_Error =>
+               Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "give the size") > 0,
+                      "it says to give the size");
+         end;
+         begin
+            Strings.Create (Notes, "notes", Capacity => 2);
+            Check (False, "a mailbox of strings without a size");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end;
    end Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit;
 
    procedure Time_Follows_The_Rules_Of_The_Core is

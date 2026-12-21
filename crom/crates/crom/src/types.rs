@@ -154,6 +154,31 @@ pub fn installed_definition(ros_type: &str) -> Result<String, crate::Error> {
     Ok(text)
 }
 
+/// The largest a message of an installed type can be once encoded; `None` when it has no
+/// limit (a string or a sequence without a bound).
+pub fn max_size(ros_type: &str) -> Result<Option<usize>, crate::Error> {
+    let codec = crom_idl::cdr::Codec::new(&mut Registry::new(ShareDirs::from_env()), ros_type)
+        .map_err(|e| crate::Error::Argument(format!("{ros_type}: {e}")))?;
+    Ok(codec.max_size())
+}
+
+/// The room in bytes of `name`, a shared value or a mailbox of `ros_type` (D-136): `given`
+/// when the program gives it, otherwise the largest message of the type. A type without a
+/// largest message, or one that is not installed, needs it given: the error says so.
+pub fn room(name: &str, ros_type: &str, given: Option<usize>) -> Result<usize, crate::Error> {
+    if let Some(given) = given {
+        return Ok(given);
+    }
+    let reason = match max_size(ros_type) {
+        Ok(Some(max)) => return Ok(max),
+        Ok(None) => "it has no largest message (a string or a sequence without a bound)".to_string(),
+        Err(e) => format!("its largest message is not known ({e})"),
+    };
+    Err(crate::Error::Argument(format!(
+        "{name}: give the size of its largest message in bytes: {ros_type} does not say it, as {reason}"
+    )))
+}
+
 /// What is installed in the environment, as JSON: `interfaces` ([`installed_interfaces`])
 /// and `types` ([`installed_types`]), each sorted.
 pub fn installed_json() -> String {

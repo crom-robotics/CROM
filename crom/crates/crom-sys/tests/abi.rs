@@ -710,6 +710,24 @@ fn installed_types_and_their_definitions() {
         assert_eq!(crom_types_installed(null_mut()), CROM_ERR_ARGUMENT);
     }
 
+    // The room of a shared value or a mailbox: given, or the largest message of the type.
+    let (name, mut room) = (c("/target"), 0usize);
+    for (ty, given, expected) in [("std_msgs/msg/ColorRGBA", 0, Some(20)), ("std_msgs/msg/String", 64, Some(64))] {
+        let ty = c(ty);
+        let status = unsafe { crom_type_room(name.as_ptr(), ty.as_ptr(), given, &mut room) };
+        assert_eq!((status, Some(room)), (CROM_OK, expected), "{}", last_error());
+    }
+    for ty in ["std_msgs/msg/String", "std_msgs/msg/NoSuchType"] {
+        let ty = c(ty);
+        assert_eq!(unsafe { crom_type_room(name.as_ptr(), ty.as_ptr(), 0, &mut room) }, CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("give the size"), "{}", last_error());
+    }
+    unsafe {
+        assert_eq!(crom_type_room(null(), ty.as_ptr(), 0, &mut room), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_type_room(name.as_ptr(), null(), 0, &mut room), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_type_room(name.as_ptr(), ty.as_ptr(), 0, null_mut()), CROM_ERR_ARGUMENT);
+    }
+
     // What is installed: whole interfaces, and every message-like type, sorted.
     let mut json: *mut c_char = null_mut();
     assert_eq!(unsafe { crom_types_installed(&mut json) }, CROM_OK, "{}", last_error());

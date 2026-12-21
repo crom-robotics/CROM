@@ -98,8 +98,8 @@ fn a_shared_state_gives_its_latest_value() {
 
 #[test]
 fn memory_is_taken_when_made_and_what_does_not_fit_is_refused() {
-    // As large as the prototype, by default.
-    let shared = Shared::new("/small", pair(3)).unwrap();
+    // As large as the room given.
+    let shared = Shared::with_capacity("/small", pair(3), 23).unwrap();
     let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
     *writer.write() = pair(3);
     assert_eq!(writer.publish().unwrap(), 1);
@@ -116,7 +116,7 @@ fn memory_is_taken_when_made_and_what_does_not_fit_is_refused() {
     assert_eq!(writer.publish().unwrap(), 2);
     // A prototype larger than the room declared is refused when made.
     assert!(matches!(Shared::with_capacity("/x", pair(50), 10), Err(Error::TooLarge { .. })));
-    let mailbox = Mailbox::new("/small", 2, pair(1)).unwrap();
+    let mailbox = Mailbox::with_size("/small", 2, pair(1), 21).unwrap();
     let mut sender = mailbox.sender();
     assert!(matches!(sender.send(&pair(2)), Err(Error::TooLarge { .. })));
     assert!(sender.send(&pair(0)).unwrap());
@@ -124,9 +124,86 @@ fn memory_is_taken_when_made_and_what_does_not_fit_is_refused() {
     assert_eq!(receiver.drain(|p| assert_eq!(p.a, 0)).unwrap(), 1);
 }
 
+// A type of ROS 2 with a largest message, and one without (std_msgs is installed).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Color([f32; 4]);
+
+impl Message for Color {
+    const TYPE: &'static str = "std_msgs/msg/ColorRGBA";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        self.0.iter().for_each(|c| out.extend_from_slice(&c.to_le_bytes()));
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let at = |i: usize| bytes.get(4 + 4 * i..8 + 4 * i).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+        match (at(0), at(1), at(2), at(3)) {
+            (Some(r), Some(g), Some(b), Some(a)) => Ok(Color([r, g, b, a])),
+            _ => Err(MessageError("short".into())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = "std_msgs/msg/String";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&(self.0.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let text = bytes.get(8..bytes.len().saturating_sub(1)).ok_or(MessageError("short".into()))?;
+        Ok(Text(String::from_utf8(text.to_vec()).map_err(|e| MessageError(e.to_string()))?))
+    }
+}
+
+#[test]
+fn the_room_is_the_largest_message_of_the_type_or_the_one_given() {
+    // A type with a largest message: no size to give, every value fits.
+    assert_eq!(crom::types::max_size("std_msgs/msg/ColorRGBA").unwrap(), Some(20));
+    let shared = Shared::new("/color", Color::default()).unwrap();
+    let mut writer = shared.writer().unwrap();
+    *writer.write() = Color([1.0, 0.5, 0.25, 1.0]);
+    assert_eq!(writer.publish().unwrap(), 1);
+    assert_eq!(shared.reader().unwrap().get().unwrap(), Some(&Color([1.0, 0.5, 0.25, 1.0])));
+    let mailbox = Mailbox::new("/colors", 2, Color::default()).unwrap();
+    assert!(mailbox.sender().send(&Color([0.0, 0.0, 0.0, 1.0])).unwrap());
+    // One without: the error says what to give, and why; given, it is that.
+    assert_eq!(crom::types::max_size("std_msgs/msg/String").unwrap(), None);
+    for refused in [Shared::new("/text", Text::default()).err(), Mailbox::new("/texts", 2, Text::default()).err()] {
+        match refused {
+            Some(Error::Argument(why)) => {
+                assert!(why.contains("give the size") && why.contains("without a bound"), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let shared = Shared::with_capacity("/text", Text("hello".into()), 64).unwrap();
+    let mut writer = shared.writer().unwrap();
+    writer.write().0 = "a longer text than the prototype".into();
+    assert_eq!(writer.publish().unwrap(), 1);
+    // One that is not installed: its size is not known either.
+    match Shared::new("/pair", Pair::default()) {
+        Err(Error::Argument(why)) => assert!(why.contains("test_msgs/msg/Pair") && why.contains("not known"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(crom::types::max_size("std_msgs/msg/NoSuchType").is_err());
+    // The prototype must fit in the size given.
+    assert!(matches!(Mailbox::with_size("/m", 2, Text("too long".into()), 6), Err(Error::TooLarge { .. })));
+}
+
 #[test]
 fn a_mailbox_hands_its_messages_in_order_and_says_when_it_is_full() {
-    assert!(matches!(Mailbox::new("/none", 0, Pair::default()), Err(Error::Argument(_))));
+    assert!(matches!(Mailbox::with_size("/none", 0, Pair::default(), 20), Err(Error::Argument(_))));
     let mailbox = Mailbox::with_size("/events", 3, Pair::default(), 20 + 100).unwrap();
     assert_eq!(mailbox.name(), "/events");
     let mut sender = mailbox.sender();
@@ -205,7 +282,7 @@ fn readers_never_see_a_value_half_written_nor_go_back() {
 fn many_senders_lose_nothing_and_keep_their_order() {
     const SENDERS: u64 = 4;
     const EACH: u64 = 100_000;
-    let mailbox = Mailbox::new("/many", 64, Pair::default()).unwrap();
+    let mailbox = Mailbox::with_size("/many", 64, Pair::default(), 20 + 100).unwrap();
     let mut receiver = mailbox.receiver().unwrap();
     let refused = AtomicU64::new(0);
     std::thread::scope(|s| {
@@ -354,8 +431,8 @@ impl<P: Port> Port for Lent<P> {
 fn a_writer_and_a_receiver_are_used_only_by_their_activity_while_it_runs() {
     let t = TestDomain::new();
     let c = t.component("base");
-    let shared = Shared::new("target", Pair::default()).unwrap();
-    let mailbox = Mailbox::new("events", 4, Pair::default()).unwrap();
+    let shared = Shared::with_capacity("target", Pair::default(), 20 + 100).unwrap();
+    let mailbox = Mailbox::with_size("events", 4, Pair::default(), 20 + 100).unwrap();
     let writer = Arc::new(Mutex::new(shared.writer().unwrap()));
     let receiver = Arc::new(Mutex::new(mailbox.receiver().unwrap()));
     let mut owner = c.activity("owner", every(2)).unwrap();
@@ -423,11 +500,10 @@ fn message_error<T: std::fmt::Debug>(what: Result<T, Error>, name: &str, why: &s
 #[test]
 fn what_does_not_encode_or_decode_is_an_error_that_names_it() {
     // Made from a prototype that does not encode: refused at once.
-    message_error(Shared::new("/s", Odd(255)), "/s", "255 does not encode");
     message_error(Shared::with_capacity("/s", Odd(255), 64), "/s", "255 does not encode");
-    message_error(Mailbox::new("/m", 2, Odd(255)), "/m", "255 does not encode");
+    message_error(Mailbox::with_size("/m", 2, Odd(255), 64), "/m", "255 does not encode");
     // A value that does not encode is not published, and the last one stays.
-    let shared = Shared::new("/s", Odd(2)).unwrap();
+    let shared = Shared::with_capacity("/s", Odd(2), 5).unwrap();
     let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
     assert_eq!(writer.publish().unwrap(), 1);
     writer.write().0 = 255;
@@ -442,7 +518,7 @@ fn what_does_not_encode_or_decode_is_an_error_that_names_it() {
     assert_eq!(reader.get().unwrap(), Some(&Odd(4)));
     assert_eq!(reader.seq(), 3);
     // The same for a mailbox: not sent, or said when taken, and the next ones follow.
-    let mailbox = Mailbox::new("/m", 4, Odd(0)).unwrap();
+    let mailbox = Mailbox::with_size("/m", 4, Odd(0), 5).unwrap();
     let (mut sender, mut receiver) = (mailbox.sender(), mailbox.receiver().unwrap());
     message_error(sender.send(&Odd(255)), "/m", "255 does not encode");
     assert!(sender.send(&Odd(1)).unwrap() && sender.send(&Odd(6)).unwrap());
@@ -454,8 +530,8 @@ fn what_does_not_encode_or_decode_is_an_error_that_names_it() {
 
 #[test]
 fn every_port_says_what_it_is_and_of_what() {
-    let shared = Shared::new("/target", Pair::default()).unwrap();
-    let mailbox = Mailbox::new("/events", 2, Pair::default()).unwrap();
+    let shared = Shared::with_capacity("/target", Pair::default(), 20).unwrap();
+    let mailbox = Mailbox::with_size("/events", 2, Pair::default(), 20).unwrap();
     let shared_bytes = crom::SharedBytes::new("/speed", 16);
     let mailbox_bytes = crom::MailboxBytes::new("/notes", 3, 8).unwrap();
     assert_eq!((shared_bytes.name(), shared_bytes.capacity()), ("/speed", 16));

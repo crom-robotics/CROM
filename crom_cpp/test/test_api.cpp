@@ -47,6 +47,7 @@
 #include "crom/sensor_msgs/msg/image.hpp"
 #include "crom/sensor_msgs/msg/nav_sat_status.hpp"
 #include "crom/std_msgs/msg/empty.hpp"
+#include "crom/std_msgs/msg/color_rgba.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 using namespace std::chrono_literals;
@@ -2699,7 +2700,7 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
 
 TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
 {
-  crom::Shared<String> small("small", text("abc"));
+  crom::Shared<String> small("small", text("abc"), 12);
   auto writer = small.writer();
   auto reader = small.reader();
   EXPECT_EQ(reader.get(), nullptr);
@@ -2707,11 +2708,11 @@ TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
   EXPECT_EQ(writer.publish(), 1u);
   ASSERT_NE(reader.get(), nullptr);
   EXPECT_EQ(reader.get()->data, "xyz");
-  writer.write().data = "longer than the prototype";
+  writer.write().data = "longer than its room";
   EXPECT_EQ(status_of([&] {writer.publish();}), crom::Status::TooLarge);
   EXPECT_EQ(reader.get()->data, "xyz");
   EXPECT_EQ(status_of([&] {small.writer();}), crom::Status::Argument);
-  crom::Mailbox<String> box("box", 2, text("abc"));
+  crom::Mailbox<String> box("box", 2, text("abc"), 12);
   auto sender = box.sender();
   auto receiver = box.receiver();
   EXPECT_TRUE(sender.send(text("one")));
@@ -2721,6 +2722,32 @@ TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
   EXPECT_EQ(receiver.drain([&](const String & m) {got.push_back(m.data);}), 2u);
   EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
   EXPECT_EQ(status_of([&] {box.receiver();}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {crom::Shared<String> tiny("tiny", text("abc"), 2);}), crom::Status::TooLarge);
+}
+
+TEST(Activities, the_room_is_the_largest_message_of_the_type_or_the_one_given)
+{
+  // A type with a largest message needs no size.
+  using Color = crom::std_msgs::msg::ColorRGBA;
+  crom::Shared<Color> colors("colors");
+  auto writer = colors.writer();
+  writer.write().r = 1.0f;
+  EXPECT_EQ(writer.publish(), 1u);
+  crom::Mailbox<Color> box("colors", 2);
+  EXPECT_TRUE(box.sender().send(Color{}));
+  // One without needs it, and is told so.
+  for (const auto & make : std::vector<std::function<void()>>{
+      [] {crom::Shared<String> text_value("text");},
+      [] {crom::Mailbox<String> texts("texts", 2);}})
+  {
+    try {
+      make();
+      ADD_FAILURE() << "made without a size";
+    } catch (const crom::Error & e) {
+      EXPECT_EQ(e.status(), crom::Status::Argument);
+      EXPECT_NE(std::string(e.what()).find("give the size"), std::string::npos) << e.what();
+    }
+  }
 }
 
 namespace

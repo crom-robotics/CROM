@@ -465,8 +465,9 @@ of the process: `readers + 2` buffers, so the writer always finds a free one and
 never sees a value half written. `Mailbox<T>` carries notices: any activity sends (`send`
 says `false` when it is full: nothing is lost in silence), the one that holds the receiver
 takes them in the order they were sent, each once. Both keep encoded messages in memory
-taken when they are made, which never grows: values as large as the prototype fit, and
-`Shared::with_capacity` or `Mailbox::with_size` declare more; a larger one is
+taken when they are made, which never grows: every message of the type fits; a type
+without a largest message (a string or a sequence without a bound) needs
+`Shared::with_capacity` or `Mailbox::with_size`, and the error says so; a larger one is
 `Error::TooLarge`, and nothing changes. They allocate nothing while they work, and contain
 no `unsafe` code: their buffers are atomic words, so even a fault in their (model checked)
 protocols could give wrong bytes, never undefined behaviour. The writer of a

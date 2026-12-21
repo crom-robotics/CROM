@@ -189,8 +189,8 @@ impl MailboxBytesReceiver {
 /// control.step(events.receiver()?, |_, events| events.drain(|event| brake(event)).map(|_| ()))?;
 /// ```
 ///
-/// Its memory is taken when it is made and never grows: messages as large as the
-/// prototype fit ([`Mailbox::with_size`] for more). Given to a step, the receiver belongs
+/// Its memory is taken when it is made and never grows: every message of its type fits,
+/// or messages of the size given with [`Mailbox::with_size`]. Given to a step, the receiver belongs
 /// to that activity: taking from anywhere else while it runs is [`Error::Activity`].
 #[derive(Debug)]
 pub struct Mailbox<T> {
@@ -199,16 +199,21 @@ pub struct Mailbox<T> {
 }
 
 impl<T: Message + Clone> Mailbox<T> {
-    /// A mailbox called `name` for `capacity` messages at a time, each encoding to no more
-    /// bytes than `prototype` does.
+    /// A mailbox called `name` for `capacity` messages at a time, any of its type: each as
+    /// large as the largest message of the type. A type without one (a string or a sequence
+    /// without a bound) needs [`Mailbox::with_size`]; the error says so.
     pub fn new(name: &str, capacity: usize, prototype: T) -> Result<Self, Error> {
-        let mut encoded = Vec::new();
-        prototype.encode(&mut encoded).map_err(|e| Error::Message { topic: name.to_string(), reason: e.0 })?;
-        Self::with_size(name, capacity, prototype, encoded.len())
+        let size = crate::types::room(name, T::TYPE, None)?;
+        Self::with_size(name, capacity, prototype, size)
     }
 
     /// Like [`Mailbox::new`], for messages of `size` bytes at most.
     pub fn with_size(name: &str, capacity: usize, prototype: T, size: usize) -> Result<Self, Error> {
+        let mut encoded = Vec::new();
+        prototype.encode(&mut encoded).map_err(|e| Error::Message { topic: name.to_string(), reason: e.0 })?;
+        if encoded.len() > size {
+            return Err(Error::TooLarge { topic: name.to_string(), len: encoded.len(), capacity: size });
+        }
         Ok(Mailbox { bytes: MailboxBytes::new(name, capacity, size)?, prototype })
     }
 

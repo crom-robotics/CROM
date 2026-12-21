@@ -797,6 +797,22 @@ pub unsafe extern "C" fn crom_type_definition(ros_type: *const c_char, text_out:
     })
 }
 
+/// The room of a shared value or a mailbox: the size given, or the largest message of its type.
+#[no_mangle]
+pub unsafe extern "C" fn crom_type_room(
+    name: *const c_char,
+    ros_type: *const c_char,
+    given: usize,
+    room: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: NUL-terminated texts and a writable `room`.
+        let (mut room, name, ros_type) = unsafe { (out(room, "room")?, text(name, "name")?, text(ros_type, "type")?) };
+        room.put(crom::types::room(name, ros_type, (given != 0).then_some(given))?);
+        Ok(())
+    })
+}
+
 /// The installed interfaces and message types, as JSON (D-125).
 #[no_mangle]
 pub unsafe extern "C" fn crom_types_installed(json: *mut *mut c_char) -> crom_status_t {

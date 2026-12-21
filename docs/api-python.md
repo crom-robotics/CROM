@@ -398,7 +398,8 @@ sender, receiver = notices.sender(), notices.receiver() # sender.send(value) is 
 `Shared` is the latest state of something: one writer, up to 16 readers, nobody waits, and a
 reader sees one value for the whole step. `Mailbox` carries notices: anybody sends, and the
 one that holds the receiver takes them in order, each once. Their memory is taken when they
-are made (the prototype, by default an empty message, or `capacity`/`size` bytes); a value
+are made: every message of the type fits; a type without a largest message (a string or a
+sequence without a bound) needs `capacity`/`size` in bytes, and the error says so; a value
 that does not fit is `crom.Status.TOO_LARGE` and changes nothing.
 
 ## Actions

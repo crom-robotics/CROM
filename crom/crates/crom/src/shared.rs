@@ -266,8 +266,8 @@ impl SharedBytesReader {
 /// The writer has its own copy to change ([`SharedWriter::write`], which keeps what it
 /// last published) and makes it seen with [`SharedWriter::publish`]. A reader in a step
 /// sees the value there was when its cycle began, unchanged until the step ends. Its memory
-/// is taken when it is made and never grows: values as large as the prototype fit
-/// ([`Shared::with_capacity`] for more). Given to a step, the writer belongs to that
+/// is taken when it is made and never grows: every value of its type fits, or values of
+/// the size given with [`Shared::with_capacity`]. Given to a step, the writer belongs to that
 /// activity: publishing from anywhere else while it runs is [`Error::Activity`].
 #[derive(Debug)]
 pub struct Shared<T> {
@@ -282,11 +282,12 @@ fn encoded<T: Message>(name: &str, value: &T) -> Result<Vec<u8>, Error> {
 }
 
 impl<T: Message + Clone> Shared<T> {
-    /// A shared state called `name`, starting from `prototype`, for values that encode
-    /// to no more bytes than it does.
+    /// A shared state called `name`, starting from `prototype`, for any value of its type:
+    /// as large as the largest message of the type. A type without one (a string or a
+    /// sequence without a bound) needs [`Shared::with_capacity`]; the error says so.
     pub fn new(name: &str, prototype: T) -> Result<Self, Error> {
-        let size = encoded(name, &prototype)?.len();
-        Self::with_capacity(name, prototype, size)
+        let capacity = crate::types::room(name, T::TYPE, None)?;
+        Self::with_capacity(name, prototype, capacity)
     }
 
     /// Like [`Shared::new`], for values that encode to `capacity` bytes at most.

@@ -541,8 +541,8 @@ one of a component with `crom::run(component, ...)`: mixing them is refused.
 Between activities, without locks:
 
 ```cpp
-crom::Shared<Twist> speed("speed", Twist{});                 // the latest value; room: the prototype, or a capacity
-crom::Mailbox<String> notices("notices", 8, String{}, 64);   // notices, in order; 8 of up to 64 bytes
+crom::Shared<Twist> speed("speed");                          // the latest value; room: the largest Twist
+crom::Mailbox<String> notices("notices", 8, String{}, 64);   // notices, in order; 8 of up to 64 bytes (a string has no largest)
 auto writer = speed.writer();     // to one activity: writer.write() = decide(); writer.publish();
 auto reader = speed.reader();     // to another: const Twist * now = reader.get();  (null before the first)
 auto sender = notices.sender();   // anybody: sender.send(String{...}) is false when full
