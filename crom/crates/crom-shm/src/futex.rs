@@ -48,13 +48,18 @@ pub(crate) fn wake_all(word: &AtomicU32) -> usize {
 /// Most words one [`wait_many`] call accepts (a kernel limit).
 pub(crate) const WAIT_MANY_MAX: usize = 128;
 
+// Whether futex_waitv was refused once: not asked again in this process.
+static NO_WAIT_MANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Blocks while every word holds its expected value, for at most `timeout`.
 ///
 /// Like [`wait`] for several words at once: a wake-up on any of them ends the
-/// sleep. Returns `Ok(false)` when the kernel cannot do it (older than Linux
-/// 5.16, or more than [`WAIT_MANY_MAX`] words): the caller must poll instead.
+/// sleep. Returns `Ok(false)` when the system cannot do it (older than Linux
+/// 5.16, a container whose seccomp profile refuses it with EPERM, or more than
+/// [`WAIT_MANY_MAX`] words): the caller must poll instead.
 pub(crate) fn wait_many(words: &[(&AtomicU32, u32)], timeout: Duration) -> io::Result<bool> {
-    if words.is_empty() || words.len() > WAIT_MANY_MAX {
+    use std::sync::atomic::Ordering::Relaxed;
+    if words.is_empty() || words.len() > WAIT_MANY_MAX || NO_WAIT_MANY.load(Relaxed) {
         return Ok(false);
     }
     // This call takes an absolute deadline.
@@ -62,7 +67,10 @@ pub(crate) fn wait_many(words: &[(&AtomicU32, u32)], timeout: Duration) -> io::R
     match crate::sys::futex_waitv(words, deadline) {
         Ok(()) => Ok(true),
         Err(e) if matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::EINTR | libc::ETIMEDOUT)) => Ok(true),
-        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => Ok(false),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) => {
+            NO_WAIT_MANY.store(true, Relaxed);
+            Ok(false)
+        }
         Err(e) => Err(e),
     }
 }
