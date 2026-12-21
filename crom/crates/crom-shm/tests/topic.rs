@@ -106,6 +106,7 @@ fn files_that_are_not_slots_are_not_writers() {
     }
 }
 
+// Verifies SR-24.
 #[test]
 fn the_epoch_moves_when_slots_come_and_go() {
     let dir = TestDir::new("epoch");
@@ -302,6 +303,7 @@ fn wait_any_is_woken_by_whichever_writer_publishes() {
     assert_eq!(ws.iter().map(Writer::wake_count).sum::<u64>(), 12, "nobody was waiting");
 }
 
+// Verifies SR-24.
 #[test]
 fn wait_any_ends_when_the_epoch_moves() {
     let dir = TestDir::new("anyepoch");
@@ -329,6 +331,7 @@ fn wait_any_ends_when_the_epoch_moves() {
     assert!(start.elapsed() < PROMPT);
 }
 
+// Verifies SR-24.
 #[test]
 fn wait_any_ends_when_a_writer_closes_and_skips_closed_slots_afterwards() {
     let dir = TestDir::new("anyclosed");
@@ -389,6 +392,7 @@ fn wait_any_handles_more_slots_than_the_kernel_takes_at_once() {
     assert!(rs[N - 1].updated());
 }
 
+// Verifies SR-16.
 #[test]
 fn many_waiters_on_many_slots_lose_no_wake_up() {
     // Readers block on all slots while writers publish at random: every publication

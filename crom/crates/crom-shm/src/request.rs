@@ -154,6 +154,7 @@ mod tests {
         assert_eq!(next(&state), Some(2));
     }
 
+    // Verifies SR-19.
     #[test]
     fn withdrawn_before_it_was_taken_is_never_done() {
         let (state, code, result) = words();

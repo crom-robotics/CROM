@@ -101,12 +101,14 @@ fn one_writer_four_readers_page_sized_payload() {
     run("s4", 4096, 4, 1_000_000, 7);
 }
 
+// Verifies SR-1.
 #[test]
 fn one_writer_many_readers_large_payload() {
     // Large payloads make a torn read (if one were possible) very likely.
     run("s12", 64 * 1024, 12, 150_000, 3);
 }
 
+// Verifies SR-4.
 #[test]
 fn helped_readers_of_a_writer_publishing_flat_out() {
     // Small payloads: the writer publishes as fast as it can, overtaking the readers.

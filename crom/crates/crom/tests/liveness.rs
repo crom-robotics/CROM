@@ -106,6 +106,7 @@ fn in_hand(dir: &Path) -> bool {
         })
 }
 
+// Verifies SR-6.
 #[test]
 fn without_the_daemon_a_dead_writer_is_seen_between_cycles() {
     let mut writer = Writer::start("alone");
@@ -114,6 +115,7 @@ fn without_the_daemon_a_dead_writer_is_seen_between_cycles() {
     assert!(after < Duration::from_millis(500), "{after:?}");
 }
 
+// Verifies SR-6.
 #[test]
 fn with_the_daemon_a_dead_writer_is_seen_at_once() {
     let mut writer = Writer::start("watched");

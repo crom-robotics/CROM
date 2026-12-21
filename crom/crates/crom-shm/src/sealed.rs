@@ -182,6 +182,7 @@ mod tests {
         d
     }
 
+    // Verifies SR-17.
     #[test]
     #[cfg_attr(miri, ignore = "reads links under /proc, which Miri does not emulate")]
     fn a_writer_that_ended_after_the_opening_is_gone_not_corrupt() {
@@ -206,6 +207,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // Verifies SR-7.
     #[test]
     fn a_link_names_its_process() {
         assert_eq!(writer_of(Path::new("/proc/123/fd/7")), Some(123));
@@ -214,6 +216,7 @@ mod tests {
         }
     }
 
+    // Verifies SR-9.
     #[test]
     #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
     fn sealed_memory_is_read_by_all_and_written_by_nobody_else() {
@@ -254,6 +257,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // Verifies SR-9.
     #[test]
     #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
     fn what_is_not_sealed_memory_is_refused() {

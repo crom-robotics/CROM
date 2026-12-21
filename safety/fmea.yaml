@@ -8,3 +8,154 @@
 #   hazards: [H-1, UCA-2]     # optional: what it can lead to
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+FM-1:
+  module: "crom-shm/protocol"
+  failure: "The writer reuses a buffer that a reader has pinned."
+  effect: "The reader reads bytes of two publications as one sample."
+  detection: "None at run time if it happened: prevented by the protocol, shown by loom, the reference model and stress tests."
+  hazards: [UCA-2]
+FM-2:
+  module: "crom-shm/protocol"
+  failure: "The writer finds no free buffer: more readers hold samples than there are buffers."
+  effect: "The writer would have to wait, or to write over a pinned sample."
+  detection: "At once, when it publishes: the slot grows, or a fixed slot gives an error that says the sizes."
+  hazards: [UCA-6, UCA-2]
+FM-3:
+  module: "crom-shm/protocol"
+  failure: "A reader keeps retrying its pin while a fast writer keeps publishing."
+  effect: "The step does not get the newest sample in its time."
+  detection: "Counted (`retries`); prevented in fixed and real-time slots by the help of the writer (Aud-1)."
+  hazards: [UCA-1, H-4]
+FM-4:
+  module: "crom-shm/writer"
+  failure: "The writer process dies halfway through writing a sample."
+  effect: "A half-written buffer could be taken as the newest sample."
+  detection: "None needed: a buffer is published only after it is written."
+  hazards: [UCA-2]
+FM-5:
+  module: "crom-shm/lifeline"
+  failure: "A writer process dies."
+  effect: "Its readers keep its last value and could take it as still coming."
+  detection: "The daemon, told by the kernel at once (pidfd), or a reader looking at /proc between cycles, marks its lifeline."
+  hazards: [UCA-4]
+FM-6:
+  module: "crom-shm/proc"
+  failure: "The kernel gives the number of a dead process to a new one."
+  effect: "A dead writer or reader is taken as alive."
+  detection: "A process is its number and its start time; a number with another start is another process."
+  hazards: [UCA-4]
+FM-7:
+  module: "crom-shm/registry"
+  failure: "A reader process dies holding a sample or a seat."
+  effect: "The writer runs short of buffers or of seats."
+  detection: "The writer, or the daemon, finds the dead reader and gives back what it held."
+  hazards: [UCA-6]
+FM-8:
+  module: "crom-shm/sealed"
+  failure: "Another process of the user writes or truncates the memory of a writer (a bug, a tool, a redirection)."
+  effect: "Readers get damaged data, or die (SIGBUS) when the memory is truncated."
+  detection: "Prevented by the kernel: read-only mappings and sealed memory; a reader refuses memory without its seals."
+  hazards: [UCA-7]
+FM-9:
+  module: "crom-shm/registry"
+  failure: "A segment that several processes write (the reader registry, a hazard segment) is damaged."
+  effect: "The writer misses a reader and reuses its pinned buffer, or follows garbage."
+  detection: "Validated on every use: the writer stops with an error instead of publishing blind."
+  hazards: [UCA-2, UCA-7]
+FM-10:
+  module: "crom-shm/reader"
+  failure: "A segment is of another format, another version, another name or another type, or is cut short."
+  effect: "Its bytes are read with the wrong meaning."
+  detection: "Checked when opened: magic, format, name, type hash and geometry; a process of another store format does not join the domain."
+  hazards: [UCA-3]
+FM-11:
+  module: "crom-shm/integrity"
+  failure: "Bytes of a sample change in memory after their publication (memory fault, a stray write)."
+  effect: "A damaged sample is read as good."
+  detection: "On the topics that declare integrity: a CRC-32C over the identity and the bytes, checked by the reader."
+  hazards: [UCA-3]
+FM-12:
+  module: "crom-shm/history"
+  failure: "The history of a writer fills up faster than a reader drains it."
+  effect: "Messages are lost."
+  detection: "A gap in the sequence numbers of that writer, counted."
+  hazards: [UCA-5]
+FM-13:
+  module: "crom-shm/writer"
+  failure: "The shared memory of the machine is full."
+  effect: "A process dies (SIGBUS) when it touches memory it was promised."
+  detection: "All the memory of a segment is reserved when it is made: an error then."
+  hazards: [H-3]
+FM-14:
+  module: "crom-shm/protocol"
+  failure: "A sequence number reaches its maximum, or starts again when a slot is made again."
+  effect: "A new sample looks old, or an old one new."
+  detection: "Numbers stop at their maximum and continue across a slot made again."
+  hazards: [UCA-1]
+FM-15:
+  module: "crom-shm/protocol"
+  failure: "A wake-up is lost between a reader going to sleep and a publication."
+  effect: "A reader sleeps through data until its time limit."
+  detection: "Prevented by the order of the announcements; shown by loom."
+  hazards: [UCA-5]
+FM-16:
+  module: "crom-shm/reader"
+  failure: "The writer is killed while readers sleep waiting for it."
+  effect: "The readers would sleep for ever."
+  detection: "A wait has a time limit; a writer that closes wakes them."
+  hazards: [UCA-5]
+FM-17:
+  module: "crom-shm/writer"
+  failure: "What a dead process left (slots, links to its sealed memory, its lifeline) stays, or is taken for something alive."
+  effect: "Readers take a dead writer for alive; memory and seats are never given back."
+  detection: "Recognised as leftovers by any process: a reader between cycles, an arriving writer, the daemon. A link to a process that no longer runs is dead whether the kernel says 'not found' or 'permission denied'."
+  hazards: [UCA-4]
+FM-18:
+  module: "crom-shm/status"
+  failure: "A status page is read while its component writes it."
+  effect: "The supervisor reads half an update, or takes a busy page for a gone component and restarts it."
+  detection: "Read under a counter that is odd while it changes; a busy page is read again for up to 20 ms."
+  hazards: [H-3, H-5]
+FM-19:
+  module: "crom-shm/request"
+  failure: "Whoever asks a component for a transition gives up while the component takes the request."
+  effect: "The transition is made twice, or made while the asker believes it was not."
+  detection: "A request is withdrawn before it is taken, or known to be under way; shown by loom."
+  hazards: [H-5]
+FM-20:
+  module: "crom-shm/clock"
+  failure: "The time source of the domain dies, or its page is read while it changes."
+  effect: "Time stops, so nothing goes stale; or a reader sees a time made of two."
+  detection: "A source that died is released; the page is read under a counter."
+  hazards: [UCA-1]
+FM-21:
+  module: "crom-shm/lock"
+  failure: "Two processes both take a role that only one may have (time source, gateway)."
+  effect: "Two clocks, or two gateways, say different things."
+  detection: "A lock of the kernel, released when its holder dies however it dies."
+  hazards: [UCA-1, H-5]
+FM-22:
+  module: "crom-shm/writer"
+  failure: "Reading or writing a sample reserves memory or enters the kernel."
+  effect: "The time of a step depends on the rest of the machine."
+  detection: "Counted in tests: no reservation in pin, read, publish, wait and wake."
+  hazards: [UCA-8]
+FM-23:
+  module: "crom-shm/pilock"
+  failure: "A thread of high priority waits for a lock that a thread of low priority holds, while one of middle priority runs."
+  effect: "The high thread waits for as long as the middle one runs (priority inversion)."
+  detection: "Priority inheritance: the holder runs at the priority of whoever waits."
+  hazards: [UCA-8]
+FM-24:
+  module: "crom-shm/rt"
+  failure: "A real-time thread does not get its priority, its processor, locked memory or its stack."
+  effect: "Its steps run late or fault pages in the middle."
+  detection: "Asked for before the first step: refused with what to change, nothing left half done."
+  hazards: [H-4]
+FM-25:
+  module: "crom-shm/topic"
+  failure: "A writer that comes or goes is not seen by the readers of its topic."
+  effect: "A reader misses a new writer, or keeps one that left."
+  detection: "The epoch of the domain moves with every slot made or closed; readers look at it on each read and sleep on it."
+  hazards: [UCA-5]

@@ -33,6 +33,7 @@ fn drain(reader: &mut HistoryReader) -> (Vec<(Vec<u8>, u64, i64)>, u64) {
     (got, lost)
 }
 
+// Verifies SR-13.
 #[test]
 fn messages_come_out_in_order_whole_and_once() {
     let dir = TestDir::new("history");
@@ -70,6 +71,7 @@ fn messages_come_out_in_order_whole_and_once() {
     assert_eq!(drain(&mut reader).0, vec![(b"later".to_vec(), 4, 9)]);
 }
 
+// Verifies SR-13.
 #[test]
 fn the_newest_are_kept_and_what_was_dropped_is_counted() {
     let dir = TestDir::new("history-ring");
@@ -111,6 +113,7 @@ fn the_newest_are_kept_and_what_was_dropped_is_counted() {
     assert!(got.windows(2).all(|w| w[1].1 == w[0].1 + 1));
 }
 
+// Verifies SR-11.
 #[test]
 fn sizes_have_limits_and_bad_files_are_not_trusted() {
     let dir = TestDir::new("history-limits");
@@ -179,6 +182,7 @@ fn sizes_have_limits_and_bad_files_are_not_trusted() {
     std::fs::remove_file(&other).unwrap();
 }
 
+// Verifies SR-13.
 #[test]
 fn readers_follow_a_fast_writer_without_ever_seeing_half_a_message() {
     let dir = TestDir::new("history-race");
@@ -234,6 +238,7 @@ fn readers_follow_a_fast_writer_without_ever_seeing_half_a_message() {
     });
 }
 
+// Verifies SR-13.
 #[test]
 fn a_reader_that_finds_a_slot_finds_its_history() {
     use crom_shm::{Reader, Writer, WriterConfig};
@@ -294,6 +299,7 @@ fn a_reader_that_finds_a_slot_finds_its_history() {
     assert!(!history_path(&base, "/kept#1").unwrap().exists());
 }
 
+// Verifies SR-9.
 #[test]
 fn a_sealed_history_is_read_by_all_and_written_by_nobody_else() {
     if !crom_shm::sealed::on() {

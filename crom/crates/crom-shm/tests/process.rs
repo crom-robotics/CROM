@@ -58,6 +58,7 @@ fn child_entry() {
         "wait_once" => child_wait_once(dir),
         "wait_and_hang" => child_wait_and_hang(dir),
         "wait_consumer" => child_wait_consumer(dir),
+        "relink" => child_relink(dir),
         _ => 97,
     };
     std::process::exit(code);
@@ -114,6 +115,26 @@ fn child_writer_hang(dir: &Path) -> i32 {
     }
     say("ready");
     hang()
+}
+
+// Opens the sealed memory of the writer of `dir` (its slot and its history) and links it, as
+// if it were its own, in the directory beside it: memory of another process than it names.
+fn child_relink(dir: &Path) -> i32 {
+    let mut kept = Vec::new();
+    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        if path.extension().is_some_and(|e| e == "data" || e == "hist") {
+            let memory = std::fs::File::open(&path).unwrap();
+            let target = format!("/proc/{}/fd/{}", std::process::id(), std::os::fd::AsRawFd::as_raw_fd(&memory));
+            std::os::unix::fs::symlink(target, other(dir).join(path.file_name().unwrap())).unwrap();
+            kept.push(memory);
+        }
+    }
+    say(&format!("ready {}", kept.len()));
+    hang()
+}
+
+fn other(dir: &Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}.other", dir.display()))
 }
 
 fn child_stress_reader(dir: &Path) -> i32 {
@@ -300,6 +321,7 @@ fn reader_in_another_process_sees_the_data() {
     assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
 }
 
+// Verifies SR-9.
 #[test]
 fn reader_process_cannot_write_the_data_segment() {
     let dir = TestDir::new("xro");
@@ -322,6 +344,7 @@ fn reader_process_cannot_write_the_data_segment() {
     assert_eq!(dir.files().len(), 2);
 }
 
+// Verifies SR-8.
 #[test]
 fn killed_reader_keeps_its_pin_until_reclaimed() {
     let dir = TestDir::new("xkillr");
@@ -354,6 +377,7 @@ fn killed_reader_keeps_its_pin_until_reclaimed() {
     assert_eq!(reader.get().unwrap().seq(), 99);
 }
 
+// Verifies SR-8.
 #[test]
 fn killed_reader_with_default_sizing_never_blocks_the_writer() {
     let dir = TestDir::new("xkillr2");
@@ -374,6 +398,7 @@ fn killed_reader_with_default_sizing_never_blocks_the_writer() {
     assert_eq!(dir.files().len(), 2);
 }
 
+// Verifies SR-2, SR-6.
 #[test]
 fn killed_writer_is_detected_and_last_sample_stays_readable() {
     let dir = TestDir::new("xkillw");
@@ -416,6 +441,46 @@ fn killed_writer_is_detected_and_last_sample_stays_readable() {
     assert_eq!(fresh.get().unwrap().bytes(), b"reborn");
 }
 
+// Verifies SR-9.
+#[test]
+fn a_slot_whose_memory_is_of_another_process_than_its_writer_is_refused() {
+    if !crom_shm::sealed::on() {
+        eprintln!("this system does not seal memory: not tried");
+        return;
+    }
+    let dir = TestDir::new("xrelink");
+    let (mut writer, history) =
+        Writer::create_with_history(dir.path(), SLOT, &HASH, WriterConfig::new(CAPACITY, 2), 4).unwrap();
+    writer.set(&[1; 8], 1).unwrap();
+    history.push(&[1; 8], 1, 1).unwrap();
+    std::fs::create_dir_all(other(dir.path())).unwrap();
+    let mut kid = Kid::spawn("relink", dir.path(), 0);
+    assert_eq!(kid.line(), "ready 2");
+    // The memory is the writer's, made for this slot and sealed; the link is of another process.
+    let refused = Reader::connect(&other(dir.path()), SLOT, &HASH);
+    assert!(
+        matches!(refused, Err(Error::Corrupt("the slot is the memory of another process than its writer"))),
+        "{refused:?}"
+    );
+    let hist = |d: &Path| {
+        std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "hist"))
+            .unwrap()
+    };
+    assert!(
+        crom_shm::HistoryReader::open(&hist(&other(dir.path())), true).unwrap().is_none(),
+        "not a history of its writer"
+    );
+    // Through their own links they are read as always.
+    assert!(Reader::connect(dir.path(), SLOT, &HASH).unwrap().get().is_some());
+    assert!(crom_shm::HistoryReader::open(&hist(dir.path()), true).unwrap().is_some());
+    kid.kill9();
+    std::fs::remove_dir_all(other(dir.path())).unwrap();
+}
+
+// Verifies SR-17.
 #[test]
 fn killed_writer_leftovers_are_removed_by_remove_stale() {
     let dir = TestDir::new("xstale");
@@ -435,6 +500,7 @@ fn killed_writer_leftovers_are_removed_by_remove_stale() {
     assert!(!remove_stale(dir.path(), SLOT).unwrap());
 }
 
+// Verifies SR-1.
 #[test]
 fn cross_process_stress_has_no_torn_reads() {
     let dir = TestDir::new("xstress");
@@ -501,6 +567,7 @@ fn reader_in_another_process_times_out_on_its_own() {
     assert_eq!(writer.wake_count(), 0);
 }
 
+// Verifies SR-16.
 #[test]
 fn closing_the_writer_wakes_a_reader_blocked_in_another_process() {
     let dir = TestDir::new("xclose");
@@ -516,6 +583,7 @@ fn closing_the_writer_wakes_a_reader_blocked_in_another_process() {
     assert_eq!(kid.wait().code(), Some(0));
 }
 
+// Verifies SR-16.
 #[test]
 fn killed_writer_leaves_blocked_readers_to_their_timeout() {
     let dir = TestDir::new("xkillwait");
@@ -541,6 +609,7 @@ fn killed_writer_leaves_blocked_readers_to_their_timeout() {
     assert!(remove_stale(dir.path(), SLOT).unwrap());
 }
 
+// Verifies SR-8.
 #[test]
 fn reader_killed_while_blocked_costs_wake_ups_only_until_reclaimed() {
     let dir = TestDir::new("xkillblocked");

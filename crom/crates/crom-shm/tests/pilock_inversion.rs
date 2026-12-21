@@ -106,6 +106,7 @@ fn inversion(take: impl Fn() + Send + Sync + 'static, give: impl Fn() + Send + S
     waited
 }
 
+// Verifies SR-22.
 #[test]
 fn the_high_thread_waits_only_for_the_section_of_the_low_one() {
     if !real_time_here() {

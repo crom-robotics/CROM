@@ -94,6 +94,8 @@ struct Tag {
 struct Evidence {
     items: BTreeMap<(String, u32), Item>,
     tags: Vec<Tag>,
+    // The control structure the analysis starts from, as written in `safety/`.
+    structure: String,
 }
 
 // `SR-12` as ("SR", 12), if it is an identifier of a kind in `kinds`.
@@ -221,6 +223,9 @@ impl Evidence {
              or an assumption of use, every requirement is verified by a test or an analysis, and\n\
              the code and tests cited exist.\n",
         );
+        if !self.structure.trim().is_empty() {
+            let _ = write!(d, "\n## Control structure\n\n{}\n", self.structure.trim());
+        }
         let cell = |s: &str| s.replace('|', "\\|");
         let ids = |l: &[String]| l.join(", ");
         let table =
@@ -393,6 +398,12 @@ fn evidence_of(root: &Path) -> Evidence {
             std::fs::read_to_string(root.join("safety").join(file)).unwrap_or_else(|e| panic!("safety/{file}: {e}"));
         evidence.read(file, kinds, &text).unwrap_or_else(|e| panic!("safety/{e}"));
     }
+    evidence.structure = std::fs::read_to_string(root.join("safety/control-structure.md"))
+        .unwrap_or_else(|e| panic!("safety/control-structure.md: {e}"));
+    assert!(
+        !evidence.structure.lines().any(|l| l.starts_with("# ") || l.starts_with("## ")),
+        "safety/control-structure.md goes under a heading of the document: its own start at ###"
+    );
     let mut files = Vec::new();
     sources(root, &mut files);
     for path in files {

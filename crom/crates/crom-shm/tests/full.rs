@@ -26,6 +26,7 @@ use std::process::Command;
 
 const INSIDE: &str = "CROM_SHM_TINY_TMPFS";
 
+// Verifies SR-14.
 #[test]
 fn a_full_shared_memory_is_an_error_not_a_crash() {
     if let Ok(dir) = std::env::var(INSIDE) {

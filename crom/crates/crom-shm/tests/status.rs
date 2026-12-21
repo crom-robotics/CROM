@@ -150,6 +150,7 @@ fn a_page_made_with_what_it_says_is_never_found_saying_nothing() {
     std::fs::remove_dir(&sub).unwrap();
 }
 
+// Verifies SR-18.
 #[test]
 fn a_page_whose_writer_is_halfway_through_an_update_is_still_watched() {
     let dir = TestDir::new("status-halfway");
@@ -169,6 +170,7 @@ fn a_page_whose_writer_is_halfway_through_an_update_is_still_watched() {
     assert!(StatusWatch::open(writer.path()).unwrap().is_none());
 }
 
+// Verifies SR-18.
 #[test]
 fn a_page_whose_writer_gets_the_processor_back_soon_is_read_not_taken_for_gone() {
     let dir = TestDir::new("status-resumed");
@@ -249,6 +251,7 @@ fn files_that_are_not_a_status_are_ignored_not_trusted() {
     }
 }
 
+// Verifies SR-18.
 #[test]
 fn readers_never_see_half_an_update() {
     let dir = TestDir::new("status-race");
@@ -309,6 +312,7 @@ fn status_owner_entry() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
+// Verifies SR-18.
 #[test]
 fn the_status_of_a_killed_process_says_it_is_dead() {
     let dir = TestDir::new("status-kill");
@@ -338,6 +342,7 @@ fn the_status_of_a_killed_process_says_it_is_dead() {
     std::fs::remove_file(&path).unwrap();
 }
 
+// Verifies SR-19.
 #[test]
 fn requests_reach_the_component_and_come_back_answered() {
     let dir = TestDir::new("status-request");
@@ -412,6 +417,7 @@ fn requests_reach_the_component_and_come_back_answered() {
     assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::Io(_))));
 }
 
+// Verifies SR-19.
 #[test]
 fn a_request_out_of_time_is_withdrawn_or_known_to_be_under_way() {
     use crom_shm::request_within;

@@ -74,6 +74,7 @@ struct ModelReader {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 300, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
+    // Verifies SR-1.
     #[test]
     fn store_matches_the_reference_model(ops in proptest::collection::vec(op(), 1..80)) {
         let dir = TestDir::new("model");

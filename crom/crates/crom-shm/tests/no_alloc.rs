@@ -71,6 +71,7 @@ fn allocations_in(body: impl FnOnce()) -> usize {
     ALLOCATIONS.with(Cell::get) - before
 }
 
+// Verifies SR-21.
 #[test]
 fn hot_path_does_not_allocate() {
     // The counter itself works.
@@ -109,6 +110,7 @@ fn hot_path_does_not_allocate() {
     assert_eq!(writer.wake_count(), 0);
 }
 
+// Verifies SR-21.
 #[test]
 fn waiting_and_waking_do_not_allocate() {
     use std::time::Duration;

@@ -75,6 +75,7 @@ fn without_a_get_it_keeps_returning_true() {
     assert!(!reader.wait(Duration::ZERO).unwrap());
 }
 
+// Verifies SR-16.
 #[test]
 fn times_out_when_nothing_is_published() {
     let dir = TestDir::new("timeout");
@@ -203,6 +204,7 @@ fn writer_pays_a_wake_up_only_while_someone_is_blocked() {
     drop(reader);
 }
 
+// Verifies SR-16.
 #[test]
 fn reader_registered_between_two_publications_is_not_missed() {
     // The writer learns about new readers when it publishes. A reader that
@@ -224,6 +226,7 @@ fn reader_registered_between_two_publications_is_not_missed() {
     }
 }
 
+// Verifies SR-16.
 #[test]
 fn closing_the_writer_wakes_blocked_readers() {
     let dir = TestDir::new("close");
@@ -306,6 +309,7 @@ fn hundred_thousand_publications_with_a_waiting_reader() {
     assert!(writer.wake_count() <= TOTAL);
 }
 
+// Verifies SR-16.
 #[test]
 fn slow_publisher_never_loses_the_waiter() {
     // Each publication finds the reader asleep: every one must wake it.

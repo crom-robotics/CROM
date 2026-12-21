@@ -7,3 +7,39 @@
 #   hazards: [H-1]
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+H-1:
+  text: "The robot acts on data that no longer says how things are: an old value taken as current."
+H-2:
+  text: "The robot acts on data that is wrong: damaged, half written, of another type or of a writer that should not write it."
+H-3:
+  text: "The loss of data or of a component goes unnoticed: the robot goes on as if they were there."
+H-4:
+  text: "A control loop misses its time, without anybody knowing."
+H-5:
+  text: "A fault of one component spreads to others: it blocks them, stops them or damages what they read."
+
+UCA-1:
+  text: "The store gives a step a sample as valid after the time its writer said it is good for."
+  hazards: [H-1]
+UCA-2:
+  text: "The store gives a step a sample whose bytes are not all of one publication."
+  hazards: [H-2]
+UCA-3:
+  text: "The store gives a step a sample that is damaged, of another type or of another topic."
+  hazards: [H-2]
+UCA-4:
+  text: "The store says a writer lives after it died, or says it too late."
+  hazards: [H-3]
+UCA-5:
+  text: "A publication does not reach a reader that is there for it, or messages it keeps are lost without it being known."
+  hazards: [H-3]
+UCA-6:
+  text: "A writer is made to wait for a reader, or a process that died holds others back."
+  hazards: [H-4, H-5]
+UCA-7:
+  text: "A process changes or cuts short the memory another process writes."
+  hazards: [H-2, H-5]
+UCA-8:
+  text: "The data path of a real-time step takes a time that depends on the rest of the machine: memory reserved, the kernel entered, a lock held by a thread of lower priority."
+  hazards: [H-4]

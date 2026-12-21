@@ -485,6 +485,7 @@ mod tests {
         assert!(!line.dead());
     }
 
+    // Verifies SR-6.
     #[test]
     #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn whoever_finds_a_process_dead_marks_it_for_everybody() {
@@ -501,6 +502,7 @@ mod tests {
         assert!(listed(&dir.0).is_empty());
     }
 
+    // Verifies SR-17.
     #[test]
     #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn what_dead_processes_left_is_swept_when_a_process_makes_its_own() {
@@ -529,6 +531,7 @@ mod tests {
         assert!(WatchView::open(&dir.0).is_none());
     }
 
+    // Verifies SR-6.
     #[test]
     #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn the_watcher_marks_a_death_as_soon_as_it_happens_and_says_it_watches() {
@@ -561,6 +564,7 @@ mod tests {
         assert!(!view.fresh());
     }
 
+    // Verifies SR-6.
     #[test]
     #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_beat_that_stops_coming_is_not_believed() {
@@ -581,6 +585,7 @@ mod generations {
     use super::*;
     use std::time::{Duration, Instant};
 
+    // Verifies SR-6.
     #[test]
     #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn what_a_watcher_had_in_hand_is_not_believed_of_the_next_one() {

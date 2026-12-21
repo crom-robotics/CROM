@@ -11,3 +11,164 @@
 # (`# Verifies SR-1, SR-2.` in Python). Every requirement needs such a test or an analysis.
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+SR-1:
+  text: "A buffer that a reader has pinned is never written again until it is released: a sample is read whole, as it was published."
+  controls: [UCA-2, FM-1]
+  from: [D-3, D-61]
+  code:
+    - "crom/crates/crom-shm/src/protocol.rs#pin"
+    - "crom/crates/crom-shm/src/protocol.rs#pick_free"
+    - "crom/crates/crom-shm/src/protocol.rs#publish"
+SR-2:
+  text: "A sample becomes visible only once it is written whole; a writer that stops or dies before leaves the previous sample as the newest."
+  controls: [UCA-2, FM-4]
+  from: [D-3]
+  code:
+    - "crom/crates/crom-shm/src/writer.rs#loan"
+    - "crom/crates/crom-shm/src/writer.rs#commit"
+SR-3:
+  text: "A writer never waits for a reader: with as many buffers as wait-free readers plus two it always finds one free; without one free it grows its slot, or a fixed slot gives an error with its sizes, and it never writes over a pinned sample."
+  controls: [UCA-6, FM-2]
+  from: [D-3, D-85]
+  code:
+    - "crom/crates/crom-shm/src/protocol.rs#pick_free"
+    - "crom/crates/crom-shm/src/writer.rs#loan"
+SR-4:
+  text: "A reader of a fixed or real-time slot pins in at most three attempts, whatever its writer does (the writer helps it); in other slots the attempts that had to be made again are counted."
+  controls: [UCA-1, FM-3]
+  from: [D-47]
+  code:
+    - "crom/crates/crom-shm/src/protocol.rs#pin_helped"
+    - "crom/crates/crom-shm/src/reader.rs#retries"
+SR-5:
+  text: "A sample is not given as valid after the time its writer said it is good for (valid_for), measured without a system call."
+  controls: [UCA-1]
+  code:
+    - "crom/crates/crom-shm/src/reader.rs#expired"
+SR-6:
+  text: "The death of a writer is known to its readers: the daemon marks its lifeline as soon as the kernel tells it, or a reader does from /proc; connected readers keep the last value and see the writer gone."
+  controls: [UCA-4, FM-5]
+  from: [D-47]
+  code:
+    - "crom/crates/crom-shm/src/lifeline.rs#mark_dead"
+    - "crom/crates/crom-shm/src/lifeline.rs#check"
+    - "crom/crates/crom-shm/src/reader.rs#writer_alive"
+SR-7:
+  text: "A process is known by its number and its start time: a number given again by the kernel is not the process that died."
+  controls: [FM-6]
+  code:
+    - "crom/crates/crom-shm/src/proc.rs#is_alive"
+SR-8:
+  text: "A reader that dies never blocks its writer: the sample it held and its seat are given back by the writer or by the daemon."
+  controls: [UCA-6, FM-7]
+  from: [D-3]
+  code:
+    - "crom/crates/crom-shm/src/registry.rs#reclaim_dead_readers"
+SR-9:
+  text: "Memory with a single writer is read-only for every other process and, where the kernel allows it, sealed: no other process can write it or change its size; a reader refuses memory without its seals, of another name or of another process."
+  controls: [UCA-7, FM-8]
+  from: [D-3, D-113]
+  code:
+    - "crom/crates/crom-shm/src/sealed.rs#seal"
+    - "crom/crates/crom-shm/src/sealed.rs#open"
+    - "crom/crates/crom-shm/src/reader.rs#connect"
+SR-10:
+  text: "Segments that several processes write are checked on every use: a writer whose reader registry or hazard segment is damaged stops with an error instead of publishing blind, and a damaged latest word or length is reported, not followed."
+  controls: [FM-9]
+  from: [D-3]
+  code:
+    - "crom/crates/crom-shm/src/writer.rs#sync_readers"
+    - "crom/crates/crom-shm/src/reader.rs#validate"
+SR-11:
+  text: "A segment is used only if its magic, format, name, type hash and geometry are the ones expected; a process of another store format does not join the domain."
+  controls: [UCA-3, FM-10]
+  from: [D-10, D-114]
+  code:
+    - "crom/crates/crom-shm/src/reader.rs#validate"
+SR-12:
+  text: "On a topic that declares integrity, each sample carries a CRC-32C of its identity and its bytes, and a reader refuses a sample whose check does not match."
+  controls: [UCA-3, FM-11]
+  from: [D-110]
+  code:
+    - "crom/crates/crom-shm/src/integrity.rs#crc32c"
+    - "crom/crates/crom-shm/src/integrity.rs#verify"
+SR-13:
+  text: "The writer of a history never waits; its readers get each message whole, in order and once, and a message lost because the history was full shows as a gap in the sequence numbers, counted."
+  controls: [UCA-5, FM-12]
+  from: [D-51]
+  code:
+    - "crom/crates/crom-shm/src/history.rs#push"
+    - "crom/crates/crom-shm/src/history.rs#read"
+SR-14:
+  text: "All the memory of a segment is reserved when the segment is made: a machine without memory gives an error then, never a fault later."
+  controls: [FM-13]
+  code:
+    - "crom/crates/crom-shm/src/writer.rs#create"
+SR-15:
+  text: "The sequence numbers of a writer never wrap and continue when its slot is made again; the write time of its samples never goes back."
+  controls: [UCA-1, FM-14]
+  from: [D-85]
+  code:
+    - "crom/crates/crom-shm/src/writer.rs#continue_from"
+SR-16:
+  text: "No wake-up is lost: a sleeping reader wakes when its writer publishes or closes, and at its time limit if the writer was killed."
+  controls: [UCA-5, FM-15, FM-16]
+  code:
+    - "crom/crates/crom-shm/src/protocol.rs#prepare_wait"
+    - "crom/crates/crom-shm/src/protocol.rs#notify_publish"
+    - "crom/crates/crom-shm/src/reader.rs#wait"
+SR-17:
+  text: "What a dead process leaves is recognised and removed by a process other than the daemon (a reader between cycles, an arriving writer): a link to the memory of a process that no longer runs is dead whether the kernel says 'not found' or 'permission denied'."
+  controls: [UCA-4, FM-17]
+  from: [D-113]
+  code:
+    - "crom/crates/crom-shm/src/writer.rs#remove_stale"
+    - "crom/crates/crom-shm/src/writer.rs#writer_gone"
+    - "crom/crates/crom-shm/src/sealed.rs#dangling"
+SR-18:
+  text: "A status page is read whole or not at all, never half; a page its writer is changing is read again for up to 20 ms before it is taken as gone; the page of a killed process says it is dead."
+  controls: [FM-18]
+  from: [D-108]
+  code:
+    - "crom/crates/crom-shm/src/status.rs#read_status"
+SR-19:
+  text: "A request to a component is either withdrawn before it is taken, and then never done, or taken and then answered; whoever asked knows which."
+  controls: [FM-19]
+  from: [D-108]
+  code:
+    - "crom/crates/crom-shm/src/request.rs#take"
+    - "crom/crates/crom-shm/src/request.rs#withdraw"
+SR-20:
+  text: "The clock of the domain is read whole; a time source that died does not stop time for ever; only one source drives it at a time."
+  controls: [UCA-1, FM-20, FM-21]
+  from: [D-59]
+  code:
+    - "crom/crates/crom-shm/src/clock.rs#now_ns"
+    - "crom/crates/crom-shm/src/clock.rs#release_abandoned_clock"
+    - "crom/crates/crom-shm/src/lock.rs#try_acquire"
+SR-21:
+  text: "Pinning, reading, publishing, waiting and waking reserve no memory."
+  controls: [UCA-8, FM-22]
+  from: [D-47]
+  code:
+    - "crom/crates/crom-shm/src/protocol.rs#pin"
+    - "crom/crates/crom-shm/src/protocol.rs#publish"
+SR-22:
+  text: "A thread that waits for a lock of CROM waits only for the section of its holder, whatever runs at middle priority (priority inheritance)."
+  controls: [UCA-8, FM-23]
+  from: [D-98]
+  code:
+    - "crom/crates/crom-shm/src/pilock.rs#lock"
+SR-23:
+  text: "A real-time thread gets its priority, its processor, locked memory and its stack before its first step, or is refused with what to change, and nothing is left half changed."
+  controls: [FM-24]
+  code:
+    - "crom/crates/crom-shm/src/rt.rs#enter"
+    - "crom/crates/crom-shm/src/rt.rs#prefault_stack"
+SR-24:
+  text: "Every slot made or closed moves the epoch of the domain, which readers look at on each read and sleep on: a writer that comes or goes is seen."
+  controls: [UCA-5, FM-25]
+  from: [D-38]
+  code:
+    - "crom/crates/crom-shm/src/topic.rs#bump"

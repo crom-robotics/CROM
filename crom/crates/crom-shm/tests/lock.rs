@@ -22,6 +22,7 @@ use crom_shm::FileLock;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Verifies SR-20.
 #[test]
 fn one_holder_at_a_time() {
     // It counts on the lock being free the moment it is dropped.
@@ -99,6 +100,7 @@ fn asking_does_not_get_in_the_way_of_acquiring() {
     std::fs::remove_file(&path).unwrap();
 }
 
+// Verifies SR-20.
 #[test]
 fn many_threads_race_for_it_and_one_wins() {
     let _alone = alone();
@@ -131,6 +133,7 @@ fn lock_holder_entry() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
+// Verifies SR-20.
 #[test]
 fn the_lock_of_a_killed_process_is_free() {
     let _alone = alone();

@@ -58,6 +58,7 @@ fn shorter_deadlines_get_higher_priorities() {
     }
 }
 
+// Verifies SR-23.
 #[test]
 fn what_makes_no_sense_is_refused_and_changes_nothing() {
     std::thread::spawn(|| {
@@ -140,6 +141,7 @@ fn limited_memory_entry() {
     println!("refused as expected");
 }
 
+// Verifies SR-23.
 #[test]
 fn where_it_is_not_allowed_the_error_says_what_to_do() {
     // Root, or a program with the capability, is allowed whatever the limit says.
@@ -157,6 +159,7 @@ fn where_it_is_not_allowed_the_error_says_what_to_do() {
     assert!(output.status.success() && text.contains("refused as expected"), "{text}");
 }
 
+// Verifies SR-23.
 #[test]
 fn a_limit_on_locked_memory_is_refused_before_it_hurts() {
     let output = Command::new(std::env::current_exe().unwrap())
@@ -190,6 +193,7 @@ fn use_stack(bytes: usize) {
     std::hint::black_box(&mut big);
 }
 
+// Verifies SR-23.
 #[test]
 fn the_stack_a_step_uses_is_there_before_it_runs() {
     // D-46: what entering real time touches does not fault again; without it, it does.

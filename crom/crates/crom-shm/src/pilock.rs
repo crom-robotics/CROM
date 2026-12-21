@@ -134,6 +134,7 @@ mod tests {
         lock.unlock().unwrap();
     }
 
+    // Verifies SR-22.
     #[test]
     #[cfg_attr(miri, ignore = "waits on a futex, which Miri does not emulate")]
     fn threads_that_contend_take_it_one_at_a_time() {

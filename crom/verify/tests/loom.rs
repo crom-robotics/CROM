@@ -160,6 +160,7 @@ fn model_with<const R: usize>(bound: Option<usize>, publications: u64, gets: usi
     });
 }
 
+// Verifies SR-1.
 #[test]
 fn one_reader_never_sees_a_rewritten_buffer() {
     // 4 publications over 3 buffers: every buffer is reused at least once.
@@ -171,17 +172,20 @@ fn one_reader_holding_across_many_publications() {
     model::<1>(5, 1, WriterKind::Correct, true);
 }
 
+// Verifies SR-1.
 #[test]
 fn two_readers_never_see_a_rewritten_buffer() {
     model::<2>(3, 2, WriterKind::Correct, true);
 }
 
+// Verifies SR-3.
 #[test]
 fn correct_writer_keeps_wait_freedom_where_the_rescanning_one_loses_it() {
     // Same scenario and bound as the negative test below.
     model_with::<1>(Some(6), 5, 2, WriterKind::Correct, true);
 }
 
+// Verifies SR-1.
 #[test]
 fn reader_registering_while_the_writer_publishes_is_honoured() {
     // The reader thread starts late relative to the writer in many interleavings.
@@ -190,18 +194,21 @@ fn reader_registering_while_the_writer_publishes_is_honoured() {
 
 // ---------- the model has teeth: broken variants are caught ----------
 
+// Verifies SR-1.
 #[test]
 #[should_panic]
 fn broken_pin_without_validation_is_caught() {
     model::<1>(4, 2, WriterKind::Correct, false);
 }
 
+// Verifies SR-1.
 #[test]
 #[should_panic]
 fn broken_writer_ignoring_registrations_is_caught() {
     model::<1>(4, 2, WriterKind::IgnoresGeneration, true);
 }
 
+// Verifies SR-3.
 #[test]
 #[should_panic(expected = "wait-freedom")]
 fn broken_writer_rescanning_hazards_loses_wait_freedom() {
@@ -347,12 +354,14 @@ fn help_model_with<const R: usize>(bound: Option<usize>, n: usize, publications:
     });
 }
 
+// Verifies SR-4.
 #[test]
 fn a_helped_reader_never_sees_a_rewritten_buffer() {
     // 2R+2 = 4 buffers, 5 publications: every buffer is reused.
     help_model::<1>(4, 5, 2, HelperKind::Correct);
 }
 
+// Verifies SR-4.
 #[test]
 fn a_helped_reader_pinning_once_across_a_fast_writer() {
     help_model::<1>(4, 6, 1, HelperKind::Correct);
@@ -363,11 +372,13 @@ fn two_helped_readers_never_see_a_rewritten_buffer() {
     help_model::<2>(6, 4, 1, HelperKind::Correct);
 }
 
+// Verifies SR-4.
 #[test]
 fn two_helped_readers_pinning_twice() {
     help_model_with::<2>(Some(3), 6, 4, 2, HelperKind::Correct);
 }
 
+// Verifies SR-4.
 #[test]
 #[should_panic(expected = "did not help")]
 fn broken_writer_that_does_not_help_is_caught() {
@@ -535,11 +546,13 @@ fn wait_model(readers: usize, publications: u64, waiter: WaiterKind, notifier: N
     });
 }
 
+// Verifies SR-16.
 #[test]
 fn one_waiter_never_misses_a_wake_up() {
     wait_model(1, 2, WaiterKind::Correct, NotifierKind::Correct);
 }
 
+// Verifies SR-16.
 #[test]
 fn two_waiters_never_miss_a_wake_up() {
     wait_model(2, 1, WaiterKind::Correct, NotifierKind::Correct);
@@ -597,11 +610,13 @@ fn must_deadlock(test: &str) {
     assert!(text.to_lowercase().contains("deadlock"), "{test}: failed for another reason\n{text}");
 }
 
+// Verifies SR-16.
 #[test]
 fn broken_waiter_not_rechecking_after_announcing_is_caught() {
     must_deadlock("model_broken_waiter");
 }
 
+// Verifies SR-16.
 #[test]
 fn broken_writer_checking_waiters_before_publishing_is_caught() {
     must_deadlock("model_broken_notifier");

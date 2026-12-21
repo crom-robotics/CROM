@@ -117,6 +117,7 @@ fn a_source_says_what_time_it_is_and_how_fast_it_goes() {
     assert!((clock.now_ns() - system_now_ns()).abs() < 1_000_000_000);
 }
 
+// Verifies SR-20.
 #[test]
 fn one_source_at_a_time() {
     let dir = Dir::new();
@@ -133,6 +134,7 @@ fn one_source_at_a_time() {
     drop(second);
 }
 
+// Verifies SR-20.
 #[test]
 fn a_source_that_was_killed_does_not_stop_time_for_ever() {
     let dir = Dir::new();
@@ -220,6 +222,7 @@ fn whoever_waits_for_an_instant_is_woken_when_it_comes() {
     });
 }
 
+// Verifies SR-20.
 #[test]
 fn readers_never_see_half_a_change() {
     let dir = Dir::new();

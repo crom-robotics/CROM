@@ -5,3 +5,16 @@
 #   controls: [H-2, FM-7]     # optional: what it controls
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+AoU-1:
+  text: "Every process of a domain runs as one user, and no process that is not trusted runs as that user (see the threat model): CROM keeps other users out, not a process of the same user that means harm."
+  controls: [UCA-7, FM-8]
+AoU-2:
+  text: "The kernel is Linux 5.1 or newer, so that memory can be sealed; a system that declares rigour (closed: true) requires it, and kernel.yama.ptrace_scope is 1 or more."
+  controls: [FM-8]
+AoU-3:
+  text: "Topics that carry safety data declare integrity when a change of memory outside any bug of CROM is a concern (no ECC memory, radiation)."
+  controls: [FM-11]
+AoU-4:
+  text: "Real-time cycles run on a kernel with PREEMPT_RT, as a user allowed to lock memory and to take real-time priorities."
+  controls: [FM-24]

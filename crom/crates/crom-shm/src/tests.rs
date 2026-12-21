@@ -98,6 +98,7 @@ fn slot(dir: &TestDir, max_readers: u32) -> Writer {
 
 // ---------- packing and layout ----------
 
+// Verifies SR-15.
 #[test]
 fn latest_word_packing_round_trips_at_the_edges() {
     for seq in [0, 1, 2, 0xFFFF, 0x1_0000, MAX_SEQ - 1, MAX_SEQ] {
@@ -142,6 +143,7 @@ fn geometry_strides_and_offsets() {
     }
 }
 
+// Verifies SR-11.
 #[test]
 fn geometry_rejects_out_of_range_values() {
     assert!(Geometry::new(8, 0).is_err());
@@ -201,6 +203,7 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(registry_size(10), 224);
 }
 
+// Verifies SR-5.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_message_is_good_for_what_its_writer_says_after_its_publication() {
@@ -249,6 +252,7 @@ fn a_slot_with_help_has_twice_the_buffers_and_a_help_per_reader_after_them() {
     assert_eq!(crate::helped_slot_bytes(MAX_CAPACITY + 1, 8, 3), None);
 }
 
+// Verifies SR-4.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_reader_of_a_slot_with_help_reads_what_is_written() {
@@ -267,6 +271,7 @@ fn a_reader_of_a_slot_with_help_reads_what_is_written() {
     assert_eq!(info.readers[0].retries, 0);
 }
 
+// Verifies SR-4.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
@@ -284,6 +289,7 @@ fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
     assert_eq!(second.get().unwrap().bytes(), b"b");
 }
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_slot_that_says_more_helped_readers_than_it_has_room_for_is_refused() {
@@ -315,6 +321,7 @@ fn real_segment_matches_the_geometry() {
     assert_eq!(std::fs::metadata(reg).unwrap().len(), registry_size(3) as u64);
 }
 
+// Verifies SR-9.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn file_permissions_enforce_who_writes() {
@@ -349,6 +356,7 @@ fn names_encode_without_dots_or_slashes() {
     assert!(matches!(encode_name("\0"), Err(Error::InvalidName)));
 }
 
+// Verifies SR-7.
 #[test]
 fn proc_stat_parsing() {
     let line = |comm: &str, state: &str| {
@@ -384,6 +392,7 @@ fn pin_on_empty_slot_clears_the_hazard() {
     assert_eq!(hazard.load(SeqCst), NO_HAZARD);
 }
 
+// Verifies SR-1.
 #[test]
 fn pick_free_skips_latest_and_hazards() {
     let mut busy = [u64::MAX; 4];
@@ -424,6 +433,7 @@ fn pick_free_across_bitmap_word_boundaries() {
     }
 }
 
+// Verifies SR-3.
 #[test]
 fn stale_tentative_hazard_cannot_starve_the_writer() {
     // Regression: with one reader and 3 buffers the writer always finds one,
@@ -440,6 +450,7 @@ fn stale_tentative_hazard_cannot_starve_the_writer() {
 
 // ---------- sequence exhaustion ----------
 
+// Verifies SR-15.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_writer_that_takes_over_continues_the_numbering() {
@@ -460,6 +471,7 @@ fn a_writer_that_takes_over_continues_the_numbering() {
     assert!(matches!(writer.set(b"c", 0), Err(Error::SeqExhausted)));
 }
 
+// Verifies SR-15.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn sequence_counter_stops_at_its_maximum_instead_of_wrapping() {
@@ -499,6 +511,7 @@ fn connect_after(tag: &str, damage: impl FnOnce(&Path)) -> Error {
     err
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_magic_is_rejected() {
@@ -508,6 +521,7 @@ fn corrupt_magic_is_rejected() {
     assert!(matches!(err, Error::BadMagic), "single byte off");
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn other_versions_are_rejected() {
@@ -517,6 +531,7 @@ fn other_versions_are_rejected() {
     }
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn truncated_files_are_rejected() {
@@ -531,6 +546,7 @@ fn truncated_files_are_rejected() {
     }
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn inconsistent_headers_are_rejected() {
@@ -557,6 +573,7 @@ fn inconsistent_headers_are_rejected() {
     assert!(matches!(err, Error::Truncated));
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn name_stored_in_the_segment_must_match() {
@@ -575,6 +592,7 @@ fn name_stored_in_the_segment_must_match() {
     std::fs::remove_file(dir.data("/other")).unwrap();
 }
 
+// Verifies SR-11.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn type_hash_differing_in_any_byte_is_rejected() {
@@ -584,6 +602,7 @@ fn type_hash_differing_in_any_byte_is_rejected() {
     }
 }
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_latest_word_is_reported_not_followed() {
@@ -605,6 +624,7 @@ fn corrupt_latest_word_is_reported_not_followed() {
     assert_eq!(reader.seq(), 1, "last good sequence is kept");
 }
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn buffer_length_beyond_capacity_is_reported() {
@@ -633,6 +653,7 @@ fn writer_latest(dir: &TestDir) -> u64 {
 
 // ---------- corrupt registry and hazard segments ----------
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_registry_is_rejected() {
@@ -665,6 +686,7 @@ fn corrupt_registry_is_rejected() {
     assert!(matches!(attempt(&|p| std::fs::remove_file(p).unwrap()), Error::NotFound));
 }
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn missing_or_bad_hazard_segment_stops_the_writer() {
@@ -771,6 +793,7 @@ fn registry_claim_and_free_edges() {
 
 // ---------- liveness ----------
 
+// Verifies SR-8.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn dead_reader_is_reclaimed_in_every_state() {
@@ -815,6 +838,7 @@ fn dead_reader_is_reclaimed_in_every_state() {
     assert_eq!(again.get().unwrap().bytes(), b"three");
 }
 
+// Verifies SR-7.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn live_pid_with_another_start_time_is_a_dead_reader() {
@@ -831,6 +855,7 @@ fn live_pid_with_another_start_time_is_a_dead_reader() {
     let _ = &reader;
 }
 
+// Verifies SR-8.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
@@ -854,6 +879,7 @@ fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
     assert_eq!(held.bytes(), b"v");
 }
 
+// Verifies SR-17.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
@@ -882,6 +908,7 @@ fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
     assert!(reader.writer_alive());
 }
 
+// Verifies SR-17.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn garbage_data_file_counts_as_stale() {
@@ -1001,6 +1028,7 @@ fn failed_hazard_creation_gives_the_registry_entry_back() {
     std::fs::remove_file(squatted).unwrap();
 }
 
+// Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn reclaim_refuses_a_damaged_data_file() {
@@ -1046,6 +1074,7 @@ fn notify_counter_moves_once_per_publication_and_on_close() {
     std::fs::remove_file(copy).unwrap();
 }
 
+// Verifies SR-16.
 #[test]
 fn wait_handshake_steps() {
     use crate::protocol::{finish_wait, notify_publish, prepare_wait, AtomicU32 as Word};
@@ -1114,6 +1143,7 @@ fn futex_wait_returns_for_every_benign_reason() {
     sleeper.join().unwrap();
 }
 
+// Verifies SR-7.
 #[test]
 #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
 fn a_process_reads_its_own_start_as_the_others_do() {
@@ -1288,6 +1318,7 @@ fn a_relay_wakes_who_waits_at_once() {
 
 // ---------- integrity (D-110) ----------
 
+// Verifies SR-12.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
@@ -1329,6 +1360,7 @@ fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
     drop(w);
 }
 
+// Verifies SR-12.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_history_keeps_the_check_of_each_message() {
@@ -1357,6 +1389,7 @@ fn a_history_keeps_the_check_of_each_message() {
 
 // ---------- sealed memory (D-113) ----------
 
+// Verifies SR-9.
 #[test]
 #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
 fn a_sealed_slot_cannot_be_written_from_outside_and_its_readers_keep_reading() {
@@ -1391,6 +1424,22 @@ fn a_sealed_slot_cannot_be_written_from_outside_and_its_readers_keep_reading() {
     drop(w);
 }
 
+// Verifies SR-17.
+#[test]
+fn a_link_that_cannot_be_opened_is_of_a_gone_writer_only_if_its_process_no_longer_runs() {
+    use crate::writer::writer_gone;
+    use std::io::ErrorKind::{NotFound, Other, PermissionDenied};
+    let runs = |pid: u32| pid == 7;
+    assert!(writer_gone(NotFound, None, runs));
+    assert!(writer_gone(NotFound, Some(7), runs));
+    // While a process is torn down the kernel says "permission denied" (seen under load).
+    assert!(writer_gone(PermissionDenied, Some(8), runs));
+    assert!(!writer_gone(PermissionDenied, Some(7), runs), "a process that runs is not gone");
+    assert!(!writer_gone(PermissionDenied, None, runs), "a link that names no process says nothing");
+    assert!(!writer_gone(Other, Some(8), runs), "any other error is an error");
+}
+
+// Verifies SR-17.
 #[test]
 #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
 fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
@@ -1417,6 +1466,7 @@ fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
 
 // ---------- formats (D-114) ----------
 
+// Verifies SR-11.
 #[test]
 fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what

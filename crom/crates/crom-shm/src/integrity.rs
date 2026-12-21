@@ -174,6 +174,7 @@ mod tests {
         !c
     }
 
+    // Verifies SR-12.
     #[test]
     fn known_values() {
         // The check value of the standard (RFC 3720, B.4).
@@ -199,6 +200,7 @@ mod tests {
         assert_eq!(crc32c(crc32c(0, a), b), crc32c(0, &data));
     }
 
+    // Verifies SR-12.
     #[test]
     fn a_check_finds_every_change() {
         let topic = topic_id("/cmd_vel", &[7u8; 32]);
@@ -224,6 +226,7 @@ mod tests {
         assert_eq!(Check::of(topic, 1, 0, &[]).verify(topic, 1, 0, &[]), Verdict::Good);
     }
 
+    // Verifies SR-12.
     #[test]
     fn what_is_not_a_check_is_unsigned() {
         assert_eq!(Check::NONE.verify(1, 1, 1, b"x"), Verdict::Unchecked);

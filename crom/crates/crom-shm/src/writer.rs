@@ -579,6 +579,12 @@ impl std::ops::DerefMut for Loan<'_> {
     }
 }
 
+// Whether opening the link of a slot failed because its writer is gone (D-113): "not found",
+// or "permission denied" while the kernel tears down a process that no longer runs.
+pub(crate) fn writer_gone(err: io::ErrorKind, linked: Option<u32>, runs: impl Fn(u32) -> bool) -> bool {
+    err == io::ErrorKind::NotFound || (err == io::ErrorKind::PermissionDenied && linked.is_some_and(|pid| !runs(pid)))
+}
+
 /// Removes the files of slot `name` if its writer is dead or closed.
 ///
 /// Returns `Ok(true)` if a stale slot was removed, `Ok(false)` if there is
@@ -591,9 +597,7 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
         // it is being torn down the kernel says "permission denied" instead of "not found".
         Err(err)
             if crate::sealed::dangling(&paths.data())
-                && (err.kind() == io::ErrorKind::NotFound
-                    || (err.kind() == io::ErrorKind::PermissionDenied
-                        && crate::sealed::linked_pid(&paths.data()).is_some_and(|pid| !proc::pid_runs(pid)))) =>
+                && writer_gone(err.kind(), crate::sealed::linked_pid(&paths.data()), proc::pid_runs) =>
         {
             None
         }

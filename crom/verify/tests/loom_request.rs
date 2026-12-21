@@ -63,6 +63,7 @@ fn serve(p: &Page) -> Option<u64> {
     Some(code)
 }
 
+// Verifies SR-19.
 #[test]
 fn a_withdrawn_request_is_never_done_and_a_taken_one_is_answered() {
     loom::model(|| {
@@ -90,6 +91,7 @@ fn a_withdrawn_request_is_never_done_and_a_taken_one_is_answered() {
     });
 }
 
+// Verifies SR-19.
 #[test]
 fn a_second_request_never_goes_over_one_under_way() {
     loom::model(|| {

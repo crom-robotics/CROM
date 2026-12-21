@@ -97,6 +97,7 @@ fn extreme_stamps_round_trip() {
     }
 }
 
+// Verifies SR-15.
 #[test]
 fn write_time_never_goes_back() {
     let dir = TestDir::new("mono");
@@ -125,6 +126,7 @@ fn payload_is_aligned_to_64_bytes() {
     }
 }
 
+// Verifies SR-2.
 #[test]
 fn loan_writes_in_place_and_commit_publishes() {
     let dir = TestDir::new("loan");
@@ -141,6 +143,7 @@ fn loan_writes_in_place_and_commit_publishes() {
     assert_eq!(sample.stamp(), 77);
 }
 
+// Verifies SR-2.
 #[test]
 fn dropped_loan_publishes_nothing() {
     let dir = TestDir::new("cancel");
@@ -194,6 +197,7 @@ fn late_reader_gets_the_last_value() {
     assert_eq!((sample.bytes(), sample.seq(), sample.stamp()), (&[10u8][..], 10, 10));
 }
 
+// Verifies SR-1.
 #[test]
 fn pinned_sample_survives_any_number_of_publications() {
     let dir = TestDir::new("pinned");
@@ -216,6 +220,7 @@ fn pinned_sample_survives_any_number_of_publications() {
     assert_eq!(held.seq(), 1);
 }
 
+// Verifies SR-3.
 #[test]
 fn writer_is_wait_free_with_all_readers_pinning_different_buffers() {
     let dir = TestDir::new("waitfree");
@@ -240,6 +245,7 @@ fn writer_is_wait_free_with_all_readers_pinning_different_buffers() {
     }
 }
 
+// Verifies SR-3.
 #[test]
 fn too_few_buffers_fail_without_blocking_or_overwriting() {
     let dir = TestDir::new("nofree");
@@ -399,6 +405,7 @@ fn missing_slot_is_not_found() {
     assert!(matches!(Reader::connect(&absent, "/a", &HASH), Err(Error::NotFound)));
 }
 
+// Verifies SR-11.
 #[test]
 fn type_hash_is_checked() {
     let dir = TestDir::new("hash");
@@ -483,6 +490,7 @@ fn a_loan_can_be_shortened_before_publishing() {
 }
 
 // A lent sample keeps its bytes while the writer goes on: the buffer stays pinned (D-115).
+// Verifies SR-1.
 #[test]
 fn a_held_sample_stays_as_it_is_while_the_writer_goes_on() {
     let dir = TestDir::new("held");
