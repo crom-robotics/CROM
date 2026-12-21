@@ -2267,9 +2267,7 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     let picky = std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(50.0).start_in(crom::State::Inactive).managed(true);
         let _ = picky.run_managed(schedule, (), |event, _| match event {
-            crom::Event::Transition(crom::Transition::Activate) => {
-                Err(crom::Error::Io(std::io::Error::other("not today")))
-            }
+            crom::Event::Transition(crom::Transition::Activate) => Err(crom::refuse("not today")),
             _ => Ok(()),
         });
     });
