@@ -201,10 +201,26 @@ its companion package (the one that also gives them to C++, Ada and TypeScript).
 `Fibonacci_Feedback`.
 
 ```toml
-# Cargo.toml (and <depend>crom_sensor_msgs</depend> in package.xml)
+# Cargo.toml
 [dependencies]
 crom = "0.0.1"
 sensor_msgs = { package = "crom_sensor_msgs", version = "0.0.1" }
+```
+
+What a package writes decides the name its code uses:
+
+| In `Cargo.toml` | In the code |
+|---|---|
+| `sensor_msgs = { package = "crom_sensor_msgs", version = "0.0.1" }` | `sensor_msgs::msg::LaserScan` (as in ROS 2) |
+| `crom_sensor_msgs = "0.0.1"` | `crom_sensor_msgs::msg::LaserScan` |
+
+Either way the package also says `<depend>crom_sensor_msgs</depend>` in its `package.xml`, and
+its `CMakeLists.txt` finds it before asking for the arguments of cargo:
+
+```cmake
+find_package(crom REQUIRED)
+find_package(crom_sensor_msgs REQUIRED)
+crom_cargo_args(MY_CARGO_ARGS)
 ```
 
 The crate keeps its own name (`crom_sensor_msgs`), so it never clashes with another crate of
