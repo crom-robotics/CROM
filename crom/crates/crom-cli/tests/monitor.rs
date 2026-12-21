@@ -672,7 +672,7 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     feed.set(&message).unwrap();
     let thread = std::thread::spawn(move || {
         let mut input = worker.connect_in_dyn("/feed", TEXT, Options::default()).unwrap();
-        let schedule = crom::Schedule::hz(200.0).unwrap().deadline(Duration::from_millis(2)).handle_signals(false);
+        let schedule = crom::Schedule::hz(200.0).deadline(Duration::from_millis(2)).handle_signals(false);
         let mut phase = "run";
         let report = worker
             .run(schedule, &mut input, |ctx, input| {
@@ -768,7 +768,7 @@ fn a_component_that_only_runs_cycles_is_listed() {
     let mut lonely = t.component("/", "lonely");
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let thread = std::thread::spawn(move || {
-        let schedule = crom::Schedule::hz(2.0).unwrap().handle_signals(false);
+        let schedule = crom::Schedule::hz(2.0).handle_signals(false);
         lonely
             .run(schedule, (), |ctx, _| {
                 if go_rx.try_recv().is_ok() {
@@ -839,7 +839,7 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
 
     let mut pump = t.component("/", "pump");
     let thread = std::thread::spawn(move || {
-        let schedule = Schedule::hz(500.0).unwrap().handle_signals(false).managed(true).start_in(State::Unconfigured);
+        let schedule = Schedule::hz(500.0).handle_signals(false).managed(true).start_in(State::Unconfigured);
         pump.run_managed(schedule, (), |event, _| match event {
             // It has no water to pump until it is configured twice.
             Event::Transition(Transition::Cleanup) => Err(Error::Io(std::io::Error::other("stuck"))),
@@ -1134,7 +1134,6 @@ fn a_component_taken_out_by_its_misses_says_why() {
     let s = slow.clone();
     let thread = std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(200.0)
-            .unwrap()
             .deadline(Duration::from_millis(2))
             .on_miss(crom::Miss::Deactivate, 1, 1)
             .handle_signals(false);

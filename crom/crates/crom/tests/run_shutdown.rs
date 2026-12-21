@@ -28,7 +28,7 @@ fn signals_and_requests_stop_a_run_in_order() {
     let dir = format!("/dev/shm/crom-shutdown-test-{}", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = component(&dir);
-    let slow = Schedule::every(Duration::from_secs(5)).unwrap();
+    let slow = Schedule::every(Duration::from_secs(5));
 
     // A request from the program: seen while sleeping between two cycles of a slow rate.
     let asker = std::thread::spawn(|| {
@@ -78,7 +78,7 @@ fn signals_and_requests_stop_a_run_in_order() {
     }
 
     // A run told to leave signals alone does not touch them, but still obeys a request.
-    let quiet = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
+    let quiet = Schedule::every(Duration::from_millis(1)).handle_signals(false);
     let report = c.run(quiet.max_cycles(3), (), |_, _| Ok(())).unwrap();
     assert_eq!((report.stop, report.steps), (Stop::MaxCycles, 3));
     crom::shutdown("test");

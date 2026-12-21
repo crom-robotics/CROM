@@ -234,7 +234,7 @@ fn a_component_whose_cycles_are_held_is_yellow() {
         let mut input = worker.connect_in_dyn("/never", TEXT, Options::default()).unwrap();
         input.set_max_age(Some(Duration::from_millis(10)));
         // Held cycles do not run the step, so it cannot stop itself: a limited run.
-        let schedule = crom::Schedule::hz(100.0).unwrap().max_cycles(60).handle_signals(false);
+        let schedule = crom::Schedule::hz(100.0).max_cycles(60).handle_signals(false);
         worker.run(schedule, &mut input, |_, _| Ok(())).unwrap()
     });
     std::thread::sleep(Duration::from_millis(150));

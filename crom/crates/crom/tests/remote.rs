@@ -253,7 +253,7 @@ fn a_component_with_cycles_switches_between_two_cycles_never_inside_a_step() {
         let mut c = Component::builder("cycler").domain(domain).interfaces(interfaces()).build().unwrap();
         let mut input = c.connect_in::<Text>("/a").unwrap();
         let mut out = c.connect_out::<Text>("/echo").unwrap();
-        let schedule = Schedule::hz(200.0).unwrap().handle_signals(false);
+        let schedule = Schedule::hz(200.0).handle_signals(false);
         c.run(schedule, (&mut input, &mut out), |ctx, (input, out)| {
             // The topic and the value it gave stay the same through a whole step.
             let before = input.topic().to_string();
@@ -297,7 +297,7 @@ fn the_ports_of_an_activity_are_pointed_elsewhere_while_it_runs_never_inside_a_s
         let mut c = Component::builder("doer").domain(domain).interfaces(interfaces()).build().unwrap();
         let input = c.connect_in::<Text>("/a").unwrap();
         let out = c.connect_out::<Text>("/echo").unwrap();
-        let mut work = c.activity("work", Schedule::hz(200.0).unwrap().handle_signals(false)).unwrap();
+        let mut work = c.activity("work", Schedule::hz(200.0).handle_signals(false)).unwrap();
         work.step((input, out), move |ctx, (input, out)| {
             let before = input.topic().to_string();
             let value = input.get()?.cloned();
@@ -436,7 +436,7 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
         let mut c = Component::builder("pair").domain(domain).interfaces(interfaces()).build().unwrap();
         let mut one = c.connect_in::<Text>("/a1").unwrap();
         let mut two = c.connect_in::<Text>("/a2").unwrap();
-        let schedule = Schedule::hz(1000.0).unwrap().handle_signals(false);
+        let schedule = Schedule::hz(1000.0).handle_signals(false);
         c.run(schedule, (&mut one, &mut two), |ctx, (one, two)| {
             // Both on a, or both on b: never one of each.
             let pair = (one.topic().chars().nth(1), two.topic().chars().nth(1));

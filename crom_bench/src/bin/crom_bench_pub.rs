@@ -43,11 +43,7 @@ fn run() -> Result<(), String> {
     if !cpu.is_empty() {
         let cpu: usize = cpu.parse().map_err(|_| format!("--cpu: '{cpu}' is not a processor"))?;
         let cycles = (duration.as_secs_f64() * rate_hz).round() as u64;
-        let schedule = Schedule::hz(rate_hz)
-            .ok_or("--rate: not a rate of cycles")?
-            .cpu(cpu)
-            .max_cycles(cycles.max(1))
-            .handle_signals(false);
+        let schedule = Schedule::hz(rate_hz).cpu(cpu).max_cycles(cycles.max(1)).handle_signals(false);
         let report = match workload.kind {
             Kind::Image => {
                 let mut out = component.connect_out_with(&topic, options).map_err(err)?;

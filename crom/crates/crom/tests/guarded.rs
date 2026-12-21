@@ -51,7 +51,7 @@ impl Drop for TestDomain {
 }
 
 fn every(ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
 #[test]

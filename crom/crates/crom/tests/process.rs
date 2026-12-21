@@ -31,7 +31,7 @@ fn the_component_of_the_process_is_one_and_runs_its_activities() {
     assert_eq!(me.name(), crom::process::name());
     assert!(me.now().nanos() > 0);
     let steps = AtomicU64::new(0);
-    let mut tick = me.activity("tick", Schedule::every(Duration::from_millis(2)).unwrap()).unwrap();
+    let mut tick = me.activity("tick", Schedule::every(Duration::from_millis(2))).unwrap();
     tick.step((), |ctx, _: &mut ()| {
         if steps.fetch_add(1, Ordering::SeqCst) + 1 == 5 {
             ctx.stop();

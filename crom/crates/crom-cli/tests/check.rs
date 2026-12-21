@@ -959,7 +959,7 @@ fn program() {
         "lidar" => {
             let mut c = component("lidar");
             let mut scan = c.connect_out_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
-            c.run(Schedule::hz(10.0).unwrap().deadline(MS(20)), &mut scan, never).unwrap();
+            c.run(Schedule::hz(10.0).deadline(MS(20)), &mut scan, never).unwrap();
         }
         "controller" => {
             let mut c = component("controller");
@@ -968,12 +968,12 @@ fn program() {
             scan.set_max_age(Some(MS(age)));
             let ty = std::env::var("CROM_TEST_CMD_TYPE").unwrap_or_else(|_| "t/msg/Text".into());
             let mut cmd = c.connect_out_dyn("/cmd_vel", &ty, Options::default()).unwrap();
-            c.run(Schedule::hz(100.0).unwrap().deadline(MS(5)), (&mut scan, &mut cmd), never).unwrap();
+            c.run(Schedule::hz(100.0).deadline(MS(5)), (&mut scan, &mut cmd), never).unwrap();
         }
         "base" => {
             let mut c = component("base");
             let mut cmd = c.connect_in_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
-            c.run(Schedule::hz(50.0).unwrap(), &mut cmd, never).unwrap();
+            c.run(Schedule::hz(50.0), &mut cmd, never).unwrap();
         }
         other => panic!("no program {other}"),
     }

@@ -95,7 +95,7 @@ fn a_logger_keeps_warnings_and_worse_not_the_rest() {
 fn late_cycles_are_kept_with_their_component() {
     let dir = Dir::new("late").on();
     let c = component(&dir.0, "slow");
-    let schedule = Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_millis(2)).handle_signals(false);
     let mut cycle = Cycle::for_component(&c, schedule).unwrap();
     for _ in 0..5 {
         match cycle.begin(&mut ()).unwrap() {

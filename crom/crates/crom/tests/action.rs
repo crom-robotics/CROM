@@ -399,7 +399,7 @@ fn a_server_and_a_client_each_in_its_own_cycle() {
         std::thread::spawn(move || {
             let mut server = c.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
             let mut goals: Vec<(GoalId, i32, Vec<i32>)> = Vec::new();
-            let schedule = crom::Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
+            let schedule = crom::Schedule::every(Duration::from_millis(1)).handle_signals(false);
             c.run(schedule, &mut server, |ctx, server| {
                 while let Some((id, goal)) = server.take_goal()? {
                     if goal.order < 0 {
@@ -626,7 +626,7 @@ fn asking_for_a_goal_and_waiting_until_it_ends_all_in_one() {
             let mut server = c.serve_action::<Fibonacci>("/fibonacci").unwrap();
             server.accept_if(|goal| goal.order >= 0);
             let mut sequence = Vec::new();
-            let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+            let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false);
             c.run(schedule, &mut server, |ctx, server| {
                 if stop.load(Ordering::SeqCst) {
                     ctx.stop();
@@ -661,7 +661,7 @@ fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
     let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
     let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     let mut sequence = Vec::new();
-    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(60);
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false).max_cycles(60);
     let (mut news, mut ended) = (0, None);
     let report = client_side
         .run(schedule, &mut client, |ctx, client| {
@@ -1112,7 +1112,6 @@ fn servers_and_clients_of_actions_take_their_memory_before_a_real_time_cycle() {
     let t = TestDomain::new();
     let rt = || {
         Schedule::every(Duration::from_millis(2))
-            .unwrap()
             .handle_signals(false)
             .realtime(crom::Realtime::IfPermitted)
             .max_cycles(3)

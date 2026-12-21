@@ -1866,7 +1866,8 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     };
     let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
     let mut built = period
-        .and_then(Schedule::every)
+        .map(Schedule::every)
+        .filter(|every| every.validate().is_ok())
         .ok_or_else(|| argument("schedule: the period must be more than zero and at most a day"))?
         .handle_signals(signals == 1);
     match deadline_ns {
@@ -4294,7 +4295,8 @@ pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_
     guard(|| {
         // SAFETY: the header's contract: a writable `schedule`.
         let mut schedule = unsafe { out(schedule, "schedule") }?;
-        let built = Schedule::hz(hz).ok_or_else(|| {
+        let built = Schedule::hz(hz);
+        built.validate().map_err(|_| {
             argument(&format!("a schedule of {hz} Hz: a positive number of hertz, from one cycle a day to 1e9"))
         })?;
         schedule.put(schedule_with(built.period()));
@@ -4308,11 +4310,13 @@ pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom
     guard(|| {
         // SAFETY: the header's contract: a writable `schedule`.
         let mut schedule = unsafe { out(schedule, "schedule") }?;
-        let built = u64::try_from(period_ns)
+        let period = u64::try_from(period_ns)
             .ok()
-            .and_then(|ns| Schedule::every(Duration::from_nanos(ns)))
+            .map(|ns| Schedule::every(Duration::from_nanos(ns)))
+            .filter(|built| built.validate().is_ok())
+            .map(|built| built.period())
             .ok_or_else(|| argument("the period of a schedule must be more than zero and at most a day"))?;
-        schedule.put(schedule_with(built.period()));
+        schedule.put(schedule_with(period));
         Ok(())
     })
 }

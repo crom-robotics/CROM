@@ -64,7 +64,7 @@ fn text_out(c: &mut Component<MemorySource>, topic: &str) -> crom::DynOut {
 }
 
 fn hz(rate: f64) -> Schedule {
-    Schedule::hz(rate).unwrap()
+    Schedule::hz(rate)
 }
 
 fn never<P>(_: &crom::Ctx<'_>, _: &mut P) -> Result<(), crom::Error> {

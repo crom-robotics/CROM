@@ -48,7 +48,7 @@ fn a_forwarder_runs_on_the_processor_its_writer_is_tied_to() {
     let writer = std::thread::spawn(move || {
         let mut c = c;
         let mut out = c.connect_out::<Text>("/tied_out").unwrap();
-        let schedule = crom::Schedule::every(Duration::from_millis(10)).unwrap().cpu(cpu).handle_signals(false);
+        let schedule = crom::Schedule::every(Duration::from_millis(10)).cpu(cpu).handle_signals(false);
         c.run(schedule, &mut out, |ctx, out| {
             out.set(&Text(format!("tied {}", ctx.cycle())))?;
             if done.load(Ordering::Relaxed) {

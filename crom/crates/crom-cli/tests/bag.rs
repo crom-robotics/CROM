@@ -754,7 +754,7 @@ fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
     let seen = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         let watching = scope.spawn(|| {
-            let schedule = crom::Schedule::every(Duration::from_millis(4)).unwrap().handle_signals(false);
+            let schedule = crom::Schedule::every(Duration::from_millis(4)).handle_signals(false);
             let mut cycle = crom::Cycle::for_component(&watcher, schedule).unwrap();
             let mut state = jitter;
             loop {

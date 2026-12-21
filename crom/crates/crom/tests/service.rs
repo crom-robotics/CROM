@@ -249,7 +249,7 @@ fn a_step_does_not_wait_for_requests() {
     let t = TestDomain::new();
     let mut server_side = t.component("server");
     let mut server = server_side.serve::<Add>("/add").unwrap();
-    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(3);
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false).max_cycles(3);
     let mut refused = 0;
     server_side
         .run(schedule, &mut server, |_, server| {
@@ -420,7 +420,7 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
     let mut server = server_side.serve::<Add>("/add").unwrap();
     let mut client = client_side.client::<Add>("/add").unwrap();
     assert!(!crom::in_step());
-    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(40);
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false).max_cycles(40);
     let mut refused = Vec::new();
     let mut answers = Vec::new();
     let report = client_side
@@ -755,7 +755,7 @@ fn a_server_handed_to_the_cycles_moves_when_a_cycle_begins() {
     let _servers = Running::start(t.dir.clone(), |t, stop| {
         let mut c = t.component("cycled");
         let mut server = c.serve::<Add>("/add").unwrap();
-        let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+        let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false);
         let _ = c.run(schedule, &mut server, |ctx, server| {
             server.serve(add)?;
             if stop.load(Ordering::SeqCst) {

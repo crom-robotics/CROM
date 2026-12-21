@@ -76,7 +76,7 @@ pub fn builder() -> ComponentBuilder<ShareDirs> {
 ///
 /// ```no_run
 /// let me = crom::process::component()?;
-/// let every = crom::Schedule::every(std::time::Duration::from_millis(2)).expect("a period");
+/// let every = crom::Schedule::every(std::time::Duration::from_millis(2));
 /// let control = me.activity("control", every)?;
 /// # Ok::<(), crom::Error>(())
 /// ```

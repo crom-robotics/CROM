@@ -96,7 +96,7 @@ impl Drop for TestDomain {
 }
 
 fn every(ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
 // What a tool of ROS 2 does: clients of the services of a node.

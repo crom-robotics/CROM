@@ -157,7 +157,7 @@ fn the_cycles_of_a_component_do_not_allocate() {
     let mut input = c.connect_in::<Reading>("/reading").unwrap();
     let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     input.set_max_age(Some(Duration::from_secs(60)));
-    let schedule = Schedule::every(Duration::from_micros(200)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_micros(200)).handle_signals(false);
     let mut cycle = Cycle::for_component(&c, schedule).unwrap();
     let mut held = Cycle::for_component_as(&c, "held", schedule).unwrap();
     starving.set_max_age(Some(Duration::from_secs(60)));
@@ -207,7 +207,7 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
     let mut c = component(&dir, "node");
     let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     starving.set_max_age(Some(Duration::from_secs(60)));
-    let schedule = Schedule::every(Duration::from_millis(2)).unwrap().deadline(Duration::from_millis(1));
+    let schedule = Schedule::every(Duration::from_millis(2)).deadline(Duration::from_millis(1));
     let mut late = Cycle::for_component(&c, schedule.handle_signals(false)).unwrap();
     let mut held = Cycle::for_component_as(&c, "held", schedule.on_stale(Miss::Warn, 5).handle_signals(false)).unwrap();
     let step = |slow: bool, late: &mut Cycle, held: &mut Cycle, starving: &mut crom::In<Reading>| {

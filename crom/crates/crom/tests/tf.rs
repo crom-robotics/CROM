@@ -148,7 +148,7 @@ fn a_step_sees_one_tree_from_start_to_end() {
     let mut told = robot.tf_broadcaster().unwrap();
     let mut tf = planner.tf().unwrap();
     told.send("odom", "base", Time::from_nanos(1_000 * MS), Transform::from_translation(1.0, 0.0, 0.0)).unwrap();
-    let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false).max_cycles(3);
+    let schedule = Schedule::every(Duration::from_millis(1)).handle_signals(false).max_cycles(3);
     let mut seen = Vec::new();
     planner
         .run(schedule, &mut tf, |ctx, tf| {

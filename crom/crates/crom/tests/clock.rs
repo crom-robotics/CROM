@@ -79,7 +79,7 @@ impl Drop for TestDomain {
 }
 
 fn schedule(period_ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(period_ms)).unwrap().handle_signals(false)
+    Schedule::every(Duration::from_millis(period_ms)).handle_signals(false)
 }
 
 // Runs cycles until told to stop, and says the instant of each step.

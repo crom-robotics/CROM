@@ -106,7 +106,7 @@ impl Message for Text {
 }
 
 fn every(ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {

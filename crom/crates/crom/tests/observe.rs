@@ -74,7 +74,7 @@ fn a_component_is_seen_with_its_cycles_and_a_missing_one_says_so() {
     let mut c = t.component("pilot");
     let stopping = stop.clone();
     let pilot = std::thread::spawn(move || {
-        let _ = c.run(Schedule::hz(50.0).unwrap().handle_signals(false), (), |ctx, _| {
+        let _ = c.run(Schedule::hz(50.0).handle_signals(false), (), |ctx, _| {
             if stopping.load(Ordering::SeqCst) {
                 ctx.stop();
             }
@@ -101,7 +101,7 @@ fn a_topic_is_measured_without_subscribing() {
     let mut out = c.connect_out::<crom::msg::StdString>("/chatter").unwrap();
     let stopping = stop.clone();
     let talker = std::thread::spawn(move || {
-        let _ = c.run(Schedule::hz(100.0).unwrap().handle_signals(false), &mut out, |ctx, out| {
+        let _ = c.run(Schedule::hz(100.0).handle_signals(false), &mut out, |ctx, out| {
             out.set(&crom::msg::StdString::new(format!("hello {}", ctx.cycle())))?;
             if stopping.load(Ordering::SeqCst) {
                 ctx.stop();
@@ -140,7 +140,7 @@ fn other_components_are_asked_without_waiting() {
     let pilot = std::thread::spawn(move || {
         let limits = crom::ParamOptions::new().range(0.0, 2.0);
         let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
-        let _ = c.run(Schedule::hz(50.0).unwrap().handle_signals(false), (), |_, _| {
+        let _ = c.run(Schedule::hz(50.0).handle_signals(false), (), |_, _| {
             *seen.lock().unwrap() = *max_speed.get();
             Ok(())
         });
@@ -171,7 +171,7 @@ fn other_components_are_asked_without_waiting() {
     }
     // From a step: asked and looked at without waiting; waiting there is refused.
     let up = manager.transition("/pilot", Transition::Activate);
-    let refused = me.run(Schedule::hz(50.0).unwrap().handle_signals(false).max_cycles(1), (), |_, _| {
+    let refused = me.run(Schedule::hz(50.0).handle_signals(false).max_cycles(1), (), |_, _| {
         assert!(matches!(up.wait(Duration::from_secs(1)), Err(crom::Error::WouldBlock { .. })));
         let _ = up.outcome();
         Ok(())

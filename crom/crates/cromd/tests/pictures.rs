@@ -188,7 +188,7 @@ fn the_trace_of_another_machine_is_read_there_and_brought_here() {
     let b_domain = b.domain.clone();
     let runner = std::thread::spawn(move || {
         let mut ticker = Component::builder("ticker").domain(b_domain).interfaces(interfaces()).build().unwrap();
-        let schedule = crom::Schedule::every(Duration::from_millis(10)).unwrap().max_cycles(150);
+        let schedule = crom::Schedule::every(Duration::from_millis(10)).max_cycles(150);
         ticker.run(schedule, (), |_, ()| Ok(())).unwrap();
     });
     std::thread::sleep(Duration::from_millis(300));

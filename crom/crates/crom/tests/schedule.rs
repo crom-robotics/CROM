@@ -59,7 +59,7 @@ fn ms(n: u64) -> Duration {
 }
 
 fn every(n: u64) -> Schedule {
-    Schedule::every(ms(n)).unwrap().handle_signals(false)
+    Schedule::every(ms(n)).handle_signals(false)
 }
 
 fn now() -> u64 {

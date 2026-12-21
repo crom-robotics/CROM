@@ -184,11 +184,11 @@ fn steps_of_a_component_take_longer_and_a_transition_from_outside_is_refused() {
     let t = TestDomain::new();
     t.fault("/slowpoke", Kind::Slow(Duration::from_millis(30)), 0, None);
     let mut c = t.component("slowpoke");
-    let report = c.run(Schedule::hz(20.0).unwrap().max_cycles(5), (), |_, _| Ok(())).unwrap();
+    let report = c.run(Schedule::hz(20.0).max_cycles(5), (), |_, _| Ok(())).unwrap();
     assert!(report.max_step >= Duration::from_millis(30), "{:?}", report.max_step);
     // Another component is not touched.
     let mut other = t.component("quick");
-    let report = other.run(Schedule::hz(20.0).unwrap().max_cycles(5), (), |_, _| Ok(())).unwrap();
+    let report = other.run(Schedule::hz(20.0).max_cycles(5), (), |_, _| Ok(())).unwrap();
     assert!(report.max_step < Duration::from_millis(20), "{:?}", report.max_step);
 
     // Asked from outside, the transition is refused; the component stays where it was.
@@ -208,7 +208,7 @@ fn steps_of_a_component_take_longer_and_a_transition_from_outside_is_refused() {
         let shut = crom::manage::transition(&domain, "/picky", Transition::Shutdown, Duration::from_secs(5));
         (refused, shut)
     });
-    let _ = picky.run(Schedule::hz(50.0).unwrap(), (), |_, _| Ok(()));
+    let _ = picky.run(Schedule::hz(50.0), (), |_, _| Ok(()));
     let (refused, shut) = asker.join().unwrap();
     assert!(matches!(refused, Err(crom::manage::Refused::Failed(_, _, Transition::Deactivate))), "{refused:?}");
     assert!(shut.is_ok(), "shutdown is not refused: {shut:?}");
@@ -221,10 +221,7 @@ fn a_step_that_stalls_is_seen_stuck() {
     let mut c = t.component("stuck");
     let domain = t.domain();
     std::thread::spawn(move || {
-        let _ =
-            c.run(Schedule::hz(10.0).unwrap().on_stuck(Duration::from_millis(300), crom::Stuck::Warn), (), |_, _| {
-                Ok(())
-            });
+        let _ = c.run(Schedule::hz(10.0).on_stuck(Duration::from_millis(300), crom::Stuck::Warn), (), |_, _| Ok(()));
     });
     // What watches the steps says it stuck (D-104), in the status of the component.
     let start = Instant::now();

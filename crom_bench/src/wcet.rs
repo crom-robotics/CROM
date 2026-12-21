@@ -104,10 +104,8 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
         Vec::with_capacity(if i < 9 || boxed { many } else { 0 })
     });
     let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-    let schedule = Schedule::hz(1000.0)
-        .ok_or_else(|| crom::Error::Io(std::io::Error::other("1000 Hz is a valid rate")))?
-        .max_cycles(cycles)
-        .realtime(if realtime { Realtime::IfPermitted } else { Realtime::Off });
+    let schedule =
+        Schedule::hz(1000.0).max_cycles(cycles).realtime(if realtime { Realtime::IfPermitted } else { Realtime::Off });
     let report = component.run(schedule, (), |ctx, ()| {
         times[4].push(ns(ctx.late()));
         let at = Instant::now();

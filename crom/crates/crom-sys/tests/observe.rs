@@ -53,7 +53,7 @@ impl TestDir {
             let limits = crom::ParamOptions::new().range(0.0, 2.0);
             let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
             let mut out = c.connect_out::<crom::msg::StdString>("/speed").unwrap();
-            let _ = c.run(crom::Schedule::hz(50.0).unwrap().handle_signals(false), &mut out, |ctx, out| {
+            let _ = c.run(crom::Schedule::hz(50.0).handle_signals(false), &mut out, |ctx, out| {
                 *speed.lock().unwrap() = *max_speed.get();
                 out.set(&crom::msg::StdString::new("go"))?;
                 if stop.load(Ordering::SeqCst) {

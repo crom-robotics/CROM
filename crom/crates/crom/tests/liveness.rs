@@ -74,7 +74,7 @@ fn seen_gone_after(writer: &mut Writer) -> Duration {
     let start = Instant::now();
     let mut killed: Option<Instant> = None;
     let mut gone = None;
-    c.run(Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false), &mut input, |ctx, input| {
+    c.run(Schedule::every(Duration::from_millis(2)).handle_signals(false), &mut input, |ctx, input| {
         assert!(start.elapsed() < Duration::from_secs(20), "never seen gone");
         let writers = input.writers();
         match killed {

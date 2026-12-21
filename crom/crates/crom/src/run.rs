@@ -381,6 +381,50 @@ pub struct Schedule {
     stale: Option<(Miss, u32)>,
     // What to do when the daemon of the domain is gone for this long (Aud-9).
     daemon_lost: (Miss, Duration),
+    // A rate that cannot be: said when the cycles are made (D-136).
+    wrong_rate: Option<WrongRate>,
+}
+
+// A rate given that cannot be, kept to be said by [`Schedule::validate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WrongRate {
+    // The bits of the hertz given (an `f64` is not `Eq`).
+    Hz(u64),
+    Every(Duration),
+}
+
+impl WrongRate {
+    fn text(self) -> String {
+        match self {
+            WrongRate::Hz(bits) => format!(
+                "hz: {} makes no sense: a positive number of cycles per second, from one a day to 1e9",
+                f64::from_bits(bits)
+            ),
+            WrongRate::Every(period) => {
+                format!("every: {} makes no sense: more than zero and at most a day", DurationText(period))
+            }
+        }
+    }
+}
+
+/// The period of `hz` cycles per second, or why there is none (at least a nanosecond, at
+/// most a day).
+pub(crate) fn period_of_hz(hz: f64) -> Result<Duration, String> {
+    let period = 1.0 / hz;
+    if hz.is_finite() && hz > 0.0 && (1e-9..=86_400.0).contains(&period) {
+        Ok(Duration::from_secs_f64(period))
+    } else {
+        Err(WrongRate::Hz(hz.to_bits()).text())
+    }
+}
+
+/// `period` if cycles can run every `period`, or why not.
+pub(crate) fn period_of(period: Duration) -> Result<Duration, String> {
+    if period.is_zero() || period > Duration::from_secs(86_400) {
+        Err(WrongRate::Every(period).text())
+    } else {
+        Ok(period)
+    }
 }
 
 /// How long the daemon may be silent before the cycles say it is gone, unless the schedule
@@ -421,17 +465,13 @@ const IDLE_AT_LEAST: Duration = Duration::from_secs(1);
 pub const MAX_MISS_WINDOW: u32 = 64;
 
 impl Schedule {
-    /// `hz` cycles per second. `None` unless `hz` is a positive number whose period can
-    /// be represented (at least one nanosecond, at most a day).
-    pub fn hz(hz: f64) -> Option<Self> {
-        if !(hz.is_finite() && hz > 0.0) {
-            return None;
+    /// `hz` cycles per second. A number that cannot be (not positive, or a period shorter
+    /// than a nanosecond or longer than a day) is said when the cycles are made.
+    pub fn hz(hz: f64) -> Self {
+        match period_of_hz(hz) {
+            Ok(period) => Self::every(period),
+            Err(_) => Schedule { wrong_rate: Some(WrongRate::Hz(hz.to_bits())), ..Self::every(Duration::from_secs(1)) },
         }
-        let period = 1.0 / hz;
-        if !(1e-9..=86_400.0).contains(&period) {
-            return None;
-        }
-        Self::every(Duration::from_secs_f64(period))
     }
 
     /// Whether the cycles can run like this: the checks of [`Cycle::new`], for whoever
@@ -439,6 +479,9 @@ impl Schedule {
     pub fn validate(&self) -> Result<(), Error> {
         let (_, after, within) = self.miss;
         let wrong = |reason: String| Error::Cycle { name: "the cycles".into(), reason };
+        if let Some(rate) = self.wrong_rate {
+            return Err(wrong(rate.text()));
+        }
         if !(1..=MAX_MISS_WINDOW).contains(&within) || !(1..=within).contains(&after) {
             return Err(wrong(format!(
                 "on_miss: {after} misses in {within} cycles makes no sense: from 1 to {MAX_MISS_WINDOW} cycles, and at \
@@ -473,12 +516,11 @@ impl Schedule {
         Ok(())
     }
 
-    /// One cycle every `period`. `None` for a period of zero or longer than a day.
-    pub fn every(period: Duration) -> Option<Self> {
-        if period.is_zero() || period > Duration::from_secs(86_400) {
-            return None;
-        }
-        Some(Schedule {
+    /// One cycle every `period`. A period of zero or longer than a day is said when the
+    /// cycles are made.
+    pub fn every(period: Duration) -> Self {
+        let wrong_rate = period_of(period).err().map(|_| WrongRate::Every(period));
+        Schedule {
             period,
             deadline: None,
             max_cycles: None,
@@ -494,7 +536,8 @@ impl Schedule {
             miss: (Miss::Warn, 1, 1),
             stale: None,
             daemon_lost: (Miss::Warn, DAEMON_LOST_AFTER),
-        })
+            wrong_rate,
+        }
     }
 
     /// How long a cycle may take, counted from the moment it had to start, before it
@@ -885,7 +928,7 @@ pub enum Begin {
 /// # use crom::{Begin, Cycle, Schedule, DynIn};
 /// # fn main() -> Result<(), crom::Error> {
 /// # let mut scan: DynIn = todo!();
-/// let mut cycle = Cycle::new(Schedule::hz(100.0).expect("a valid rate"))?;
+/// let mut cycle = Cycle::new(Schedule::hz(100.0))?;
 /// loop {
 ///     match cycle.begin(&mut &mut scan)? {
 ///         Begin::Step(_tick) => {
@@ -2615,13 +2658,13 @@ impl StageSetup {
     /// sequence: in the first cycle at or after each of its own instants, without drift.
     /// It cannot be more often than the sequence; [`Sequence::run`] says so.
     pub fn hz(&mut self, hz: f64) -> &mut Self {
-        self.period = Some(Schedule::hz(hz).map(|schedule| schedule.period).ok_or(hz));
+        self.period = Some(period_of_hz(hz).map_err(|_| hz));
         self
     }
 
     /// Like [`StageSetup::hz`], by the time between two of its cycles.
     pub fn every(&mut self, period: Duration) -> &mut Self {
-        self.period = Some(Schedule::every(period).map(|schedule| schedule.period).ok_or(period.as_secs_f64()));
+        self.period = Some(period_of(period).map_err(|_| period.as_secs_f64()));
         self
     }
 
@@ -2652,7 +2695,7 @@ pub(crate) type MakeSendStage<'a> =
 /// sequence.add(&sensor, &mut reading_out, |_, out| out.set(&read()).map(|_| ()))?;
 /// sequence.add(&filter, (&mut reading_in, &mut filtered_out), |_, (input, out)| { ... })?;
 /// sequence.add(&control, (&mut filtered_in, &mut command), |_, (input, out)| { ... })?;
-/// let report = sequence.run(Schedule::hz(100.0).unwrap())?;
+/// let report = sequence.run(Schedule::hz(100.0))?;
 /// ```
 ///
 /// Each cycle runs the step of every component in the order they were added, in one
@@ -2898,7 +2941,7 @@ impl<S: Source> Component<S> {
     /// # let mut scan: DynIn = todo!();
     /// # let mut cmd: DynOut = todo!();
     /// scan.set_max_age(Some(std::time::Duration::from_millis(150)));
-    /// let schedule = Schedule::hz(100.0).expect("a valid rate");
+    /// let schedule = Schedule::hz(100.0);
     /// component.run(schedule, (&mut scan, &mut cmd), |_ctx, (scan, cmd)| {
     ///     if let Some(reading) = scan.get()? {
     ///         cmd.set(reading)?;
@@ -2975,8 +3018,8 @@ impl<S: Source> Component<S> {
     ///
     /// ```ignore
     /// std::thread::scope(|threads| {
-    ///     threads.spawn(|| component.run_as("fast", Schedule::hz(500.0).unwrap(), &mut imu, |ctx, imu| { ... }));
-    ///     component.run(Schedule::hz(10.0).unwrap(), &mut map, |ctx, map| { ... })
+    ///     threads.spawn(|| component.run_as("fast", Schedule::hz(500.0), &mut imu, |ctx, imu| { ... }));
+    ///     component.run(Schedule::hz(10.0), &mut map, |ctx, map| { ... })
     /// })?;
     /// ```
     ///

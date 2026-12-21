@@ -88,19 +88,27 @@ fn text(s: &str) -> Text {
 
 // Signals are left alone here: the tests of this file run in parallel in one process.
 fn every(ms: u64) -> Schedule {
-    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
 #[test]
 fn schedules_that_make_no_sense_are_refused() {
+    // Said when the cycles are made, with what makes no sense (D-136).
+    let refused = |schedule: Schedule, why: &str| match crom::Cycle::new(schedule.handle_signals(false)) {
+        Err(Error::Cycle { reason, .. }) => assert!(reason.contains(why), "{reason}"),
+        other => panic!("{why}: {other:?}"),
+    };
     for hz in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12, 1e-9] {
-        assert!(Schedule::hz(hz).is_none(), "{hz} Hz was accepted");
+        assert!(Schedule::hz(hz).validate().is_err(), "{hz} Hz was accepted");
+        refused(Schedule::hz(hz), "hz: ");
     }
-    assert!(Schedule::every(Duration::ZERO).is_none());
-    assert!(Schedule::every(Duration::from_secs(86_401)).is_none());
-    assert_eq!(Schedule::hz(100.0).unwrap().period(), Duration::from_millis(10));
-    assert_eq!(Schedule::hz(1e9).unwrap().period(), Duration::from_nanos(1));
-    assert_eq!(Schedule::every(Duration::from_secs(86_400)).unwrap().period(), Duration::from_secs(86_400));
+    refused(Schedule::every(Duration::ZERO), "every: 0");
+    refused(Schedule::every(Duration::from_secs(86_401)), "at most a day");
+    // What comes after it does not hide it.
+    refused(Schedule::hz(0.0).max_cycles(3).deadline(Duration::from_millis(1)), "hz: 0");
+    assert_eq!(Schedule::hz(100.0).period(), Duration::from_millis(10));
+    assert_eq!(Schedule::hz(1e9).period(), Duration::from_nanos(1));
+    assert_eq!(Schedule::every(Duration::from_secs(86_400)).period(), Duration::from_secs(86_400));
 }
 
 #[test]

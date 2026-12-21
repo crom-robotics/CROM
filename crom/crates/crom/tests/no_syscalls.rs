@@ -360,7 +360,7 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     input.set_max_age(Some(Duration::from_secs(60)));
     starving.set_max_age(Some(Duration::from_secs(60)));
-    let schedule = Schedule::every(Duration::from_micros(500)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_micros(500)).handle_signals(false);
     until_watched(&dir);
     let (steps, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
@@ -416,7 +416,7 @@ fn without_the_daemon_a_step_still_makes_no_system_calls() {
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
     let mut input = c.connect_in::<Reading>("/reading").unwrap();
-    let schedule = Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_millis(2)).handle_signals(false);
     let (steps, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
         // Long enough for the writers to be looked at again between cycles.
@@ -481,7 +481,7 @@ fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
     let mut log = c.logger();
     log.set_console(false);
     let mut input = c.connect_in::<Reading>("/nobody").unwrap();
-    let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_millis(1)).handle_signals(false);
     // Nobody writes here: /rosout is not installed in this test, so the warnings go only to the box.
     assert!(!log.publishes());
     let ring = crom_shm::blackbox::BoxRing::open(std::path::Path::new(&dir), 0).unwrap();
@@ -554,7 +554,7 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     Reading { count: 0, value: 9.0 }.encode(&mut encoded).unwrap();
     // A writer maps its readers on its first loan: one that publishes nothing, here.
     assert!(unchecked.set_with(|_| Err(MessageError("not yet".into()))).is_err());
-    let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
+    let schedule = Schedule::every(Duration::from_millis(1)).handle_signals(false);
     let (counted, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
         let mut counted = 0u64;

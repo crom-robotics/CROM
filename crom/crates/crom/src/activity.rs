@@ -381,10 +381,7 @@ pub fn run_all<S: Source>(
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    let schedule = Schedule::every(DRIVE_PERIOD)
-        .ok_or_else(|| Error::Argument("the period of the driver is not one".into()))?
-        .managed(true)
-        .start_in(start);
+    let schedule = Schedule::every(DRIVE_PERIOD).managed(true).start_in(start);
     Cycle::for_component(component, schedule)
 }
 

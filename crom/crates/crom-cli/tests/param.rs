@@ -127,7 +127,7 @@ fn the_parameters_of_running_components_are_listed_read_changed_and_described() 
             let _gains = robot.param("controller.gains", vec![1.0, 0.5]).unwrap();
             let _label = robot.param("label", String::from("Cruising")).unwrap();
             let _joints = arm.param("joints", 6i64).unwrap();
-            let schedule = Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+            let schedule = Schedule::every(Duration::from_millis(2)).handle_signals(false);
             let mut seen = Vec::new();
             robot
                 .run(schedule, (), |ctx, _| {

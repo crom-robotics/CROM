@@ -223,7 +223,7 @@ let mut scan = component.connect_in::<LaserScan>("/scan")?;
 let mut cmd = component.connect_out::<Twist>("/cmd_vel")?;
 scan.set_max_age(Some(Duration::from_millis(150)));
 
-let schedule = Schedule::hz(100.0).expect("a valid rate");
+let schedule = Schedule::hz(100.0);
 let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
     let reading = scan.get()?.expect("the contract says there is one");
     cmd.set(&compute(reading, ctx.now()))?;
@@ -242,7 +242,10 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
 - **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
   or the step does not run in that cycle: the cycle is *held* and counted. The step needs
   no check of its own, and cannot forget it.
-- **A fixed schedule.** The first cycle starts at once and the next ones at fixed instants,
+- **A fixed schedule.** `Schedule::hz(f)` and `Schedule::every(period)` give a schedule
+  directly; a rate that makes no sense (not positive, or a period shorter than a nanosecond
+  or longer than a day) is said by `run`, as is anything else of the schedule that cannot be.
+  The first cycle starts at once and the next ones at fixed instants,
   without drift. A cycle that takes longer than its period makes the ones it ran over be
   skipped, not replayed in a burst, and the schedule keeps its phase.
 - **Monitors.** `Schedule::deadline(d)` says how long a cycle may take (by default, the
@@ -352,7 +355,7 @@ let mut sequence = crom::Sequence::new();
 sequence.add(&sensor, &mut raw, |ctx, raw| raw.set(&read(ctx)).map(|_| ()))?;
 sequence.add(&filter, (&mut raw_in, &mut filtered), |_, (raw_in, filtered)| { /* ... */ Ok(()) })?;
 sequence.add(&controller, (&mut filtered_in, &mut command), |_, (input, command)| { /* ... */ Ok(()) })?;
-let report = sequence.run(Schedule::hz(100.0).expect("a valid rate"))?;
+let report = sequence.run(Schedule::hz(100.0))?;
 ```
 
 Every cycle runs the step of each component in the order they were added, in one thread.
@@ -401,9 +404,9 @@ and one main cycle. `two_rates.rs` in `crom_examples` is a complete program.
 ### Activities: threads CROM makes
 
 ```rust
-let mut control = base.activity("control", Schedule::every(ms(2))?.deadline(us(500)).realtime(Realtime::Required))?;
+let mut control = base.activity("control", Schedule::every(ms(2)).deadline(us(500)).realtime(Realtime::Required))?;
 control.step((encoders, motors), |ctx, (encoders, motors)| { /* ... */ Ok(()) })?;
-let mut plan = base.activity("plan", Schedule::hz(10.0).unwrap())?;
+let mut plan = base.activity("plan", Schedule::hz(10.0))?;
 plan.step(cmd_vel, |ctx, cmd_vel| { /* ... */ Ok(()) })?;
 let reports = crom::run(&base, vec![control, plan])?;  // or crom::run_managed(&base, start, on_transition, ...)
 ```
@@ -427,7 +430,7 @@ it), for a program that only wants activities. Its activities run with `crom::ru
 ### Loops: sequences in threads CROM makes
 
 ```rust
-let mut rt = crom::Loop::new("rt", Schedule::hz(200.0).unwrap().realtime(Realtime::IfPermitted));
+let mut rt = crom::Loop::new("rt", Schedule::hz(200.0).realtime(Realtime::IfPermitted));
 rt.add(&localizer, odom, |ctx, odom| predict(ctx, odom))?;
 rt.add(&controller, (pose, cmd), |ctx, (pose, cmd)| follow(ctx, pose, cmd))?.hz(100.0);
 let reports = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![rt])?;

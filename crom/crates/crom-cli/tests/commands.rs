@@ -275,7 +275,7 @@ fn completion_offers_what_the_domain_has_now() {
         let (mut robot, stop) = (Component::builder("robot").domain(domain).build().unwrap(), stop.clone());
         std::thread::spawn(move || {
             let _speed = robot.param("max_speed", 1.0).unwrap();
-            let schedule = crom::Schedule::every(std::time::Duration::from_millis(2)).unwrap().handle_signals(false);
+            let schedule = crom::Schedule::every(std::time::Duration::from_millis(2)).handle_signals(false);
             robot
                 .run(schedule, (), |ctx, _| {
                     if stop.load(Ordering::SeqCst) {

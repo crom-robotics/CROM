@@ -583,7 +583,7 @@ fn victim_component_entry() {
     let mut input = c.connect_in::<Text>("/shared").unwrap();
     // Bounded even if the parent forgets about us. It runs cycles, so it also says what
     // they are doing in a file of its own.
-    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().max_cycles(15_000).handle_signals(false);
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).max_cycles(15_000).handle_signals(false);
     c.run(schedule, (&mut out, &mut input), |ctx, (out, input)| {
         out.set(&Text(format!("alive {}", ctx.cycle())))?;
         // Holding the value keeps a buffer of /shared pinned.
@@ -1757,7 +1757,7 @@ fn driving_gazebo_the_cycles_run_at_their_instants_and_the_world_waits_for_them(
     let steps: Arc<Mutex<Vec<(i64, i64, i64)>>> = Arc::default();
     let (seen, time) = (steps.clone(), world.time.clone());
     let controller = std::thread::spawn(move || {
-        let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0).unwrap()).unwrap();
+        let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0)).unwrap();
         loop {
             match cycle.begin(&mut ()).unwrap() {
                 Begin::Step(tick) => {
@@ -1867,7 +1867,7 @@ fn driving_gazebo_what_the_world_publishes_at_an_instant_is_there_for_the_cycles
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     clock_said(&f, "drives gazebo world 'default' in lockstep");
     // At 20 Hz for 2 s of the world: what scan it sees at each instant.
-    let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0).unwrap()).unwrap();
+    let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0)).unwrap();
     let mut seen = Vec::new();
     while seen.len() < 60 {
         if let Begin::Step(tick) = cycle.begin(&mut ()).unwrap() {
@@ -1900,7 +1900,7 @@ fn runner(f: &Fixture, name: &str, speed: Arc<Mutex<f64>>) -> std::thread::JoinH
     std::thread::spawn(move || {
         let limits = crom::ParamOptions::new().range(0.0, 2.0);
         let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
-        let _ = c.run(crom::Schedule::hz(50.0).unwrap(), (), |_, _| {
+        let _ = c.run(crom::Schedule::hz(50.0), (), |_, _| {
             *speed.lock().unwrap() = *max_speed.get();
             Ok(())
         });
@@ -2029,7 +2029,7 @@ fn a_step_is_told_once_that_another_mode_was_reached() {
     let mut c = Component::builder("pilot").domain(domain.clone()).build().unwrap();
     let seen = told.clone();
     let pilot = std::thread::spawn(move || {
-        let _ = c.run(crom::Schedule::hz(100.0).unwrap(), (), |ctx, _| {
+        let _ = c.run(crom::Schedule::hz(100.0), (), |ctx, _| {
             if ctx.mode_changed() {
                 seen.lock().unwrap().push(ctx.cycle());
             }
@@ -2200,7 +2200,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
         let mut manager = manager;
         let modes = modes.on(&crom::remote::machine_label(None));
         let mut longest = Duration::ZERO;
-        let _ = manager.run(crom::Schedule::hz(100.0).unwrap(), (), |ctx, _| {
+        let _ = manager.run(crom::Schedule::hz(100.0), (), |ctx, _| {
             let began = Instant::now();
             let mut asked = asked.lock().unwrap();
             if asked.is_none() {
@@ -2255,7 +2255,7 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     let on = publishing.clone();
     let lidar = std::thread::spawn(move || {
         let mut scan = lidar.connect_out::<crom::msg::StdString>("/scan").unwrap();
-        let _ = lidar.run(crom::Schedule::hz(50.0).unwrap(), &mut scan, |_, scan| {
+        let _ = lidar.run(crom::Schedule::hz(50.0), &mut scan, |_, scan| {
             if on.load(Ordering::SeqCst) {
                 scan.set(&crom::msg::StdString::new("scan"))?;
             }
@@ -2265,7 +2265,7 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     // One that refuses to be activated.
     let mut picky = installed("picky");
     let picky = std::thread::spawn(move || {
-        let schedule = crom::Schedule::hz(50.0).unwrap().start_in(crom::State::Inactive).managed(true);
+        let schedule = crom::Schedule::hz(50.0).start_in(crom::State::Inactive).managed(true);
         let _ = picky.run_managed(schedule, (), |event, _| match event {
             crom::Event::Transition(crom::Transition::Activate) => {
                 Err(crom::Error::Io(std::io::Error::other("not today")))
@@ -2339,7 +2339,7 @@ fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     // A component whose step takes 1 s: a transition asked of it waits for the step to end.
     let mut slow = Component::builder("slow").domain(domain.clone()).build().unwrap();
     let slow = std::thread::spawn(move || {
-        let _ = slow.run(crom::Schedule::hz(1.0).unwrap(), (), |_, _| {
+        let _ = slow.run(crom::Schedule::hz(1.0), (), |_, _| {
             std::thread::sleep(Duration::from_millis(1000));
             Ok(())
         });
@@ -2587,7 +2587,6 @@ fn faller(f: &Fixture, name: &str, falls: Arc<std::sync::atomic::AtomicU32>) -> 
     let mut c = Component::builder(name).domain(Domain::with_dir(DOMAIN, &f.dir).unwrap()).build().unwrap();
     std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(100.0)
-            .unwrap()
             .deadline(Duration::from_millis(5))
             .on_miss(crom::Miss::Fault, 1, 1)
             .handle_signals(false);
@@ -2715,7 +2714,6 @@ fn restart_worker_entry() {
     let Ok(dir) = std::env::var("CROMD_TEST_RESTART_DIR") else { return };
     let mut c = Component::builder("worker").domain(Domain::with_dir(DOMAIN, &dir).unwrap()).build().unwrap();
     let schedule = crom::Schedule::hz(100.0)
-        .unwrap()
         .start_in(crom::State::Inactive)
         .managed(true)
         .max_cycles(60_000)
