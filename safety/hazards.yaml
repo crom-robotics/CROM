@@ -1,0 +1,9 @@
+# Hazards (H-n) and unsafe control actions (UCA-n) of CROM itself (D-137).
+#
+# H-n:
+#   text: "what can harm, at the level of the robot"
+# UCA-n:
+#   text: "a control action of the middleware that leads to a hazard"
+#   hazards: [H-1]
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.

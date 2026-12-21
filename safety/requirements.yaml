@@ -1,0 +1,13 @@
+# Safety requirements (SR-n) of the safety core (D-137).
+#
+# SR-n:
+#   text: "what CROM guarantees"
+#   controls: [UCA-1, FM-3]   # what it controls: hazards, unsafe control actions, failure modes
+#   from: [D-6]               # optional: the decisions it comes from
+#   code: ["crom/crates/crom/src/io.rs#writers"]   # files from the repository root, # function
+#   analysis: "why it holds"  # optional: when a test cannot show it
+#
+# A test that verifies a requirement says so on a line above it: `// Verifies SR-1.`
+# (`# Verifies SR-1, SR-2.` in Python). Every requirement needs such a test or an analysis.
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.

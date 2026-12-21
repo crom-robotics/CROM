@@ -1,0 +1,10 @@
+# Failure modes (FM-n) of the safety core, module by module (D-137).
+#
+# FM-n:
+#   module: "crom-shm/reader"
+#   failure: "how it fails"
+#   effect: "what a component sees then"
+#   detection: "how it is found out, and how soon"
+#   hazards: [H-1, UCA-2]     # optional: what it can lead to
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.

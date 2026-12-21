@@ -1,0 +1,7 @@
+# Assumptions of use (AoU-n): what the integrator must make true (D-137).
+#
+# AoU-n:
+#   text: "what the integrator must do or ensure"
+#   controls: [H-2, FM-7]     # optional: what it controls
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.

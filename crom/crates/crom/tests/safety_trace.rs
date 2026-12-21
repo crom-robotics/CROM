@@ -1,0 +1,614 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The safety evidence of CROM (D-137): the hazards, unsafe control actions, failure modes,
+//! requirements and assumptions of use in `safety/`, the tests that say which requirement
+//! they verify, and `docs/safety-analysis.md`, written from all of them. Nothing is left
+//! uncovered, nothing cited is missing, and the document says what the data says.
+
+use crom_core::yaml::{self, Node};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+// The files of `safety/`, the kinds each one holds and the fields of each kind
+// (required, optional).
+const FILES: [(&str, &[&str]); 4] = [
+    ("hazards.yaml", &["H", "UCA"]),
+    ("fmea.yaml", &["FM"]),
+    ("requirements.yaml", &["SR"]),
+    ("assumptions.yaml", &["AoU"]),
+];
+
+fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match kind {
+        "H" => (&["text"], &[]),
+        "UCA" => (&["text", "hazards"], &[]),
+        "FM" => (&["module", "failure", "effect", "detection"], &["hazards"]),
+        "SR" => (&["text", "controls", "code"], &["from", "analysis"]),
+        "AoU" => (&["text"], &["controls"]),
+        _ => unreachable!("{kind}"),
+    }
+}
+
+// What each list field may cite.
+fn may_cite(kind: &str, field: &str) -> &'static [&'static str] {
+    match (kind, field) {
+        ("UCA", "hazards") => &["H"],
+        ("FM", "hazards") => &["H", "UCA"],
+        ("SR" | "AoU", "controls") => &["H", "UCA", "FM"],
+        _ => &[],
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Value {
+    Text(String),
+    List(Vec<String>),
+}
+
+#[derive(Debug)]
+struct Item {
+    kind: &'static str,
+    fields: BTreeMap<String, Value>,
+}
+
+impl Item {
+    fn text(&self, field: &str) -> &str {
+        match self.fields.get(field) {
+            Some(Value::Text(t)) => t,
+            _ => "",
+        }
+    }
+
+    fn list(&self, field: &str) -> &[String] {
+        match self.fields.get(field) {
+            Some(Value::List(l)) => l,
+            _ => &[],
+        }
+    }
+}
+
+// A test that says it verifies requirements: where it is and its name.
+#[derive(Debug, Clone, PartialEq)]
+struct Tag {
+    file: String,
+    line: usize,
+    test: String,
+    ids: Vec<String>,
+}
+
+// Everything, by identifier (in their numeric order), and the tests that verify.
+#[derive(Debug, Default)]
+struct Evidence {
+    items: BTreeMap<(String, u32), Item>,
+    tags: Vec<Tag>,
+}
+
+// `SR-12` as ("SR", 12), if it is an identifier of a kind in `kinds`.
+fn id_of<'k>(text: &str, kinds: &[&'k str]) -> Option<(&'k str, u32)> {
+    let (prefix, number) = text.split_once('-')?;
+    let kind = kinds.iter().find(|k| **k == prefix)?;
+    let n: u32 = number.parse().ok().filter(|n| *n > 0 && !number.starts_with('0'))?;
+    Some((kind, n))
+}
+
+fn id_text(key: &(String, u32)) -> String {
+    format!("{}-{}", key.0, key.1)
+}
+
+impl Evidence {
+    // Reads one file of `safety/` into the evidence.
+    fn read(&mut self, file: &str, kinds: &'static [&'static str], text: &str) -> Result<(), String> {
+        let root = yaml::parse(text).map_err(|e| format!("{file}: {e}"))?;
+        let Node::Map(entries) = root else { return Err(format!("{file}: expected names, not a list")) };
+        for (key, node) in entries {
+            let Some((kind, n)) = id_of(&key, kinds) else {
+                return Err(format!("{file}: '{key}' is not an identifier this file holds ({})", kinds.join(", ")));
+            };
+            let Node::Map(given) = node else { return Err(format!("{file}: {key} has no fields")) };
+            let (required, optional) = fields(kind);
+            let mut item = Item { kind, fields: BTreeMap::new() };
+            for (name, value) in given {
+                if !required.contains(&name.as_str()) && !optional.contains(&name.as_str()) {
+                    return Err(format!("{file}: {key} has a field '{name}' that a {kind} does not have"));
+                }
+                let value = match value {
+                    Node::Scalar(t) => Value::Text(yaml::unquoted(&t).trim().to_string()),
+                    Node::List(l) => Value::List(l.iter().map(|i| yaml::unquoted(i).trim().to_string()).collect()),
+                    Node::Map(_) => return Err(format!("{file}: {key}.{name} cannot hold names")),
+                };
+                let is_list = !may_cite(kind, &name).is_empty() || name == "from" || name == "code";
+                match (&value, is_list) {
+                    (Value::Text(t), false) if !t.is_empty() => {}
+                    (Value::List(l), true) if !l.is_empty() && l.iter().all(|i| !i.is_empty()) => {}
+                    (_, true) => return Err(format!("{file}: {key}.{name} must be a list, not empty")),
+                    (_, false) => return Err(format!("{file}: {key}.{name} must be a text, not empty")),
+                }
+                item.fields.insert(name, value);
+            }
+            if let Some(missing) = required.iter().find(|f| !item.fields.contains_key(**f)) {
+                return Err(format!("{file}: {key} has no '{missing}'"));
+            }
+            self.items.insert((kind.to_string(), n), item);
+        }
+        Ok(())
+    }
+
+    fn has(&self, id: &str, kinds: &[&str]) -> bool {
+        id_of(id, kinds).is_some_and(|(k, n)| self.items.contains_key(&(k.to_string(), n)))
+    }
+
+    // Every citation names something that is there, of a kind that field may cite; what can
+    // go wrong is controlled; every requirement is verified; its code is where it says.
+    fn check(&self, root: &Path) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut controlled = BTreeSet::new();
+        let mut cited = BTreeSet::new();
+        for (key, item) in &self.items {
+            let id = id_text(key);
+            for (field, value) in &item.fields {
+                let allowed = may_cite(item.kind, field);
+                let Value::List(list) = value else { continue };
+                for cite in list.iter().filter(|_| !allowed.is_empty()) {
+                    if !self.has(cite, allowed) {
+                        errors.push(format!(
+                            "{id}.{field} cites {cite}, which is not a {} there is",
+                            allowed.join(" or ")
+                        ));
+                    }
+                    if field == "controls" {
+                        controlled.insert(cite.clone());
+                    } else {
+                        cited.insert(cite.clone());
+                    }
+                }
+            }
+            if item.kind == "SR" {
+                for code in item.list("code") {
+                    if let Err(e) = code_is_there(root, code) {
+                        errors.push(format!("{id}.code: {e}"));
+                    }
+                }
+                let tested = self.tags.iter().any(|t| t.ids.contains(&id));
+                if !tested && item.text("analysis").is_empty() {
+                    errors.push(format!("{id} is verified by no test (`// Verifies {id}.`) and has no analysis"));
+                }
+            }
+        }
+        for (key, item) in &self.items {
+            let id = id_text(key);
+            let reached = controlled.contains(&id) || (item.kind == "H" && cited.contains(&id));
+            if matches!(item.kind, "H" | "UCA" | "FM") && !reached {
+                errors.push(match item.kind {
+                    "H" => format!("{id} is controlled by nothing, and no UCA or FM leads to it"),
+                    _ => format!("{id} is controlled by no requirement and no assumption of use"),
+                });
+            }
+        }
+        for tag in &self.tags {
+            for id in tag.ids.iter().filter(|id| !self.has(id, &["SR"])) {
+                errors.push(format!("{}:{} says it verifies {id}, which is not a requirement", tag.file, tag.line));
+            }
+        }
+        errors
+    }
+
+    // `docs/safety-analysis.md`: what the data says, in tables.
+    fn document(&self) -> String {
+        let mut d = String::from(
+            "# Safety analysis\n\n\
+             <!-- Written by crom/crates/crom/tests/safety_trace.rs from safety/*.yaml and the tests:\n     \
+             do not edit. CROM_SAFETY_WRITE=1 cargo test -p crom --test safety_trace writes it again. -->\n\n\
+             The evidence that CROM gives for the certification of a system that uses it (D-137): the\n\
+             hazards of the middleware, the unsafe control actions that lead to them (STPA), the failure\n\
+             modes of its safety core (FMEA), the requirements that control them, with the code that\n\
+             implements each one and the tests that verify it, and the assumptions of use that the\n\
+             integrator must make true. Its reference is IEC 61508-3, with SIL 2 as the target of the\n\
+             evidence; CROM is designed to be certifiable and does not claim a certificate.\n\n\
+             Every row is checked in each test run: what can go wrong is controlled by a requirement\n\
+             or an assumption of use, every requirement is verified by a test or an analysis, and\n\
+             the code and tests cited exist.\n",
+        );
+        let cell = |s: &str| s.replace('|', "\\|");
+        let ids = |l: &[String]| l.join(", ");
+        let table =
+            |d: &mut String, title: &str, kind: &str, head: &[&str], row: &dyn Fn(&str, &Item) -> Vec<String>| {
+                let _ = write!(d, "\n## {title}\n\n");
+                let rows: Vec<_> = self.items.iter().filter(|(k, _)| k.0 == kind).collect();
+                if rows.is_empty() {
+                    d.push_str("None yet.\n");
+                    return;
+                }
+                let _ = writeln!(d, "| {} |", head.join(" | "));
+                let _ = writeln!(d, "|{}", "---|".repeat(head.len()));
+                for (key, item) in rows {
+                    let cells: Vec<String> = row(&id_text(key), item).iter().map(|c| cell(c)).collect();
+                    let _ = writeln!(d, "| {} |", cells.join(" | "));
+                }
+            };
+        table(&mut d, "Hazards", "H", &["Id", "Hazard"], &|id, i| vec![id.into(), i.text("text").into()]);
+        table(&mut d, "Unsafe control actions", "UCA", &["Id", "Action", "Hazards"], &|id, i| {
+            vec![id.into(), i.text("text").into(), ids(i.list("hazards"))]
+        });
+        table(
+            &mut d,
+            "Failure modes",
+            "FM",
+            &["Id", "Module", "Failure", "Effect", "Detection", "Leads to"],
+            &|id, i| {
+                vec![
+                    id.into(),
+                    format!("`{}`", i.text("module")),
+                    i.text("failure").into(),
+                    i.text("effect").into(),
+                    i.text("detection").into(),
+                    ids(i.list("hazards")),
+                ]
+            },
+        );
+        table(
+            &mut d,
+            "Requirements",
+            "SR",
+            &["Id", "Requirement", "Controls", "From", "Code", "Verified by"],
+            &|id, i| {
+                let mut verified: Vec<String> = self
+                    .tags
+                    .iter()
+                    .filter(|t| t.ids.iter().any(|x| x == id))
+                    .map(|t| format!("`{}` ({})", t.test, t.file))
+                    .collect();
+                if !i.text("analysis").is_empty() {
+                    verified.push(format!("Analysis: {}", i.text("analysis")));
+                }
+                let code: Vec<String> = i.list("code").iter().map(|c| format!("`{c}`")).collect();
+                vec![
+                    id.into(),
+                    i.text("text").into(),
+                    ids(i.list("controls")),
+                    ids(i.list("from")),
+                    code.join("<br>"),
+                    verified.join("<br>"),
+                ]
+            },
+        );
+        table(&mut d, "Assumptions of use", "AoU", &["Id", "Assumption", "Controls"], &|id, i| {
+            vec![id.into(), i.text("text").into(), ids(i.list("controls"))]
+        });
+        d
+    }
+}
+
+// `path#name`: the file is there, from the root of the repository, and defines `name`.
+fn code_is_there(root: &Path, code: &str) -> Result<(), String> {
+    let Some((path, name)) = code.split_once('#') else {
+        return Err(format!("'{code}' is not 'path#function'"));
+    };
+    let text = std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+    let defines = |line: &str| {
+        let line = line.trim_start();
+        ["fn ", "def ", "function "].iter().any(|start| {
+            line.split(start)
+                .nth(1)
+                .is_some_and(|rest| rest.strip_prefix(name).is_some_and(|after| after.starts_with(['(', '<', ' '])))
+                && !line.starts_with("//")
+        }) || line.split_once(&format!(" {name}(")).is_some_and(|(before, _)| !before.contains(['=', ';', '/']))
+    };
+    if text.lines().any(defines) {
+        Ok(())
+    } else {
+        Err(format!("{path} defines no '{name}'"))
+    }
+}
+
+// The tests under `root` that say what they verify, in every language: `// Verifies SR-1.`,
+// `# Verifies SR-1, SR-2.`, then the test within the next lines.
+fn tags_in(file: &str, text: &str) -> Result<Vec<Tag>, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim();
+        let Some(rest) = ["// ", "# ", "-- "].iter().find_map(|c| line.strip_prefix(c)) else { continue };
+        let Some(list) = rest.strip_prefix("Verifies ") else { continue };
+        let Some(list) = list.strip_suffix('.') else {
+            return Err(format!("{file}:{}: write 'Verifies SR-1, SR-2.'", at + 1));
+        };
+        let ids: Vec<String> = list.split(", ").map(str::to_string).collect();
+        if ids.iter().any(|id| id_of(id, &["SR"]).is_none()) {
+            return Err(format!("{file}:{}: '{list}' is not a list of requirements (SR-n)", at + 1));
+        }
+        let test = lines[at + 1..].iter().take(6).find_map(|l| test_name(l));
+        let Some(test) = test else {
+            return Err(format!("{file}:{}: 'Verifies' is not right above a test", at + 1));
+        };
+        found.push(Tag { file: file.to_string(), line: at + 1, test, ids });
+    }
+    Ok(found)
+}
+
+// The name of the test a line starts, in Rust, Python, C++ (GoogleTest) or TypeScript.
+fn test_name(line: &str) -> Option<String> {
+    let line = line.trim();
+    let word = |s: &str| s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>();
+    for start in ["fn ", "def ", "async fn ", "pub fn "] {
+        if let Some(rest) = line.strip_prefix(start) {
+            return Some(word(rest)).filter(|w| !w.is_empty());
+        }
+    }
+    for start in ["TEST(", "TEST_F("] {
+        if let Some(rest) = line.strip_prefix(start) {
+            let (suite, name) = rest.split_once(',')?;
+            return Some(format!("{}.{}", suite.trim(), word(name.trim())));
+        }
+    }
+    for start in ["test('", "it('", "test(\"", "it(\""] {
+        if let Some(rest) = line.strip_prefix(start) {
+            return rest.split_once(['\'', '"']).map(|(name, _)| name.to_string());
+        }
+    }
+    None
+}
+
+// What is not the code of CROM: built things, vendored code, the history.
+const SKIPPED: [&str; 10] =
+    ["target", "target-loom", "vendor", "build", "install", "log", "node_modules", ".git", "media", ".pixi"];
+const SOURCES: [&str; 11] = ["rs", "py", "c", "h", "cpp", "hpp", "ts", "adb", "ads", "cc", "js"];
+
+fn sources(dir: &Path, into: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if path.is_dir() {
+            if !SKIPPED.contains(&name) && !name.starts_with('.') {
+                sources(&path, into);
+            }
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| SOURCES.contains(&e)) {
+            into.push(path);
+        }
+    }
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+}
+
+fn evidence_of(root: &Path) -> Evidence {
+    let mut evidence = Evidence::default();
+    for (file, kinds) in FILES {
+        let text =
+            std::fs::read_to_string(root.join("safety").join(file)).unwrap_or_else(|e| panic!("safety/{file}: {e}"));
+        evidence.read(file, kinds, &text).unwrap_or_else(|e| panic!("safety/{e}"));
+    }
+    let mut files = Vec::new();
+    sources(root, &mut files);
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if !text.contains("Verifies ") {
+            continue;
+        }
+        let file = path.strip_prefix(root).unwrap().display().to_string();
+        evidence.tags.extend(tags_in(&file, &text).unwrap_or_else(|e| panic!("{e}")));
+    }
+    evidence
+}
+
+#[test]
+fn the_safety_evidence_is_complete_and_its_document_says_it() {
+    let root = repository();
+    // A package built alone (the buildfarm) has only its own directory: the evidence is
+    // that of the repository.
+    if !root.join("safety").is_dir() {
+        eprintln!("no safety/ in {}: not the repository, nothing to check", root.display());
+        return;
+    }
+    let evidence = evidence_of(&root);
+    let errors = evidence.check(&root);
+    assert!(errors.is_empty(), "the safety evidence has gaps:\n  {}", errors.join("\n  "));
+    let document = evidence.document();
+    let kept = root.join("docs/safety-analysis.md");
+    if std::env::var_os("CROM_SAFETY_WRITE").is_some() {
+        std::fs::write(&kept, &document).unwrap();
+    }
+    let was = std::fs::read_to_string(&kept).unwrap_or_default();
+    assert!(
+        was == document,
+        "docs/safety-analysis.md does not say what safety/ and the tests say: write it again with \
+         CROM_SAFETY_WRITE=1 cargo test -p crom --test safety_trace"
+    );
+}
+
+// The checker itself, on evidence made up here.
+
+fn made_up(files: &[(&str, &str)]) -> Result<Evidence, String> {
+    let mut evidence = Evidence::default();
+    for (file, text) in files {
+        let kinds = FILES.iter().find(|(f, _)| f == file).unwrap().1;
+        evidence.read(file, kinds, text)?;
+    }
+    Ok(evidence)
+}
+
+const HAZARDS: &str = "H-1:\n  text: \"the robot moves on old data\"\nUCA-1:\n  text: \"a stale value is given as fresh\"\n  hazards: [H-1]\n";
+const FMEA: &str = "FM-1:\n  module: crom-shm/reader\n  failure: \"a torn read\"\n  effect: \"a value never written\"\n  detection: \"the sequence changes\"\n  hazards: [UCA-1]\n";
+const REQUIREMENTS: &str = "SR-1:\n  text: \"a read is whole or retried\"\n  controls: [UCA-1, FM-1]\n  from: [D-3]\n  code: [\"crom/crates/crom/tests/safety_trace.rs#code_is_there\"]\n";
+
+fn complete() -> Evidence {
+    let mut e =
+        made_up(&[("hazards.yaml", HAZARDS), ("fmea.yaml", FMEA), ("requirements.yaml", REQUIREMENTS)]).unwrap();
+    e.tags = tags_in("t.rs", "// Verifies SR-1.\n#[test]\nfn a_read_is_whole() {}\n").unwrap();
+    e
+}
+
+#[test]
+fn complete_evidence_has_no_gaps_and_is_written_in_tables() {
+    let e = complete();
+    assert_eq!(e.check(&repository()), Vec::<String>::new());
+    let d = e.document();
+    assert!(d.contains("| H-1 | the robot moves on old data |"), "{d}");
+    assert!(d.contains("| UCA-1 | a stale value is given as fresh | H-1 |"), "{d}");
+    assert!(d.contains("| FM-1 | `crom-shm/reader` | a torn read |"), "{d}");
+    assert!(d.contains("| SR-1 | a read is whole or retried | UCA-1, FM-1 | D-3 |"), "{d}");
+    assert!(d.contains("`a_read_is_whole` (t.rs)"), "{d}");
+    assert!(d.contains("## Assumptions of use\n\nNone yet."), "{d}");
+}
+
+#[test]
+fn what_goes_wrong_and_is_controlled_by_nothing_is_a_gap() {
+    let mut e = complete();
+    e.items.remove(&("SR".to_string(), 1));
+    let errors = e.check(&repository());
+    assert!(errors.iter().any(|x| x == "UCA-1 is controlled by no requirement and no assumption of use"), "{errors:?}");
+    assert!(errors.iter().any(|x| x == "FM-1 is controlled by no requirement and no assumption of use"), "{errors:?}");
+    assert!(errors.iter().any(|x| x.contains("says it verifies SR-1, which is not a requirement")), "{errors:?}");
+    // An assumption of use controls as a requirement does.
+    let aou = "AoU-1:\n  text: \"the integrator declares freshness\"\n  controls: [UCA-1, FM-1]\n";
+    e.read("assumptions.yaml", &["AoU"], aou).unwrap();
+    e.tags.clear();
+    assert_eq!(e.check(&repository()), Vec::<String>::new());
+    // A hazard nothing leads to and nothing controls is a gap.
+    e.read("hazards.yaml", &["H", "UCA"], "H-2:\n  text: \"alone\"\n").unwrap();
+    assert_eq!(e.check(&repository()), vec!["H-2 is controlled by nothing, and no UCA or FM leads to it"]);
+}
+
+#[test]
+fn a_requirement_without_a_test_or_an_analysis_is_a_gap() {
+    let mut e = complete();
+    e.tags.clear();
+    assert_eq!(e.check(&repository()), vec!["SR-1 is verified by no test (`// Verifies SR-1.`) and has no analysis"]);
+    let analysed = format!("{REQUIREMENTS}  analysis: \"the model checker shows it\"\n");
+    e.read("requirements.yaml", &["SR"], &analysed).unwrap();
+    assert_eq!(e.check(&repository()), Vec::<String>::new());
+    assert!(e.document().contains("Analysis: the model checker shows it"));
+}
+
+#[test]
+fn a_citation_of_what_is_not_there_or_of_the_wrong_kind_is_an_error() {
+    let mut e = complete();
+    let wrong = "SR-1:\n  text: t\n  controls: [UCA-9, SR-1, AoU-1]\n  code: [\"crom/nothing.rs#x\", \"crom/crates/crom/tests/safety_trace.rs#nothing_by_this_name\", \"no_hash\"]\n";
+    e.read("requirements.yaml", &["SR"], wrong).unwrap();
+    let errors = e.check(&repository());
+    for expected in [
+        "SR-1.controls cites UCA-9, which is not a H or UCA or FM there is",
+        "SR-1.controls cites SR-1, which is not a H or UCA or FM there is",
+        "SR-1.controls cites AoU-1, which is not a H or UCA or FM there is",
+        "SR-1.code: crom/nothing.rs: No such file or directory (os error 2)",
+        "SR-1.code: crom/crates/crom/tests/safety_trace.rs defines no 'nothing_by_this_name'",
+        "SR-1.code: 'no_hash' is not 'path#function'",
+    ] {
+        assert!(errors.iter().any(|x| x == expected), "missing '{expected}' in {errors:?}");
+    }
+    let wrong_hazard = "UCA-1:\n  text: t\n  hazards: [FM-1]\n";
+    e.read("hazards.yaml", &["H", "UCA"], wrong_hazard).unwrap();
+    assert!(e.check(&repository()).iter().any(|x| x == "UCA-1.hazards cites FM-1, which is not a H there is"));
+}
+
+#[test]
+fn a_file_that_is_not_as_its_kind_says_is_refused_naming_where() {
+    let refused = |file: &str, text: &str| made_up(&[(file, text)]).unwrap_err();
+    assert_eq!(
+        refused("fmea.yaml", "SR-1:\n  text: t\n"),
+        "fmea.yaml: 'SR-1' is not an identifier this file holds (FM)"
+    );
+    assert_eq!(
+        refused("hazards.yaml", "H-01:\n  text: t\n"),
+        "hazards.yaml: 'H-01' is not an identifier this file holds (H, UCA)"
+    );
+    assert_eq!(
+        refused("hazards.yaml", "H-0:\n  text: t\n"),
+        "hazards.yaml: 'H-0' is not an identifier this file holds (H, UCA)"
+    );
+    assert_eq!(refused("hazards.yaml", "H-1: plain\n"), "hazards.yaml: H-1 has no fields");
+    assert_eq!(
+        refused("hazards.yaml", "H-1:\n  text: t\n  txt: typo\n"),
+        "hazards.yaml: H-1 has a field 'txt' that a H does not have"
+    );
+    assert_eq!(refused("hazards.yaml", "UCA-1:\n  text: t\n"), "hazards.yaml: UCA-1 has no 'hazards'");
+    assert_eq!(
+        refused("hazards.yaml", "UCA-1:\n  text: t\n  hazards: H-1\n"),
+        "hazards.yaml: UCA-1.hazards must be a list, not empty"
+    );
+    assert_eq!(
+        refused("hazards.yaml", "UCA-1:\n  text: t\n  hazards: []\n"),
+        "hazards.yaml: UCA-1.hazards must be a list, not empty"
+    );
+    assert_eq!(refused("hazards.yaml", "H-1:\n  text: [a]\n"), "hazards.yaml: H-1.text must be a text, not empty");
+    assert_eq!(refused("hazards.yaml", "H-1:\n  text: \"\"\n"), "hazards.yaml: H-1.text must be a text, not empty");
+    assert_eq!(
+        refused("hazards.yaml", "H-1:\n  text: t\nH-1:\n  text: u\n"),
+        "hazards.yaml: line 3: 'H-1' is there twice"
+    );
+    assert_eq!(refused("hazards.yaml", "- H-1\n"), "hazards.yaml: expected names, not a list");
+    // Only comments: nothing yet, which is not an error.
+    assert!(made_up(&[("hazards.yaml", "# nothing yet\n")]).unwrap().items.is_empty());
+}
+
+#[test]
+fn tests_say_what_they_verify_in_every_language() {
+    let tags =
+        |text: &str| tags_in("f", text).map(|t| t.into_iter().map(|t| (t.test, t.ids, t.line)).collect::<Vec<_>>());
+    let ids = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        tags("// Verifies SR-1.\n#[test]\nfn rust_one() {}\n"),
+        Ok(vec![("rust_one".into(), ids(&["SR-1"]), 1)])
+    );
+    assert_eq!(
+        tags("x\n    # Verifies SR-2, SR-10.\n    def test_python(self):\n"),
+        Ok(vec![("test_python".into(), ids(&["SR-2", "SR-10"]), 2)])
+    );
+    assert_eq!(
+        tags("// Verifies SR-3.\nTEST(Store, cpp_one)\n"),
+        Ok(vec![("Store.cpp_one".into(), ids(&["SR-3"]), 1)])
+    );
+    assert_eq!(tags("// Verifies SR-4.\ntest('a ts one', () => {\n"), Ok(vec![("a ts one".into(), ids(&["SR-4"]), 1)]));
+    assert_eq!(
+        tags("-- Verifies SR-5.\n   procedure Ada_One is\n"),
+        Err("f:1: 'Verifies' is not right above a test".into())
+    );
+    assert_eq!(tags("// Verifies SR-1\nfn x() {}\n"), Err("f:1: write 'Verifies SR-1, SR-2.'".into()));
+    assert_eq!(
+        tags("// Verifies SR-1,SR-2.\nfn x() {}\n"),
+        Err("f:1: 'SR-1,SR-2' is not a list of requirements (SR-n)".into())
+    );
+    assert_eq!(tags("// Verifies H-1.\nfn x() {}\n"), Err("f:1: 'H-1' is not a list of requirements (SR-n)".into()));
+    assert_eq!(
+        tags("// Verifies SR-1.\n\n\n\n\n\n\nfn too_far() {}\n"),
+        Err("f:1: 'Verifies' is not right above a test".into())
+    );
+    // Words in a sentence are not a tag.
+    assert_eq!(tags("// It verifies SR-1 too.\nfn x() {}\n"), Ok(vec![]));
+}
+
+#[test]
+fn code_is_found_by_its_definition_not_by_a_mention() {
+    let root = repository();
+    let me = "crom/crates/crom/tests/safety_trace.rs";
+    assert_eq!(code_is_there(&root, &format!("{me}#tags_in")), Ok(()));
+    assert_eq!(code_is_there(&root, &format!("{me}#evidence_of")), Ok(()));
+    // `test_name` is defined; `test_nam` is only the start of a name.
+    assert_eq!(code_is_there(&root, &format!("{me}#test_name")), Ok(()));
+    assert!(code_is_there(&root, &format!("{me}#test_nam")).is_err());
+    // Python and C: by their definitions.
+    let py = "crom_py/crom/__init__.py";
+    if root.join(py).exists() {
+        let text = std::fs::read_to_string(root.join(py)).unwrap();
+        let def = text.lines().find_map(|l| l.strip_prefix("def ")).and_then(|r| r.split('(').next());
+        if let Some(def) = def {
+            assert_eq!(code_is_there(&root, &format!("{py}#{def}")), Ok(()));
+        }
+    }
+    assert_eq!(code_is_there(&root, "crom/crates/crom-sys/include/crom/crom.h#crom_options_default"), Ok(()));
+}
