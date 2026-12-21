@@ -212,9 +212,11 @@ impl From<Error> for Fail {
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
             Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
-            Error::Parameter { .. } | Error::Cycle { .. } | Error::Options { .. } | Error::Argument(_) => {
-                CROM_ERR_ARGUMENT
-            }
+            Error::Parameter { .. }
+            | Error::Cycle { .. }
+            | Error::Options { .. }
+            | Error::Argument(_)
+            | Error::Refused(_) => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
             Error::Mode(_) => CROM_ERR_MODE,
@@ -666,7 +668,7 @@ pub unsafe extern "C" fn crom_component_follow_with(
         let (component, leader) = unsafe { (shared(component, "component")?, shared(leader, "leader")?) };
         let leader = leader.locked();
         let hook = OnTransition { code, context };
-        component.locked().follow_with(&leader, move |t| hook.call(t))?;
+        component.locked().follow_with_verdict(&leader, move |t| hook.call(t))?;
         Ok(())
     })
 }
@@ -2642,6 +2644,12 @@ pub extern "C" fn crom_service_timeout() -> i64 {
     crom::SERVICE_TIMEOUT.as_nanos() as i64
 }
 
+/// How long an ask of an action waits when no time is given, in nanoseconds (D-136).
+#[no_mangle]
+pub extern "C" fn crom_action_timeout() -> i64 {
+    crom::ACTION_TIMEOUT.as_nanos() as i64
+}
+
 /// Asks and waits for the answer, all in one.
 #[no_mangle]
 pub unsafe extern "C" fn crom_client_ask(
@@ -3547,7 +3555,7 @@ pub unsafe extern "C" fn crom_action_client_ask(
                 handle(client, "client")?,
             )
         };
-        let (how, bytes) = client.inner.ask(goal, timeout(timeout_ns, "timeout")?, |piece| {
+        let (how, bytes) = client.inner.ask_within(goal, timeout(timeout_ns, "timeout")?, |piece| {
             if let Some(news) = news {
                 // SAFETY: the callback gets a valid buffer for the duration of the call.
                 unsafe { news(piece.as_ptr(), piece.len(), user) };

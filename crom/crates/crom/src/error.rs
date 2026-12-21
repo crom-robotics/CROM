@@ -123,6 +123,9 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
+    /// Code for a transition refuses it (`crom::refuse`, D-136): the component stays where
+    /// it was. Any other error of that code is a failure, which ends the run.
+    Refused(String),
     /// Shared memory failure.
     Shm(crom_shm::Error),
     /// File system failure.
@@ -157,6 +160,7 @@ impl fmt::Display for Error {
             Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),
+            Error::Refused(why) => write!(f, "refused: {why}"),
         }
     }
 }

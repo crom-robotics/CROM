@@ -205,7 +205,7 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
                 Event::Transition(tr) => {
                     seen2.lock().unwrap().push(tr);
                     if tr == Transition::Error && !recovers {
-                        return Err(Error::Cycle { name: "faulty".into(), reason: "cannot recover".into() });
+                        return Err(crom::refuse("cannot recover"));
                     }
                     Ok(())
                 }

@@ -375,6 +375,9 @@ private package Crom.C is
    function Service_Timeout return Integer_64
      with Import, Convention => C, External_Name => "crom_service_timeout";
 
+   function Action_Timeout return Integer_64
+     with Import, Convention => C, External_Name => "crom_action_timeout";
+
    function Shutdown (Reason : char_array) return int
      with Import, Convention => C, External_Name => "crom_shutdown";
 

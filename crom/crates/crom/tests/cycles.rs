@@ -554,7 +554,7 @@ fn a_stage_runs_its_code_for_its_transitions_and_can_refuse() {
                 // It does not want to work until it is asked twice.
                 Event::Transition(Transition::Activate) if b_steps.load(Ordering::SeqCst) == 0 && !said_twice(&log) => {
                     said("b refuses".to_string());
-                    Err(Error::Io(std::io::Error::other("not yet")))
+                    Err(crom::refuse("not yet"))
                 }
                 Event::Transition(transition) => {
                     said(format!("b {}", transition.name()));

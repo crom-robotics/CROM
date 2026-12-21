@@ -466,7 +466,20 @@ impl<S: Source> Component<S> {
     ///
     /// The code runs in the thread that makes the transition, never while a step of the
     /// group is in progress. It must not follow, nor drop, components of the group.
-    pub fn follow_with<T: Source, F>(&mut self, leader: &Component<T>, on_transition: F) -> Result<(), Error>
+    ///
+    /// `Ok` makes the transition, `Err(crom::refuse(..))` refuses it, and any other error is
+    /// a failure: refused, and the run that drives the group ends with it (D-136).
+    pub fn follow_with<T: Source, F>(&mut self, leader: &Component<T>, mut on_transition: F) -> Result<(), Error>
+    where
+        F: FnMut(crate::Transition) -> Result<(), Error> + Send + 'static,
+    {
+        self.follow_with_verdict(leader, move |t| group::answer(on_transition(t)))
+    }
+
+    /// [`Component::follow_with`] with code that says whether it accepts: for the bindings,
+    /// whose code says a failure itself (`fail_transition`).
+    #[doc(hidden)]
+    pub fn follow_with_verdict<T: Source, F>(&mut self, leader: &Component<T>, on_transition: F) -> Result<(), Error>
     where
         F: FnMut(crate::Transition) -> bool + Send + 'static,
     {
@@ -520,11 +533,14 @@ impl<S: Source> Component<S> {
     ///
     /// An error if this component follows another (the life cycle is the leader's), or
     /// while cycles of the group exist: then the transitions are asked of them.
-    pub fn transition_with<F>(&self, transition: crate::Transition, on_transition: F) -> Result<bool, Error>
+    ///
+    /// `Ok` makes it, `Err(crom::refuse(..))` refuses it, and any other error is a failure,
+    /// given back as an error (D-136).
+    pub fn transition_with<F>(&self, transition: crate::Transition, mut on_transition: F) -> Result<bool, Error>
     where
-        F: FnMut(crate::Transition) -> bool,
+        F: FnMut(crate::Transition) -> Result<(), Error>,
     {
-        self.transitions()?.make(transition, on_transition)
+        self.transitions()?.make(transition, |t| group::answer(on_transition(t)))
     }
 
     /// What [`Component::transition_with`] needs, apart from the component: for bindings
@@ -540,7 +556,7 @@ impl<S: Source> Component<S> {
 
     /// [`Component::transition_with`] for a component with no code of its own for it.
     pub fn transition(&self, transition: crate::Transition) -> Result<bool, Error> {
-        self.transition_with(transition, |_| true)
+        self.transition_with(transition, |_| Ok(()))
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {

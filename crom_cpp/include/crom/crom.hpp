@@ -1130,6 +1130,12 @@ private:
   std::vector<std::uint8_t> buffer_;
 };
 
+/// How long an ask of an action waits when no time is given, in every language (60 s).
+inline std::chrono::nanoseconds action_timeout()
+{
+  return std::chrono::nanoseconds(crom_action_timeout());
+}
+
 /// How long a call to a service waits when no time is given, in every language (5 s).
 inline std::chrono::nanoseconds service_timeout()
 {
@@ -1689,7 +1695,7 @@ public:
   }
 
   /// Like ask(), without caring for the news.
-  Outcome<A> ask(const Goal & goal, std::chrono::nanoseconds timeout = std::chrono::seconds(60))
+  Outcome<A> ask(const Goal & goal, std::chrono::nanoseconds timeout = action_timeout())
   {
     return ask(goal, timeout, [](const Feedback &) {});
   }

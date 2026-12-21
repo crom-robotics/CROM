@@ -124,6 +124,8 @@ package Crom.Actions is
    --  asked to stop): Unanswered_Error if nobody serves it, it is rejected or it takes too
    --  long. Refused inside a step: a step uses Send, Next_Feedback and Outcome.
    procedure Ask (Cl : in out Client; G : Goal; Timeout : Duration; Status : out Goal_Status; R : out Result);
+   --  The same within Crom.Action_Timeout (60 s), as in every language.
+   procedure Ask (Cl : in out Client; G : Goal; Status : out Goal_Status; R : out Result);
 
    procedure Close (Cl : in out Client);
 

@@ -88,7 +88,7 @@ fn a_shutdown_ends_every_wait_of_a_client() {
     // An action nobody serves, and one whose goal never ends (it is told to stop).
     let mut fibonacci = asker.action_client::<Fibonacci>("/fibonacci").unwrap();
     ends_at_once("action ask without a server", || {
-        fibonacci.ask(&FibonacciGoal { order: 3 }, LONG, |_| {}).map(|_| ())
+        fibonacci.ask_within(&FibonacciGoal { order: 3 }, LONG, |_| {}).map(|_| ())
     });
     let mut action_side = component(&dir, "action_server");
     let mut never = action_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
@@ -104,7 +104,7 @@ fn a_shutdown_ends_every_wait_of_a_client() {
         stopped
     });
     ends_at_once("action ask of a goal that never ends", || {
-        fibonacci.ask(&FibonacciGoal { order: 3 }, LONG, |_| {}).map(|_| ())
+        fibonacci.ask_within(&FibonacciGoal { order: 3 }, LONG, |_| {}).map(|_| ())
     });
     assert!(pursuer.join().unwrap(), "the server was told to stop the goal nobody waits for");
     assert!(!fibonacci.busy(), "the client follows no goal any more");

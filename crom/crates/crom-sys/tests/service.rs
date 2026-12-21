@@ -126,6 +126,8 @@ fn wait(server: *mut crom_server_t, timeout_ns: i64) -> bool {
 fn the_time_of_a_call_with_none_given_is_the_one_of_the_core() {
     assert_eq!(crom_service_timeout(), 5_000_000_000);
     assert_eq!(crom_service_timeout(), crom::SERVICE_TIMEOUT.as_nanos() as i64);
+    assert_eq!(crom_action_timeout(), 60_000_000_000);
+    assert_eq!(crom_action_timeout(), crom::ACTION_TIMEOUT.as_nanos() as i64);
 }
 
 #[test]

@@ -352,6 +352,7 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
         'crom_in_step': (c.c_bool, []),
         'crom_service_timeout': (c.c_int64, []),
+        'crom_action_timeout': (c.c_int64, []),
         'crom_client_ask': (c.c_int, [
             void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t), void_p]),
         'crom_client_call_wait': (c.c_int, [

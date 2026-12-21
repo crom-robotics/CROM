@@ -16,7 +16,7 @@
 //! `lifecycle_msgs`, asked here by clients that speak the bytes ROS 2 speaks.
 
 use crom::msg::cdr::{Reader, Writer};
-use crom::{BytesClient, BytesIn, Component, Domain, Error, Event, Options, Schedule, State, Stop, Transition};
+use crom::{BytesClient, BytesIn, Component, Domain, Event, Options, Schedule, State, Stop, Transition};
 use crom_core::endpoint::{scan, Direction};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -234,7 +234,7 @@ fn a_managed_component_is_driven_through_the_services_of_ros_2() {
                 Event::Transition(transition) => {
                     log.lock().unwrap().push(transition.name().to_string());
                     if *refuse.lock().unwrap() == Some(transition) {
-                        return Err(Error::Io(std::io::Error::other("not now")));
+                        return Err(crom::refuse("not now"));
                     }
                     Ok(())
                 }

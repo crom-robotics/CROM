@@ -506,6 +506,9 @@ package body Crom is
    function Service_Timeout return Duration is
      (Duration (Long_Float (Crom.C.Service_Timeout) / 1.0E9));
 
+   function Action_Timeout return Duration is
+     (Duration (Long_Float (Crom.C.Action_Timeout) / 1.0E9));
+
    procedure Request_Shutdown (Reason : String := "") is
    begin
       Check (Integer (Crom.C.Shutdown (To_C (Reason, "the reason"))));

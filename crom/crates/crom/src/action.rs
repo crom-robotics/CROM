@@ -103,6 +103,10 @@ impl GoalStatus {
     }
 }
 
+/// How long `ask` of an action waits when no time is given, in every language (D-136): for a
+/// server, and for the whole goal. Longer than a call to a service: a goal takes its time.
+pub const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// An action type: what `pkg/action/Name` describes.
 pub trait Action {
     /// ROS type name, `pkg/action/Name`.
@@ -662,11 +666,17 @@ impl BytesActionClient {
     /// is none yet, sends the goal (a message of the goal type), calls `news` with each
     /// piece of news in order, and returns how it ended. Within `timeout` in all; past it
     /// the server is asked to stop, and it is an [`Error::Unanswered`], as it is if nobody
-    /// serves, the goal is rejected, or the process is being shut down (Ctrl-C).
+    /// serves, the goal is rejected, or the process is being shut down (Ctrl-C). Within
+    /// [`ACTION_TIMEOUT`] (60 s), the same in every language.
     ///
     /// Not for a step that must not block: there, [`BytesActionClient::send`] and
     /// [`BytesActionClient::result`].
-    pub fn ask(
+    pub fn ask(&mut self, goal: &[u8], news: impl FnMut(&[u8])) -> Result<(GoalStatus, &[u8]), Error> {
+        self.ask_within(goal, ACTION_TIMEOUT, news)
+    }
+
+    /// [`BytesActionClient::ask`], within `timeout` instead of [`ACTION_TIMEOUT`].
+    pub fn ask_within(
         &mut self,
         goal: &[u8],
         timeout: Duration,
@@ -1557,14 +1567,18 @@ impl<A: Action> ActionClient<A> {
     /// it is an [`Error::Unanswered`], as it is if nobody serves or the goal is rejected.
     ///
     /// ```ignore
-    /// let outcome = fibonacci.ask(&FibonacciGoal { order: 10 }, Duration::from_secs(60), |news| {
-    ///     println!("so far: {:?}", news);
-    /// })?;
+    /// let outcome = fibonacci.ask(&Fibonacci_Goal { order: 10 }, |news| println!("so far: {news:?}"))?;
     /// ```
     ///
-    /// Not for a step that must not block: there, [`ActionClient::send`] and
+    /// Within [`ACTION_TIMEOUT`] (60 s), the same in every language; [`ActionClient::ask_within`]
+    /// for another. Not for a step that must not block: there, [`ActionClient::send`] and
     /// [`ActionClient::result`].
-    pub fn ask(
+    pub fn ask(&mut self, goal: &A::Goal, news: impl FnMut(&A::Feedback)) -> Result<Outcome<A>, Error> {
+        self.ask_within(goal, ACTION_TIMEOUT, news)
+    }
+
+    /// [`ActionClient::ask`], within `timeout` instead of [`ACTION_TIMEOUT`].
+    pub fn ask_within(
         &mut self,
         goal: &A::Goal,
         timeout: Duration,
@@ -1575,12 +1589,13 @@ impl<A: Action> ActionClient<A> {
         goal.encode(&mut self.buffer).map_err(|e| typed(self.raw.name(), e))?;
         let name = self.raw.name().to_string();
         let mut wrong = None;
-        let (status, result) = self.raw.ask(&self.buffer, timeout, |bytes| match A::Feedback::decode(bytes) {
-            Ok(feedback) => news(&feedback),
-            Err(e) => {
-                wrong.get_or_insert(e);
-            }
-        })?;
+        let (status, result) =
+            self.raw.ask_within(&self.buffer, timeout, |bytes| match A::Feedback::decode(bytes) {
+                Ok(feedback) => news(&feedback),
+                Err(e) => {
+                    wrong.get_or_insert(e);
+                }
+            })?;
         let result = A::Result::decode(result).map_err(|e| typed(&name, e))?;
         // The goal it asked for is over: this client follows none.
         (self.current, self.outcome) = (None, None);

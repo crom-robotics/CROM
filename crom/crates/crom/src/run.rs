@@ -2608,9 +2608,10 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                     return result.map(|()| stop);
                 }
                 Begin::Transition(transition) => {
-                    // An error here refuses the transition; it does not end the run. What
-                    // follows it (another transition, the step) is in this same cycle.
-                    let accepted = (self.on_event)(Event::Transition(transition), &mut self.ports).is_ok();
+                    // `crom::refuse` refuses it; any other error is a failure, which ends the run.
+                    // What follows it (another transition, the step) is in this same cycle.
+                    let accepted =
+                        crate::group::answer((self.on_event)(Event::Transition(transition), &mut self.ports));
                     self.cycle.transition_done(accepted);
                 }
                 // The end of the run is the business of the sequence, which sees the same request.
@@ -2978,8 +2979,8 @@ impl<S: Source> Component<S> {
     ///
     /// The states are those of a ROS 2 managed node. The step only runs while the
     /// component is active. A transition is asked for from outside (`crom lifecycle
-    /// set`); returning an error from its code refuses it, and the component stays in
-    /// the state it was in. The run ends when the component is shut down, besides the
+    /// set`); `Err(crom::refuse(..))` from its code refuses it, and the component stays in
+    /// the state it was in; any other error is a failure, which ends the run. The run ends when the component is shut down, besides the
     /// ways [`Component::run`] ends.
     pub fn run_managed<P: Ports>(
         &mut self,
@@ -3013,8 +3014,8 @@ impl<S: Source> Component<S> {
                     }
                 }
                 Begin::Transition(transition) => {
-                    // An error here refuses the transition; it does not end the run.
-                    let accepted = on_event(Event::Transition(transition), &mut ports).is_ok();
+                    // `crom::refuse` refuses it; any other error is a failure, which ends the run.
+                    let accepted = crate::group::answer(on_event(Event::Transition(transition), &mut ports));
                     cycle.transition_done(accepted);
                 }
                 Begin::Held(_) | Begin::Rest => {}

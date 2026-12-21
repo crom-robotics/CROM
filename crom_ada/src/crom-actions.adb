@@ -256,6 +256,11 @@ package body Crom.Actions is
       return Happened /= 0;
    end Wait;
 
+   procedure Ask (Cl : in out Client; G : Goal; Status : out Goal_Status; R : out Result) is
+   begin
+      Ask (Cl, G, Action_Timeout, Status, R);
+   end Ask;
+
    procedure Ask (Cl : in out Client; G : Goal; Timeout : Duration; Status : out Goal_Status; R : out Result) is
       Bytes : aliased constant Ada.Streams.Stream_Element_Array := Goal_Bytes (G);
       Code  : aliased Interfaces.Integer_32 := 0;

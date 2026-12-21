@@ -1130,6 +1130,7 @@ def add(request):
 
 def test_a_call_without_a_time_waits_the_one_of_every_language(domain):
     assert crom.service_timeout() == 5.0
+    assert crom.action_timeout() == 60.0
     client = domain.component('node').client(AddTwoInts, '/nobody_serves')
     start = time.monotonic()
     with pytest.raises(crom.Error):

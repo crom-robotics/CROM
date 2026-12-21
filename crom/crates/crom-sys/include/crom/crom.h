@@ -938,6 +938,10 @@ bool crom_in_step(void);
  * nanoseconds of crom_client_ask's `timeout_ns` by default (5 s). */
 int64_t crom_service_timeout(void);
 
+/* How long an ask of an action waits when no time is given, in every language: the
+ * nanoseconds of crom_action_client_ask's `timeout_ns` by default (60 s, a whole goal). */
+int64_t crom_action_timeout(void);
+
 /* Asks and waits for the answer, all in one: waits for a server if there is none yet,
  * sends the request and gives its answer, within `timeout_ns` in all. Otherwise it is
  * CROM_ERR_UNANSWERED, and crom_last_error() says what was missing. `*answer` stays valid

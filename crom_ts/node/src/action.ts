@@ -38,6 +38,7 @@ const clientFeedback = lib.func('int crom_action_client_feedback(void *, bool, _
 const clientResult = lib.func('int crom_action_client_result(void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
 const clientBusy = lib.func('int crom_action_client_busy(void *, _Out_ bool *)');
 const clientStop = lib.func('int crom_action_client_stop(void *)');
+const actionTimeoutNs = lib.func('int64_t crom_action_timeout()');
 const clientAsk = lib.func(
   'int crom_action_client_ask(void *, const uint8_t *, size_t, int64_t, crom_bytes_fn *, void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ void **)',
 );
@@ -45,6 +46,11 @@ const clientAsk = lib.func(
 
 const BUSY = { replace: 0, queue: 1, reject: 2 } as const;
 const ENDS = { succeeded: 4, canceled: 5, aborted: 6 } as const;
+/** Seconds an ask of an action waits when no time is given, in every language (60). */
+export function actionTimeout(): number {
+  return Number(actionTimeoutNs()) / 1e9;
+}
+
 /** How a goal ended. */
 export type GoalStatus = keyof typeof ENDS;
 /** How a goal ended, and its result. */
@@ -261,7 +267,7 @@ export class ActionClient<G = Message, R = Message, F = Message> {
    * with Status.Unanswered, as it is if nobody serves or the goal is not taken. The wait is
    * in a thread away from Node's; not for a step, which uses send(), feedback(), result(). */
   ask(goal: Draft<G>, options: { timeout?: number; news?: (feedback: F) => void } = {}): Promise<Outcome<R>> {
-    const timeout = options.timeout ?? 60;
+    const timeout = options.timeout ?? actionTimeout();
     const news = options.news;
     if (!(timeout > 0) || !Number.isFinite(timeout)) {
       return Promise.reject(new CromError(Status.Argument, `timeout: ${timeout} is not a number of seconds`));

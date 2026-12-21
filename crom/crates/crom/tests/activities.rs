@@ -421,7 +421,7 @@ fn a_refused_transition_leaves_every_activity_working() {
                 c,
                 State::Active,
                 |transition| match transition {
-                    Transition::Deactivate => Err(Error::Argument("not now".into())),
+                    Transition::Deactivate => Err(crom::refuse("not now")),
                     _ => Ok(()),
                 },
                 vec![worker],

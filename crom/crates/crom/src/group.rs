@@ -125,6 +125,30 @@ pub fn fail_transition(reason: &str) {
     });
 }
 
+/// What code for a transition answers with when it refuses it (D-136): the component stays in
+/// the state it was in, and whoever asked is told why. Any other error of that code is a
+/// failure: the transition is refused and the run that drives it ends with that error.
+///
+/// ```ignore
+/// Event::Transition(Transition::Activate) if too_hot => Err(crom::refuse("still too hot")),
+/// ```
+pub fn refuse(why: impl Into<String>) -> crate::Error {
+    crate::Error::Refused(why.into())
+}
+
+// What code for a transition said, as the core takes it (D-136): done, refused, or failed
+// (a failure is a refusal kept to end the run, as `fail_transition` keeps it).
+pub(crate) fn answer(result: Result<(), crate::Error>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(crate::Error::Refused(_)) => false,
+        Err(e) => {
+            fail_transition(&e.to_string());
+            false
+        }
+    }
+}
+
 // What `fail_transition` said in this thread, taken.
 pub(crate) fn take_failed() -> Option<String> {
     FAILED.with(|failed| failed.borrow_mut().take())

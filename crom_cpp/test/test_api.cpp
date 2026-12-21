@@ -1827,6 +1827,7 @@ TEST(Service, a_request_is_answered_and_the_answer_reaches_who_asked)
 TEST(Service, a_call_without_a_time_waits_the_one_of_every_language)
 {
   EXPECT_EQ(crom::service_timeout(), 5s);
+  EXPECT_EQ(crom::action_timeout(), 60s);
   Domain domain;
   auto node = domain.component("node");
   auto client = node.client<AddTwoInts>("/nobody_serves");

@@ -186,7 +186,7 @@ impl Code {
             Event::Transition(transition) => match self.transition {
                 // SAFETY: the caller's code, given what it asked for.
                 Some(code) if !unsafe { code(self.user, transition as i32) } => {
-                    Err(Error::Argument(format!("{label} refused to {}", transition.name())))
+                    Err(crom::refuse(format!("{label} refused to {}", transition.name())))
                 }
                 _ => Ok(()),
             },
@@ -463,9 +463,7 @@ pub unsafe extern "C" fn crom_run(
             driver,
             move |t: Transition| match code.code {
                 // SAFETY: the caller's code, given what it asked for.
-                Some(f) if !unsafe { f(code.user, t as i32) } => {
-                    Err(Error::Argument(format!("refused to {}", t.name())))
-                }
+                Some(f) if !unsafe { f(code.user, t as i32) } => Err(crom::refuse(format!("refused to {}", t.name()))),
                 _ => Ok(()),
             },
             taken_activities,

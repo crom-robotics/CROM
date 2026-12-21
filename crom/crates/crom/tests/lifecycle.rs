@@ -16,8 +16,8 @@
 //! that only runs while the component is active.
 
 use crom::{
-    Component, Domain, Error, Event, Schedule, Sequence, State, Stop, Transition, TRANSITION_FAILED,
-    TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
+    Component, Domain, Event, Schedule, Sequence, State, Stop, Transition, TRANSITION_FAILED, TRANSITION_INVALID,
+    TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -189,7 +189,7 @@ fn a_managed_component_runs_its_code_for_every_transition_and_can_refuse() {
                 Event::Transition(transition) => {
                     log.lock().unwrap().push(transition.name().to_string());
                     if *refuse.lock().unwrap() == Some(transition) {
-                        return Err(Error::Io(std::io::Error::other("not now")));
+                        return Err(crom::refuse("not now"));
                     }
                     Ok(())
                 }
@@ -273,7 +273,7 @@ fn the_transitions_to_the_starting_state_are_made_like_any_other() {
             });
             if matches!(event, Event::Transition(Transition::Activate)) && !refused {
                 refused = true;
-                return Err(Error::Io(std::io::Error::other("not yet")));
+                return Err(crom::refuse("not yet"));
             }
             Ok(())
         })

@@ -616,7 +616,7 @@ fn asking_for_a_goal_and_waiting_until_it_ends_all_in_one() {
     let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     // Nobody serves: said after the time given, not for ever.
     let started = Instant::now();
-    let nobody = client.ask(&FibonacciGoal { order: 1 }, Duration::from_millis(100), |_| {});
+    let nobody = client.ask_within(&FibonacciGoal { order: 1 }, Duration::from_millis(100), |_| {});
     assert!(matches!(nobody, Err(Error::Unanswered { reason, .. }) if reason.contains("nobody serves")));
     assert!(started.elapsed() >= Duration::from_millis(100) && started.elapsed() < LONG);
 
@@ -638,17 +638,18 @@ fn asking_for_a_goal_and_waiting_until_it_ends_all_in_one() {
     };
     // The server appears while the client waits for it: one call does it all.
     let mut lengths = Vec::new();
-    let outcome = client.ask(&FibonacciGoal { order: 6 }, LONG, |news| lengths.push(news.0.sequence.len())).unwrap();
+    let outcome =
+        client.ask_within(&FibonacciGoal { order: 6 }, LONG, |news| lengths.push(news.0.sequence.len())).unwrap();
     assert_eq!(outcome, Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1, 2, 3, 5, 8, 13]) });
     assert!(!lengths.is_empty() && lengths.windows(2).all(|w| w[0] < w[1]), "{lengths:?}");
     assert_eq!(lengths.last(), Some(&8));
     // Rejected, and too slow for the time given: both said, and the slow one is stopped.
-    let rejected = client.ask(&FibonacciGoal { order: -1 }, LONG, |_| {});
+    let rejected = client.ask_within(&FibonacciGoal { order: -1 }, LONG, |_| {});
     assert!(matches!(rejected, Err(Error::Unanswered { reason, .. }) if reason.contains("rejected")));
-    let slow = client.ask(&FibonacciGoal { order: 40 }, Duration::from_millis(30), |_| {});
+    let slow = client.ask_within(&FibonacciGoal { order: 40 }, Duration::from_millis(30), |_| {});
     assert!(matches!(slow, Err(Error::Unanswered { reason, .. }) if reason.contains("did not end")));
     // The server is free again: it was told to stop.
-    let again = client.ask(&FibonacciGoal { order: 0 }, LONG, |_| {}).unwrap();
+    let again = client.ask_within(&FibonacciGoal { order: 0 }, LONG, |_| {}).unwrap();
     assert_eq!(again.result, result(&[0, 1]));
     stop.store(true, Ordering::SeqCst);
     runner.join().unwrap();
@@ -667,7 +668,7 @@ fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
         .run(schedule, &mut client, |ctx, client| {
             if ctx.number() == 1 {
                 // Waiting for a goal to end is not for a step: refused, and nothing is sent.
-                let refused = client.ask(&FibonacciGoal { order: 3 }, LONG, |_| {});
+                let refused = client.ask_within(&FibonacciGoal { order: 3 }, LONG, |_| {});
                 assert!(matches!(refused, Err(Error::WouldBlock { what, .. }) if what.contains("send()")));
                 assert!(matches!(client.wait(Duration::from_millis(5)), Err(Error::WouldBlock { .. })));
                 assert!(!client.busy());

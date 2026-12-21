@@ -134,7 +134,7 @@ pub mod types;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
-    BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy,
+    BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy, ACTION_TIMEOUT,
 };
 pub use activity::{drive, driver, run, run_all, run_managed, Activity, Loop, Owner, Reports};
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
@@ -152,7 +152,7 @@ pub mod signals {
     pub use crom_shm::shutdown::{ask, group_gone, kill_group};
 }
 pub use error::{Error, MessageError};
-pub use group::fail_transition;
+pub use group::{fail_transition, refuse};
 pub use guarded::{Guarded, GuardedStats};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use log::{console_line, Level, Logger, MAX_LOG_TEXT};

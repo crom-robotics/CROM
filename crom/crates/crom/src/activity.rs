@@ -464,7 +464,7 @@ pub fn drive(
             match driver.begin(&mut ()) {
                 Ok(Begin::Step(_)) => driver.end(&mut ()),
                 Ok(Begin::Transition(transition)) => {
-                    let accepted = on_transition(transition).is_ok();
+                    let accepted = crate::group::answer(on_transition(transition));
                     driver.transition_done(accepted);
                 }
                 Ok(Begin::Held(_) | Begin::Rest) => {}

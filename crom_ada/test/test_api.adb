@@ -1760,6 +1760,7 @@ procedure Test_Api is
       Started   : Ada.Calendar.Time;
    begin
       Check (Crom.Service_Timeout = 5.0, "a call without a time waits 5 s");
+      Check (Crom.Action_Timeout = 60.0, "an ask of an action without a time waits 60 s");
       Create (Node, New_Domain, "node");
       Adders.Serve (Server, Node, "/waited");
       Adders.Connect (Client, Node, "/waited");

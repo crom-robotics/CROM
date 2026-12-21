@@ -116,7 +116,10 @@ impl Group {
                     log.lock().unwrap().push(said.clone());
                     let refused = refuse.lock().unwrap().contains(&said);
                     assert!(!refuse.lock().unwrap().contains(&format!("{name}:panics")), "a hook that panics");
-                    !refused
+                    if refused {
+                        return Err(crom::refuse(said));
+                    }
+                    Ok(())
                 })
                 .unwrap();
                 c
@@ -140,7 +143,10 @@ impl Group {
             .transition_with(transition, move |t| {
                 let said = format!("system:{}", t.name());
                 log.lock().unwrap().push(said.clone());
-                !refuse.lock().unwrap().contains(&said)
+                if refuse.lock().unwrap().contains(&said) {
+                    return Err(crom::refuse(said));
+                }
+                Ok(())
             })
             .unwrap()
     }
@@ -166,7 +172,7 @@ fn lead(g: &Group, start: State, cycles: Option<u64>, stop: &AtomicBool) -> crom
                     let said = format!("system:{}", t.name());
                     log.lock().unwrap().push(said.clone());
                     if refuse.lock().unwrap().contains(&said) {
-                        return Err(Error::Cycle { name: "system".into(), reason: "refused".into() });
+                        return Err(crom::refuse(said));
                     }
                 }
                 Event::Step(ctx) => {
@@ -282,7 +288,7 @@ fn a_hook_that_panics_fails_the_transition() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a", "b"]);
     g.refuse("b:panics");
-    let failed = g.leader.transition_with(Transition::Configure, |_| true);
+    let failed = g.leader.transition_with(Transition::Configure, |_| Ok(()));
     assert!(wrong(failed).contains("b: its code for configure failed: it panicked"));
     assert_eq!(g.said(), ["a:configure", "b:configure", "a:cleanup"]);
     assert_eq!(g.states()[..3], [State::Unconfigured; 3]);
@@ -321,6 +327,26 @@ fn a_hook_that_fails_ends_the_run_of_the_leader() {
 }
 
 #[test]
+fn refusing_is_said_with_refuse_and_any_other_error_is_a_failure() {
+    // D-136: `crom::refuse` refuses and the component stays; any other error ends the run.
+    let t = TestDomain::new();
+    // (A refusal while it runs: lifecycle.rs, a component refused on its way up that waits.)
+    let mut d = t.component("broken");
+    let failed = d.run_managed(every(1), (), |event, ()| match event {
+        Event::Transition(Transition::Configure) => Err(crom::Error::Argument("the device is gone".into())),
+        _ => Ok(()),
+    });
+    assert!(wrong(failed).contains("its code for configure failed: the device is gone"));
+    assert_eq!(d.state(), State::Unconfigured);
+    // By hand, the same: a refusal is "not made", a failure an error.
+    let e = t.component("by_hand");
+    assert!(!e.transition_with(Transition::Configure, |_| Err(crom::refuse("no"))).unwrap());
+    assert!(e.transition_with(Transition::Configure, |_| Err(crom::Error::Argument("broken".into()))).is_err());
+    assert!(e.transition_with(Transition::Configure, |_| Ok(())).unwrap());
+    assert_eq!(crom::refuse("why").to_string(), "refused: why");
+}
+
+#[test]
 fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
     // What a binding does for an exception of its language: `fail_transition`, then false.
     let t = TestDomain::new();
@@ -330,7 +356,7 @@ fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
         if let Event::Transition(Transition::Activate) = event {
             asked.fetch_add(1, Ordering::SeqCst);
             crom::fail_transition("the device is gone");
-            return Err(Error::Cycle { name: "robot".into(), reason: "refused".into() });
+            return Err(crom::refuse("refused"));
         }
         Ok(())
     });
@@ -425,10 +451,10 @@ fn who_joins_a_group_and_when() {
     let t = TestDomain::new();
     let leader = t.component("system");
     let mut a = t.component("a");
-    a.follow_with(&leader, |_| true).unwrap();
+    a.follow_with(&leader, |_| Ok(())).unwrap();
     // Once, to one group.
     let other = t.component("other");
-    assert!(wrong(a.follow_with(&other, |_| true)).contains("already follows"));
+    assert!(wrong(a.follow_with(&other, |_| Ok(()))).contains("already follows"));
     // A leader follows nobody: those who follow it would be left in a group of their own.
     let mut boss = t.component("boss");
     let mut sub = t.component("sub");
@@ -436,11 +462,11 @@ fn who_joins_a_group_and_when() {
     assert!(wrong(boss.follow(&leader)).contains("others follow it"));
     // Through a follower, into its group.
     let mut b = t.component("b");
-    b.follow_with(&a, |_| true).unwrap();
+    b.follow_with(&a, |_| Ok(())).unwrap();
     // Before the transitions: its own, or the leader's when it brings code for them.
     let mut late = t.component("late");
     assert!(leader.transition(Transition::Configure).unwrap());
-    assert!(wrong(late.follow_with(&leader, |_| true)).contains("leader is past unconfigured"));
+    assert!(wrong(late.follow_with(&leader, |_| Ok(()))).contains("leader is past unconfigured"));
     let mut configured = t.component("configured");
     assert!(configured.transition(Transition::Configure).unwrap());
     let fresh = t.component("fresh");
@@ -525,7 +551,7 @@ fn no_code_for_a_transition_runs_while_a_step_of_the_group_does() {
             if in_step.load(Ordering::SeqCst) > 0 {
                 overlaps.fetch_add(1, Ordering::SeqCst);
             }
-            true
+            Ok(())
         })
         .unwrap();
     }
@@ -612,7 +638,7 @@ fn code_for_a_transition_that_touches_its_own_group_is_told_no_and_hangs_nobody(
                 }
                 // A member of the group dropped from here is left out, at once.
                 drop(victim.lock().unwrap().take());
-                true
+                Ok(())
             })
             .unwrap();
     }
@@ -620,7 +646,7 @@ fn code_for_a_transition_that_touches_its_own_group_is_told_no_and_hangs_nobody(
     let victim_log = log.clone();
     v.follow_with(&leader, move |transition| {
         victim_log.lock().unwrap().push(format!("victim:{}", transition.name()));
-        true
+        Ok(())
     })
     .unwrap();
     *victim.lock().unwrap() = Some(v);

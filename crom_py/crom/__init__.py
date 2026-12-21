@@ -63,7 +63,7 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
-    'action', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
+    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
     'service_timeout', 'shutdown',
     'system_view', 'system_watch', 'type_definition', 'why',
 ]
@@ -957,7 +957,7 @@ class ActionClient(_Handle):
         """Ask the server to stop pursuing the goal this client follows."""
         _lib.check(_lib.lib.crom_action_client_stop(self._get()))
 
-    def ask(self, goal, timeout=60.0, news=None):
+    def ask(self, goal, timeout=None, news=None):
         """Ask for a goal and wait until it ends, all in one.
 
             outcome = fibonacci.ask(Fibonacci.Goal(order=10), news=print)
@@ -992,8 +992,10 @@ class ActionClient(_Handle):
         result = ctypes.c_void_p()
         size = ctypes.c_size_t()
         with _WaitInTheCore():
+            nanoseconds = (_lib.lib.crom_action_timeout() if timeout is None
+                           else _lib.ns(timeout, 'timeout'))
             code = _lib.lib.crom_action_client_ask(
-                self._get(), data, len(data), _lib.ns(timeout, 'timeout'), callback, None,
+                self._get(), data, len(data), nanoseconds, callback, None,
                 ctypes.byref(status), ctypes.byref(result), ctypes.byref(size), None)
         if thrown:
             raise thrown[0]
@@ -2518,6 +2520,11 @@ def _excepthook(kind, error, trace):
         print(f'{program}: {error}', file=sys.stderr)
         return
     _previous_excepthook(kind, error, trace)
+
+
+def action_timeout():
+    """Seconds an ask of an action waits when no time is given, in every language (60)."""
+    return _lib.lib.crom_action_timeout() / 1e9
 
 
 def service_timeout():

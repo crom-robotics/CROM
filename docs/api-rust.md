@@ -311,16 +311,18 @@ use crom::{Event, State, Transition};
 let schedule = schedule.start_in(State::Unconfigured);
 component.run_managed(schedule, &mut input, |event, input| match event {
     Event::Transition(Transition::Configure) => open_the_device(),
+    Event::Transition(Transition::Activate) if too_hot() => Err(crom::refuse("still too hot")),
     Event::Transition(Transition::Cleanup) => close_the_device(),
     Event::Transition(_) => Ok(()),
     Event::Step(ctx) => work(ctx, input),
 })?;
 ```
 
-An error from the code of a transition refuses it: the component stays in the state it was
-in, and whoever asked is told. A panic in the code of a follower, or `crom::fail_transition`
-(what the other languages use for an exception), is a failure instead: the transition is
-refused and the run that drives it ends with that error. `Schedule::start_in` is the state the component starts in
+`Err(crom::refuse("why"))` refuses the transition: the component stays in the state it was
+in, and whoever asked is told. Any other error is a failure, as an exception is in the
+other languages (or a panic, or `crom::fail_transition`): the transition is refused and the
+run that drives it ends with that error. The same holds for the code given to
+`follow_with`, `transition_with`, `add_managed` and the activities. `Schedule::start_in` is the state the component starts in
 (active by default); the transitions that lead there are made at the start, like any other.
 
 A component run with `run_managed`, or that does not start active, also offers the services
@@ -581,7 +583,7 @@ component.run(schedule, &mut fibonacci, |_, fibonacci| {
 // A client: one call that waits for the server, sends the goal, hears the news and
 // returns how it ended.
 let mut fibonacci = component.action_client::<Fibonacci>("/fibonacci")?;
-let outcome = fibonacci.ask(&Fibonacci_Goal { order: 10 }, Duration::from_secs(60), |news| {
+let outcome = fibonacci.ask(&Fibonacci_Goal { order: 10 }, |news| {   // crom::ACTION_TIMEOUT (60 s); ask_within for another
     println!("so far: {:?}", news);
 })?;                                   // outcome.status, outcome.result
 
