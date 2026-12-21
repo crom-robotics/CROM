@@ -6,7 +6,7 @@ The `crom` crate. Everything returns `Result<_, crom::Error>`.
 
 ```rust
 use crom::{Component, Rate};
-use crom_example_interfaces::msg;
+use example_interfaces::msg;
 
 fn main() -> Result<(), crom::Error> {
     crom::init();
@@ -25,7 +25,7 @@ fn main() -> Result<(), crom::Error> {
 
 ```rust
 use crom::Component;
-use crom_example_interfaces::msg;
+use example_interfaces::msg;
 use std::time::Duration;
 
 fn main() -> Result<(), crom::Error> {
@@ -194,20 +194,22 @@ A message larger than the capacity is refused with `Error::TooLarge`, and nothin
 ## Messages
 
 The types of a package of ROS 2 interfaces are the crate `crom_<package>`, generated once by
-its companion package (the one that also gives them to C++, Ada and TypeScript), with the
-names of ROS 2: `crom_sensor_msgs::msg::LaserScan`, `crom_example_interfaces::srv::AddTwoInts`
-with `AddTwoInts_Request` and `AddTwoInts_Response`, `crom_example_interfaces::action::Fibonacci`
-with `Fibonacci_Goal`, `Fibonacci_Result` and `Fibonacci_Feedback`.
+its companion package (the one that also gives them to C++, Ada and TypeScript). Renamed in
+`Cargo.toml`, a program uses them with the names of ROS 2: `sensor_msgs::msg::LaserScan`,
+`example_interfaces::srv::AddTwoInts` with `AddTwoInts_Request` and `AddTwoInts_Response`,
+`example_interfaces::action::Fibonacci` with `Fibonacci_Goal`, `Fibonacci_Result` and
+`Fibonacci_Feedback`.
 
 ```toml
 # Cargo.toml (and <depend>crom_sensor_msgs</depend> in package.xml)
 [dependencies]
 crom = "0.0.1"
-crom_sensor_msgs = "0.0.1"
+sensor_msgs = { package = "crom_sensor_msgs", version = "0.0.1" }
 ```
 
-The build of the package (`crom_cargo_args()` in CMake) points cargo at the crates of every
-companion package it finds; with cargo alone, `.cargo/config.toml` patches each crate to
+The crate keeps its own name (`crom_sensor_msgs`), so it never clashes with another crate of
+those types, such as one of rclrs. The build of the package (`crom_cargo_args()` in CMake)
+points cargo at the crates its `Cargo.toml` uses, renamed or not; with cargo alone, `.cargo/config.toml` patches each crate to
 `install/crom_<package>/share/crom_<package>/cargo`, also those the ones used contain. An
 interface package of yours calls `crom_interface_package(${PROJECT_NAME} ...)` and gets its
 crate the same way. The types implement `crom::Message`, carry the constants and defaults of
@@ -513,7 +515,7 @@ drive the loop itself.
 ## Services
 
 ```rust
-use crom_example_interfaces::srv::{AddTwoInts, AddTwoInts_Request, AddTwoInts_Response};
+use example_interfaces::srv::{AddTwoInts, AddTwoInts_Request, AddTwoInts_Response};
 
 // The server: in its step, it answers what arrived.
 let mut service = component.serve::<AddTwoInts>("/add_two_ints")?;
@@ -561,7 +563,7 @@ that is only known by name. `add_two_ints_server.rs` and `add_two_ints_client.rs
 ## Actions
 
 ```rust
-use crom_example_interfaces::action::{Fibonacci, Fibonacci_Feedback, Fibonacci_Goal, Fibonacci_Result};
+use example_interfaces::action::{Fibonacci, Fibonacci_Feedback, Fibonacci_Goal, Fibonacci_Result};
 
 // A server, one goal at a time: its step asks for the goal and works on it.
 let mut fibonacci = component.serve_action::<Fibonacci>("/fibonacci")?;

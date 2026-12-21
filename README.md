@@ -83,7 +83,7 @@ to grow next to the ROS 2 software you already have, not instead of it.
 
 ```rust
 use crom::Component;
-use crom_example_interfaces::msg;   // the crate of the companion package crom_example_interfaces
+use example_interfaces::msg;   // the crate crom_example_interfaces, renamed in Cargo.toml
 
 let mut component = Component::new("talker")?;
 let mut chatter = component.connect_out::<msg::String>("/chatter")?;
