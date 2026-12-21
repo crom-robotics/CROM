@@ -562,9 +562,9 @@ fn the_view_shows_the_newest_value_of_any_writer() {
     let t = TestDomain::new();
     let mut c = t.component("camera");
     let options = Options::with_capacity(4096);
-    let mut left = c.connect_out_with::<crom::msg::sensor::Image>("/image", options).unwrap();
-    let mut right = c.connect_out_with::<crom::msg::sensor::Image>("/image", options).unwrap();
-    let mut input = c.connect_in_with::<crom::msg::sensor::Image>("/image", options).unwrap();
+    let mut left = c.connect_out_with::<crom::testing::msg::sensor::Image>("/image", options).unwrap();
+    let mut right = c.connect_out_with::<crom::testing::msg::sensor::Image>("/image", options).unwrap();
+    let mut input = c.connect_in_with::<crom::testing::msg::sensor::Image>("/image", options).unwrap();
     assert!(input.view().unwrap().is_none());
     left.set(&image(1, 100)).unwrap();
     assert_eq!(input.view().unwrap().unwrap().data[0], 1);
@@ -947,10 +947,10 @@ fn a_fast_writer_and_a_reader_in_other_threads() {
     assert!(reads > 0);
 }
 
-fn image(fill: u8, len: usize) -> crom::msg::sensor::Image {
-    crom::msg::sensor::Image {
-        header: crom::msg::sensor::Header {
-            stamp: crom::msg::sensor::Time { sec: 7, nanosec: 9 },
+fn image(fill: u8, len: usize) -> crom::testing::msg::sensor::Image {
+    crom::testing::msg::sensor::Image {
+        header: crom::testing::msg::sensor::Header {
+            stamp: crom::testing::msg::sensor::Time { sec: 7, nanosec: 9 },
             frame_id: "cam".into(),
         },
         height: 1,
@@ -964,7 +964,7 @@ fn image(fill: u8, len: usize) -> crom::msg::sensor::Image {
 
 #[test]
 fn images_are_written_in_place_and_read_without_copy() {
-    use crom::msg::sensor::Image;
+    use crom::testing::msg::sensor::Image;
     let t = TestDomain::new();
     let mut c = t.component("camera");
     let mut out = c.connect_out_with::<Image>("/image", Options::with_capacity(4096)).unwrap();
@@ -1000,7 +1000,7 @@ fn images_are_written_in_place_and_read_without_copy() {
 
 #[test]
 fn an_image_larger_than_the_topic_is_refused_with_its_size() {
-    use crom::msg::sensor::Image;
+    use crom::testing::msg::sensor::Image;
     let t = TestDomain::new();
     let mut c = t.component("camera");
     let mut out =
@@ -1031,7 +1031,7 @@ fn an_image_larger_than_the_topic_is_refused_with_its_size() {
 
 #[test]
 fn a_view_of_garbage_is_an_error() {
-    use crom::msg::sensor::Image;
+    use crom::testing::msg::sensor::Image;
     let t = TestDomain::new();
     let mut c = t.component("node");
     // Same type name and hash, but a writer that publishes nonsense.

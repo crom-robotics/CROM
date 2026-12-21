@@ -15,8 +15,8 @@
 //! The schedule of the system, applied by the core without touching the components
 //! (D-49 (2)): an order on the clock of the machine, and activation by data.
 
-use crom::msg::ExampleString;
 use crom::schedule::{Entry, Table};
+use crom::testing::msg::ExampleString;
 use crom::DomainTable as _;
 use crom::{Component, Domain, Schedule};
 use crom_idl::MemorySource;

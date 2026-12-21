@@ -519,13 +519,37 @@ fn generating_cpp_headers() {
     let err = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "nowhere", none).unwrap_err();
     assert!(err.contains("no interfaces of 'nowhere' are installed"), "{err}");
     let only_broken: Vec<String> = vec!["base/msg/Broken".to_string()];
-    let err = crom_cli::generate_cpp_package(two, &only_broken, &package_dir, "base", |_| {}).unwrap_err();
+    let err = crom_cli::generate_cpp_package(two.clone(), &only_broken, &package_dir, "base", |_| {}).unwrap_err();
     assert!(err.contains("none of the interfaces of 'base' can be generated"), "{err}");
     assert_eq!(
         parse(&args(&["generate", "cpp", "--out", "d", "--package", "sensor_msgs"])),
-        Ok(Command::GeneratePackage { out: "d".into(), package: "sensor_msgs".into(), quiet: false })
+        Ok(Command::GeneratePackage { out: "d".into(), package: "sensor_msgs".into(), rust: false, quiet: false })
     );
     assert!(parse(&args(&["generate", "cpp", "--out", "d", "--package"])).is_err());
+
+    // The crate of a package, for Rust (D-136): its own types, the others from their crates.
+    let crate_dir = dir.join("crate");
+    let depends = crom_cli::generate_rust_package(two.clone(), &in_two, &crate_dir, "robot", none).unwrap();
+    assert_eq!(depends, ["base"], "a service needs no event type in Rust");
+    let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("name = \"crom_robot\"") && manifest.contains("crom_base = \"0.0.1\""), "{manifest}");
+    let lib = std::fs::read_to_string(crate_dir.join("src/lib.rs")).unwrap();
+    assert!(
+        lib.contains("pub stamp: ::crom_base::msg::Stamp,") && lib.contains("impl ::crom::Service for Go {"),
+        "{lib}"
+    );
+    let mut skipped = Vec::new();
+    let base = crate_dir.join("base");
+    assert!(crom_cli::generate_rust_package(two.clone(), &in_two, &base, "base", |why| skipped.push(why.to_string()))
+        .unwrap()
+        .is_empty());
+    assert!(skipped.len() == 1 && skipped[0].starts_with("base/msg/Broken: "), "{skipped:?}");
+    assert!(crom_cli::generate_rust_package(two.clone(), &in_two, &base, "nowhere", none).is_err());
+    assert_eq!(
+        parse(&args(&["generate", "rust", "--out", "d", "--package", "std_msgs"])),
+        Ok(Command::GeneratePackage { out: "d".into(), package: "std_msgs".into(), rust: true, quiet: false })
+    );
+    assert!(parse(&args(&["generate", "rust", "--out", "d", "std_msgs/msg/String"])).is_err());
 
     // Ada: the same, with the package of each type next to its name.
     let ada = dir.join("ada");

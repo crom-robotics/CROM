@@ -107,7 +107,7 @@ fn bash() {
     let Some(bash) = shell("bash") else { return };
     let p = Place::new("bash");
     let mut talker = p.component();
-    let _out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
+    let _out = talker.connect_out::<crom::testing::msg::ExampleString>("/chatter").unwrap();
     let script = p.script("bash");
     let ask = |words: &str, cword: usize| {
         p.run(
@@ -140,7 +140,7 @@ fn zsh() {
     let Some(zsh) = shell("zsh") else { return };
     let p = Place::new("zsh");
     let mut talker = p.component();
-    let _out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
+    let _out = talker.connect_out::<crom::testing::msg::ExampleString>("/chatter").unwrap();
     let script = p.script("zsh");
     // What the completion system would do, shown instead.
     let stubs = "compadd() { while [[ $1 == -* ]]; do [[ $1 == -- ]] && { shift; break; }; shift; done; \
@@ -168,7 +168,7 @@ fn fish() {
     let Some(fish) = shell("fish") else { return };
     let p = Place::new("fish");
     let mut talker = p.component();
-    let _out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
+    let _out = talker.connect_out::<crom::testing::msg::ExampleString>("/chatter").unwrap();
     let script = p.script("fish");
     let ask = |line: &str| {
         let out = p.run(&fish, &["--no-config", "-c"], &format!("source '{}'; complete -C '{line}'", script.display()));

@@ -98,11 +98,11 @@ fn a_topic_is_measured_without_subscribing() {
     let t = TestDomain::new();
     let stop = Arc::new(AtomicBool::new(false));
     let mut c = t.component("talker");
-    let mut out = c.connect_out::<crom::msg::StdString>("/chatter").unwrap();
+    let mut out = c.connect_out::<crom::testing::msg::StdString>("/chatter").unwrap();
     let stopping = stop.clone();
     let talker = std::thread::spawn(move || {
         let _ = c.run(Schedule::hz(100.0).handle_signals(false), &mut out, |ctx, out| {
-            out.set(&crom::msg::StdString::new(format!("hello {}", ctx.number())))?;
+            out.set(&crom::testing::msg::StdString::new(format!("hello {}", ctx.number())))?;
             if stopping.load(Ordering::SeqCst) {
                 ctx.stop();
             }

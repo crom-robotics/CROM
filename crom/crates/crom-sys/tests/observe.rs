@@ -52,10 +52,10 @@ impl TestDir {
         std::thread::spawn(move || {
             let limits = crom::ParamOptions::new().range(0.0, 2.0);
             let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
-            let mut out = c.connect_out::<crom::msg::StdString>("/speed").unwrap();
+            let mut out = c.connect_out::<crom::testing::msg::StdString>("/speed").unwrap();
             let _ = c.run(crom::Schedule::hz(50.0).handle_signals(false), &mut out, |ctx, out| {
                 *speed.lock().unwrap() = *max_speed.get();
-                out.set(&crom::msg::StdString::new("go"))?;
+                out.set(&crom::testing::msg::StdString::new("go"))?;
                 if stop.load(Ordering::SeqCst) {
                     ctx.stop();
                 }
@@ -206,8 +206,8 @@ fn the_answers_of_crom_are_given_to_c_as_their_json() {
     let c_side = dir.c_component("asker");
     let domain = crom::Domain::with_dir(5, &dir.0).unwrap();
     let mut talker = crom::Component::builder("talker").domain(domain.clone()).build().unwrap();
-    let mut out = talker.connect_out::<crom::msg::StdString>("/chatter").unwrap();
-    out.set(&crom::msg::StdString::new("hi")).unwrap();
+    let mut out = talker.connect_out::<crom::testing::msg::StdString>("/chatter").unwrap();
+    out.set(&crom::testing::msg::StdString::new("hi")).unwrap();
     let view = |what: &str, argument: Option<&str>| -> (crom_status_t, String) {
         let (what, argument) = (c(what), argument.map(c));
         let mut json = null_mut();
@@ -250,7 +250,7 @@ fn the_answers_of_crom_are_given_to_c_as_their_json() {
     let mut watch = null_mut();
     assert_eq!(unsafe { crom_system_watch_create(c_side, &mut watch) }, CROM_OK, "{}", last_error());
     for _ in 0..2 {
-        out.set(&crom::msg::StdString::new("again")).unwrap();
+        out.set(&crom::testing::msg::StdString::new("again")).unwrap();
         let mut json = null_mut();
         assert_eq!(unsafe { crom_system_watch_look(watch, &mut json) }, CROM_OK, "{}", last_error());
         let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();

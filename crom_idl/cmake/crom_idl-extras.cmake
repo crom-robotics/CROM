@@ -94,6 +94,21 @@ function(crom_interface_package package)
     COMMENT "Generating the CROM types of ${package}"
     VERBATIM)
 
+  # Rust: the crate crom_<package> (D-136), its sources installed for whoever builds
+  # against them, as the `crom` package installs its own.
+  set(generate_rust ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${ament}"
+    ${CROM_EXECUTABLE} generate rust --out ${dir}/rust --package ${package} --quiet)
+  execute_process(COMMAND ${generate_rust}
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "crom_interface_package(${package}): its Rust crate: ${error}")
+  endif()
+  add_custom_target(crom_rust_of_${package} ALL
+    COMMAND ${generate_rust}
+    COMMENT "Generating the CROM Rust crate of ${package}"
+    VERBATIM)
+  install(DIRECTORY ${dir}/rust/ DESTINATION share/${PROJECT_NAME}/cargo)
+
   # C++: headers only, where ROS 2 has its own but under a root of ours.
   add_library(crom_types_of_${package} INTERFACE)
   set_target_properties(crom_types_of_${package} PROPERTIES EXPORT_NAME ${package})
@@ -117,8 +132,12 @@ function(crom_interface_package package)
   # crom_interfaces_of_<package>-*.cmake: install(EXPORT) takes those for files of its own
   # and removes them whenever the export changes.
   set(extras "${CMAKE_CURRENT_BINARY_DIR}/crom_extras_of_${package}.cmake")
+  # And its crate, for crom_cargo_args() of whoever builds Rust code against it.
   file(WRITE ${extras}
-    "${found}include(\"\${${PROJECT_NAME}_DIR}/crom_interfaces_of_${package}.cmake\")\n")
+    "${found}include(\"\${${PROJECT_NAME}_DIR}/crom_interfaces_of_${package}.cmake\")\n"
+    "get_filename_component(_crom_crate \"\${${PROJECT_NAME}_DIR}/../cargo\" ABSOLUTE)\n"
+    "set_property(GLOBAL APPEND PROPERTY CROM_INTERFACE_CRATES \"crom_${package}=\${_crom_crate}\")\n"
+    "unset(_crom_crate)\n")
   list(APPEND ${PROJECT_NAME}_CONFIG_EXTRAS ${extras})
   set(${PROJECT_NAME}_CONFIG_EXTRAS ${${PROJECT_NAME}_CONFIG_EXTRAS} PARENT_SCOPE)
 endfunction()

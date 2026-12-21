@@ -87,6 +87,9 @@ fn err(interface: &str, message: String) -> Error {
 
 struct Generator<'r, S> {
     registry: &'r mut Registry<S>,
+    // Generating the crate of this package (`crom_<package>`): its types are `crate::...`,
+    // those of the others `::crom_<other>::...`. `None`: everything in one file of modules.
+    own: Option<String>,
     specs: BTreeMap<String, MessageSpec>,
     // Whether a view of the type borrows from the message.
     borrows: BTreeMap<String, bool>,
@@ -127,12 +130,15 @@ impl<S: Source> Generator<'_, S> {
         }
     }
 
-    // Path of a type from inside any generated `pkg::kind` module.
-    fn path(full: &str) -> String {
+    // Path of a type from inside any generated `pkg::kind` module, or from the crate of a
+    // package.
+    fn path(&self, full: &str) -> String {
         // Names come from the registry, which parsed them: the other way is only for its form.
-        match TypeName::parse(full) {
-            Ok(t) => format!("super::super::{}::{}::{}", t.package, t.kind.as_str(), t.name),
-            Err(_) => format!("super::super::{}", full.replace('/', "::")),
+        match (TypeName::parse(full), &self.own) {
+            (Ok(t), Some(own)) if &t.package == own => format!("crate::{}::{}", t.kind.as_str(), t.name),
+            (Ok(t), Some(_)) => format!("::crom_{}::{}::{}", t.package, t.kind.as_str(), t.name),
+            (Ok(t), None) => format!("super::super::{}::{}::{}", t.package, t.kind.as_str(), t.name),
+            (Err(_), _) => format!("super::super::{}", full.replace('/', "::")),
         }
     }
 
@@ -140,7 +146,7 @@ impl<S: Source> Generator<'_, S> {
         match base {
             BaseType::Primitive(p) => prim_type(*p).to_string(),
             BaseType::String { .. } | BaseType::WString { .. } => "::std::string::String".to_string(),
-            BaseType::Nested(n) => Self::path(n),
+            BaseType::Nested(n) => self.path(n),
         }
     }
 
@@ -158,8 +164,8 @@ impl<S: Source> Generator<'_, S> {
             BaseType::Primitive(p) => prim_type(*p).to_string(),
             BaseType::String { .. } => "&'a str".to_string(),
             BaseType::WString { .. } => "::std::string::String".to_string(),
-            BaseType::Nested(n) if self.borrows[n] => format!("{}View<'a>", Self::path(n)),
-            BaseType::Nested(n) => Self::path(n),
+            BaseType::Nested(n) if self.borrows[n] => format!("{}View<'a>", self.path(n)),
+            BaseType::Nested(n) => self.path(n),
         }
     }
 
@@ -224,8 +230,8 @@ impl<S: Source> Generator<'_, S> {
                     None => read.to_string(),
                 }
             }
-            BaseType::Nested(n) if view && self.borrows[n] => format!("{}View::read(r)?", Self::path(n)),
-            BaseType::Nested(n) => format!("{}::read(r)?", Self::path(n)),
+            BaseType::Nested(n) if view && self.borrows[n] => format!("{}View::read(r)?", self.path(n)),
+            BaseType::Nested(n) => format!("{}::read(r)?", self.path(n)),
         }
     }
 
@@ -459,7 +465,7 @@ impl<S: Source> Generator<'_, S> {
 /// The result is a sequence of `pub mod <package> { pub mod <msg|srv|action> { ... } }`
 /// items, meant to be included at the root of a module. It refers to the `crom` crate.
 pub fn generate<S: Source>(registry: &mut Registry<S>, types: &[&str]) -> Result<String, Error> {
-    let mut g = Generator { registry, specs: BTreeMap::new(), borrows: BTreeMap::new() };
+    let mut g = Generator { registry, own: None, specs: BTreeMap::new(), borrows: BTreeMap::new() };
     for t in types {
         g.add(t)?;
     }
@@ -484,6 +490,88 @@ pub fn generate<S: Source>(registry: &mut Registry<S>, types: &[&str]) -> Result
         out.push_str("}\n\n");
     }
     Ok(out)
+}
+
+/// The crate of one interface package (`crom_<package>`, D-136): the text of its `src/lib.rs`
+/// and the other interface packages its types contain, whose crates it uses.
+pub struct PackageCrate {
+    /// `src/lib.rs`: `pub mod msg`, `srv` and `action` with the types of the package only.
+    pub lib: String,
+    /// The packages whose types these contain (their crates are `crom_<name>`).
+    pub depends: BTreeSet<String>,
+}
+
+/// Generates the crate of `package` from `interfaces`, its whole interfaces (`pkg/msg/X`,
+/// `pkg/srv/X`, `pkg/action/X`). A service gets its parts and a type `X` that is a
+/// `crom::Service`; an action, its goal, result and feedback and a type `X` that is a
+/// `crom::Action`. Its types refer to their own as `crate::...` and to those of other
+/// packages as `::crom_<other>::...`.
+pub fn generate_crate<S: Source>(
+    registry: &mut Registry<S>,
+    package: &str,
+    interfaces: &[&str],
+) -> Result<PackageCrate, Error> {
+    let mut g =
+        Generator { registry, own: Some(package.to_string()), specs: BTreeMap::new(), borrows: BTreeMap::new() };
+    // What each kind adds: its parts, and its marker type.
+    let mut markers: BTreeMap<&'static str, Vec<(String, String)>> = BTreeMap::new();
+    for name in interfaces {
+        let t = TypeName::parse(name)?;
+        if t.package != package {
+            return Err(err(name, format!("it is not an interface of {package}")));
+        }
+        let parts: &[&str] = match t.kind {
+            crate::InterfaceKind::Msg => &[""],
+            crate::InterfaceKind::Srv => &["_Request", "_Response"],
+            crate::InterfaceKind::Action => &["_Goal", "_Result", "_Feedback"],
+        };
+        for part in parts {
+            g.add(&format!("{name}{part}"))?;
+        }
+        if t.kind != crate::InterfaceKind::Msg {
+            markers.entry(t.kind.as_str()).or_default().push((t.name.clone(), name.to_string()));
+        }
+    }
+    g.compute_borrows();
+    let mut kinds: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut depends = BTreeSet::new();
+    for name in g.specs.keys() {
+        let t = TypeName::parse(name)?;
+        if t.package == package {
+            kinds.entry(t.kind.as_str()).or_default().push(name.clone());
+        } else {
+            depends.insert(t.package);
+        }
+    }
+    let mut lib = format!(
+        "// Generated by crom-idl. Do not edit.\n\n//! The CROM types of the ROS 2 interfaces of `{package}`.\n\n\
+         #![allow(non_camel_case_types, non_snake_case, missing_docs, clippy::all)]\n\n"
+    );
+    for (kind, names) in &kinds {
+        let _ = writeln!(lib, "pub mod {} {{\n", ident(kind));
+        for name in names {
+            let spec = g.specs[name].clone();
+            g.emit_struct(&mut lib, &spec)?;
+        }
+        for (marker, full) in markers.get(kind).map(Vec::as_slice).unwrap_or_default() {
+            let _ = match *kind {
+                "srv" => writeln!(
+                    lib,
+                    "/// `{full}`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct {marker};\n\n\
+                     impl ::crom::Service for {marker} {{\n    const TYPE: &'static str = \"{full}\";\n    \
+                     type Request = {marker}_Request;\n    type Response = {marker}_Response;\n}}\n"
+                ),
+                _ => writeln!(
+                    lib,
+                    "/// `{full}`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct {marker};\n\n\
+                     impl ::crom::Action for {marker} {{\n    const TYPE: &'static str = \"{full}\";\n    \
+                     type Goal = {marker}_Goal;\n    type Result = {marker}_Result;\n    type Feedback = {marker}_Feedback;\n}}\n"
+                ),
+            };
+        }
+        lib.push_str("}\n\n");
+    }
+    Ok(PackageCrate { lib, depends })
 }
 
 /// Every `pkg/msg/Name` type contained in the generated code for `types`, sorted.
@@ -533,8 +621,43 @@ mod tests {
             .insert("b/msg/Wide", "wstring w")
             .insert("b/msg/UsesWide", "Wide w")
             .insert("b/msg/BadDefault", "int32 x abc")
-            .insert("b/srv/Do", "a/Time when\n---\nbool ok");
+            .insert("b/srv/Do", "a/Time when\n---\nbool ok")
+            .insert("b/action/Count", "int32 to\n---\nint32 last\n---\na/Header now");
         Registry::new(s)
+    }
+
+    #[test]
+    fn the_crate_of_a_package_has_its_own_types_and_uses_the_others() {
+        let c = generate_crate(&mut registry(), "b", &["b/msg/UsesWide", "b/srv/Do", "b/action/Count"]).unwrap();
+        // Its own types, by kind, and nothing of another package.
+        for item in [
+            "pub mod msg {",
+            "pub mod srv {",
+            "pub mod action {",
+            "pub struct UsesWide {",
+            "pub struct Wide {",
+            "pub struct Do_Request {",
+            "pub struct Do_Response {",
+            "pub struct Count_Goal {",
+            "pub struct Count_Feedback {",
+        ] {
+            assert!(c.lib.contains(item), "{item} missing");
+        }
+        assert!(!c.lib.contains("pub struct Time {") && !c.lib.contains("pub mod a {"));
+        // Its own by `crate::`, those of `a` from the crate `crom_a`.
+        assert!(c.lib.contains("pub w: crate::msg::Wide,"), "{}", c.lib);
+        assert!(c.lib.contains("pub when: ::crom_a::msg::Time,"), "{}", c.lib);
+        assert!(c.lib.contains("::crom_a::msg::Header"), "{}", c.lib);
+        assert_eq!(c.depends.iter().map(String::as_str).collect::<Vec<_>>(), ["a"]);
+        // A service and an action are types the API takes as they are.
+        assert!(c.lib.contains("impl ::crom::Service for Do {\n    const TYPE: &'static str = \"b/srv/Do\";"));
+        assert!(c.lib.contains("type Request = Do_Request;\n    type Response = Do_Response;"));
+        assert!(c.lib.contains("impl ::crom::Action for Count {"));
+        assert!(c.lib.contains("type Feedback = Count_Feedback;"));
+        // Only its own interfaces.
+        assert!(generate_crate(&mut registry(), "b", &["a/msg/Time"]).is_err());
+        // A package that uses nothing else depends on nothing.
+        assert!(generate_crate(&mut registry(), "a", &["a/msg/Header"]).unwrap().depends.is_empty());
     }
 
     #[test]

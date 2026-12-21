@@ -14,7 +14,7 @@
 
 //! `sensor_msgs` types for heavy data: images and point clouds.
 
-use super::cdr::{Reader, Sink, SliceSink, Writer};
+use crate::msg::cdr::{Reader, Sink, SliceSink, Writer};
 use crate::{Message, MessageError, Viewable};
 
 /// `builtin_interfaces/msg/Time`.

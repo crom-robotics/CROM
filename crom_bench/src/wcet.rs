@@ -15,8 +15,8 @@
 //! The worst case of the primitives (D-47): how long setting and getting a topic take, and
 //! how late a cycle starts, over many cycles of a component at 1 kHz.
 
-use crom::msg::sensor::{Header, Image};
-use crom::msg::StdString;
+use crom::testing::msg::sensor::{Header, Image};
+use crom::testing::msg::StdString;
 use crom::{Component, Options, Realtime, Schedule};
 use std::time::{Duration, Instant};
 

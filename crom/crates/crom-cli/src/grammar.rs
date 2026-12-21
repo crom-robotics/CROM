@@ -487,6 +487,15 @@ pub static ROOT: Cmd = group(
                     ],
                 ),
                 many(
+                    "rust",
+                    &[],
+                    &[text(&["--out"], Kind::Dirs), text(&["--package"], Kind::Package), flag(&["--quiet"])],
+                    &[(
+                        "generate rust --out <dir> --package <package> [--quiet]",
+                        "the Rust crate crom_<package> with the types of every\ninterface of one package; prints the packages its types contain",
+                    )],
+                ),
+                many(
                     "ada",
                     &[opt("type", Kind::Type)],
                     &[text(&["--out"], Kind::Dirs), flag(&["--all"])],

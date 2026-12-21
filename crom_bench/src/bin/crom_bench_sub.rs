@@ -19,7 +19,7 @@
 //! Ends when no message has arrived for `--idle` seconds after the first one,
 //! or after `--timeout` seconds in any case.
 
-use crom::msg::sensor::{Image, PointCloud2};
+use crom::testing::msg::sensor::{Image, PointCloud2};
 use crom::{Component, In, Options, Viewable};
 use crom_bench::{get_seq, now_ns, process_usage, summarize, Args, Kind, Workload};
 use std::time::{Duration, Instant};

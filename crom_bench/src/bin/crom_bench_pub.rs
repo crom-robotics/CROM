@@ -51,7 +51,7 @@ fn run() -> Result<(), String> {
                 component
                     .run(schedule, &mut out, |_, out| {
                         put_seq(&mut message.data, sent);
-                        message.header.stamp = crom::msg::sensor::Time::from_nanos(now_ns());
+                        message.header.stamp = crom::testing::msg::sensor::Time::from_nanos(now_ns());
                         out.set(&message)?;
                         sent += 1;
                         Ok(())
@@ -64,7 +64,7 @@ fn run() -> Result<(), String> {
                 component
                     .run(schedule, &mut out, |_, out| {
                         put_seq(&mut message.data, sent);
-                        message.header.stamp = crom::msg::sensor::Time::from_nanos(now_ns());
+                        message.header.stamp = crom::testing::msg::sensor::Time::from_nanos(now_ns());
                         out.set(&message)?;
                         sent += 1;
                         Ok(())
@@ -91,7 +91,7 @@ fn run() -> Result<(), String> {
             let mut message = workload.image();
             while start.elapsed() < duration {
                 put_seq(&mut message.data, sent);
-                message.header.stamp = crom::msg::sensor::Time::from_nanos(now_ns());
+                message.header.stamp = crom::testing::msg::sensor::Time::from_nanos(now_ns());
                 out.set(&message).map_err(err)?;
                 sent += 1;
                 rate.sleep();
@@ -102,7 +102,7 @@ fn run() -> Result<(), String> {
             let mut message = workload.cloud();
             while start.elapsed() < duration {
                 put_seq(&mut message.data, sent);
-                message.header.stamp = crom::msg::sensor::Time::from_nanos(now_ns());
+                message.header.stamp = crom::testing::msg::sensor::Time::from_nanos(now_ns());
                 out.set(&message).map_err(err)?;
                 sent += 1;
                 rate.sleep();

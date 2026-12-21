@@ -17,7 +17,7 @@
 
 #![cfg(target_os = "linux")]
 
-use crom::msg::StdString;
+use crom::testing::msg::StdString;
 use crom::{Component, Domain};
 use crom_idl::MemorySource;
 use std::time::{Duration, Instant};

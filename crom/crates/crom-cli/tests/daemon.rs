@@ -100,8 +100,8 @@ fn status_restart_and_stop() {
     let domain = Domain::with_dir(94, &t.dir).unwrap();
     let mut talker = Component::builder("talker").domain(domain.clone()).autostart(false).build().unwrap();
     let mut listener = Component::builder("listener").domain(domain).autostart(false).build().unwrap();
-    let mut out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
-    let mut input = listener.connect_in::<crom::msg::ExampleString>("/chatter").unwrap();
+    let mut out = talker.connect_out::<crom::testing::msg::ExampleString>("/chatter").unwrap();
+    let mut input = listener.connect_in::<crom::testing::msg::ExampleString>("/chatter").unwrap();
     let (ok, again) = t.crom(&["restart"]);
     assert!(ok, "{again}");
     assert!(
@@ -111,7 +111,7 @@ fn status_restart_and_stop() {
     let second = Test::pid(again["cromd (pid".len()..].split_once('\n').unwrap().1);
     assert_ne!(first, second);
     assert!(!alive(first));
-    out.set(&crom::msg::ExampleString::new("still here")).unwrap();
+    out.set(&crom::testing::msg::ExampleString::new("still here")).unwrap();
     assert_eq!(input.get().unwrap().map(|m| m.data.clone()), Some("still here".to_string()));
 
     // Stopped while components live: it says what they miss.
@@ -218,8 +218,8 @@ fn a_cromd_started_on_purpose_takes_the_domain_from_one_started_on_demand() {
     let domain = Domain::with_dir(97, &t.dir).unwrap();
     let mut talker = Component::builder("talker").domain(domain.clone()).autostart(false).build().unwrap();
     let mut listener = Component::builder("listener").domain(domain).autostart(false).build().unwrap();
-    let mut out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
-    let mut input = listener.connect_in::<crom::msg::ExampleString>("/chatter").unwrap();
+    let mut out = talker.connect_out::<crom::testing::msg::ExampleString>("/chatter").unwrap();
+    let mut input = listener.connect_in::<crom::testing::msg::ExampleString>("/chatter").unwrap();
 
     // The service starts: the other leaves, it stays and serves.
     let mut service = t.on_purpose();
@@ -236,7 +236,7 @@ fn a_cromd_started_on_purpose_takes_the_domain_from_one_started_on_demand() {
     assert!(!alive(on_demand), "the one started on demand left");
     assert!(service.try_wait().unwrap().is_none(), "the service runs");
     // The components never noticed.
-    out.set(&crom::msg::ExampleString::new("through")).unwrap();
+    out.set(&crom::testing::msg::ExampleString::new("through")).unwrap();
     assert_eq!(input.get().unwrap().map(|m| m.data.clone()), Some("through".to_string()));
 
     // A second one started on purpose does not take it: two services are a mistake, said.

@@ -14,7 +14,7 @@
 
 //! Actions: goals that are accepted or not, news while they are pursued, and how they end.
 
-use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciGoal, FibonacciResult, FibonacciSequence};
+use crom::testing::msg::{Fibonacci, FibonacciFeedback, FibonacciGoal, FibonacciResult, FibonacciSequence};
 use crom::{
     ActionClient, ActionEvent, Component, Domain, Error, GoalId, GoalStatus, GoalsServer, Options, Outcome, Schedule,
     Value, WhenBusy,

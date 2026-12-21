@@ -25,7 +25,7 @@
 /// The worst case of the primitives: `crom_bench_wcet`.
 pub mod wcet;
 
-use crom::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
+use crom::testing::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 

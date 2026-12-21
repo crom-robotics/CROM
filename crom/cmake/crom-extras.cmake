@@ -61,6 +61,40 @@ function(crom_cargo_args variable)
     "--config" "source.crates-io.replace-with=\"crom-vendor\""
     "--config" "source.crom-vendor.directory=\"${crom_CARGO_DIR}/vendor\""
     "--config" "patch.crates-io.crom.path=\"${crom_CARGO_DIR}/crates/crom\"")
+  # The crates of interface packages (crom_<package>, D-136) that the Cargo.toml of this
+  # package uses, and those they use, from the sources their packages installed: only those,
+  # as a patch that is not used is written into Cargo.lock.
+  get_property(crates GLOBAL PROPERTY CROM_INTERFACE_CRATES)
+  foreach(crate ${crates})
+    string(REPLACE "=" ";" parts "${crate}")
+    list(GET parts 0 name)
+    list(GET parts 1 path)
+    set(_crom_crate_${name} "${path}")
+  endforeach()
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" wanted REGEX "^crom_[A-Za-z0-9_]+ *=")
+  set(pending "")
+  foreach(line ${wanted})
+    string(REGEX MATCH "^crom_[A-Za-z0-9_]+" name "${line}")
+    list(APPEND pending ${name})
+  endforeach()
+  set(patched "")
+  while(pending)
+    list(POP_FRONT pending name)
+    if(name IN_LIST patched)
+      continue()
+    endif()
+    if(NOT DEFINED _crom_crate_${name})
+      message(FATAL_ERROR "crom_cargo_args: Cargo.toml uses ${name}: find_package(${name}) before "
+        "crom_cargo_args(), and <depend>${name}</depend> in package.xml")
+    endif()
+    list(APPEND patched ${name})
+    list(APPEND ${variable} "--config" "patch.crates-io.${name}.path=\"${_crom_crate_${name}}\"")
+    file(STRINGS "${_crom_crate_${name}}/Cargo.toml" uses REGEX "^crom_[A-Za-z0-9_]+ *=")
+    foreach(line ${uses})
+      string(REGEX MATCH "^crom_[A-Za-z0-9_]+" other "${line}")
+      list(APPEND pending ${other})
+    endforeach()
+  endwhile()
   # Cross compiling: for the target of the other platform, linked with its compiler, and
   # the build scripts with the one of this machine.
   if(CMAKE_CROSSCOMPILING)

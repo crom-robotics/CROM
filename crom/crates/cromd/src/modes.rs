@@ -26,6 +26,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+// The mode, as `std_msgs/msg/String` carries it on the topic of the mode (written here: the
+// types of ROS 2 interfaces are in the crates `crom_<package>`, which cromd does not use).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ModeText(String);
+
+impl ModeText {
+    fn new(text: String) -> Self {
+        ModeText(text)
+    }
+}
+
+impl crom::Message for ModeText {
+    const TYPE: &'static str = "std_msgs/msg/String";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crom::MessageError> {
+        crom::msg::cdr::text(self.0.as_bytes())?;
+        crom::msg::cdr::Writer::new(out).string(&self.0)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, crom::MessageError> {
+        Ok(ModeText(crom::msg::cdr::Reader::new(bytes)?.string()?))
+    }
+}
+
 /// The topic the mode is said on, latched: a component or a node of ROS 2 reads it.
 pub(crate) const TOPIC: &str = "/crom/mode";
 
@@ -138,7 +162,7 @@ struct Keeper {
     table: Table,
     wake: Arc<Wake>,
     component: crom::Component,
-    said: crom::Out<crom::msg::StdString>,
+    said: crom::Out<ModeText>,
     // Each change as a span of `crom trace` (row `/crom/modes:<to> <how>`), beside the cycles.
     trace: Option<crom_shm::TraceWriter>,
     current: Option<String>,
@@ -171,7 +195,7 @@ impl Keeper {
             .build()
             .map_err(|e| e.to_string())?;
         let latched = crom::Options { transient_local: true, ..crom::Options::default() };
-        let said = component.connect_out_with::<crom::msg::StdString>(TOPIC, latched).map_err(|e| e.to_string())?;
+        let said = component.connect_out_with::<ModeText>(TOPIC, latched).map_err(|e| e.to_string())?;
         // Where an earlier daemon left the requests: only newer ones count.
         let number = std::fs::read_to_string(domain.daemon_mode_request())
             .ok()
@@ -554,7 +578,7 @@ impl Keeper {
         let level = if grave { crom::Level::Error } else { crom::Level::Info };
         self.voice.say(crom::blackbox::Kind::Mode, level, &line);
         if let Some(mode) = &self.current {
-            if let Err(e) = self.said.set(&crom::msg::StdString::new(mode.clone())) {
+            if let Err(e) = self.said.set(&ModeText::new(mode.clone())) {
                 let text = format!("cannot say the mode on {TOPIC}: {e}");
                 self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &text);
             }

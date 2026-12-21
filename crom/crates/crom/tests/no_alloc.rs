@@ -241,7 +241,7 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
 // them reuses it (D-47).
 #[test]
 fn reading_messages_with_strings_and_sequences_does_not_allocate() {
-    use crom::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
+    use crom::testing::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
     let dir = format!("/dev/shm/crom-noalloc-{}-strings", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     let mut source = MemorySource::new();
@@ -261,14 +261,15 @@ fn reading_messages_with_strings_and_sequences_does_not_allocate() {
         );
     let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
     let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
-    let mut text_out = c.connect_out::<crom::msg::StdString>("/text").unwrap();
-    let mut text_in = c.connect_in::<crom::msg::StdString>("/text").unwrap();
+    let mut text_out = c.connect_out::<crom::testing::msg::StdString>("/text").unwrap();
+    let mut text_in = c.connect_in::<crom::testing::msg::StdString>("/text").unwrap();
     let mut image_out = c.connect_out::<Image>("/image").unwrap();
     let mut image_in = c.connect_in::<Image>("/image").unwrap();
     let mut cloud_out = c.connect_out::<PointCloud2>("/cloud").unwrap();
     let mut cloud_in = c.connect_in::<PointCloud2>("/cloud").unwrap();
     // Two of each, of different sizes, written in turns: what was read before is reused.
-    let texts = [crom::msg::StdString::new("short"), crom::msg::StdString::new("a somewhat longer text")];
+    let texts =
+        [crom::testing::msg::StdString::new("short"), crom::testing::msg::StdString::new("a somewhat longer text")];
     let image = |n: u32| Image {
         header: Header { stamp: Time { sec: n as i32, nanosec: 0 }, frame_id: format!("camera_{n}") },
         height: 2 + n,

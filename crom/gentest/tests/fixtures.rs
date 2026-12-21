@@ -105,7 +105,7 @@ fn constants_and_names() {
 // The generated Image is interchangeable with the hand-written one in `crom::msg`.
 #[test]
 fn generated_image_equals_the_hand_written_one() {
-    let mut hand = crom::msg::sensor::Image::default();
+    let mut hand = crom::testing::msg::sensor::Image::default();
     hand.header.frame_id = "camera".into();
     hand.header.stamp.sec = 12;
     hand.height = 2;

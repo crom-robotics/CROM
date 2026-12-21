@@ -25,6 +25,8 @@
 //! Never the domain of the user, never one shared with another test: each `TestDomain` has
 //! its own directory in `/dev/shm`, removed when it is dropped.
 
+pub mod msg;
+
 use crate::Domain;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

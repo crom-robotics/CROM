@@ -5,18 +5,18 @@ The `crom` crate. Everything returns `Result<_, crom::Error>`.
 ## A talker and a listener
 
 ```rust
-use crom::msg::ExampleString;
 use crom::{Component, Rate};
+use crom_example_interfaces::msg;
 
 fn main() -> Result<(), crom::Error> {
     crom::init();
     let mut component = Component::new("talker")?;
-    let mut chatter = component.connect_out::<ExampleString>("/chatter")?;
+    let mut chatter = component.connect_out::<msg::String>("/chatter")?;
     let mut rate = Rate::new(1.0);
     let mut count = 0u64;
     while crom::ok() {
         count += 1;
-        chatter.set(&ExampleString::new(format!("Hello World: {count}")))?;
+        chatter.set(&msg::String { data: format!("Hello World: {count}") })?;
         rate.sleep();
     }
     Ok(())
@@ -24,17 +24,19 @@ fn main() -> Result<(), crom::Error> {
 ```
 
 ```rust
-use crom::msg::ExampleString;
-use crom::{Component, Rate};
+use crom::Component;
+use crom_example_interfaces::msg;
+use std::time::Duration;
 
 fn main() -> Result<(), crom::Error> {
     crom::init();
     let mut component = Component::new("listener")?;
-    let mut chatter = component.connect_in::<ExampleString>("/chatter")?;
-    let mut rate = Rate::new(100.0);
+    let mut chatter = component.connect_in::<msg::String>("/chatter")?;
     while crom::ok() {
-        chatter.drain(|message, _| println!("I heard: [{}]", message.data))?;
-        rate.sleep();
+        // Asleep until a message comes, at most a second.
+        if chatter.wait(Duration::from_secs(1))? {
+            chatter.drain(|message, _| println!("I heard: [{}]", message.data))?;
+        }
     }
     Ok(())
 }
@@ -191,24 +193,26 @@ A message larger than the capacity is refused with `Error::TooLarge`, and nothin
 
 ## Messages
 
-`crom::msg` has a few common types written by hand (`ExampleString`, `StdString`,
-`sensor::Image`, `sensor::PointCloud2`). For any other ROS 2 message, generate the code
-from its `.msg` definition in a build script:
+The types of a package of ROS 2 interfaces are the crate `crom_<package>`, generated once by
+its companion package (the one that also gives them to C++, Ada and TypeScript), with the
+names of ROS 2: `crom_sensor_msgs::msg::LaserScan`, `crom_example_interfaces::srv::AddTwoInts`
+with `AddTwoInts_Request` and `AddTwoInts_Response`, `crom_example_interfaces::action::Fibonacci`
+with `Fibonacci_Goal`, `Fibonacci_Result` and `Fibonacci_Feedback`.
 
-```rust
-// build.rs
-fn main() {
-    crom_idl::rust::generate_to_out_dir(&["geometry_msgs/msg/Twist", "sensor_msgs/msg/LaserScan"]).unwrap();
-}
+```toml
+# Cargo.toml (and <depend>crom_sensor_msgs</depend> in package.xml)
+[dependencies]
+crom = "0.0.1"
+crom_sensor_msgs = "0.0.1"
 ```
 
-```rust
-// in the crate
-include!(concat!(env!("OUT_DIR"), "/crom_messages.rs"));
-```
-
-The generated types implement `crom::Message`, carry the constants and defaults of the
-definition, and are the same messages ROS 2 nodes exchange.
+The build of the package (`crom_cargo_args()` in CMake) points cargo at the crates of every
+companion package it finds; with cargo alone, `.cargo/config.toml` patches each crate to
+`install/crom_<package>/share/crom_<package>/cargo`, also those the ones used contain. An
+interface package of yours calls `crom_interface_package(${PROJECT_NAME} ...)` and gets its
+crate the same way. The types implement `crom::Message`, carry the constants and defaults of
+the definition, and are the same messages ROS 2 nodes exchange; a service type implements
+`crom::Service`, an action type `crom::Action`.
 
 ## A cycle: `Component::run`
 
@@ -507,12 +511,12 @@ drive the loop itself.
 ## Services
 
 ```rust
-use crom::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
+use crom_example_interfaces::srv::{AddTwoInts, AddTwoInts_Request, AddTwoInts_Response};
 
 // The server: in its step, it answers what arrived.
 let mut service = component.serve::<AddTwoInts>("/add_two_ints")?;
 component.run(schedule, &mut service, |_, service| {
-    service.serve(|request| AddTwoIntsResponse { sum: request.a + request.b })?;
+    service.serve(|request| AddTwoInts_Response { sum: request.a + request.b })?;
     Ok(())
 })?;
 ```
@@ -520,7 +524,7 @@ component.run(schedule, &mut service, |_, service| {
 ```rust
 // A client: ask now, take the answer in a later cycle.
 let mut service = component.client::<AddTwoInts>("/add_two_ints")?;
-let number = service.call(&AddTwoIntsRequest { a: 2, b: 3 })?;
+let number = service.call(&AddTwoInts_Request { a: 2, b: 3 })?;
 // ...
 if let Some((answered, response)) = service.take()? { /* `answered == number` */ }
 
@@ -555,7 +559,7 @@ that is only known by name. `add_two_ints_server.rs` and `add_two_ints_client.rs
 ## Actions
 
 ```rust
-use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciResult};
+use crom_example_interfaces::action::{Fibonacci, Fibonacci_Feedback, Fibonacci_Goal, Fibonacci_Result};
 
 // A server, one goal at a time: its step asks for the goal and works on it.
 let mut fibonacci = component.serve_action::<Fibonacci>("/fibonacci")?;
@@ -577,7 +581,7 @@ component.run(schedule, &mut fibonacci, |_, fibonacci| {
 // A client: one call that waits for the server, sends the goal, hears the news and
 // returns how it ended.
 let mut fibonacci = component.action_client::<Fibonacci>("/fibonacci")?;
-let outcome = fibonacci.ask(&FibonacciGoal { order: 10 }, Duration::from_secs(60), |news| {
+let outcome = fibonacci.ask(&Fibonacci_Goal { order: 10 }, Duration::from_secs(60), |news| {
     println!("so far: {:?}", news);
 })?;                                   // outcome.status, outcome.result
 

@@ -16,7 +16,7 @@
 //! down (Ctrl-C), whatever time they were given. In a binary of its own: the request to
 //! shut down is the whole process's, and would stop the runs of other tests.
 
-use crom::msg::{Fibonacci, FibonacciGoal};
+use crom::testing::msg::{Fibonacci, FibonacciGoal};
 use crom::{Component, Domain, Error, Options};
 use crom_idl::MemorySource;
 use std::path::PathBuf;

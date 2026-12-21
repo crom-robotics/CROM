@@ -21,7 +21,7 @@
 //! Each test has its own router on a private port, its own shared memory
 //! directory and multicast disabled, so it is isolated from any other ROS system.
 
-use crom::msg::ExampleString;
+use crom::testing::msg::ExampleString;
 use crom::{Component, Domain};
 use crom_zenoh::session::Config;
 use cromd::{Gateway, GatewayConfig};

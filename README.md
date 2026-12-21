@@ -82,17 +82,17 @@ to grow next to the ROS 2 software you already have, not instead of it.
 ## A component
 
 ```rust
-use crom::msg::ExampleString;
 use crom::Component;
+use crom_example_interfaces::msg;   // the crate of the companion package crom_example_interfaces
 
 let mut component = Component::new("talker")?;
-let mut chatter = component.connect_out::<ExampleString>("/chatter")?;
-chatter.set(&ExampleString::new("Hello World"))?;
+let mut chatter = component.connect_out::<msg::String>("/chatter")?;
+chatter.set(&msg::String { data: "Hello World".into() })?;
 ```
 
 ```rust
 let mut component = Component::new("listener")?;
-let mut chatter = component.connect_in::<ExampleString>("/chatter")?;
+let mut chatter = component.connect_in::<msg::String>("/chatter")?;
 // Each new message, as it comes: asleep in between.
 while chatter.wait(std::time::Duration::from_secs(60))? {
     if let Some(message) = chatter.get()? {

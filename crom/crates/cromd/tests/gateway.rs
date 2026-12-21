@@ -2115,7 +2115,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     eventually("max_speed 1.5", || (*speed.lock().unwrap() == 1.5).then_some(()));
     // It says it on its topic, latched: whoever comes later reads it.
     let mut c = Component::builder("watcher").domain(domain.clone()).build().unwrap();
-    let mut said = c.connect_in::<crom::msg::StdString>("/crom/mode").unwrap();
+    let mut said = c.connect_in::<crom::testing::msg::StdString>("/crom/mode").unwrap();
     eventually("/crom/mode to say nominal", || said.get().unwrap().filter(|m| m.data == "nominal").map(|_| ()));
 
     // Asked for degraded: the camera stops, the pilot slows down.
@@ -2254,10 +2254,10 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     let mut lidar = installed("lidar");
     let on = publishing.clone();
     let lidar = std::thread::spawn(move || {
-        let mut scan = lidar.connect_out::<crom::msg::StdString>("/scan").unwrap();
+        let mut scan = lidar.connect_out::<crom::testing::msg::StdString>("/scan").unwrap();
         let _ = lidar.run(crom::Schedule::hz(50.0), &mut scan, |_, scan| {
             if on.load(Ordering::SeqCst) {
-                scan.set(&crom::msg::StdString::new("scan"))?;
+                scan.set(&crom::testing::msg::StdString::new("scan"))?;
             }
             Ok(())
         });
