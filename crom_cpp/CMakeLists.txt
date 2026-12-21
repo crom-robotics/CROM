@@ -21,10 +21,10 @@ target_include_directories(crom_cpp INTERFACE
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
 target_link_libraries(crom_cpp INTERFACE crom::c Threads::Threads)
 target_compile_features(crom_cpp INTERFACE cxx_std_17)
+# Its name for whoever uses it, here and installed (cmake/crom_cpp-extras.cmake): crom::crom.
+add_library(crom::crom ALIAS crom_cpp)
 
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
-install(TARGETS crom_cpp EXPORT export_crom_cpp)
-ament_export_targets(export_crom_cpp)
 ament_export_dependencies(crom)
 # Threads is found by cmake/crom_cpp-extras.cmake, only where a language is enabled.
 

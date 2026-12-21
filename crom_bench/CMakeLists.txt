@@ -48,7 +48,7 @@ install(PROGRAMS
 # The same programs with the C++ API: crom_bench_pub_cpp, crom_bench_sub_cpp
 foreach(role pub sub)
   add_executable(crom_bench_${role}_cpp cpp/crom_bench_${role}.cpp)
-  target_link_libraries(crom_bench_${role}_cpp crom_cpp::crom_cpp crom::sensor_msgs)
+  target_link_libraries(crom_bench_${role}_cpp crom::crom crom::sensor_msgs)
   install(TARGETS crom_bench_${role}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 

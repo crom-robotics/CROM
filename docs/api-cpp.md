@@ -131,7 +131,7 @@ find_package(crom_sensor_msgs REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
 
 add_executable(my_node src/my_node.cpp)
-target_link_libraries(my_node crom_cpp::crom_cpp crom::sensor_msgs crom::geometry_msgs)
+target_link_libraries(my_node crom::crom crom::sensor_msgs crom::geometry_msgs)
 ```
 
 ```xml

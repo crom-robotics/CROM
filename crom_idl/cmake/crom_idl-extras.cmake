@@ -101,7 +101,7 @@ function(crom_interface_package package)
   add_dependencies(crom_types_of_${package} crom_interfaces_of_${package})
   target_include_directories(crom_types_of_${package} INTERFACE
     "$<BUILD_INTERFACE:${dir}/cpp>" "$<INSTALL_INTERFACE:include/crom_interfaces>")
-  target_link_libraries(crom_types_of_${package} INTERFACE crom_cpp::crom_cpp)
+  target_link_libraries(crom_types_of_${package} INTERFACE crom::crom)
   set(found "find_package(crom_cpp REQUIRED)\n")
   foreach(other ${ARG_DEPENDS})
     find_package(crom_${other} REQUIRED)
@@ -113,8 +113,10 @@ function(crom_interface_package package)
   install(EXPORT crom_interfaces_of_${package} NAMESPACE crom::
     FILE crom_interfaces_of_${package}.cmake DESTINATION share/${PROJECT_NAME}/cmake)
 
-  # What `find_package` of this package brings: the target `crom::<package>`.
-  set(extras "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces_of_${package}-extras.cmake")
+  # What `find_package` of this package brings: the target `crom::<package>`. Not named
+  # crom_interfaces_of_<package>-*.cmake: install(EXPORT) takes those for files of its own
+  # and removes them whenever the export changes.
+  set(extras "${CMAKE_CURRENT_BINARY_DIR}/crom_extras_of_${package}.cmake")
   file(WRITE ${extras}
     "${found}include(\"\${${PROJECT_NAME}_DIR}/crom_interfaces_of_${package}.cmake\")\n")
   list(APPEND ${PROJECT_NAME}_CONFIG_EXTRAS ${extras})

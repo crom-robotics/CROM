@@ -16,7 +16,7 @@ find_package(rmw REQUIRED)
 
 add_executable(crom_dds_bridge src/crom_dds_bridge.cpp)
 target_include_directories(crom_dds_bridge PRIVATE include)
-target_link_libraries(crom_dds_bridge crom_cpp::crom_cpp rclcpp::rclcpp rmw::rmw)
+target_link_libraries(crom_dds_bridge crom::crom rclcpp::rclcpp rmw::rmw)
 install(TARGETS crom_dds_bridge DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
@@ -28,7 +28,7 @@ if(BUILD_TESTING)
     TIMEOUT 120
     ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp)
   target_include_directories(test_bridge PRIVATE include)
-  target_link_libraries(test_bridge crom_cpp::crom_cpp crom::std_msgs rclcpp::rclcpp rmw::rmw ${std_msgs_TARGETS})
+  target_link_libraries(test_bridge crom::crom crom::std_msgs rclcpp::rclcpp rmw::rmw ${std_msgs_TARGETS})
 
   # Over rmw_zenoh there is nothing to bridge: it says so and ends.
   add_test(NAME refuses_rmw_zenoh

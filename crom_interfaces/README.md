@@ -16,7 +16,7 @@ them. The types of a package are generated here once; whoever uses them finds th
 
 ```cmake
 find_package(crom_sensor_msgs REQUIRED)
-target_link_libraries(my_node crom_cpp::crom_cpp crom::sensor_msgs)
+target_link_libraries(my_node crom::crom crom::sensor_msgs)
 ```
 
 ```cpp

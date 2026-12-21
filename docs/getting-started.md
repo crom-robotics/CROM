@@ -747,7 +747,7 @@ find_package(crom_std_msgs REQUIRED)
 
 foreach(program talker listener)
   add_executable(${program} src/${program}.cpp)
-  target_link_libraries(${program} crom_cpp::crom_cpp crom::std_msgs)
+  target_link_libraries(${program} crom::crom crom::std_msgs)
   install(TARGETS ${program} DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
