@@ -77,7 +77,11 @@ fn compiled_layout(structs: &[(String, Vec<String>)]) -> String {
         }
     }
     c.push_str("  return 0;\n}\n");
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("crom-layout-{}", std::process::id()));
+    // One directory per call: tests of this process compile at once (a shared program is
+    // rewritten while another runs it: "text file busy").
+    static CALL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("crom-layout-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (source, program) = (dir.join("layout.c"), dir.join("layout"));
     std::fs::write(&source, c).unwrap();
