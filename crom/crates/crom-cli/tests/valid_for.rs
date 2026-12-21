@@ -54,6 +54,7 @@ fn said(findings: &[Finding], level: Level) -> Vec<String> {
     findings.iter().filter(|f| f.level == level).map(|f| f.text.clone()).collect()
 }
 
+// Verifies CK-26.
 #[test]
 fn crom_check_says_what_nothing_writes() {
     let mut writer = Component { fqn: "/teleop".into(), from: "test".into(), ..Component::default() };

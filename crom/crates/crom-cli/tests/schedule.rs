@@ -145,6 +145,7 @@ fn an_order_that_fits_becomes_a_table_with_offsets_from_the_deadlines() {
     assert!(show(&Table::default()).starts_with("no schedule"));
 }
 
+// Verifies CK-47, CK-48, CK-49, CK-50, CK-51.
 #[test]
 fn an_order_that_does_not_fit_is_said_with_its_figures() {
     let e = |decl: ScheduleDecl| texts(&check(&with(decl, vec![])), Level::Error);
@@ -181,6 +182,8 @@ fn an_order_that_does_not_fit_is_said_with_its_figures() {
     assert!(w.iter().any(|t| t.contains("/controller:rt reads /pose, written by /localizer:rt after it")), "{w:#?}");
 }
 
+// Verifies CK-52, CK-53.
+// Verifies CK-67.
 #[test]
 fn activation_by_data_needs_the_topic_read_and_someone_who_writes_it() {
     let act = |a: &str, t: &str| ScheduleDecl { orders: vec![], activation: vec![(a.into(), t.into())] };
@@ -198,8 +201,12 @@ fn activation_by_data_needs_the_topic_read_and_someone_who_writes_it() {
     s.components[1].ports.get_mut("outputs").unwrap().remove("/pose");
     let w = texts(&check(&s), Level::Warning);
     assert!(w.iter().any(|t| t.contains("nobody here writes /pose")), "{w:#?}");
+    // An activity that is not there: said, with where.
+    let e = texts(&check(&with(act("/nobody", "/pose"), vec![])), Level::Error);
+    assert!(e.iter().any(|t| t.starts_with("activation of /nobody: ")), "{e:#?}");
 }
 
+// Verifies CK-33.
 #[test]
 fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
     let chain = Chain {

@@ -97,3 +97,105 @@ fn ground_truth_json_reader() {
         [("a/msg/X".to_string(), "RIHS01_00".to_string()), ("b/msg/Y".to_string(), "RIHS01_11".to_string())]
     );
 }
+
+// The code generated for Rust, C++ and Ada carries, for an interface and each of its parts, the
+// hash ROS 2 generated for it (C-2, D-138). Python and TypeScript take it from the core at run
+// time, and their tests compare it there.
+// Verifies TL-1.
+#[test]
+fn the_generated_code_of_every_language_carries_the_hashes_of_ros() {
+    let fixtures = include_str!("data/cdr_fixtures.txt");
+    let packages: std::collections::BTreeSet<&str> = fixtures.lines().filter_map(|l| l.split('/').next()).collect();
+    let dirs = ShareDirs::from_env();
+    let tmp = std::env::temp_dir().join(format!("crom-idl-hashes-{}", std::process::id()));
+    let mut checked = 0usize;
+    let mut failures = Vec::new();
+    for t in dirs.list().iter().filter(|t| packages.contains(t.package.as_str())) {
+        let Some(json) = dirs.dirs().iter().find_map(|d| {
+            std::fs::read_to_string(d.join(&t.package).join(t.kind.as_str()).join(format!("{}.json", t.name))).ok()
+        }) else {
+            continue;
+        };
+        let full = t.to_string();
+        let own: Vec<(String, String)> = ros_hashes(&json).into_iter().filter(|(n, _)| n.starts_with(&full)).collect();
+        let mut registry = Registry::new(dirs.clone());
+        let types = [full.as_str()];
+        let read_dir = |dir: &std::path::Path| -> String {
+            let mut text = String::new();
+            for entry in walk(dir) {
+                text.push_str(&std::fs::read_to_string(entry).unwrap_or_default());
+            }
+            text
+        };
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rust = crom_idl::rust::generate(&mut registry, &types).unwrap();
+        crom_idl::cpp::generate_to_dir(&mut registry, &types, &tmp.join("cpp")).unwrap();
+        crom_idl::ada::generate_to_dir(&mut registry, &types, &tmp.join("ada")).unwrap();
+        let (cpp, ada) = (read_dir(&tmp.join("cpp")), read_dir(&tmp.join("ada")));
+        for (name, hash) in &own {
+            // Services and actions keep their event parts out of the generated code.
+            if name.ends_with("_Event") {
+                continue;
+            }
+            for (language, text) in [("Rust", &rust), ("C++", &cpp), ("Ada", &ada)] {
+                if !text.contains(hash.as_str()) {
+                    failures.push(format!("{language}: {name}: {hash} not in its generated code"));
+                }
+            }
+            checked += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(failures.is_empty(), "{} of them:\n{}", failures.len(), failures.join("\n"));
+    assert!(checked > 300, "only {checked} hashes checked");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+// What the generator makes depends on the definitions only: made twice, from nothing, it is the
+// same to the byte, in every language (a build that is reproducible starts here).
+// Verifies TL-1.
+#[test]
+fn generating_twice_gives_the_same_code_in_every_language() {
+    let types = [
+        "sensor_msgs/msg/Image",
+        "example_interfaces/srv/AddTwoInts",
+        "example_interfaces/action/Fibonacci",
+        "test_msgs/msg/WStrings",
+    ];
+    let make = |n: usize| -> Vec<String> {
+        let dirs = ShareDirs::from_env();
+        let mut registry = Registry::new(dirs);
+        let tmp = std::env::temp_dir().join(format!("crom-idl-twice-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rust = crom_idl::rust::generate(&mut registry, &types).unwrap();
+        let ts = crom_idl::ts::generate_all(&mut registry, &types, |t, e| panic!("{t}: {e}")).unwrap();
+        crom_idl::cpp::generate_to_dir(&mut registry, &types, &tmp.join("cpp")).unwrap();
+        crom_idl::ada::generate_to_dir(&mut registry, &types, &tmp.join("ada")).unwrap();
+        let mut files: Vec<(String, String)> = walk(&tmp)
+            .into_iter()
+            .map(|p| (p.strip_prefix(&tmp).unwrap().display().to_string(), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        files.sort();
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut all = vec![rust, ts];
+        all.extend(files.into_iter().map(|(name, text)| format!("{name}\n{text}")));
+        all
+    };
+    let (first, second) = (make(1), make(2));
+    assert!(first.len() > 4, "{}", first.len());
+    assert_eq!(first, second);
+}

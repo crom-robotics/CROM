@@ -104,7 +104,7 @@ fn fallbacks_and_settling_may_be_said() {
     assert_eq!(crom::modes::Table::decode(&t.encode()).unwrap(), t);
 }
 
-// Verifies SR-36.
+// Verifies SR-36, CK-69.
 #[test]
 fn every_mistake_in_the_modes_is_said_where_it_is() {
     let says = |modes: &str, what: &[&str]| {
@@ -214,7 +214,7 @@ mod against_the_components {
         assert!(found.is_empty(), "{found:?}");
     }
 
-    // Verifies SR-34.
+    // Verifies SR-34, CK-62.
     #[test]
     fn a_mode_without_a_writer_for_what_it_needs_is_an_error() {
         // In degraded the lidar is off: the pilot, with a contract on /scan, has nobody.
@@ -237,6 +237,7 @@ mod against_the_components {
         assert!(!check(&setup).iter().any(|f| f.text.starts_with("modes:")));
     }
 
+    // Verifies CK-62.
     #[test]
     fn an_input_in_a_chain_needs_a_writer_too() {
         let mut cs = robot();
@@ -256,6 +257,7 @@ mod against_the_components {
         );
     }
 
+    // Verifies CK-63, CK-64, CK-65.
     #[test]
     fn the_parameters_of_a_mode_are_checked_as_the_component_would() {
         let p = |v: &str| {
@@ -286,6 +288,7 @@ mod against_the_components {
         );
     }
 
+    // Verifies CK-66.
     #[test]
     fn a_safe_mode_that_activates_nothing_is_warned() {
         let found = findings("modes:\n  a:\n    active: [/lidar]\n  off:\n    active: []\n", robot());
@@ -431,6 +434,7 @@ fn the_mode_of_another_machine_is_asked_with_its_name() {
     assert!(parse(&["fly"]).unwrap_err().contains("mode: expected load, set, log, clear, not 'fly'"));
 }
 
+// Verifies CK-34.
 #[test]
 fn the_modes_are_kept_by_the_daemon_of_one_machine() {
     use crom_cli::check::{check, Component, Setup};

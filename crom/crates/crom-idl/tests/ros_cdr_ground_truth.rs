@@ -200,3 +200,37 @@ fn fixture_file_is_well_formed() {
         assert!(recorded.get(ty).is_some_and(|h| h.starts_with("RIHS01_")), "{ty} has no recorded hash");
     }
 }
+
+// Every type of the packages of the fixtures that is installed here has its cases: a message,
+// both halves of a service and every part of an action (C-2, D-138). What ROS 2 writes is
+// then checked for all of them in every language.
+// Verifies TL-1.
+#[test]
+fn every_type_of_the_fixture_packages_installed_here_has_cases() {
+    let dirs = ShareDirs::from_env();
+    let types: std::collections::BTreeSet<&str> = FIXTURES.lines().filter_map(|l| l.split('\t').next()).collect();
+    let packages: std::collections::BTreeSet<&str> = types.iter().filter_map(|t| t.split('/').next()).collect();
+    let mut missing = Vec::new();
+    for t in dirs.list().iter().filter(|t| packages.contains(t.package.as_str())) {
+        let full = t.to_string();
+        let parts: Vec<String> = match t.kind.as_str() {
+            "msg" => vec![full],
+            "srv" => vec![format!("{full}_Request"), format!("{full}_Response")],
+            _ => [
+                "_Goal",
+                "_Result",
+                "_Feedback",
+                "_SendGoal_Request",
+                "_SendGoal_Response",
+                "_GetResult_Request",
+                "_GetResult_Response",
+                "_FeedbackMessage",
+            ]
+            .iter()
+            .map(|s| format!("{full}{s}"))
+            .collect(),
+        };
+        missing.extend(parts.into_iter().filter(|p| !types.contains(p.as_str())));
+    }
+    assert!(missing.is_empty(), "installed, without cases (tools/gen_cdr_fixtures.py <types>): {missing:?}");
+}

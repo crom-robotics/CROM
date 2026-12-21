@@ -73,6 +73,7 @@ fn notes(s: &Setup) -> String {
     texts(&check(s), Level::Note).join("\n")
 }
 
+// Verifies CK-57.
 #[test]
 fn the_classic_set_fits_with_the_response_times_of_the_books() {
     // C, T (= D): (3, 7), (3, 12), (5, 20): R = 3, 6, 20 (rate monotonic: the priorities
@@ -123,6 +124,7 @@ fn the_response_time_iterates_until_it_settles_or_passes_the_deadline() {
     assert_eq!(response(&heavy, &[&a, &b, &heavy]), None);
 }
 
+// Verifies CK-56.
 #[test]
 fn more_than_a_processor_can_do_is_said_with_the_numbers() {
     let s = setup(&[A("/a", 10, 10, Some(6), Some(2)), A("/b", 5, 5, Some(3), Some(2))], Some(4));
@@ -133,6 +135,7 @@ fn more_than_a_processor_can_do_is_said_with_the_numbers() {
     );
 }
 
+// Verifies CK-54.
 #[test]
 fn a_processor_the_machine_does_not_have_is_an_error() {
     let s = setup(&[A("/a", 10, 10, Some(1), Some(4))], Some(4));
@@ -142,6 +145,7 @@ fn a_processor_the_machine_does_not_have_is_an_error() {
     assert!(texts(&check(&setup(&[A("/a", 10, 10, Some(1), Some(4))], None)), Level::Error).is_empty());
 }
 
+// Verifies CK-55, CK-58, CK-59, CK-60.
 #[test]
 fn without_budgets_or_processors_it_says_what_is_not_guaranteed() {
     let w = texts(
@@ -212,6 +216,7 @@ fn an_activity_woken_by_data_comes_as_often_as_its_data_is_written() {
     assert!(notes(&s).contains("utilization 0.60"), "{}", notes(&s));
 }
 
+// Verifies CK-61.
 #[test]
 fn a_process_above_its_activities_is_said() {
     let mut s = setup(&[A("/a", 10, 10, Some(1), Some(0))], Some(2));
@@ -284,6 +289,7 @@ fn a_chain_counts_the_response_time_where_it_is_known() {
     assert!(notes(&s).contains("at most 18ms (limit 50ms)"), "{}", notes(&s));
 }
 
+// Verifies CK-32, CK-33.
 #[test]
 fn a_chain_from_one_machine_to_another_adds_its_network_or_says_it_is_missing() {
     let s = chain_setup(["robot", "laptop"], Some(4));

@@ -583,6 +583,7 @@ mod tests {
         assert!(Said::decode("crom-restart-said\t9\n").is_empty());
     }
 
+    // Verifies CK-70.
     #[test]
     fn a_policy_out_of_its_limits_is_refused() {
         assert!(policy(3).check().is_ok());

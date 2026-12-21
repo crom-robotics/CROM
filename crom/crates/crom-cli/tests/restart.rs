@@ -61,6 +61,7 @@ fn component(fqn: &str, from: &str, ros2: bool) -> Component {
     Component { fqn: fqn.into(), from: from.into(), ros2, machine: Some("m".into()), ..Component::default() }
 }
 
+// Verifies CK-3, CK-4, CK-5, CK-6, CK-70.
 #[test]
 fn crom_check_says_what_cannot_be_restarted() {
     let mut restart = Table::default();

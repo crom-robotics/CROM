@@ -354,6 +354,7 @@ fn a_system_that_fits_together_has_nothing_to_say() {
     assert!(check(&Setup::default()).is_empty());
 }
 
+// Verifies CK-15, CK-16.
 #[test]
 fn what_is_read_or_called_needs_someone_at_the_other_side() {
     let mut cs = vec![
@@ -394,6 +395,7 @@ fn what_is_read_or_called_needs_someone_at_the_other_side() {
     assert!(check(&setup(cs)).is_empty());
 }
 
+// Verifies CK-13, CK-14.
 #[test]
 fn one_name_one_type_and_one_definition() {
     let cs = vec![
@@ -421,6 +423,7 @@ fn one_name_one_type_and_one_definition() {
     assert!(errors(&setup(vec![a, b, c])).is_empty());
 }
 
+// Verifies CK-17, CK-18.
 #[test]
 fn several_writers_only_when_meant_and_one_server_always() {
     let cs = vec![
@@ -448,6 +451,7 @@ fn several_writers_only_when_meant_and_one_server_always() {
     assert!(!e.iter().any(|t| t.contains("/cmd_vel")));
 }
 
+// Verifies CK-20, CK-21.
 #[test]
 fn what_a_message_is_good_for_is_checked_against_the_rate_of_its_writer() {
     // The writer: every 100 ms, done within 20 ms. Good for 120 ms or more is enough.
@@ -473,6 +477,7 @@ fn what_a_message_is_good_for_is_checked_against_the_rate_of_its_writer() {
     assert!(errors(&good_for(Some(50), Some(300))).len() == 1, "the code's 50 ms still");
 }
 
+// Verifies CK-22, CK-23.
 #[test]
 fn freshness_is_checked_against_the_rate_and_the_deadline_of_the_writer() {
     // The writer: every 100 ms, done within 20 ms. Fresh enough from 120 ms on.
@@ -526,6 +531,7 @@ fn freshness_is_checked_against_the_rate_and_the_deadline_of_the_writer() {
     assert!(e[0].contains("/b writes it every 1s"));
 }
 
+// Verifies CK-22.
 #[test]
 fn freshness_is_judged_by_the_activity_that_writes_the_output() {
     // A component with a fast activity and a slow one; the slow one owns /plan (D-87). A
@@ -543,6 +549,7 @@ fn freshness_is_judged_by_the_activity_that_writes_the_output() {
     assert!(check(&setup(vec![writer, reader])).is_empty());
 }
 
+// Verifies CK-30.
 #[test]
 fn loops_without_a_cycle_are_said_and_those_with_one_are_not() {
     // Two components that answer each other at once.
@@ -575,6 +582,7 @@ fn loops_without_a_cycle_are_said_and_those_with_one_are_not() {
     assert!(check(&s).is_empty());
 }
 
+// Verifies CK-31, CK-33.
 #[test]
 fn chains_are_bounded_by_the_period_and_deadline_of_each_component() {
     let cs = vec![
@@ -622,6 +630,7 @@ fn chains_are_bounded_by_the_period_and_deadline_of_each_component() {
     assert_eq!(texts(&check(&s), Level::Note), ["chain t (/a → /c → /b): at most 150ms (limit 150ms)"]);
 }
 
+// Verifies CK-12, CK-24, CK-27.
 #[test]
 fn the_same_component_twice_and_names_of_the_file_that_nothing_uses() {
     let mut twice = comp("/a");
@@ -635,6 +644,7 @@ fn the_same_component_twice_and_names_of_the_file_that_nothing_uses() {
     assert_eq!(w, ["external: nothing here reads or calls /scna", "multi: nothing here writes /nothing"]);
 }
 
+// Verifies CK-15, CK-27.
 #[test]
 fn the_report_says_errors_first_and_counts_them() {
     let s = Setup {
@@ -663,6 +673,7 @@ fn the_report_says_errors_first_and_counts_them() {
     assert!(report("h", &two).0.ends_with("\n2 errors, 0 warnings\n"));
 }
 
+// Verifies CK-28, CK-29.
 #[test]
 fn a_daemon_in_real_time_above_the_network_or_a_component_is_said() {
     let rt = |mut c: Component, machine: &str| {
@@ -820,6 +831,7 @@ fn processes_are_asked_at_once_and_each_says_what_it_declares() {
     );
 }
 
+// Verifies CK-2.
 #[test]
 fn a_process_that_says_nothing_or_fails_is_said_and_whatever_it_started_ends() {
     let ws = Dir::new("ws");
@@ -881,6 +893,7 @@ fn a_process_describes_itself_with_its_variables_alone_on_the_network() {
     assert_eq!(got.components.len(), 1);
 }
 
+// Verifies CK-1.
 #[test]
 fn descriptions_from_files_and_bad_descriptions_are_errors_said_with_where() {
     let ws = Dir::new("ws");
@@ -1005,6 +1018,7 @@ fn crom_system(dir: &Path, max_age: u64, cmd_type: &str, limit: &str) -> PathBuf
     file
 }
 
+// Verifies CK-13, CK-22, CK-33.
 #[test]
 fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     let ws = Dir::new("real");
@@ -1084,7 +1098,7 @@ fn the_command_line_of_check() {
     assert!(matches!(crom_cli::parse(&["check".to_string()]), Ok(crom_cli::Command::Check(_))));
 }
 
-// Verifies TL-2.
+// Verifies TL-2, CK-15.
 #[test]
 fn the_command_says_the_report_and_fails_on_errors() {
     let ws = Dir::new("cmd");
@@ -1146,6 +1160,7 @@ fn system_text(processes: &str) -> String {
 
 // ---------------------------------------------------------------- a running domain
 
+// Verifies CK-15, CK-17.
 #[test]
 fn a_running_domain_is_checked_as_it_is() {
     let dir = Dir::new("live");
@@ -1175,6 +1190,7 @@ fn a_running_domain_is_checked_as_it_is() {
     assert_eq!(errors, 0, "{text}");
 }
 
+// Verifies CK-19.
 #[test]
 fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     let realtime = |mut c: Component| {
@@ -1237,6 +1253,7 @@ fn guarded_warnings(text: &str) -> Vec<String> {
     check(&setup).into_iter().filter(|f| f.text.contains("guarded state")).map(|f| f.text).collect()
 }
 
+// Verifies CK-10, CK-11.
 #[test]
 fn a_guarded_state_shared_by_real_time_and_not_is_warned_of() {
     let said = guarded_warnings(&sharing(true, false, "200ms"));

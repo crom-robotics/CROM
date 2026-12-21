@@ -98,6 +98,20 @@ In `crom.system.yaml` ([deploy](deploy.md)):
 - `blackbox:`, so that what happened before a failure is kept.
 - `crom check` before every deploy; with modes declared, `crom deploy` does not skip it.
 
+## Tools
+
+Three tools of CROM make what runs in a system or verify it. Each is trusted for a reason that
+is checked in every test run; the [analysis](safety-analysis.md#tools) lists them with their
+tests.
+
+| Tool | Class (IEC 61508-3) | Why it can be trusted | What is left to the integrator |
+|---|---|---|---|
+| `crom generate` | T3: its code runs in the system | What it makes is checked against ROS 2 itself, in every language: the bytes rclpy writes for every type of its packages are decoded to the values ROS 2 put in, and those values are encoded to those bytes; every type carries the hash ROS 2 gives it; made twice, its code is the same to the byte | Types of other packages: generate them, and check them against ROS 2 the same way (`tools/gen_cdr_fixtures.py`) |
+| `crom check` | T2: it may let an error through | Every rule it applies is shown by a test that makes its error happen in a system otherwise right, and a system without errors gives no finding ([its rules](safety-analysis.md#rules-of-crom-check)) | What it cannot see from declarations: run `crom check --live` on the running system, and measure the worst case of each step (`crom_bench_wcet`) |
+| `crom deploy` | T3: it puts on the robot what runs | Every release is signed; the daemon checks its fingerprint each time it starts, and with rigor refuses one that does not match | Keep the key of the authority safe |
+
+The compilers that build a system are the integrator's to choose and qualify (AoU-10).
+
 ## How the evidence is kept
 
 - Every requirement in the [analysis](safety-analysis.md) is verified by tests that say so,

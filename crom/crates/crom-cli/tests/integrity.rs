@@ -59,6 +59,7 @@ fn said(findings: &[Finding], level: Level) -> Vec<String> {
     findings.iter().filter(|f| f.level == level).map(|f| f.text.clone()).collect()
 }
 
+// Verifies CK-7, CK-8, CK-9, CK-25.
 #[test]
 fn crom_check_says_who_would_not_sign_a_signed_topic() {
     let reader = component("/base", &[("inputs", "/cmd_vel", true)], false);

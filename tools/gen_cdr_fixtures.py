@@ -39,7 +39,7 @@ from rosidl_parser.definition import (
     AbstractSequence, AbstractWString, Array, BasicType, BoundedSequence,
     BoundedString, NamespacedType, UnboundedString)
 from rosidl_runtime_py import get_interfaces
-from rosidl_runtime_py.utilities import get_message, get_service
+from rosidl_runtime_py.utilities import get_action, get_message, get_service
 
 FMT = {
     'boolean': '<?', 'octet': '<B', 'char': '<B', 'uint8': '<B', 'int8': '<b',
@@ -101,7 +101,7 @@ def gen(rng, t, mode, depth=0):
             s = s[:t.maximum_size]
         return s, ['s' + s.encode('utf-8').hex()]
     if isinstance(t, NamespacedType):
-        cls = get_message('/'.join(t.namespaced_name()))
+        cls = message_of(t)
         msg = cls()
         leaves = []
         fill(rng, msg, mode, depth + 1, leaves)
@@ -123,6 +123,18 @@ def gen(rng, t, mode, depth=0):
     return values, leaves
 
 
+def message_of(t):
+    """The class of a namespaced type, also one inside an action (`pkg/action/Name_Goal`)."""
+    full = '/'.join(t.namespaced_name())
+    if t.namespaces[-1] != 'action':
+        return get_message(full)
+    pkg, base = t.namespaces[0], t.name
+    for suffix, part in ACTION_PARTS:
+        if base.endswith(suffix):
+            return part(get_action(f'{pkg}/action/{base[:-len(suffix)]}'))
+    return get_message(full)
+
+
 def has_wstring(t):
     """Whether a rosidl type holds a wstring, itself or in what it contains."""
     if isinstance(t, AbstractWString):
@@ -130,8 +142,7 @@ def has_wstring(t):
     if isinstance(t, (Array, AbstractSequence)):
         return has_wstring(t.value_type)
     if isinstance(t, NamespacedType):
-        cls = get_message('/'.join(t.namespaced_name()))
-        return any(has_wstring(st) for st in cls.SLOT_TYPES)
+        return any(has_wstring(st) for st in message_of(t).SLOT_TYPES)
     return False
 
 
@@ -150,11 +161,56 @@ def emit(rng, name, cls, modes):
 
 
 def only(names):
+    installed = get_interfaces()
     cases = 0
     for full in names:
+        pkg = full.split('/')[0]
+        found = [(cls, modes) for name, cls, modes, _ in types_of(pkg, installed.get(pkg, [])) if name == full]
+        if not found:
+            sys.exit(f'{full}: not a type installed here')
+        cls, modes = found[0]
         # Their own generator, as in the whole run: the same lines either way.
-        cases += emit(random.Random(full), full, get_message(full), [0, 1, 2])
+        cases += emit(random.Random(full), full, cls, modes)
     print(f'{cases} cases', file=sys.stderr)
+
+
+# The packages of the fixtures (C-2, D-138): every type of each, in every language. Those of
+# the first run share one generator, in this order, so their cases stay as they were; the
+# later ones (LATER, and every part of an action) have a generator of their own per type.
+PACKAGES = [
+    'action_msgs', 'builtin_interfaces', 'composition_interfaces', 'diagnostic_msgs',
+    'example_interfaces', 'geometry_msgs', 'lifecycle_msgs', 'nav_msgs', 'rcl_interfaces',
+    'rmw_dds_common', 'rosbag2_interfaces', 'rosgraph_msgs', 'sensor_msgs', 'service_msgs',
+    'shape_msgs', 'statistics_msgs', 'std_msgs', 'std_srvs', 'stereo_msgs', 'tf2_msgs',
+    'trajectory_msgs', 'type_description_interfaces', 'unique_identifier_msgs', 'visualization_msgs',
+]
+LATER = ['test_msgs']
+# Each part of an action, as CROM and ROS 2 name it, and where rosidl keeps it.
+ACTION_PARTS = [
+    ('_Goal', lambda a: a.Goal), ('_Result', lambda a: a.Result), ('_Feedback', lambda a: a.Feedback),
+    ('_SendGoal_Request', lambda a: a.Impl.SendGoalService.Request),
+    ('_SendGoal_Response', lambda a: a.Impl.SendGoalService.Response),
+    ('_GetResult_Request', lambda a: a.Impl.GetResultService.Request),
+    ('_GetResult_Response', lambda a: a.Impl.GetResultService.Response),
+    ('_FeedbackMessage', lambda a: a.Impl.FeedbackMessage),
+]
+
+
+def types_of(pkg, names):
+    """(full name, class, modes) of every type of `pkg`, in the order of the first run."""
+    for n in sorted(names):
+        kind, base = n.split('/')
+        full = f'{pkg}/{kind}/{base}'
+        if kind == 'msg':
+            yield full, get_message(full), [0, 1, 2], False
+        elif kind == 'srv':
+            srv = get_service(full)
+            yield full + '_Request', srv.Request, [0, 1], False
+            yield full + '_Response', srv.Response, [0, 1], False
+        elif kind == 'action':
+            action = get_action(full)
+            for suffix, part in ACTION_PARTS:
+                yield full + suffix, part(action), [0, 1], True
 
 
 def main():
@@ -163,16 +219,14 @@ def main():
         return
     rng = random.Random(20261206)
     cases = 0
-    for pkg, names in sorted(get_interfaces().items()):
-        for n in sorted(names):
-            kind, base = n.split('/')
-            full = f'{pkg}/{kind}/{base}'
-            if kind == 'msg':
-                cases += emit(rng, full, get_message(full), [0, 1, 2])
-            elif kind == 'srv':
-                srv = get_service(full)
-                cases += emit(rng, full + '_Request', srv.Request, [0, 1])
-                cases += emit(rng, full + '_Response', srv.Response, [0, 1])
+    installed = get_interfaces()
+    for pkg in sorted(PACKAGES + LATER):
+        if pkg not in installed:
+            print(f'{pkg} is not installed here: its cases are not made', file=sys.stderr)
+            continue
+        for full, cls, modes, own in types_of(pkg, installed[pkg]):
+            use = random.Random(full) if own or pkg in LATER else rng
+            cases += emit(use, full, cls, modes)
     print(f'{cases} cases', file=sys.stderr)
 
 

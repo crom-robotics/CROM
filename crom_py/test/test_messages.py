@@ -72,6 +72,37 @@ def test_the_fixtures_are_of_types_installed_here():
         f'{len(MISSING)} of {len(types)} types missing or defined otherwise: {MISSING}'
 
 
+SUFFIXES = ['_SendGoal_Request', '_SendGoal_Response', '_GetResult_Request', '_GetResult_Response',
+            '_FeedbackMessage', '_Goal', '_Result', '_Feedback', '_Request', '_Response']
+
+
+def ros_hash(ros_type):
+    """The hash ROS 2 generated for a type, from the JSON next to its definition; None if absent."""
+    pkg, kind, name = ros_type.split('/')
+    base = next((name[:-len(s)] for s in SUFFIXES if kind != 'msg' and name.endswith(s)), name)
+    import json
+    for prefix in os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep):
+        path = os.path.join(prefix, 'share', pkg, kind, base + '.json')
+        if os.path.isfile(path):
+            with open(path) as file:
+                hashes = {h['type_name']: h['hash_string'] for h in json.load(file)['type_hashes']}
+            return hashes.get(ros_type)
+    return None
+
+
+# The hash the generated code carries is the one ROS 2 generated, for every type checked.
+# Verifies TL-1.
+def test_every_generated_type_carries_the_hash_of_ros():
+    compared = 0
+    for ros_type in sorted({t for t, _ in FIXTURES}):
+        expected = ros_hash(ros_type)
+        if expected is None:
+            continue
+        assert crom.message(ros_type).TYPE_HASH == expected, ros_type
+        compared += 1
+    assert compared * 2 >= len({t for t, _ in FIXTURES}), f'only {compared} with a hash of ROS 2'
+
+
 # Verifies TL-1.
 def test_every_fixture_survives_the_round_trip():
     checked, types = 0, set()

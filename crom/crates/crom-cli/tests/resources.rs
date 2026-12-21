@@ -66,6 +66,7 @@ fn with_run(dir: &Dir, run: &str) -> Resources {
     r
 }
 
+// Verifies CK-36, CK-38, CK-39.
 #[test]
 fn what_a_command_line_and_its_files_give_is_judged_as_the_component_would() {
     let d = Dir::new("given");
@@ -103,6 +104,18 @@ fn what_a_command_line_and_its_files_give_is_judged_as_the_component_would() {
     assert_eq!(errors.len(), 1, "{errors:#?}");
 }
 
+// A parameter file that is not one is said, with its name.
+// Verifies CK-68.
+#[test]
+fn a_parameter_file_that_is_not_one_is_an_error() {
+    let d = Dir::new("notparams");
+    std::fs::write(d.0.join("broken.yaml"), "/controller:\n  ros__parameters: [unclosed\n").unwrap();
+    let r = with_run(&d, "prog --ros-args --params-file broken.yaml");
+    let errors = texts(&parameters(&[controller()], &r), Level::Error);
+    assert!(errors.iter().any(|t| t.contains("broken.yaml: not a parameter file")), "{errors:#?}");
+}
+
+// Verifies CK-37, CK-38, CK-40, CK-41.
 #[test]
 fn a_required_parameter_nobody_gives_and_a_value_of_another_type_are_errors() {
     let d = Dir::new("required");
@@ -139,6 +152,7 @@ fn a_required_parameter_nobody_gives_and_a_value_of_another_type_are_errors() {
     assert!(texts(&f, Level::Error).is_empty(), "{f:#?}");
 }
 
+// Verifies CK-38.
 #[test]
 fn files_and_values_are_taken_in_the_order_given_as_a_component_takes_them() {
     let d = Dir::new("order");
@@ -162,6 +176,7 @@ fn files_and_values_are_taken_in_the_order_given_as_a_component_takes_them() {
     assert!(texts(&f, Level::Error).is_empty(), "{f:#?}");
 }
 
+// Verifies CK-35.
 #[test]
 fn a_command_line_that_cannot_be_read_is_an_error_as_it_is_for_the_component() {
     let d = Dir::new("unreadable");
@@ -206,6 +221,7 @@ fn sized(fqn: &str, process: &str, now: u64, most: Option<u64>) -> Component {
     }
 }
 
+// Verifies CK-43, CK-44, CK-45, CK-46.
 #[test]
 fn memory_is_judged_by_process_and_by_machine() {
     let mib = 1u64 << 20;
@@ -269,6 +285,7 @@ fn memory_is_judged_by_process_and_by_machine() {
     );
 }
 
+// Verifies CK-42.
 #[test]
 fn an_output_of_a_real_time_activity_that_cannot_be_fixed_is_said_before() {
     let mut c = sized("/ctrl", "p", 4096, None);

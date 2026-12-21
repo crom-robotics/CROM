@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!((t.initial.as_str(), t.safe.as_str(), t.within), ("a", "b", WITHIN));
     }
 
-    // Verifies SR-34.
+    // Verifies SR-34, CK-69.
     #[test]
     fn a_table_that_does_not_hold_together_says_why() {
         let bad = |text: &str, says: &str| {

@@ -20,7 +20,7 @@
 TL-1:
   name: "crom generate"
   class: T3
-  trust: "What it makes is verified against ROS 2 itself, independent of CROM: in every language the generated code decodes the bytes rclpy wrote to the values it put in, and encodes those values to those bytes (tools/gen_cdr_fixtures.py), and every type hash is the one ROS 2 generated; the Ada check is crom_ada/test/test_fixtures.adb."
+  trust: "What it makes is verified against ROS 2 itself, independent of CROM. In every language the generated code decodes the bytes rclpy wrote to the values it put in and encodes those values to those bytes, for every type of the packages of the fixtures (messages, both halves of services, every part of actions; tools/gen_cdr_fixtures.py); the hash every generated type carries is the one ROS 2 generated (in the code for Rust, C++ and Ada, from the core for Python and TypeScript); the code of every installed interface is generated and compiled in Rust, C++, TypeScript and Ada; made twice it is the same to the byte. The Ada check of the fixtures is crom_ada/test/test_fixtures.adb."
   code:
     - "crom/crates/crom-idl/src/rust.rs#generate"
     - "crom/crates/crom-idl/src/cpp.rs#generate_to_dir"
@@ -38,3 +38,429 @@ TL-3:
   code:
     - "crom/crates/crom-cli/src/deploy/mod.rs#sign_release"
     - "crom/crates/crom-cli/src/deploy/mod.rs#run"
+
+CK-1:
+  tool: [TL-2]
+  finding: error
+  text: "process {name}: {e}"
+  code: ["crom/crates/crom-cli/src/check/collect.rs#collect"]
+
+CK-2:
+  tool: [TL-2]
+  finding: warning
+  text: "process {}: {said}"
+  code: ["crom/crates/crom-cli/src/check/collect.rs#collect"]
+
+CK-3:
+  tool: [TL-2]
+  finding: error
+  text: "restart: {component} is named, and no process declares it"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#restarts"]
+
+CK-4:
+  tool: [TL-2]
+  finding: warning
+  text: "restart: {component} is named, and no process described declares it"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#restarts"]
+
+CK-5:
+  tool: [TL-2]
+  finding: error
+  text: "restart: {component} is a ROS 2 node: CROM does not look after its life cycle"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#restarts"]
+
+CK-6:
+  tool: [TL-2]
+  finding: warning
+  text: "restart: {component} comes from {}, not from a process of the system: its process is"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#restarts"]
+
+CK-7:
+  tool: [TL-2]
+  finding: error
+  text: "{name} is checked (integrity), and {} writes it: a ROS 2 node cannot add a check, its readers that check              refuse what it writes"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#integrity"]
+
+CK-8:
+  tool: [TL-2]
+  finding: error
+  text: "{} read {name} with integrity, and {} writes it without: what it writes is refused; declare                  {name} in integrity: of the system, or ask for it in the code of every writer"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#integrity"]
+
+CK-9:
+  tool: [TL-2]
+  finding: warning
+  text: "{name} is checked (integrity) and comes from outside too: only what CROM writers check is read"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#integrity"]
+
+CK-10:
+  tool: [TL-2]
+  finding: warning
+  text: "guarded state '{name}' is shared by {} in real time and by {} without it: the real-time"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#guarded"]
+
+CK-11:
+  tool: [TL-2]
+  finding: warning
+  text: "guarded state '{name}' is shared by {short} (deadline {}) and {long} (deadline {}): {short}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#guarded"]
+
+CK-12:
+  tool: [TL-2]
+  finding: error
+  text: "{fqn} is there {} times ({}): node names must be unique"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-13:
+  tool: [TL-2]
+  finding: error
+  text: "{name} has {} types: {}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-14:
+  tool: [TL-2]
+  finding: error
+  text: "{name}: {ty} is not the same message for {}: built from different definitions"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-15:
+  tool: [TL-2]
+  finding: error
+  text: "{whom}: {nobody}, and it is not external"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-16:
+  tool: [TL-2]
+  finding: warning
+  text: "{whom}: {nobody} of what was described; perhaps {} (not described);"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-17:
+  tool: [TL-2]
+  finding: error
+  text: "{name} has {} writers ({}): add it to multi: if that is meant"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-18:
+  tool: [TL-2]
+  finding: error
+  text: "{name} is served by {} ({}): a call would go to any of them"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-19:
+  tool: [TL-2]
+  finding: warning
+  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-20:
+  tool: [TL-2]
+  finding: error
+  text: "{} writes {name} every {}, each message good for {}: its readers are left with none"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-21:
+  tool: [TL-2]
+  finding: warning
+  text: "{} writes {name} every {}, each message good for {}: up to {} apart when it runs late"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-22:
+  tool: [TL-2]
+  finding: error
+  text: "{} reads {name} with max_age {}: {} writes it every {}, so it is often older"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-23:
+  tool: [TL-2]
+  finding: warning
+  text: "{} reads {name} with max_age {}: {} writes it every {}, up to {} old when it runs late"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-24:
+  tool: [TL-2]
+  finding: warning
+  text: "external: nothing here reads or calls {pattern}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-25:
+  tool: [TL-2]
+  finding: warning
+  text: "integrity: nothing here writes or reads {topic}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-26:
+  tool: [TL-2]
+  finding: warning
+  text: "valid_for: nothing here writes {topic}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-27:
+  tool: [TL-2]
+  finding: warning
+  text: "multi: nothing here writes {pattern}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-28:
+  tool: [TL-2]
+  finding: warning
+  text: "cromd of {machine} runs at realtime {priority}, at or above the threads of the network"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#daemon_priorities"]
+
+CK-29:
+  tool: [TL-2]
+  finding: warning
+  text: "cromd of {machine} runs at realtime {priority}, at or above {}: a burst from the network can"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#daemon_priorities"]
+
+CK-30:
+  tool: [TL-2]
+  finding: warning
+  text: "{} feed each other without a cycle: each value may set off the next without end"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#loops"]
+
+CK-31:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: {}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
+
+CK-32:
+  tool: [TL-2]
+  finding: warning
+  text: "{at} goes {} and what the network adds is not counted: network: in the chain"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
+
+CK-33:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: {bound}: {}"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
+
+CK-34:
+  tool: [TL-2]
+  finding: error
+  text: "modes: they name components of several machines ({}): the modes are kept by the daemon of one"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-35:
+  tool: [TL-2]
+  finding: error
+  text: "process {process}: its command line cannot be read: {e}"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-36:
+  tool: [TL-2]
+  finding: warning
+  text: "{file} gives parameters to {node}, which is not a component of process"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-37:
+  tool: [TL-2]
+  finding: error
+  text: "process {process}: cannot read its parameter file {file}: {e}"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-38:
+  tool: [TL-2]
+  finding: error
+  text: "{}: {why} (given in {from}: {value})"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-39:
+  tool: [TL-2]
+  finding: warning
+  text: "{name} is given to {} (in {from}), which does not declare it{hint}"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-40:
+  tool: [TL-2]
+  finding: error
+  text: "{} needs parameter {name}: give it with -p {name}:=<value> or in its parameter file"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-41:
+  tool: [TL-2]
+  finding: warning
+  text: "-p {node}:{name} is for {node}, which is not a component of process {process}{hint}"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-42:
+  tool: [TL-2]
+  finding: error
+  text: "{activity} writes {topic} in real time, and its type has no largest size: declare its capacity"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#memory"]
+
+CK-43:
+  tool: [TL-2]
+  finding: error
+  text: "process {process} of {machine}: its slots take {}{} in the store, over its memory of {}: systemd would"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#memory"]
+
+CK-44:
+  tool: [TL-2]
+  finding: warning
+  text: "process {process} of {machine}: its slots take {} and some grow with nothing that bounds them, under"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#memory"]
+
+CK-45:
+  tool: [TL-2]
+  finding: error
+  text: "{line}: it does not fit"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#memory"]
+
+CK-46:
+  tool: [TL-2]
+  finding: warning
+  text: "{line}: little room left"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#memory"]
+
+CK-47:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: {why}"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-48:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: an order is of one machine (between machines: activation by data): {}"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-49:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: {} runs every {} and {a} every {}: one period for all (or say period:)"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-50:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: the deadlines add up to {} and the period is {}: they do not fit ({})"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-51:
+  tool: [TL-2]
+  finding: warning
+  text: "{at}: {a} reads {topic}, written by {b} after it: it sees the value of the period before"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-52:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: {} does not read {topic}: it would never run"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-53:
+  tool: [TL-2]
+  finding: warning
+  text: "{at}: nobody here writes {topic} (outside?): it runs when it comes"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-54:
+  tool: [TL-2]
+  finding: error
+  text: "{} is tied to processor {} of {at}, which has {n} (0 to {})"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-55:
+  tool: [TL-2]
+  finding: warning
+  text: "{} real-time activit{} of {at} without a budget, not guaranteed: {} (Schedule::budget, budgets:"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-56:
+  tool: [TL-2]
+  finding: error
+  text: "processor {core} of {at}: utilization {u:.2} (more than 1): {}"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-57:
+  tool: [TL-2]
+  finding: error
+  text: "{} on processor {core} of {at} can miss its deadline of {}: with what runs before it there"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-58:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: real-time utilization {u:.2} with {n} processors: it does not fit"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-59:
+  tool: [TL-2]
+  finding: warning
+  text: "{} of {at} not tied to a processor while others are: it may land where one of more priority"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-60:
+  tool: [TL-2]
+  finding: warning
+  text: "{at}: real-time utilization {u:.2}, but {} not tied to processors: not guaranteed (cpu() for each"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-61:
+  tool: [TL-2]
+  finding: warning
+  text: "process {process} of {at} runs at realtime {asked}, above what its activities get from their"
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-62:
+  tool: [TL-2]
+  finding: error
+  text: "modes: in {}, {component} reads {topic} and nobody writes it{elsewhere}"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-63:
+  tool: [TL-2]
+  finding: error
+  text: "modes: {} gives {component} {name}, which is read only"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-64:
+  tool: [TL-2]
+  finding: error
+  text: "modes: {} gives {component} {value}: {why}"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-65:
+  tool: [TL-2]
+  finding: error
+  text: "modes: {} gives {component} {name}, which it does not declare"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-66:
+  tool: [TL-2]
+  finding: warning
+  text: "modes: the safe mode {} activates nothing: is something there to stop the robot?"
+  code: ["crom/crates/crom-cli/src/check/modes.rs#check"]
+
+CK-67:
+  tool: [TL-2]
+  finding: error
+  text: "activation of {activity}: {why} (an activity that is not there)"
+  code: ["crom/crates/crom-cli/src/check/schedule.rs#check"]
+
+CK-68:
+  tool: [TL-2]
+  finding: error
+  text: "{file}: not a parameter file: {e}"
+  code: ["crom/crates/crom-cli/src/check/resources.rs#parameters"]
+
+CK-69:
+  tool: [TL-2]
+  finding: error
+  text: "A table of modes that does not hold together: a mode named twice, a component active twice or a parameter given twice, a fallback that is not safer, a rule that does not go to a safer mode, an initial or safe mode that is not there."
+  code: ["crom/crates/crom/src/modes.rs#holds"]
+
+CK-70:
+  tool: [TL-2]
+  finding: error
+  text: "A restart policy out of its limits, or for a component no process declares or a ROS 2 node."
+  code: ["crom/crates/crom/src/supervise.rs#check"]
+
+CK-71:
+  tool: [TL-2]
+  finding: error
+  text: "A system that does not fit together is not sealed, and with rigor declared what crom check finds stops crom deploy."
+  code: ["crom/crates/crom-cli/src/check/mod.rs#seal_of"]

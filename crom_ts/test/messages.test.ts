@@ -44,18 +44,65 @@ const recorded = new Map(
     .filter((l) => l.includes('\t') && !l.startsWith('#'))
     .map((l) => l.split('\t') as [string, string]),
 );
-const installed = new Set(installedTypes().types);
-const sameHere = (type: string) => installed.has(type) && [undefined, describe(type).hash].includes(recorded.get(type));
-const missing = [...new Set(all.map(([type]) => type).filter((type) => !sameHere(type)))].sort();
-const lines = all.filter(([type]) => !missing.includes(type));
+const { types: carried, interfaces } = installedTypes();
+const installed = new Set(carried);
+const actions = new Set(interfaces);
+// The parts of the protocol of an action are not listed, but the core describes them as any other.
+const PROTOCOL = ['_SendGoal_Request', '_SendGoal_Response', '_GetResult_Request', '_GetResult_Response', '_FeedbackMessage'];
+const listed = (type: string) =>
+  installed.has(type) || PROTOCOL.some((p) => type.endsWith(p) && actions.has(type.slice(0, -p.length)));
+const sameHere = (type: string) => listed(type) && [undefined, describe(type).hash].includes(recorded.get(type));
+// A type ROS 2 defines only in IDL (keyed types) is not read by CROM, by design.
+const prefixes = (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').filter((p) => p !== '');
+const idlOnly = (type: string) => {
+  const [pkg = '', kind = '', name = ''] = type.split('/');
+  const base = (prefix: string) => join(prefix, 'share', pkg, kind, name);
+  return !prefixes.some((p) => existsSync(`${base(p)}.msg`)) && prefixes.some((p) => existsSync(`${base(p)}.idl`));
+};
+const notHere = [...new Set(all.map(([type]) => type).filter((type) => !sameHere(type)))].sort();
+const byDesign = notHere.filter(idlOnly);
+const missing = notHere.filter((type) => !byDesign.includes(type));
+const lines = all.filter(([type]) => !notHere.includes(type));
 
 test('the fixtures are of types installed here', () => {
   const types = new Set(all.map(([type]) => type));
   // As in every language: at most one in twenty missing or defined otherwise (Jazzy lacks 11 of 302).
   assert(missing.length * 20 <= types.size, `${missing.length} of ${types.size} types missing or defined otherwise: ${missing}`);
+  assert(byDesign.length <= 4, `defined only in IDL: ${byDesign}`);
 });
 
 const isMessageError = (e: unknown) => e instanceof CromError && e.status === Status.Message;
+
+const SUFFIXES = ['_SendGoal_Request', '_SendGoal_Response', '_GetResult_Request', '_GetResult_Response',
+  '_FeedbackMessage', '_Goal', '_Result', '_Feedback', '_Request', '_Response'];
+
+// The hash ROS 2 generated for a type, from the JSON next to its definition.
+function rosHash(type: string): string | undefined {
+  const [pkg = '', kind = '', name = ''] = type.split('/');
+  const suffix = kind === 'msg' ? undefined : SUFFIXES.find((s) => name.endsWith(s));
+  const base = suffix ? name.slice(0, -suffix.length) : name;
+  for (const prefix of (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').filter((p) => p !== '')) {
+    const path = join(prefix, 'share', pkg, kind, `${base}.json`);
+    if (existsSync(path)) {
+      const hashes = JSON.parse(readFileSync(path, 'utf8')).type_hashes as { type_name: string; hash_string: string }[];
+      return hashes.find((h) => h.type_name === type)?.hash_string;
+    }
+  }
+  return undefined;
+}
+
+// Verifies TL-1.
+test('every type checked carries the hash ROS 2 generated for it', () => {
+  const types = [...new Set(lines.map(([type]) => type))];
+  let compared = 0;
+  for (const type of types) {
+    const expected = rosHash(type);
+    if (expected === undefined) continue;
+    assert.equal(message(type).hash, expected, type);
+    compared += 1;
+  }
+  assert(compared * 2 >= types.length, `only ${compared} of ${types.length} with a hash of ROS 2`);
+});
 
 // Verifies TL-1.
 test('every fixture survives the round trip, and every cut is an error', () => {
@@ -82,7 +129,7 @@ test('every fixture survives the round trip, and every cut is an error', () => {
     checked++;
   });
   assert(
-    checked >= 700 && types.size >= 250 - missing.length && cuts >= 3000,
+    checked >= 700 && types.size >= 250 - notHere.length && cuts >= 3000,
     `${checked} over ${types.size} types (${missing.length} not installed: ${missing}), ${cuts} cuts`,
   );
 });

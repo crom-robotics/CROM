@@ -101,6 +101,7 @@ fn what_was_checked_is_sealed_each_component_on_its_machine() {
     assert_eq!(Sealed::parse(&std::fs::read_to_string(&file).unwrap()).unwrap(), s);
 }
 
+// Verifies CK-71.
 #[test]
 fn check_seals_only_what_fits_together() {
     let d = Dir::new("check");
@@ -295,6 +296,7 @@ fn a_closed_system_is_checked_sealed_and_kept_by_deploy() {
     let _ = Options::default();
 }
 
+// Verifies CK-15, CK-71.
 #[test]
 fn what_check_finds_stops_a_deploy_only_in_a_system_that_declares_rigor() {
     let d = Dir::new("rigor");
