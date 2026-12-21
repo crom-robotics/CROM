@@ -1107,12 +1107,21 @@ impl State {
         let free: Vec<(String, String)> =
             self.orphans.iter().filter(|(topic, _)| !self.is_read_locally(topic)).cloned().collect();
         for orphan in free {
-            if let Ok(slot) = crom_shm::slot_name(&orphan.0, &orphan.1) {
-                if matches!(crom_shm::remove_stale(&base, &slot), Ok(true)) {
-                    self.log(&format!("removed the slot of a dead writer of {}", orphan.0));
+            let Ok(slot) = crom_shm::slot_name(&orphan.0, &orphan.1) else {
+                self.orphans.remove(&orphan);
+                continue;
+            };
+            match crom_shm::remove_stale(&base, &slot) {
+                Ok(removed) => {
+                    if removed {
+                        self.log(&format!("removed the slot of a dead writer of {}", orphan.0));
+                    }
+                    // Removed, already gone, or a live writer's: nothing more to do with it.
+                    self.orphans.remove(&orphan);
                 }
+                // Not forgotten: tried again on the next scan, said once.
+                Err(e) => self.problem(format!("orphan {slot}"), &format!("cannot remove {slot}: {e}")),
             }
-            self.orphans.remove(&orphan);
         }
     }
 

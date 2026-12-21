@@ -587,8 +587,16 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
     let paths = Paths::new(base, name)?;
     let file = match File::open(paths.data()) {
         Ok(file) => Some(file),
-        // A link to the sealed memory of a process that is gone (D-113): its writer died.
-        Err(err) if err.kind() == io::ErrorKind::NotFound && crate::sealed::dangling(&paths.data()) => None,
+        // A link to the sealed memory of a process that is gone (D-113): its writer died. While
+        // it is being torn down the kernel says "permission denied" instead of "not found".
+        Err(err)
+            if crate::sealed::dangling(&paths.data())
+                && (err.kind() == io::ErrorKind::NotFound
+                    || (err.kind() == io::ErrorKind::PermissionDenied
+                        && crate::sealed::linked_pid(&paths.data()).is_some_and(|pid| !proc::pid_runs(pid)))) =>
+        {
+            None
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(Error::Io(err)),
     };
