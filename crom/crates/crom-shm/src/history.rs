@@ -407,3 +407,110 @@ impl HistoryReader {
 fn self_at(map: &Map, ring: u64, position: u64) -> [u8; 8] {
     word(map, OFF_DATA + (position % ring) as usize).load(Relaxed).to_le_bytes()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    fn dir(tag: &str) -> std::path::PathBuf {
+        let d = std::path::PathBuf::from(format!("/dev/shm/crom-history-unit-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    // A way to damage a history, by its name.
+    type Damage = (&'static str, Box<dyn Fn(&Path)>);
+    type DamageAt = (&'static str, Box<dyn Fn(&Path, u64)>);
+
+    fn patch(path: &Path, offset: usize, bytes: &[u8]) {
+        let mut file = OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    // Sizes out of their limits make no history.
+    // Verifies SR-13.
+    #[test]
+    fn a_history_out_of_its_limits_is_not_made() {
+        for (payload, depth) in [(0, 4), (MAX_HISTORY_PAYLOAD + 1, 4), (8, 0), (8, MAX_HISTORY_DEPTH + 1)] {
+            assert_eq!(history_bytes(payload, depth), None, "{payload} {depth}");
+            assert!(matches!(HistoryWriter::create(Path::new("/nowhere"), payload, depth), Err(Error::InvalidName)));
+        }
+        assert!(history_bytes(MAX_HISTORY_PAYLOAD, MAX_HISTORY_DEPTH).is_some());
+    }
+
+    // A file that is not a history, in any of its words, is not read as one (files, as where
+    // memory cannot be sealed).
+    // Verifies SR-11, SR-13.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_file_that_is_not_a_history_is_not_read_as_one() {
+        crate::sealed::files_in_this_thread();
+        let d = dir("lies");
+        let path = d.join("h.hist");
+        let fresh = || {
+            let writer = HistoryWriter::create(&path, 64, 4).unwrap();
+            writer.push(b"one", 1, 1).unwrap();
+            assert!(HistoryReader::open(&path, true).unwrap().is_some());
+            std::mem::forget(writer);
+        };
+        let ring = |p: &Path| u64::from_le_bytes(std::fs::read(p).unwrap()[OFF_RING..OFF_RING + 8].try_into().unwrap());
+        let cases: Vec<Damage> = vec![
+            ("short", Box::new(|p| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(64).unwrap())),
+            (
+                "huge",
+                Box::new(|p| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len((1 << 40) + 8).unwrap()),
+            ),
+            ("magic", Box::new(|p| patch(p, OFF_MAGIC, b"XXXX"))),
+            ("version", Box::new(|p| patch(p, OFF_VERSION, &99u32.to_le_bytes()))),
+            ("no payload", Box::new(|p| patch(p, OFF_MAX_PAYLOAD, &0u64.to_le_bytes()))),
+            (
+                "payload too big",
+                Box::new(|p| patch(p, OFF_MAX_PAYLOAD, &(MAX_HISTORY_PAYLOAD as u64 + 1).to_le_bytes())),
+            ),
+            ("ring not in words", Box::new(move |p| patch(p, OFF_RING, &(ring(p) - 4).to_le_bytes()))),
+            ("ring too small", Box::new(|p| patch(p, OFF_RING, &8u64.to_le_bytes()))),
+            ("ring past the file", Box::new(move |p| patch(p, OFF_RING, &(ring(p) + 8).to_le_bytes()))),
+            ("pid that is not one", Box::new(|p| patch(p, OFF_PID, &u64::MAX.to_le_bytes()))),
+        ];
+        for (what, damage) in cases {
+            fresh();
+            damage(&path);
+            assert!(HistoryReader::open(&path, true).unwrap().is_none(), "{what}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // What a reader is handed by a file that lies after it was opened ends the read, never
+    // keeps it there or reads outside.
+    // Verifies SR-13.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_history_that_lies_while_it_is_read_ends_the_read() {
+        crate::sealed::files_in_this_thread();
+        let d = dir("reading");
+        let path = d.join("h.hist");
+        let cases: Vec<DamageAt> = vec![
+            ("head not in words", Box::new(|p, head| patch(p, OFF_HEAD, &(head + 4).to_le_bytes()))),
+            ("more than the ring", Box::new(|p, _| patch(p, OFF_HEAD, &(1u64 << 40).to_le_bytes()))),
+            ("tail not in words", Box::new(|p, _| patch(p, OFF_TAIL, &4u64.to_le_bytes()))),
+            ("a length past what it takes", Box::new(|p, _| patch(p, OFF_DATA, &1000u64.to_le_bytes()))),
+        ];
+        for (what, damage) in cases {
+            let writer = HistoryWriter::create(&path, 64, 4).unwrap();
+            writer.push(b"one", 1, 1).unwrap();
+            let mut reader = HistoryReader::open(&path, true).unwrap().unwrap();
+            let head = word(&reader.map, OFF_HEAD).load(SeqCst);
+            damage(&path, head);
+            let mut got = 0;
+            reader.read(|_| got += 1);
+            assert_eq!(got, 0, "{what}");
+            drop((writer, reader));
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

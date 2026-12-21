@@ -519,6 +519,61 @@ mod tests {
         drop(mine);
     }
 
+    // A lifeline is believed only of the process it names; garbage of a dead process is
+    // swept; marking twice rings once; the watcher lets go of what is gone or marked, and
+    // passes over what is not a lifeline.
+    // Verifies SR-6, SR-7, SR-17.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn only_what_names_its_process_is_a_lifeline_and_the_watcher_lets_go() {
+        let dir = Dir::new("names");
+        let (mut child, pid, start) = sleeper();
+        create(&dir.0, pid, start).unwrap();
+        // The same page under the name of another start, or of another process: not it.
+        std::fs::copy(path(&dir.0, pid, start), path(&dir.0, pid, start + 1)).unwrap();
+        assert!(Lifeline::open(&dir.0, pid, start + 1).is_none());
+        std::fs::copy(path(&dir.0, pid, start), path(&dir.0, pid + 1, start)).unwrap();
+        assert!(Lifeline::open(&dir.0, pid + 1, start).is_none());
+        std::fs::remove_file(path(&dir.0, pid, start + 1)).unwrap();
+        std::fs::remove_file(path(&dir.0, pid + 1, start)).unwrap();
+        // The watcher takes the child, passes over garbage, lets go of what another marks.
+        std::fs::write(path(&dir.0, 1, 1), b"not a lifeline").unwrap();
+        let watcher = Watcher::start(&dir.0).unwrap();
+        let view = WatchView::open(&dir.0).unwrap();
+        let line = Lifeline::open(&dir.0, pid, start).unwrap();
+        until("in hand", Duration::from_secs(2), || line.watched_by(view.watching()));
+        // Marked by somebody else (the kernel will tell the watcher too: one ring only),
+        // with an epoch that cannot be opened: still marked.
+        std::fs::create_dir(dir.0.join(crate::names::EPOCH)).unwrap();
+        line.mark_dead();
+        line.mark_dead();
+        assert!(line.dead());
+        std::fs::remove_dir(dir.0.join(crate::names::EPOCH)).unwrap();
+        // A second child whose lifeline is taken away while it is watched.
+        let (mut other, opid, ostart) = sleeper();
+        create(&dir.0, opid, ostart).unwrap();
+        let oline = Lifeline::open(&dir.0, opid, ostart).unwrap();
+        until("in hand", Duration::from_secs(2), || oline.watched_by(view.watching()));
+        std::fs::remove_file(path(&dir.0, opid, ostart)).unwrap();
+        std::thread::sleep(BEAT_EVERY * 3);
+        assert!(view.fresh(), "the watcher goes on");
+        assert!(dir.0.join(DIR).join("1-1").exists(), "garbage is not the watcher's to remove");
+        drop(watcher);
+        for c in [&mut child, &mut other] {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+        // Garbage named as a process that is gone: swept when a process makes its own.
+        let dead = (pid, start);
+        std::fs::write(path(&dir.0, dead.0, dead.1), b"short").unwrap();
+        let mine = own(&dir.0).unwrap();
+        assert!(!path(&dir.0, dead.0, dead.1).exists());
+        drop(mine);
+        // A beat that is too short is nobody's.
+        std::fs::write(WatchView::path(&dir.0), b"short").unwrap();
+        assert!(WatchView::open(&dir.0).is_none());
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_truncated_or_foreign_file_is_no_lifeline() {

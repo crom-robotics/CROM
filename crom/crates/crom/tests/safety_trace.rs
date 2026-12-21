@@ -24,12 +24,16 @@ use std::path::{Path, PathBuf};
 
 // The files of `safety/`, the kinds each one holds and the fields of each kind
 // (required, optional).
-const FILES: [(&str, &[&str]); 4] = [
+const FILES: [(&str, &[&str]); 5] = [
     ("hazards.yaml", &["H", "UCA"]),
     ("fmea.yaml", &["FM"]),
     ("requirements.yaml", &["SR"]),
     ("assumptions.yaml", &["AoU"]),
+    ("coverage_exceptions.yaml", &["CE"]),
 ];
+
+// Why a branch of the safety core may stay without a test that takes it (CE-n).
+const EXCEPTION_KINDS: [&str; 3] = ["interleaving", "system", "defensive"];
 
 fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match kind {
@@ -38,6 +42,7 @@ fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
         "FM" => (&["module", "failure", "effect", "detection"], &["hazards"]),
         "SR" => (&["text", "controls", "code"], &["from", "analysis"]),
         "AoU" => (&["text"], &["controls"]),
+        "CE" => (&["file", "condition", "never", "kind", "reason"], &["shown_by"]),
         _ => unreachable!("{kind}"),
     }
 }
@@ -131,7 +136,8 @@ impl Evidence {
                     Node::List(l) => Value::List(l.iter().map(|i| yaml::unquoted(i).trim().to_string()).collect()),
                     Node::Map(_) => return Err(format!("{file}: {key}.{name} cannot hold names")),
                 };
-                let is_list = !may_cite(kind, &name).is_empty() || name == "from" || name == "code";
+                let is_list =
+                    !may_cite(kind, &name).is_empty() || ["from", "code", "shown_by"].contains(&name.as_str());
                 match (&value, is_list) {
                     (Value::Text(t), false) if !t.is_empty() => {}
                     (Value::List(l), true) if !l.is_empty() && l.iter().all(|i| !i.is_empty()) => {}
@@ -176,6 +182,9 @@ impl Evidence {
                         cited.insert(cite.clone());
                     }
                 }
+            }
+            if item.kind == "CE" {
+                errors.extend(exception_errors(root, &id, item));
             }
             if item.kind == "SR" {
                 for code in item.list("code") {
@@ -293,8 +302,55 @@ impl Evidence {
         table(&mut d, "Assumptions of use", "AoU", &["Id", "Assumption", "Controls"], &|id, i| {
             vec![id.into(), i.text("text").into(), ids(i.list("controls"))]
         });
+        table(
+            &mut d,
+            "Coverage exceptions",
+            "CE",
+            &["Id", "File", "Condition", "Never", "Why", "Shown by"],
+            &|id, i| {
+                let shown: Vec<String> = i.list("shown_by").iter().map(|t| format!("`{t}`")).collect();
+                vec![
+                    id.into(),
+                    format!("`{}`", i.text("file")),
+                    format!("`{}`", i.text("condition")),
+                    i.text("never").into(),
+                    format!("{}: {}", i.text("kind"), i.text("reason")),
+                    shown.join("<br>"),
+                ]
+            },
+        );
         d
     }
+}
+
+// A coverage exception names a condition that is in its file, says which way it is never
+// taken, and why; one reached only by an interleaving names the tests that show it.
+fn exception_errors(root: &Path, id: &str, item: &Item) -> Vec<String> {
+    let mut errors = Vec::new();
+    match std::fs::read_to_string(root.join(item.text("file"))) {
+        Ok(text) if text.contains(item.text("condition")) => {}
+        Ok(_) => errors.push(format!("{id}: {} has no '{}'", item.text("file"), item.text("condition"))),
+        Err(e) => errors.push(format!("{id}: {}: {e}", item.text("file"))),
+    }
+    if !["true", "false"].contains(&item.text("never")) {
+        errors.push(format!("{id}.never is 'true' or 'false', not '{}'", item.text("never")));
+    }
+    if !EXCEPTION_KINDS.contains(&item.text("kind")) {
+        errors.push(format!("{id}.kind is one of {}, not '{}'", EXCEPTION_KINDS.join(", "), item.text("kind")));
+    }
+    if item.text("kind") == "interleaving" && item.list("shown_by").is_empty() {
+        errors.push(format!("{id} is an interleaving: say which tests show it (shown_by)"));
+    }
+    for test in item.list("shown_by") {
+        let found = test.split_once("::").is_some_and(|(path, name)| {
+            std::fs::read_to_string(root.join(path))
+                .is_ok_and(|t| t.lines().any(|l| test_name(l).as_deref() == Some(name)))
+        });
+        if !found {
+            errors.push(format!("{id}.shown_by: no test '{test}' (path::name)"));
+        }
+    }
+    errors
 }
 
 // `path#name`: the file is there, from the root of the repository, and defines `name`.
@@ -633,6 +689,40 @@ fn the_manual_explains_every_assumption_of_use_and_no_other() {
         manual_gaps(&e, "| AoU-1 | a |\nsee AoU-7.\n"),
         vec!["the manual does not explain AoU-2", "the manual cites AoU-7, which is not an assumption of use"]
     );
+}
+
+#[test]
+fn a_coverage_exception_names_what_is_there_and_why() {
+    let root = repository();
+    let me = "crom/crates/crom/tests/safety_trace.rs";
+    let mut e = complete();
+    let good = format!(
+        "CE-1:\n  file: \"{me}\"\n  condition: \"fn exception_errors\"\n  never: \"true\"\n  kind: interleaving\n  reason: r\n  shown_by: [\"{me}::a_coverage_exception_names_what_is_there_and_why\"]\n"
+    );
+    e.read("coverage_exceptions.yaml", &["CE"], &good).unwrap();
+    assert_eq!(e.check(&root), Vec::<String>::new());
+    assert!(e.document().contains(
+        "| CE-1 | `crom/crates/crom/tests/safety_trace.rs` | `fn exception_errors` | true | interleaving: r |"
+    ));
+    // Made here, so that the text is not in this file.
+    let absent = ["absent", "condition", "text"].join("-");
+    let bad = format!(
+        "CE-1:\n  file: \"{me}\"\n  condition: \"{absent}\"\n  never: maybe\n  kind: luck\n  reason: r\n\
+         CE-2:\n  file: nowhere.rs\n  condition: c\n  never: \"false\"\n  kind: interleaving\n  reason: r\n\
+         CE-3:\n  file: \"{me}\"\n  condition: \"fn exception_errors\"\n  never: \"false\"\n  kind: system\n  reason: r\n  shown_by: [\"{me}::not_a_test\"]\n"
+    );
+    e.read("coverage_exceptions.yaml", &["CE"], &bad).unwrap();
+    let errors = e.check(&root);
+    for expected in [
+        format!("CE-1: {me} has no '{absent}'"),
+        "CE-1.never is 'true' or 'false', not 'maybe'".to_string(),
+        "CE-1.kind is one of interleaving, system, defensive, not 'luck'".to_string(),
+        "CE-2: nowhere.rs: No such file or directory (os error 2)".to_string(),
+        "CE-2 is an interleaving: say which tests show it (shown_by)".to_string(),
+        format!("CE-3.shown_by: no test '{me}::not_a_test' (path::name)"),
+    ] {
+        assert!(errors.contains(&expected), "missing '{expected}' in {errors:?}");
+    }
 }
 
 #[test]

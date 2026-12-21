@@ -68,6 +68,11 @@ fn listing_the_writers_of_a_topic() {
     let dir = TestDir::new("listing");
     assert!(writers(dir.path(), "/scan").unwrap().is_empty());
     assert!(writers(&dir.path().join("missing"), "/scan").unwrap().is_empty(), "a missing directory has none");
+    // A file where the directory should be: an error, not "no writers".
+    std::fs::write(dir.path().join("file"), b"x").unwrap();
+    assert!(matches!(writers(&dir.path().join("file"), "/scan"), Err(Error::Io(_))));
+    assert!(matches!(crom_shm::writers_of(&dir.path().join("file"), ["/scan"]), Err(Error::Io(_))));
+    std::fs::remove_file(dir.path().join("file")).unwrap();
     assert!(matches!(writers(dir.path(), "/a#b"), Err(Error::InvalidName)));
     assert!(matches!(writers(dir.path(), ""), Err(Error::InvalidName)));
 
@@ -390,6 +395,42 @@ fn wait_any_handles_more_slots_than_the_kernel_takes_at_once() {
     });
     assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
     assert!(rs[N - 1].updated());
+}
+
+// With an epoch, more words than the kernel takes: the wait is polled, and a new writer of
+// the topic still ends it.
+// A file whose name is not text is not a writer, and does not hide the others.
+// Verifies SR-24.
+#[test]
+fn a_name_that_is_not_text_is_not_a_writer() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TestDir::new("listbytes");
+    let _w = writer(&dir, "/scan", "w1");
+    let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"%2Fscan%23\xff\xfe.data"));
+    std::fs::write(&odd, b"x").unwrap();
+    assert_eq!(writers(dir.path(), "/scan").unwrap(), ["w1"]);
+    std::fs::remove_file(odd).unwrap();
+}
+
+// Verifies SR-24.
+#[test]
+fn wait_any_on_more_slots_than_the_kernel_takes_still_ends_when_the_epoch_moves() {
+    let dir = TestDir::new("anymanyepoch");
+    const N: usize = 140;
+    let _ws: Vec<Writer> = (0..N).map(|i| writer(&dir, "/many", &format!("w{i}"))).collect();
+    let rs: Vec<Reader> = (0..N).map(|i| reader(&dir, "/many", &format!("w{i}"))).collect();
+    let refs: Vec<&Reader> = rs.iter().collect();
+    let epoch = Epoch::open(dir.path()).unwrap();
+    let seen = epoch.value();
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(40));
+            epoch.bump();
+        });
+        assert!(!Reader::wait_any(&refs, Some((&epoch, seen)), LONG).unwrap());
+    });
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
 }
 
 // Verifies SR-16.

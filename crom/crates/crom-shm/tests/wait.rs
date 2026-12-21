@@ -226,6 +226,21 @@ fn reader_registered_between_two_publications_is_not_missed() {
     }
 }
 
+// A writer that closed while nobody waited: whoever waits after has nothing to wait for.
+// Verifies SR-16.
+#[test]
+fn waiting_on_a_writer_that_already_closed_returns_at_once() {
+    let dir = TestDir::new("waitclosed");
+    let mut w = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(64, 2)).unwrap();
+    w.set(b"last", 1).unwrap();
+    let mut r = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+    assert!(r.get().is_some());
+    drop(w);
+    let start = Instant::now();
+    let _ = r.wait(Duration::from_secs(5));
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
 // Verifies SR-16.
 #[test]
 fn closing_the_writer_wakes_blocked_readers() {

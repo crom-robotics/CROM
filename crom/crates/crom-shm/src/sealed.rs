@@ -175,6 +175,18 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    // A long name is cut where a character ends, as the system shows it.
+    // Verifies SR-9.
+    #[test]
+    fn a_long_name_is_shown_cut_where_a_character_ends() {
+        for name in ["ñ".repeat(200), format!("a{}", "ñ".repeat(200))] {
+            let shown = shown(&name);
+            assert!(shown.len() <= 240 && shown.starts_with("crom:"), "{shown}");
+            assert!(name.starts_with(&shown["crom:".len()..]));
+        }
+        assert_eq!(shown("/x#1-0"), "crom:/x#1-0");
+    }
+
     fn dir(tag: &str) -> std::path::PathBuf {
         let d = std::path::PathBuf::from(format!("/dev/shm/crom-sealed-unit-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

@@ -20,7 +20,7 @@ mod common;
 
 use common::TestDir;
 use crom_shm::{
-    read_status, request, scan_status, CycleStatus, RequestError, StatusWatch, StatusWriter, CYCLE_HELD,
+    read_status, request, scan_status, wait_rung, CycleStatus, RequestError, StatusWatch, StatusWriter, CYCLE_HELD,
     MAX_STATUS_NAME,
 };
 use std::process::{Command, Stdio};
@@ -123,6 +123,10 @@ fn the_role_and_the_cause_are_texts_of_their_own() {
     writer.set_role(&"ñ".repeat(100));
     let role = read().role;
     assert!(role.len() <= crom_shm::MAX_ROLE && role.chars().all(|c| c == 'ñ'), "{role}");
+    // One byte before them: the limit falls inside a character, which is left out.
+    writer.set_role(&format!("a{}", "ñ".repeat(100)));
+    let role = read().role;
+    assert!(role.len() < crom_shm::MAX_ROLE && role.starts_with('a') && role[1..].chars().all(|c| c == 'ñ'), "{role}");
     writer.set_role("");
     assert_eq!(read().role, "");
 }
@@ -249,6 +253,43 @@ fn files_that_are_not_a_status_are_ignored_not_trusted() {
     for name in ["notes.txt", "1-0.status", "2-0.status"] {
         std::fs::remove_file(dir.path().join(name)).unwrap();
     }
+}
+
+// What is not a page, or cannot be read, is never asked nor watched, and an error is said.
+// Verifies SR-18.
+#[test]
+fn what_cannot_be_a_page_is_not_asked_nor_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("status-notapage");
+    let writer = StatusWriter::create(dir.path(), "/node").unwrap();
+    let mut other = std::fs::read(writer.path()).unwrap();
+    other[4..8].copy_from_slice(&99u32.to_le_bytes());
+    let path = dir.path().join("1-1.status");
+    std::fs::write(&path, &other).unwrap();
+    assert!(matches!(request(&path, 1, Duration::from_millis(50)), Err(RequestError::NotAStatus)));
+    std::fs::write(&path, b"short").unwrap();
+    assert!(StatusWatch::open(&path).unwrap().is_none());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&path).is_err() {
+        assert!(matches!(read_status(&path), Err(crom_shm::Error::Io(_))));
+    }
+    std::fs::remove_file(&path).unwrap();
+    // A file where the directory of pages should be: an error, not "no pages".
+    assert!(scan_status(writer.path()).is_err());
+}
+
+// More pages than the kernel waits on at once: the wait looks again soon instead.
+// Verifies SR-18.
+#[test]
+fn waiting_on_more_pages_than_the_kernel_takes_looks_again_soon() {
+    let dir = TestDir::new("status-many");
+    let writers: Vec<StatusWriter> =
+        (0..140).map(|i| StatusWriter::create(dir.path(), &format!("/node{i}")).unwrap()).collect();
+    let watches: Vec<StatusWatch> = writers.iter().map(|w| StatusWatch::open(w.path()).unwrap().unwrap()).collect();
+    let pages: Vec<(&StatusWatch, u32)> = watches.iter().map(|w| (w, w.bell())).collect();
+    let start = Instant::now();
+    assert!(!wait_rung(&pages, Duration::from_secs(5)));
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
 }
 
 // Verifies SR-18.

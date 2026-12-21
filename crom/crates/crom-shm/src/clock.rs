@@ -484,3 +484,33 @@ pub fn release_abandoned_clock(base: &Path) -> Result<bool> {
     write(&map, ClockSource::System, 0, 1.0, true);
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A pace that makes no sense adds no time and never makes a sleep wrong.
+    // Verifies SR-20.
+    #[test]
+    fn a_pace_that_makes_no_sense_adds_no_time_and_no_wrong_sleep() {
+        const T0: i64 = 1_000_000_000_000;
+        let base = ClockState {
+            source: ClockSource::Simulation,
+            epoch: 1,
+            base_ns: T0,
+            base_mono_ns: 1_000,
+            pace: 1.0,
+            lockstep: false,
+            turn: 0,
+            seq: 0,
+        };
+        for pace in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            let state = ClockState { pace, ..base };
+            assert_eq!(state.at(1_000 + 1_000_000), T0, "{pace}");
+            assert_eq!(state.until(T0 + 1, 1_000), None, "{pace}");
+        }
+        // So slow that the instant is beyond any wait: the longest wait, not a wrong one.
+        let crawling = ClockState { pace: 1e-300, ..base };
+        assert_eq!(crawling.until(T0 + 1_000_000_000, 1_000), Some(Duration::MAX));
+    }
+}

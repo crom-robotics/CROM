@@ -412,6 +412,49 @@ fn pick_free_skips_latest_and_hazards() {
     assert_eq!(pick_free(2, 0, garbage.iter(), &mut busy), Some(1));
 }
 
+// Verifies SR-3, SR-4.
+#[test]
+fn a_writer_with_help_gives_nothing_before_its_first_publication_nor_to_who_announces_nothing() {
+    use crate::protocol::{pick_free_helping, Helped, NO_TOKEN};
+    let words = |n: usize| (0..n).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
+    let (hazard, ann, help_token, help_word) = (words(1), words(1), words(1), words(1));
+    let reader = || Helped { hazard: &hazard[0], ann: &ann[0], help_token: &help_token[0], help_word: &help_word[0] };
+    let mut busy = [0u64; 1];
+    hazard[0].store(NO_HAZARD, SeqCst);
+    // Announced, but nothing published yet: no help, and the latest buffer is still kept.
+    ann[0].store(7, SeqCst);
+    assert_eq!(pick_free_helping(4, pack(0, 0), std::iter::once(reader()), &mut busy), Some(1));
+    assert_eq!(help_token[0].load(SeqCst), NO_TOKEN);
+    // Published, but the reader announces nothing: no help either.
+    ann[0].store(NO_TOKEN, SeqCst);
+    assert_eq!(pick_free_helping(4, pack(3, 2), std::iter::once(reader()), &mut busy), Some(0));
+    assert_eq!(help_token[0].load(SeqCst), NO_TOKEN);
+    // Announced after a publication: the reader gets the latest buffer, which stays busy.
+    ann[0].store(7, SeqCst);
+    assert_eq!(pick_free_helping(4, pack(3, 0), std::iter::once(reader()), &mut busy), Some(1));
+    assert_eq!((help_token[0].load(SeqCst), idx_of(help_word[0].load(SeqCst))), (7, 0));
+}
+
+// Verifies SR-3.
+#[test]
+fn a_writer_with_help_whose_buffers_are_all_busy_finds_none() {
+    use crate::protocol::{pick_free_helping, Helped, NO_TOKEN};
+    // 64 buffers, one word of the bitmap, all of it busy: the latest and 63 hazards.
+    let hazards: Vec<AtomicU64> = (1..64).map(AtomicU64::new).collect();
+    let quiet: Vec<[AtomicU64; 3]> =
+        (1..64).map(|_| [AtomicU64::new(NO_TOKEN), AtomicU64::new(0), AtomicU64::new(0)]).collect();
+    let readers = hazards.iter().zip(&quiet).map(|(hazard, [ann, help_token, help_word])| Helped {
+        hazard,
+        ann,
+        help_token,
+        help_word,
+    });
+    let mut busy = [0u64; 1];
+    assert_eq!(pick_free_helping(64, pack(1, 0), readers, &mut busy), None);
+    // A bitmap too short for the buffers is refused, not overrun.
+    assert_eq!(pick_free_helping(65, pack(1, 0), std::iter::empty(), &mut busy), None);
+}
+
 #[test]
 fn pick_free_across_bitmap_word_boundaries() {
     use crate::protocol::busy_words;
@@ -690,7 +733,7 @@ fn corrupt_registry_is_rejected() {
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn missing_or_bad_hazard_segment_stops_the_writer() {
-    for case in ["missing", "magic", "short", "id"] {
+    for case in ["missing", "magic", "version", "short", "id", "unreadable"] {
         let dir = TestDir::new("haz");
         let mut writer = slot(&dir, 1);
         writer.set(b"before", 0).unwrap();
@@ -699,12 +742,22 @@ fn missing_or_bad_hazard_segment_stops_the_writer() {
         match case {
             "missing" => std::fs::remove_file(&haz).unwrap(),
             "magic" => patch(&haz, 0, b"BADMAGIC"),
+            "version" => patch(&haz, off!(HazHeader, version), &99u32.to_le_bytes()),
             "short" => std::fs::OpenOptions::new().write(true).open(&haz).unwrap().set_len(8).unwrap(),
+            "unreadable" => {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&haz, std::fs::Permissions::from_mode(0o000)).unwrap();
+                if std::fs::File::open(&haz).is_ok() {
+                    // As root every file opens: nothing to show.
+                    continue;
+                }
+            }
             _ => patch(&haz, off!(HazHeader, id), &9u64.to_le_bytes()),
         }
         // The writer cannot know what that reader pins: it must not publish.
-        assert!(matches!(writer.set(b"after", 0), Err(Error::Corrupt(_))), "{case}");
-        assert!(matches!(writer.loan(1), Err(Error::Corrupt(_))), "{case}: error is sticky");
+        let refused = |e: &Result<(), Error>| matches!(e, Err(Error::Corrupt(_)) | Err(Error::Io(_)));
+        assert!(refused(&writer.set(b"after", 0).map(|_| ())), "{case}");
+        assert!(refused(&writer.loan(1).map(|_| ())), "{case}: error is sticky");
         assert_eq!(writer.seq(), 1);
         assert_eq!(reader.get().unwrap().bytes(), b"before");
         // Once the faulty reader leaves, the writer recovers.
@@ -789,6 +842,30 @@ fn registry_claim_and_free_edges() {
     assert_eq!(other.generation(), g0 + 1);
     assert!(matches!(Registry::open(&path, 78), Err(Error::Corrupt(_))));
     std::fs::remove_file(&path).unwrap();
+}
+
+// Verifies SR-10.
+#[test]
+fn a_registry_whose_reader_ids_ran_out_admits_nobody_and_says_so() {
+    let dir = TestDir::new("ids");
+    let writer = slot(&dir, 2);
+    let path = Paths::new(dir.path(), "/s").unwrap().registry(writer.nonce());
+    patch(&path, off!(RegHeader, next_id), &MAX_ID.to_le_bytes());
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::Corrupt("reader ids exhausted"))));
+    // One id short of the end is still one more reader.
+    patch(&path, off!(RegHeader, next_id), &(MAX_ID - 1).to_le_bytes());
+    assert!(Reader::connect(dir.path(), "/s", &HASH).is_ok());
+}
+
+// What the system says no to is an error, not a value: a process that is gone has no pidfd,
+// and what is not sealed memory has no seals.
+// Verifies SR-6, SR-9.
+#[test]
+#[cfg_attr(miri, ignore = "calls the system")]
+fn the_system_saying_no_is_an_error() {
+    assert!(crate::sys::pidfd_open(dead_pid()).is_none());
+    let plain = std::fs::File::open("/dev/null").unwrap();
+    assert!(crate::sys::seals(&plain, libc::F_GET_SEALS, 0).is_err());
 }
 
 // ---------- liveness ----------
@@ -925,6 +1002,65 @@ fn garbage_data_file_counts_as_stale() {
         drop(writer);
         std::fs::remove_file(dir.path().join("%2Fs%2Fother.data")).unwrap();
     }
+}
+
+// What is not a slot of a dead writer is not removed, and an error is said, not taken for
+// "nothing there"; leftovers that point nowhere go.
+// Verifies SR-17.
+#[test]
+#[cfg_attr(miri, ignore = "opens files and links, which Miri does not emulate")]
+fn leftovers_are_told_apart_from_what_cannot_be_looked_at() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("leftovers");
+    let data = dir.data("/s");
+    // A file that cannot be opened: an error, and it stays.
+    std::fs::write(&data, [0u8; 8]).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let as_root = std::fs::File::open(&data).is_ok();
+    if !as_root {
+        assert!(matches!(remove_stale(dir.path(), "/s"), Err(Error::Io(_))));
+        assert!(data.exists());
+    }
+    std::fs::remove_file(&data).unwrap();
+    // A link to the memory of a process that runs but that this user cannot open (pid 1):
+    // not a dead writer, an error.
+    std::os::unix::fs::symlink("/proc/1/fd/0", &data).unwrap();
+    if !as_root {
+        assert!(matches!(remove_stale(dir.path(), "/s"), Err(Error::Io(_))));
+    }
+    std::fs::remove_file(&data).unwrap();
+    // A link that leads nowhere and names no process: leftovers.
+    std::os::unix::fs::symlink("/nonexistent/crom/memory", &data).unwrap();
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    // A link to a dead process whose lifeline is garbage: leftovers, the garbage left alone.
+    let dead = dead_pid();
+    std::os::unix::fs::symlink(format!("/proc/{dead}/fd/3"), &data).unwrap();
+    std::fs::create_dir_all(dir.path().join("lifelines")).unwrap();
+    let garbage = dir.path().join(format!("lifelines/{dead}-1"));
+    std::fs::write(&garbage, b"not a lifeline").unwrap();
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    assert!(!data.exists());
+    std::fs::remove_dir_all(dir.path().join("lifelines")).unwrap();
+    // An epoch that cannot be opened does not stop the leftovers from going.
+    let _ = std::fs::remove_file(dir.path().join(crate::names::EPOCH));
+    std::fs::create_dir(dir.path().join(crate::names::EPOCH)).unwrap();
+    std::fs::write(&data, b"short").unwrap();
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    std::fs::remove_dir(dir.path().join(crate::names::EPOCH)).unwrap();
+}
+
+// A writer that keeps a history takes the place of the leftovers of a dead one.
+// Verifies SR-17.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_writer_with_history_replaces_what_a_dead_one_left() {
+    let dir = TestDir::new("histleft");
+    std::fs::write(dir.data("/s"), b"short").unwrap();
+    let (mut writer, history) =
+        Writer::create_with_history(dir.path(), "/s", &HASH, WriterConfig::new(64, 1), 4).unwrap();
+    writer.set(b"ok", 0).unwrap();
+    history.push(b"ok", 1, 0).unwrap();
+    drop((writer, history));
 }
 
 #[test]

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Branch and condition coverage of the safety core (C-1, D-137 (7)): runs the tests of the
+# crates of the core instrumented with -Zcoverage-options=condition, then tools/coverage_core.py
+# fails if a branch is not taken one way and safety/coverage_exceptions.yaml does not say why.
+# Needs the nightly toolchain with llvm-tools: rustup toolchain install nightly --component llvm-tools
+# Usage: tools/coverage_core.sh [target dir]   (by default crom/target/coverage-core)
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root/crom"
+target="${1:-$root/crom/target/coverage-core}"
+prof="$target/profiles"
+rm -rf "$prof" && mkdir -p "$prof"
+bin="$(rustc +nightly --print sysroot)/lib/rustlib/$(rustc +nightly -vV | sed -n 's/^host: //p')/bin"
+crates=(-p crom-shm -p crom -p cromd -p crom-cli)
+export RUSTFLAGS="-Cinstrument-coverage -Zcoverage-options=condition"
+export LLVM_PROFILE_FILE="$prof/%p-%m.profraw"
+export CARGO_TARGET_DIR="$target"
+cargo +nightly test --no-fail-fast "${crates[@]}"
+mapfile -t tests < <(cargo +nightly test --no-run --message-format=json "${crates[@]}" 2>/dev/null |
+  python3 -c 'import sys, json
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and m.get("profile", {}).get("test"):
+        print(m["executable"])')
+"$bin/llvm-profdata" merge -sparse "$prof"/*.profraw -o "$target/core.profdata"
+objects=()
+for t in "${tests[@]:1}"; do objects+=(-object "$t"); done
+"$bin/llvm-cov" show "${tests[0]}" "${objects[@]}" --instr-profile="$target/core.profdata" \
+  --show-branches=count --use-color=false > "$target/branches.txt"
+python3 "$root/tools/coverage_core.py" "$target/branches.txt" "$root"

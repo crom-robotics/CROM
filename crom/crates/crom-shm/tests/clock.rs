@@ -175,6 +175,30 @@ fn a_source_that_was_killed_does_not_stop_time_for_ever() {
     let source = ClockWriter::claim(&torn.0, ClockSource::Replay, T0, 0.0).unwrap().unwrap();
     assert_eq!((clock.state().source, clock.now_ns()), (ClockSource::Replay, T0));
     drop(source);
+    // Killed while it gave the clock back (no source, but halfway): released too.
+    let torn = Dir::new();
+    drop(ClockReader::open(&torn.0).unwrap());
+    let mut page = std::fs::read(torn.0.join(".clock")).unwrap();
+    page[0] = 1;
+    page[4] = 0;
+    std::fs::write(torn.0.join(".clock"), &page).unwrap();
+    assert!(release_abandoned_clock(&torn.0).unwrap());
+}
+
+// A pace that makes no sense, given by a source, is stored as time standing still.
+// Verifies SR-20.
+#[test]
+fn a_pace_that_makes_no_sense_is_kept_as_time_standing_still() {
+    let dir = Dir::new();
+    let clock = ClockReader::open(&dir.0).unwrap();
+    let source = ClockWriter::claim(&dir.0, ClockSource::Simulation, T0, 1.0).unwrap().unwrap();
+    // Given by the source, such a pace is stored as time standing still.
+    for pace in [f64::NAN, -2.0, 1.0] {
+        source.set_pace(pace);
+        let expected = if pace == 1.0 { 1.0 } else { 0.0 };
+        assert_eq!(clock.state().pace, expected, "{pace}");
+    }
+    drop(source);
 }
 
 #[test]

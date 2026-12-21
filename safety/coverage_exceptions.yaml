@@ -1,0 +1,251 @@
+# Branches of the safety core that no test takes one way (CE-n), and why (D-137 (7)).
+# The CI measures branch and condition coverage of the core; a branch not taken that is
+# not here fails it.
+#
+# CE-n:
+#   file: "crom/crates/crom-shm/src/protocol.rs"   # from the repository root
+#   condition: "help_token.load(SeqCst) != token"  # the text of the condition, in that file
+#   never: "true"              # the way no test takes it
+#   kind: interleaving         # interleaving (only some orders of threads), system (an error
+#                              # of the system that cannot be made to happen), defensive
+#                              # (cannot happen while the rest holds)
+#   reason: "why"
+#   shown_by: ["verify/tests/loom.rs::a_test"]   # what shows it; needed for an interleaving
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+CE-1:
+  file: "crom/crates/crom-shm/src/protocol.rs"
+  condition: "if help_token.load(SeqCst) != token {"
+  never: "true"
+  kind: interleaving
+  reason: "Two publications between the announcement of a helped reader and its validation: only some orders of the threads."
+  shown_by: ["crom/verify/tests/loom.rs::a_helped_reader_pinning_once_across_a_fast_writer", "crom/verify/tests/loom.rs::two_helped_readers_pinning_twice"]
+CE-2:
+  file: "crom/crates/crom-shm/src/reader.rs"
+  condition: "let slept = if updated() || closed() {"
+  never: "true"
+  kind: interleaving
+  reason: "A writer that closes between the first look of a wait and the look after announcing it."
+  shown_by: ["crom/crates/crom-shm/tests/wait.rs::closing_the_writer_wakes_blocked_readers", "crom/verify/tests/loom.rs::one_waiter_never_misses_a_wake_up"]
+CE-3:
+  file: "crom/crates/crom-shm/src/registry.rs"
+  condition: "if !alive && registry.free(index, word) {"
+  never: "false"
+  kind: interleaving
+  reason: "Another process frees or takes the entry of a dead reader between the look and the free; free refuses a stale word."
+  shown_by: ["crom/crates/crom-shm/src/tests.rs::registry_claim_and_free_edges"]
+CE-4:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if !FileLock::is_held(lock).unwrap_or(false) {"
+  never: "false"
+  kind: interleaving
+  reason: "A live source that stays in the middle of writing its page through every look of a reader."
+  shown_by: ["crom/crates/crom-shm/tests/clock.rs::readers_never_see_half_a_change"]
+CE-5:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if let Some(state) = look(&self.map) {"
+  never: "false"
+  kind: defensive
+  reason: "The source reads its own page, which only it writes: it is never halfway through a change while it reads."
+CE-6:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "let Some(made) = made.as_mut() else { return };"
+  never: "false"
+  kind: defensive
+  reason: "An Own exists only once its process recorded its lifeline."
+CE-7:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "let Some((start, holders)) = made.get_mut(&self.key) else { return };"
+  never: "false"
+  kind: defensive
+  reason: "An Own exists only while its key is recorded."
+CE-8:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}"
+  never: "false"
+  kind: system
+  reason: "Making the directory of the lifelines fails otherwise only with an error of the file system."
+CE-9:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "if pidfd.is_some() {"
+  never: "false"
+  kind: system
+  reason: "Without pidfds (Linux before 5.3) the watcher looks at /proc instead."
+CE-10:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "if let Some(w) = watched.remove(key) {"
+  never: "false"
+  kind: defensive
+  reason: "The keys polled are taken from what is watched, and nothing else removes them meanwhile."
+CE-11:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "watched.retain(|_, w| w.pidfd.is_some() || w.line.check());"
+  never: "false"
+  kind: system
+  reason: "Without pidfds (Linux before 5.3) the watcher looks at /proc."
+CE-12:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "watched.retain(|_, w| w.pidfd.is_some() || w.line.check());"
+  never: "true"
+  kind: system
+  reason: "Without pidfds (Linux before 5.3) the watcher looks at /proc."
+CE-13:
+  file: "crom/crates/crom-shm/src/map.rs"
+  condition: "let Ok(size) = libc::off_t::try_from(len) else {"
+  never: "false"
+  kind: defensive
+  reason: "Sizes reserved are those of segments, far below what off_t holds."
+CE-14:
+  file: "crom/crates/crom-shm/src/proc.rs"
+  condition: "while let Some(rest) = stat.get_mut(filled..).filter(|r| !r.is_empty()) {"
+  never: "false"
+  kind: defensive
+  reason: "The stat line of a process is shorter than the buffer it is read into."
+CE-15:
+  file: "crom/crates/crom-shm/src/proc.rs"
+  condition: "Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}"
+  never: "true"
+  kind: system
+  reason: "A signal that interrupts the read of /proc."
+CE-16:
+  file: "crom/crates/crom-shm/src/proc.rs"
+  condition: "if state == \"Z\" || state == \"X\" || state == \"x\" {"
+  never: "true"
+  kind: system
+  reason: "The states X and x of a process are seen only for an instant while it is torn down; Z is tested."
+CE-17:
+  file: "crom/crates/crom-shm/src/proc.rs"
+  condition: "if std::fs::File::open(\"/dev/urandom\").and_then(|mut f| f.read_exact(out)).is_ok() {"
+  never: "false"
+  kind: system
+  reason: "A machine without /dev/urandom."
+CE-18:
+  file: "crom/crates/crom-shm/src/reader.rs"
+  condition: "if built.is_err() {"
+  never: "true"
+  kind: system
+  reason: "The hazard file of a reader, once made, fails to be sized or mapped only on an error of the system."
+CE-19:
+  file: "crom/crates/crom-shm/src/rt.rs"
+  condition: "if policy == libc::SCHED_FIFO || policy == libc::SCHED_RR {"
+  never: "true"
+  kind: system
+  reason: "Needs real-time permissions, which the test machine does not give (Aud-6)."
+  shown_by: ["crom/crates/crom-shm/tests/rt.rs::a_thread_enters_real_time_and_goes_back"]
+CE-20:
+  file: "crom/crates/crom-shm/src/rt.rs"
+  condition: "(policy == libc::SCHED_FIFO || policy == libc::SCHED_RR).then_some(param.sched_priority)"
+  never: "true"
+  kind: system
+  reason: "Needs real-time permissions, which the test machine does not give (Aud-6)."
+  shown_by: ["crom/crates/crom-shm/tests/rt.rs::a_thread_enters_real_time_and_goes_back"]
+CE-21:
+  file: "crom/crates/crom-shm/src/rt.rs"
+  condition: "if limit != libc::RLIM_INFINITY && crate::sys::euid() != 0 {"
+  never: "false"
+  kind: system
+  reason: "Run as root, a limit on locked memory does not apply; tests do not run as root."
+CE-22:
+  file: "crom/crates/crom-shm/src/sealed.rs"
+  condition: "*ON.get_or_init(|| crate::env::var_flag(VARIABLE, true) && supported())"
+  never: "false"
+  kind: system
+  reason: "A kernel without sealed memory (Linux before 5.1)."
+CE-23:
+  file: "crom/crates/crom-shm/src/sealed.rs"
+  condition: "if now & SEALS != SEALS {"
+  never: "true"
+  kind: defensive
+  reason: "The kernel either adds the seals asked or fails the call, which is an error before this."
+CE-24:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "if state < 0 {"
+  never: "true"
+  kind: system
+  reason: "adjtimex fails only on an error of the system."
+CE-25:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "Some(state != libc::TIME_ERROR && t.status & libc::STA_UNSYNC == 0)"
+  never: "false"
+  kind: system
+  reason: "Whether the clock of the machine is synchronized is the machine's, not something a test sets."
+CE-26:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "let Some(waiters) = waiters.get_mut(..words.len()) else {"
+  never: "false"
+  kind: defensive
+  reason: "Callers pass at most WAIT_MANY_MAX words, checked before."
+CE-27:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "if command != libc::F_ADD_SEALS && command != libc::F_GET_SEALS {"
+  never: "true"
+  kind: defensive
+  reason: "Only the store calls it, with one of those two."
+CE-28:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "if policy < 0 {"
+  never: "true"
+  kind: system
+  reason: "sched_getscheduler of the calling thread fails only on an error of the system."
+CE-29:
+  file: "crom/crates/crom-shm/src/topic.rs"
+  condition: "if !slept {"
+  never: "true"
+  kind: system
+  reason: "Without futex_waitv (Linux before 5.16) the wait looks again every 10 ms."
+CE-30:
+  file: "crom/crates/crom-shm/src/topic.rs"
+  condition: "if futex::wait(&self.word, word, left).is_err() {"
+  never: "true"
+  kind: system
+  reason: "A futex wait fails only on an error of the system."
+CE-31:
+  file: "crom/crates/crom-shm/src/writer.rs"
+  condition: "if err.kind() == io::ErrorKind::AlreadyExists {"
+  never: "false"
+  kind: system
+  reason: "Linking a file just written in the same directory fails otherwise only on an error of the file system."
+CE-32:
+  file: "crom/crates/crom-shm/src/writer.rs"
+  condition: "crate::lifeline::listed(base).into_iter().filter(|(p, s)| *p == pid && !proc::is_alive(*p, *s))"
+  never: "false"
+  kind: defensive
+  reason: "A lifeline with the number of a writer that is gone and alive would be a new process with that number, and with its own start time."
+CE-33:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "let elapsed = if elapsed.is_finite() && elapsed > 0.0 { elapsed.min(i64::MAX as f64) as i64 } else { 0 };"
+  never: "false"
+  kind: defensive
+  reason: "The pace kept in the page is made finite and not negative when it is stored: what it gives is finite."
+CE-34:
+  file: "crom/crates/crom-shm/src/history.rs"
+  condition: "if !sealed {"
+  never: "true"
+  kind: system
+  reason: "A history of files that is made and then cannot be reserved or mapped: an error of the system."
+CE-35:
+  file: "crom/crates/crom-shm/src/history.rs"
+  condition: "if self.cursor >= head || patience == 0 || head % 8 != 0 {"
+  never: "true"
+  kind: defensive
+  reason: "The checks of the ring end every read of a file that lies before the patience runs out; it bounds the loop if one is ever missed."
+CE-36:
+  file: "crom/crates/crom-shm/src/lifeline.rs"
+  condition: "watched.retain(|key, w| present.contains(key) && !w.line.dead());"
+  never: "false"
+  kind: defensive
+  reason: "Marking a lifeline removes its file: a marked one is no longer present, which is checked first."
+CE-37:
+  file: "crom/crates/crom-shm/src/reader.rs"
+  condition: "let pending = || seq_of(slot.latest.load(SeqCst)) != last_seq || slot.closed.load(SeqCst) != 0;"
+  never: "true"
+  kind: interleaving
+  reason: "Closed is looked at just before: it is true here only if the writer closes in between."
+  shown_by: ["crom/crates/crom-shm/tests/wait.rs::closing_the_writer_wakes_blocked_readers"]
+CE-38:
+  file: "crom/crates/crom-shm/src/sys.rs"
+  condition: "if fd < 0 {"
+  never: "true"
+  kind: system
+  reason: "memfd_create fails only without memory or on a kernel without it."

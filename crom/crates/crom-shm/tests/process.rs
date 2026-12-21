@@ -59,6 +59,11 @@ fn child_entry() {
         "wait_and_hang" => child_wait_and_hang(dir),
         "wait_consumer" => child_wait_consumer(dir),
         "relink" => child_relink(dir),
+        "writer_hang_files" => {
+            // Before anything of the store looks at it: memory as files (D-113).
+            std::env::set_var("CROM_SEAL", "0");
+            child_writer_hang(dir)
+        }
         _ => 97,
     };
     std::process::exit(code);
@@ -439,6 +444,23 @@ fn killed_writer_is_detected_and_last_sample_stays_readable() {
     let mut fresh = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
     assert!(fresh.writer_alive());
     assert_eq!(fresh.get().unwrap().bytes(), b"reborn");
+}
+
+// A writer of files that is killed: its leftovers go, and its lifeline is marked for whoever
+// still has it.
+// Verifies SR-6, SR-17.
+#[test]
+fn a_killed_writer_of_files_leaves_its_lifeline_marked_and_its_files_removed() {
+    let dir = TestDir::new("xkillfiles");
+    let mut kid = Kid::spawn("writer_hang_files", dir.path(), 0);
+    assert_eq!(kid.line(), "ready");
+    let pid = kid.child.id();
+    let lines = crom_shm::lifeline::listed(dir.path());
+    let &(_, start) = lines.iter().find(|(p, _)| *p == pid).expect("the child has a lifeline");
+    let line = crom_shm::lifeline::Lifeline::open(dir.path(), pid, start).unwrap();
+    kid.kill9();
+    assert!(remove_stale(dir.path(), SLOT).unwrap());
+    assert!(line.dead(), "marked by whoever removed what it left");
 }
 
 // Verifies SR-9.

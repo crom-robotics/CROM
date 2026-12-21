@@ -685,3 +685,37 @@ fn made_order(path: &Path) -> (u64, u64) {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     stem.split_once('-').and_then(|(pid, n)| Some((pid.parse().ok()?, n.parse().ok()?))).unwrap_or((u64::MAX, u64::MAX))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // A text whose number stays odd (its writer never finishes) is given up, empty; one
+    // whose number moves while it is copied is copied again.
+    // Verifies SR-18.
+    #[test]
+    fn a_text_is_read_whole_or_given_up() {
+        let field = TextField::ROLE;
+        let text = u64::from_le_bytes(*b"loop rt\0");
+        let busy = |offset: usize| if offset == field.seq { 3 } else { 0 };
+        assert_eq!(read_text(&busy, field), "");
+        let looks = Cell::new(0u64);
+        let moving = |offset: usize| match offset {
+            o if o == field.seq => {
+                looks.set(looks.get() + 1);
+                // 2 on the first look, 4 on the second (changed while copied), then 4.
+                if looks.get() == 1 {
+                    2
+                } else {
+                    4
+                }
+            }
+            o if o == field.len => 7,
+            o if o == field.text => text,
+            _ => 0,
+        };
+        assert_eq!(read_text(&moving, field), "loop rt");
+        assert!(looks.get() >= 3, "copied again: {}", looks.get());
+    }
+}
