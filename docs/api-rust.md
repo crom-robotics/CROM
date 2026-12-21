@@ -304,7 +304,7 @@ lifecycle set`). A component with code of its own for them uses `run_managed`:
 ```rust
 use crom::{Event, State, Transition};
 
-let schedule = schedule.managed(true).start_in(State::Unconfigured);
+let schedule = schedule.start_in(State::Unconfigured);
 component.run_managed(schedule, &mut input, |event, input| match event {
     Event::Transition(Transition::Configure) => open_the_device(),
     Event::Transition(Transition::Cleanup) => close_the_device(),
@@ -319,7 +319,7 @@ in, and whoever asked is told. A panic in the code of a follower, or `crom::fail
 refused and the run that drives it ends with that error. `Schedule::start_in` is the state the component starts in
 (active by default); the transitions that lead there are made at the start, like any other.
 
-A component with `managed(true)`, or that does not start active, also offers the services
+A component run with `run_managed`, or that does not start active, also offers the services
 of a managed node of ROS 2 (`<node>/change_state`, `get_state`, `get_available_states`,
 `get_available_transitions`, `get_transition_graph`) and tells every transition on
 `<node>/transition_event`: `ros2 lifecycle` drives it. `Schedule::lifecycle_services(bool)`

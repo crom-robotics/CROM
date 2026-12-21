@@ -2956,7 +2956,7 @@ impl<S: Source> Component<S> {
         ports: P,
         mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
-        self.run_managed(schedule.managed(false), ports, |event, ports| match event {
+        self.run_events(schedule.managed(false), ports, |event, ports| match event {
             Event::Step(ctx) => step(ctx, ports),
             Event::Transition(_) => Ok(()),
         })
@@ -2967,7 +2967,7 @@ impl<S: Source> Component<S> {
     /// every transition.
     ///
     /// ```ignore
-    /// let schedule = schedule.managed(true).start_in(State::Unconfigured);
+    /// let schedule = schedule.start_in(State::Unconfigured);
     /// component.run_managed(schedule, &mut input, |event, input| match event {
     ///     Event::Transition(Transition::Configure) => open_the_device(),
     ///     Event::Transition(Transition::Cleanup) => close_the_device(),
@@ -2982,6 +2982,17 @@ impl<S: Source> Component<S> {
     /// the state it was in. The run ends when the component is shut down, besides the
     /// ways [`Component::run`] ends.
     pub fn run_managed<P: Ports>(
+        &mut self,
+        schedule: Schedule,
+        ports: P,
+        on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
+    ) -> Result<RunReport, Error> {
+        // Code for the transitions is what makes it managed: no need to say it twice (D-136).
+        self.run_events(schedule.managed(true), ports, on_event)
+    }
+
+    // The cycles of `schedule`, each step and each transition given to `on_event`.
+    fn run_events<P: Ports>(
         &mut self,
         schedule: Schedule,
         mut ports: P,

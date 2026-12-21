@@ -234,10 +234,11 @@ fn a_managed_component_runs_its_code_for_every_transition_and_can_refuse() {
 fn the_transitions_to_the_starting_state_are_made_like_any_other() {
     let t = TestDomain::new();
     let mut c = t.component("starter");
-    // Active by default: configured and activated before the first step.
+    // Active by default: configured and activated before the first step. Code for the
+    // transitions is enough: no `managed(true)` to say besides (D-136).
     let mut log = Vec::new();
     let report = c
-        .run_managed(every(1).managed(true).max_cycles(2), (), |event, _| {
+        .run_managed(every(1).max_cycles(2), (), |event, _| {
             log.push(match event {
                 Event::Transition(t) => t.name(),
                 Event::Step(_) => "step",
