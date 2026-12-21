@@ -438,7 +438,11 @@ mod tests {
             assert_eq!(history_bytes(payload, depth), None, "{payload} {depth}");
             assert!(matches!(HistoryWriter::create(Path::new("/nowhere"), payload, depth), Err(Error::InvalidName)));
         }
-        assert!(history_bytes(MAX_HISTORY_PAYLOAD, MAX_HISTORY_DEPTH).is_some());
+        // The largest fits in what a 64-bit machine addresses; on a 32-bit one it is refused
+        // as too big, not wrapped (armv7).
+        let largest = history_bytes(MAX_HISTORY_PAYLOAD, MAX_HISTORY_DEPTH);
+        assert_eq!(largest.is_some(), usize::BITS == 64, "{largest:?}");
+        assert!(history_bytes(1024, 64).is_some());
     }
 
     // A file that is not a history, in any of its words, is not read as one (files, as where
