@@ -624,6 +624,13 @@ fn chains_are_bounded_by_the_period_and_deadline_of_each_component() {
     let e = errors(&s);
     assert_eq!(e.len(), 1);
     assert!(e[0].contains("/filter runs in Python (python3.12): its time is not bounded"), "{}", e[0]);
+    // And TypeScript, in Node: its program is node.
+    for (program, said) in [("node", true), ("node22", true), ("nodejs_bridge", false), ("noded", false)] {
+        let mut ts = cs.clone();
+        ts[1].program = Some(program.into());
+        let e = errors(&Setup { chains: vec![chain("p", &["/scan", "/filter", "/clean"], 1000)], ..setup(ts) });
+        assert_eq!(e.iter().any(|e| e.contains("/filter runs in Node")), said, "{program}: {e:?}");
+    }
     // The slowest cycle of a component bounds it.
     let two = vec![cycle(cycle(output(input(comp("/c"), "/a"), "/b"), 10, 1), 100, 50)];
     let s = Setup { chains: vec![chain("t", &["/a", "/c", "/b"], 150)], ..setup(two) };

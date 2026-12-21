@@ -141,6 +141,15 @@ impl Component {
     pub fn is_python(&self) -> bool {
         self.program.as_deref().is_some_and(|p| p.starts_with("python"))
     }
+
+    /// The language whose time is not bounded that runs it: Python, or TypeScript in Node.
+    pub fn unbounded_language(&self) -> Option<&'static str> {
+        match self.program.as_deref() {
+            Some(p) if p.starts_with("python") => Some("Python"),
+            Some(p) if p == "node" || p.starts_with("node2") || p.starts_with("node-") => Some("Node"),
+            _ => None,
+        }
+    }
 }
 
 // The node name of a key of a file: `controller` is `/controller`.
@@ -994,9 +1003,9 @@ fn chain_finding(
         if !c.has("outputs", after) {
             problems.push(format!("{name} does not write {after}"));
         }
-        if c.is_python() {
+        if let Some(language) = c.unbounded_language() {
             problems.push(format!(
-                "{name} runs in Python ({}): its time is not bounded (garbage collector, interpreter)",
+                "{name} runs in {language} ({}): its time is not bounded (garbage collector, interpreter)",
                 c.program.as_deref().unwrap_or_default()
             ));
         }
