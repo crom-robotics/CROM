@@ -5,6 +5,7 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | Page | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | Install, run a talker and a listener, mix them with ROS 2 nodes, look at the system |
+| [From ROS 2 to CROM](ros2-to-crom.md) | The words of ROS 2 and their names in CROM, and what changes |
 | [Features](features.md) | What CROM does and how it behaves: topics, writers and readers, ROS 2 graph, failures |
 | [Memory of a topic](memory.md) | How much shared memory a topic takes, how it grows, and fixed topics for real time |
 | [Threat model](threat-model.md) | What CROM protects, who it trusts, and what it does not protect against |

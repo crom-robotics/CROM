@@ -27,7 +27,7 @@ import signal
 import subprocess
 import time
 
-SECTION = '## 16. Your first package'
+SECTION = '## 5. Your first package'
 TIMEOUT = 30.0
 
 
