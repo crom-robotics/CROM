@@ -445,6 +445,53 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
     assert!(seen, "the robot sees the laptop's node");
 }
 
+// The key of the service `name` of rmw_zenoh, as `ros_key` for a topic.
+fn service_key(name: &str) -> String {
+    format!("0{name}/rcl_interfaces::srv::dds_::GetParameters_/RIHS01_{}", "b".repeat(64))
+}
+
+// Verifies SR-47.
+#[test]
+fn a_viewer_sees_everything_and_changes_nothing() {
+    if !have_openssl() {
+        return;
+    }
+    let d = Dir::new("viewer");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let files = crom_cli::security::Files { dir: d.0.clone() };
+    crom_cli::security::ensure_authority(&files).unwrap();
+    for m in ["robot", "screen"] {
+        crom_cli::security::ensure_machine(&files, m).unwrap();
+    }
+    // What `role: viewer` becomes when nothing else is listed (crom.system.yaml).
+    let mut access = crom_cli::access::Access::new();
+    access.insert(
+        "screen".into(),
+        crom_cli::access::Rights { subscribe: vec!["/*".into()], look: true, ..Default::default() },
+    );
+    let rules = crom_cli::access::control(&access, &["robot".into()]);
+    let robot_router_at = port();
+    let _robot_router = member_session(&files, "robot", true, &robot_router_at, None, Some(&rules));
+    let robot = member_session(&files, "robot", false, &port(), Some(&robot_router_at), Some(&rules));
+    let screen_router_at = port();
+    let _screen_router = member_session(&files, "screen", true, &screen_router_at, Some(&robot_router_at), None);
+    let screen = member_session(&files, "screen", false, &port(), Some(&screen_router_at), None);
+    // It reads every topic, at any depth; it writes none.
+    assert!(flows(&robot, &screen, "/odom"), "a viewer reads /odom");
+    assert!(flows(&robot, &screen, "/robot/arm/joint_states"), "a viewer reads at any depth");
+    assert!(!flows(&screen, &robot, "/cmd_vel"), "a viewer may not publish");
+    // It asks what only looks, of any node; nothing that changes.
+    assert!(answered(&screen, &robot, &service_key("/nav/planner/get_parameters"), MAY_PASS), "get_parameters");
+    assert!(answered(&screen, &robot, &service_key("/heater/get_state"), MAY_PASS), "get_state");
+    assert!(!answered(&screen, &robot, &service_key("/nav/planner/set_parameters"), MUST_NOT), "set_parameters");
+    assert!(!answered(&screen, &robot, &service_key("/heater/change_state"), MUST_NOT), "change_state");
+    // No rewiring, no modes to change; seeing the modes, yes.
+    assert!(!rewired(&screen, &robot, "robotzid", "/nav/planner", MUST_NOT), "a viewer may not rewire");
+    let modes = |what: &str| format!("@crom_modes/0/robotzid/robot/{what}");
+    assert!(answered(&screen, &robot, &modes("look"), MAY_PASS), "a viewer sees the modes");
+    assert!(!answered(&screen, &robot, &modes("set"), MUST_NOT), "a viewer may not change them");
+}
+
 fn ros_program(package: &str, name: &str) -> Option<PathBuf> {
     let mut prefixes = Vec::new();
     for var in ["AMENT_PREFIX_PATH", "CONDA_PREFIX"] {

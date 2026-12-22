@@ -40,9 +40,17 @@ pub fn modes_key(domain: u32, session: &str, host: &str, what: &str) -> String {
 /// the name, but a trailing one also covers the levels below (`/map*`, `/robot/*`).
 pub fn data_pattern(pattern: &str) -> String {
     let name = pattern.trim_start_matches('/');
-    let chunks: Vec<String> = name.split('/').map(|c| c.replace('*', "$*")).collect();
+    // A chunk that is only `*` is `*` (Zenoh refuses a lone `$*`).
+    let chunks: Vec<String> =
+        name.split('/').map(|c| if c == "*" { "*".to_string() } else { c.replace('*', "$*") }).collect();
     let deeper = if pattern.ends_with('*') { "/**" } else { "" };
     format!("*/{}{deeper}/$*dds_$*/*/**", chunks.join("/"))
+}
+
+/// The keys of the service called `leaf` of any node, at any depth (`get_parameters` of
+/// every node): what a role that only looks may call (D-140).
+pub fn service_anywhere(leaf: &str) -> String {
+    format!("*/**/{leaf}/$*dds_$*/*/**")
 }
 
 /// The names of the services (or topics) of the actions of a pattern of names.
@@ -121,6 +129,18 @@ mod tests {
         let data = |name: &str| format!("3/{name}/nav_msgs::msg::dds_::Odometry_/RIHS01_00");
         assert!(covers(&data_pattern("/odom"), &data("odom")));
         assert!(!covers(&data_pattern("/odom"), &data("odom/raw")), "a name is not its levels below");
+        // Every name, at any depth (what a viewer reads), with no lone `$*` in it.
+        assert!(covers(&data_pattern("/*"), &data("odom")) && covers(&data_pattern("/*"), &data("robot/arm/joints")));
+        assert!(!data_pattern("/*").contains("/$*/") && !data_pattern("/robot/*/x").contains("/$*/"));
+        assert!(
+            covers(&data_pattern("/robot/*/x"), &data("robot/a/x"))
+                && !covers(&data_pattern("/robot/*/x"), &data("robot/a/y"))
+        );
+        // A service of any node: get_parameters of any of them, not set_parameters.
+        let service = |name: &str| format!("0/{name}/rcl_interfaces::srv::dds_::GetParameters_/RIHS01_00");
+        assert!(covers(&service_anywhere("get_parameters"), &service("nav/planner/get_parameters")));
+        assert!(covers(&service_anywhere("get_parameters"), &service("heater/get_parameters")));
+        assert!(!covers(&service_anywhere("get_parameters"), &service("heater/set_parameters")));
         assert!(covers(&rewire_pattern("/nav/*"), &rewire_key(3, "abc", "/nav/planner")));
         assert!(covers(&rewire_pattern("/planner"), &rewire_key(0, "abc", "/planner")));
         assert!(!covers(&rewire_pattern("/planner"), &rewire_key(0, "abc", "/controller")));

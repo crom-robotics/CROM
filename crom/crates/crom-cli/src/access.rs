@@ -44,7 +44,22 @@ pub struct Rights {
     /// Machines whose mode it may change (`crom mode set --machine`, D-105). Seeing the
     /// modes of any is for every member.
     pub modes: Vec<String>,
+    /// It may call the services that only look, of any node: what `role: viewer` gives
+    /// (D-140) when its `call:` is not given.
+    pub look: bool,
 }
+
+/// The services that only look, which `role: viewer` may call on every node (D-140).
+pub const LOOKING_SERVICES: [&str; 8] = [
+    "get_parameters",
+    "list_parameters",
+    "describe_parameters",
+    "get_parameter_types",
+    "get_state",
+    "get_available_states",
+    "get_available_transitions",
+    "get_type_description",
+];
 
 /// The rights of the restricted machines, by name.
 pub type Access = BTreeMap<String, Rights>;
@@ -188,8 +203,12 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
         subscribe.extend(action_topics(&r.call));
         add(&mut rules, "subscribe_in", "\"declare_subscriber\"", "\"ingress\"", subscribe.clone());
         add(&mut rules, "subscribe_out", "\"put\", \"delete\"", "\"egress\"", subscribe);
-        add(&mut rules, "call_in", "\"query\"", "\"ingress\"", service_keys(&r.call));
-        add(&mut rules, "call_out", "\"reply\", \"declare_queryable\"", "\"egress\"", service_keys(&r.call));
+        let mut called = service_keys(&r.call);
+        if r.look {
+            called.extend(LOOKING_SERVICES.iter().map(|s| crom_core::keys::service_anywhere(s)));
+        }
+        add(&mut rules, "call_in", "\"query\"", "\"ingress\"", called.clone());
+        add(&mut rules, "call_out", "\"reply\", \"declare_queryable\"", "\"egress\"", called);
         let mut served = service_keys(&r.serve);
         add(&mut rules, "serve_in", "\"declare_queryable\", \"reply\"", "\"ingress\"", served.clone());
         add(&mut rules, "serve_out", "\"query\"", "\"egress\"", std::mem::take(&mut served));
@@ -233,7 +252,11 @@ pub fn describe(restricted: &Access) -> String {
             ("rewire", &r.rewire),
             ("modes", &r.modes),
         ] {
-            let list = if names.is_empty() { "nothing".to_string() } else { names.join(", ") };
+            let mut list = if names.is_empty() { "nothing".to_string() } else { names.join(", ") };
+            if what == "call" && r.look {
+                list = if names.is_empty() { String::new() } else { format!("{list}, ") };
+                list.push_str("the services that only look, of every node");
+            }
             let _ = writeln!(out, "{machine} {what} {list}");
         }
     }
@@ -281,6 +304,7 @@ mod tests {
                 serve: vec![],
                 rewire: vec!["/nav/*".into(), "/listener".into()],
                 modes: vec!["robot".into()],
+                look: false,
             },
         );
         let text = control(&access, &["robot".into(), "base".into()]);

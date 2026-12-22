@@ -365,8 +365,24 @@ impl System {
                     }
                     let keys = ["publish", "subscribe", "call", "serve", "rewire"];
                     let mut allowed = keys.to_vec();
-                    allowed.push("modes");
+                    allowed.extend(["modes", "role"]);
                     let Some(r) = Fields::new(&at, node, &allowed, &mut errors) else { continue };
+                    // A role (D-140): `viewer` sees everything and changes nothing; `operator`
+                    // (the default) may do everything. What is listed wins over the role.
+                    let role = r.scalar("role", &mut errors);
+                    let viewer = match role.as_deref() {
+                        None | Some("operator") => false,
+                        Some("viewer") => true,
+                        Some(other) => {
+                            errors.push(format!("{at}.role: '{other}' is not a role (viewer or operator)"));
+                            false
+                        }
+                    };
+                    let given = |key: &str| r.map.contains_key(key);
+                    if role.as_deref() == Some("operator") && !keys.iter().chain(["modes"].iter()).any(|k| given(k)) {
+                        // An operator with nothing listed may do everything: as a machine not named.
+                        continue;
+                    }
                     // Machines whose mode it may change: their names, or `*`.
                     let modes = r.list("modes", &mut errors);
                     for m in &modes {
@@ -387,9 +403,14 @@ impl System {
                     }
                     let [publish, subscribe, call, serve, rewire]: [Vec<String>; 5] =
                         lists.try_into().unwrap_or_default();
+                    let mut subscribe = subscribe;
+                    let look = viewer && !given("call");
+                    if viewer && !given("subscribe") {
+                        subscribe = vec!["/*".to_string()];
+                    }
                     access.insert(
                         machine.to_string(),
-                        crate::access::Rights { publish, subscribe, call, serve, rewire, modes },
+                        crate::access::Rights { publish, subscribe, call, serve, rewire, modes, look },
                     );
                 }
             }

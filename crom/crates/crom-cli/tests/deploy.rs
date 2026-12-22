@@ -1167,6 +1167,37 @@ fn access_says_what_each_named_machine_may_do_and_needs_security() {
     assert!(has(&bad, "access: expected machines by name"), "{bad:?}");
 }
 
+// Verifies SR-47.
+#[test]
+fn a_role_says_what_a_machine_may_do_and_a_list_wins_over_it() {
+    let with = |access: &str| KOBUKI.replace("machines:\n", &format!("security: on\naccess:\n{access}machines:\n"));
+    // A viewer: every topic to read, the services that only look, and nothing else.
+    let s = System::parse(&with("  screen:\n    role: viewer\n")).unwrap();
+    let screen = &s.access["screen"];
+    assert_eq!((screen.subscribe.clone(), screen.look), (vec!["/*".to_string()], true));
+    assert!(screen.publish.is_empty() && screen.call.is_empty() && screen.rewire.is_empty() && screen.modes.is_empty());
+    let words = crom_cli::access::describe(&s.access);
+    assert!(words.contains("screen call the services that only look, of every node"), "{words}");
+    // What is listed wins: a viewer of some topics only, that also calls one service.
+    let s =
+        System::parse(&with("  screen:\n    role: viewer\n    subscribe: [/odom]\n    call: [/map_server/load_map]\n"))
+            .unwrap();
+    let screen = &s.access["screen"];
+    assert_eq!(
+        (screen.subscribe.clone(), screen.call.clone(), screen.look),
+        (vec!["/odom".to_string()], vec!["/map_server/load_map".to_string()], false)
+    );
+    // An operator with nothing listed may do everything: as a machine not named.
+    assert!(System::parse(&with("  laptop:\n    role: operator\n")).unwrap().access.is_empty());
+    // An operator with lists is held to them.
+    let s = System::parse(&with("  laptop:\n    role: operator\n    publish: [/goal_pose]\n")).unwrap();
+    assert_eq!(s.access["laptop"].publish, ["/goal_pose"]);
+    assert!(!s.access["laptop"].look);
+    // A role that does not exist.
+    let bad = errors(&with("  laptop:\n    role: admin\n"));
+    assert!(has(&bad, "access.laptop.role: 'admin' is not a role (viewer or operator)"), "{bad:?}");
+}
+
 #[test]
 fn every_remote_command_finds_the_systemd_of_its_user() {
     use crom_cli::deploy::remote::USER_SYSTEMD;
