@@ -18,7 +18,7 @@
 use crate::run::{State, Transition};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Code a follower runs for a transition of its group: whether it accepts it.
@@ -42,6 +42,9 @@ pub(crate) struct Life {
     cycles: AtomicU64,
     // The followers with code for the transitions, in the order they followed.
     members: Mutex<Vec<Member>>,
+    // The parameters of its followers: the leader serves those of a follower that has no
+    // main cycle to serve them (all its cycles are stages or activities with a name).
+    followers: Mutex<Vec<std::sync::Weak<crate::param::ParamShared>>>,
     // Followers dropped by code for a transition, while their group held its members:
     // never called again, and taken out once the transition is over.
     gone: Mutex<Vec<u64>>,
@@ -190,6 +193,7 @@ impl Life {
             barrier: AtomicU64::new(0),
             cycles: AtomicU64::new(0),
             members: Mutex::new(Vec::new()),
+            followers: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -238,6 +242,22 @@ impl Life {
     }
 
     /// Whether the group has followers with code for its transitions.
+    /// A component follows this life cycle: its parameters, for whoever leads it to serve.
+    pub(crate) fn followed_by(&self, params: &Arc<crate::param::ParamShared>) {
+        self.followers.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(params));
+    }
+
+    /// Calls `serve` with the parameters of each follower that has no main cycle.
+    pub(crate) fn each_follower_without_main_cycle(&self, serve: &mut dyn FnMut(&crate::param::ParamShared)) {
+        let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+        followers.retain(|follower| follower.strong_count() > 0);
+        for follower in followers.iter() {
+            if let Some(params) = follower.upgrade().filter(|params| !params.has_main_cycle()) {
+                serve(&params);
+            }
+        }
+    }
+
     pub(crate) fn has_members(&self) -> bool {
         !self.members().is_empty()
     }

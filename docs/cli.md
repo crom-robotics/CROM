@@ -616,7 +616,9 @@ runs. `list` without a node shows every node that has parameters. A value is wri
 the command line of a component: `true`, `3`, `1.5`, `[1, 2.5]`, and anything else is
 text. `set` is refused, with the reason the node gives, if the value breaks what the node
 declared (another type, out of its range, a parameter that is read only). `--timeout S`
-(5 by default) is how long to wait for a node that does not answer.
+(5 by default) is how long to wait for a node that does not answer. A component answers
+between its cycles; one whose cycles are all stages of loops, with no main cycle of its own, is
+answered for by the component that leads its life cycle, never from a real-time loop.
 
 ## `crom bag`
 

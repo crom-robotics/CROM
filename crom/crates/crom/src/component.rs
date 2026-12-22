@@ -512,6 +512,7 @@ impl<S: Source> Component<S> {
         }
         self.life = leader.life().clone();
         self.follows = true;
+        self.life.followed_by(&self.params);
         if let Some(hook) = hook {
             self.member = Some(self.life.add(&name, hook));
         }

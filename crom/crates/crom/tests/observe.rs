@@ -184,6 +184,55 @@ fn other_components_are_asked_without_waiting() {
     pilot.join().unwrap();
 }
 
+#[test]
+fn the_parameters_of_a_follower_whose_cycles_are_all_stages_are_served_by_its_leader() {
+    // A follower with no main cycle (all its cycles are stages of a loop, with a name) has
+    // nobody of its own to answer: who leads its life cycle does, between cycles, and its
+    // stages see the new value from their next step.
+    let t = TestDomain::new();
+    let speed = Arc::new(Mutex::new(0.0));
+    let system = t.component("system");
+    let mut motor = t.component("motor");
+    motor.follow(&system).unwrap();
+    let seen = speed.clone();
+    let running = std::thread::spawn(move || {
+        let limits = crom::ParamOptions::new().range(0.0, 2.0);
+        let mut max_speed = motor.param_with("max_speed", 1.0, limits).unwrap();
+        let mut rt = crom::Loop::new("rt", Schedule::hz(200.0).handle_signals(false));
+        rt.add(&motor, (), move |_, ()| {
+            *seen.lock().unwrap() = *max_speed.get();
+            Ok(())
+        })
+        .unwrap()
+        .cycle("rt");
+        let _ = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![rt]);
+    });
+    let domain = t.domain();
+    eventually("the motor", || component(&domain, "/motor:rt").ok().filter(|v| v.state == Some(State::Active)));
+    eventually("its speed", || (*speed.lock().unwrap() == 1.0).then_some(()));
+    let manager = crom::manage::Manager::new(&domain, Duration::from_secs(3)).unwrap();
+    let fine = manager.set_parameters("/motor", &[("max_speed", ParamValue::Double(0.5))]);
+    assert_eq!(fine.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
+    eventually("max_speed 0.5", || (*speed.lock().unwrap() == 0.5).then_some(()));
+    // Judged by the motor as always: out of its range, refused, and nothing changes.
+    let wrong = manager.set_parameters("/motor", &[("max_speed", ParamValue::Double(9.0))]);
+    match wrong.wait(Duration::from_secs(5)).unwrap() {
+        AskedOutcome::NotDone { how: ModeHow::Failed, why } => assert!(why.contains("/motor"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(*speed.lock().unwrap(), 0.5);
+    // Also while the group is not active: that is when a configuration is changed.
+    let down = manager.transition("/system", Transition::Deactivate);
+    assert_eq!(down.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
+    let inactive = manager.set_parameters("/motor", &[("max_speed", ParamValue::Double(0.7))]);
+    assert_eq!(inactive.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
+    let up = manager.transition("/system", Transition::Activate);
+    assert_eq!(up.wait(Duration::from_secs(5)).unwrap(), AskedOutcome::Done);
+    eventually("max_speed 0.7", || (*speed.lock().unwrap() == 0.7).then_some(()));
+    let _ = crom::manage::transition(&domain, "/system", Transition::Shutdown, Duration::from_secs(3));
+    running.join().unwrap();
+}
+
 // A manager that is given no time, a request out of time, a server that never answers and
 // one that answers less than it was asked: each is said, none is taken for done.
 // Verifies SR-34, SR-35.

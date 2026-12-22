@@ -425,6 +425,8 @@ pub(crate) struct ParamShared {
     // Counts every change: reading a parameter that did not change costs one load.
     changes: AtomicU64,
     served: AtomicBool,
+    // Whether the component has a main cycle: it serves them, and nobody else has to.
+    main_cycle: AtomicBool,
 }
 
 impl ParamShared {
@@ -441,7 +443,18 @@ impl ParamShared {
             }),
             changes: AtomicU64::new(0),
             served: AtomicBool::new(false),
+            main_cycle: AtomicBool::new(false),
         })
+    }
+
+    /// The component has a main cycle, which serves its parameters.
+    pub(crate) fn served_by_main_cycle(&self) {
+        self.main_cycle.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the main cycle of the component serves them: otherwise its leader does.
+    pub(crate) fn has_main_cycle(&self) -> bool {
+        self.main_cycle.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

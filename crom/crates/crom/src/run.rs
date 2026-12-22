@@ -1378,6 +1378,7 @@ impl Cycle {
         if cycle_name.is_none() {
             // The parameters are served by the main cycle, whoever leads the life cycle.
             cycle.params = Some(component.params().clone());
+            component.params().served_by_main_cycle();
         }
         if cycle_name.is_some() || component.follows() {
             cycle.follows = true;
@@ -2058,7 +2059,9 @@ impl Cycle {
     // Answers what was asked about the parameters of the component and applies the
     // changes asked for: between cycles, so that a step sees one value from start to end.
     fn serve_parameters(&mut self) {
-        let Some(params) = self.params.as_ref().filter(|params| params.served()) else { return };
+        // Only the main cycle of a component has them: its own and, if it leads a life cycle,
+        // those of its followers that have no main cycle.
+        let Some(params) = self.params.as_ref() else { return };
         let now = Instant::now();
         if self.state == State::Active && self.params_served.is_some_and(|last| now.duration_since(last) < SERVE_PERIOD)
         {
@@ -2068,7 +2071,16 @@ impl Cycle {
         // A change waits for no step of the group to be in progress: a step sees one value
         // from start to end, whichever cycle of the component it belongs to (D-87).
         match &self.life {
-            Some(life) => params.poll_quiet(&mut |apply| life.quiet(&self.label, apply)),
+            Some(life) => {
+                params.poll_quiet(&mut |apply| life.quiet(&self.label, apply));
+                // Whoever leads a life cycle serves those of its followers that have no main
+                // cycle to do it: a component whose cycles are all stages of loops.
+                if !self.follows {
+                    life.each_follower_without_main_cycle(&mut |theirs| {
+                        theirs.poll_quiet(&mut |apply| life.quiet(&self.label, apply));
+                    });
+                }
+            }
             None => params.poll(),
         }
     }
