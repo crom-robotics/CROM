@@ -139,7 +139,7 @@ fn the_place_of_a_reader_that_goes_is_for_the_next_one() {
     for shared in [SharedBytes::kept("/kept"), SharedBytes::new("/bytes", 8)] {
         let mut writer = shared.writer().unwrap();
         let kept = shared.capacity() == 0;
-        let mut publish = |writer: &mut crom::SharedBytesWriter, n: u64| {
+        let publish = |writer: &mut crom::SharedBytesWriter, n: u64| {
             if kept {
                 writer.begin().unwrap();
                 writer.commit().unwrap();
