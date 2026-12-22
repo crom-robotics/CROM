@@ -53,6 +53,14 @@ impl Drop for TestDir {
     }
 }
 
+// Where a field starts in a struct (std::mem::offset_of! is newer than Rust 1.75).
+macro_rules! offset {
+    ($t:ty, $field:ident) => {{
+        let value = <$t>::default();
+        std::ptr::addr_of!(value.$field) as usize - std::ptr::addr_of!(value) as usize
+    }};
+}
+
 fn c(text: &str) -> CString {
     CString::new(text).unwrap()
 }
@@ -566,13 +574,11 @@ fn the_most_a_guarded_state_is_held_is_declared_from_c_and_every_longer_hold_cou
     assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
     assert_eq!((stats.uses, stats.hold_overruns), (10, 10), "{stats:?}");
     // A caller of 1.0 knows no `hold_overruns`: the library writes no further than its size.
-    let mut old =
-        crom_guarded_stats_t { size: std::mem::offset_of!(crom_guarded_stats_t, hold_overruns), ..Default::default() };
+    let mut old = crom_guarded_stats_t { size: offset!(crom_guarded_stats_t, hold_overruns), ..Default::default() };
     assert_eq!(unsafe { crom_guarded_stats(guarded, &mut old) }, CROM_OK);
     assert_eq!((old.uses, old.hold_overruns), (10, 0), "{old:?}");
     // Smaller than 1.0's: refused.
-    let mut short =
-        crom_guarded_stats_t { size: std::mem::offset_of!(crom_guarded_stats_t, max_hold_ns), ..Default::default() };
+    let mut short = crom_guarded_stats_t { size: offset!(crom_guarded_stats_t, max_hold_ns), ..Default::default() };
     assert_eq!(unsafe { crom_guarded_stats(guarded, &mut short) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("smaller than the 40 of CROM 1.0"), "{}", last_error());
     // After the run, declared again: the largest the type holds.

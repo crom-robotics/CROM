@@ -375,7 +375,9 @@ macro_rules! sized {
                 fn base() -> Self {
                     $base
                 }
-                const SINCE_1_0: usize = sized!(@since $t $(, $first_new)?);
+                fn since_1_0() -> usize {
+                    sized!(@since $t $(, $first_new)?)
+                }
             }
             sized!(@$kind $t);
         )*
@@ -388,9 +390,12 @@ macro_rules! sized {
     (@since $t:ty) => {
         std::mem::size_of::<$t>()
     };
-    (@since $t:ty, $first_new:ident) => {
-        std::mem::offset_of!($t, $first_new)
-    };
+    // Where the first field added after 1.0 starts, measured on a real value (offset_of is
+    // newer than the oldest Rust supported, 1.75).
+    (@since $t:ty, $first_new:ident) => {{
+        let value = <$t as sized::Sized>::base();
+        std::ptr::addr_of!(value.$first_new) as usize - std::ptr::addr_of!(value) as usize
+    }};
 }
 
 mod sized {
@@ -403,7 +408,7 @@ mod sized {
         fn base() -> Self;
         /// The smallest size it takes: the whole struct of 1.0. When fields are added at
         /// the end in a 1.x, this stays the size of 1.0.
-        const SINCE_1_0: usize;
+        fn since_1_0() -> usize;
     }
 
     fn too_small(given: usize, at_least: usize) -> String {
@@ -423,8 +428,8 @@ mod sized {
         // valid value, and any bits are valid in it (Plain).
         unsafe {
             let given = at.cast::<usize>().read();
-            if given < T::SINCE_1_0 {
-                return Err(too_small(given, T::SINCE_1_0));
+            if given < T::since_1_0() {
+                return Err(too_small(given, T::since_1_0()));
             }
             let known = given.min(size_of::<T>());
             std::ptr::copy_nonoverlapping(at.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(), known);
@@ -452,8 +457,8 @@ mod sized {
             }
             // SAFETY: forwarded from the caller: the first is there and starts with its size.
             let step = unsafe { at.cast::<usize>().read() };
-            if step < T::SINCE_1_0 || step % std::mem::align_of::<T>() != 0 {
-                return Err(too_small(step, T::SINCE_1_0));
+            if step < T::since_1_0() || step % std::mem::align_of::<T>() != 0 {
+                return Err(too_small(step, T::since_1_0()));
             }
             if len.checked_mul(step).map_or(true, |bytes| bytes > isize::MAX as usize) {
                 return Err("too many of them".to_string());
@@ -498,8 +503,8 @@ mod sized {
             // bytes `skip..known` of a valid `value` go into it, its size stays.
             unsafe {
                 let given = self.at.cast::<usize>().read();
-                if given < T::SINCE_1_0 {
-                    return Err(too_small(given, T::SINCE_1_0));
+                if given < T::since_1_0() {
+                    return Err(too_small(given, T::since_1_0()));
                 }
                 let known = given.min(size_of::<T>());
                 std::ptr::copy_nonoverlapping(
@@ -4493,7 +4498,7 @@ pub unsafe extern "C" fn crom_schedule_set(schedule: *mut crom_schedule_t, what:
             use std::ptr::{addr_of, addr_of_mut};
             // Only a schedule of 1.0 or later has every field it writes (Aud-23).
             let given = p.cast::<usize>().read();
-            if given < <crom_schedule_t as sized::Sized>::SINCE_1_0 {
+            if given < <crom_schedule_t as sized::Sized>::since_1_0() {
                 return Err(argument(&format!(
                     "schedule: {given} bytes, smaller than a schedule of 1.0: is its size set?"
                 )));

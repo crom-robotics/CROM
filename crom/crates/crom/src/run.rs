@@ -2492,7 +2492,7 @@ impl Cycle {
             self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.over_alloc = (Some(now), 0);
         }
-        if self.schedule.alloc != Miss::Warn && self.state == State::Active {
+        if self.schedule.alloc != Miss::Warn {
             let cause = line(format_args!("{n} allocation(s) in a real-time step"));
             self.react(self.schedule.alloc, cause.as_str(), Stop::Allocated);
         }

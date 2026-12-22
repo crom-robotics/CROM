@@ -187,8 +187,17 @@ fn a_lent_payload_arrives_intact_and_is_given_back_once() {
         let bytes: Vec<u8> = (0..len).map(|i| (i % 253) as u8).collect();
         let drops = Arc::new(AtomicUsize::new(0));
         publisher.put_owned(Lent { bytes: bytes.clone(), drops: drops.clone() }, Some(b"att")).unwrap();
-        for got in [rx.recv_timeout(TIMEOUT).expect("remote"), local_rx.recv_timeout(TIMEOUT).expect("local")] {
-            assert!(got.payload == bytes, "payload of {len} bytes differs");
+        for (side, got) in [
+            ("remote", rx.recv_timeout(TIMEOUT).expect("remote")),
+            ("local", local_rx.recv_timeout(TIMEOUT).expect("local")),
+        ] {
+            // What came instead, if not this: a late or repeated message, or damaged bytes.
+            let first = got.payload.iter().zip(&bytes).position(|(a, b)| a != b);
+            assert!(
+                got.payload == bytes,
+                "{side}: payload of {len} bytes differs: {} bytes came, first different at {first:?}",
+                got.payload.len()
+            );
             assert_eq!(got.attachment.as_deref(), Some(&b"att"[..]));
         }
         dropped_once(&drops);

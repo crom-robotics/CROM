@@ -78,6 +78,14 @@ impl Drop for Test {
     }
 }
 
+// Where a field starts in a struct (std::mem::offset_of! is newer than Rust 1.75).
+macro_rules! offset {
+    ($t:ty, $field:ident) => {{
+        let value = <$t>::default();
+        std::ptr::addr_of!(value.$field) as usize - std::ptr::addr_of!(value) as usize
+    }};
+}
+
 fn c(text: &str) -> CString {
     CString::new(text).unwrap()
 }
@@ -1199,7 +1207,7 @@ fn allocations_told_inside_a_real_time_step_are_counted_and_may_stop_it() {
     let r = report(cycle);
     assert_eq!((r.steps, r.allocations, r.stop), (10, 5, CROM_STOP_MAX_CYCLES), "{r:?}");
     // A caller of 1.0 gets no `allocations`, and its report is still written.
-    let mut old = crom_run_report_t { size: std::mem::offset_of!(crom_run_report_t, allocations), ..report(cycle) };
+    let mut old = crom_run_report_t { size: offset!(crom_run_report_t, allocations), ..report(cycle) };
     old.allocations = 77;
     old.steps = 0;
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut old) }, CROM_OK, "{}", last_error());
@@ -1230,7 +1238,7 @@ fn allocations_told_inside_a_real_time_step_are_counted_and_may_stop_it() {
     assert_eq!(report(plain).allocations, 0);
     unsafe { crom_cycle_destroy(plain) };
     // A schedule of 1.0, without on_alloc: warn, as before.
-    let old = crom_schedule_t { size: std::mem::offset_of!(crom_schedule_t, on_alloc), on_alloc: 99, ..rt };
+    let old = crom_schedule_t { size: offset!(crom_schedule_t, on_alloc), on_alloc: 99, ..rt };
     let cycle = create(t.component, old);
     unsafe { crom_cycle_destroy(cycle) };
     // What is no CROM_MISS_ value is refused.
