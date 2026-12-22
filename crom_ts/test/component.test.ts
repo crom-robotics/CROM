@@ -154,6 +154,36 @@ test('get takes the message: updated says whether a newer one came, in a step an
   node.close();
 });
 
+test('a step names its stretches in the trace: what the work returns, only inside the step', async () => {
+  const node = new Component('ts_spans');
+  const results: unknown[] = [];
+  let kept: { span<T>(name: string, work: () => T): T } | undefined;
+  await node.run({ hz: 200, maxCycles: 3 }, async (cycle) => {
+    kept = cycle;
+    results.push(cycle.span('plan', () => cycle.number * 10));
+    // A promise: the stretch ends when it settles, and what it gives is given back.
+    results.push(await cycle.span('wait', () => new Promise((done) => setTimeout(() => done('waited'), 2))));
+    await assert.rejects(
+      cycle.span('fails', () => Promise.reject(new Error('on purpose'))),
+      (e: unknown) => e instanceof Error && e.message === 'on purpose',
+    );
+    assert.throws(() => cycle.span('', () => 1), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+    assert.throws(() => cycle.span('x', 7 as never), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+    assert.throws(() => cycle.span('a\0b', () => 1), (e: unknown) => e instanceof CromError);
+    // What the work throws leaves span, the stretch recorded.
+    assert.throws(() => cycle.span('throws', () => { throw new RangeError('on purpose'); }), (e: unknown) => e instanceof RangeError);
+    if (cycle.number === 3) {
+      // At most 64 in one step: 4 so far.
+      for (let i = 4; i < 64; i++) cycle.span('many', () => undefined);
+      assert.throws(() => cycle.span('many', () => undefined), (e: unknown) => e instanceof CromError && /more than 64/.test(e.message));
+    }
+  });
+  assert.deepEqual(results, [10, 'waited', 20, 'waited', 30, 'waited']);
+  // Once its step is over, the cycle names nothing.
+  assert.throws(() => kept!.span('late', () => 1), (e: unknown) => e instanceof CromError && /only inside a step/.test(e.message));
+  node.close();
+});
+
 test('a topic by the name of its type: CDR bytes in and out, checked by the core', async () => {
   const node = new Component('ts_raw');
   const String = message('std_msgs/msg/String');

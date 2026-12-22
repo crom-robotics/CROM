@@ -612,6 +612,7 @@ private package Crom.C is
       Waits       : Unsigned_64;
       Max_Wait_Ns : Integer_64;
       Max_Hold_Ns : Integer_64;
+      Hold_Overruns : Unsigned_64;
    end record
      with Convention => C;
 
@@ -631,6 +632,9 @@ private package Crom.C is
 
    function Guarded_Stats_Of (Guarded : System.Address; Stats : access Guarded_Stats) return int
      with Import, Convention => C, External_Name => "crom_guarded_stats";
+
+   function Guarded_Set_Max_Hold (Guarded : System.Address; Most_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_guarded_set_max_hold";
 
    procedure Guarded_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_guarded_destroy";

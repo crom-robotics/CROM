@@ -56,14 +56,20 @@ package Crom.Activities.Guarded_States is
    --  the state is given back.
    procedure Use_State (G : Guarded; W : in out Work'Class);
 
+   --  Declares the most any Use_State holds it, more than zero, before its users run: the
+   --  blocking crom check counts on (D-139). A longer hold is counted and said.
+   procedure Set_Max_Hold (G : Guarded; Most : Duration);
+
    type Stats is record
-      Uses     : Interfaces.Unsigned_64 := 0;
-      Waits    : Interfaces.Unsigned_64 := 0;
-      Max_Wait : Duration := 0.0;
-      Max_Hold : Duration := 0.0;
+      Uses          : Interfaces.Unsigned_64 := 0;
+      Waits         : Interfaces.Unsigned_64 := 0;
+      Max_Wait      : Duration := 0.0;
+      Max_Hold      : Duration := 0.0;
+      Hold_Overruns : Interfaces.Unsigned_64 := 0;
    end record;
 
-   --  What it measured: times used, times it waited, the longest wait and hold.
+   --  What it measured: times used, times it waited, the longest wait and hold, and the
+   --  holds longer than its declared most.
    function Statistics (G : Guarded) return Stats;
 
 private

@@ -181,6 +181,8 @@ const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Ou
 const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Inout_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
 const bridgeStop = lib.func('int crom_bridge_stop(void *)');
+const bridgeTrace = lib.func('int crom_bridge_trace(void *, const char *, uint64_t, uint64_t)');
+const monotonicNs = lib.func('uint64_t crom_monotonic_ns(void)');
 const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Inout_ crom_run_report_t *)');
 
 const TICK_STEP = 0;
@@ -223,8 +225,14 @@ export class Cycle {
   /** The system reached another mode since the step before. */
   readonly modeChanged: boolean;
   stopped = false;
+  /** @internal The bridge of its run, while its step goes on. */
+  bridge: unknown;
 
-  constructor(tick: { cycle: number | bigint; now_ns: number | bigint; late_ns: number | bigint; time_reset: number; mode_changed: number }) {
+  constructor(
+    tick: { cycle: number | bigint; now_ns: number | bigint; late_ns: number | bigint; time_reset: number; mode_changed: number },
+    bridge: unknown = null,
+  ) {
+    this.bridge = bridge;
     this.number = Number(tick.cycle);
     this.nowNs = BigInt(tick.now_ns);
     this.late = Number(tick.late_ns) / 1e9;
@@ -235,6 +243,42 @@ export class Cycle {
   /** Makes this cycle the last one. */
   stop(): void {
     this.stopped = true;
+  }
+
+  /** Runs `work` as a stretch named `name` of the step in the execution trace (`crom trace`
+   * shows it as `<component>:<name>`), and returns what it returns. If it returns a promise,
+   * the stretch ends when that settles. Only inside the step; at most 64 per step. */
+  span<T>(name: string, work: () => T): T {
+    const named = text(name, 'the name of a span');
+    if (named === '') throw new CromError(Status.Argument, 'the name of a span cannot be empty');
+    if (typeof work !== 'function') throw new CromError(Status.Argument, 'the work of a span is not a function');
+    if (!this.bridge) throw new CromError(Status.Argument, `span '${named}': only inside a step`);
+    const start = monotonicNs() as bigint | number;
+    const record = (): void => {
+      if (!this.bridge) throw new CromError(Status.Argument, `span '${named}': only inside a step`);
+      check(bridgeTrace(this.bridge, named, start, monotonicNs()));
+    };
+    let result: T;
+    try {
+      result = work();
+    } catch (e) {
+      record();
+      throw e;
+    }
+    if (result instanceof Promise) {
+      return result.then(
+        (value: unknown) => {
+          record();
+          return value;
+        },
+        (e: unknown) => {
+          record();
+          throw e;
+        },
+      ) as T;
+    }
+    record();
+    return result;
   }
 }
 
@@ -764,16 +808,19 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
         check(bridgeDone(bridge, accepted, true));
         continue;
       }
-      const cycle = new Cycle(tick);
+      const cycle = new Cycle(tick, bridge);
       for (const i of given) i.stepping++;
       try {
         await step(cycle);
+        cycle.bridge = null;
         check(bridgeDone(bridge, true, false));
         if (cycle.stopped) check(bridgeStop(bridge));
       } catch (e) {
         thrown = e;
+        cycle.bridge = null;
         check(bridgeDone(bridge, false, false));
       } finally {
+        cycle.bridge = null;
         for (const i of given) i.stepping--;
       }
     }

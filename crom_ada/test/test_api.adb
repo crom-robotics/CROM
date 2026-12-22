@@ -2451,6 +2451,14 @@ procedure Test_Api is
       Control.Create (Base, "control", Every (0.001), None, K'Access);
       Other.Create (Base, "other", Every (0.001), None, X'Access);
       Grids.Create (Grid, "grid", (others => 1), (Map'Unchecked_Access, Control'Unchecked_Access));
+      --  The most it is held, before they run: more than zero, and every longer hold counted.
+      begin
+         Grids.Set_Max_Hold (Grid, 0.0);
+         Check (False, "a most of zero was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Grids.Set_Max_Hold (Grid, 0.000_000_001);
       --  Before they run, anybody; never nested, and nothing runs inside.
       Grids.Use_State (Grid, Nested);
       Check (Nested.Refused, "a guarded state inside another is refused");
@@ -2481,6 +2489,7 @@ procedure Test_Api is
       Check (L.Whole and then L.First = 30, "the last cycle of map painted it");
       Stats := Grids.Statistics (Grid);
       Check (Stats.Uses > 30 and then Stats.Max_Hold > 0.0, "it measured");
+      Check (Stats.Hold_Overruns > 30, "every hold longer than the most declared is counted");
       --  A name the core does not take.
       declare
          Wrong : Grids.Guarded;

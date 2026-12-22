@@ -96,6 +96,7 @@ version always has its line here: a test of `crom-sys` compares it with the head
 
 | ABI | What changed |
 |---|---|
+| 1.1 | `crom_guarded_set_max_hold`, the most a guarded state is held (D-139), and `crom_guarded_stats_t.hold_overruns`, the holds longer than that; `crom_bridge_trace`, a stretch of a step made outside the threads of CROM in the trace of its cycle |
 | 1.0 | the C interface of CROM 1.0 (Aud-23): the structs that may grow start with `size_t size` (`CROM_..._INIT`), and the library reads and writes no more of them than that; a list the library gives is stepped by the size of its first (`CROM_AT`); `crom_options_default` writes into a struct; versions are major.minor (`crom_abi_major`, `crom_abi_minor`): a program built for 1.N runs with any 1.M, M >= N; `crom_topic_view_t.message_size`; `crom_action_timeout`; flags of the options and schedules read as bytes, 0 or 1 |
 | 30 | the simplicity of D-136: `crom_server_wait`, a server that serves without a rate of its own; `crom_service_timeout`, the time of a call with none given; `crom_type_room`, the size of a shared value or a mailbox from its type |
 | 29 | `crom_schedule_t.on_daemon_lost` and `daemon_lost_after_ns`: what the cycles do when the daemon of the domain is gone, and `CROM_STOP_DAEMON_LOST` (Aud-9) |

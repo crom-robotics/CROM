@@ -569,8 +569,11 @@ value: the state is not reached outside); what the function throws leaves `with`
 state is given back. Only the activities and loops given use it while they run
 (`crom::Status::Activity` from anywhere else); before and after, any thread. A `with` inside
 another one throws too: guarded states never lock each other. Its lock inherits priority,
-and free it costs one atomic operation. `stats()` gives what it measured; `crom ps` shows the
-same for each activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
+and free it costs one atomic operation. `max_hold(d)`, before its users run, declares the
+most any `with` holds it: the blocking `crom check` counts for the activities of more
+priority (D-139); a longer hold is counted (`hold_overruns` in `stats()`) and said by the
+cycle of the step. `stats()` gives what it measured; `crom ps` shows the same for each
+activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
 
 ## Actions
 

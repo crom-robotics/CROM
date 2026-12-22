@@ -521,6 +521,69 @@ fn a_guarded_state_is_shared_from_c_by_the_activities_declared_only() {
     }
 }
 
+unsafe extern "C" fn declare_while_running(
+    user: *mut c_void,
+    step: *mut crom_step_t,
+    t: *const crom_tick_t,
+) -> crom_status_t {
+    let sharing = unsafe { &*(user as *const Sharing) };
+    let guarded = sharing.guarded.load(Ordering::SeqCst) as *const crom_guarded_t;
+    if sharing.steps.load(Ordering::SeqCst) == 0 {
+        // Its users run: the most it is held is said before.
+        let status = unsafe { crom_guarded_set_max_hold(guarded, 1_000_000) };
+        assert_eq!(status, CROM_ERR_ACTIVITY, "{}", last_error());
+        assert!(last_error().contains("its most held declared while"), "{}", last_error());
+    }
+    unsafe { guarded_step(user, step, t) }
+}
+
+// Verifies SR-45.
+#[test]
+fn the_most_a_guarded_state_is_held_is_declared_from_c_and_every_longer_hold_counted() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let side = sharing(10);
+    let mut s = sharing_stage(&side);
+    s.step = Some(declare_while_running);
+    let map = activity(component, "map", 1, &s);
+    let name = c("grid");
+    let mut guarded = null_mut();
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), &mut guarded) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_guarded_share(guarded, [map].as_ptr(), 1, null(), 0) }, CROM_OK);
+    side.guarded.store(guarded as u64, Ordering::SeqCst);
+    // Zero, negative or no handle: refused, nothing declared.
+    for bad in [0, -1, i64::MIN] {
+        assert_eq!(unsafe { crom_guarded_set_max_hold(guarded, bad) }, CROM_ERR_ARGUMENT, "{bad}");
+        assert!(last_error().contains("more than zero"), "{}", last_error());
+    }
+    assert_eq!(unsafe { crom_guarded_set_max_hold(null(), 1) }, CROM_ERR_ARGUMENT);
+    // One nanosecond: every hold is longer.
+    assert_eq!(unsafe { crom_guarded_set_max_hold(guarded, 1) }, CROM_OK, "{}", last_error());
+    let status = unsafe { crom_run(component, 0, None, null_mut(), [map].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(*side.statuses.lock().unwrap(), vec![CROM_OK; 10]);
+    let mut stats = crom_guarded_stats_t { size: std::mem::size_of::<crom_guarded_stats_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
+    assert_eq!((stats.uses, stats.hold_overruns), (10, 10), "{stats:?}");
+    // A caller of 1.0 knows no `hold_overruns`: the library writes no further than its size.
+    let mut old =
+        crom_guarded_stats_t { size: std::mem::offset_of!(crom_guarded_stats_t, hold_overruns), ..Default::default() };
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut old) }, CROM_OK);
+    assert_eq!((old.uses, old.hold_overruns), (10, 0), "{old:?}");
+    // Smaller than 1.0's: refused.
+    let mut short =
+        crom_guarded_stats_t { size: std::mem::offset_of!(crom_guarded_stats_t, max_hold_ns), ..Default::default() };
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut short) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("smaller than the 40 of CROM 1.0"), "{}", last_error());
+    // After the run, declared again: the largest the type holds.
+    assert_eq!(unsafe { crom_guarded_set_max_hold(guarded, i64::MAX) }, CROM_OK, "{}", last_error());
+    unsafe {
+        crom_guarded_destroy(guarded);
+        crom_activity_destroy(map);
+        crom_component_destroy(component);
+    }
+}
+
 unsafe extern "C" fn trace_unnamed(_: *mut c_void, step: *mut crom_step_t, _: *const crom_tick_t) -> crom_status_t {
     let empty = c("");
     // A span without a name is refused, and the step goes on.

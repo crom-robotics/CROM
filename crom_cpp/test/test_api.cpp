@@ -2830,11 +2830,17 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_declared_only)
   const auto stats = grid.stats();
   EXPECT_GT(stats.uses, 30u);
   EXPECT_GT(stats.max_hold.count(), 0);
+  EXPECT_EQ(stats.hold_overruns, 0u);
+  // The most it is held, declared before they run: every longer hold counted (D-139).
+  EXPECT_EQ(status_of([&] {grid.max_hold(0ns);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {grid.max_hold(-1ns);}), crom::Status::Argument);
+  grid.max_hold(1ns);
   // The same activities run again: shared again, with their new handles.
   refused = 0;
   crom::run(component, {&map, &control, &other});
   EXPECT_GE(refused.load(), 3);
   EXPECT_EQ(torn.load(), 0);
+  EXPECT_GT(grid.stats().hold_overruns, 30u);
 }
 
 TEST(Time, instants_and_spans_with_the_rules_of_the_core)

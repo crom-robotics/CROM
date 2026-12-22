@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 0;
+pub const ABI_MINOR: u32 = 1;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -365,7 +365,8 @@ unsafe fn out<'a, T: Copy>(pointer: *mut T, what: &str) -> Result<Out<'a, T>, Fa
 // `written` for those the library writes. The layout test checks, against the header, that
 // each is `#[repr(C)]` as C sees it and starts with `size`.
 macro_rules! sized {
-    ($($kind:ident $t:ty => $base:expr),* $(,)?) => {
+    // `[since 1.0 before f]`: fields from `f` on were added in a 1.x; 1.0 callers stop there.
+    ($($kind:ident $t:ty $([since 1.0 before $first_new:ident])? => $base:expr),* $(,)?) => {
         $(
             // SAFETY: `#[repr(C)]` with `size: usize` first (the layout test checks it against
             // the header); `$base` is a valid value; a `plain` one holds only integers,
@@ -374,7 +375,7 @@ macro_rules! sized {
                 fn base() -> Self {
                     $base
                 }
-                const SINCE_1_0: usize = std::mem::size_of::<$t>();
+                const SINCE_1_0: usize = sized!(@since $t $(, $first_new)?);
             }
             sized!(@$kind $t);
         )*
@@ -384,6 +385,12 @@ macro_rules! sized {
         unsafe impl sized::Plain for $t {}
     };
     (@written $t:ty) => {};
+    (@since $t:ty) => {
+        std::mem::size_of::<$t>()
+    };
+    (@since $t:ty, $first_new:ident) => {
+        std::mem::offset_of!($t, $first_new)
+    };
 }
 
 mod sized {
@@ -567,7 +574,7 @@ sized! {
     written crom_tick_t => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
     written crom_run_report_t => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
     written crom_sample_info_t => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
-    written activities::crom_guarded_stats_t => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
+    written activities::crom_guarded_stats_t [since 1.0 before hold_overruns] => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
     written observe::crom_topic_view_t => observe::crom_topic_view_t { size: std::mem::size_of::<observe::crom_topic_view_t>(), ..Default::default() },
 }
 
@@ -2234,6 +2241,25 @@ pub unsafe extern "C" fn crom_bridge_stop(bridge: *const crom_bridge_t) -> crom_
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library.
         unsafe { shared(bridge, "bridge")? }.inner.stop();
+        Ok(())
+    })
+}
+
+/// Names a stretch of the step in progress (between crom_bridge_next and crom_bridge_done)
+/// in the trace of the bridged cycle, between two readings of `crom_monotonic_ns` (ABI 1.1):
+/// recorded once the step is answered. Refused outside a step, with an empty name, or past
+/// 64 stretches in one step.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_trace(
+    bridge: *const crom_bridge_t,
+    name: *const c_char,
+    start_ns: u64,
+    end_ns: u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
+        let (bridge, name) = unsafe { (shared(bridge, "bridge")?, text(name, "name")?) };
+        bridge.inner.trace_span(name, start_ns, end_ns)?;
         Ok(())
     })
 }

@@ -312,3 +312,4 @@ SR-45:
   code:
     - "crom/crates/crom/src/guarded.rs#max_hold"
     - "crom/crates/crom/src/run.rs#over_hold"
+    - "crom/crates/crom-sys/src/activities.rs#crom_guarded_set_max_hold"

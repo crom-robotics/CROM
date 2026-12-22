@@ -199,6 +199,11 @@ The contract of the cycles is that of every language:
 A value that cannot be is a `CromError` with `Status.Argument` that names it; whether the
 values hold together (more misses than cycles to count them in) the core says.
 
+`cycle.span(name, work)` runs `work` as a stretch of the step with a name in the execution
+trace (`crom trace` shows it as `/relay:work`) and returns what it returns; if that is a
+promise, the stretch ends when it settles. The bridge records it once the step is answered
+(`crom_bridge_trace`): only inside the step, at most 64 in one step.
+
 ### The life cycle
 
 Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
@@ -444,9 +449,6 @@ What needs either is not offered, by design:
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a
   real-time loop of CROM in one program, which needs the threads above. A program of Node
   talks to ROS 2 through the topics of CROM, as every component does.
-- **Named stretches in the trace** (`cycle.span`): not yet. The cycle belongs to the bridge
-  while a run goes on, so a stretch needs the bridge to record it, which the C interface does
-  not offer yet. Steps are traced as in every language.
 
 The examples in TypeScript (`crom_examples/ts`) are the others: talker and listener, services
 and actions, cycles (`relay_ts`, `lockstep_ts`, `metronome_ts`, `camera_ts`), activities,

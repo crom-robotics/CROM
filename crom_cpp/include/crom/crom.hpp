@@ -4521,6 +4521,8 @@ struct GuardedStats
   std::chrono::nanoseconds max_wait{0};
   /// The longest it was held.
   std::chrono::nanoseconds max_hold{0};
+  /// Holds longer than its declared most (D-139).
+  std::uint64_t hold_overruns = 0;
 };
 
 /// Who shares a guarded state: an activity or a loop.
@@ -4602,12 +4604,21 @@ public:
     }
   }
 
+  /// Declares the most any with() holds it, before its users run: the blocking `crom check`
+  /// counts on (D-139). A longer hold is counted (stats().hold_overruns) and said.
+  void max_hold(std::chrono::nanoseconds most)
+  {
+    detail::check(crom_guarded_set_max_hold(handle_.get(), most.count()));
+  }
+
   /// What it measured.
   GuardedStats stats() const
   {
     crom_guarded_stats_t c = CROM_GUARDED_STATS_INIT;
     detail::check(crom_guarded_stats(handle_.get(), &c));
-    return GuardedStats{c.uses, c.waits, std::chrono::nanoseconds(c.max_wait_ns), std::chrono::nanoseconds(c.max_hold_ns)};
+    return GuardedStats{
+      c.uses, c.waits, std::chrono::nanoseconds(c.max_wait_ns), std::chrono::nanoseconds(c.max_hold_ns),
+      c.hold_overruns};
   }
 
 private:

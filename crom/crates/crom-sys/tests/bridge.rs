@@ -38,11 +38,22 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     let mut bridge = null_mut();
     assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
     let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
+    let (work, empty) = (c("work"), c(""));
+    // A stretch only inside a step.
+    assert_eq!(unsafe { crom_bridge_trace(bridge, work.as_ptr(), 1, 2) }, CROM_ERR_ARGUMENT);
     for n in 1..=5 {
         assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick, null_mut()) }, CROM_OK);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, n));
+        // Named in the trace of the cycle (ABI 1.1); no name, no text or no bridge: refused.
+        let start = crom_monotonic_ns();
+        assert_eq!(unsafe { crom_bridge_trace(bridge, work.as_ptr(), start, start + 1000) }, CROM_OK);
+        assert_eq!(unsafe { crom_bridge_trace(bridge, empty.as_ptr(), start, start) }, CROM_ERR_ARGUMENT);
+        assert_eq!(unsafe { crom_bridge_trace(bridge, null(), start, start) }, CROM_ERR_ARGUMENT);
+        assert_eq!(unsafe { crom_bridge_trace(null(), work.as_ptr(), start, start) }, CROM_ERR_ARGUMENT);
         assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
     }
+    let traced = std::fs::read_dir(format!("{dir}/trace")).map(|d| d.count()).unwrap_or(0);
+    assert!(traced > 0, "the cycle keeps a trace in {dir}");
     // Waiting no time: nothing yet, said so.
     assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick, null_mut()) }, CROM_OK);
     assert!(tick.kind == CROM_TICK_REST || tick.kind == CROM_TICK_STEP);

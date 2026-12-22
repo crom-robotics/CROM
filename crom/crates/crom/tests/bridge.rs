@@ -125,3 +125,74 @@ fn a_bridge_dropped_in_the_middle_of_a_step_ends_without_hanging() {
     drop(bridge);
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
 }
+
+// The spans of the trace that `owner` named `name`: (start, end).
+fn spans_named(domain: &Domain, name: &str) -> Vec<(u64, u64)> {
+    let mut found = Vec::new();
+    for (_, mut reader) in crom_shm::scan_traces(&domain.trace_dir()).unwrap() {
+        reader.read(|span| {
+            if span.name == name {
+                found.push((span.start_ns, span.end_ns));
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn a_step_made_here_names_its_stretches_in_the_trace_of_its_cycle() {
+    let t = TestDomain::new();
+    let c = t.component("node");
+    let domain = Domain::with_dir(7, &t.0).unwrap();
+    let bridge = Bridge::start(Cycle::for_component(&c, every(5)).unwrap(), ()).unwrap();
+    // Outside a step: refused.
+    let refused = bridge.trace_span("work", 1, 2).unwrap_err().to_string();
+    assert!(refused.contains("only inside a step"), "{refused}");
+    let mut made = Vec::new();
+    for step in 1..=3u64 {
+        let Some(Turn::Step(_)) = bridge.next(Some(Duration::from_secs(5))) else { panic!("a step") };
+        let start = crom::monotonic_now_ns();
+        let end = start + 1000 * step;
+        bridge.trace_span("work", start, end).unwrap();
+        // An end before its start is taken as a stretch of nothing; an empty name, refused.
+        bridge.trace_span("instant", end, start).unwrap();
+        assert!(bridge.trace_span("", start, end).unwrap_err().to_string().contains("empty"));
+        made.push((start, end));
+        if step == 3 {
+            // No more than its most in one step: the rest refused, the step goes on.
+            for _ in 2..crom::bridge::MAX_SPANS_PER_STEP {
+                bridge.trace_span("many", start, end).unwrap();
+            }
+            let over = bridge.trace_span("many", start, end).unwrap_err().to_string();
+            assert!(over.contains("more than 64 stretches in one step"), "{over}");
+        }
+        bridge.done(Reply::Stepped(true));
+        // Answered: the step is over, its stretches no longer taken.
+        assert!(bridge.trace_span("late", start, end).is_err());
+    }
+    // Recorded by the thread of the cycle once the step is answered: wait for the next turn.
+    let Some(Turn::Step(_)) = bridge.next(Some(Duration::from_secs(5))) else { panic!("a step") };
+    assert_eq!(spans_named(&domain, "work"), made);
+    let instants = spans_named(&domain, "instant");
+    assert_eq!(instants, made.iter().map(|&(_, e)| (e, e)).collect::<Vec<_>>());
+    assert_eq!(spans_named(&domain, "many").len(), crom::bridge::MAX_SPANS_PER_STEP - 2);
+    assert!(spans_named(&domain, "late").is_empty());
+    bridge.done(Reply::Stepped(true));
+    bridge.stop();
+}
+
+#[test]
+fn the_stretches_of_a_step_cut_short_by_the_end_are_dropped() {
+    let t = TestDomain::new();
+    let c = t.component("node");
+    let domain = Domain::with_dir(7, &t.0).unwrap();
+    let bridge = Bridge::start(Cycle::for_component(&c, every(5)).unwrap(), ()).unwrap();
+    let Some(Turn::Step(_)) = bridge.next(Some(Duration::from_secs(5))) else { panic!("a step") };
+    bridge.trace_span("work", 1, 2).unwrap();
+    // The end comes before the answer: the step counts as failed and names nothing; the
+    // trace goes away with the cycle.
+    bridge.stop();
+    assert!(matches!(bridge.next(Some(Duration::from_secs(5))), Some(Turn::Stop(_))));
+    assert!(spans_named(&domain, "work").is_empty());
+    assert!(bridge.trace_span("work", 1, 2).is_err());
+}

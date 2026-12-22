@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 0u
+#define CROM_ABI_MINOR 1u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -870,6 +870,10 @@ crom_status_t crom_bridge_start(
 crom_status_t crom_bridge_next(
   const crom_bridge_t * bridge, int64_t timeout_ns, crom_tick_t * tick, char ** error);
 crom_status_t crom_bridge_done(const crom_bridge_t * bridge, bool ok, bool transition);
+/* A stretch of the step in progress (between crom_bridge_next and crom_bridge_done), between
+ * two readings of crom_monotonic_ns, in the trace of the bridged cycle (1.1): recorded once
+ * the step is answered. Refused outside a step, with an empty name, or past 64 in one step. */
+crom_status_t crom_bridge_trace(const crom_bridge_t * bridge, const char * name, uint64_t start_ns, uint64_t end_ns);
 crom_status_t crom_bridge_stop(const crom_bridge_t * bridge);
 void crom_bridge_destroy(crom_bridge_t * bridge, crom_run_report_t * report);
 
@@ -1585,6 +1589,7 @@ typedef struct crom_guarded_stats_t
   uint64_t waits;      /* how many of them found it held by another and waited */
   int64_t max_wait_ns; /* the longest wait */
   int64_t max_hold_ns; /* the longest it was held */
+  uint64_t hold_overruns; /* holds longer than its declared most (1.1) */
 } crom_guarded_stats_t;
 crom_status_t crom_guarded_create(const char * name, crom_guarded_t ** guarded);
 crom_status_t crom_guarded_share(
@@ -1592,6 +1597,10 @@ crom_status_t crom_guarded_share(
   crom_loop_t * const * loops, size_t loop_count);
 crom_status_t crom_guarded_with(const crom_guarded_t * guarded, void (*body)(void * user), void * user);
 crom_status_t crom_guarded_stats(const crom_guarded_t * guarded, crom_guarded_stats_t * stats);
+/* The most any `crom_guarded_with` holds it (1.1, D-139), `most_ns` > 0, before its users
+ * run: what `crom check` counts as blocking; a longer hold is counted (`hold_overruns`) and
+ * said by the cycle of the step. */
+crom_status_t crom_guarded_set_max_hold(const crom_guarded_t * guarded, int64_t most_ns);
 void crom_guarded_destroy(crom_guarded_t * guarded);
 
 /* ---- Messages for people ----

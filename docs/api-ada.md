@@ -388,7 +388,10 @@ overriding procedure On_State (W : in out Paint; S : in out Costmap);
 state is given back. Only the activities and sequences given (created, before they run) use
 it while they run (`Crom.Activity_Error` from anywhere else); before and after, any task. A
 `Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
-other. Its lock inherits priority, and free it costs one atomic operation. `Statistics` gives
+other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
+before its users run, declares the most any `Use_State` holds it: the blocking `crom check`
+counts for the activities of more priority (D-139); a longer hold is counted
+(`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Statistics` gives
 what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
 program.
 

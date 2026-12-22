@@ -87,14 +87,30 @@ package body Crom.Activities.Guarded_States is
    end To_Duration;
 
    function Statistics (G : Guarded) return Stats is
-      S : aliased Crom.C.Guarded_Stats := (Crom.C.Guarded_Stats_Size, 0, 0, 0, 0);
+      S : aliased Crom.C.Guarded_Stats := (Crom.C.Guarded_Stats_Size, 0, 0, 0, 0, 0);
    begin
       if G.Handle = System.Null_Address then
          raise Argument_Error with "this guarded state was not created";
       end if;
       Check (Integer (Crom.C.Guarded_Stats_Of (G.Handle, S'Access)));
-      return (S.Uses, S.Waits, To_Duration (S.Max_Wait_Ns), To_Duration (S.Max_Hold_Ns));
+      return (S.Uses, S.Waits, To_Duration (S.Max_Wait_Ns), To_Duration (S.Max_Hold_Ns), S.Hold_Overruns);
    end Statistics;
+
+   procedure Set_Max_Hold (G : Guarded; Most : Duration) is
+   begin
+      if G.Handle = System.Null_Address then
+         raise Argument_Error with "this guarded state was not created";
+      end if;
+      if Most <= 0.0 then
+         raise Argument_Error with "the most a guarded state is held must be more than zero";
+      end if;
+      Check
+        (Integer
+           (Crom.C.Guarded_Set_Max_Hold
+              (G.Handle,
+               (if Most >= 9.0E9 then Interfaces.Integer_64'Last
+                else Interfaces.Integer_64 (Long_Float (Most) * 1.0E9)))));
+   end Set_Max_Hold;
 
    procedure Free is new Ada.Unchecked_Deallocation (State, State_Access);
 

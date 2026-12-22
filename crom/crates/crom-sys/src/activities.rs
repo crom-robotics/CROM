@@ -652,6 +652,8 @@ pub struct crom_guarded_stats_t {
     pub max_wait_ns: i64,
     /// The longest it was held.
     pub max_hold_ns: i64,
+    /// Holds longer than its declared most (ABI 1.1, D-139).
+    pub hold_overruns: u64,
 }
 
 destroy!(crom_guarded_destroy, crom_guarded_t);
@@ -738,8 +740,25 @@ pub unsafe extern "C" fn crom_guarded_stats(
                 waits: s.waits,
                 max_wait_ns: ns(s.max_wait),
                 max_hold_ns: ns(s.max_hold),
+                hold_overruns: s.hold_overruns,
             })
             .map_err(|e| argument(&format!("stats: {e}")))?;
+        Ok(())
+    })
+}
+
+/// Declares the most any `crom_guarded_with` holds it, `most_ns` > 0, before its users run:
+/// see [`crom::Guarded::max_hold`] (ABI 1.1, D-139).
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_set_max_hold(guarded: *const crom_guarded_t, most_ns: i64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed.
+        let guarded = unsafe { shared(guarded, "guarded")? };
+        let most = u64::try_from(most_ns)
+            .ok()
+            .filter(|&ns| ns > 0)
+            .ok_or_else(|| argument("the most it is held must be more than zero"))?;
+        guarded.inner.max_hold(Duration::from_nanos(most))?;
         Ok(())
     })
 }

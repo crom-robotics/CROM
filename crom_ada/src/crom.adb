@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 0;
+   ABI_Minor : constant := 1;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -892,6 +892,7 @@ package body Crom is
       Field ("crom_guarded_stats_t.waits", R13.Waits'Position, R13.Waits'Size / 8);
       Field ("crom_guarded_stats_t.max_wait_ns", R13.Max_Wait_Ns'Position, R13.Max_Wait_Ns'Size / 8);
       Field ("crom_guarded_stats_t.max_hold_ns", R13.Max_Hold_Ns'Position, R13.Max_Hold_Ns'Size / 8);
+      Field ("crom_guarded_stats_t.hold_overruns", R13.Hold_Overruns'Position, R13.Hold_Overruns'Size / 8);
       return To_String (Out_Text);
    end ABI_Layout;
 

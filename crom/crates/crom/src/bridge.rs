@@ -48,6 +48,9 @@ pub enum Reply {
     Transition(bool),
 }
 
+/// The most stretches one step names in the trace ([`Bridge::trace_span`]).
+pub const MAX_SPANS_PER_STEP: usize = 64;
+
 #[derive(Default)]
 struct State {
     // Handed over and not taken yet; the last one stays once the run is over.
@@ -55,6 +58,10 @@ struct State {
     reply: Option<Reply>,
     report: Option<RunReport>,
     over: bool,
+    // A step was handed over and is not answered yet.
+    stepping: bool,
+    // Stretches of that step, recorded by the thread of the cycle once it is answered.
+    spans: Vec<(Box<str>, u64, u64)>,
 }
 
 struct Shared {
@@ -82,7 +89,8 @@ impl Bridge {
     pub fn start<P: Ports + Send + 'static>(mut cycle: Cycle, mut ports: P) -> Result<Bridge, crate::Error> {
         let end = Arc::new(AtomicBool::new(false));
         cycle.end_with(&end);
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new(), end });
+        let state = State { spans: Vec::with_capacity(MAX_SPANS_PER_STEP), ..State::default() };
+        let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new(), end });
         let working = shared.clone();
         let worker = crom_shm::Worker::spawn("crom-bridge", move |_| {
             loop {
@@ -112,10 +120,16 @@ impl Bridge {
                 let mut state = working.state();
                 let reply = loop {
                     if let Some(reply) = state.reply.take() {
+                        // The stretches the step named: in the trace of its cycle.
+                        for (name, start, end) in state.spans.drain(..) {
+                            cycle.trace_span(&name, start, end);
+                        }
                         break reply;
                     }
                     if working.end.load(Ordering::SeqCst) {
                         state.turn = None;
+                        state.stepping = false;
+                        state.spans.clear();
                         break match turn {
                             Turn::Transition(_) => Reply::Transition(false),
                             _ => Reply::Stepped(false),
@@ -153,6 +167,7 @@ impl Bridge {
                 return state.turn.clone();
             }
             if let Some(turn) = state.turn.take() {
+                state.stepping = matches!(turn, Turn::Step(_));
                 return Some(turn);
             }
             let left = match deadline {
@@ -168,8 +183,32 @@ impl Bridge {
 
     /// Answers the turn taken last. Never waits.
     pub fn done(&self, reply: Reply) {
-        self.shared.state().reply = Some(reply);
+        let mut state = self.shared.state();
+        state.reply = Some(reply);
+        state.stepping = false;
+        drop(state);
         self.shared.changed.notify_all();
+    }
+
+    /// Names a stretch of the step in progress (between [`Bridge::next`] and
+    /// [`Bridge::done`]) in the trace of the cycle, between two readings of
+    /// [`crate::monotonic_now_ns`]: recorded once the step is answered. Refused outside a
+    /// step, with an empty name, or past [`MAX_SPANS_PER_STEP`] in one step.
+    pub fn trace_span(&self, name: &str, start_ns: u64, end_ns: u64) -> Result<(), crate::Error> {
+        if name.is_empty() {
+            return Err(crate::Error::Argument("the name of a span is empty".to_string()));
+        }
+        let mut state = self.shared.state();
+        if !state.stepping {
+            return Err(crate::Error::Argument(format!("span '{name}': only inside a step")));
+        }
+        if state.spans.len() >= MAX_SPANS_PER_STEP {
+            return Err(crate::Error::Argument(format!(
+                "span '{name}': more than {MAX_SPANS_PER_STEP} stretches in one step"
+            )));
+        }
+        state.spans.push((name.into(), start_ns, end_ns.max(start_ns)));
+        Ok(())
     }
 
     /// Ends the run: [`Bridge::next`] then gives its end.
