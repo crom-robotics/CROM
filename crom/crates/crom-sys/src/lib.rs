@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 1;
+pub const ABI_MINOR: u32 = 2;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -573,7 +573,7 @@ sized! {
     // What a caller fills (Plain: integers, pointers and `u8` flags), and its defaults.
     plain crom_options_t => options_default(),
     plain crom_schedule_t [since 1.0 before on_alloc] => schedule_with(Duration::from_secs(1)),
-    plain activities::crom_stage_t => activities::stage_base(),
+    plain activities::crom_stage_t [since 1.0 before raises] => activities::stage_base(),
     plain crom_param_options_t => param_options_base(),
     // What the library writes where its caller says, no further than its size.
     written crom_tick_t => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },

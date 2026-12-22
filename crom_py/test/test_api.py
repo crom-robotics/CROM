@@ -2092,6 +2092,142 @@ def test_a_loop_runs_alone_and_sequences_go_through_the_core(domain):
     assert status_of(loop.add, 'a', lambda c: None) == crom.Status.ARGUMENT
 
 
+def _triggered_cycles(domain, raise_in, cycles, at_most=None):
+    """Cycles of a sequence (counted by its first stage) in which its second one ran.
+
+    The first raises a trigger in the cycles of `raise_in`; the second runs every hour by
+    the clock (once, in its first cycle) and on the trigger.
+    """
+    a, b = domain.component('a'), domain.component('b')
+    now, ran = [0], []
+    sequence = crom.Sequence()
+    news = sequence.trigger('news')
+    assert news.name == 'news'
+
+    def raising(cycle):
+        now[0] = cycle.number
+        if cycle.number in raise_in:
+            news.raise_()
+
+    sequence.add(a, raising, raises=[news])
+    sequence.add(b, lambda cycle: ran.append(now[0]), period=3600.0, on=[news], at_most=at_most)
+    whole, stages = sequence.run(period=0.01, max_cycles=cycles, handle_signals=False)
+    assert whole.steps == cycles and stages[1].steps == len(ran)
+    return ran
+
+
+def test_a_stage_runs_in_the_cycle_a_stage_before_it_raises_its_trigger(domain):
+    assert _triggered_cycles(domain, [], 10) == [1]
+
+
+def test_a_stage_runs_for_each_trigger_raised(domain):
+    assert _triggered_cycles(domain, [4, 5, 9], 12) == [1, 4, 5, 9]
+
+
+def test_a_stage_runs_for_triggers_at_most_as_often_as_it_says(domain):
+    # Raised in every cycle from the second; at most every 4 cycles (25 Hz at 10 ms). The
+    # last one waits and is served in 13, though nothing is raised then.
+    assert _triggered_cycles(domain, range(2, 13), 14, at_most=25.0) == [1, 5, 9, 13]
+
+
+def test_a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it(domain):
+    a, b, c = (domain.component(n) for n in 'abc')
+    sequence = crom.Sequence()
+    news = sequence.trigger('news')
+    # Before anything runs.
+    assert status_of(news.raise_) == crom.Status.ARGUMENT
+    refused, ran = [], []
+    # A stage that did not declare it: refused, and nothing is raised.
+    sequence.add(a, lambda cycle: refused.append(status_of(news.raise_)))
+    sequence.add(b, lambda cycle: None, raises=[news])
+    sequence.add(c, lambda cycle: ran.append(cycle.number), period=3600.0, on=[news])
+    sequence.run(period=0.002, max_cycles=6, handle_signals=False)
+    assert refused == [crom.Status.ARGUMENT] * 6
+    assert ran == [1]
+    # After the run.
+    assert status_of(news.raise_) == crom.Status.ARGUMENT
+
+
+def test_triggers_that_cannot_work_are_refused(domain):
+    a, b = domain.component('a'), domain.component('b')
+
+    def nothing(cycle):
+        pass
+
+    def said(build):
+        sequence = crom.Sequence()
+        build(sequence)
+        with pytest.raises(crom.Error) as refused:
+            sequence.run(period=0.002, max_cycles=3, handle_signals=False)
+        return str(refused.value)
+
+    def listens_first(s):
+        t = s.trigger('news')
+        s.add(a, nothing, period=1.0, on=[t])
+        s.add(b, nothing, raises=[t])
+    assert 'which no stage before it raises' in said(listens_first)
+
+    def nobody_raises(s):
+        s.trigger('orphan')
+        s.add(a, nothing)
+    assert 'a trigger no stage raises' in said(nobody_raises)
+
+    def no_rate(s):
+        t = s.trigger('news')
+        s.add(a, nothing, raises=[t])
+        s.add(b, nothing, on=[t])
+    assert 'it already runs in every cycle' in said(no_rate)
+
+    def too_often(s):
+        t = s.trigger('news')
+        s.add(a, nothing, raises=[t])
+        s.add(b, nothing, hz=50.0, on=[t], at_most=10000.0)
+    assert 'at_most is more often than its sequence' in said(too_often)
+
+    # Said when the stage is added: a trigger of another sequence, what is no trigger, what
+    # is no rate.
+    sequence, other = crom.Sequence(), crom.Sequence()
+    foreign = other.trigger('theirs')
+    assert status_of(sequence.add, a, nothing, raises=[foreign]) == crom.Status.ARGUMENT
+    assert status_of(sequence.add, a, nothing, period=1.0, on=[foreign]) == crom.Status.ARGUMENT
+    assert status_of(sequence.add, a, nothing, raises=['news']) == crom.Status.ARGUMENT
+    own = sequence.trigger('ours')
+    assert status_of(sequence.add, a, nothing, period=1.0, on=[own], at_most=0.0) == \
+        crom.Status.ARGUMENT
+    assert status_of(sequence.trigger, 3) == crom.Status.ARGUMENT
+    assert len(sequence) == 0
+
+
+def test_a_loop_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(domain):
+    system, a, b = (domain.component(n) for n in ('system', 'a', 'b'))
+    now, ran = [0], []
+    fast = crom.Loop('fast', period=0.002)
+    news = fast.trigger('news')
+
+    def raising(cycle):
+        now[0] = cycle.number
+        if cycle.number % 5 == 0:
+            news.raise_()
+        if cycle.number >= 20:
+            cycle.stop()
+
+    fast.add(a, raising, raises=[news])
+    fast.add(b, lambda cycle: ran.append(now[0]), period=3600.0, on=[news])
+    crom.run(system, loops=[fast])
+    assert ran == [1, 5, 10, 15, 20]
+
+    # A sequence run twice: its triggers are of the run in progress each time.
+    c, d = domain.component('c'), domain.component('d')
+    listened = []
+    sequence = crom.Sequence()
+    again = sequence.trigger('again')
+    sequence.add(c, lambda cycle: again.raise_(), raises=[again])
+    sequence.add(d, lambda cycle: listened.append(cycle.number), period=3600.0, on=[again])
+    sequence.run(period=0.002, max_cycles=5, handle_signals=False)
+    sequence.run(period=0.002, max_cycles=5, handle_signals=False)
+    assert len(listened) == 10
+
+
 def test_shared_values_and_mailboxes_say_what_does_not_fit():
     small = crom.Shared('small', String, capacity=12, prototype=String(data='abc'))
     writer, reader = small.writer(), small.reader()

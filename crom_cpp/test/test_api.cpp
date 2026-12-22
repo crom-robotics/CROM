@@ -2688,6 +2688,188 @@ TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
   EXPECT_EQ(threads.count(std::this_thread::get_id()), 0u);
 }
 
+// The cycles of a sequence (counted by its first stage) in which its last stage ran: "a"
+// raises a trigger in the cycles of `raise_in`; "b" runs every hour by the clock (once, in
+// its first cycle) and on the trigger, at most `at_most` times per second if not zero.
+static std::vector<std::uint64_t> triggered_cycles(
+  const std::vector<std::uint64_t> & raise_in, std::uint64_t cycles, double at_most = 0.0)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  std::uint64_t now = 0;
+  std::vector<std::uint64_t> ran;
+  crom::Sequence sequence;
+  auto news = sequence.trigger("news");
+  EXPECT_EQ(news.name(), "news");
+  sequence.add(
+    a, [&](crom::Cycle & cycle) {
+      now = cycle.number();
+      if (std::find(raise_in.begin(), raise_in.end(), now) != raise_in.end()) {
+        news.raise();
+      }
+    }).raises(news);
+  auto & listener = sequence.add(b, [&](crom::Cycle &) {ran.push_back(now);});
+  listener.every(std::chrono::hours(1)).on(news);
+  if (at_most > 0.0) {
+    listener.at_most(at_most);
+  }
+  const auto report = sequence.run(every(10ms).max_cycles(cycles));
+  EXPECT_EQ(report.whole.steps, cycles);
+  EXPECT_EQ(report.stages[1].steps, ran.size());
+  return ran;
+}
+
+TEST(Triggers, a_stage_runs_in_the_cycle_a_stage_before_it_raises_its_trigger)
+{
+  using Cycles = std::vector<std::uint64_t>;
+  EXPECT_EQ(triggered_cycles({}, 12), (Cycles{1})) << "by the clock alone";
+  EXPECT_EQ(triggered_cycles({4, 5, 9}, 12), (Cycles{1, 4, 5, 9}));
+}
+
+TEST(Triggers, a_stage_runs_at_most_as_often_as_it_says)
+{
+  using Cycles = std::vector<std::uint64_t>;
+  // Raised in every cycle from the second; at most every 4 cycles (25 Hz at 10 ms). The
+  // last one waits and is served in 13, though nothing is raised then.
+  EXPECT_EQ(
+    triggered_cycles({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 14, 25.0), (Cycles{1, 5, 9, 13}));
+}
+
+TEST(Triggers, a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  auto c = domain.component("c");
+  crom::Sequence sequence;
+  auto news = sequence.trigger("news");
+  // Before anything runs.
+  EXPECT_THROW(news.raise(), crom::Error);
+  int refused = 0;
+  int ran = 0;
+  sequence.add(
+    a, [&](crom::Cycle &) {
+      try {
+        news.raise();
+      } catch (const crom::Error & e) {
+        EXPECT_EQ(e.status(), crom::Status::Argument);
+        ++refused;
+      }
+    });
+  sequence.add(b, [&](crom::Cycle &) {}).raises(news);
+  sequence.add(c, [&](crom::Cycle &) {++ran;}).every(std::chrono::hours(1)).on(news);
+  sequence.run(every(2ms).max_cycles(8));
+  EXPECT_EQ(refused, 8) << "a stage that did not declare it";
+  EXPECT_EQ(ran, 1) << "nothing was raised";
+  // After the run.
+  EXPECT_THROW(news.raise(), crom::Error);
+}
+
+TEST(Triggers, what_cannot_work_is_said_before_anything_runs)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  const auto said = [&](const std::function<void(crom::Sequence &)> & build) {
+      crom::Sequence sequence;
+      build(sequence);
+      try {
+        sequence.run(every(2ms).max_cycles(3));
+      } catch (const crom::Error & e) {
+        return std::string(e.what());
+      }
+      return std::string("it ran");
+    };
+  // Listening to what no stage before raises.
+  EXPECT_NE(
+    said(
+      [&](crom::Sequence & s) {
+        auto t = s.trigger("news");
+        s.add(a, [](crom::Cycle &) {}).every(1s).on(t);
+        s.add(b, [](crom::Cycle &) {}).raises(t);
+      }).find("which no stage before it raises"), std::string::npos);
+  // A trigger nobody raises.
+  EXPECT_NE(
+    said(
+      [&](crom::Sequence & s) {
+        s.trigger("orphan");
+        s.add(a, [](crom::Cycle &) {});
+      }).find("a trigger no stage raises"), std::string::npos);
+  // No rate of its own.
+  EXPECT_NE(
+    said(
+      [&](crom::Sequence & s) {
+        auto t = s.trigger("news");
+        s.add(a, [](crom::Cycle &) {}).raises(t);
+        s.add(b, [](crom::Cycle &) {}).on(t);
+      }).find("it already runs in every cycle"), std::string::npos);
+  // More often than its sequence.
+  EXPECT_NE(
+    said(
+      [&](crom::Sequence & s) {
+        auto t = s.trigger("news");
+        s.add(a, [](crom::Cycle &) {}).raises(t);
+        s.add(b, [](crom::Cycle &) {}).hz(50.0).on(t).at_most(10000.0);
+      }).find("at_most is more often than its sequence"), std::string::npos);
+  // A trigger of another sequence.
+  crom::Sequence other;
+  auto foreign = other.trigger("theirs");
+  EXPECT_NE(
+    said(
+      [&](crom::Sequence & s) {
+        auto t = s.trigger("ours");
+        s.add(a, [](crom::Cycle &) {}).raises(t).raises(foreign);
+        s.add(b, [](crom::Cycle &) {}).every(1s).on(t);
+      }).find("the trigger 'theirs' is not of this sequence"), std::string::npos);
+  // What is no rate.
+  crom::Sequence sequence;
+  EXPECT_THROW(sequence.add(a, [](crom::Cycle &) {}).at_most(0.0), crom::Error);
+}
+
+TEST(Triggers, a_loop_of_a_run_has_them_and_a_sequence_can_run_again)
+{
+  Domain domain;
+  auto system = domain.component("system");
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  std::atomic<std::uint64_t> now{0};
+  std::mutex ran_mutex;
+  std::vector<std::uint64_t> ran;
+  crom::Loop fast("fast", every(2ms));
+  auto news = fast.trigger("news");
+  fast.add(
+    a, [&](crom::Cycle & cycle) {
+      now = cycle.number();
+      if (cycle.number() % 5 == 0) {
+        news.raise();
+      }
+      if (cycle.number() >= 20) {
+        cycle.stop();
+      }
+    }).raises(news);
+  fast.add(
+    b, [&](crom::Cycle &) {
+      std::lock_guard<std::mutex> lock(ran_mutex);
+      ran.push_back(now.load());
+    }).every(std::chrono::hours(1)).on(news);
+  crom::run(system, {}, {&fast});
+  EXPECT_EQ(ran, (std::vector<std::uint64_t>{1, 5, 10, 15, 20}));
+
+  // A sequence run twice: its triggers are of the run in progress each time.
+  auto c = domain.component("c");
+  auto d = domain.component("d");
+  int listened = 0;
+  crom::Sequence sequence;
+  auto again = sequence.trigger("again");
+  sequence.add(c, [&](crom::Cycle &) {again.raise();}).raises(again);
+  sequence.add(d, [&](crom::Cycle &) {++listened;}).every(std::chrono::hours(1)).on(again);
+  sequence.run(every(2ms).max_cycles(5));
+  EXPECT_EQ(listened, 5);
+  sequence.run(every(2ms).max_cycles(5));
+  EXPECT_EQ(listened, 10);
+}
+
 TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
 {
   Domain domain;

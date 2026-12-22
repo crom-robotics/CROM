@@ -63,7 +63,7 @@ __all__ = [
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
-    'Transform',
+    'Transform', 'Trigger',
     'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
     'service_timeout', 'shutdown',
     'system_view', 'system_watch', 'type_definition', 'why',
@@ -2834,9 +2834,22 @@ class Sequence:
 
     def __init__(self):
         self._stages = []
+        self._triggers = []
+
+    def trigger(self, name):
+        """Make a trigger of this sequence, called ``name`` in what is said about it.
+
+        A stage that names it in ``raises`` raises it in its step, and the stages after it
+        that name it in ``on`` run in that same cycle, whatever their rate. See
+        :class:`Trigger`.
+        """
+        _lib.text(name, 'the name of the trigger')
+        trigger = Trigger(name)
+        self._triggers.append(trigger)
+        return trigger
 
     def add(self, component, step, inputs=(), *, cycle=None, hz=None, period=None,
-            deadline=None, start=None, on_transition=None):
+            deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None):
         """Add a component at the end of the sequence, with its step and its ports.
 
         ``inputs`` are its ports: topics, :class:`Shared` readers and writers,
@@ -2854,9 +2867,25 @@ class Sequence:
         ``on_transition(name)`` its code for the transitions of its life cycle, as in
         :meth:`Component.run`: in a cycle of the sequence a component is first taken
         through the transitions asked of it, and then its step runs, if it is active.
+
+        ``raises`` are the triggers of the sequence its step may raise
+        (:meth:`Trigger.raise_`), and ``on`` those that make it run besides its own rate:
+        in the cycle in which a stage before it raises one, with its next cycle by the
+        clock a whole period later. ``at_most`` (hertz) is the most often it runs then: a
+        trigger that comes sooner waits for the first cycle that is not, and several that
+        wait are one. See :class:`Trigger`.
         """
         if not isinstance(component, Component):
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
+        raises, on = tuple(raises), tuple(on)
+        for trigger in raises + on:
+            if not isinstance(trigger, Trigger):
+                raise Error(Status.ARGUMENT, 'raises and on take crom.Trigger objects')
+            if not any(trigger is mine for mine in self._triggers):
+                raise Error(
+                    Status.ARGUMENT, f"the trigger '{trigger.name}' is not of this sequence")
+        if at_most is not None:
+            at_most = _schedule(at_most, None, None, None).period_ns
         ports, count = _ports(step, inputs)
         if hz is not None and period is not None:
             raise Error(Status.ARGUMENT, 'a stage takes either hertz or a period')
@@ -2877,7 +2906,8 @@ class Sequence:
                     'cycles with a name follow the life cycle of the component: it is the '
                     'main ones that take start and on_transition')
         self._stages.append(
-            (component, step, ports, count, (cycle, own, deadline, start, on_transition)))
+            (component, step, ports, count, (cycle, own, deadline, start, on_transition),
+             (raises, on, at_most)))
         return self
 
     def __len__(self):
@@ -2889,9 +2919,18 @@ class Sequence:
         _lib.check(_lib.lib.crom_loop_create(
             _lib.text(name, 'the name of the loop'), ctypes.byref(schedule), ctypes.byref(pointer)))
         try:
-            for component, step, ports, count, setup in self._stages:
+            # Its triggers, made again for this run: those of a run before are of a loop
+            # that is gone.
+            for trigger in self._triggers:
+                trigger._make(pointer)
+            for component, step, ports, count, setup, triggered in self._stages:
                 cycle, own, deadline, start, on_transition = setup
+                raises, on, at_most = triggered
                 stage = _lib.CStage()
+                stage.raises, stage.raises_count = _trigger_list(raises)
+                stage.on, stage.on_count = _trigger_list(on)
+                stage.at_most_every_ns = at_most or 0
+                runner.keep_alive(stage.raises, stage.on)
                 stage.component = component._get()
                 stage.cycle = cycle.encode() if cycle is not None else None
                 stage.period_ns = own or 0
@@ -2993,6 +3032,73 @@ def _report_from(c):
         c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations)
 
 
+def _trigger_list(triggers):
+    # The handles of some triggers as the C interface takes them: an array and its count.
+    if not triggers:
+        return None, 0
+    handles = (ctypes.c_void_p * len(triggers))(*[t._made for t in triggers])
+    return ctypes.cast(handles, ctypes.POINTER(ctypes.c_void_p)), len(triggers)
+
+
+class Trigger:
+    """A trigger of a :class:`Sequence` or a :class:`Loop`, made with their ``trigger``::
+
+        news = fast.trigger('news')
+
+        def read(cycle):
+            if scan.updated():
+                news.raise_()          # only in the step of a stage that declared it
+
+        fast.add(sensors, read, inputs=[scan], raises=[news])
+        fast.add(localizer, predict, hz=50.0, on=[news], at_most=100.0)
+
+    What a stage raises in its step for the stages after it to run in that same cycle,
+    whatever their own rate says (D-144). Only the step of a stage that declared it
+    (``raises``) raises it: a stage that merely runs or publishes triggers nobody. It lasts
+    for the cycle it is raised in. Raising it never waits.
+    """
+
+    def __init__(self, name):
+        self._name = name
+        self._made = None
+
+    @property
+    def name(self):
+        """Its name, for what is said about it."""
+        return self._name
+
+    def raise_(self):
+        """Raise it for the cycle in progress.
+
+        Only in the step of a stage that declared it with ``raises``: anywhere else it is
+        an error and nothing is raised.
+        """
+        if self._made is None:
+            raise Error(
+                Status.ARGUMENT,
+                f"trigger '{self._name}': raised only in the step of a stage that declared it")
+        _lib.check(_lib.lib.crom_trigger_raise(self._made))
+
+    def _make(self, loop):
+        # The one of the loop that is about to run.
+        self._destroy()
+        made = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_loop_trigger(
+            loop, _lib.text(self._name, 'the name of the trigger'), ctypes.byref(made)))
+        self._made = made
+
+    def _destroy(self):
+        if self._made is not None:
+            _lib.lib.crom_trigger_destroy(self._made)
+            self._made = None
+
+    def __del__(self):
+        try:
+            self._destroy()
+        except Exception:
+            pass
+
+
 class Loop:
     """Several components that run one after the other, in a fixed order, in every cycle,
     in a thread CROM makes (D-87): a :class:`Sequence` that :func:`crom.run` runs next to
@@ -3022,6 +3128,10 @@ class Loop:
         """Add a component at the end of the loop, as :meth:`Sequence.add` does."""
         self._stages.add(component, step, inputs, **stage)
         return self
+
+    def trigger(self, name):
+        """Make a trigger of this loop, as :meth:`Sequence.trigger` does."""
+        return self._stages.trigger(name)
 
     def __len__(self):
         return len(self._stages)

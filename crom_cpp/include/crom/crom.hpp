@@ -3741,6 +3741,61 @@ struct SequenceReport
   std::vector<RunReport> stages;
 };
 
+/// A trigger of a sequence or a loop, made with their trigger(): what a stage raises in its
+/// step for the stages after it to run in that same cycle, whatever their own rate says.
+///
+///     auto news = rt.trigger("news");
+///     rt.add(sensors, crom::Inputs(scan), [&](crom::Cycle &) {if (scan.updated()) {news.raise();}})
+///       .raises(news);
+///     rt.add(localizer, ports, step).hz(50.0).on(news).at_most(100.0);
+///
+/// Only the step of a stage that declared it (Stage::raises()) raises it; a stage that
+/// merely runs or publishes triggers nobody. It lasts for the cycle it is raised in.
+/// Copies are the same trigger. Raising it costs one atomic write: it never waits.
+class Trigger
+{
+public:
+  /// Its name, for what is said about it.
+  const std::string & name() const {return state_->name;}
+
+  /// Raises it for the cycle in progress. Only in the step of a stage that declared it
+  /// with raises(): anywhere else it throws and nothing is raised.
+  void raise() const
+  {
+    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    if (live == nullptr) {
+      throw Error(
+              Status::Argument,
+              "trigger '" + state_->name + "': raised only in the step of a stage that declared it");
+    }
+    detail::check(crom_trigger_raise(live));
+  }
+
+private:
+  friend class Sequence;
+  struct State
+  {
+    explicit State(std::string given)
+    : name(std::move(given)) {}
+    ~State()
+    {
+      crom_trigger_destroy(made);
+    }
+    State(const State &) = delete;
+    State & operator=(const State &) = delete;
+
+    std::string name;
+    // The one of the loop that runs it now; made again for each run.
+    crom_trigger_t * made{nullptr};
+    std::atomic<crom_trigger_t *> live{nullptr};
+  };
+
+  explicit Trigger(std::string name)
+  : state_(std::make_shared<State>(std::move(name))) {}
+
+  std::shared_ptr<State> state_;
+};
+
 /// Several components of one process that run one after the other, in a fixed order, in
 /// every cycle:
 ///
@@ -3805,8 +3860,38 @@ public:
       return *this;
     }
 
+    /// The step of this component may raise `trigger` (Trigger::raise()), for the stages
+    /// after it that listen to it.
+    Stage & raises(const Trigger & trigger)
+    {
+      raises_.push_back(trigger);
+      return *this;
+    }
+
+    /// The component also runs in the cycles of the sequence in which a stage before it
+    /// raised `trigger`, besides those of its own rate (hz()). A cycle run for a trigger
+    /// puts the next one by the clock a whole period away. Several triggers can be given.
+    Stage & on(const Trigger & trigger)
+    {
+      on_.push_back(trigger);
+      return *this;
+    }
+
+    /// With triggers, the component runs at most `hz` times per second: a trigger that
+    /// comes sooner than that after its last cycle waits for the first cycle of the
+    /// sequence that is not, and several that wait are one. Not less often than its own
+    /// rate nor more often than the sequence: run() says so.
+    Stage & at_most(double hz)
+    {
+      at_most_ = Schedule::hz(hz).period();
+      return *this;
+    }
+
 private:
     friend class Sequence;
+    std::vector<Trigger> raises_;
+    std::vector<Trigger> on_;
+    std::optional<std::chrono::nanoseconds> at_most_;
     crom_component_t * component_{nullptr};
     std::vector<crom_in_t *> inputs_;
     std::vector<crom_port_t> ports_;
@@ -3864,6 +3949,14 @@ private:
 
   std::size_t size() const {return stages_.size();}
 
+  /// A trigger of this sequence, called `name` in what is said about it: a stage raises it
+  /// in its step (Stage::raises()) and the stages after it that listen to it (Stage::on())
+  /// run in that same cycle, whatever their rate. See Trigger.
+  Trigger trigger(const std::string & name)
+  {
+    return triggers_.emplace_back(Trigger(name));
+  }
+
   /// Runs the sequence at the rate of `schedule` until it is told to stop, as
   /// Component::run() does. An exception of a step ends the cycle where it happens and
   /// leaves run(). The state `schedule` starts in is the one its components start in; the
@@ -3877,10 +3970,11 @@ private:
   // A loop of the core with these stages, their code kept in `codes` (D-87).
   static crom_loop_t * make_loop(
     const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
-    std::deque<detail::StageCode> & codes, detail::Runner & runner);
+    std::vector<Trigger> & triggers, std::deque<detail::StageCode> & codes, detail::Runner & runner);
 
   // A deque: what add() returns stays where it is when more are added.
   std::deque<Stage> stages_;
+  std::vector<Trigger> triggers_;
 };
 
 namespace detail
@@ -3967,11 +4061,36 @@ struct ActivityDeleter
 
 inline crom_loop_t * Sequence::make_loop(
   const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
-  std::deque<detail::StageCode> & codes, detail::Runner & runner)
+  std::vector<Trigger> & triggers, std::deque<detail::StageCode> & codes, detail::Runner & runner)
 {
   crom_loop_t * made = nullptr;
   detail::check(crom_loop_create(name.c_str(), &schedule, &made));
   std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(made);
+  // Its triggers, made again for this run: those of a run before are of a loop that is gone.
+  for (auto & trigger : triggers) {
+    auto & state = *trigger.state_;
+    state.live.store(nullptr, std::memory_order_release);
+    crom_trigger_destroy(state.made);
+    state.made = nullptr;
+    detail::check(crom_loop_trigger(looped.get(), state.name.c_str(), &state.made));
+    state.live.store(state.made, std::memory_order_release);
+  }
+  // The handles of the triggers a stage names: only those of this sequence have one of
+  // this loop.
+  const auto handles_of = [&triggers](const std::vector<Trigger> & named) {
+      std::vector<crom_trigger_t *> handles;
+      for (const auto & trigger : named) {
+        const bool own = std::any_of(
+          triggers.begin(), triggers.end(),
+          [&trigger](const Trigger & mine) {return mine.state_ == trigger.state_;});
+        if (!own) {
+          throw Error(
+                  Status::Argument, "the trigger '" + trigger.name() + "' is not of this sequence");
+        }
+        handles.push_back(trigger.state_->made);
+      }
+      return handles;
+    };
   for (auto & stage : stages) {
     auto & code = codes.emplace_back();
     code.runner = &runner;
@@ -3988,6 +4107,13 @@ inline crom_loop_t * Sequence::make_loop(
     c.step = &detail::StageCode::step_fn;
     c.transition = stage.on_transition_ ? &detail::StageCode::transition_fn : nullptr;
     c.user = &code;
+    const auto raises = handles_of(stage.raises_);
+    const auto on = handles_of(stage.on_);
+    c.raises = raises.data();
+    c.raises_count = raises.size();
+    c.on = on.data();
+    c.on_count = on.size();
+    c.at_most_every_ns = stage.at_most_ ? stage.at_most_->count() : 0;
     detail::check(crom_loop_add(looped.get(), &c));
   }
   return looped.release();
@@ -3999,7 +4125,7 @@ inline SequenceReport Sequence::run(const Schedule & schedule)
   detail::Runner runner;
   std::deque<detail::StageCode> codes;
   std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(
-    make_loop("sequence", schedule.c_, stages_, codes, runner));
+    make_loop("sequence", schedule.c_, stages_, triggers_, codes, runner));
   crom_run_report_t whole = CROM_RUN_REPORT_INIT;
   std::vector<crom_run_report_t> each(stages_.size(), CROM_RUN_REPORT_INIT);
   const crom_status_t status = crom_loop_run(looped.get(), &whole, each.data(), each.size());
@@ -4055,6 +4181,10 @@ public:
   {
     return stages_.add(component, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
   }
+
+  /// A trigger of this loop, as Sequence::trigger(): a stage raises it in its step and the
+  /// stages after it that listen to it run in that same cycle. See Trigger.
+  Trigger trigger(const std::string & name) {return stages_.trigger(name);}
 
   /// Its name.
   const std::string & name() const {return name_;}
@@ -4171,7 +4301,8 @@ inline RunReports run_all(
       throw Error(Status::Argument, "a loop is null");
     }
     made_loops.emplace_back(
-      Sequence::make_loop(looped->name_, looped->schedule_.c_, looped->stages_.stages_, codes, runner));
+      Sequence::make_loop(
+        looped->name_, looped->schedule_.c_, looped->stages_.stages_, looped->stages_.triggers_, codes, runner));
   }
   auto & driver = codes.emplace_back();
   driver.runner = &runner;

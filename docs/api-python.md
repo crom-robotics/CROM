@@ -365,6 +365,27 @@ component is active, and they take neither `start` nor `on_transition`). The par
 served by the main cycles. `component.tf('fast')` is the picture of the frames those cycles
 keep. `two_rates.py` in `crom_examples` is a complete program.
 
+### A stage that also runs when another one asks: triggers
+
+```python
+news = fast.trigger('news')                      # of a crom.Loop or a crom.Sequence
+
+def read(cycle):
+    if scan.updated():
+        news.raise_()                            # only in the step of a stage that declared it
+
+fast.add(sensors, read, [scan], raises=[news])
+fast.add(localizer, predict, hz=50.0, on=[news], at_most=100.0)
+```
+
+A stage runs by its rate, or in the cycle in which a stage before it raises a trigger it
+listens to (`on`): in the same cycle, in order, with its next cycle by the clock a whole
+period later. Nothing else raises a trigger, and `raise_()` outside the step of a stage that
+declared it (`raises`) is `crom.Status.ARGUMENT`. `at_most` (hertz) is the most often the
+stage runs: a trigger that comes sooner waits for the first cycle that is not. What cannot
+work is refused when the stage is added or when the loop runs. In `crom trace`, a cycle run
+for a trigger is marked `triggered` and a trigger that waited `deferred`.
+
 ### Activities and loops: threads CROM makes
 
 ```python

@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 1
+ABI_MAJOR, ABI_MINOR = 1, 2
 
 
 class Status(enum.IntEnum):
@@ -246,6 +246,12 @@ class CStage(Sized):
         ('step', STEP_FN),
         ('transition', TRANSITION_FN),
         ('user', ctypes.c_void_p),
+        # Triggers of its loop (1.2, D-144): those it may raise, those that make it run.
+        ('raises', ctypes.POINTER(ctypes.c_void_p)),
+        ('raises_count', ctypes.c_size_t),
+        ('on', ctypes.POINTER(ctypes.c_void_p)),
+        ('on_count', ctypes.c_size_t),
+        ('at_most_every_ns', ctypes.c_int64),
     ]
 
 
@@ -492,6 +498,9 @@ def _declare(lib):
         'crom_loop_add': (c.c_int, [void_p, c.POINTER(CStage)]),
         'crom_loop_run': (c.c_int, [void_p, c.POINTER(CRunReport), c.POINTER(CRunReport), size_t]),
         'crom_loop_destroy': (None, [void_p]),
+        'crom_loop_trigger': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_trigger_raise': (c.c_int, [void_p]),
+        'crom_trigger_destroy': (None, [void_p]),
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_activity_destroy': (None, [void_p]),

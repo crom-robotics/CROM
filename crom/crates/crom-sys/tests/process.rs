@@ -108,6 +108,11 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
         step: Some(step),
         transition: None,
         user: book as *const Book as *mut c_void,
+        raises: null(),
+        raises_count: 0,
+        on: null(),
+        on_count: 0,
+        at_most_every_ns: 0,
     };
     let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
     assert_eq!(unsafe { crom_schedule_every(5_000_000, &mut schedule) }, CROM_OK);

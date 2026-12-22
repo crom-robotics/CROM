@@ -91,11 +91,27 @@ pub struct crom_stage_t {
     pub transition: Option<crom_transition_fn>,
     /// Given back to `step` and `transition`.
     pub user: *mut c_void,
+    /// The triggers of its loop its step may raise (1.2, D-144); NULL: none.
+    pub raises: *const *mut crom_trigger_t,
+    /// How many.
+    pub raises_count: usize,
+    /// The triggers of its loop that make it run besides its own rate (1.2); NULL: none.
+    pub on: *const *mut crom_trigger_t,
+    /// How many.
+    pub on_count: usize,
+    /// The least time between two of its cycles, with triggers (1.2); 0: none.
+    pub at_most_every_ns: i64,
 }
 
 /// A loop: components one after the other, in a thread of its own.
 pub struct crom_loop_t {
     inner: Option<Loop<'static>>,
+}
+
+/// A trigger of a loop (D-144): a stage raises it in its step, and the stages after it that
+/// listen to it run in that same cycle.
+pub struct crom_trigger_t {
+    inner: crom::Trigger,
 }
 
 /// An activity of a component.
@@ -244,6 +260,11 @@ pub(crate) fn stage_base() -> crom_stage_t {
         step: None,
         transition: None,
         user: std::ptr::null_mut(),
+        raises: std::ptr::null(),
+        raises_count: 0,
+        on: std::ptr::null(),
+        on_count: 0,
+        at_most_every_ns: 0,
     }
 }
 
@@ -344,6 +365,20 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
             };
             (cycle, component.tfs_of(cycle_name.unwrap_or("")), label)
         };
+        let mut cycle = cycle;
+        // SAFETY: the header's contract: each list has as many handles made by this library
+        // as its count says, alive until the loop has run.
+        unsafe {
+            for trigger in handles(given.raises, given.raises_count)? {
+                cycle.raises(&(**trigger).inner);
+            }
+            for trigger in handles(given.on, given.on_count)? {
+                cycle.on(&(**trigger).inner);
+            }
+        }
+        if let Some(gap) = duration_of(given.at_most_every_ns, "stage: at most every")? {
+            cycle.at_most_every(gap);
+        }
         let code = Code { step, transition: given.transition, user: given.user };
         let named = label.clone();
         inner.add_cycle(&label, cycle, RawPorts { list, tfs }, move |event, _: &mut RawPorts| {
@@ -351,6 +386,45 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
         })?;
         Ok(())
     })
+}
+
+/// Makes a trigger of a loop, called `name` in what is said about it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_loop_trigger(
+    looped: *mut crom_loop_t,
+    name: *const c_char,
+    created: *mut *mut crom_trigger_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `created`.
+        let (looped, name, mut created) =
+            unsafe { (handle(looped, "loop")?, text(name, "name")?, out(created, "trigger")?) };
+        let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
+        created.put(Box::into_raw(Box::new(crom_trigger_t { inner: inner.trigger(name) })));
+        Ok(())
+    })
+}
+
+/// Raises a trigger for the cycle of its loop in progress: only in the step of a stage that
+/// declared it, an error anywhere else. Never waits, nothing allocated.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_raise(trigger: *const crom_trigger_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a non-null trigger is a handle made by this library, not destroyed yet.
+        let trigger = unsafe { trigger.as_ref() }.ok_or_else(|| argument("trigger is null"))?;
+        trigger.inner.raise()?;
+        Ok(())
+    })
+}
+
+/// Destroys a trigger: after its loop has run, or was destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_destroy(trigger: *mut crom_trigger_t) {
+    if !trigger.is_null() {
+        // SAFETY: a non-null handle was created by crom_loop_trigger and is not used again.
+        drop(unsafe { Box::from_raw(trigger) });
+    }
 }
 
 fn crom_core_name(component: &crom::Component) -> Result<String, Fail> {

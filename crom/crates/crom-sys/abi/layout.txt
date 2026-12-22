@@ -1,4 +1,4 @@
-abi 1.1
+abi 1.2
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
@@ -163,7 +163,7 @@ crom_topic_view_t.lag 48 8
 crom_port_t 16 8
 crom_port_t.kind 0 4
 crom_port_t.handle 8 8
-crom_stage_t 88 8
+crom_stage_t 128 8
 crom_stage_t.size 0 8
 crom_stage_t.component 8 8
 crom_stage_t.cycle 16 8
@@ -175,6 +175,11 @@ crom_stage_t.port_count 56 8
 crom_stage_t.step 64 8
 crom_stage_t.transition 72 8
 crom_stage_t.user 80 8
+crom_stage_t.raises 88 8
+crom_stage_t.raises_count 96 8
+crom_stage_t.on 104 8
+crom_stage_t.on_count 112 8
+crom_stage_t.at_most_every_ns 120 8
 crom_guarded_stats_t 48 8
 crom_guarded_stats_t.size 0 8
 crom_guarded_stats_t.uses 8 8

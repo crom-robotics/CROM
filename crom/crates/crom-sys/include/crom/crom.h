@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 1u
+#define CROM_ABI_MINOR 2u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -1454,6 +1454,8 @@ void crom_asked_destroy(crom_asked_t * asked);
  * threads of the run use them while it lasts. The code is called from those threads. */
 
 typedef struct crom_loop_t crom_loop_t;
+/* A trigger of a loop (1.2, D-144): see crom_loop_trigger. */
+typedef struct crom_trigger_t crom_trigger_t;
 typedef struct crom_activity_t crom_activity_t;
 /* What a step is given while it runs. */
 typedef struct crom_step_t crom_step_t;
@@ -1512,12 +1514,35 @@ typedef struct crom_stage_t
   crom_transition_fn transition;
   /* Given back to `step` and `transition`. */
   void * user;
+  /* The triggers of its loop its step may raise with crom_trigger_raise (1.2); NULL: none. */
+  crom_trigger_t * const * raises;
+  size_t raises_count;
+  /* The triggers of its loop that make it run besides its own rate, when a stage before it
+   * raises one (1.2); NULL: none. It needs a period of its own. */
+  crom_trigger_t * const * on;
+  size_t on_count;
+  /* With triggers, the least time between two of its cycles: one that comes sooner waits
+   * for the first cycle that is not (1.2); 0: none. No longer than its period, no shorter
+   * than the loop's. */
+  int64_t at_most_every_ns;
 } crom_stage_t;
 
 /* A loop called `name` with the rate, deadline and real time of `schedule`. */
 crom_status_t crom_loop_create(const char * name, const crom_schedule_t * schedule, crom_loop_t ** loop);
 /* Adds a component at the end of the loop; its cycle is made now. */
 crom_status_t crom_loop_add(crom_loop_t * loop, const crom_stage_t * stage);
+/* A trigger of the loop (1.2, D-144), called `name` in what is said about it. A stage that
+ * names it in `raises` raises it in its step, and the stages after it that name it in `on`
+ * run in that same cycle of the loop, in their order, whatever their own rate says; their
+ * next cycle by the clock is then a whole period later. Nothing else raises it. Made before
+ * the stages that name it are added; crom_run and crom_loop_run refuse what cannot work (a
+ * stage that listens to what no stage before it raises, a trigger nobody raises or nobody
+ * listens to). Destroyed after the loop has run. */
+crom_status_t crom_loop_trigger(crom_loop_t * loop, const char * name, crom_trigger_t ** trigger);
+/* Raises it for the cycle in progress: only in the step of a stage that declared it
+ * (CROM_ERR_ARGUMENT anywhere else, and nothing is raised). One atomic write: never waits. */
+crom_status_t crom_trigger_raise(const crom_trigger_t * trigger);
+void crom_trigger_destroy(crom_trigger_t * trigger);
 /* Runs the loop in this thread until it is told to stop (a sequence on its own): its
  * report and one per stage, up to `stage_count`. The loop is used up. */
 crom_status_t crom_loop_run(

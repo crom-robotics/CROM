@@ -507,6 +507,27 @@ step of the others that needs one value from start to end reads it once.
 cycle with each name at a time, and one main cycle. `two_rates.cpp` in `crom_examples` is a
 complete program.
 
+### A stage that also runs when another one asks: triggers
+
+```cpp
+auto news = rt.trigger("news");                  // of a crom::Loop or a crom::Sequence
+rt.add(sensors, crom::Inputs(scan), [&](crom::Cycle &) {
+    if (scan.updated()) {news.raise();}          // only in the step of a stage that declared it
+  }).raises(news);
+rt.add(localizer, ports, step).hz(50.0).on(news).at_most(100.0);
+```
+
+A stage runs by its rate, or in the cycle in which a stage before it raises a trigger it
+listens to (`on`): in the same cycle, in order, with its next cycle by the clock a whole
+period later. Nothing else raises a trigger: a stage that merely runs or publishes triggers
+nobody, and `raise()` outside the step of a stage that declared it (`raises`) throws.
+`at_most(hz)` is the most often the stage runs: a trigger that comes sooner waits for the
+first cycle that is not, and several that wait are one, so a fast sensor never drags a loop
+to its rate. `run` refuses what cannot work: `on` for a trigger no stage before raises, a
+trigger nobody raises or nobody listens to, `on` without a rate of its own, an `at_most`
+below its rate or above the loop's. In `crom trace`, a cycle run for a trigger is marked
+`triggered` and a trigger that waited `deferred`.
+
 ### Activities and loops: threads CROM makes
 
 ```cpp
