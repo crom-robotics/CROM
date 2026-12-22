@@ -1627,3 +1627,27 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }
+
+// Verifies SR-46.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn the_counter_of_a_domain_is_opened_only_if_it_is_there_whole() {
+    let dir = TestDir::new("existing");
+    let base = dir.path().join("gone");
+    // No domain: nothing, and nothing made.
+    assert!(crate::Epoch::open_existing(&base).is_none());
+    assert!(!base.exists());
+    // A counter being made by someone (shorter than whole): not taken.
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join(crate::names::EPOCH), [0u8; 8]).unwrap();
+    assert!(crate::Epoch::open_existing(&base).is_none());
+    // Whole: the same counter as everyone's.
+    std::fs::remove_file(base.join(crate::names::EPOCH)).unwrap();
+    let made = crate::Epoch::open(&base).unwrap();
+    let existing = crate::Epoch::open_existing(&base).unwrap();
+    let before = made.value();
+    existing.bump();
+    assert_eq!(made.value(), before.wrapping_add(1));
+    drop((made, existing));
+    std::fs::remove_dir_all(&base).unwrap();
+}
