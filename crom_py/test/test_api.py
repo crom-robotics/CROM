@@ -2172,11 +2172,13 @@ def test_triggers_that_cannot_work_are_refused(domain):
         s.add(a, nothing)
     assert 'a trigger no stage raises' in said(nobody_raises)
 
-    def no_rate(s):
-        t = s.trigger('news')
-        s.add(a, nothing, raises=[t])
-        s.add(b, nothing, on=[t])
-    assert 'it already runs in every cycle' in said(no_rate)
+    # A stage that already runs in every cycle may listen too: nothing changes for it.
+    every_cycle = crom.Sequence()
+    heard = every_cycle.trigger('news')
+    every_cycle.add(a, nothing, raises=[heard])
+    every_cycle.add(b, nothing, on=[heard])
+    _whole, stages = every_cycle.run(period=0.002, max_cycles=5, handle_signals=False)
+    assert stages[1].steps == 5
 
     def too_often(s):
         t = s.trigger('news')

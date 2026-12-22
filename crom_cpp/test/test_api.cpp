@@ -2796,14 +2796,16 @@ TEST(Triggers, what_cannot_work_is_said_before_anything_runs)
         s.trigger("orphan");
         s.add(a, [](crom::Cycle &) {});
       }).find("a trigger no stage raises"), std::string::npos);
-  // No rate of its own.
-  EXPECT_NE(
-    said(
-      [&](crom::Sequence & s) {
-        auto t = s.trigger("news");
-        s.add(a, [](crom::Cycle &) {}).raises(t);
-        s.add(b, [](crom::Cycle &) {}).on(t);
-      }).find("it already runs in every cycle"), std::string::npos);
+  // A stage that already runs in every cycle may listen too: nothing changes for it.
+  {
+    crom::Sequence every_cycle;
+    auto t = every_cycle.trigger("news");
+    int ran = 0;
+    every_cycle.add(a, [](crom::Cycle &) {}).raises(t);
+    every_cycle.add(b, [&](crom::Cycle &) {++ran;}).on(t);
+    every_cycle.run(every(2ms).max_cycles(5));
+    EXPECT_EQ(ran, 5);
+  }
   // More often than its sequence.
   EXPECT_NE(
     said(

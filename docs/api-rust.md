@@ -456,8 +456,8 @@ says, and their next cycle by the clock is a whole period later. `at_most(hz)` i
 often a stage runs: a trigger that comes sooner waits for the first cycle that is not, and
 several that wait are one. A stage that only runs or publishes raises nothing. `run` refuses
 what cannot work: `on` for a trigger no stage before raises, a trigger nobody raises or
-nobody listens to, `on` without a rate of its own, an `at_most` below its rate or above the
-sequence's. A [`Loop`] has triggers the same way (`loop.trigger("news")`). In `crom trace`
+nobody listens to, an `at_most` below its rate or above the sequence's. A stage that
+already runs in every cycle may listen too: nothing changes for it. A [`Loop`] has triggers the same way (`loop.trigger("news")`). In `crom trace`
 a cycle run for a trigger is marked `triggered`, and a trigger that waited, `deferred`.
 
 A component can have other cycles besides its main ones, each with a name, its rate and its

@@ -3477,12 +3477,8 @@ fn check_triggers(
             }
             listened.push(trigger);
         }
-        if !cycle.on.is_empty() && cycle.schedule.period == period {
-            return wrong(
-                name,
-                "it runs on a trigger but has no rate of its own: it already runs in every cycle".to_string(),
-            );
-        }
+        // A stage that already runs in every cycle may listen too: a trigger changes nothing
+        // for it, and a program need not know which of its stages are slower than their loop.
         if let Some(gap) = cycle.least_gap {
             if cycle.on.is_empty() {
                 return wrong(name, "at_most without a trigger to run on".to_string());

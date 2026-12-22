@@ -163,6 +163,15 @@ fn a_stage_with_its_own_rate_loses_no_cycle_to_the_work_between_cycles() {
 }
 
 #[test]
+fn a_stage_that_runs_in_every_cycle_may_listen_to_a_trigger_and_nothing_changes() {
+    // No rate of its own, or the rate of its sequence: once per cycle, raised or not.
+    let all: Vec<u64> = (1..=40).collect();
+    assert_eq!(a_raises_b_listens(5, 40, &[3, 4, 5, 20], Duration::from_millis(5), None), all);
+    assert_eq!(a_raises_b_listens(5, 40, &[], Duration::from_millis(5), None), all);
+    assert_eq!(a_raises_b_listens(5, 40, &all, Duration::from_millis(5), None), all);
+}
+
+#[test]
 fn a_cycle_run_for_a_trigger_is_one_however_long_the_sequence_runs() {
     // Raised in every cycle for more than a second: one cycle of b, and one mark, in each.
     let all: Vec<u64> = (1..=150).collect();
@@ -536,13 +545,6 @@ fn what_cannot_work_is_said_before_anything_runs() {
         s.add(a, (), |_, ()| Ok(())).unwrap().raises(&t);
     });
     assert_eq!(said, "unheard: a trigger no stage runs on");
-    // Running on a trigger in every cycle already.
-    let said = refusal(|s, a, b| {
-        let t = s.trigger("news");
-        s.add(a, (), |_, ()| Ok(())).unwrap().raises(&t);
-        s.add(b, (), |_, ()| Ok(())).unwrap().on(&t);
-    });
-    assert_eq!(said, "/b: it runs on a trigger but has no rate of its own: it already runs in every cycle");
     // at_most with nothing to limit, slower than its own rate, faster than the sequence.
     let said = refusal(|s, a, _| {
         s.add(a, (), |_, ()| Ok(())).unwrap().every(NEVER).at_most(10.0);

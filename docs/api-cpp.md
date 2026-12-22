@@ -524,8 +524,8 @@ nobody, and `raise()` outside the step of a stage that declared it (`raises`) th
 `at_most(hz)` is the most often the stage runs: a trigger that comes sooner waits for the
 first cycle that is not, and several that wait are one, so a fast sensor never drags a loop
 to its rate. `run` refuses what cannot work: `on` for a trigger no stage before raises, a
-trigger nobody raises or nobody listens to, `on` without a rate of its own, an `at_most`
-below its rate or above the loop's. In `crom trace`, a cycle run for a trigger is marked
+trigger nobody raises or nobody listens to, an `at_most` below its rate or above the
+loop's. A stage that already runs in every cycle may listen too: nothing changes for it. In `crom trace`, a cycle run for a trigger is marked
 `triggered` and a trigger that waited `deferred`.
 
 ### Activities and loops: threads CROM makes
