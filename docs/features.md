@@ -675,6 +675,10 @@ run for a trigger puts the next one by the clock a whole period away. What canno
 said before anything runs (a stage that listens to what nobody before it raises, a trigger
 nobody raises), and `crom trace` marks each cycle run for a trigger (`triggered`) and each
 trigger that had to wait (`deferred`).
+What a program declares about them is in its description (`--crom-describe`: `raises`, `on`
+and `at_most` of each cycle), and `crom check` needs nothing more for its timing: a loop is
+counted with every stage in every one of its cycles, which a stage run for a trigger never
+exceeds.
 
 Several components of a process can share one life cycle: one of them is taken through it
 and runs the code for its transitions, and the others follow. A system made of components

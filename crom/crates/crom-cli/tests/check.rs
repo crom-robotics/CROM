@@ -153,11 +153,14 @@ crom__describe:
       realtime: true
       cpu: 2
       budget: 1500us
+      raises: [news]
     cycles:
       slow:
         rate: 0.5
         start: inactive
         loop: background
+        on: [news, more]
+        at_most: 2.0
         owns: [output /status, shared writer plan]
     inputs:
       /scan:
@@ -212,6 +215,9 @@ fn a_description_is_read_whole() {
                 in_loop: None,
                 owns: vec![],
                 shares: vec![],
+                raises: vec!["news".into()],
+                on: vec![],
+                at_most: None,
                 holds: Default::default(),
                 cpu: Some(2),
                 budget: Some(Duration::from_micros(1500)),
@@ -226,6 +232,8 @@ fn a_description_is_read_whole() {
                 realtime: false,
                 in_loop: Some("background".into()),
                 owns: vec!["output /status".into(), "shared writer plan".into()],
+                on: vec!["news".into(), "more".into()],
+                at_most: Some(MS(500)),
                 ..Cycle::default()
             },
         ]

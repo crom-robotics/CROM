@@ -180,8 +180,12 @@ fn run_program(which: &str) {
             control.step((cmd, speed.reader().unwrap()), never).unwrap();
             let mut sensor = component("sensor");
             let scan = text_out(&mut sensor, "/scan");
+            let filter = component("filter");
             let mut rt = crom::Loop::new("rt", hz(200.0));
-            rt.add(&sensor, scan, never).unwrap().cycle("rt");
+            // A stage that runs on a trigger the one before it may raise (D-144).
+            let news = rt.trigger("news");
+            rt.add(&sensor, scan, never).unwrap().cycle("rt").raises(&news);
+            rt.add(&filter, (), never).unwrap().cycle("rt").hz(50.0).on(&news).at_most(100.0);
             // A guarded state the activity and the loop share (D-98).
             let grid = crom::Guarded::new("grid", 0u8, &[control.owner(), rt.owner()]).unwrap();
             grid.max_hold(std::time::Duration::from_micros(300)).unwrap();
@@ -387,6 +391,12 @@ fn activities_and_loops_say_what_is_their_own() {
     assert_eq!(owns(&["/base", "crom", "cycles", "control", "owns"]), ["output /cmd", "shared reader speed"]);
     assert_eq!(crom::yaml::unquoted(scalar(&y, &["/sensor", "crom", "cycles", "rt", "loop"])), "rt");
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "owns"]), ["output /scan"]);
+    // The triggers of the loop: who may raise them, who runs on them and how often at most.
+    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "raises"]), ["news"]);
+    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "on"]), ["news"]);
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "at_most"]), "100.0", "{text}");
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "rate"]), "50.0", "{text}");
+    assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "on"]).is_none(), "{text}");
     // What they share: the activity by its cycle, the loop by each of its stages.
     assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["grid"]);
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["grid"]);

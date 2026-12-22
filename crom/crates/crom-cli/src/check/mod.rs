@@ -101,6 +101,12 @@ pub struct Cycle {
     pub owns: Vec<String>,
     /// The guarded states it shares with other activities of its program (D-98).
     pub shares: Vec<String>,
+    /// The triggers of its loop or sequence it may raise in its step (D-144).
+    pub raises: Vec<String>,
+    /// The triggers that make it run besides its rate.
+    pub on: Vec<String>,
+    /// The least time between two of its cycles, when it runs on triggers (`at_most`).
+    pub at_most: Option<Duration>,
     /// The most each of them is held, where its code declares it (D-139).
     pub holds: BTreeMap<String, Duration>,
     /// The processor it is tied to.
@@ -184,7 +190,22 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
     let (mut cpu, mut budget) = (None, None);
     let (mut in_loop, mut owns, mut shares) = (None, Vec::new(), Vec::new());
     let mut holds = BTreeMap::new();
+    let (mut raises, mut on, mut at_most) = (Vec::new(), Vec::new(), None);
     for (key, value) in map(node, at, errors) {
+        if key == "raises" || key == "on" {
+            match value {
+                Yaml::List(items) => {
+                    let names = items.iter().map(|i| unquoted(i).into_owned()).collect();
+                    if key == "raises" {
+                        raises = names;
+                    } else {
+                        on = names;
+                    }
+                }
+                _ => errors.push(format!("{at}.{key}: expected a list of triggers, as [news]")),
+            }
+            continue;
+        }
         if key == "owns" {
             match value {
                 Yaml::List(items) => owns = items.iter().map(|i| unquoted(i).into_owned()).collect(),
@@ -217,6 +238,10 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
                 Ok(hz) if hz.is_finite() && hz > 0.0 && hz <= 1e9 => period = Some(Duration::from_secs_f64(1.0 / hz)),
                 _ => errors.push(format!("{at}.rate: '{t}' is not a rate in hertz")),
             },
+            ("at_most", Some(t)) => match t.parse::<f64>() {
+                Ok(hz) if hz.is_finite() && hz > 0.0 && hz <= 1e9 => at_most = Some(Duration::from_secs_f64(1.0 / hz)),
+                _ => errors.push(format!("{at}.at_most: '{t}' is not a rate in hertz")),
+            },
             ("deadline", Some(t)) => match duration(&t) {
                 Ok(d) if !d.is_zero() => deadline = Some(d),
                 _ => errors.push(format!("{at}.deadline: '{t}' is not a duration, as 5ms")),
@@ -246,6 +271,9 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         in_loop,
         owns,
         shares,
+        raises,
+        on,
+        at_most,
         holds,
         cpu,
         budget,

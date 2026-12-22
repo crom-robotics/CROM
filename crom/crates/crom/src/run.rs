@@ -3222,6 +3222,11 @@ impl<'a> Sequence<'a> {
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
+            if stage.cycle().described.is_some() {
+                let names = |triggers: &[crate::Trigger]| triggers.iter().map(|t| t.name().to_string()).collect();
+                let cycle = stage.cycle();
+                crate::describe::triggers(cycle.described, names(&cycle.raises), names(&cycle.on), cycle.least_gap);
+            }
             // A loop of a run (D-87): what `crom ps` and the description say of each stage.
             if let Some(Looped { name, .. }) = looped {
                 stage.cycle().set_role(&format!("loop {name}"));

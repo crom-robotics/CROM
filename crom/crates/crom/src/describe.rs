@@ -96,6 +96,11 @@ struct CycleEntry {
     owns: Vec<String>,
     // The loop it is a stage of.
     in_loop: Option<String>,
+    // The triggers of its sequence (D-144): those it may raise, those it runs on besides its
+    // rate, and the least time between two of its cycles.
+    raises: Vec<String>,
+    on: Vec<String>,
+    at_most: Option<Duration>,
 }
 
 // What an output takes in the store: now, at most, once fixed for real time.
@@ -204,6 +209,9 @@ pub(crate) fn cycle(schedule: Schedule) -> usize {
         led: false,
         owns: Vec::new(),
         in_loop: None,
+        raises: Vec::new(),
+        on: Vec::new(),
+        at_most: None,
     });
     touch(&mut r);
     r.cycles.len() - 1
@@ -254,6 +262,15 @@ pub(crate) fn in_loop(index: Option<usize>, name: &str) {
     let mut r = registry();
     if let Some(c) = r.cycles.get_mut(index) {
         c.in_loop = Some(name.to_string());
+    }
+}
+
+/// The triggers of the cycle `index`, a stage of a sequence (D-144).
+pub(crate) fn triggers(index: Option<usize>, raises: Vec<String>, on: Vec<String>, at_most: Option<Duration>) {
+    let Some(index) = index else { return };
+    let mut r = registry();
+    if let Some(c) = r.cycles.get_mut(index) {
+        (c.raises, c.on, c.at_most) = (raises, on, at_most);
     }
 }
 
@@ -502,6 +519,15 @@ fn text(r: &Registry) -> String {
             }
             if let Some(name) = &c.in_loop {
                 let _ = writeln!(out, "{indent}loop: {}", crate::param_file::quoted(name));
+            }
+            for (key, names) in [("raises", &c.raises), ("on", &c.on)] {
+                if !names.is_empty() {
+                    let quoted: Vec<String> = names.iter().map(|n| crate::param_file::quoted(n)).collect();
+                    let _ = writeln!(out, "{indent}{key}: [{}]", quoted.join(", "));
+                }
+            }
+            if let Some(gap) = c.at_most {
+                let _ = writeln!(out, "{indent}at_most: {}", rate_text(gap));
             }
             if !c.owns.is_empty() {
                 let owned: Vec<String> = c.owns.iter().map(|o| crate::param_file::quoted(o)).collect();
