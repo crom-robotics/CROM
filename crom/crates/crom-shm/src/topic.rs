@@ -135,9 +135,9 @@ impl std::fmt::Debug for Epoch {
 }
 
 impl Epoch {
-    /// Opens the counter of `base`, creating it (and the directory) if missing.
+    /// Opens the counter of `base`, creating it if missing; never the directory: a domain
+    /// that was removed fails with `NotFound` and is not made again (D-142).
     pub fn open(base: &Path) -> Result<Self> {
-        std::fs::create_dir_all(base).map_err(Error::Io)?;
         let path = base.join(EPOCH_FILE);
         // Never truncated: the counter belongs to everyone already using the directory.
         let file = OpenOptions::new()
@@ -155,17 +155,6 @@ impl Epoch {
             crate::map::reserve(&file, EPOCH_SIZE as u64).map_err(Error::Io)?;
         }
         Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)? })
-    }
-
-    /// Opens the counter of `base` only if it is there, whole: `None` for a domain that is
-    /// gone. For whoever only tells of a change while leaving, which must not make the
-    /// directory again (a test or a tool may have removed it).
-    pub fn open_existing(base: &Path) -> Option<Self> {
-        let file = OpenOptions::new().read(true).write(true).open(base.join(EPOCH_FILE)).ok()?;
-        if file.metadata().ok()?.len() < EPOCH_SIZE as u64 {
-            return None;
-        }
-        Some(Self { map: Map::new(&file, EPOCH_SIZE, true).ok()? })
     }
 
     fn word(&self) -> &AtomicU32 {

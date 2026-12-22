@@ -40,6 +40,7 @@ could not be read any more would change its name, not its version.
 | Format | Version | Kept for the tests |
 |---|---|---|
 | Black box on disk (`CRBX` records) | 1 | `crom/tests/formats/blackbox/v1.crombox` |
+| Who did what on disk (`audit.kept` or `$XDG_STATE_HOME/crom/audit`): the black box's records, the fields of an entry separated by `\x1f` | 1 | `crom/tests/audit.rs` |
 | Seal (`crom__sealed`) | 1 | `crom/tests/formats/seal/v1.yaml` |
 | Description (`crom__describe`) | 1 | `crom-cli/tests/formats/describe/v1.yaml` |
 | Recordings | MCAP, profile `ros2` | the standard: read by `ros2 bag` too |
@@ -74,7 +75,7 @@ journals of escaped lines without a header, of which the last ones are kept.
 
 The mailbox of the daemon (`.cromd.mailbox`) carries what the tools and the programs ask
 of `cromd`, and what one `cromd` asks of another: `ports`, `pictures`, `trace`, `remap`,
-`reset`, `modes` and `mode`. It is internal to one installation, not an interface: a
+`reset`, `modes`, `mode` and `audit`. It is internal to one installation, not an interface: a
 program asks through the API that wraps it (`crom::remote`, the modes, the view of the
 system, and their C functions). Each request starts with its version (`v1`); a `cromd` that
 gets another one, or none, answers why it cannot read it (a `crom` and a `cromd` of

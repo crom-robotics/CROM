@@ -310,10 +310,11 @@ pub struct EndpointFile {
 }
 
 impl EndpointFile {
-    /// Writes the record into `dir` (created if missing). The file appears complete or not at all.
+    /// Writes the record into `dir` (created if missing, never its parents: D-142). The file
+    /// appears complete or not at all.
     pub fn publish(dir: &Path, record: &EndpointRecord) -> io::Result<Self> {
         record.validate().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        std::fs::create_dir_all(dir)?;
+        crom_shm::files::subdir(dir)?;
         let n = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let stem = format!("{}-{}", std::process::id(), n);
         let path = dir.join(format!("{stem}.{EXTENSION}"));
@@ -614,6 +615,10 @@ mod tests {
         let root = temp_dir("lifecycle");
         let dir = root.join("nested/endpoints");
         assert!(scan(&dir).unwrap().is_empty(), "a missing directory is empty");
+        // Made, but never its parents: a domain that is gone is not made again (D-142).
+        assert!(EndpointFile::publish(&dir, &record()).is_err());
+        assert!(!root.exists());
+        std::fs::create_dir_all(root.join("nested")).unwrap();
 
         let a = EndpointFile::publish(&dir, &record()).unwrap();
         let b = EndpointFile::publish(&dir, &subscription()).unwrap();

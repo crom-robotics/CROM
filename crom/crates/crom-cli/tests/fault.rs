@@ -36,8 +36,11 @@ impl Dir {
         Dir(d)
     }
 
+    // The domain, as a running system has it.
     fn domain(&self) -> Domain {
-        Domain::with_dir(5, &self.0).unwrap()
+        let d = Domain::with_dir(5, &self.0).unwrap();
+        d.ensure_private().unwrap();
+        d
     }
 }
 

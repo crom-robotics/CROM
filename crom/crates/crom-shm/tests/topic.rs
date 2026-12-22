@@ -143,9 +143,13 @@ fn the_epoch_moves_when_slots_come_and_go() {
 }
 
 #[test]
-fn opening_the_epoch_creates_the_directory() {
+fn opening_the_epoch_makes_its_file_and_never_its_directory() {
     let dir = TestDir::new("epochdir");
     let nested = dir.path().join("deeper/still");
+    // A domain that is not there is not made (D-142).
+    assert!(Epoch::open(&nested).is_err());
+    assert!(!dir.path().join("deeper").exists());
+    std::fs::create_dir_all(&nested).unwrap();
     let epoch = Epoch::open(&nested).unwrap();
     assert_eq!(epoch.value(), 0);
     epoch.bump();

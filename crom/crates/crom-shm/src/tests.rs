@@ -1628,26 +1628,37 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     );
 }
 
-// Verifies SR-46.
+// D-142: whoever is still in a domain that was removed does not make it again.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
-fn the_counter_of_a_domain_is_opened_only_if_it_is_there_whole() {
-    let dir = TestDir::new("existing");
+fn the_files_of_a_removed_domain_are_not_made_again() {
+    let dir = TestDir::new("removed");
     let base = dir.path().join("gone");
-    // No domain: nothing, and nothing made.
-    assert!(crate::Epoch::open_existing(&base).is_none());
-    assert!(!base.exists());
-    // A counter being made by someone (shorter than whole): not taken.
+    let not_found =
+        |r: crate::Result<()>| matches!(r, Err(crate::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound);
+    assert!(not_found(crate::Epoch::open(&base).map(drop)));
+    assert!(not_found(crate::blackbox::BoxRing::open(&base, 0).map(drop)));
+    assert!(not_found(crate::ClockReader::open(&base).map(drop)));
+    assert!(not_found(crate::faults::write(&base, "x")));
+    assert!(not_found(crate::faults::read(&base).map(drop)));
+    assert!(not_found(crate::control::Control::create(&base.join("control"), "n").map(drop)));
+    assert!(not_found(crate::StatusWriter::create(&base.join("status"), "n").map(drop)));
+    assert!(not_found(crate::TraceWriter::create(&base.join("trace"), "n", 8).map(drop)));
+    assert!(!base.exists(), "nothing of it made again");
+    // A domain that is there: its files, and the directories of its pages, are made.
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join(crate::names::EPOCH), [0u8; 8]).unwrap();
-    assert!(crate::Epoch::open_existing(&base).is_none());
-    // Whole: the same counter as everyone's.
-    std::fs::remove_file(base.join(crate::names::EPOCH)).unwrap();
     let made = crate::Epoch::open(&base).unwrap();
-    let existing = crate::Epoch::open_existing(&base).unwrap();
+    let again = crate::Epoch::open(&base).unwrap();
     let before = made.value();
-    existing.bump();
-    assert_eq!(made.value(), before.wrapping_add(1));
-    drop((made, existing));
+    again.bump();
+    assert_eq!(made.value(), before.wrapping_add(1), "the same counter as everyone's");
+    crate::files::subdir(&base.join("pages")).unwrap();
+    crate::files::subdir(&base.join("pages")).unwrap();
+    assert!(base.join("pages").is_dir());
+    // A file where the directory goes is not taken for it.
+    std::fs::write(base.join("plain"), "x").unwrap();
+    assert!(crate::files::subdir(&base.join("plain")).is_ok(), "already there, of whatever kind");
+    assert!(crate::files::subdir(&base.join("plain/inside")).is_err());
+    drop((made, again));
     std::fs::remove_dir_all(&base).unwrap();
 }

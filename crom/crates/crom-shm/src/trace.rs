@@ -26,7 +26,7 @@ use crate::map::Map;
 use crate::proc;
 use std::cell::{Cell, RefCell};
 use std::fs::OpenOptions;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
@@ -105,7 +105,7 @@ impl TraceWriter {
         if owner.is_empty() || owner.len() > MAX_TRACE_OWNER || !(2..=MAX_CAPACITY).contains(&capacity) {
             return Err(Error::InvalidName);
         }
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(Error::Io)?;
+        crate::files::subdir(dir).map_err(Error::Io)?;
         let pid = proc::own_pid();
         let path = dir.join(format!("{pid}-{}.{EXTENSION}", NEXT.fetch_add(1, SeqCst)));
         // What a process with our pid left behind long ago is not ours.

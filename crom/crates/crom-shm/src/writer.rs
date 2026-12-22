@@ -644,7 +644,7 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    if let Some(epoch) = Epoch::open_existing(paths.base()) {
+    if let Ok(epoch) = Epoch::open(paths.base()) {
         epoch.bump();
     }
     Ok(true)

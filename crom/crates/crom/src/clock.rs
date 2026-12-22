@@ -210,6 +210,8 @@ fn restart_asked(domain: &Domain) -> Result<Restarted, Error> {
             });
         }
     }
+    // Whoever starts the clock again takes part in the domain: it is made if missing (D-142).
+    domain.ensure_private()?;
     let base = domain.shm_dir();
     let before = ClockReader::open(base).map_err(Error::Shm)?.state();
     match ClockWriter::claim(base, ClockSource::System, crom_shm::system_now_ns(), 1.0).map_err(Error::Shm)? {
@@ -246,6 +248,8 @@ impl ClockDriver {
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
+        // The source of time takes part in the domain: it is made if missing (D-142).
+        domain.ensure_private()?;
         Ok(ClockWriter::claim(domain.shm_dir(), source, now.nanoseconds(), pace).map_err(Error::Shm)?.map(ClockDriver))
     }
 
@@ -301,6 +305,7 @@ impl Lockstep {
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
+        domain.ensure_private()?;
         let Some(driver) =
             ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now.nanoseconds()).map_err(Error::Shm)?
         else {

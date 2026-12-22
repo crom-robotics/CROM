@@ -158,6 +158,16 @@ pub fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)
 }
 
+/// Makes directory `dir` of a domain, private, if it is not there; never its parents: a
+/// domain that was removed is not made again by whoever was still in it (D-142).
+pub fn subdir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Takes away from `dir` the temporary files of processes that died writing them: how many.
 pub fn sweep_partials(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };

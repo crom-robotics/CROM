@@ -92,7 +92,8 @@ fn clean(text: &str) -> String {
 
 /// Writes an entry in the ring of `domain`: `op` on `target` (`detail`), with its `result`,
 /// asked by `by`, on behalf of this program's actor. Never fails what it audits: a ring
-/// that cannot be written is said nowhere (the operation itself said what it did).
+/// that cannot be written is said nowhere (the operation itself said what it did), and a
+/// domain that is not there is not made for it (D-142).
 pub fn note(domain: &Domain, op: &str, target: &str, detail: &str, result: &str, by: &str) {
     note_for(domain, op, target, detail, result, by, actor().as_deref());
 }
@@ -121,7 +122,7 @@ pub fn note_for(domain: &Domain, op: &str, target: &str, detail: &str, result: &
 /// tests do) keeps it in that directory, and it goes with it.
 pub fn dir(domain: &Domain) -> std::path::PathBuf {
     if !domain.in_default_dir() {
-        return domain.shm_dir().join("audit.kept");
+        return domain.audit_kept();
     }
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)

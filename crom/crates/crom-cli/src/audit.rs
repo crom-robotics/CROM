@@ -16,7 +16,7 @@
 
 use crate::json::Value;
 use crom::audit::Entry;
-use crom_core::domain::Domain;
+use crom::Domain;
 use std::time::Duration;
 
 /// What `crom audit` asks.

@@ -61,6 +61,10 @@ fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
 fn an_entry_says_what_on_what_how_who_and_for_whom_and_the_ring_comes_round() {
     let t = TestDomain::new();
     let domain = t.domain();
+    // No domain yet: a note makes nothing.
+    crom::audit::note(&domain, "remap", "/x", "", "made", "nobody");
+    assert!(!t.0.exists());
+    domain.ensure_private().unwrap();
     // Nothing done: nothing to read, and reading makes no ring.
     assert!(crom::audit::entries(&domain).is_empty());
     assert!(!t.0.join("audit").exists());

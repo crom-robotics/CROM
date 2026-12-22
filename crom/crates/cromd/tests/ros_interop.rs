@@ -68,7 +68,7 @@ fn ros_executable(package: &str, name: &str) -> PathBuf {
 struct World {
     endpoint: String,
     dir: PathBuf,
-    gateway: Gateway,
+    gateway: Option<Gateway>,
     _router: Proc,
 }
 
@@ -98,7 +98,11 @@ impl World {
         let mut config = GatewayConfig::new(Domain::with_dir(DOMAIN, &dir).unwrap(), Config::ros_peer(&endpoint));
         config.scan_period = Duration::from_millis(20);
         let gateway = Gateway::start(config).expect("gateway connected to the test router");
-        World { endpoint, dir, gateway, _router: router }
+        World { endpoint, dir, gateway: Some(gateway), _router: router }
+    }
+
+    fn gateway(&self) -> &Gateway {
+        self.gateway.as_ref().expect("running")
     }
 
     // A CROM component of this world, using the message definitions ROS installed.
@@ -154,6 +158,8 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // The daemon stops first, then its domain goes.
+        self.gateway.take();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -207,7 +213,7 @@ fn a_crom_talker_is_heard_by_a_ros_listener() {
         chatter.set(&ExampleString::new(format!("unheard {n}"))).unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(world.gateway.stats().forwarded_out, 0, "forwarding must be lazy");
+    assert_eq!(world.gateway().stats().forwarded_out, 0, "forwarding must be lazy");
 
     let (_listener, heard) = world.node("demo_nodes_cpp", "listener");
     let deadline = Instant::now() + TIMEOUT;
@@ -234,7 +240,7 @@ fn a_crom_talker_is_heard_by_a_ros_listener() {
     );
     let info = world.cli(&["topic", "info", "/chatter", "-v", "--no-daemon"]);
     assert!(info.contains("Node name: crom_talker") && info.contains("Publisher count: 1"), "{info}");
-    assert_eq!(world.gateway.stats().errors, 0);
+    assert_eq!(world.gateway().stats().errors, 0);
 }
 
 #[test]
@@ -285,7 +291,7 @@ fn a_ros_talker_is_read_by_a_crom_listener() {
     // ROS sees the CROM reader as a subscription of an ordinary node.
     let info = world.cli(&["topic", "info", "/chatter", "-v", "--no-daemon"]);
     assert!(info.contains("Node name: crom_listener") && info.contains("Subscription count: 1"), "{info}");
-    let stats = world.gateway.stats();
+    let stats = world.gateway().stats();
     assert!(stats.forwarded_in >= 3 && stats.errors == 0, "{stats:?}");
 }
 
@@ -380,7 +386,7 @@ fn crom_and_ros_writers_share_a_topic() {
     for node in ["crom_talker_a", "crom_talker_b", "crom_listener"] {
         assert!(info.contains(&format!("Node name: {node}")), "{info}");
     }
-    assert_eq!(world.gateway.stats().errors, 0);
+    assert_eq!(world.gateway().stats().errors, 0);
 }
 
 #[test]
@@ -427,7 +433,7 @@ fn a_signed_crom_topic_is_heard_by_a_ros_listener() {
         }
     }
     assert!(seen.windows(2).all(|w| w[1] == w[0] + 1), "messages lost or reordered: {seen:?}");
-    let stats = world.gateway.stats();
+    let stats = world.gateway().stats();
     assert!(stats.forwarded_out >= 5 && stats.refused_out == 0 && stats.errors == 0, "{stats:?}");
 }
 

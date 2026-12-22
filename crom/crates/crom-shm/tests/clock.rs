@@ -30,6 +30,8 @@ impl Dir {
             N.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+        // The domain is there: its clock is opened in it, never makes it (D-142).
+        std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
     }
 }

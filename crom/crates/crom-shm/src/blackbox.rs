@@ -72,8 +72,8 @@ impl BoxRing {
 
     /// A ring of the same kind in another file of the domain: the audit of who did what
     /// (D-140) is one.
+    /// Never makes the directory of the domain (D-142).
     pub fn open_named(base: &Path, file: &str, bytes: usize) -> Result<BoxRing> {
-        std::fs::create_dir_all(base).map_err(Error::Io)?;
         let path = base.join(file);
         let file = OpenOptions::new()
             .read(true)

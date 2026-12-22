@@ -1237,6 +1237,7 @@ fn a_clock_with_another_source_is_not_taken_over() {
     let dir = PathBuf::from(format!("/dev/shm/cromd-test-{}-clock-taken", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
+    domain.ensure_private().unwrap();
     // A recording is being played with its clock.
     let player = ClockWriter::claim(&dir, ClockSource::Replay, 5_000, 1.0).unwrap().unwrap();
     // The port is free when we ask, but another test may take it before the gateway listens

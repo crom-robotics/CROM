@@ -196,7 +196,12 @@ pub fn parse(text: &str) -> Vec<Fault> {
 
 /// The faults declared in `domain` now (for `crom fault list`).
 pub fn declared(domain: &Domain) -> Result<Vec<Fault>, String> {
-    crom_shm::faults::read(domain.shm_dir()).map(|t| parse(&t)).map_err(|e| e.to_string())
+    match crom_shm::faults::read(domain.shm_dir()) {
+        Ok(text) => Ok(parse(&text)),
+        // No domain: no faults, and nothing made (D-142).
+        Err(crom_shm::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Declares `faults` in `domain`, all of them (those there before go).
@@ -214,6 +219,8 @@ fn declare_asked(domain: &Domain, faults: &[Fault]) -> Result<(), String> {
         w.line(&f.fields());
     }
     let text = w.finish();
+    // Whoever declares faults takes part in the domain: it is made if missing (D-142).
+    domain.ensure_private().map_err(|e| e.to_string())?;
     crom_shm::faults::write(domain.shm_dir(), &text).map_err(|e| e.to_string())
 }
 

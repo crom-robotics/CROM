@@ -35,8 +35,8 @@ const TEXT: usize = 64;
 /// The most text the page holds.
 pub const FAULTS_CAPACITY: usize = SIZE - TEXT;
 
+// Never makes the directory of the domain (D-142).
 fn open(base: &Path, writable: bool) -> Result<Map> {
-    std::fs::create_dir_all(base).map_err(Error::Io)?;
     let path = base.join(FAULTS_FILE);
     // Never truncated: readers may have it open. A page of zeroes says no faults.
     let file = OpenOptions::new()
@@ -97,7 +97,6 @@ pub fn write(base: &Path, text: &str) -> Result<()> {
             text.len()
         ))));
     }
-    std::fs::create_dir_all(base).map_err(Error::Io)?;
     // One writer at a time; another `crom fault` writing now takes a moment.
     let lock = base.join(FAULTS_LOCK);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);

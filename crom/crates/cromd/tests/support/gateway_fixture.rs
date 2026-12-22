@@ -56,17 +56,23 @@ fn interfaces() -> MemorySource {
 
 // A share directory with the types with a header, made once.
 // Written once for every test of the process: a gateway reading a definition while
-// another test rewrites it would find it empty.
+// another test rewrites it would find it empty. One for each content, shared by every run:
+// a directory for each process stayed behind (no test can remove what all of them use).
 fn share_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cromd-test-share-{}", std::process::id()));
+        let content = HEADER_TYPES
+            .iter()
+            .flat_map(|(n, t)| n.bytes().chain(t.bytes()))
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        let dir = std::env::temp_dir().join(format!("cromd-test-share-{}-{content:016x}", crom_core::domain::own_uid()));
         for (name, text) in HEADER_TYPES {
             let mut parts = name.split('/');
             let (package, kind, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
             let at = dir.join(package).join(kind);
             std::fs::create_dir_all(&at).unwrap();
-            let tmp = at.join(format!("{file}.{kind}.tmp"));
+            // Another run may write the same file now: each with its own temporary.
+            let tmp = at.join(format!("{file}.{kind}.{}.tmp", std::process::id()));
             std::fs::write(&tmp, text).unwrap();
             std::fs::rename(&tmp, at.join(format!("{file}.{kind}"))).unwrap();
         }

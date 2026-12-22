@@ -61,11 +61,13 @@ fn interfaces() -> MemorySource {
 struct Machine {
     dir: PathBuf,
     domain: Domain,
-    _gateway: Gateway,
+    gateway: Option<Gateway>,
 }
 
 impl Drop for Machine {
     fn drop(&mut self) {
+        // The daemon stops first, then its domain goes.
+        self.gateway.take();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -100,8 +102,8 @@ fn machines_and_endpoint() -> (Machine, Machine, String) {
     config.scan_period = Duration::from_millis(10);
     config.host = Some("robot-b".into());
     let gateway_b = Gateway::start(config).expect("gateway b");
-    let a = Machine { domain: Domain::with_dir(DOMAIN, &dir_a).unwrap(), dir: dir_a, _gateway: gateway_a };
-    let b = Machine { domain: Domain::with_dir(DOMAIN, &dir_b).unwrap(), dir: dir_b, _gateway: gateway_b };
+    let a = Machine { domain: Domain::with_dir(DOMAIN, &dir_a).unwrap(), dir: dir_a, gateway: Some(gateway_a) };
+    let b = Machine { domain: Domain::with_dir(DOMAIN, &dir_b).unwrap(), dir: dir_b, gateway: Some(gateway_b) };
     (a, b, endpoint)
 }
 
@@ -175,7 +177,7 @@ fn a_machine_that_leaves_is_told_silent_and_not_when_it_comes_back() {
     config.scan_period = Duration::from_millis(10);
     config.host = Some("robot-b".into());
     let gateway = Gateway::start(config).expect("gateway b again");
-    let _b = Machine { domain: Domain::with_dir(DOMAIN, &dir_b).unwrap(), dir: dir_b, _gateway: gateway };
+    let _b = Machine { domain: Domain::with_dir(DOMAIN, &dir_b).unwrap(), dir: dir_b, gateway: Some(gateway) };
     let told = told_until(&a, |t| t.silent.is_empty() && t.pictures.iter().any(|p| p.host == "robot-b"));
     assert!(told.silent.is_empty(), "{:?}", told.silent);
     assert!(told.pictures.iter().any(|p| p.host == "robot-b"));

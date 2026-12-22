@@ -237,6 +237,9 @@ impl Domain {
         blackbox_settings: ".blackbox", Owner::Tools, Class::Table;
         /// Where the black box keeps what it saves.
         blackbox_where: "blackbox.where", Owner::Daemon, Class::State;
+        /// The record of who did what kept on disk, for a domain in a directory of its own
+        /// (D-140); one in its default directory keeps it in `$XDG_STATE_HOME`.
+        audit_kept: "audit.kept", Owner::Daemon, Class::Dir;
         /// The seal of the domain (D-102).
         sealed_file: "sealed.yaml", Owner::Tools, Class::Table;
         /// What the seal refused.

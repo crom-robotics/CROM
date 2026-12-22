@@ -41,9 +41,12 @@ impl Keeper {
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         let ring = Arc::new(ring);
         let dir = crom::audit::dir(domain);
-        {
+        if domain.in_default_dir() {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        } else {
+            // Inside the domain: never made again once removed (D-142).
+            crom_shm::files::subdir(&dir)?;
         }
         let mut pieces = Pieces::open(&dir, PIECE)?;
         let stop = Arc::new(AtomicBool::new(false));

@@ -280,8 +280,8 @@ pub(crate) struct Pieces {
 }
 
 impl Pieces {
+    // `dir` is made by whoever keeps the pieces, as it must be (D-142).
     pub(crate) fn open(dir: &Path, each: u64) -> std::io::Result<Pieces> {
-        std::fs::create_dir_all(dir)?;
         let last = disk::pieces(dir).last().and_then(|p| {
             let n = p.file_name()?.to_str()?.strip_prefix("box-")?.strip_suffix(".crombox")?.parse().ok()?;
             Some((n, std::fs::metadata(p).ok()?.len()))
@@ -370,6 +370,8 @@ mod tests {
     fn pieces_rotate_and_the_oldest_go() {
         let dir = std::env::temp_dir().join(format!("crom-pieces-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(Pieces::open(&dir, 1000).is_err(), "its directory is not made here");
+        std::fs::create_dir_all(&dir).unwrap();
         let mut p = Pieces::open(&dir, 1000).unwrap();
         for n in 0..100 {
             p.push(&record(n));

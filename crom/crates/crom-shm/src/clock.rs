@@ -182,8 +182,8 @@ pub fn signed_ns_of(d: std::time::Duration) -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
 
+// Never makes the directory of the domain (D-142).
 fn open(base: &Path, writable: bool) -> Result<Map> {
-    std::fs::create_dir_all(base).map_err(Error::Io)?;
     let path = base.join(CLOCK_FILE);
     // Never truncated: the page belongs to everyone already using the directory. A page
     // of zeroes is a clock that nobody drives.
@@ -281,7 +281,7 @@ impl std::fmt::Debug for ClockReader {
 }
 
 impl ClockReader {
-    /// Opens the clock of `base`, creating it (and the directory) if missing.
+    /// Opens the clock of `base`, creating it if missing (never the directory: D-142).
     pub fn open(base: &Path) -> Result<Self> {
         Ok(ClockReader { map: open(base, false)?, lock: lock_path(base) })
     }

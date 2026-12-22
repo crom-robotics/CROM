@@ -69,7 +69,7 @@ pub fn find_program() -> Option<PathBuf> {
 /// told. The one way every tool and component rings it (D-118).
 pub fn tell(domain: &Domain) {
     // A domain that is gone is not made again to be told.
-    if let Some(bell) = crom_shm::Epoch::open_existing(domain.shm_dir()) {
+    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
         bell.ring_daemon();
     }
 }

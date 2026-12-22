@@ -78,6 +78,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let d = Domain::with_dir(0, &dir).unwrap();
         assert_eq!(of(&d), Users::default());
+        d.ensure_private().unwrap();
         assert!(!of(&d).any());
         let dead = EndpointFile::publish(&d.endpoints_dir(), &record(4_194_305)).unwrap();
         assert!(!of(&d).any(), "a record of a dead process is nobody");
