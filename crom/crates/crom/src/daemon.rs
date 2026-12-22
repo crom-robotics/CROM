@@ -68,7 +68,8 @@ pub fn find_program() -> Option<PathBuf> {
 /// Tells the daemon of `domain` that something it looks at changed (D-96): it sleeps until
 /// told. The one way every tool and component rings it (D-118).
 pub fn tell(domain: &Domain) {
-    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
+    // A domain that is gone is not made again to be told.
+    if let Some(bell) = crom_shm::Epoch::open_existing(domain.shm_dir()) {
         bell.ring_daemon();
     }
 }

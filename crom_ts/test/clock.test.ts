@@ -14,11 +14,14 @@
 
 // The clock of the domain from outside (D-125), without a daemon.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { clock, Component, CromError, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-clock-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '51';
 process.env['CROM_AUTOSTART'] = '0';

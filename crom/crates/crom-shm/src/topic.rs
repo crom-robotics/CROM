@@ -157,6 +157,17 @@ impl Epoch {
         Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)? })
     }
 
+    /// Opens the counter of `base` only if it is there, whole: `None` for a domain that is
+    /// gone. For whoever only tells of a change while leaving, which must not make the
+    /// directory again (a test or a tool may have removed it).
+    pub fn open_existing(base: &Path) -> Option<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(base.join(EPOCH_FILE)).ok()?;
+        if file.metadata().ok()?.len() < EPOCH_SIZE as u64 {
+            return None;
+        }
+        Some(Self { map: Map::new(&file, EPOCH_SIZE, true).ok()? })
+    }
+
     fn word(&self) -> &AtomicU32 {
         self.map.word32(0)
     }

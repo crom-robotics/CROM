@@ -204,7 +204,7 @@ impl Lifeline {
     pub fn mark_dead(&self) {
         if self.page.w32(OFF_DEAD).swap(1, SeqCst) == 0 {
             let base = self.path.parent().and_then(Path::parent);
-            if let Some(epoch) = base.and_then(|b| crate::Epoch::open(b).ok()) {
+            if let Some(epoch) = base.and_then(crate::Epoch::open_existing) {
                 epoch.ring_daemon();
             }
         }

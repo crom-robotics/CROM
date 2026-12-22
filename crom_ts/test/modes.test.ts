@@ -15,11 +15,14 @@
 
 // Modes from Node (D-120) without a daemon: asking never waits and says why it cannot.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { Component, CromError, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-modes-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '50';
 process.env['CROM_AUTOSTART'] = '0';

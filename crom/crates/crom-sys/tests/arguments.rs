@@ -52,6 +52,8 @@ fn a_component_takes_its_parameters_from_the_arguments_it_is_given() {
     let _ = std::fs::remove_dir_all(&dir);
     std::env::set_var("CROM_SHM_DIR", &dir);
     std::env::set_var("ROS_DOMAIN_ID", "6");
+    // A domain of the environment starts its daemon, which would outlive the test.
+    std::env::set_var("CROM_AUTOSTART", "0");
 
     let create = |name: &str, arguments: &[&str]| {
         let texts: Vec<CString> = arguments.iter().map(|a| c(a)).collect();

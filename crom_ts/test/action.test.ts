@@ -16,11 +16,14 @@
 // Actions from Node (D-120): a server pursues goals in its step; a client follows one in
 // its step or asks and hears the news in the thread of Node.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { Component, CromError, Status, type Message } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-act-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '47';
 process.env['CROM_AUTOSTART'] = '0';

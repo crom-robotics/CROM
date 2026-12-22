@@ -2283,6 +2283,8 @@ TEST(Param, a_component_takes_them_from_the_arguments_it_is_given)
   Domain domain;
   setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
   setenv("ROS_DOMAIN_ID", "6", 1);
+  // A domain of the environment starts its daemon, which would outlive the test.
+  setenv("CROM_AUTOSTART", "0", 1);
   crom::Component fast("fast", "/", {"prog", "--ros-args", "-p", "max_speed:=2.5"});
   crom::Component slow("slow", "/", {"prog", "--ros-args", "-p", "max_speed:=0.25", "-p", "fast:label:=x"});
   crom::Component bare("bare", "/", std::vector<std::string>{});
@@ -2303,6 +2305,7 @@ TEST(Param, a_component_takes_them_from_the_arguments_it_is_given)
     crom::Error);
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
+  unsetenv("CROM_AUTOSTART");
 }
 
 TEST(Param, what_was_declared_is_what_is_admitted)

@@ -16,11 +16,14 @@
 // Parameters from Node (D-120): declared with a default that fixes the type, read when
 // the component wants, changed from inside or outside and checked against what was declared.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { Component, CromError, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-param-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '48';
 process.env['CROM_AUTOSTART'] = '0';

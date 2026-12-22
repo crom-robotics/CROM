@@ -15,11 +15,14 @@
 // Runs without a component (D-124): of the component of the process, its main run driving
 // the life cycle and its activities following it. A file of its own: a process has one.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { CromError, now, run, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-process-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '48';
 process.env['CROM_AUTOSTART'] = '0';

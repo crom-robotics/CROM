@@ -15,12 +15,15 @@
 // Components, topics and cycles from Node (D-120): the steps run in the thread of Node,
 // a thread of the core runs each cycle, and two runs go on at once.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { spawn } from 'node:child_process';
 import { Component, CromError, Status, message } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-test-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '44';
 process.env['CROM_AUTOSTART'] = '0';

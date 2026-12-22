@@ -27,6 +27,9 @@ import pytest
 String = crom.message('std_msgs/msg/String')
 Image = crom.message('sensor_msgs/msg/Image')
 _counter = itertools.count()
+# A component of a domain of the environment starts its daemon, which would outlive the
+# tests and make their directories again: these tests start it themselves where they need it.
+os.environ.setdefault('CROM_AUTOSTART', '0')
 
 
 class Domain:

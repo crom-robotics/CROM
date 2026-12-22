@@ -15,11 +15,14 @@
 // Other components seen and asked (D-123) from TypeScript: what `crom ps` and `crom top`
 // read, and requests that never wait, followed or waited for away from Node's thread.
 
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { Component, CromError, Status, systemView, systemWatch } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-observe-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '46';
 process.env['CROM_AUTOSTART'] = '0';
