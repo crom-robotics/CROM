@@ -115,6 +115,8 @@ struct Registry {
     valid_fors: BTreeMap<(String, String), Duration>,
     // The guarded states of the process and who shares each (D-98).
     guarded: BTreeMap<String, Vec<crate::activity::Described>>,
+    // The most each guarded state is held, where declared (D-139).
+    holds: BTreeMap<String, Duration>,
     changed: Option<Instant>,
     // A cycle started; the thread that writes the description is there.
     started: bool,
@@ -284,6 +286,13 @@ pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
 pub(crate) fn guarded(name: &str, users: Vec<crate::activity::Described>) {
     let mut r = registry();
     r.guarded.insert(name.to_string(), users);
+    touch(&mut r);
+}
+
+/// The most a guarded state is held, declared.
+pub(crate) fn guarded_hold(name: &str, most: Duration) {
+    let mut r = registry();
+    r.holds.insert(name.to_string(), most);
     touch(&mut r);
 }
 
@@ -501,6 +510,13 @@ fn text(r: &Registry) -> String {
             let shared = shares(index, c);
             if !shared.is_empty() {
                 let _ = writeln!(out, "{indent}shares: [{}]", shared.join(", "));
+                let holds: Vec<String> = shared
+                    .iter()
+                    .filter_map(|name| r.holds.get(name).map(|d| format!("{name}: {}", duration_text(*d))))
+                    .collect();
+                if !holds.is_empty() {
+                    let _ = writeln!(out, "{indent}holds: {{{}}}", holds.join(", "));
+                }
             }
         };
         if let Some(&main) = cycles.iter().find(|(_, c)| c.name.is_none()) {

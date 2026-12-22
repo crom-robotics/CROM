@@ -285,3 +285,9 @@ FM-46:
   effect: "The library works on freed or shared memory: undefined."
   detection: "Not detectable by the library: the contract of the header, kept by the bindings."
   hazards: [H-5]
+FM-47:
+  module: "crom/guarded"
+  failure: "A section of a guarded state lasts longer than the blocking that crom check counted on for the activities of more priority that share it."
+  effect: "The response times crom check gave are optimistic: a deadline it called met may be missed."
+  detection: "The most a section lasts is declared (max_hold, or sections: in the file); a longer one is counted and said by the cycle of its step."
+  hazards: [UCA-8]

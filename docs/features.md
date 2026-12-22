@@ -770,7 +770,9 @@ crom check: 4 components in 5 processes (not described: camera)
   bounded.
 - Guarded states: one shared by a real-time activity and one that is not (the real-time one
   waits as long as the other holds it), or by real-time ones with deadlines ten times apart,
-  is a warning.
+  is a warning. The most each is held (`max_hold`, or `sections:` in the file) is the
+  blocking of the response times; without it, the activities that wait for it are not
+  guaranteed.
 
 ```yaml
 external: [/image_raw]               # written outside the system (a ROS 2 driver)

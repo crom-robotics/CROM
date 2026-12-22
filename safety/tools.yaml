@@ -464,3 +464,21 @@ CK-71:
   finding: error
   text: "A system that does not fit together is not sealed, and with rigor declared what crom check finds stops crom deploy."
   code: ["crom/crates/crom-cli/src/check/mod.rs#seal_of"]
+
+CK-72:
+  tool: [TL-2]
+  finding: error
+  text: "A real-time activity that a guarded state shared with less priority can block past its deadline: the longest section of each state that reaches it, at most once per task below, enters its response time."
+  code: ["crom/crates/crom-cli/src/check/timing.rs#blocking", "crom/crates/crom-cli/src/check/timing.rs#response"]
+
+CK-73:
+  tool: [TL-2]
+  finding: warning
+  text: "A guarded state shared by real-time activities without a declared most held (max_hold, or sections: in the file): what waits for it is not guaranteed."
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-74:
+  tool: [TL-2]
+  finding: error
+  text: "A real-time activity that the jitter of its activation and the cost of switches, declared for its machine (timing:), take past its deadline; woken by data, the deadline of its writer is its jitter too."
+  code: ["crom/crates/crom-cli/src/check/timing.rs#response", "crom/crates/crom-cli/src/check/timing.rs#tasks"]

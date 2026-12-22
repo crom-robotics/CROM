@@ -1047,6 +1047,8 @@ pub struct Cycle {
     locks: (u64, u64, u64),
     // The same for steps over their budget.
     over_budget: (Option<Instant>, u64, Duration),
+    // Holds of guarded states past their declared most: when last said, and those since.
+    over_hold: (Option<Instant>, Option<crate::guarded::Over>),
     // The epoch of the time of the domain at the last step (D-101).
     step_epoch: Option<u32>,
     // The mode epoch of the domain at the last step, and at the last look of the stale run
@@ -1218,6 +1220,7 @@ impl Cycle {
             warned_wait: None,
             locks: (0, 0, 0),
             over_budget: (None, 0, Duration::ZERO),
+            over_hold: (None, None),
             step_epoch: None,
             step_mode: None,
             stale_mode: None,
@@ -2353,6 +2356,9 @@ impl Cycle {
         if let Some(budget) = self.schedule.budget.filter(|b| self.last_step > *b) {
             self.over_budget(budget);
         }
+        if let Some(over) = crate::guarded::take_over() {
+            self.over_hold(over);
+        }
         // In an order, the next place of this process may start now.
         if let (Some(relays), Some(period)) = (&self.relays, self.period_number()) {
             relays.own.relay.pass(period);
@@ -2420,6 +2426,37 @@ impl Cycle {
                 DurationText(self.deadline)
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
+        }
+    }
+
+    // Says the holds of guarded states past their declared most (at most every WARN_EVERY,
+    // with what came meanwhile): crom check counts on that most for the blocking of others.
+    fn over_hold(&mut self, over: crate::guarded::Over) {
+        let merged = match self.over_hold.1.take() {
+            None => over,
+            Some(before) => {
+                let count = before.count + over.count;
+                let worse = over.held.saturating_sub(over.limit) > before.held.saturating_sub(before.limit);
+                let mut kept = if worse { over } else { before };
+                kept.count = count;
+                kept
+            }
+        };
+        let now = Instant::now();
+        if self.over_hold.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY) {
+            let text = line(format_args!(
+                "{} hold(s) of guarded states over their declared most (the worst: '{}' held {} of {}; said at most \
+                 every {} s): crom check counts on it",
+                merged.count,
+                merged.name,
+                DurationText(Duration::from_micros(u64::try_from(merged.held.as_micros()).unwrap_or(0))),
+                DurationText(merged.limit),
+                WARN_EVERY.as_secs()
+            ));
+            self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
+            self.over_hold = (Some(now), None);
+        } else {
+            self.over_hold.1 = Some(merged);
         }
     }
 

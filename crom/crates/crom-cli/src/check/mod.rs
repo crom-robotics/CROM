@@ -101,6 +101,8 @@ pub struct Cycle {
     pub owns: Vec<String>,
     /// The guarded states it shares with other activities of its program (D-98).
     pub shares: Vec<String>,
+    /// The most each of them is held, where its code declares it (D-139).
+    pub holds: BTreeMap<String, Duration>,
     /// The processor it is tied to.
     pub cpu: Option<usize>,
     /// How long its step takes at most, as its code says (`Schedule::budget`, D-99).
@@ -179,6 +181,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
     let (mut period, mut deadline, mut realtime) = (None, None, false);
     let (mut cpu, mut budget) = (None, None);
     let (mut in_loop, mut owns, mut shares) = (None, Vec::new(), Vec::new());
+    let mut holds = BTreeMap::new();
     for (key, value) in map(node, at, errors) {
         if key == "owns" {
             match value {
@@ -191,6 +194,17 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
             match value {
                 Yaml::List(items) => shares = items.iter().map(|i| unquoted(i).into_owned()).collect(),
                 _ => errors.push(format!("{at}.shares: expected a list, as [costmap]")),
+            }
+            continue;
+        }
+        if key == "holds" {
+            for (name, d) in map(value, &format!("{at}.holds"), errors) {
+                match scalar(d).map(|t| duration(&t)) {
+                    Some(Ok(most)) if !most.is_zero() => {
+                        holds.insert(name.clone(), most);
+                    }
+                    _ => errors.push(format!("{at}.holds.{name}: expected a duration, as 300us")),
+                }
             }
             continue;
         }
@@ -230,6 +244,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         in_loop,
         owns,
         shares,
+        holds,
         cpu,
         budget,
         measured: None,
@@ -1180,6 +1195,10 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.chains.clone_from(&s.chains);
         setup.schedule.clone_from(&s.schedule);
         setup.machines.budgets.clone_from(&s.budgets);
+        setup.machines.sections.clone_from(&s.sections);
+        if let Some(t) = s.timing {
+            setup.machines.timing.insert(String::new(), t);
+        }
         setup.modes.clone_from(&s.modes);
         setup.faults = s.faults;
         setup.blackbox = s.blackbox.is_some();
@@ -1189,6 +1208,9 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);
+            }
+            if let Some(t) = m.timing {
+                setup.machines.timing.insert(m.name.clone(), t);
             }
             for p in &m.processes {
                 setup.machines.processes.insert((m.name.clone(), p.name.clone()), (p.cpus.clone(), p.realtime));

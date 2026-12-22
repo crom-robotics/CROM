@@ -14,9 +14,10 @@
 
 //! Whether the real-time activities of a machine fit in its processors (D-99).
 
-use crom_cli::check::timing::{response, Source, Task};
+use crom_cli::check::timing::{response, tasks, Machines, Source, Task, Timing};
 use crom_cli::check::{check, Component, Cycle, Finding, Level, Port, Setup};
 use crom_cli::deploy::system::System;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 fn ms(n: u64) -> Duration {
@@ -109,6 +110,7 @@ fn the_response_time_iterates_until_it_settles_or_passes_the_deadline() {
         priority: prio,
         cpu: Some(0),
         cost: Some((ms(c), Source::Budget)),
+        ..Task::default()
     };
     let (a, b) = (t("a", 1, 4, 80), t("b", 2, 6, 70));
     assert_eq!(response(&a, &[&a, &b]), Some(ms(1)));
@@ -374,4 +376,195 @@ fn in_a_time_table_only_the_last_stage_counts_its_response_in_one_process_all_do
     let mut s = ordered_chain(false);
     s.schedule.orders.clear();
     assert!(notes(&s).contains("at most 45ms"), "{}", notes(&s));
+}
+
+fn us(n: u64) -> Duration {
+    Duration::from_micros(n)
+}
+
+// The guarded states each activity shares, and the most each is held where its code says.
+fn sharing(s: &mut Setup, activity: &str, locks: &[(&str, Option<u64>)]) {
+    let (fqn, name) = activity.split_once(':').map_or((activity, None), |(f, n)| (f, Some(n)));
+    let c = s.components.iter_mut().find(|c| c.fqn == fqn).unwrap();
+    let y = c.cycles.iter_mut().find(|y| y.name.as_deref() == name).unwrap();
+    for (g, hold) in locks {
+        y.shares.push((*g).into());
+        if let Some(h) = hold {
+            y.holds.insert((*g).into(), ms(*h));
+        }
+    }
+}
+
+// Blocking of a guarded state (D-139): the high one waits for the section of the low one,
+// the low one waits for nothing below it.
+// Verifies CK-72.
+#[test]
+fn a_guarded_state_shared_with_less_priority_blocks_for_its_longest_section() {
+    let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+    sharing(&mut s, "/h", &[("g", Some(3))]);
+    sharing(&mut s, "/l", &[("g", Some(3))]);
+    let n = notes(&s);
+    assert!(n.contains("/h  C 2ms (budget), T 10ms, D 10ms, B 3ms: R 5ms"), "{n}");
+    assert!(n.contains("/l  C 10ms (budget), T 50ms, D 50ms: R 14ms"), "{n}");
+    // A section longer than what is left of the deadline: it can miss it.
+    let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+    sharing(&mut s, "/h", &[("g", Some(9))]);
+    sharing(&mut s, "/l", &[("g", Some(9))]);
+    let e = texts(&check(&s), Level::Error);
+    assert!(
+        e.iter()
+            .any(|t| t.starts_with("/h on processor 1 of robot can miss its deadline of 10ms") && t.contains("B 9ms")),
+        "{e:#?}"
+    );
+    // In another process, it is another state: no blocking.
+    let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+    s.components[1].from = "process q".into();
+    sharing(&mut s, "/h", &[("g", Some(3))]);
+    sharing(&mut s, "/l", &[("g", Some(3))]);
+    assert!(notes(&s).contains("/h  C 2ms (budget), T 10ms, D 10ms: R 2ms"), "{}", notes(&s));
+}
+
+// One that does not use the state is blocked too when a holder of less priority is raised
+// above it (push-through); at most once per state, and once per task below: the smaller.
+// Verifies CK-72.
+#[test]
+fn a_holder_raised_above_blocks_who_is_in_between_and_the_smaller_sum_counts() {
+    let mut s = setup(
+        &[A("/h", 10, 10, Some(1), Some(0)), A("/m", 20, 20, Some(1), Some(0)), A("/l", 100, 100, Some(5), Some(0))],
+        Some(1),
+    );
+    sharing(&mut s, "/h", &[("g", Some(2))]);
+    sharing(&mut s, "/l", &[("g", Some(2))]);
+    let n = notes(&s);
+    assert!(n.contains("/m  C 1ms (budget), T 20ms, D 20ms, B 2ms"), "{n}");
+    // Two states held by one task below: once for it, its longest (4), not 3 + 4.
+    let mut s = setup(&[A("/h", 10, 10, Some(1), Some(0)), A("/l", 100, 100, Some(5), Some(0))], Some(1));
+    sharing(&mut s, "/h", &[("a", Some(3)), ("b", Some(4))]);
+    sharing(&mut s, "/l", &[("a", Some(3)), ("b", Some(4))]);
+    assert!(notes(&s).contains("/h  C 1ms (budget), T 10ms, D 10ms, B 4ms: R 5ms"), "{}", notes(&s));
+    // Two tasks below, one state: once for the state, its longest section (3), not 2 + 3.
+    let mut s = setup(
+        &[
+            A("/h", 10, 10, Some(1), Some(0)),
+            A("/l1", 100, 100, Some(5), Some(0)),
+            A("/l2", 200, 200, Some(5), Some(0)),
+        ],
+        Some(1),
+    );
+    sharing(&mut s, "/h", &[("g", Some(2))]);
+    sharing(&mut s, "/l1", &[("g", Some(2))]);
+    sharing(&mut s, "/l2", &[("g", Some(3))]);
+    assert!(notes(&s).contains("/h  C 1ms (budget), T 10ms, D 10ms, B 3ms: R 4ms"), "{}", notes(&s));
+}
+
+// The most a state is held: the file above the code, and without either it is said.
+// Verifies CK-73.
+#[test]
+fn a_section_without_a_declared_most_is_not_guaranteed_and_the_file_declares_it() {
+    let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+    sharing(&mut s, "/h", &[("costmap", None)]);
+    sharing(&mut s, "/l", &[("costmap", None)]);
+    let f = check(&s);
+    let w = texts(&f, Level::Warning);
+    assert!(
+        w.iter()
+            .any(|t| t.starts_with("guarded state 'costmap' of robot without a declared most held, not guaranteed")),
+        "{w:#?}"
+    );
+    assert!(
+        notes(&s).contains("/h  C 2ms (budget): not known (the most 'costmap' is held is not declared)"),
+        "{}",
+        notes(&s)
+    );
+    assert!(texts(&f, Level::Error).is_empty(), "{f:#?}");
+    // The file declares it, and wins over the code.
+    s.machines.sections.insert("costmap".into(), us(500));
+    sharing(&mut s, "/l", &[]);
+    s.components[1].cycles[0].holds.insert("costmap".into(), ms(7));
+    let n = notes(&s);
+    assert!(n.contains("/h  C 2ms (budget), T 10ms, D 10ms, B 500us: R 2500us"), "{n}");
+    assert!(texts(&check(&s), Level::Warning).iter().all(|t| !t.contains("declared most")));
+}
+
+// Jitter and switches (D-139): of the machine, the file for all, and nothing said: a note.
+// Verifies CK-74.
+#[test]
+fn the_jitter_of_activations_and_the_cost_of_switches_are_counted_where_declared() {
+    let s = setup(&[A("/a", 10, 10, Some(2), Some(0)), A("/b", 20, 20, Some(4), Some(0))], Some(1));
+    assert!(
+        notes(&s).contains("robot: the jitter of activations and the cost of a switch are not declared"),
+        "{}",
+        notes(&s)
+    );
+    let mut s = setup(&[A("/a", 10, 10, Some(2), Some(0)), A("/b", 20, 20, Some(4), Some(0))], Some(1));
+    s.machines.timing.insert("robot".into(), Timing { jitter: ms(1), switch: us(250) });
+    let n = notes(&s);
+    assert!(!n.contains("are not declared"), "{n}");
+    // /a: J 1 + C 2 + two switches 0.5 = 3.5. /b: J 1 + w, w = 4.5 + ceil((w + 1)/10) 2.5 = 7: 8.
+    assert!(n.contains("/a  C 2ms (budget), T 10ms, D 10ms, J 1ms: R 3500us"), "{n}");
+    assert!(n.contains("/b  C 4ms (budget), T 20ms, D 20ms, J 1ms: R 8ms"), "{n}");
+    // The file for all, when the machine says nothing.
+    let mut s = setup(&[A("/a", 10, 10, Some(2), Some(0))], Some(1));
+    s.machines.timing.insert(String::new(), Timing { jitter: us(100), switch: Duration::ZERO });
+    assert!(notes(&s).contains("/a  C 2ms (budget), T 10ms, D 10ms, J 100us: R 2100us"), "{}", notes(&s));
+    // Woken by data: as late as its writer may end, its deadline, too.
+    let mut s = setup(&[A("/fast", 5, 4, Some(1), Some(0)), A("/planner", 1000, 50, Some(2), Some(0))], Some(2));
+    s.components[0].ports.entry("outputs".into()).or_default().insert("/goal".into(), Port::default());
+    let on: BTreeMap<String, String> = [("/planner".to_string(), "/goal".to_string())].into();
+    let ts = tasks(&s.components, &Machines::default(), &on);
+    let planner = ts.iter().find(|t| t.name == "/planner").unwrap();
+    assert_eq!((planner.period, planner.jitter), (ms(5), ms(4)));
+    // Too much jitter for its deadline: it can miss it.
+    let mut s = setup(&[A("/a", 10, 3, Some(2), Some(0))], Some(1));
+    s.machines.timing.insert("robot".into(), Timing { jitter: ms(2), switch: Duration::ZERO });
+    let e = texts(&check(&s), Level::Error);
+    assert!(e.iter().any(|t| t.starts_with("/a on processor 0 of robot can miss its deadline of 3ms")), "{e:#?}");
+}
+
+#[test]
+fn the_response_time_counts_blocking_and_jitter_with_the_equation_of_the_books() {
+    let t = |name: &str, c: u64, p: u64, prio: i32| Task {
+        name: name.into(),
+        period: ms(p),
+        deadline: ms(p),
+        priority: prio,
+        cpu: Some(0),
+        cost: Some((ms(c), Source::Budget)),
+        ..Task::default()
+    };
+    // The jitter of one above makes it come once more inside the window: w = 2 + 1 + 2 (twice).
+    let a = Task { jitter: ms(3), ..t("a", 1, 4, 80) };
+    let b = Task { blocking: ms(1), ..t("b", 2, 10, 70) };
+    assert_eq!(response(&a, &[&a, &b]), Some(ms(4)));
+    assert_eq!(response(&b, &[&a, &b]), Some(ms(5)));
+    // A blocking not known: nothing can be said of it, but the others are.
+    let unknown = Task { blocking_unknown: vec!["g".into()], ..t("u", 1, 20, 60) };
+    assert_eq!(response(&unknown, &[&a, &unknown]), None);
+    assert_eq!(response(&a, &[&a, &unknown]), Some(ms(4)));
+}
+
+#[test]
+fn the_file_says_the_sections_and_the_timing_of_each_machine() {
+    let base = "system: a\nmachines:\n  robot:\n    ssh: h\n    processes:\n      p:\n        run: x\n";
+    let ok = format!(
+        "{}    timing:\n      jitter: 50us\n      switch: 5us\nsections:\n  costmap: 300us\ntiming:\n  jitter: 1ms\n",
+        base
+    );
+    let s = System::parse(&ok).unwrap();
+    assert_eq!(s.machines[0].timing, Some(Timing { jitter: us(50), switch: us(5) }));
+    assert_eq!(s.timing, Some(Timing { jitter: ms(1), switch: Duration::ZERO }));
+    assert_eq!(s.sections.get("costmap"), Some(&us(300)));
+    for (bad, says) in [
+        ("sections:\n  cost-map: 1ms\n", "'cost-map' is not the name of a guarded state"),
+        ("sections:\n  g: 0ms\n", "'0ms' is not a duration"),
+        ("sections:\n  g: soon\n", "'soon' is not a duration"),
+        ("sections: 2ms\n", "expected guarded states and durations"),
+        ("timing:\n  jitter: lots\n", "timing.jitter: 'lots' is not a duration"),
+        ("timing:\n  latency: 1ms\n", "latency"),
+    ] {
+        let e = System::parse(&format!("{base}{bad}")).unwrap_err();
+        assert!(e.iter().any(|t| t.contains(says)), "{bad}: {e:?}");
+    }
+    let e = System::parse(&format!("{base}    timing:\n      switch: x\n")).unwrap_err();
+    assert!(e.iter().any(|t| t.contains("machines.robot.timing.switch: 'x'")), "{e:?}");
 }

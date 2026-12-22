@@ -212,6 +212,7 @@ fn a_description_is_read_whole() {
                 in_loop: None,
                 owns: vec![],
                 shares: vec![],
+                holds: Default::default(),
                 cpu: Some(2),
                 budget: Some(Duration::from_micros(1500)),
                 measured: None,
@@ -1257,7 +1258,12 @@ crom__describe:
 
 fn guarded_warnings(text: &str) -> Vec<String> {
     let setup = Setup { components: read(text, "d.yaml").unwrap(), ..Setup::default() };
-    check(&setup).into_iter().filter(|f| f.text.contains("guarded state")).map(|f| f.text).collect()
+    // What is shared, not how long it is held (D-139, in timing.rs).
+    check(&setup)
+        .into_iter()
+        .filter(|f| f.text.contains("guarded state") && !f.text.contains("declared most"))
+        .map(|f| f.text)
+        .collect()
 }
 
 // Verifies CK-10, CK-11.

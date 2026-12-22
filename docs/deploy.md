@@ -59,6 +59,9 @@ machines:
       export: [/odom, /scan, /tf, /map*]
       import: [/goal_pose, /initialpose]
     cores: 4                # its processors, for crom check (optional)
+    timing:                 # its own jitter of activations and cost of a switch, for crom check (optional)
+      jitter: 80us
+      switch: 8us
     shm: 2G                 # its /dev/shm, for crom check (optional; crom doctor measures it)
     cromd:                  # its daemon: realtime, nice, cpus, memory, as a process (none by default)
       nice: -10
@@ -92,6 +95,11 @@ restart:                    # what falls is put back to work, a bounded number o
     within: 60s
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
+sections:                   # the most each guarded state is held, measured on the robot (crom check)
+  costmap: 300us
+timing:                     # jitter of activations and cost of a switch, for every machine (crom check)
+  jitter: 50us
+  switch: 5us
 schedule:                   # the order and activation of activities (below)
   control:
     order: [/sensors_node:rt, /localizer_node:rt, /controller_node:rt]

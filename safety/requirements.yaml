@@ -305,3 +305,10 @@ SR-44:
   code:
     - "crom/crates/crom-sys/src/lib.rs#crom_cycle_begin"
     - "crom/crates/crom-sys/src/lib.rs#crom_cycle_end"
+SR-45:
+  text: "The most a guarded state is held is declared once, before its users run, and every longer hold is counted and said by the cycle of its step: the blocking crom check counts on is watched as it runs."
+  controls: [FM-47]
+  from: [D-139]
+  code:
+    - "crom/crates/crom/src/guarded.rs#max_hold"
+    - "crom/crates/crom/src/run.rs#over_hold"

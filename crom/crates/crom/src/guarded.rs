@@ -39,7 +39,9 @@ thread_local! {
     // Whether this thread is inside a `with` now: another one inside is refused.
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     // What the guarded states did to this thread, for the cycle it runs.
-    static HERE: RefCell<Here> = const { RefCell::new(Here { waits: 0, max_wait_ns: 0, max_hold_ns: 0, step: None }) };
+    static HERE: RefCell<Here> = const {
+        RefCell::new(Here { waits: 0, max_wait_ns: 0, max_hold_ns: 0, step: None, over: None })
+    };
 }
 
 // What the guarded states did to one thread: its status page, its trace and its warnings.
@@ -49,6 +51,19 @@ struct Here {
     max_hold_ns: u64,
     // The longest wait since the cycle last asked.
     step: Option<Wait>,
+    // The holds past their declared most since the cycle last asked: how many, and the
+    // longest of them (D-139).
+    over: Option<Over>,
+}
+
+/// Holds of guarded states longer than declared ([`Guarded::max_hold`]): how many, and the
+/// one most over its limit.
+#[derive(Debug, Clone)]
+pub(crate) struct Over {
+    pub(crate) count: u64,
+    pub(crate) name: Arc<str>,
+    pub(crate) held: Duration,
+    pub(crate) limit: Duration,
 }
 
 /// One wait for a guarded state: what the cycle that waited says of it.
@@ -72,6 +87,11 @@ pub(crate) fn measures() -> (u64, u64, u64) {
     })
 }
 
+/// The holds of this thread past their declared most since it was last asked.
+pub(crate) fn take_over() -> Option<Over> {
+    HERE.with(|h| h.borrow_mut().over.take())
+}
+
 /// The longest wait of this thread since it was last asked; none if it never waited.
 pub(crate) fn take_wait() -> Option<Wait> {
     HERE.with(|h| h.borrow_mut().step.take())
@@ -88,6 +108,8 @@ pub struct GuardedStats {
     pub max_wait: Duration,
     /// The longest it was held.
     pub max_hold: Duration,
+    /// How many times it was held longer than [`Guarded::max_hold`] declared.
+    pub hold_overruns: u64,
 }
 
 #[derive(Debug, Default)]
@@ -96,6 +118,7 @@ struct Measures {
     waits: AtomicU64,
     max_wait_ns: AtomicU64,
     max_hold_ns: AtomicU64,
+    hold_overruns: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -111,6 +134,8 @@ struct Inner<T> {
     // Written only while none of them runs (share): read without waiting.
     users: RwLock<Vec<Arc<Owner>>>,
     measures: Measures,
+    // The most it may be held, declared (0: not declared): what `crom check` counts on.
+    limit_ns: AtomicU64,
 }
 
 /// Large state shared by the activities declared when it is made, reached only inside
@@ -131,16 +156,35 @@ struct Holding<'a> {
     lock: &'a PiLock,
     holder: &'a AtomicU64,
     since: Instant,
-    max_hold_ns: &'a AtomicU64,
+    measures: &'a Measures,
+    limit_ns: u64,
+    name: &'a Arc<str>,
 }
 
 impl Drop for Holding<'_> {
     fn drop(&mut self) {
         let held = crom_shm::ns_of(self.since.elapsed());
-        self.max_hold_ns.fetch_max(held, Ordering::Relaxed);
+        self.measures.max_hold_ns.fetch_max(held, Ordering::Relaxed);
+        let over = self.limit_ns != 0 && held > self.limit_ns;
+        if over {
+            self.measures.hold_overruns.fetch_add(1, Ordering::Relaxed);
+        }
         HERE.with(|h| {
             let mut h = h.borrow_mut();
             h.max_hold_ns = h.max_hold_ns.max(held);
+            if over {
+                // Counted, and said by the cycle once its step ends: nothing allocated here
+                // but the name, shared.
+                let (held, limit) = (Duration::from_nanos(held), Duration::from_nanos(self.limit_ns));
+                let worse =
+                    h.over.as_ref().map_or(true, |o| held.saturating_sub(limit) > o.held.saturating_sub(o.limit));
+                let count = h.over.as_ref().map_or(0, |o| o.count) + 1;
+                if worse {
+                    h.over = Some(Over { count, name: self.name.clone(), held, limit });
+                } else if let Some(o) = h.over.as_mut() {
+                    o.count = count;
+                }
+            }
         });
         self.holder.store(0, Ordering::Relaxed);
         INSIDE.with(|inside| inside.set(false));
@@ -167,6 +211,7 @@ impl<T> Guarded<T> {
                 value: Mutex::new(value),
                 users: RwLock::new(users.iter().map(|u| (*u).clone()).collect()),
                 measures: Measures::default(),
+                limit_ns: AtomicU64::new(0),
             }),
         })
     }
@@ -235,7 +280,9 @@ impl<T> Guarded<T> {
             lock: &inner.lock,
             holder: &inner.holder,
             since: Instant::now(),
-            max_hold_ns: &inner.measures.max_hold_ns,
+            measures: &inner.measures,
+            limit_ns: inner.limit_ns.load(Ordering::Relaxed),
+            name: &inner.name,
         };
         inner.measures.uses.fetch_add(1, Ordering::Relaxed);
         // A panic inside an earlier `with` left the value as it was then: still the state.
@@ -252,6 +299,38 @@ impl<T> Guarded<T> {
             waits: m.waits.load(Ordering::Relaxed),
             max_wait: Duration::from_nanos(m.max_wait_ns.load(Ordering::Relaxed)),
             max_hold: Duration::from_nanos(m.max_hold_ns.load(Ordering::Relaxed)),
+            hold_overruns: m.hold_overruns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Declares the most any `with` holds it: the blocking `crom check` counts on for the
+    /// activities of more priority that share it (D-139). Watched: a hold longer than this
+    /// is counted ([`GuardedStats::hold_overruns`]) and said by the cycle of the step. More
+    /// than zero; before its users run, as [`Guarded::share`].
+    pub fn max_hold(&self, most: Duration) -> Result<(), Error> {
+        let name = &self.inner.name;
+        if most.is_zero() {
+            return Err(Error::Argument(format!("{name}: the most it is held must be more than zero")));
+        }
+        let users = self.inner.users.read().unwrap_or_else(PoisonError::into_inner);
+        if users.iter().any(|u| u.runs()) {
+            return Err(Error::Activity {
+                port: name.to_string(),
+                what: format!("its most held declared while {} run", names(&users)),
+            });
+        }
+        self.inner.limit_ns.store(crom_shm::ns_of(most).max(1), Ordering::Relaxed);
+        if crate::describe::requested() {
+            crate::describe::guarded_hold(name, most);
+        }
+        Ok(())
+    }
+
+    /// The most it is held, if declared.
+    pub fn declared_hold(&self) -> Option<Duration> {
+        match self.inner.limit_ns.load(Ordering::Relaxed) {
+            0 => None,
+            ns => Some(Duration::from_nanos(ns)),
         }
     }
 

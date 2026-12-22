@@ -209,6 +209,46 @@ fn a_thread_that_waits_is_counted_with_how_long_it_waited() {
     assert!(stats.max_hold >= Duration::from_millis(60), "{stats:?}");
 }
 
+// The most it is held, declared (D-139): more than zero, before its users run, and every
+// longer hold counted; a shorter one is not.
+// Verifies SR-45.
+#[test]
+fn the_most_it_is_held_is_declared_and_every_longer_hold_counted() {
+    let t = TestDomain::new();
+    let c = t.component("holder");
+    let mut user = c.activity("user", every(2)).unwrap();
+    let g = Guarded::new("plan", 0u64, &[user.owner()]).unwrap();
+    assert_eq!(g.declared_hold(), None);
+    assert!(matches!(g.max_hold(Duration::ZERO), Err(Error::Argument(m)) if m.contains("more than zero")));
+    g.max_hold(Duration::from_millis(5)).unwrap();
+    assert_eq!(g.declared_hold(), Some(Duration::from_millis(5)));
+    // Declared again before it runs: the last one holds.
+    g.max_hold(Duration::from_millis(20)).unwrap();
+    g.with(|v| *v = 1).unwrap();
+    g.with(|_| std::thread::sleep(Duration::from_millis(30))).unwrap();
+    g.with(|_| std::thread::sleep(Duration::from_millis(1))).unwrap();
+    assert_eq!(g.stats().hold_overruns, 1, "{:?}", g.stats());
+    // While its user runs, its most cannot change.
+    let refused = Arc::new(AtomicU64::new(0));
+    {
+        let (g, refused) = (g.clone(), refused.clone());
+        user.step((), move |ctx, _| {
+            if matches!(g.max_hold(Duration::from_millis(1)), Err(Error::Activity { what, .. }) if what.contains("while user run"))
+            {
+                refused.fetch_add(1, Ordering::SeqCst);
+            }
+            if ctx.number() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    crom::run(&c, vec![user]).unwrap();
+    assert_eq!(refused.load(Ordering::SeqCst), 3);
+    assert_eq!(g.declared_hold(), Some(Duration::from_millis(20)));
+}
+
 // A program of its own, run by a test, to read what it says.
 #[test]
 fn program() {
@@ -224,6 +264,8 @@ fn late_program() {
     let mut map = c.activity("map", every(20)).unwrap();
     let mut control = c.activity("control", every(5)).unwrap();
     let grid = Guarded::new("grid", vec![0u64; 64], &[map.owner(), control.owner()]).unwrap();
+    // Declared shorter than map holds it: every hold of map is over it (D-139).
+    grid.max_hold(Duration::from_millis(5)).unwrap();
     {
         let grid = grid.clone();
         map.step((), move |ctx, _| {
@@ -258,8 +300,10 @@ fn late_program() {
     assert!(status.lock_max_hold_ns > 0, "{status:?}");
     let stats = grid.stats();
     assert!(stats.waits >= 3 && stats.max_hold >= Duration::from_millis(12), "{stats:?}");
+    assert!(stats.hold_overruns >= 15, "{stats:?}");
 }
 
+// Verifies SR-45.
 #[test]
 fn a_cycle_late_for_waiting_says_for_what_and_for_whom_and_its_page_counts_it() {
     let out = Command::new(std::env::current_exe().unwrap())
@@ -272,4 +316,9 @@ fn a_cycle_late_for_waiting_says_for_what_and_for_whom_and_its_page_counts_it() 
     let late: Vec<&str> = err.lines().filter(|l| l.contains("control") && l.contains("over their deadline")).collect();
     assert!(!late.is_empty(), "{err}");
     assert!(late[0].contains("; it waited ") && late[0].contains(" for 'grid', held by map;"), "{}", late[0]);
+    // And map, which holds it longer than declared, says so: once, the rest later.
+    let over: Vec<&str> = err.lines().filter(|l| l.contains("over their declared most")).collect();
+    assert_eq!(over.len(), 1, "{err}");
+    assert!(over[0].contains("map") && over[0].contains("the worst: 'grid' held 1"), "{}", over[0]);
+    assert!(over[0].contains(" of 5ms; said at most every 10 s): crom check counts on it"), "{}", over[0]);
 }

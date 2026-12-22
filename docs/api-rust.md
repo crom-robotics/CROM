@@ -522,7 +522,10 @@ priority inheritance): one that waits raises the holder to its priority until it
 Free, it is one atomic operation: no system call and no allocation (its memory is taken when
 it is made). `stats()` says how many times it was used and waited for, the longest wait and
 hold; `crom ps` says the same for each activity, the trace marks each wait (`wait:costmap`),
-and a late cycle says what it waited for and who held it. Keep inside only what needs it:
+and a late cycle says what it waited for and who held it. `max_hold(d)`, before its users
+run, declares the most a `with` holds it: what `crom check` counts as the blocking of the
+activities of more priority (D-139); a longer hold is counted (`hold_overruns` in `stats()`)
+and said by the cycle of the step. Keep inside only what needs it:
 copy out, or write in, the least. `costmap_guard` in `crom_examples` is a complete program.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to

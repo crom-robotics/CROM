@@ -61,6 +61,12 @@ pub struct System {
     pub schedule: ScheduleDecl,
     /// How long the step of each activity takes at most, measured where it runs (D-99).
     pub budgets: std::collections::BTreeMap<String, std::time::Duration>,
+    /// The most each guarded state is held, by its name (D-139): the blocking crom check
+    /// counts on, above what its code declares.
+    pub sections: std::collections::BTreeMap<String, std::time::Duration>,
+    /// The jitter of activations and the cost of a switch, for every machine that does not
+    /// say its own (D-139).
+    pub timing: Option<crate::check::timing::Timing>,
     /// The table of each machine, made by `crom check` when deploying (D-49 (2)).
     pub tables: std::collections::BTreeMap<String, crom::schedule::Table>,
     /// Only what was checked runs (D-48): deploy checks, seals, and every cromd keeps to it.
@@ -139,6 +145,8 @@ pub struct Machine {
     pub cores: Option<u32>,
     /// The size of its `/dev/shm`, as `2G` (D-102: what its slots fit in).
     pub shm: Option<u64>,
+    /// Its jitter of activations and cost of a switch, measured there (D-139).
+    pub timing: Option<crate::check::timing::Timing>,
 }
 
 /// How the daemon of a machine is scheduled and limited.
@@ -314,6 +322,8 @@ impl System {
             "closed",
             "schedule",
             "budgets",
+            "sections",
+            "timing",
             "modes",
             "faults",
             "blackbox",
@@ -428,6 +438,11 @@ impl System {
             None => std::collections::BTreeMap::new(),
             Some(node) => budgets(node, &mut errors),
         };
+        let sections = match f.map.get("sections") {
+            None => std::collections::BTreeMap::new(),
+            Some(node) => sections(node, &mut errors),
+        };
+        let timing = f.map.get("timing").map(|node| timing("timing", node, &mut errors));
         let modes = f.map.get("modes").and_then(|node| modes(node, &mut errors));
         let faults = match f.scalar("faults", &mut errors).as_deref() {
             None => false,
@@ -464,6 +479,8 @@ impl System {
             closed,
             schedule,
             budgets,
+            sections,
+            timing,
             tables: std::collections::BTreeMap::new(),
             seal: None,
             modes,
@@ -646,6 +663,46 @@ fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<
                 _ => errors.push(format!("budgets.{activity}: '{text}' is not a duration, as 2ms")),
             },
             _ => errors.push(format!("budgets.{activity}: expected a duration, as 2ms")),
+        }
+    }
+    out
+}
+
+// `sections:` (D-139): guarded states by name, each with the most it is held.
+fn sections(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<String, std::time::Duration> {
+    let mut out = std::collections::BTreeMap::new();
+    let Yaml::Map(entries) = node else {
+        errors.push("sections: expected guarded states and durations, as costmap: 300us".into());
+        return out;
+    };
+    for (name, value) in entries {
+        if crom_core::names::validate_token(name).is_err() {
+            errors.push(format!("sections: '{name}' is not the name of a guarded state (letters, digits, _)"));
+            continue;
+        }
+        match value {
+            Yaml::Scalar(text) => match crate::check::duration(&unquoted(text)) {
+                Ok(d) if !d.is_zero() => {
+                    out.insert(name.clone(), d);
+                }
+                _ => errors.push(format!("sections.{name}: '{text}' is not a duration, as 300us")),
+            },
+            _ => errors.push(format!("sections.{name}: expected a duration, as 300us")),
+        }
+    }
+    out
+}
+
+// `timing:` (D-139): `jitter` and `switch`, each a duration (zero allowed: measured as none).
+fn timing(at: &str, node: &Yaml, errors: &mut Vec<String>) -> crate::check::timing::Timing {
+    let mut out = crate::check::timing::Timing::default();
+    let Some(f) = Fields::new(at, node, &["jitter", "switch"], errors) else { return out };
+    for (key, target) in [("jitter", &mut out.jitter), ("switch", &mut out.switch)] {
+        if let Some(text) = f.scalar(key, errors) {
+            match crate::check::duration(&text) {
+                Ok(d) => *target = d,
+                Err(_) => errors.push(format!("{at}.{key}: '{text}' is not a duration, as 50us")),
+            }
         }
     }
     out
@@ -925,7 +982,19 @@ impl Machine {
         let f = Fields::new(
             &at,
             node,
-            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd", "cores", "shm"],
+            &[
+                "ssh",
+                "platform",
+                "root",
+                "clock",
+                "time_reference",
+                "network",
+                "processes",
+                "cromd",
+                "cores",
+                "shm",
+                "timing",
+            ],
             errors,
         )?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
@@ -989,6 +1058,7 @@ impl Machine {
         let processes = in_order(&at, processes, errors);
         let cores = f.number("cores", (1u32, 4096u32), errors);
         let shm = f.size("shm", (1, u64::MAX), errors);
+        let timing = f.map.get("timing").map(|node| timing(&format!("{at}.timing"), node, errors));
         let at_cromd = format!("{at}.cromd");
         let cromd = match f.map.get("cromd") {
             None => Scheduling::default(),
@@ -1010,6 +1080,7 @@ impl Machine {
             cromd,
             cores,
             shm,
+            timing,
         })
     }
 }

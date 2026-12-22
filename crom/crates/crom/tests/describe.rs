@@ -183,7 +183,8 @@ fn run_program(which: &str) {
             let mut rt = crom::Loop::new("rt", hz(200.0));
             rt.add(&sensor, scan, never).unwrap().cycle("rt");
             // A guarded state the activity and the loop share (D-98).
-            let _grid = crom::Guarded::new("grid", 0u8, &[control.owner(), rt.owner()]).unwrap();
+            let grid = crom::Guarded::new("grid", 0u8, &[control.owner(), rt.owner()]).unwrap();
+            grid.max_hold(std::time::Duration::from_micros(300)).unwrap();
             crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
         }
         "slow_start" => {
@@ -389,6 +390,9 @@ fn activities_and_loops_say_what_is_their_own() {
     // What they share: the activity by its cycle, the loop by each of its stages.
     assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["grid"]);
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["grid"]);
+    // And the most each is held, where declared (D-139).
+    assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "holds", "grid"]), "300us", "{text}");
+    assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "holds", "grid"]), "300us", "{text}");
     nothing_left(&d.real);
 }
 
