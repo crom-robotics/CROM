@@ -864,7 +864,9 @@ it marks inside its steps. `crom trace` reads those rings without the components
 | `record` | follows the system for `--seconds` (5 by default) and writes the trace to a file |
 
 A step is named after its component (`/relay`), a stretch inside it `/relay:work`, and a
-cycle that was held `/relay:held`. `--seconds S` keeps the last `S` seconds. `--file`
+cycle that was held `/relay:held`. A loop of a run is there as a whole too, under the
+component that runs it: `/system:loop.rt` is each cycle of the loop `rt`, from its first
+stage to its last, next to the steps of its stages. `--seconds S` keeps the last `S` seconds. `--file`
 analyses a trace recorded before, in the format of YAETS (`name start end` per line, in
 nanoseconds), whoever wrote it. `record --format perfetto` writes JSON trace events for
 [Perfetto](https://ui.perfetto.dev).

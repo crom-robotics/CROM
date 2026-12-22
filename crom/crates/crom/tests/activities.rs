@@ -588,6 +588,88 @@ fn what_a_loop_is_given_is_its_own() {
 }
 
 #[test]
+fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
+    // `crom trace` shows each cycle of a loop of a run, from its first stage to its last,
+    // under `<component>:loop.<name>` (D-143): what the stages take together, and how late
+    // the loop itself starts. Read while it runs, from the traces of the domain.
+    let t = TestDomain::new();
+    let (system, sense, act) = (t.component("system"), t.component("sense"), t.component("act"));
+    let trace_dir = t.domain().trace_dir();
+    type Spans = Vec<(String, u64, u64, u64)>;
+    let seen: Mutex<std::collections::BTreeMap<String, Spans>> = Mutex::new(Default::default());
+    let before = crom::monotonic_now_ns();
+    let mut fast = Loop::new("fast", every(10));
+    fast.add(&sense, (), |_, ()| {
+        std::thread::sleep(Duration::from_millis(1));
+        Ok(())
+    })
+    .unwrap();
+    fast.add(&act, (), |ctx, ()| {
+        std::thread::sleep(Duration::from_millis(2));
+        if ctx.number() >= 12 {
+            let mut seen = seen.lock().unwrap();
+            for (_, mut reader) in crom_shm::scan_traces(&trace_dir).unwrap() {
+                assert_eq!((reader.pid(), reader.alive()), (std::process::id(), true));
+                let spans = seen.entry(reader.owner().to_string()).or_default();
+                reader.read(|s| spans.push((s.name.to_string(), s.start_ns, s.end_ns, s.extra)));
+            }
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    // A second loop of the same run has a trace of its own.
+    let mut slow = Loop::new("slow", every(20));
+    slow.add(&system, (), |_, ()| Ok(())).unwrap().cycle("watch");
+    let reports = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![fast, slow]).unwrap();
+    let after = crom::monotonic_now_ns();
+    let seen = seen.lock().unwrap();
+    let names: Vec<&str> = seen.keys().map(String::as_str).collect();
+    assert_eq!(names, ["/act", "/sense", "/system", "/system:loop.fast", "/system:loop.slow", "/system:watch"]);
+
+    let steps = |owner: &str| -> Spans { seen[owner].iter().filter(|s| s.0 == "step").cloned().collect() };
+    let (whole, first, last) = (steps("/system:loop.fast"), steps("/sense"), steps("/act"));
+    // Read from the last stage of cycle 12: the eleven whole cycles before it, the twelve
+    // steps of the first stage and the eleven of the last.
+    assert_eq!((whole.len(), first.len(), last.len()), (11, 12, 11), "{seen:?}");
+    assert!(seen["/system:loop.fast"].iter().all(|s| s.0 == "step"), "nothing but its cycles: {seen:?}");
+    for (i, (_, start, end, scheduled)) in whole.iter().enumerate() {
+        assert!(before <= *scheduled && scheduled <= start && start < end && *end <= after, "{whole:?}");
+        // A cycle of the loop holds the steps of its stages, one after the other.
+        assert!(end - start >= 3_000_000, "1 ms and 2 ms of work in each: {whole:?}");
+        assert!(*start <= first[i].1 && first[i].2 <= last[i].1 && last[i].2 <= *end, "{whole:?} {first:?} {last:?}");
+    }
+    // Whole periods apart: the schedule of the loop, of which the stages are part.
+    assert!(whole.windows(2).all(|w| w[1].3 > w[0].3 && (w[1].3 - w[0].3) % 10_000_000 == 0), "{whole:?}");
+    assert!(!steps("/system:loop.slow").is_empty() || reports.loops[1].whole.steps <= 1, "{seen:?}");
+    assert_eq!(reports.loops[0].whole.steps, 12);
+    // Nothing is left behind.
+    assert!(crom_shm::scan_traces(&trace_dir).unwrap().is_empty());
+}
+
+#[test]
+fn a_sequence_that_is_no_loop_of_a_run_has_no_trace_of_its_own() {
+    // It has no name to be told by: only its components are traced, as before.
+    let t = TestDomain::new();
+    let (a, b) = (t.component("a"), t.component("b"));
+    let trace_dir = t.domain().trace_dir();
+    let owners: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut alone = Loop::new("alone", every(2).max_cycles(5));
+    alone.add(&a, (), |_, ()| Ok(())).unwrap();
+    alone
+        .add(&b, (), |_, ()| {
+            let mut found: Vec<String> =
+                crom_shm::scan_traces(&trace_dir).unwrap().iter().map(|(_, r)| r.owner().to_string()).collect();
+            found.sort();
+            *owners.lock().unwrap() = found;
+            Ok(())
+        })
+        .unwrap();
+    alone.run_alone().unwrap();
+    assert_eq!(*owners.lock().unwrap(), ["/a", "/b"]);
+}
+
+#[test]
 fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
     // What `crom ps` shows of a run: `[loop rt]` next to each stage, `[drives the life
     // cycle]` next to the cycles that do; read while it runs, from the status pages.

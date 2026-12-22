@@ -529,7 +529,8 @@ with it (`crom::Stop::Together`). The thread that calls it looks after the life 
 `on_transition`, if given) and the parameters, with no step of any of them in progress: one
 that would start meanwhile holds its cycle, so one in real time never waits. What a step
 throws ends the run, and leaves `run` once everything stopped. `RunReports` has one report
-per activity and, per loop, its whole and its stages. `activities.cpp` in `crom_examples` is a
+per activity and, per loop, its whole and its stages. `crom trace` shows each loop as a
+whole too, as `/component:loop.name`, next to its stages. `activities.cpp` in `crom_examples` is a
 complete program.
 
 **Without a component.** A program of ROS 2 that only wants a schedule, a deadline,

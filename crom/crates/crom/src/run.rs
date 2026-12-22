@@ -3021,7 +3021,7 @@ impl<'a> Sequence<'a> {
         self,
         schedule: Schedule,
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
-        looped: Option<&str>,
+        looped: Option<&Looped<'_>>,
     ) -> Result<SequenceReport, Error> {
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, setup, make) in self.stages {
@@ -3032,11 +3032,21 @@ impl<'a> Sequence<'a> {
         if let Some(together) = together {
             whole.end_with(together);
         }
+        // The loop as a whole in `crom trace`, next to its stages: each of its cycles, from
+        // the first stage to the last, with its lateness (D-143).
+        if let Some(Looped { name, of: Some((domain, component)) }) = looped {
+            let trace = TraceWriter::create(
+                &domain.trace_dir(),
+                &loop_trace_name(component, name),
+                crom_shm::DEFAULT_TRACE_CAPACITY,
+            );
+            whole.trace = Some(trace.map_err(Error::Shm)?);
+        }
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
             // A loop of a run (D-87): what `crom ps` and the description say of each stage.
-            if let Some(name) = looped {
+            if let Some(Looped { name, .. }) = looped {
                 stage.cycle().set_role(&format!("loop {name}"));
                 crate::describe::in_loop(stage.cycle().described, name);
                 let mut owned = Vec::new();
@@ -3236,4 +3246,22 @@ impl Cycle {
     pub(crate) fn label(&self) -> &str {
         &self.label
     }
+
+    // The domain of its component; none for a cycle that only keeps time.
+    pub(crate) fn domain(&self) -> Option<&crom_core::domain::Domain> {
+        self.audit.as_ref()
+    }
+}
+
+/// A sequence that is a loop of a run: its name and, to trace it as a whole, the domain
+/// and the component that runs it.
+pub(crate) struct Looped<'a> {
+    pub name: &'a str,
+    pub of: Option<(&'a crom_core::domain::Domain, &'a str)>,
+}
+
+/// The name a loop has in `crom trace`, as a whole: `/system:loop.rt` for the loop `rt` of
+/// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
+pub(crate) fn loop_trace_name(component: &str, name: &str) -> String {
+    format!("{component}:loop.{name}")
 }

@@ -698,6 +698,8 @@ the schedule may make it fault or stop the run (`on_alloc`).
 
 Every step is traced without asking, in a ring of shared memory that costs the component
 a few words per step and no system call; a step can mark stretches of its own with a name.
+A loop of a run is traced as a whole besides its stages (`/system:loop.rt`): how long each
+of its cycles takes from the first stage to the last, and how late it starts.
 `crom trace` turns that into figures, a picture along time and histograms, and records it
 in the format of YAETS or for Perfetto.
 

@@ -426,6 +426,10 @@ pub fn drive(
     let together = Arc::new(AtomicBool::new(false));
     driver.end_with(&together);
     driver.set_role("drives the life cycle");
+    // Each loop is traced as a whole under the component that runs it.
+    let run_domain = driver.domain().cloned();
+    let run_domain = run_domain.as_ref();
+    let run_owner = owner.as_str();
     std::thread::scope(|threads| {
         let activity_threads: Vec<_> = ready
             .into_iter()
@@ -451,7 +455,10 @@ pub fn drive(
                     let result = Sequence::from_loop(stages).run_until(
                         schedule.handle_signals(false),
                         Some(&together),
-                        Some(&owner.name),
+                        Some(&crate::run::Looped {
+                            name: &owner.name,
+                            of: run_domain.map(|domain| (domain, run_owner)),
+                        }),
                     );
                     drop(Together(together));
                     result
