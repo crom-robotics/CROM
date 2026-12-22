@@ -49,7 +49,8 @@ struct Inner {
     // Readers registered: the writer looks at their hazards and at `readers + 2` buffers,
     // each made before it counts.
     readers: AtomicU64,
-    registering: Mutex<()>,
+    // Held to register a reader; inside, the places of readers that went, for the next ones.
+    registering: Mutex<Vec<usize>>,
     buffers: Box<[OnceLock<Words>]>,
     writer: AtomicBool,
 }
@@ -67,7 +68,7 @@ impl Inner {
             latest: AtomicU64::new(0),
             hazards: std::array::from_fn(|_| AtomicU64::new(protocol::NO_HAZARD)),
             readers: AtomicU64::new(0),
-            registering: Mutex::new(()),
+            registering: Mutex::new(Vec::new()),
             buffers,
             writer: AtomicBool::new(false),
         })
@@ -93,11 +94,15 @@ impl Inner {
     // A reader slot, with its buffer made, registered before its first hazard (what the
     // protocol asks).
     fn register(&self) -> Result<usize, Error> {
-        let _one_at_a_time = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        let mut left = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        // The place of a reader that went: its buffer is made, and the writer already counts it.
+        if let Some(slot) = left.pop() {
+            return Ok(slot);
+        }
         let slot = usize::try_from(self.readers.load(SeqCst)).unwrap_or(MAX_READERS);
         if slot >= MAX_READERS {
             return Err(Error::Argument(format!(
-                "shared state '{}' has {MAX_READERS} readers already, as many as it can",
+                "shared state '{}' has {MAX_READERS} readers already, as many as it can have at a time",
                 self.name
             )));
         }
@@ -289,8 +294,9 @@ pub struct SharedBytesReader {
 
 impl Drop for SharedBytesReader {
     fn drop(&mut self) {
-        // What it pinned is the writer's again.
+        // What it pinned is the writer's again, and its place is for the next reader.
         protocol::unpin(&self.inner.hazards[self.slot]);
+        self.inner.registering.lock().unwrap_or_else(|e| e.into_inner()).push(self.slot);
     }
 }
 

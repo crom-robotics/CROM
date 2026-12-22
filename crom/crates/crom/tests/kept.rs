@@ -85,7 +85,7 @@ fn every_reader_keeps_its_own_and_the_writer_always_has_one_free() {
     let shared = SharedBytes::kept("/pose");
     let mut writer = shared.writer().unwrap();
     let mut readers: Vec<_> = (0..MAX_READERS).map(|_| shared.reader().unwrap()).collect();
-    argument(shared.reader(), "readers already");
+    argument(shared.reader(), "at a time");
     // Each reader stops at a different value and keeps it.
     let mut kept = Vec::new();
     for (i, reader) in readers.iter_mut().enumerate() {
@@ -131,6 +131,47 @@ fn a_reader_that_goes_gives_its_buffer_back() {
         writer.commit().unwrap();
     }
     assert!(seen.contains(&kept), "{kept} not in {seen:?}");
+}
+
+#[test]
+fn the_place_of_a_reader_that_goes_is_for_the_next_one() {
+    // As many readers as it can have at a time, not in its whole life.
+    for shared in [SharedBytes::kept("/kept"), SharedBytes::new("/bytes", 8)] {
+        let mut writer = shared.writer().unwrap();
+        let kept = shared.capacity() == 0;
+        let mut publish = |writer: &mut crom::SharedBytesWriter, n: u64| {
+            if kept {
+                writer.begin().unwrap();
+                writer.commit().unwrap();
+            } else {
+                writer.publish(&n.to_le_bytes()).unwrap();
+            }
+        };
+        let mut staying: Vec<_> = (0..MAX_READERS - 1).map(|_| shared.reader().unwrap()).collect();
+        for n in 1..=200u64 {
+            // One comes, reads the latest and goes, two hundred times, next to fifteen that stay.
+            publish(&mut writer, n);
+            let mut passing = shared.reader().unwrap();
+            if kept {
+                assert_eq!(passing.pin().unwrap().map(|(_, seq)| seq), Some(n));
+            } else {
+                assert_eq!(passing.get(), Some(&n.to_le_bytes()[..]));
+            }
+            argument(shared.reader(), "at a time");
+        }
+        // Those that stayed read on, and all of them going leaves room for as many again.
+        for reader in &mut staying {
+            if kept {
+                assert_eq!(reader.pin().unwrap().map(|(_, seq)| seq), Some(200));
+            } else {
+                assert_eq!(reader.get(), Some(&200u64.to_le_bytes()[..]));
+            }
+        }
+        staying.clear();
+        let again: Vec<_> = (0..MAX_READERS).map(|_| shared.reader().unwrap()).collect();
+        assert_eq!(again.len(), MAX_READERS);
+        publish(&mut writer, 201);
+    }
 }
 
 #[test]
