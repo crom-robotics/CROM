@@ -324,7 +324,9 @@ it is not zero:
   and, for an activity woken by data, the deadline of its writer.
 - The cost of a switch (`timing: switch`): each step pays one to it and one away from it.
 
-Without `timing:` a note says the response times leave jitter and switches out.
+Without `timing:` a note says the response times leave jitter and switches out. With
+`--live`, a real-time cycle seen starting later than the jitter declared for its machine is
+a warning: the response times are optimistic, and the jitter needs measuring again.
 
 Activities not tied to a processor (`cpu()`) get the utilization and a warning: Linux
 places them, and only tied ones can be proved. A loop counts as one task with all its

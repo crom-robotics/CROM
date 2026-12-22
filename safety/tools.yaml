@@ -482,3 +482,9 @@ CK-74:
   finding: error
   text: "A real-time activity that the jitter of its activation and the cost of switches, declared for its machine (timing:), take past its deadline; woken by data, the deadline of its writer is its jitter too."
   code: ["crom/crates/crom-cli/src/check/timing.rs#response", "crom/crates/crom-cli/src/check/timing.rs#tasks"]
+
+CK-75:
+  tool: [TL-2]
+  finding: warning
+  text: "A real-time cycle seen starting later than the jitter declared for its machine (crom check --live): the response times are optimistic."
+  code: ["crom/crates/crom-cli/src/check/timing.rs#check"]

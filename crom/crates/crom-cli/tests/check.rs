@@ -216,6 +216,7 @@ fn a_description_is_read_whole() {
                 cpu: Some(2),
                 budget: Some(Duration::from_micros(1500)),
                 measured: None,
+                measured_late: None,
             },
             // Without a deadline, its period.
             Cycle {

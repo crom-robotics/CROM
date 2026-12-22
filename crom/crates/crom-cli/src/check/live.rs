@@ -99,6 +99,8 @@ pub fn components(view: &View) -> Vec<Component> {
                 owns: Vec::new(),
                 // What it has taken at most so far: a measure, not a guarantee (D-99).
                 measured: Some(Duration::from_nanos(info.status.max_step_ns)).filter(|d| !d.is_zero()),
+                // And how late it started at most: what the declared jitter must cover (D-139).
+                measured_late: Some(Duration::from_nanos(info.status.max_late_ns)).filter(|d| !d.is_zero()),
                 ..Cycle::default()
             });
         }

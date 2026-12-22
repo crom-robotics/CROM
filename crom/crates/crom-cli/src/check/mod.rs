@@ -109,6 +109,8 @@ pub struct Cycle {
     pub budget: Option<Duration>,
     /// The longest step seen while it runs (`crom check --live`).
     pub measured: Option<Duration>,
+    /// The latest a cycle started after its time, seen while it runs (`--live`).
+    pub measured_late: Option<Duration>,
 }
 
 /// What a component declares.
@@ -248,6 +250,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         cpu,
         budget,
         measured: None,
+        measured_late: None,
     })
 }
 

@@ -568,3 +568,32 @@ fn the_file_says_the_sections_and_the_timing_of_each_machine() {
     let e = System::parse(&format!("{base}    timing:\n      switch: x\n")).unwrap_err();
     assert!(e.iter().any(|t| t.contains("machines.robot.timing.switch: 'x'")), "{e:?}");
 }
+
+// What is declared is watched (D-139): a real-time cycle seen starting later than the jitter
+// of its machine is said, the latest first; within it, or not in real time, nothing.
+// Verifies CK-75.
+#[test]
+fn a_cycle_seen_later_than_the_declared_jitter_is_said() {
+    let mut s = setup(&[A("/a", 10, 10, Some(1), Some(0)), A("/b", 20, 20, Some(1), Some(0))], Some(1));
+    s.machines.timing.insert("robot".into(), Timing { jitter: us(100), switch: Duration::ZERO });
+    s.components[0].cycles[0].measured_late = Some(us(80));
+    s.components[1].cycles[0].measured_late = Some(us(80));
+    let late = |s: &Setup| {
+        texts(&check(s), Level::Warning).into_iter().filter(|t| t.contains("declared jitter")).collect::<Vec<_>>()
+    };
+    assert!(late(&s).is_empty());
+    s.components[0].cycles[0].measured_late = Some(us(300));
+    s.components[1].cycles[0].measured_late = Some(us(900));
+    assert_eq!(
+        late(&s),
+        ["real-time cycles of robot started later than its declared jitter of 100us: /b 900us, /a 300us (the response \
+          times are optimistic: measure it again, timing: jitter)"]
+    );
+    // Not in real time: its lateness is not the jitter of the machine.
+    s.components[1].cycles[0].realtime = false;
+    assert_eq!(late(&s).len(), 1);
+    assert!(late(&s)[0].ends_with("/a 300us (the response times are optimistic: measure it again, timing: jitter)"));
+    // Nothing declared: nothing to compare with (the note says it is not declared).
+    s.machines.timing.clear();
+    assert!(late(&s).is_empty());
+}

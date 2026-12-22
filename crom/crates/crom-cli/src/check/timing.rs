@@ -333,6 +333,31 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
                 if undeclared.len() == 1 { "it" } else { "them" }
             )));
         }
+        // Declared and watched: a real-time cycle seen starting later than the jitter of its
+        // machine says the response times are optimistic (--live).
+        if let Some(declared) = machines.timing_of(machine) {
+            let mut late: Vec<(Duration, String)> = cs
+                .iter()
+                .filter(|c| c.machine.as_deref().unwrap_or_default() == machine)
+                .flat_map(|c| {
+                    c.cycles
+                        .iter()
+                        .filter(|y| y.realtime)
+                        .filter_map(move |y| y.measured_late.map(|l| (l, activity(c, y.name.as_deref()))))
+                })
+                .filter(|(l, _)| *l > declared.jitter)
+                .collect();
+            late.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            if !late.is_empty() {
+                let seen: Vec<String> = late.iter().map(|(l, n)| format!("{n} {}", duration_text(*l))).collect();
+                out.push(warning(format!(
+                    "real-time cycles of {at} started later than its declared jitter of {}: {} (the response times \
+                     are optimistic: measure it again, timing: jitter)",
+                    duration_text(declared.jitter),
+                    seen.join(", ")
+                )));
+            }
+        }
         // Not declared, they count as nothing: said once, where processors are analysed.
         if machines.timing_of(machine).is_none() && ts.iter().any(|t| t.cpu.is_some()) {
             out.push(Finding {
