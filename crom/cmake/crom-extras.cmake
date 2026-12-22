@@ -142,3 +142,12 @@ if(NOT TARGET crom::c)
     INTERFACE_INCLUDE_DIRECTORIES "${_crom_prefix}/include")
   unset(_crom_prefix)
 endif()
+
+# crom_watch_allocations(<target>): the allocations of <target> inside real-time steps are
+# counted by their cycles, said, and shown by crom ps (Aud-4, D-139); the schedule may make
+# them fault or stop the run (on_alloc). Links libcrom_watch ahead of the C library.
+function(crom_watch_allocations target)
+  find_library(_crom_watch crom_watch HINTS "${crom_DIR}/../../../lib" REQUIRED NO_DEFAULT_PATH)
+  # Link options, which go with either signature of target_link_libraries.
+  target_link_options(${target} PRIVATE "LINKER:--no-as-needed" "${_crom_watch}" "LINKER:--as-needed")
+endfunction()

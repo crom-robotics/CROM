@@ -291,6 +291,10 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 - **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
   and a step that takes longer is counted (`Report.Budget_Overruns`) and said.
+- **No allocation in real time.** Linked with `libcrom_watch` (`-lcrom_watch` before the
+  C library, or `LD_PRELOAD=libcrom_watch.so`), every allocation made inside a real-time
+  step is counted (`Report.Allocations`, `crom ps`) and said at most every ten seconds;
+  `On_Alloc => Crom.Stop` ends the run with `By_Allocated` instead.
 - **A step that does not end.** A step that is still running after ten times its deadline
   (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
   is said too. `Stuck_After => 2.0, On_Stuck => Crom.Stuck_Exit` sets the time and ends

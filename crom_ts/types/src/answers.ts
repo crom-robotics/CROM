@@ -6,7 +6,7 @@ export interface PsAnswer { version: 1; daemon: boolean; nodes: PsNode[]; silent
 
 export interface PsNode { node: string; where: string; pid: number | null; alive: boolean; inputs: number; outputs: number; services: number; retries: number; cycle: CycleStatus | null; }
 
-export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; cause: string | null; role: string | null; }
+export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; cause: string | null; role: string | null; }
 
 export interface SilentMachine { host: string; gone_for: number | null; why: string; }
 

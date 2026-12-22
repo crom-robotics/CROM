@@ -71,6 +71,7 @@ const Schedule = koffi.struct('crom_schedule_t', {
   on_stuck: 'int32_t',
   on_daemon_lost: 'int32_t',
   daemon_lost_after_ns: 'int64_t',
+  on_alloc: 'int32_t',
 });
 const Tick = koffi.struct('crom_tick_t', {
   size: 'size_t',
@@ -93,6 +94,7 @@ const Report = koffi.struct('crom_run_report_t', {
   max_late_ns: 'int64_t',
   realtime_priority: 'int32_t',
   budget_overruns: 'uint64_t',
+  allocations: 'uint64_t',
 });
 const SampleInfo = koffi.struct('crom_sample_info_t', { size: 'size_t', seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
 const COptions = koffi.struct('crom_options_t', {
@@ -191,7 +193,7 @@ const TICK_STOP = 2;
 const TICK_TRANSITION = 3;
 const TICK_REST = 4;
 const WAIT_FOREVER = 9223372036854775807n;
-const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'daemon_lost'];
+const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'daemon_lost', 'allocated'];
 const TRANSITIONS: Record<number, string> = { 1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error' };
 /** Where a component is in its life. */
 export type State = 'unconfigured' | 'inactive' | 'active' | 'finalized';
@@ -211,6 +213,8 @@ export interface RunReport {
   maxLate: number;
   /** Steps that took longer than the budget. */
   budgetOverruns: number;
+  /** Allocations inside real-time steps: Node is never real time, so always 0 here. */
+  allocations: number;
 }
 
 /** A cycle while its step runs: its number, its time, and how to end the run. */
@@ -840,6 +844,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
         maxStep: Number(report['max_step_ns']) / 1e9,
         maxLate: Number(report['max_late_ns']) / 1e9,
         budgetOverruns: Number(report['budget_overruns']),
+        allocations: Number(report['allocations']),
       };
     }
   }

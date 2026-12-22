@@ -115,6 +115,9 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             lock_max_hold_ns: u64::MAX,
             // Not carried to other machines: read back as 0.
             cpu: 0,
+            // What real-time steps allocated, and that it is watched (Aud-4): carried.
+            allocations: 7,
+            watched: 1,
         },
         cause: "deadline\tmissed".into(),
         role: "loop rt".into(),
@@ -181,16 +184,20 @@ fn the_machines_that_told_nothing_come_before_the_pictures_and_old_readers_skip_
 #[test]
 fn a_cycle_from_an_older_or_a_newer_machine_is_read() {
     let head = "picture\tlab\t5\n";
-    let numbers: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
+    let numbers: Vec<String> = (1..=22).map(|n| n.to_string()).collect();
     let line = |n: usize| format!("{head}cycle\t/a\t1\t1\t\t\t{}\n", numbers[..n].join(" "));
     // Older, before the guarded states: their words are zero.
     let old = Picture::decode(&line(15)).unwrap();
     let s = old.cycles[0].status;
     assert_eq!((s.period_ns, s.lifecycle, s.lock_waits, s.lock_max_hold_ns), (1, 15, 0, 0));
+    // Before the watched allocations (Aud-4): not watched, nothing counted.
+    let s = Picture::decode(&line(18)).unwrap().cycles[0].status;
+    assert_eq!((s.lock_max_hold_ns, s.allocations, s.watched), (18, 0, 0));
     // Ours, and a newer one that adds: what it added is left.
-    for n in [18, 20] {
+    for n in [20, 22] {
         let s = Picture::decode(&line(n)).unwrap().cycles[0].status;
         assert_eq!((s.lifecycle, s.lock_waits, s.lock_max_wait_ns, s.lock_max_hold_ns), (15, 16, 17, 18), "{n}");
+        assert_eq!((s.allocations, s.watched), (19, 20), "{n}");
     }
 }
 

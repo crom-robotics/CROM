@@ -128,6 +128,7 @@ class CSchedule(Sized):
         ('on_stuck', ctypes.c_int32),
         ('on_daemon_lost', ctypes.c_int32),
         ('daemon_lost_after_ns', ctypes.c_int64),
+        ('on_alloc', ctypes.c_int32),
     ]
 
 
@@ -156,6 +157,7 @@ class CRunReport(Sized):
         ('max_late_ns', ctypes.c_int64),
         ('realtime_priority', ctypes.c_int32),
         ('budget_overruns', ctypes.c_uint64),
+        ('allocations', ctypes.c_uint64),
     ]
 
 

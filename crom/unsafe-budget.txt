@@ -21,12 +21,13 @@
 # raised 2026-12-21: D-136 (approved by fmrico 2026-12-21): crom_server_wait and crom_type_room, two pointer reads each
 # raised 2026-12-21: Aud-23: the sized module reads and writes the growable C structs no further than the caller's size, and steps lists by it
 # raised 2026-12-22: ABI 1.1 (approved by fmrico 2026-12-22): crom_guarded_set_max_hold (D-139) and crom_bridge_trace (D-120), two each
+# raised 2026-12-22: Aud-4 (approved by fmrico 2026-12-22): crom-shm watch.rs, the allocator Watching over System (one impl, four functions, four forwarded calls)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-formats 0
 crom-idl 0
-crom-shm 60
+crom-shm 69
 crom-sys 499
 crom-zenoh 54

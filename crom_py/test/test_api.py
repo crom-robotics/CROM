@@ -1013,6 +1013,7 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
                           handle_signals=False)
     assert quiet.stop == crom.Stop.MAX_CYCLES
     assert crom.Stop.DAEMON_LOST == 7
+    assert crom.Stop.ALLOCATED == 8
 
     # Stop after two misses in the last three cycles.
     steps = []

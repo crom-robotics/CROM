@@ -48,6 +48,8 @@ fn all(value: u64) -> CycleStatus {
         lock_max_wait_ns: value,
         lock_max_hold_ns: value,
         cpu: value,
+        allocations: 0,
+        watched: 0,
     }
 }
 
@@ -86,6 +88,8 @@ fn what_is_written_is_what_is_read() {
         lock_max_hold_ns: u64::MAX,
         // Tied to processor 3 (its number plus one): every word goes and comes back.
         cpu: 4,
+        allocations: 0,
+        watched: 0,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

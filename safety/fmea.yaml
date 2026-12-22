@@ -291,3 +291,9 @@ FM-47:
   effect: "The response times crom check gave are optimistic: a deadline it called met may be missed."
   detection: "The most a section lasts is declared (max_hold, or sections: in the file); a longer one is counted and said by the cycle of its step."
   hazards: [UCA-8]
+FM-48:
+  module: "crom/run"
+  failure: "The code of a real-time step allocates memory: the allocator may lock, enter the kernel or wait for pages, for a time no analysis bounds."
+  effect: "A step takes longer than its budget, at random: deadlines crom check called met may be missed."
+  detection: "Where the process watches its allocations (crom::rt::Watching in Rust, libcrom_watch for C, C++ and Ada), each one inside a real-time step is counted by its cycle, said at most every ten seconds, shown by crom ps, and on_alloc may stop or fault the run."
+  hazards: [UCA-8]

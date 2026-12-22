@@ -548,6 +548,7 @@ pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
         max_late_ns: ns(r.max_late),
         realtime_priority: r.realtime.unwrap_or(0),
         budget_overruns: r.budget_overruns,
+        allocations: r.allocations,
     }
 }
 

@@ -2370,6 +2370,8 @@ class Stop(enum.IntEnum):
     TOGETHER = 6
     #: The daemon of the domain was gone as long as ``on_daemon_lost`` allows, with ``'stop'``.
     DAEMON_LOST = 7
+    #: A real-time step allocated, with ``on_alloc`` ``'stop'`` (C, C++, Ada, Rust).
+    ALLOCATED = 8
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2392,6 +2394,8 @@ class RunReport:
     max_late: float
     #: Steps that took longer than the budget (``budget=``).
     budget_overruns: int = 0
+    #: Allocations inside real-time steps: Python is never real time, so always 0 here.
+    allocations: int = 0
 
 
 class Cycle:
@@ -2752,7 +2756,8 @@ def _report(pointer):
     _lib.check(_lib.lib.crom_cycle_report(pointer, ctypes.byref(report)))
     return RunReport(
         Stop(report.stop), report.steps, report.held, report.deadline_misses,
-        report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9, report.budget_overruns)
+        report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9, report.budget_overruns,
+        report.allocations)
 
 
 def _create_cycle(component, cycle, schedule, pointer):
@@ -2985,7 +2990,7 @@ class _Runner:
 def _report_from(c):
     return RunReport(
         Stop(c.stop), c.steps, c.held, c.deadline_misses, c.skipped,
-        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns)
+        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations)
 
 
 class Loop:

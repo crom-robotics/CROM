@@ -371,7 +371,7 @@ package body Crom is
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
       Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0);
-      Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
@@ -394,7 +394,8 @@ package body Crom is
          Stuck_After_Ns => To_Ns (S.Stuck_After),
          On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
          On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
-         Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After));
+         Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
+         On_Alloc             => Miss'Pos (S.On_Alloc));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
@@ -446,7 +447,8 @@ package body Crom is
          Max_Step          => To_Duration (Result.Max_Step_Ns),
          Max_Late          => To_Duration (Result.Max_Late_Ns),
          Realtime_Priority => Natural (Integer'Max (Integer (Result.Realtime), 0)),
-         Budget_Overruns   => Result.Budget_Overruns);
+         Budget_Overruns   => Result.Budget_Overruns,
+         Allocations       => Result.Allocations);
    end Run;
 
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report) is
@@ -816,6 +818,7 @@ package body Crom is
       Field ("crom_schedule_t.on_daemon_lost", R8.On_Daemon_Lost'Position, R8.On_Daemon_Lost'Size / 8);
       Field
         ("crom_schedule_t.daemon_lost_after_ns", R8.Daemon_Lost_After_Ns'Position, R8.Daemon_Lost_After_Ns'Size / 8);
+      Field ("crom_schedule_t.on_alloc", R8.On_Alloc'Position, R8.On_Alloc'Size / 8);
       Size ("crom_tick_t", C.Tick'Object_Size / 8, C.Tick'Alignment);
       Field ("crom_tick_t.size", R9.Size'Position, R9.Size'Size / 8);
       Field ("crom_tick_t.kind", R9.Kind'Position, R9.Kind'Size / 8);
@@ -836,6 +839,7 @@ package body Crom is
       Field ("crom_run_report_t.max_late_ns", R10.Max_Late_Ns'Position, R10.Max_Late_Ns'Size / 8);
       Field ("crom_run_report_t.realtime_priority", R10.Realtime'Position, R10.Realtime'Size / 8);
       Field ("crom_run_report_t.budget_overruns", R10.Budget_Overruns'Position, R10.Budget_Overruns'Size / 8);
+      Field ("crom_run_report_t.allocations", R10.Allocations'Position, R10.Allocations'Size / 8);
       Size ("crom_cycle_view_t", C.Cycle_View'Object_Size / 8, C.Cycle_View'Alignment);
       Field ("crom_cycle_view_t.size", R14.Size'Position, R14.Size'Size / 8);
       Field ("crom_cycle_view_t.name", R14.Name'Position, R14.Name'Size / 8);

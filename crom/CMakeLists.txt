@@ -103,6 +103,12 @@ file(CREATE_LINK "${CROM_CARGO_OUT}/libcrom_c.so" "${CMAKE_CURRENT_BINARY_DIR}/l
 file(CREATE_LINK libcrom_c.so.0 "${CMAKE_CURRENT_BINARY_DIR}/libcrom_c.so" SYMBOLIC)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libcrom_c.so" DESTINATION lib)
 install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
+# The allocations of C, C++ and Ada inside real-time steps, seen by the core (Aud-4):
+# crom_watch_allocations(<target>) links it (cmake/crom-extras.cmake), or LD_PRELOAD.
+add_library(crom_watch SHARED watch/crom_watch.c)
+set_target_properties(crom_watch PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET default)
+target_compile_options(crom_watch PRIVATE -Wall -Wextra -O2)
+install(TARGETS crom_watch LIBRARY DESTINATION lib)
 ament_export_include_directories(include)
 ament_export_libraries(crom_c)
 set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_crom_library_path "prepend-non-duplicate;LIBRARY_PATH;lib")

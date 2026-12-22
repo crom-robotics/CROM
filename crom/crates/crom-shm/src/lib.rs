@@ -180,6 +180,9 @@ mod topic;
 #[cfg(not(loom))]
 mod trace;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
+pub mod watch;
+#[cfg(not(loom))]
 mod worker;
 #[cfg(not(loom))]
 mod writer;
@@ -189,7 +192,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 6;
+pub const STORE_FORMAT: u32 = 7;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black

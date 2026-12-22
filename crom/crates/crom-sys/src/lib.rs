@@ -567,12 +567,12 @@ fn c_topic(topic: &str) -> CString {
 sized! {
     // What a caller fills (Plain: integers, pointers and `u8` flags), and its defaults.
     plain crom_options_t => options_default(),
-    plain crom_schedule_t => schedule_with(Duration::from_secs(1)),
+    plain crom_schedule_t [since 1.0 before on_alloc] => schedule_with(Duration::from_secs(1)),
     plain activities::crom_stage_t => activities::stage_base(),
     plain crom_param_options_t => param_options_base(),
     // What the library writes where its caller says, no further than its size.
     written crom_tick_t => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
-    written crom_run_report_t => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
+    written crom_run_report_t [since 1.0 before allocations] => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
     written crom_sample_info_t => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
     written activities::crom_guarded_stats_t [since 1.0 before hold_overruns] => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
     written observe::crom_topic_view_t => observe::crom_topic_view_t { size: std::mem::size_of::<observe::crom_topic_view_t>(), ..Default::default() },
@@ -1755,6 +1755,9 @@ pub struct crom_schedule_t {
     pub on_daemon_lost: i32,
     /// See `on_daemon_lost`, in nanoseconds; zero: 3 s. At least 500 ms.
     pub daemon_lost_after_ns: i64,
+    /// What to do when a real-time step allocates (ABI 1.1, Aud-4): a `CROM_MISS_` value;
+    /// zero: count it and say it.
+    pub on_alloc: i32,
 }
 
 /// A stuck step is said, once (D-104).
@@ -1839,6 +1842,8 @@ pub const CROM_STOP_STALE: i32 = 5;
 pub const CROM_STOP_TOGETHER: i32 = 6;
 /// The daemon of the domain was gone, and the schedule said to stop.
 pub const CROM_STOP_DAEMON_LOST: i32 = 7;
+/// A real-time step allocated, and the schedule said to stop (ABI 1.1).
+pub const CROM_STOP_ALLOCATED: i32 = 8;
 
 /// What `crom_cycle_begin` found.
 #[repr(C)]
@@ -1888,6 +1893,8 @@ pub struct crom_run_report_t {
     pub realtime_priority: i32,
     /// Steps that took longer than the budget.
     pub budget_overruns: u64,
+    /// Allocations inside real-time steps, when the process watches them (ABI 1.1).
+    pub allocations: u64,
 }
 
 /// The cycles of a component.
@@ -1956,6 +1963,7 @@ fn stop_code(stop: Stop) -> i32 {
         Stop::Stale => CROM_STOP_STALE,
         Stop::Together => CROM_STOP_TOGETHER,
         Stop::DaemonLost => CROM_STOP_DAEMON_LOST,
+        Stop::Allocated => CROM_STOP_ALLOCATED,
     }
 }
 
@@ -2104,6 +2112,7 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         _ => return Err(argument("schedule: daemon_lost_after_ns is negative")),
     };
     built = built.on_daemon_lost(miss_of(on_daemon_lost, "on_daemon_lost")?, lost_after);
+    built = built.on_alloc(miss_of(c.on_alloc, "on_alloc")?);
     built.validate()?;
     Ok(built)
 }
@@ -2472,6 +2481,7 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
                 max_late_ns: nanos(r.max_late),
                 realtime_priority: r.realtime.unwrap_or(0),
                 budget_overruns: r.budget_overruns,
+                allocations: r.allocations,
             })
             .map_err(|e| argument(&format!("report: {e}")))?;
         Ok(())
@@ -2555,6 +2565,13 @@ pub const CROM_WHY_REQUESTED: i32 = 2;
 #[no_mangle]
 pub extern "C" fn crom_shutdown_clear() {
     crom::clear_shutdown();
+}
+
+/// An allocation was made in this thread (Aud-4): counted if a real-time step runs in it.
+/// Called by the interposer of `malloc` (`libcrom_watch`); it neither allocates nor waits.
+#[no_mangle]
+pub extern "C" fn crom_alloc_note() {
+    crom::rt::note_allocation();
 }
 
 /// The monotonic clock the execution traces use, in nanoseconds.
@@ -4534,6 +4551,7 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         on_stuck: CROM_STUCK_WARN,
         on_daemon_lost: CROM_MISS_WARN,
         daemon_lost_after_ns: 0,
+        on_alloc: CROM_MISS_WARN,
     }
 }
 

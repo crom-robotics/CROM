@@ -668,6 +668,10 @@ typedef struct crom_schedule_t
   int32_t on_daemon_lost;
   /* See on_daemon_lost; zero: 3 s. At least 500 ms. */
   int64_t daemon_lost_after_ns;
+  /* What to do when a real-time step allocates, if the process watches it (libcrom_watch):
+   * a crom_miss_t (zero: count it and say it, at most every ten seconds; CROM_MISS_STOP ends
+   * with CROM_STOP_ALLOCATED). 1.1. */
+  int32_t on_alloc;
 } crom_schedule_t;
 
 /* What a step that does not end makes the process do. */
@@ -757,7 +761,9 @@ typedef enum crom_stop_t
   /* Another activity of the same run ended, and the run ended with it. */
   CROM_STOP_TOGETHER = 6,
   /* The daemon of the domain was gone, and the schedule said to stop. */
-  CROM_STOP_DAEMON_LOST = 7
+  CROM_STOP_DAEMON_LOST = 7,
+  /* A real-time step allocated, and the schedule said to stop (1.1). */
+  CROM_STOP_ALLOCATED = 8
 } crom_stop_t;
 
 /* What crom_cycle_begin() found. */
@@ -811,6 +817,8 @@ typedef struct crom_run_report_t
   int32_t realtime_priority;
   /* Steps that took longer than the budget. */
   uint64_t budget_overruns;
+  /* Allocations inside real-time steps, if the process watches them (1.1). */
+  uint64_t allocations;
 } crom_run_report_t;
 
 /* The cycles of a component. */
@@ -873,6 +881,9 @@ crom_status_t crom_bridge_done(const crom_bridge_t * bridge, bool ok, bool trans
 /* A stretch of the step in progress (between crom_bridge_next and crom_bridge_done), between
  * two readings of crom_monotonic_ns, in the trace of the bridged cycle (1.1): recorded once
  * the step is answered. Refused outside a step, with an empty name, or past 64 in one step. */
+/* An allocation was made in this thread (1.1, Aud-4): counted if a real-time step runs in
+ * it. Called by the interposer of malloc, libcrom_watch; it neither allocates nor waits. */
+void crom_alloc_note(void);
 crom_status_t crom_bridge_trace(const crom_bridge_t * bridge, const char * name, uint64_t start_ns, uint64_t end_ns);
 crom_status_t crom_bridge_stop(const crom_bridge_t * bridge);
 void crom_bridge_destroy(crom_bridge_t * bridge, crom_run_report_t * report);

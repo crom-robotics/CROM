@@ -140,13 +140,15 @@ what happened so far.
 | `late` | cycles that finished after their deadline |
 | `skipped` | scheduled cycles that never started because the previous ones took too long |
 | `step` | how long the last step took, and the longest one |
+| `allocated in steps` | allocations made inside real-time steps, only where the process watches them (`crom::rt::Watching`, `libcrom_watch`); a real-time step must make none |
 | `[loop rt]` | at the end: the cycles are a stage of the loop `rt`, which runs in a thread of CROM next to the other loops and activities of a run |
 | `[drives the life cycle]` | at the end: the cycles of a run of activities and loops that make its transitions, with no step of any of them in progress |
 
 The component writes these figures in shared memory as it goes, without system calls;
 `crom ps` reads them without the component noticing. `--json` has them under `cycle`, in
-seconds, with `last_late` and `max_late` (how late a cycle started) besides, and `role`
-(`loop rt`, `drives the life cycle`, or `null`).
+seconds, with `last_late` and `max_late` (how late a cycle started) besides, `role`
+(`loop rt`, `drives the life cycle`, or `null`), and `allocations` (`null` where the process
+does not watch them).
 
 ## `crom top`
 

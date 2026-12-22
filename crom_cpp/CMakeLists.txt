@@ -105,6 +105,11 @@ if(BUILD_TESTING)
   crom_cpp_generate_for_tests(test_no_alloc
     std_msgs/msg/String sensor_msgs/msg/Image rcl_interfaces/msg/ListParametersResult)
 
+  # Linked with libcrom_watch: the allocations of its real-time steps are counted (Aud-4).
+  ament_add_gtest(test_watch test/test_watch.cpp TIMEOUT 300)
+  target_link_libraries(test_watch crom_cpp)
+  crom_watch_allocations(test_watch)
+
   crom_cpp_test(test_smart_ptr)
   crom_cpp_generate_for_tests(test_smart_ptr
     std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)

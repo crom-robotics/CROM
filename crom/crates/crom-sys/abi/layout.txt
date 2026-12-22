@@ -61,7 +61,7 @@ crom_mode_event_t.phase 48 4
 crom_mode_event_t.took_ns 56 8
 crom_mode_event_t.detail 64 8
 crom_mode_event_t.detail_count 72 8
-crom_schedule_t 104 8
+crom_schedule_t 112 8
 crom_schedule_t.size 0 8
 crom_schedule_t.period_ns 8 8
 crom_schedule_t.deadline_ns 16 8
@@ -82,6 +82,7 @@ crom_schedule_t.stuck_after_ns 80 8
 crom_schedule_t.on_stuck 88 4
 crom_schedule_t.on_daemon_lost 92 4
 crom_schedule_t.daemon_lost_after_ns 96 8
+crom_schedule_t.on_alloc 104 4
 crom_tick_t 48 8
 crom_tick_t.size 0 8
 crom_tick_t.kind 8 4
@@ -91,7 +92,7 @@ crom_tick_t.now_ns 24 8
 crom_tick_t.late_ns 32 8
 crom_tick_t.time_reset 40 4
 crom_tick_t.mode_changed 44 4
-crom_run_report_t 80 8
+crom_run_report_t 88 8
 crom_run_report_t.size 0 8
 crom_run_report_t.stop 8 4
 crom_run_report_t.steps 16 8
@@ -102,6 +103,7 @@ crom_run_report_t.max_step_ns 48 8
 crom_run_report_t.max_late_ns 56 8
 crom_run_report_t.realtime_priority 64 4
 crom_run_report_t.budget_overruns 72 8
+crom_run_report_t.allocations 80 8
 crom_ticket_t 16 8
 crom_ticket_t.client 0 8
 crom_ticket_t.seq 8 8

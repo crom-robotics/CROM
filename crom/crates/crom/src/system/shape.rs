@@ -138,6 +138,7 @@ const CYCLE: Shape = Shape::Named(
         ("lock_waits", Shape::Int),
         ("lock_max_wait", Shape::Num),
         ("lock_max_hold", Shape::Num),
+        ("allocations", Shape::Opt(&Shape::Int)),
         ("cause", Shape::Opt(&Shape::Str)),
         ("role", Shape::Opt(&Shape::Str)),
     ]),

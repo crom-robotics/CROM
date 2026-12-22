@@ -213,3 +213,5 @@ pub fn current_priority() -> Option<i32> {
 pub fn current_cpu() -> Option<usize> {
     crate::sys::current_cpu()
 }
+
+pub use crate::watch::{marked as marked_now, note as note_allocation, watched as allocations_watched, Watching};

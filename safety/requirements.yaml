@@ -313,3 +313,11 @@ SR-45:
     - "crom/crates/crom/src/guarded.rs#max_hold"
     - "crom/crates/crom/src/run.rs#over_hold"
     - "crom/crates/crom-sys/src/activities.rs#crom_guarded_set_max_hold"
+SR-46:
+  text: "Where the process watches its allocations, every allocation inside a real-time step is counted by its cycle (report, page of status, crom ps) and said, and the schedule may make it fault or stop the run; the core itself allocates nothing there."
+  controls: [FM-48]
+  from: [D-139]
+  code:
+    - "crom/crates/crom-shm/src/watch.rs#note"
+    - "crom/crates/crom/src/run.rs#allocated"
+    - "crom/crates/crom-sys/src/lib.rs#crom_alloc_note"

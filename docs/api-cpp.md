@@ -343,6 +343,13 @@ const auto report = component.run(
   `crom check` uses it to prove, before anything runs, that the real-time cycles of a
   machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes longer is
   counted (`report.budget_overruns`) and said.
+- **No allocation in real time.** `crom_watch_allocations(my_program)` in CMake links
+  `libcrom_watch`, which tells the core of every `malloc` (and so every `new` and every
+  container that grows): one made inside a real-time step is counted
+  (`report.allocations`, `crom ps`) and said at most every ten seconds.
+  `.on_alloc(crom::Miss::Stop)` ends the run with `Stop::Allocated` instead. Without it,
+  nothing is watched and `crom ps` says nothing of it; `LD_PRELOAD=libcrom_watch.so` does
+  the same for a program already built.
 - **A step that does not end.** A step that is still running after ten times its deadline
   (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
   is said too. `.on_stuck(2s, crom::Stuck::Exit)` sets the time and ends the process with

@@ -1940,6 +1940,16 @@ public:
     return checked(next);
   }
 
+  /// What to do when a real-time step allocates (Aud-4): seen where the program watches its
+  /// allocations (crom_watch_allocations(<target>) in CMake). By default Miss::Warn: counted
+  /// (RunReport::allocations) and said; Miss::Stop ends with Stop::Allocated.
+  Schedule & on_alloc(Miss miss)
+  {
+    auto next = c_;
+    next.on_alloc = static_cast<std::int32_t>(miss);
+    return checked(next);
+  }
+
   /// How long the step takes at most (its budget): what `crom check` counts on to say,
   /// before anything runs, whether the cycles of a machine fit in its processors. A step
   /// that takes longer is counted (RunReport::budget_overruns) and said. More than zero, at
@@ -2240,6 +2250,8 @@ enum class Stop
   /// The daemon of the domain was gone as long as Schedule::on_daemon_lost() allows, with
   /// Miss::Stop.
   DaemonLost = CROM_STOP_DAEMON_LOST,
+  /// A real-time step allocated, with Schedule::on_alloc(Miss::Stop).
+  Allocated = CROM_STOP_ALLOCATED,
 };
 
 /// What happened during a run.
@@ -2263,6 +2275,8 @@ struct RunReport
   std::optional<int> realtime;
   /// Steps that took longer than the budget (Schedule::budget()).
   std::uint64_t budget_overruns{0};
+  /// Allocations inside real-time steps, where the program watches them (Schedule::on_alloc()).
+  std::uint64_t allocations{0};
 };
 
 /// What stopped the program (D-129): the first cause, kept.
@@ -3673,6 +3687,7 @@ private:
       report.realtime = c.realtime_priority;
     }
     report.budget_overruns = c.budget_overruns;
+    report.allocations = c.allocations;
     return report;
   }
 

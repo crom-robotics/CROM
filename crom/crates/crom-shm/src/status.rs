@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-pub(crate) const VERSION: u32 = 7;
+pub(crate) const VERSION: u32 = 8;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 19;
+const WORDS: usize = 21;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -133,6 +133,11 @@ pub struct CycleStatus {
     /// The processor the cycles are tied to, plus one; zero when they are not tied to one
     /// (D-134: cromd sends what they write from that processor).
     pub cpu: u64,
+    /// Allocations made inside real-time steps (Aud-4), if the process watches them.
+    pub allocations: u64,
+    /// 1 if the process watches its allocations; 0 if not (or a page of before: room the
+    /// earlier versions left at zero).
+    pub watched: u64,
 }
 
 impl CycleStatus {
@@ -157,6 +162,8 @@ impl CycleStatus {
             self.lock_max_wait_ns,
             self.lock_max_hold_ns,
             self.cpu,
+            self.allocations,
+            self.watched,
         ]
     }
 
@@ -181,6 +188,8 @@ impl CycleStatus {
             lock_max_wait_ns: w[16],
             lock_max_hold_ns: w[17],
             cpu: w[18],
+            allocations: w[19],
+            watched: w[20],
         }
     }
 }

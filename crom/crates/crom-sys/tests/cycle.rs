@@ -108,6 +108,7 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         on_stuck: 0,
         on_daemon_lost: 0,
         daemon_lost_after_ns: 0,
+        on_alloc: 0,
     }
 }
 
@@ -158,6 +159,7 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
         max_late_ns: 0,
         realtime_priority: -1,
         budget_overruns: u64::MAX,
+        allocations: 0,
     };
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut r) }, CROM_OK, "{}", last_error());
     r
@@ -329,6 +331,7 @@ fn stopping_deadlines_and_reports() {
             on_stuck: 0,
             on_daemon_lost: 0,
             daemon_lost_after_ns: 0,
+            on_alloc: 0,
         },
     );
     for number in 1..=3u64 {
@@ -379,6 +382,7 @@ fn a_request_to_shut_down_ends_the_cycles() {
         on_stuck: 0,
         on_daemon_lost: 0,
         daemon_lost_after_ns: 0,
+        on_alloc: 0,
     };
     let cycle = create(t.component, slow);
     assert!(crom_ok());
@@ -1168,4 +1172,71 @@ fn the_main_cycles_of_the_process_are_made_without_a_component() {
     assert_eq!(status, CROM_OK, "{}", last_error());
     assert!(!cycle.is_null());
     unsafe { crom_cycle_destroy(cycle) };
+}
+
+// The allocations of a real-time step (Aud-4), as libcrom_watch tells them: counted by the
+// cycle, only inside its steps; on_alloc stops it if asked. Callers of 1.0 still pass the
+// smaller structs.
+// Verifies SR-46.
+#[test]
+fn allocations_told_inside_a_real_time_step_are_counted_and_may_stop_it() {
+    let t = Test::new();
+    let mut rt = schedule(2, 10);
+    rt.realtime = CROM_REALTIME_IF_PERMITTED;
+    let cycle = create(t.component, rt);
+    // Outside a step: nothing counts.
+    crom_alloc_note();
+    for n in 1..=10u64 {
+        let tick = begin(cycle, &[]);
+        assert_eq!(tick.kind, CROM_TICK_STEP);
+        if n % 2 == 0 {
+            crom_alloc_note();
+        }
+        end(cycle, &[]);
+        crom_alloc_note();
+    }
+    assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STOP);
+    let r = report(cycle);
+    assert_eq!((r.steps, r.allocations, r.stop), (10, 5, CROM_STOP_MAX_CYCLES), "{r:?}");
+    // A caller of 1.0 gets no `allocations`, and its report is still written.
+    let mut old = crom_run_report_t { size: std::mem::offset_of!(crom_run_report_t, allocations), ..report(cycle) };
+    old.allocations = 77;
+    old.steps = 0;
+    assert_eq!(unsafe { crom_cycle_report(cycle, &mut old) }, CROM_OK, "{}", last_error());
+    assert_eq!((old.steps, old.allocations), (10, 77));
+    unsafe { crom_cycle_destroy(cycle) };
+    // Asked to stop: the cycle after the step that allocated ends the run.
+    let mut strict = rt;
+    strict.on_alloc = CROM_MISS_STOP;
+    strict.max_cycles = 100;
+    let cycle = create(t.component, strict);
+    for _ in 0..3 {
+        assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
+        end(cycle, &[]);
+    }
+    assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
+    crom_alloc_note();
+    end(cycle, &[]);
+    let tick = begin(cycle, &[]);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_STOP, CROM_STOP_ALLOCATED));
+    assert_eq!(report(cycle).allocations, 1);
+    unsafe { crom_cycle_destroy(cycle) };
+    // Without real time, nothing is watched.
+    let plain = create(t.component, schedule(2, 3));
+    while begin(plain, &[]).kind == CROM_TICK_STEP {
+        crom_alloc_note();
+        end(plain, &[]);
+    }
+    assert_eq!(report(plain).allocations, 0);
+    unsafe { crom_cycle_destroy(plain) };
+    // A schedule of 1.0, without on_alloc: warn, as before.
+    let old = crom_schedule_t { size: std::mem::offset_of!(crom_schedule_t, on_alloc), on_alloc: 99, ..rt };
+    let cycle = create(t.component, old);
+    unsafe { crom_cycle_destroy(cycle) };
+    // What is no CROM_MISS_ value is refused.
+    let wrong = crom_schedule_t { on_alloc: 9, ..rt };
+    let mut none = null_mut();
+    assert_eq!(unsafe { crom_cycle_create(t.component, &wrong, &mut none) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("on_alloc: 9 is not a CROM_MISS_ value"), "{}", last_error());
+    assert!(none.is_null());
 }

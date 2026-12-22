@@ -371,6 +371,7 @@ impl CycleRow {
             human_short(s.last_step_ns),
             human_short(s.max_step_ns)
         ) + &locks_text(s)
+            + &allocations_text(s)
             + &if self.role.is_empty() { String::new() } else { format!(" [{}]", self.role) }
     }
 }
@@ -386,6 +387,15 @@ fn locks_text(s: &CycleStatus) -> String {
         human_short(s.lock_max_wait_ns),
         human_short(s.lock_max_hold_ns)
     )
+}
+
+// What real-time steps allocated (Aud-4), where the process watches it.
+fn allocations_text(s: &CycleStatus) -> String {
+    if s.watched == 1 {
+        format!(", allocated in steps: {}", s.allocations)
+    } else {
+        String::new()
+    }
 }
 
 // A short time, from nanoseconds.
@@ -560,6 +570,8 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("lock_waits", int(s.lock_waits)),
         ("lock_max_wait", seconds(s.lock_max_wait_ns)),
         ("lock_max_hold", seconds(s.lock_max_hold_ns)),
+        // Only where the process watches them (Aud-4): otherwise not known, not 0.
+        ("allocations", if s.watched == 1 { int(s.allocations) } else { Value::Null }),
         ("cause", text(&c.cause)),
         ("role", text(&c.role)),
     ])

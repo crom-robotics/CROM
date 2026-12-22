@@ -288,6 +288,19 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
   deadline): `crom check` uses it to prove, before anything runs, that the real-time
   cycles of a machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes
   longer is counted (`RunReport::budget_overruns`) and said.
+- **No allocation in real time.** With the allocator of CROM, one line in the program,
+  every allocation made inside a real-time step (a schedule with `realtime`) is counted
+  (`RunReport::allocations`, `crom ps`) and said at most every ten seconds:
+
+  ```rust
+  #[global_allocator]
+  static ALLOCATOR: crom::rt::Watching = crom::rt::Watching;
+  ```
+
+  It wraps the allocator of the system: one load and one add per allocation, no lock.
+  `Schedule::on_alloc(Miss::Stop)` ends the run with `Stop::Allocated` instead (for tests
+  that must not allocate); `Fault` and `Deactivate` react as for a deadline. The core
+  itself allocates nothing there. `metronome` in the examples watches its steps.
 - **A step that does not end.** A step that is still running after ten times its deadline
   (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
   is said too. `Schedule::on_stuck(Duration::from_secs(2), Stuck::Exit)` sets the time and

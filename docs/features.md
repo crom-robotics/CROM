@@ -672,7 +672,10 @@ own lock already serializes everything.
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in
 every process; the memory of the process is kept in RAM, and the cycles can be tied to a
-processor. Where the system does not allow it, the error says what to change.
+processor. Where the system does not allow it, the error says what to change. A real-time
+step must not allocate: with the allocator of CROM (Rust, one line) or `libcrom_watch`
+(C, C++ and Ada), every allocation inside one is counted, said and shown by `crom ps`, and
+the schedule may make it fault or stop the run (`on_alloc`).
 
 Every step is traced without asking, in a ring of shared memory that costs the component
 a few words per step and no system call; a step can mark stretches of its own with a name.

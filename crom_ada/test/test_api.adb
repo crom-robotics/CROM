@@ -1516,6 +1516,7 @@ procedure Test_Api is
          when Crom.Argument_Error => null;
       end;
       Check (Crom.Stop_Reason'Pos (Crom.By_Daemon_Lost) = 7, "the reason of a daemon gone is the one of C");
+      Check (Crom.Stop_Reason'Pos (Crom.By_Allocated) = 8, "the reason of an allocation is the one of C");
    end Reactions_To_Missed_Deadlines_And_Stale_Inputs;
 
    procedure T22 is new Test (Reactions_To_Missed_Deadlines_And_Stale_Inputs);

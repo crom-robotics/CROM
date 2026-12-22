@@ -384,6 +384,8 @@ pub struct Schedule {
     stale: Option<(Miss, u32)>,
     // What to do when the daemon of the domain is gone for this long (Aud-9).
     daemon_lost: (Miss, Duration),
+    // What to do when a real-time step allocates (Aud-4, D-139).
+    alloc: Miss,
     // A rate that cannot be: said when the cycles are made (D-136).
     wrong_rate: Option<WrongRate>,
 }
@@ -539,6 +541,7 @@ impl Schedule {
             miss: (Miss::Warn, 1, 1),
             stale: None,
             daemon_lost: (Miss::Warn, DAEMON_LOST_AFTER),
+            alloc: Miss::Warn,
             wrong_rate,
         }
     }
@@ -575,6 +578,16 @@ impl Schedule {
     /// system call.
     pub fn on_daemon_lost(mut self, miss: Miss, after: Duration) -> Self {
         self.daemon_lost = (miss, after);
+        self
+    }
+
+    /// What to do when a real-time step allocates memory (Aud-4, D-139): seen when the
+    /// process watches its allocations (`crom::rt::Watching` in Rust, `libcrom_watch` for
+    /// C, C++ and Ada). By default [`Miss::Warn`]: counted
+    /// ([`RunReport::allocations`]) and said at most every ten seconds; [`Miss::Stop`] ends
+    /// the run with [`Stop::Allocated`], for tests that must not allocate.
+    pub fn on_alloc(mut self, miss: Miss) -> Self {
+        self.alloc = miss;
         self
     }
 
@@ -843,6 +856,8 @@ pub enum Stop {
     Together,
     /// The daemon of the domain was gone, and [`Schedule::on_daemon_lost`] said to stop.
     DaemonLost,
+    /// A real-time step allocated memory, and [`Schedule::on_alloc`] said to stop.
+    Allocated,
 }
 
 /// What the cycles of a component do when they keep missing their deadline, or when an
@@ -883,6 +898,9 @@ pub struct RunReport {
     pub realtime: Option<i32>,
     /// Steps that took longer than the budget of the schedule ([`Schedule::budget`]).
     pub budget_overruns: u64,
+    /// Allocations made inside real-time steps, when the process watches them
+    /// ([`Schedule::on_alloc`]).
+    pub allocations: u64,
 }
 
 /// One cycle that is about to run.
@@ -1049,6 +1067,10 @@ pub struct Cycle {
     over_budget: (Option<Instant>, u64, Duration),
     // Holds of guarded states past their declared most: when last said, and those since.
     over_hold: (Option<Instant>, Option<crate::guarded::Over>),
+    // Allocations of the thread when the real-time step in progress began (Aud-4), and
+    // those of its steps not said yet: when last said, and how many since.
+    alloc_mark: Option<u64>,
+    over_alloc: (Option<Instant>, u64),
     // The epoch of the time of the domain at the last step (D-101).
     step_epoch: Option<u32>,
     // The mode epoch of the domain at the last step, and at the last look of the stale run
@@ -1071,6 +1093,7 @@ pub struct Cycle {
 impl Drop for Cycle {
     fn drop(&mut self) {
         // A cycle that goes away in the middle of a step leaves the thread out of it.
+        let _ = self.leave_alloc_mark();
         if self.step.take().is_some() {
             STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         }
@@ -1164,6 +1187,7 @@ impl Cycle {
                 max_late: Duration::ZERO,
                 realtime: None,
                 budget_overruns: 0,
+                allocations: 0,
             },
             number: 0,
             scheduled: Instant::now(),
@@ -1221,6 +1245,8 @@ impl Cycle {
             locks: (0, 0, 0),
             over_budget: (None, 0, Duration::ZERO),
             over_hold: (None, None),
+            alloc_mark: None,
+            over_alloc: (None, 0),
             step_epoch: None,
             step_mode: None,
             stale_mode: None,
@@ -1472,6 +1498,8 @@ impl Cycle {
             lock_waits: self.locks.0,
             lock_max_wait_ns: self.locks.1,
             lock_max_hold_ns: self.locks.2,
+            allocations: self.report.allocations,
+            watched: u64::from(crom_shm::watch::watched()),
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -1893,6 +1921,11 @@ impl Cycle {
             }
             STEPS.with(|steps| steps.set(steps.get() + 1));
             self.suffer_faults();
+            // What the step allocates from here on is counted (Aud-4): real-time steps only.
+            if self.schedule.realtime != Realtime::Off {
+                crom_shm::watch::enter();
+                self.alloc_mark = Some(crom_shm::watch::seen());
+            }
             return Ok(Begin::Step(tick));
         }
         ports.each(&mut |port| port.end_cycle());
@@ -2325,6 +2358,7 @@ impl Cycle {
     /// Closes the cycle whose step just ran: the ports follow their topics again.
     /// Does nothing if no step is in progress.
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
+        let allocated = self.leave_alloc_mark();
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
         if let Some(watched) = &self.watched {
@@ -2358,6 +2392,9 @@ impl Cycle {
         }
         if let Some(over) = crate::guarded::take_over() {
             self.over_hold(over);
+        }
+        if allocated > 0 {
+            self.allocated(allocated);
         }
         // In an order, the next place of this process may start now.
         if let (Some(relays), Some(period)) = (&self.relays, self.period_number()) {
@@ -2429,6 +2466,38 @@ impl Cycle {
         }
     }
 
+    // Leaves the mark of a real-time step, if one was put: what it allocated meanwhile.
+    fn leave_alloc_mark(&mut self) -> u64 {
+        match self.alloc_mark.take() {
+            Some(at) => {
+                crom_shm::watch::leave();
+                crom_shm::watch::seen().wrapping_sub(at)
+            }
+            None => 0,
+        }
+    }
+
+    // Counts what a real-time step allocated, says it (at most every WARN_EVERY, with what
+    // came meanwhile) and reacts as the schedule says (Aud-4).
+    fn allocated(&mut self, n: u64) {
+        self.report.allocations = self.report.allocations.saturating_add(n);
+        self.over_alloc.1 = self.over_alloc.1.saturating_add(n);
+        let now = Instant::now();
+        if self.over_alloc.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY) {
+            let text = line(format_args!(
+                "{} allocation(s) in real-time steps (said at most every {} s): a real-time step must not allocate",
+                self.over_alloc.1,
+                WARN_EVERY.as_secs()
+            ));
+            self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
+            self.over_alloc = (Some(now), 0);
+        }
+        if self.schedule.alloc != Miss::Warn && self.state == State::Active {
+            let cause = line(format_args!("{n} allocation(s) in a real-time step"));
+            self.react(self.schedule.alloc, cause.as_str(), Stop::Allocated);
+        }
+    }
+
     // Says the holds of guarded states past their declared most (at most every WARN_EVERY,
     // with what came meanwhile): crom check counts on that most for the blocking of others.
     fn over_hold(&mut self, over: crate::guarded::Over) {
@@ -2449,7 +2518,7 @@ impl Cycle {
                  every {} s): crom check counts on it",
                 merged.count,
                 merged.name,
-                DurationText(Duration::from_micros(u64::try_from(merged.held.as_micros()).unwrap_or(0))),
+                DurationText(merged.held),
                 DurationText(merged.limit),
                 WARN_EVERY.as_secs()
             ));

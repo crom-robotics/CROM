@@ -296,6 +296,10 @@ package Crom is
       --  it once, and once more when it is back; Stop ends with By_Daemon_Lost. Zero: 3 s.
       On_Daemon_Lost    : Miss := Warn;
       Daemon_Lost_After : Duration := 0.0;
+      --  What to do when a real-time step allocates, where the program watches it
+      --  (crom_watch_allocations in CMake): Warn (the default) counts it in the report and
+      --  says it; Stop ends with By_Allocated.
+      On_Alloc : Miss := Warn;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -398,7 +402,8 @@ package Crom is
       By_Deadline_Missed,  --  On_Miss is Stop, and the deadline was missed that often
       By_Stale,            --  On_Stale is Stop, and an input was stale that long
       By_Together,         --  another activity of the same run ended
-      By_Daemon_Lost);     --  On_Daemon_Lost is Stop, and the daemon was gone that long
+      By_Daemon_Lost,      --  On_Daemon_Lost is Stop, and the daemon was gone that long
+      By_Allocated);       --  On_Alloc is Stop, and a real-time step allocated
 
    --  What happened during a run.
    type Run_Report is record
@@ -419,6 +424,8 @@ package Crom is
       Realtime_Priority : Natural := 0;
       --  Steps that took longer than the budget.
       Budget_Overruns : Interfaces.Unsigned_64 := 0;
+      --  Allocations inside real-time steps, where the program watches them.
+      Allocations : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  Runs Step, the step of component Node, at the rate of the schedule until it is told

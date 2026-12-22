@@ -55,7 +55,8 @@ package body Crom.Activities is
       Stuck_After_Ns => To_Ns (S.Stuck_After),
       On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
       On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
-      Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After));
+      Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
+      On_Alloc             => Miss'Pos (S.On_Alloc));
 
    function To_Report (R : Crom.C.Run_Report) return Run_Report is
      (Reason            => Stop_Reason'Val (Integer (R.Stop)),
@@ -66,7 +67,8 @@ package body Crom.Activities is
       Max_Step          => To_Duration (R.Max_Step_Ns),
       Max_Late          => To_Duration (R.Max_Late_Ns),
       Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
-      Budget_Overruns   => R.Budget_Overruns);
+      Budget_Overruns   => R.Budget_Overruns,
+      Allocations       => R.Allocations);
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
@@ -284,9 +286,9 @@ package body Crom.Activities is
    function Length (Q : Sequence) return Natural is (Q.Count);
 
    procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
-      Total  : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      Total  : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
       Status : Interfaces.C.int;
    begin
       if Q.Handle = System.Null_Address then
@@ -344,7 +346,7 @@ package body Crom.Activities is
         (others => System.Null_Address);
       Count            : constant Natural := Report_Count (Activities, Loops);
       Each             : array (1 .. Natural'Max (Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
       Driver           : aliased Code;
       Status           : Interfaces.C.int;
    begin
