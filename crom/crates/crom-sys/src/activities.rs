@@ -1022,3 +1022,124 @@ pub unsafe extern "C" fn crom_mailbox_take(
         Ok(())
     })
 }
+
+/// The buffer to fill with the next value of a shared state whose values the program keeps
+/// (made with `capacity` 0): no reader looks at it until `crom_shared_commit`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_shared_begin(writer: *mut crom_shared_writer_t, idx: *mut u32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `idx`.
+        let (mut idx, writer) = unsafe { (out(idx, "idx")?, handle(writer, "writer")?) };
+        idx.put(writer.inner.begin()?);
+        Ok(())
+    })
+}
+
+/// Makes the buffer of `crom_shared_begin` the latest; its number in `seq` (may be NULL).
+#[no_mangle]
+pub unsafe extern "C" fn crom_shared_commit(writer: *mut crom_shared_writer_t, seq: *mut u64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `seq`
+        // if not null.
+        let (writer, seq) = unsafe { (handle(writer, "writer")?, Out::new(seq)) };
+        put_maybe(seq, writer.inner.commit()?);
+        Ok(())
+    })
+}
+
+/// The buffer of the latest value of a shared state whose values the program keeps, and
+/// its number: `*available` false before the first. It stays pinned until the next call
+/// on this reader. Inside a step it is the one there was when the cycle began.
+#[no_mangle]
+pub unsafe extern "C" fn crom_shared_pin(
+    reader: *mut crom_shared_reader_t,
+    idx: *mut u32,
+    seq: *mut u64,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, two writable outputs
+        // and a writable `seq` if not null.
+        let (mut idx, mut available, reader, seq) =
+            unsafe { (out(idx, "idx")?, out(available, "available")?, handle(reader, "reader")?, Out::new(seq)) };
+        let pinned = reader.inner.pin()?;
+        available.put(pinned.is_some());
+        if let Some((buffer, number)) = pinned {
+            idx.put(buffer);
+            put_maybe(seq, number);
+        }
+        Ok(())
+    })
+}
+
+/// A cell for the next message of a mailbox whose messages the program keeps (made with
+/// `size` 0): `*claimed` false if it is full. The cell is the caller's until it commits
+/// `*pos`, which it must. One sender may be used from several threads at once.
+#[no_mangle]
+pub unsafe extern "C" fn crom_mailbox_claim(
+    sender: *mut crom_mailbox_sender_t,
+    pos: *mut u64,
+    cell: *mut u32,
+    claimed: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed,
+        // and three writable outputs.
+        let (mut pos, mut cell, mut claimed, sender) =
+            unsafe { (out(pos, "pos")?, out(cell, "cell")?, out(claimed, "claimed")?, shared(sender, "sender")?) };
+        let got = sender.inner.claim()?;
+        claimed.put(got.is_some());
+        if let Some((at, index)) = got {
+            pos.put(at);
+            cell.put(u32::try_from(index).map_err(|_| argument("the mailbox is too large"))?);
+        }
+        Ok(())
+    })
+}
+
+/// Sends the message put in the cell claimed for `pos`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_mailbox_commit(sender: *mut crom_mailbox_sender_t, pos: u64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed.
+        unsafe { shared(sender, "sender")? }.inner.commit(pos);
+        Ok(())
+    })
+}
+
+/// The cell of the next message of a mailbox whose messages the program keeps: `*available`
+/// false when there is none. The same until `crom_mailbox_release`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_mailbox_peek(
+    receiver: *mut crom_mailbox_receiver_t,
+    cell: *mut u32,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and two writable outputs.
+        let (mut cell, mut available, receiver) =
+            unsafe { (out(cell, "cell")?, out(available, "available")?, handle(receiver, "receiver")?) };
+        let next = receiver.inner.peek()?;
+        available.put(next.is_some());
+        if let Some(index) = next {
+            cell.put(u32::try_from(index).map_err(|_| argument("the mailbox is too large"))?);
+        }
+        Ok(())
+    })
+}
+
+/// Takes the message of `crom_mailbox_peek`: its cell is free again. `*taken` (may be NULL)
+/// false if there was none.
+#[no_mangle]
+pub unsafe extern "C" fn crom_mailbox_release(
+    receiver: *mut crom_mailbox_receiver_t,
+    taken: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `taken`
+        // if not null.
+        let (receiver, taken) = unsafe { (handle(receiver, "receiver")?, Out::new(taken)) };
+        put_maybe(taken, receiver.inner.release()?);
+        Ok(())
+    })
+}

@@ -417,18 +417,25 @@ activities of the process and of a component in one run is refused.
 Between activities, without locks:
 
 ```python
-speed = crom.Shared('speed', Twist, capacity=256)       # the latest value
-notices = crom.Mailbox('notices', String, 8, size=64)   # notices, in order
+speed = crom.Shared('speed')                            # the latest value, of anything
+notices = crom.Mailbox('notices', 8)                    # notices, in order, 8 at a time
 writer, reader = speed.writer(), speed.reader()         # writer.publish(value); reader.get() (None before the first)
 sender, receiver = notices.sender(), notices.receiver() # sender.send(value) is False when full; receiver.drain()
 ```
 
 `Shared` is the latest state of something: one writer, up to 16 readers, nobody waits, and a
 reader sees one value for the whole step. `Mailbox` carries notices: anybody sends, and the
-one that holds the receiver takes them in order, each once. Their memory is taken when they
-are made: every message of the type fits; a type without a largest message (a string or a
-sequence without a bound) needs `capacity`/`size` in bytes, and the error says so; a value
-that does not fit is `crom.Status.TOO_LARGE` and changes nothing.
+one that holds the receiver takes them in order, each once.
+
+The values are anything, and stay in the program as they are: what a reader gets is the
+object that was published, which nobody should change afterwards (publish a new one).
+`reader.seq` says whether there is a value when `None` is one.
+
+With a message type they are encoded instead, and only messages of that type are taken:
+`crom.Shared('speed', Twist)`, `crom.Mailbox('notices', String, 8, size=64)`. Their memory
+is then taken when they are made: every message of the type fits; a type without a largest
+message (a string or a sequence without a bound) needs `capacity`/`size` in bytes, and the
+error says so; a value that does not fit is `crom.Status.TOO_LARGE` and changes nothing.
 
 There is no `Guarded` (large state shared in place, with priority inheritance) in Python:
 its own lock already serializes everything, so activities share a plain object. Nor real

@@ -23,6 +23,7 @@
 # raised 2026-12-22: ABI 1.1 (approved by fmrico 2026-12-22): crom_guarded_set_max_hold (D-139) and crom_bridge_trace (D-120), two each
 # raised 2026-12-22: Aud-4 (approved by fmrico 2026-12-22): crom-shm watch.rs, the allocator Watching over System (one impl, four functions, four forwarded calls)
 # raised 2026-12-22: triggers of a loop in the C interface (D-144): crom_loop_trigger, crom_trigger_raise, crom_trigger_destroy and the lists of triggers of crom_stage_t; approved by fmrico on 2026-12-22
+# raised 2026-12-22: crom-sys 506 -> 520: D-145, shared states and mailboxes whose values the program keeps, of any type (7 functions of the C interface: crom_shared_begin/commit/pin, crom_mailbox_claim/commit/next/release), approved by fmrico on 2026-12-22
 crom 0
 crom-cli 0
 crom-core 0
@@ -30,5 +31,5 @@ cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 69
-crom-sys 506
+crom-sys 520
 crom-zenoh 54

@@ -20,6 +20,13 @@
 //! makes it the latest; a reader pins the latest, takes its copy and lets it go. The
 //! buffers are atomic words ([`crate::words`]): no `unsafe`. A reader in the cycles of an
 //! activity takes its copy when the cycle begins, and it holds still for the whole step.
+//!
+//! A state made with [`SharedBytes::kept`] keeps no bytes: the program keeps the values,
+//! of any type, one per buffer, and this says which buffer (D-145). The writer asks for a
+//! buffer nobody reads ([`SharedBytesWriter::begin`]), fills its own value of that number
+//! and makes it the latest ([`SharedBytesWriter::commit`]); a reader pins the latest
+//! ([`SharedBytesReader::pin`]) and reads its value in place until it pins again. The
+//! protocol is the same: a reader that holds its pin longer only keeps one buffer longer.
 
 use crate::error::Error;
 use crate::io::Message;
@@ -99,17 +106,33 @@ impl Inner {
         Ok(slot)
     }
 
+    // A buffer that is neither the latest nor pinned: the writer's to fill. Never waits.
+    fn free(&self) -> Result<u32, Error> {
+        let readers = usize::try_from(self.readers.load(SeqCst)).unwrap_or(MAX_READERS).min(MAX_READERS);
+        let latest = protocol::idx_of(self.latest.load(SeqCst));
+        let mut busy = [0u64; protocol::busy_words(BUFFERS as u32)];
+        // readers + 2 buffers always leave one free (wait-free); if not, an error says it.
+        protocol::pick_free(readers as u32 + 2, latest, self.hazards[..readers].iter(), &mut busy)
+            .ok_or(Error::Shm(crom_shm::Error::NoFreeBuffer))
+    }
+
+    // Whether the program keeps the values (D-145).
+    fn kept(&self) -> Result<(), Error> {
+        if self.capacity == 0 {
+            return Ok(());
+        }
+        Err(Error::Argument(format!(
+            "shared state '{}' keeps the bytes of its messages: its buffers are not the program's",
+            self.name
+        )))
+    }
+
     // Makes `bytes` the latest, as number `seq`. Never waits.
     fn publish(&self, seq: u64, bytes: &[u8]) -> Result<(), Error> {
         if bytes.len() > self.capacity {
             return Err(Error::TooLarge { topic: self.name.to_string(), len: bytes.len(), capacity: self.capacity });
         }
-        let readers = usize::try_from(self.readers.load(SeqCst)).unwrap_or(MAX_READERS).min(MAX_READERS);
-        let latest = protocol::idx_of(self.latest.load(SeqCst));
-        let mut busy = [0u64; protocol::busy_words(BUFFERS as u32)];
-        // readers + 2 buffers always leave one free (wait-free); if not, an error says it.
-        let idx = protocol::pick_free(readers as u32 + 2, latest, self.hazards[..readers].iter(), &mut busy)
-            .ok_or(Error::Shm(crom_shm::Error::NoFreeBuffer))?;
+        let idx = self.free()?;
         // Neither the latest nor pinned: nobody reads it until it is published.
         self.buffer(idx).ok_or(Error::Shm(crom_shm::Error::NoFreeBuffer))?.write(bytes);
         protocol::publish(&self.latest, seq, idx);
@@ -167,6 +190,13 @@ impl SharedBytes {
         SharedBytes { inner: Inner::new(name, capacity) }
     }
 
+    /// A shared state called `name` whose values the program keeps, of any type: one per
+    /// buffer, [`BUFFERS`] at most, numbered by [`SharedBytesWriter::begin`] and
+    /// [`SharedBytesReader::pin`] (D-145).
+    pub fn kept(name: &str) -> Self {
+        Self::new(name, 0)
+    }
+
     /// Its name.
     pub fn name(&self) -> &str {
         &self.inner.name
@@ -180,14 +210,14 @@ impl SharedBytes {
     /// Its writer: there is one.
     pub fn writer(&self) -> Result<SharedBytesWriter, Error> {
         self.inner.take_writer()?;
-        Ok(SharedBytesWriter { inner: self.inner.clone(), seq: 0, owner: None })
+        Ok(SharedBytesWriter { inner: self.inner.clone(), seq: 0, begun: None, owner: None })
     }
 
     /// One more reader (at most [`MAX_READERS`]).
     pub fn reader(&self) -> Result<SharedBytesReader, Error> {
         let slot = self.inner.register()?;
         let copy = Vec::with_capacity(self.inner.capacity.div_ceil(8) * 8);
-        Ok(SharedBytesReader { inner: self.inner.clone(), slot, copy, seq: 0, frozen: false })
+        Ok(SharedBytesReader { inner: self.inner.clone(), slot, copy, seq: 0, frozen: false, held: None })
     }
 }
 
@@ -195,6 +225,8 @@ impl SharedBytes {
 pub struct SharedBytesWriter {
     inner: Arc<Inner>,
     seq: u64,
+    // The buffer it is filling, of a state whose values the program keeps.
+    begun: Option<u32>,
     owner: Option<Arc<Owner>>,
 }
 
@@ -210,6 +242,35 @@ impl SharedBytesWriter {
     pub fn publish(&mut self, bytes: &[u8]) -> Result<u64, Error> {
         check(&self.owner, &self.inner.name)?;
         self.inner.publish(self.seq + 1, bytes)?;
+        self.begun = None;
+        self.seq += 1;
+        Ok(self.seq)
+    }
+
+    /// The buffer to fill with the next value, of a state whose values the program keeps
+    /// ([`SharedBytes::kept`]): no reader looks at it until [`SharedBytesWriter::commit`].
+    /// Asked again before that, it is the same one. Never waits.
+    pub fn begin(&mut self) -> Result<u32, Error> {
+        self.inner.kept()?;
+        check(&self.owner, &self.inner.name)?;
+        if let Some(idx) = self.begun {
+            return Ok(idx);
+        }
+        let idx = self.inner.free()?;
+        self.begun = Some(idx);
+        Ok(idx)
+    }
+
+    /// Makes the buffer of [`SharedBytesWriter::begin`] the latest. Returns its number.
+    pub fn commit(&mut self) -> Result<u64, Error> {
+        check(&self.owner, &self.inner.name)?;
+        let Some(idx) = self.begun.take() else {
+            return Err(Error::Argument(format!(
+                "shared state '{}': nothing to commit, no buffer was begun",
+                self.inner.name
+            )));
+        };
+        protocol::publish(&self.inner.latest, self.seq + 1, idx);
         self.seq += 1;
         Ok(self.seq)
     }
@@ -222,6 +283,15 @@ pub struct SharedBytesReader {
     copy: Vec<u8>,
     seq: u64,
     frozen: bool,
+    // The buffer it keeps pinned and its number, of a state whose values the program keeps.
+    held: Option<(u32, u64)>,
+}
+
+impl Drop for SharedBytesReader {
+    fn drop(&mut self) {
+        // What it pinned is the writer's again.
+        protocol::unpin(&self.inner.hazards[self.slot]);
+    }
 }
 
 impl std::fmt::Debug for SharedBytesReader {
@@ -243,6 +313,27 @@ impl SharedBytesReader {
     /// The number of the message [`SharedBytesReader::get`] gives (0: none yet).
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    /// The buffer of the latest value and its number, of a state whose values the program
+    /// keeps ([`SharedBytes::kept`]); `None` before the first. The buffer stays pinned, and
+    /// the writer away from it, until the next call or until the reader is dropped. Inside a
+    /// cycle of an activity it is the one there was when the cycle began. Never waits.
+    pub fn pin(&mut self) -> Result<Option<(u32, u64)>, Error> {
+        self.inner.kept()?;
+        if !self.frozen {
+            self.hold();
+        }
+        Ok(self.held)
+    }
+
+    fn hold(&mut self) {
+        // The same value: its pin is kept, and its buffer is not read again.
+        if self.held.is_some_and(|(_, seq)| seq == self.inner.seq()) {
+            return;
+        }
+        self.held = protocol::pin(&self.inner.latest, &self.inner.hazards[self.slot])
+            .map(|word| (protocol::idx_of(word), protocol::seq_of(word)));
     }
 
     fn refresh(&mut self) {
@@ -400,7 +491,11 @@ impl Port for SharedBytesReader {
 
     fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         self.frozen = false;
-        self.refresh();
+        if self.inner.capacity == 0 {
+            self.hold();
+        } else {
+            self.refresh();
+        }
         self.frozen = true;
         Ok(PortState::Ready)
     }

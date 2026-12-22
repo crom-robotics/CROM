@@ -683,7 +683,10 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
         let found = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
         let mut roles: Vec<(String, String)> = found.into_iter().map(|(_, i)| (i.name, i.role)).collect();
         roles.sort();
-        if roles.len() >= 3 {
+        // The page of a stage is there a moment before its loop starts and says whose it is:
+        // what is read is the run once it is under way, or what there is after a second.
+        let started = roles.iter().any(|(_, role)| role.starts_with("loop "));
+        if roles.len() >= 3 && (started || ctx.number() >= 200) {
             *seen.lock().unwrap() = roles;
             ctx.stop();
         }

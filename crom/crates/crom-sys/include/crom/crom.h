@@ -1591,6 +1591,16 @@ crom_status_t crom_shared_publish(crom_shared_writer_t * writer, const uint8_t *
  * cycle inside a step. Valid until the next call on this reader. */
 crom_status_t crom_shared_get(
   crom_shared_reader_t * reader, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
+/* A shared state made with `capacity` 0 keeps no bytes: the program keeps the values, of any
+ * type, one per buffer (18 at most: 2 and one per reader), and these say which (ABI 1.2).
+ * The writer fills the buffer `*idx` (the same one until it commits; no reader looks at it)
+ * and makes it the latest with crom_shared_commit. A reader is told the buffer of the latest
+ * value (`*available` false before the first), the one of the start of the cycle inside a
+ * step; it stays pinned, the writer away from it, until the next call on this reader or its
+ * destruction. Nobody waits. On a shared state of bytes they are CROM_ERR_ARGUMENT. */
+crom_status_t crom_shared_begin(crom_shared_writer_t * writer, uint32_t * idx);
+crom_status_t crom_shared_commit(crom_shared_writer_t * writer, uint64_t * seq);
+crom_status_t crom_shared_pin(crom_shared_reader_t * reader, uint32_t * idx, uint64_t * seq, bool * available);
 void crom_shared_destroy(crom_shared_t * shared);
 void crom_shared_writer_destroy(crom_shared_writer_t * writer);
 void crom_shared_reader_destroy(crom_shared_reader_t * reader);
@@ -1605,6 +1615,16 @@ crom_status_t crom_mailbox_send(crom_mailbox_sender_t * sender, const uint8_t * 
 /* The next message (`*available` false when none). Valid until the next call. */
 crom_status_t crom_mailbox_take(
   crom_mailbox_receiver_t * receiver, const uint8_t ** data, size_t * len, bool * available);
+/* A mailbox made with `size` 0 keeps no bytes: the program keeps the messages, of any type,
+ * one per cell (`capacity` of them), and these say which (ABI 1.2). A sender claims a cell
+ * (`*claimed` false when full), puts its message there and commits `*pos`, which it must: the
+ * receiver waits for it. The receiver is told the cell of the next message (`*available`
+ * false when none; the same until released), takes it out and releases it (`*taken`, may be
+ * NULL, false if there was none). On a mailbox of bytes they are CROM_ERR_ARGUMENT. */
+crom_status_t crom_mailbox_claim(crom_mailbox_sender_t * sender, uint64_t * pos, uint32_t * cell, bool * claimed);
+crom_status_t crom_mailbox_commit(crom_mailbox_sender_t * sender, uint64_t pos);
+crom_status_t crom_mailbox_peek(crom_mailbox_receiver_t * receiver, uint32_t * cell, bool * available);
+crom_status_t crom_mailbox_release(crom_mailbox_receiver_t * receiver, bool * taken);
 void crom_mailbox_destroy(crom_mailbox_t * mailbox);
 void crom_mailbox_sender_destroy(crom_mailbox_sender_t * sender);
 void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);

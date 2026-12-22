@@ -523,6 +523,10 @@ def _declare(lib):
         'crom_shared_publish': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
         'crom_shared_get': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_uint64), c.POINTER(c.c_bool)]),
+        'crom_shared_begin': (c.c_int, [void_p, c.POINTER(c.c_uint32)]),
+        'crom_shared_commit': (c.c_int, [void_p, c.POINTER(c.c_uint64)]),
+        'crom_shared_pin': (c.c_int, [
+            void_p, c.POINTER(c.c_uint32), c.POINTER(c.c_uint64), c.POINTER(c.c_bool)]),
         'crom_shared_destroy': (None, [void_p]),
         'crom_shared_writer_destroy': (None, [void_p]),
         'crom_shared_reader_destroy': (None, [void_p]),
@@ -532,6 +536,11 @@ def _declare(lib):
         'crom_mailbox_send': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_bool)]),
         'crom_mailbox_take': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
+        'crom_mailbox_claim': (c.c_int, [
+            void_p, c.POINTER(c.c_uint64), c.POINTER(c.c_uint32), c.POINTER(c.c_bool)]),
+        'crom_mailbox_commit': (c.c_int, [void_p, c.c_uint64]),
+        'crom_mailbox_peek': (c.c_int, [void_p, c.POINTER(c.c_uint32), c.POINTER(c.c_bool)]),
+        'crom_mailbox_release': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_mailbox_destroy': (None, [void_p]),
         'crom_mailbox_sender_destroy': (None, [void_p]),
         'crom_mailbox_receiver_destroy': (None, [void_p]),

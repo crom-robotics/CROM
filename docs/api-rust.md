@@ -545,6 +545,15 @@ protocols could give wrong bytes, never undefined behaviour. The writer of a
 (`Error::Activity` from anywhere else while it runs); readers and senders go anywhere.
 `SharedBytes` and `MailboxBytes` are the same with encoded bytes, for other languages.
 
+`SharedBytes::kept` and `MailboxBytes::kept` keep no bytes: the program keeps the values, of
+any type, one per buffer or cell, and they say which (what `crom::Shared<T>` of C++ and
+`crom.Shared` of Python stand on). The writer asks for a buffer nobody looks at (`begin`),
+fills its own value of that number and makes it the latest (`commit`); a reader is told the
+buffer of the latest value (`pin`), which stays the writer's to leave alone until the reader
+asks again. A sender claims a cell (`claim`), fills it and commits it; the receiver is told
+the cell of the next message (`peek`) and releases it (`release`). The protocols are the
+same ones, and so are the rules of who uses what in a step.
+
 ### Large state in place: `Guarded`
 
 ```rust

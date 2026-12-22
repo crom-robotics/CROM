@@ -577,19 +577,29 @@ one of a component with `crom::run(component, ...)`: mixing them is refused.
 Between activities, without locks:
 
 ```cpp
-crom::Shared<Twist> speed("speed");                          // the latest value; room: the largest Twist
-crom::Mailbox<String> notices("notices", 8, String{}, 64);   // notices, in order; 8 of up to 64 bytes (a string has no largest)
-auto writer = speed.writer();     // to one activity: writer.write() = decide(); writer.publish();
-auto reader = speed.reader();     // to another: const Twist * now = reader.get();  (null before the first)
-auto sender = notices.sender();   // anybody: sender.send(String{...}) is false when full
-auto receiver = notices.receiver();  // one: receiver.drain([](const String & n) {...});
+crom::Shared<Costmap> map("map");            // the latest value, of any type that can be copied
+crom::Mailbox<Notice> notices("notices", 8); // notices, in order, 8 at a time, of any type
+auto writer = map.writer();       // to one activity: writer.publish(costmap);
+auto reader = map.reader();       // to another: const Costmap * now = reader.get();  (null before the first)
+auto sender = notices.sender();   // anybody: sender.send(Notice{...}) is false when full
+auto receiver = notices.receiver();  // one: receiver.drain([](const Notice & n) {...});
 ```
 
 `Shared` is the latest state of something: one writer, up to 16 readers, nobody waits, and a
 reader sees one value for the whole step. `Mailbox` carries notices: anybody sends, and the
-one that holds the receiver takes them in order, each once. Their memory is taken when they
-are made; a value that does not fit is `crom::Status::TooLarge` and changes nothing. The
-writer and the receiver given to a step belong to its activity.
+one that holds the receiver takes them in order, each once. The writer and the receiver
+given to a step belong to its activity.
+
+The values are of any type, messages or not, and stay in the program as they are: nothing
+is encoded and nothing has a size to declare. The core only says which value is the latest
+and which ones are being looked at. So `reader.get()` is not a copy: it points at the value
+in place, which the writer never touches while that reader looks at it, until the reader
+asks again (`reader.value()` is the same as a reference, and throws before the first
+value). `writer.publish(value)` copies `value` over one published before that nobody looks
+at any more, so a vector that already has its capacity allocates nothing;
+`writer.fill([&](Costmap & next) {...})` fills the next value in place, without a copy;
+`writer.write()` is the writer's own copy to change in parts, published with `publish()`.
+A mailbox moves each message in and out (`receiver.take()` gives the next one, if any).
 
 State too large to copy in every cycle, that one activity changes in parts and another looks
 at, is a `crom::Guarded`:

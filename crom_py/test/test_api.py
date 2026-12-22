@@ -2228,6 +2228,70 @@ def test_a_loop_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(dom
     assert len(listened) == 10
 
 
+def test_a_shared_value_of_anything_is_the_object_that_was_published():
+    # Without a message type the values stay in the program as they are (D-145).
+    grid = crom.Shared('grid')
+    writer, slow, fast = grid.writer(), grid.reader(), grid.reader()
+    assert slow.get() is None and slow.seq == 0
+    first = {'frame': 'odom', 'cells': [1, 2, 3]}
+    assert writer.publish(first) == 1
+    assert slow.get() is first and slow.seq == 1
+    # Whatever is published later, each reader gets the latest when it asks.
+    for number in range(2, 60):
+        value = ('later', number)
+        assert writer.publish(value) == number
+        assert fast.get() is value and fast.seq == number
+    assert slow.get() == ('later', 59)
+    # Anything at all, None too: seq says whether there is a value.
+    assert writer.publish(None) == 60
+    assert fast.get() is None and fast.seq == 60
+    assert status_of(grid.writer) == crom.Status.ARGUMENT, 'one writer'
+    # What belongs to a shared value of messages is refused without a type.
+    assert status_of(crom.Shared, 'odd', capacity=64) == crom.Status.ARGUMENT
+    assert status_of(crom.Shared, 'odd', prototype=String()) == crom.Status.ARGUMENT
+
+
+def test_a_mailbox_of_anything_hands_the_objects_in_order():
+    box = crom.Mailbox('box', 2)
+    sender, receiver = box.sender(), box.receiver()
+    assert receiver.drain() == []
+    one, two = ['one'], {'two': 2}
+    assert sender.send(one) and box.sender().send(two)
+    assert not sender.send('three'), 'full: nothing sent, nothing waited'
+    got = receiver.drain()
+    assert got[0] is one and got[1] is two
+    assert sender.send(None) and sender.send(4)
+    seen = []
+    assert receiver.drain(seen.append) == 2 and seen == [None, 4]
+    assert status_of(box.receiver) == crom.Status.ARGUMENT, 'one receiver'
+    assert status_of(crom.Mailbox, 'odd', 0) == crom.Status.ARGUMENT
+    assert status_of(crom.Mailbox, 'odd') == crom.Status.ARGUMENT
+    assert status_of(crom.Mailbox, 'odd', 2, size=64) == crom.Status.ARGUMENT
+    # Many senders in threads: nothing lost, each in its order.
+    import threading
+    many = crom.Mailbox('many', 16)
+    taker = many.receiver()
+
+    def send(who):
+        mine, number = many.sender(), 0
+        while number < 2000:
+            if mine.send((who, number)):
+                number += 1
+
+    threads = [threading.Thread(target=send, args=(who,)) for who in range(4)]
+    for thread in threads:
+        thread.start()
+    following, taken = [0] * 4, 0
+    while taken < 8000:
+        for who, number in taker.drain():
+            assert number == following[who]
+            following[who] += 1
+            taken += 1
+    for thread in threads:
+        thread.join()
+    assert taker.drain() == []
+
+
 def test_shared_values_and_mailboxes_say_what_does_not_fit():
     small = crom.Shared('small', String, capacity=12, prototype=String(data='abc'))
     writer, reader = small.writer(), small.reader()

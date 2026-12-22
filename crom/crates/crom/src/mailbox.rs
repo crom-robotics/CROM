@@ -18,6 +18,13 @@
 //!
 //! A bounded ring ([`crom_shm::ring`], model checked) of cells of atomic words
 //! ([`crate::words`]): no `unsafe`. Its memory is taken when it is made and never grows.
+//!
+//! A mailbox made with [`MailboxBytes::kept`] keeps no bytes: the program keeps the
+//! messages, of any type, one per cell, and this says which cell (D-145). A sender claims
+//! a cell ([`MailboxBytesSender::claim`]), puts its message there and commits it
+//! ([`MailboxBytesSender::commit`]); the receiver asks for the cell of the next message
+//! ([`MailboxBytesReceiver::peek`]), takes it out and releases the cell
+//! ([`MailboxBytesReceiver::release`]).
 
 use crate::error::Error;
 use crate::io::Message;
@@ -45,6 +52,17 @@ impl Inner {
 
     fn cell(&self, pos: u64) -> usize {
         (pos % self.cap()) as usize
+    }
+
+    // Whether the program keeps the messages (D-145).
+    fn kept(&self) -> Result<(), Error> {
+        if self.size == 0 {
+            return Ok(());
+        }
+        Err(Error::Argument(format!(
+            "mailbox '{}' keeps the bytes of its messages: its cells are not the program's",
+            self.name
+        )))
     }
 
     // Puts `bytes` in: `Ok(false)` if full. Never waits.
@@ -103,6 +121,13 @@ impl MailboxBytes {
         Ok(MailboxBytes { inner: Arc::new(inner) })
     }
 
+    /// A mailbox called `name` for `capacity` messages at a time that the program keeps, of
+    /// any type: one per cell, numbered by [`MailboxBytesSender::claim`] and
+    /// [`MailboxBytesReceiver::peek`] (D-145).
+    pub fn kept(name: &str, capacity: usize) -> Result<Self, Error> {
+        Self::new(name, capacity, 0)
+    }
+
     /// Its name.
     pub fn name(&self) -> &str {
         &self.inner.name
@@ -151,6 +176,21 @@ impl MailboxBytesSender {
     pub fn send(&self, bytes: &[u8]) -> Result<bool, Error> {
         self.inner.send(bytes)
     }
+
+    /// A cell for the next message, of a mailbox whose messages the program keeps
+    /// ([`MailboxBytes::kept`]): its position and its cell, `None` if the mailbox is full.
+    /// The cell is this sender's until it commits that position, which it must: the
+    /// receiver waits for it. Never waits.
+    pub fn claim(&self) -> Result<Option<(u64, usize)>, Error> {
+        self.inner.kept()?;
+        Ok(ring::claim(&self.inner.tail, |p| &self.inner.stamps[self.inner.cell(p)])
+            .map(|pos| (pos, self.inner.cell(pos))))
+    }
+
+    /// Sends the message put in the cell claimed for `pos`.
+    pub fn commit(&self, pos: u64) {
+        ring::commit(&self.inner.stamps[self.inner.cell(pos)], pos);
+    }
 }
 
 /// The receiver of a [`MailboxBytes`].
@@ -177,6 +217,29 @@ impl MailboxBytesReceiver {
         }
         self.head += 1;
         Ok(Some(&self.copy))
+    }
+
+    /// The cell of the next message, of a mailbox whose messages the program keeps
+    /// ([`MailboxBytes::kept`]); `None` when there is none. It is the same until
+    /// [`MailboxBytesReceiver::release`], which takes it.
+    pub fn peek(&mut self) -> Result<Option<usize>, Error> {
+        self.inner.kept()?;
+        check(&self.owner, &self.inner.name)?;
+        let cell = self.inner.cell(self.head);
+        Ok(ring::ready(&self.inner.stamps[cell], self.head).then_some(cell))
+    }
+
+    /// Takes the message of [`MailboxBytesReceiver::peek`]: its cell is free for a sender
+    /// again. `false`, and nothing changes, if there was no message.
+    pub fn release(&mut self) -> Result<bool, Error> {
+        check(&self.owner, &self.inner.name)?;
+        let cell = self.inner.cell(self.head);
+        if !ring::ready(&self.inner.stamps[cell], self.head) {
+            return Ok(false);
+        }
+        ring::release(&self.inner.stamps[cell], self.head, self.inner.cap());
+        self.head += 1;
+        Ok(true)
     }
 }
 

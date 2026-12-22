@@ -3301,36 +3301,45 @@ class Shared(_Handle):
     """The latest value of something between the activities of a component (D-87).
 
     One writer, up to 16 readers, nobody waits; a reader sees one value for a whole step.
-    Every value of its type fits; a type without a largest message (a string or a sequence
-    without a bound) needs ``capacity``, its size in bytes::
+    Of anything (D-145): the values stay in the program as they are, and what a reader gets
+    is the object that was published, which nobody should change afterwards::
 
-        target = crom.Shared('target', Twist, capacity=256)
+        target = crom.Shared('target')
         writer = target.writer()     # give it to one activity: writer.publish(value)
         reader = target.reader()     # to another: reader.get()
+
+    With a message type the values are encoded instead, and only messages of that type are
+    taken: ``crom.Shared('target', Twist)``. Every value of the type fits; a type without a
+    largest message (a string or a sequence without a bound) needs ``capacity``, in bytes.
     """
 
     _destroy = _lib.lib.crom_shared_destroy
+    # The buffers of the core: 2 and one per reader.
+    _BUFFERS = 18
 
-    def __init__(self, name, message_type, *, capacity=None, prototype=None):
-        cls = _message_class(message_type)
-        room = _room(name, cls, prototype, capacity, 'capacity')
+    def __init__(self, name, message_type=None, *, capacity=None, prototype=None):
+        cls = None if message_type is None else _message_class(message_type)
+        if cls is None and (capacity is not None or prototype is not None):
+            raise Error(Status.ARGUMENT, 'capacity and prototype are of a shared value of messages')
+        room = 0 if cls is None else _room(name, cls, prototype, capacity, 'capacity')
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_shared_create(
             _lib.text(name, 'the name of the shared value'), room, ctypes.byref(pointer)))
         super().__init__(pointer)
         self._cls = cls
+        self._values = [None] * self._BUFFERS if cls is None else None
 
     def writer(self):
         """Its writer: there is one."""
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_shared_writer(self._get(), ctypes.byref(pointer)))
-        return SharedWriter(pointer, self._cls)
+        return SharedWriter(pointer, self._cls, self._values)
 
     def reader(self):
         """One more reader."""
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_shared_reader(self._get(), ctypes.byref(pointer)))
-        return SharedReader(pointer, self._cls)
+        return SharedReader(pointer, self._cls, self._values)
 
 
 class SharedWriter(_Handle):
@@ -3339,16 +3348,24 @@ class SharedWriter(_Handle):
     _destroy = _lib.lib.crom_shared_writer_destroy
     _PORT = _lib.PORT_SHARED_WRITER
 
-    def __init__(self, pointer, cls):
+    def __init__(self, pointer, cls, values):
         super().__init__(pointer)
         self._cls = cls
+        self._values = values
 
     def publish(self, value):
         """Make ``value`` the latest; its number. Never waits."""
+        seq = ctypes.c_uint64()
+        if self._values is not None:
+            # The core says which buffer nobody looks at: the value goes there as it is.
+            idx = ctypes.c_uint32()
+            _lib.check(_lib.lib.crom_shared_begin(self._get(), ctypes.byref(idx)))
+            self._values[idx.value] = value
+            _lib.check(_lib.lib.crom_shared_commit(self._get(), ctypes.byref(seq)))
+            return seq.value
         if not isinstance(value, self._cls):
             raise Error(Status.MESSAGE, f'expected {self._cls.TYPE}, got {type(value).__name__}')
         data = _encode(value)
-        seq = ctypes.c_uint64()
         _lib.check(_lib.lib.crom_shared_publish(self._get(), data, len(data), ctypes.byref(seq)))
         return seq.value
 
@@ -3359,17 +3376,26 @@ class SharedReader(_Handle):
     _destroy = _lib.lib.crom_shared_reader_destroy
     _PORT = _lib.PORT_SHARED_READER
 
-    def __init__(self, pointer, cls):
+    def __init__(self, pointer, cls, values):
         super().__init__(pointer)
         self._cls = cls
+        self._values = values
         self._value = None
         self._seq = 0
 
     def get(self):
         """The latest value, ``None`` before the first; in a step, the one of the start of
         its cycle."""
-        data, size = ctypes.c_void_p(), ctypes.c_size_t()
         seq, available = ctypes.c_uint64(), ctypes.c_bool()
+        if self._values is not None:
+            idx = ctypes.c_uint32()
+            _lib.check(_lib.lib.crom_shared_pin(
+                self._get(), ctypes.byref(idx), ctypes.byref(seq), ctypes.byref(available)))
+            if not available.value:
+                return None
+            self._seq = seq.value
+            return self._values[idx.value]
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
         _lib.check(_lib.lib.crom_shared_get(
             self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(seq),
             ctypes.byref(available)))
@@ -3390,19 +3416,27 @@ class Mailbox(_Handle):
     """Notices between the activities of a component (D-87).
 
     Anybody sends; the one that holds the receiver takes them in order, each once; sending
-    never waits (``send`` says ``False`` when it is full). ``capacity`` messages, each any
-    message of its type; a type without a largest message (a string or a sequence without a
-    bound) needs ``size``, in bytes::
+    never waits (``send`` says ``False`` when it is full). ``capacity`` messages at a time,
+    of anything (D-145): they stay in the program as they are::
 
-        aborts = crom.Mailbox('aborts', String, 8, size=512)
+        aborts = crom.Mailbox('aborts', 8)
         sender, receiver = aborts.sender(), aborts.receiver()
+
+    With a message type they are encoded instead, and only messages of that type are taken:
+    ``crom.Mailbox('aborts', String, 8, size=512)``. A type without a largest message (a
+    string or a sequence without a bound) needs ``size``, in bytes.
     """
 
     _destroy = _lib.lib.crom_mailbox_destroy
 
-    def __init__(self, name, message_type, capacity, *, size=None, prototype=None):
-        cls = _message_class(message_type)
-        room = _room(name, cls, prototype, size, 'size')
+    def __init__(self, name, message_type=None, capacity=None, *, size=None, prototype=None):
+        # Without a type, the capacity comes first: crom.Mailbox('aborts', 8).
+        if capacity is None and isinstance(message_type, int) and not isinstance(message_type, bool):
+            message_type, capacity = None, message_type
+        cls = None if message_type is None else _message_class(message_type)
+        if cls is None and (size is not None or prototype is not None):
+            raise Error(Status.ARGUMENT, 'size and prototype are of a mailbox of messages')
+        room = 0 if cls is None else _room(name, cls, prototype, size, 'size')
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
             raise Error(Status.ARGUMENT, 'the capacity of a mailbox is a positive number of messages')
         pointer = ctypes.c_void_p()
@@ -3410,18 +3444,19 @@ class Mailbox(_Handle):
             _lib.text(name, 'the name of the mailbox'), capacity, room, ctypes.byref(pointer)))
         super().__init__(pointer)
         self._cls = cls
+        self._cells = [None] * capacity if cls is None else None
 
     def sender(self):
         """A sender: as many as wanted."""
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_mailbox_sender(self._get(), ctypes.byref(pointer)))
-        return MailboxSender(pointer, self._cls)
+        return MailboxSender(pointer, self._cls, self._cells)
 
     def receiver(self):
         """Its receiver: there is one."""
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_mailbox_receiver(self._get(), ctypes.byref(pointer)))
-        return MailboxReceiver(pointer, self._cls)
+        return MailboxReceiver(pointer, self._cls, self._cells)
 
 
 class MailboxSender(_Handle):
@@ -3430,12 +3465,23 @@ class MailboxSender(_Handle):
     _destroy = _lib.lib.crom_mailbox_sender_destroy
     _PORT = _lib.PORT_MAILBOX_SENDER
 
-    def __init__(self, pointer, cls):
+    def __init__(self, pointer, cls, cells):
         super().__init__(pointer)
         self._cls = cls
+        self._cells = cells
 
     def send(self, value):
         """Send ``value``: ``False`` if the mailbox is full (nothing was sent). Never waits."""
+        if self._cells is not None:
+            # The core says which cell is this sender's: the value goes there as it is.
+            pos, cell, claimed = ctypes.c_uint64(), ctypes.c_uint32(), ctypes.c_bool()
+            _lib.check(_lib.lib.crom_mailbox_claim(
+                self._get(), ctypes.byref(pos), ctypes.byref(cell), ctypes.byref(claimed)))
+            if not claimed.value:
+                return False
+            self._cells[cell.value] = value
+            _lib.check(_lib.lib.crom_mailbox_commit(self._get(), pos))
+            return True
         if not isinstance(value, self._cls):
             raise Error(Status.MESSAGE, f'expected {self._cls.TYPE}, got {type(value).__name__}')
         data = _encode(value)
@@ -3450,9 +3496,29 @@ class MailboxReceiver(_Handle):
     _destroy = _lib.lib.crom_mailbox_receiver_destroy
     _PORT = _lib.PORT_MAILBOX_RECEIVER
 
-    def __init__(self, pointer, cls):
+    def __init__(self, pointer, cls, cells):
         super().__init__(pointer)
         self._cls = cls
+        self._cells = cells
+
+    def _take(self):
+        # The next message as (True, message), or (False, None) when there is none.
+        available = ctypes.c_bool()
+        if self._cells is not None:
+            cell = ctypes.c_uint32()
+            _lib.check(_lib.lib.crom_mailbox_peek(self._get(), ctypes.byref(cell), ctypes.byref(available)))
+            if not available.value:
+                return False, None
+            value, self._cells[cell.value] = self._cells[cell.value], None
+            _lib.check(_lib.lib.crom_mailbox_release(self._get(), None))
+            return True, value
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
+        _lib.check(_lib.lib.crom_mailbox_take(
+            self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(available)))
+        if not available.value:
+            return False, None
+        view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+        return True, _decode(self._cls, view)
 
     def drain(self, receive=None):
         """Take every message that arrived, in order, each once.
@@ -3462,13 +3528,9 @@ class MailboxReceiver(_Handle):
         """
         taken = []
         while True:
-            data, size, available = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_bool()
-            _lib.check(_lib.lib.crom_mailbox_take(
-                self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(available)))
-            if not available.value:
+            available, value = self._take()
+            if not available:
                 break
-            view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
-            value = _decode(self._cls, view)
             if receive is not None:
                 receive(value)
             taken.append(value)

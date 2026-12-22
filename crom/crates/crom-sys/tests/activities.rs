@@ -554,6 +554,92 @@ fn shared_states_and_mailboxes_in_bytes() {
     }
 }
 
+#[test]
+fn shared_states_and_mailboxes_whose_values_the_program_keeps() {
+    // The program keeps a value per buffer: these say which (D-145).
+    let name = c("kept");
+    let mut shared = null_mut();
+    assert_eq!(unsafe { crom_shared_create(name.as_ptr(), 0, &mut shared) }, CROM_OK);
+    let (mut writer, mut reader) = (null_mut(), null_mut());
+    let mut values = [0u64; 18];
+    unsafe {
+        assert_eq!(crom_shared_writer(shared, &mut writer), CROM_OK);
+        assert_eq!(crom_shared_reader(shared, &mut reader), CROM_OK);
+        let (mut idx, mut seq, mut available) = (99u32, 0u64, true);
+        assert_eq!(crom_shared_pin(reader, &mut idx, &mut seq, &mut available), CROM_OK);
+        assert!(!available && idx == 99, "nothing before the first");
+        assert_eq!(crom_shared_commit(writer, null_mut()), CROM_ERR_ARGUMENT, "nothing begun");
+        let mut kept = None;
+        for number in 1..=40u64 {
+            let mut free = 0u32;
+            assert_eq!(crom_shared_begin(writer, &mut free), CROM_OK);
+            assert!(free < 3, "one reader: three buffers");
+            assert_ne!(Some(free), kept, "the buffer the reader keeps");
+            values[free as usize] = number * 10;
+            assert_eq!(crom_shared_commit(writer, &mut seq), CROM_OK);
+            assert_eq!(seq, number);
+            // The reader looks at one value in four, and keeps it meanwhile.
+            if number % 4 == 1 {
+                assert_eq!(crom_shared_pin(reader, &mut idx, &mut seq, &mut available), CROM_OK);
+                assert!(available && seq == number);
+                kept = Some(idx);
+            }
+            assert_eq!(values[kept.unwrap() as usize], (number - (number - 1) % 4) * 10);
+        }
+        assert_eq!(crom_shared_begin(null_mut(), &mut idx), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_shared_pin(reader, null_mut(), &mut seq, &mut available), CROM_ERR_ARGUMENT);
+        crom_shared_reader_destroy(reader);
+        crom_shared_writer_destroy(writer);
+        crom_shared_destroy(shared);
+    }
+    // One of bytes has no buffers of the program.
+    unsafe {
+        assert_eq!(crom_shared_create(name.as_ptr(), 8, &mut shared), CROM_OK);
+        assert_eq!(crom_shared_writer(shared, &mut writer), CROM_OK);
+        let mut idx = 0u32;
+        assert_eq!(crom_shared_begin(writer, &mut idx), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("keeps the bytes of its messages"), "{}", last_error());
+        crom_shared_writer_destroy(writer);
+        crom_shared_destroy(shared);
+    }
+    let mut mailbox = null_mut();
+    assert_eq!(unsafe { crom_mailbox_create(name.as_ptr(), 2, 0, &mut mailbox) }, CROM_OK);
+    let (mut sender, mut receiver) = (null_mut(), null_mut());
+    let mut cells = [0u64; 2];
+    unsafe {
+        assert_eq!(crom_mailbox_sender(mailbox, &mut sender), CROM_OK);
+        assert_eq!(crom_mailbox_receiver(mailbox, &mut receiver), CROM_OK);
+        let (mut cell, mut available, mut taken) = (9u32, true, true);
+        assert_eq!(crom_mailbox_peek(receiver, &mut cell, &mut available), CROM_OK);
+        assert!(!available);
+        assert_eq!(crom_mailbox_release(receiver, &mut taken), CROM_OK);
+        assert!(!taken);
+        let mut next = 1u64;
+        for round in 0..5u64 {
+            let (mut pos, mut claimed) = (0u64, false);
+            for message in [round * 2 + 1, round * 2 + 2] {
+                assert_eq!(crom_mailbox_claim(sender, &mut pos, &mut cell, &mut claimed), CROM_OK);
+                assert!(claimed && cell < 2);
+                cells[cell as usize] = message;
+                assert_eq!(crom_mailbox_commit(sender, pos), CROM_OK);
+            }
+            assert_eq!(crom_mailbox_claim(sender, &mut pos, &mut cell, &mut claimed), CROM_OK);
+            assert!(!claimed, "full");
+            for _ in 0..2 {
+                assert_eq!(crom_mailbox_peek(receiver, &mut cell, &mut available), CROM_OK);
+                assert!(available);
+                assert_eq!(cells[cell as usize], next, "in the order they were sent");
+                next += 1;
+                assert_eq!(crom_mailbox_release(receiver, null_mut()), CROM_OK);
+            }
+        }
+        assert_eq!(crom_mailbox_commit(null_mut(), 0), CROM_ERR_ARGUMENT);
+        crom_mailbox_sender_destroy(sender);
+        crom_mailbox_receiver_destroy(receiver);
+        crom_mailbox_destroy(mailbox);
+    }
+}
+
 unsafe extern "C" fn failing_transition(user: *mut c_void, transition: i32) -> bool {
     let book = unsafe { &*(user as *const Book) };
     book.transitions.lock().unwrap().push(transition);

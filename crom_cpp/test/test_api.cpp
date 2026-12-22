@@ -2625,8 +2625,8 @@ TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
   auto system = domain.component("system");
   auto worker = domain.component("worker");
   worker.follow(system);
-  crom::Shared<String> speed("speed", text(""), 64);
-  crom::Mailbox<String> notices("notices", 4, text(""), 64);
+  crom::Shared<String> speed("speed");
+  crom::Mailbox<String> notices("notices", 4);
   auto writer = speed.writer();
   auto reader = speed.reader();
   auto sender = notices.sender();
@@ -2905,56 +2905,196 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
   EXPECT_EQ(status_of([&] {crom::run(component, {});}), crom::Status::Argument);
 }
 
-TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
+// A value that is not a message: something of the program, with memory of its own.
+struct Grid
 {
-  crom::Shared<String> small("small", text("abc"), 12);
-  auto writer = small.writer();
-  auto reader = small.reader();
+  std::string frame;
+  std::vector<int> cells;
+};
+
+TEST(Activities, a_shared_state_gives_its_latest_value_of_any_type)
+{
+  crom::Shared<Grid> map("map", Grid{"odom", {}});
+  auto writer = map.writer();
+  auto reader = map.reader();
   EXPECT_EQ(reader.get(), nullptr);
-  writer.write().data = "xyz";
+  EXPECT_EQ(reader.seq(), 0u);
+  EXPECT_EQ(status_of([&] {(void)reader.value();}), crom::Status::Argument);
+  // The writer's own copy starts as the prototype, and is published as it is.
+  EXPECT_EQ(writer.write().frame, "odom");
+  writer.write().cells = {1, 2, 3};
   EXPECT_EQ(writer.publish(), 1u);
   ASSERT_NE(reader.get(), nullptr);
-  EXPECT_EQ(reader.get()->data, "xyz");
-  writer.write().data = "longer than its room";
-  EXPECT_EQ(status_of([&] {writer.publish();}), crom::Status::TooLarge);
-  EXPECT_EQ(reader.get()->data, "xyz");
-  EXPECT_EQ(status_of([&] {small.writer();}), crom::Status::Argument);
-  crom::Mailbox<String> box("box", 2, text("abc"), 12);
-  auto sender = box.sender();
-  auto receiver = box.receiver();
-  EXPECT_TRUE(sender.send(text("one")));
-  EXPECT_TRUE(sender.send(text("two")));
-  EXPECT_FALSE(sender.send(text("six")));
-  std::vector<std::string> got;
-  EXPECT_EQ(receiver.drain([&](const String & m) {got.push_back(m.data);}), 2u);
-  EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
-  EXPECT_EQ(status_of([&] {box.receiver();}), crom::Status::Argument);
-  EXPECT_EQ(status_of([&] {crom::Shared<String> tiny("tiny", text("abc"), 2);}), crom::Status::TooLarge);
+  EXPECT_EQ(reader.get()->cells, (std::vector<int>{1, 2, 3}));
+  EXPECT_EQ(reader.value().frame, "odom");
+  EXPECT_EQ(reader.seq(), 1u);
+  // A value given at once, larger than any before: nothing to declare.
+  EXPECT_EQ(writer.publish(Grid{"map", std::vector<int>(100000, 7)}), 2u);
+  EXPECT_EQ(reader.value().cells.size(), 100000u);
+  EXPECT_EQ(reader.value().frame, "map");
+  EXPECT_EQ(status_of([&] {map.writer();}), crom::Status::Argument);
+  // Messages too, as they are.
+  crom::Shared<String> name("name");
+  auto name_writer = name.writer();
+  auto name_reader = name.reader();
+  name_writer.publish(text("kobuki"));
+  EXPECT_EQ(name_reader.value().data, "kobuki");
 }
 
-TEST(Activities, the_room_is_the_largest_message_of_the_type_or_the_one_given)
+TEST(Activities, a_large_value_is_filled_in_place_without_a_copy)
 {
-  // A type with a largest message needs no size.
-  using Color = crom::std_msgs::msg::ColorRGBA;
-  crom::Shared<Color> colors("colors");
-  auto writer = colors.writer();
-  writer.write().r = 1.0f;
-  EXPECT_EQ(writer.publish(), 1u);
-  crom::Mailbox<Color> box("colors", 2);
-  EXPECT_TRUE(box.sender().send(Color{}));
-  // One without needs it, and is told so.
-  for (const auto & make : std::vector<std::function<void()>>{
-      [] {crom::Shared<String> text_value("text");},
-      [] {crom::Mailbox<String> texts("texts", 2);}})
-  {
-    try {
-      make();
-      ADD_FAILURE() << "made without a size";
-    } catch (const crom::Error & e) {
-      EXPECT_EQ(e.status(), crom::Status::Argument);
-      EXPECT_NE(std::string(e.what()).find("give the size"), std::string::npos) << e.what();
-    }
+  crom::Shared<Grid> map("map");
+  auto writer = map.writer();
+  auto reader = map.reader();
+  std::set<const int *> memory;
+  for (int i = 1; i <= 100; ++i) {
+    const auto seq = writer.fill(
+      [&](Grid & grid) {
+        // What was there is of a value nobody looks at: its memory is used again.
+        grid.frame = "map";
+        grid.cells.assign(1000, i);
+        memory.insert(grid.cells.data());
+      });
+    EXPECT_EQ(seq, static_cast<std::uint64_t>(i));
+    EXPECT_EQ(reader.value().cells.front(), i);
+    EXPECT_EQ(reader.value().cells.size(), 1000u);
   }
+  // One reader: three values, filled over and over, and no other memory.
+  EXPECT_LE(memory.size(), 3u);
+  // A fill that fails publishes nothing, and the next one goes on.
+  EXPECT_THROW(writer.fill([](Grid & grid) {grid.frame = "broken"; throw std::runtime_error("no");}), std::runtime_error);
+  EXPECT_EQ(reader.value().frame, "map");
+  EXPECT_EQ(reader.seq(), 100u);
+  EXPECT_EQ(writer.fill([](Grid & grid) {grid.frame = "next";}), 101u);
+  EXPECT_EQ(reader.value().frame, "next");
+}
+
+TEST(Activities, a_reader_looks_at_its_value_in_place_whatever_the_writer_does)
+{
+  crom::Shared<Grid> map("map");
+  auto writer = map.writer();
+  auto slow = map.reader();
+  auto fast = map.reader();
+  writer.publish(Grid{"first", {1}});
+  const Grid * kept = slow.get();
+  ASSERT_NE(kept, nullptr);
+  std::set<const Grid *> places;
+  for (int i = 2; i <= 200; ++i) {
+    writer.publish(Grid{"later", {i}});
+    const Grid * latest = fast.get();
+    EXPECT_EQ(latest->cells.front(), i);
+    places.insert(latest);
+    // What the slow reader holds is never written again.
+    EXPECT_EQ(kept->frame, "first");
+    EXPECT_EQ(kept->cells, (std::vector<int>{1}));
+  }
+  EXPECT_EQ(places.count(kept), 0u);
+  // Two readers: four buffers are all there ever are, one of them the slow reader's.
+  EXPECT_LE(places.size(), 3u);
+  // Asked again, nothing new: the same place. Then the latest.
+  EXPECT_EQ(fast.get(), fast.get());
+  EXPECT_EQ(slow.get()->cells.front(), 200);
+  EXPECT_EQ(slow.seq(), 200u);
+}
+
+TEST(Activities, readers_in_other_threads_see_whole_values_in_order)
+{
+  crom::Shared<Grid> map("map");
+  auto writer = map.writer();
+  std::atomic<bool> stop{false};
+  std::atomic<int> torn{0}, backwards{0}, reads{0};
+  std::vector<std::thread> threads;
+  for (int r = 0; r < 4; ++r) {
+    threads.emplace_back(
+      [&, reader = map.reader()]() mutable {
+        int last = 0;
+        while (!stop) {
+          const Grid * grid = reader.get();
+          if (grid == nullptr) {
+            continue;
+          }
+          const int first = grid->cells.front();
+          for (const int cell : grid->cells) {
+            torn += cell != first;
+          }
+          backwards += first < last;
+          last = first;
+          ++reads;
+        }
+      });
+  }
+  for (int i = 1; i <= 50000; ++i) {
+    writer.publish(Grid{"map", std::vector<int>(64, i)});
+  }
+  stop = true;
+  for (auto & thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(torn, 0);
+  EXPECT_EQ(backwards, 0);
+  EXPECT_GT(reads, 0);
+}
+
+TEST(Activities, a_mailbox_hands_messages_of_any_type_in_order_and_says_when_it_is_full)
+{
+  crom::Mailbox<Grid> box("box", 2);
+  auto sender = box.sender();
+  auto receiver = box.receiver();
+  EXPECT_FALSE(receiver.take().has_value());
+  EXPECT_TRUE(sender.send(Grid{"one", {1}}));
+  EXPECT_TRUE(sender.send(Grid{"two", {2, 2}}));
+  EXPECT_FALSE(sender.send(Grid{"three", {}}));
+  std::vector<std::string> got;
+  EXPECT_EQ(receiver.drain([&](const Grid & grid) {got.push_back(grid.frame);}), 2u);
+  EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
+  EXPECT_EQ(receiver.drain([](const Grid &) {}), 0u);
+  // Room again; one by one, and something that can only be moved.
+  EXPECT_TRUE(sender.send(Grid{"four", {4}}));
+  const auto four = receiver.take();
+  ASSERT_TRUE(four.has_value());
+  EXPECT_EQ(four->frame, "four");
+  EXPECT_EQ(status_of([&] {box.receiver();}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Mailbox<int> none("none", 0);}), crom::Status::Argument);
+  crom::Mailbox<std::unique_ptr<int>> owned("owned", 1);
+  auto owner = owned.sender();
+  auto taker = owned.receiver();
+  EXPECT_TRUE(owner.send(std::make_unique<int>(7)));
+  auto moved = taker.take();
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_EQ(**moved, 7);
+}
+
+TEST(Activities, many_senders_lose_nothing_and_each_keeps_its_order)
+{
+  constexpr int kSenders = 4, kEach = 20000;
+  crom::Mailbox<std::pair<int, int>> box("box", 16);
+  auto receiver = box.receiver();
+  std::vector<std::thread> threads;
+  for (int who = 0; who < kSenders; ++who) {
+    threads.emplace_back(
+      [who, sender = box.sender()]() mutable {
+        for (int number = 0; number < kEach; ) {
+          if (sender.send({who, number})) {
+            ++number;
+          } else {
+            std::this_thread::yield();
+          }
+        }
+      });
+  }
+  std::vector<int> next(kSenders, 0);
+  int taken = 0, out_of_order = 0;
+  while (taken < kSenders * kEach) {
+    taken += static_cast<int>(receiver.drain(
+        [&](const std::pair<int, int> & message) {
+          out_of_order += message.second != next[message.first]++;
+        }));
+  }
+  for (auto & thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(out_of_order, 0);
+  EXPECT_FALSE(receiver.take().has_value());
 }
 
 namespace

@@ -4445,24 +4445,36 @@ class SharedWriter;
 template<typename T>
 class SharedReader;
 
+namespace detail
+{
+// The values of a Shared, one per buffer of the core (2 and one per reader): the core says
+// which one the writer fills and which one each reader looks at, never the same.
+template<typename T>
+struct SharedValues
+{
+  static constexpr std::size_t kBuffers = 18;
+  std::array<std::optional<T>, kBuffers> buffers;
+};
+}  // namespace detail
+
 /// The latest value of something, between the activities of a component (D-87): one
-/// writer, up to 16 readers, and nobody ever waits. The memory is the core's, taken when
-/// it is made: every value of its type fits; a type without a largest message (a string or
-/// a sequence without a bound) needs `capacity`, in bytes.
+/// writer, up to 16 readers, and nobody ever waits. Of any type that can be copied
+/// (D-145): the values stay in the program as they are, never encoded, and the core only
+/// says which one is the latest and which ones are being looked at.
 ///
-///     crom::Shared<Twist> target("target", Twist{});
-///     auto writer = target.writer();   // give it to one activity: target.write() ... publish()
+///     crom::Shared<Twist> target("target");
+///     auto writer = target.writer();   // give it to one activity: writer.publish(twist)
 ///     auto reader = target.reader();   // to another: reader.get() holds still in a step
 template<typename T>
 class Shared
 {
 public:
-  explicit Shared(const std::string & name, const T & prototype = T{}, std::size_t capacity = 0)
-  : prototype_(prototype)
+  /// `prototype`: what the writer's own copy is before it first publishes.
+  explicit Shared(const std::string & name, const T & prototype = T{})
+  : values_(std::make_shared<detail::SharedValues<T>>()), prototype_(prototype)
   {
-    const std::size_t room = detail::room_of(name, prototype, capacity);
     crom_shared_t * made = nullptr;
-    detail::check(crom_shared_create(name.c_str(), room, &made));
+    detail::check(crom_shared_create(name.c_str(), 0, &made));
     handle_ = std::shared_ptr<crom_shared_t>(made, detail::SharedDeleter{});
   }
 
@@ -4471,7 +4483,7 @@ public:
   {
     crom_shared_writer_t * made = nullptr;
     detail::check(crom_shared_writer(handle_.get(), &made));
-    return SharedWriter<T>(made, prototype_);
+    return SharedWriter<T>(made, values_, prototype_);
   }
 
   /// One more reader.
@@ -4479,79 +4491,120 @@ public:
   {
     crom_shared_reader_t * made = nullptr;
     detail::check(crom_shared_reader(handle_.get(), &made));
-    return SharedReader<T>(made, prototype_);
+    return SharedReader<T>(made, values_);
   }
 
 private:
   std::shared_ptr<crom_shared_t> handle_;
+  std::shared_ptr<detail::SharedValues<T>> values_;
   T prototype_;
 };
 
-/// The writer of a Shared: its own copy to change, made the latest with publish().
+/// The writer of a Shared.
 template<typename T>
 class SharedWriter
 {
 public:
-  /// Its own copy: what it last published (the prototype before).
-  T & write() {return value_;}
-
-  /// Makes the copy the latest value; its number. Never waits; allocates nothing once
-  /// warm. From another activity while its own runs: Status::Activity.
-  std::uint64_t publish()
+  /// Makes `value` the latest; its number. Never waits; copies `value` over one published
+  /// before that nobody looks at any more, so it allocates only if that copy does. From
+  /// another activity while its own runs: Status::Activity.
+  std::uint64_t publish(const T & value)
   {
-    detail::encode_into(value_, buffer_);
+    std::uint32_t idx = 0;
+    detail::check(crom_shared_begin(handle_.get(), &idx));
+    std::optional<T> & buffer = values_->buffers.at(idx);
+    if (buffer) {
+      *buffer = value;
+    } else {
+      buffer.emplace(value);
+    }
     std::uint64_t seq = 0;
-    detail::check(crom_shared_publish(handle_.get(), buffer_.data(), buffer_.size(), &seq));
+    detail::check(crom_shared_commit(handle_.get(), &seq));
     return seq;
   }
+
+  /// Fills the next value in place and makes it the latest; its number. `fill` gets a
+  /// value published before that nobody looks at any more (a new `T` the first times), not
+  /// the latest one, to overwrite whole: a large value is published without a copy of it.
+  /// If `fill` throws, nothing is published.
+  template<typename Fill>
+  std::uint64_t fill(Fill && fill)
+  {
+    std::uint32_t idx = 0;
+    detail::check(crom_shared_begin(handle_.get(), &idx));
+    std::optional<T> & buffer = values_->buffers.at(idx);
+    if (!buffer) {
+      buffer.emplace();
+    }
+    fill(*buffer);
+    std::uint64_t seq = 0;
+    detail::check(crom_shared_commit(handle_.get(), &seq));
+    return seq;
+  }
+
+  /// Its own copy, to change in parts: what it last published with publish() (the
+  /// prototype before).
+  T & write() {return value_;}
+
+  /// Makes its own copy the latest value; its number.
+  std::uint64_t publish() {return publish(value_);}
 
 private:
   friend class Shared<T>;
   friend class Inputs;
-  SharedWriter(crom_shared_writer_t * handle, const T & prototype)
-  : handle_(handle), value_(prototype) {}
+  SharedWriter(
+    crom_shared_writer_t * handle, std::shared_ptr<detail::SharedValues<T>> values, const T & prototype)
+  : handle_(handle), values_(std::move(values)), value_(prototype) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_WRITER, handle_.get()};}
+
   std::unique_ptr<crom_shared_writer_t, detail::SharedWriterDeleter> handle_;
+  std::shared_ptr<detail::SharedValues<T>> values_;
   T value_;
-  std::vector<std::uint8_t> buffer_;
 };
 
-/// A reader of a Shared: the latest value, held still for a whole step.
+/// A reader of a Shared: the latest value, in place, held still for a whole step.
 template<typename T>
 class SharedReader
 {
 public:
   /// The latest value, nullptr before the first; in a step, the one of the start of its
-  /// cycle. Valid until the next call.
+  /// cycle. It is not a copy: valid, and unchanged whatever the writer does, until the next
+  /// call or the end of the reader.
   const T * get()
   {
-    const std::uint8_t * data = nullptr;
-    std::size_t len = 0;
-    std::uint64_t seq = 0;
+    std::uint32_t idx = 0;
     bool available = false;
-    detail::check(crom_shared_get(handle_.get(), &data, &len, &seq, &available));
+    detail::check(crom_shared_pin(handle_.get(), &idx, &seq_, &available));
     if (!available) {
       return nullptr;
     }
-    if (seq != decoded_) {
-      cdr::decode(data, len, value_);
-      decoded_ = seq;
+    return &*values_->buffers.at(idx);
+  }
+
+  /// The latest value. Throws Status::Argument before the first: for a value that must
+  /// be there.
+  const T & value()
+  {
+    const T * latest = get();
+    if (latest == nullptr) {
+      throw Error(Status::Argument, "a shared state was read before its first value");
     }
-    return &value_;
+    return *latest;
   }
 
   /// The number of the value get() gave last (0: none yet).
-  std::uint64_t seq() const {return decoded_;}
+  std::uint64_t seq() const {return seq_;}
 
 private:
   friend class Shared<T>;
   friend class Inputs;
-  SharedReader(crom_shared_reader_t * handle, const T & prototype)
-  : handle_(handle), value_(prototype) {}
+  SharedReader(crom_shared_reader_t * handle, std::shared_ptr<detail::SharedValues<T>> values)
+  : handle_(handle), values_(std::move(values)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_READER, handle_.get()};}
+
   std::unique_ptr<crom_shared_reader_t, detail::SharedReaderDeleter> handle_;
-  T value_;
-  std::uint64_t decoded_{0};
+  std::shared_ptr<detail::SharedValues<T>> values_;
+  std::uint64_t seq_{0};
 };
 
 template<typename T>
@@ -4561,18 +4614,21 @@ class MailboxReceiver;
 
 /// Notices between the activities of a component (D-87): any sends, the one that holds the
 /// receiver takes them in order, each once, and sending never waits (send() says false
-/// when it is full). `capacity` messages, each any message of its type; a type without a
-/// largest message (a string or a sequence without a bound) needs `size`, in bytes.
+/// when it is full). `capacity` messages at a time, of any type that can be copied or
+/// moved (D-145): they stay in the program as they are, never encoded.
+///
+///     crom::Mailbox<Notice> notices("notices", 8);
+///     auto sender = notices.sender();      // anybody: sender.send(notice)
+///     auto receiver = notices.receiver();  // one: receiver.drain([](const Notice & n) {...})
 template<typename T>
 class Mailbox
 {
 public:
-  Mailbox(const std::string & name, std::size_t capacity, const T & prototype = T{}, std::size_t size = 0)
-  : prototype_(prototype)
+  Mailbox(const std::string & name, std::size_t capacity)
+  : cells_(std::make_shared<std::vector<std::optional<T>>>(capacity))
   {
-    const std::size_t room = detail::room_of(name, prototype, size);
     crom_mailbox_t * made = nullptr;
-    detail::check(crom_mailbox_create(name.c_str(), capacity, room, &made));
+    detail::check(crom_mailbox_create(name.c_str(), capacity, 0, &made));
     handle_ = std::shared_ptr<crom_mailbox_t>(made, detail::MailboxDeleter{});
   }
 
@@ -4581,7 +4637,7 @@ public:
   {
     crom_mailbox_sender_t * made = nullptr;
     detail::check(crom_mailbox_sender(handle_.get(), &made));
-    return MailboxSender<T>(made);
+    return MailboxSender<T>(made, cells_);
   }
 
   /// Its receiver: there is one.
@@ -4589,12 +4645,12 @@ public:
   {
     crom_mailbox_receiver_t * made = nullptr;
     detail::check(crom_mailbox_receiver(handle_.get(), &made));
-    return MailboxReceiver<T>(made, prototype_);
+    return MailboxReceiver<T>(made, cells_);
   }
 
 private:
   std::shared_ptr<crom_mailbox_t> handle_;
-  T prototype_;
+  std::shared_ptr<std::vector<std::optional<T>>> cells_;
 };
 
 /// A sender to a Mailbox.
@@ -4603,23 +4659,31 @@ class MailboxSender
 {
 public:
   /// Sends `message`: false if the mailbox is full (nothing was sent). Never waits. A
-  /// sender may be used from several threads at once: each encodes in a buffer of its own.
-  bool send(const T & message)
+  /// sender may be used from several threads at once.
+  bool send(T message)
   {
-    thread_local std::vector<std::uint8_t> buffer;
-    detail::encode_into(message, buffer);
-    bool sent = false;
-    detail::check(crom_mailbox_send(handle_.get(), buffer.data(), buffer.size(), &sent));
-    return sent;
+    std::uint64_t pos = 0;
+    std::uint32_t cell = 0;
+    bool claimed = false;
+    detail::check(crom_mailbox_claim(handle_.get(), &pos, &cell, &claimed));
+    if (!claimed) {
+      return false;
+    }
+    // The cell is this sender's until it commits: nobody else looks at it.
+    cells_->at(cell).emplace(std::move(message));
+    detail::check(crom_mailbox_commit(handle_.get(), pos));
+    return true;
   }
 
 private:
   friend class Mailbox<T>;
   friend class Inputs;
-  explicit MailboxSender(crom_mailbox_sender_t * handle)
-  : handle_(handle) {}
+  MailboxSender(crom_mailbox_sender_t * handle, std::shared_ptr<std::vector<std::optional<T>>> cells)
+  : handle_(handle), cells_(std::move(cells)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_SENDER, handle_.get()};}
+
   std::unique_ptr<crom_mailbox_sender_t, detail::MailboxSenderDeleter> handle_;
+  std::shared_ptr<std::vector<std::optional<T>>> cells_;
 };
 
 /// The receiver of a Mailbox.
@@ -4627,33 +4691,43 @@ template<typename T>
 class MailboxReceiver
 {
 public:
+  /// The next message, in the order they were sent; nothing when there is none.
+  std::optional<T> take()
+  {
+    std::uint32_t cell = 0;
+    bool available = false;
+    detail::check(crom_mailbox_peek(handle_.get(), &cell, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    // Sent and not released: no sender touches it.
+    std::optional<T> message = std::move(cells_->at(cell));
+    cells_->at(cell).reset();
+    detail::check(crom_mailbox_release(handle_.get(), nullptr));
+    return message;
+  }
+
   /// Hands every message that arrived to `each`, in order, each once; how many there were.
   template<typename Each>
   std::size_t drain(Each && each)
   {
     std::size_t taken = 0;
-    for (;; ) {
-      const std::uint8_t * data = nullptr;
-      std::size_t len = 0;
-      bool available = false;
-      detail::check(crom_mailbox_take(handle_.get(), &data, &len, &available));
-      if (!available) {
-        return taken;
-      }
-      cdr::decode(data, len, value_);
+    while (const std::optional<T> message = take()) {
       ++taken;
-      each(static_cast<const T &>(value_));
+      each(static_cast<const T &>(*message));
     }
+    return taken;
   }
 
 private:
   friend class Mailbox<T>;
   friend class Inputs;
-  MailboxReceiver(crom_mailbox_receiver_t * handle, const T & prototype)
-  : handle_(handle), value_(prototype) {}
+  MailboxReceiver(crom_mailbox_receiver_t * handle, std::shared_ptr<std::vector<std::optional<T>>> cells)
+  : handle_(handle), cells_(std::move(cells)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_RECEIVER, handle_.get()};}
+
   std::unique_ptr<crom_mailbox_receiver_t, detail::MailboxReceiverDeleter> handle_;
-  T value_;
+  std::shared_ptr<std::vector<std::optional<T>>> cells_;
 };
 
 /// What a guarded state measured.

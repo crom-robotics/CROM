@@ -692,7 +692,9 @@ with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`)
 follow the one life cycle of the component.
 
 Activities share what they decide without locks: `Shared` for the latest value of
-something, `Mailbox` for notices. State too large to copy in every cycle, that one activity
+something, `Mailbox` for notices. In C++ and Python they hold values of any type, as they
+are, with nothing encoded and no size to declare: the core says which value is the latest
+and which ones are being looked at, and a reader looks at its value in place. State too large to copy in every cycle, that one activity
 changes in parts and another looks at (a costmap, a particle filter), is `Guarded`: reached
 only inside `with`, which holds it, by the activities declared when it is made, never one
 inside another (so two of them never lock each other). Its lock inherits priority: an

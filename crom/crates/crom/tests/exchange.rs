@@ -649,3 +649,73 @@ fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
     assert!(!taken.is_empty());
     assert!(taken.windows(2).all(|w| w[1] == w[0] + 1), "in order, each once: {taken:?}");
 }
+
+#[test]
+fn those_whose_values_the_program_keeps_take_part_in_the_cycles_too() {
+    // D-145: the reader keeps the buffer of the start of its cycle for the whole step, and
+    // the writer of another activity never fills it meanwhile.
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let shared = crom::SharedBytes::kept("/target");
+    let mailbox = crom::MailboxBytes::kept("/events", 64).unwrap();
+    // What the program keeps: a number per buffer and per cell.
+    let values: Arc<Vec<AtomicU64>> = Arc::new((0..MAX_READERS + 2).map(|_| AtomicU64::new(0)).collect());
+    let cells: Arc<Vec<AtomicU64>> = Arc::new((0..64).map(|_| AtomicU64::new(0)).collect());
+    let mut plan = c.activity("plan", every(1)).unwrap();
+    {
+        let (values, cells) = (values.clone(), cells.clone());
+        plan.step((shared.writer().unwrap(), mailbox.sender()), move |ctx, (target, events)| {
+            let idx = target.begin()?;
+            values[idx as usize].store(ctx.number(), Ordering::SeqCst);
+            target.commit()?;
+            if let Some((pos, cell)) = events.claim()? {
+                cells[cell].store(ctx.number(), Ordering::SeqCst);
+                events.commit(pos);
+            }
+            if ctx.number() >= 60 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    let (held, taken, changed_inside) =
+        (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let mut control = c.activity("control", every(5)).unwrap();
+    {
+        let (held, taken, changed_inside) = (held.clone(), taken.clone(), changed_inside.clone());
+        control
+            .step((shared.reader().unwrap(), mailbox.receiver().unwrap()), move |ctx, (target, events)| {
+                let first = target.pin()?;
+                let value = first.map(|(idx, _)| values[idx as usize].load(Ordering::SeqCst));
+                std::thread::sleep(Duration::from_millis(3));
+                // The same buffer, with the same value in it, whatever plan published.
+                let again = target.pin()?;
+                if again != first || again.map(|(idx, _)| values[idx as usize].load(Ordering::SeqCst)) != value {
+                    changed_inside.store(true, Ordering::SeqCst);
+                }
+                if let (Some((_, seq)), Some(value)) = (first, value) {
+                    // What the writer put there for that number.
+                    if value != seq {
+                        changed_inside.store(true, Ordering::SeqCst);
+                    }
+                    held.fetch_add(1, Ordering::SeqCst);
+                }
+                while let Some(cell) = events.peek()? {
+                    taken.lock().unwrap().push(cells[cell].load(Ordering::SeqCst));
+                    events.release()?;
+                }
+                if ctx.number() >= 20 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    crom::run(&c, vec![plan, control]).unwrap();
+    assert!(!changed_inside.load(Ordering::SeqCst), "a value a reader held changed inside its step");
+    assert!(held.load(Ordering::SeqCst) > 0);
+    let taken = taken.lock().unwrap();
+    assert!(!taken.is_empty());
+    assert!(taken.windows(2).all(|w| w[1] == w[0] + 1), "in order, each once: {taken:?}");
+}
