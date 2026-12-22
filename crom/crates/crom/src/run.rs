@@ -1050,6 +1050,9 @@ pub struct Cycle {
     // trace, once found.
     triggered: bool,
     trigger_marks: Option<(u32, u32)>,
+    // What was decided for a cycle of the sequence (which, whether it runs, for a trigger):
+    // beginning a cycle may look twice, and the answer is one.
+    decided: Option<((i64, u64), bool, bool)>,
     // What these cycles are called in what is said about them.
     label: String,
     // What the schedule of the system says of them (D-49 (2)): their place in an order, or
@@ -1249,6 +1252,7 @@ impl Cycle {
             last_turn: None,
             triggered: false,
             trigger_marks: None,
+            decided: None,
             label: String::new(),
             faults: None,
             teller: Teller::default(),
@@ -2386,6 +2390,19 @@ impl Cycle {
     // comes sooner than `least_gap` after its last cycle waits for the first cycle that is
     // not; a cycle run for a trigger moves its next one by the clock a whole period away.
     fn turn(&mut self) -> bool {
+        // Decided once for each cycle of the sequence: work between cycles makes the
+        // beginning of a cycle look again, and a second look must not take another turn.
+        let Some(at) = self.within else { return true };
+        if let Some((_, runs, triggered)) = self.decided.filter(|(decided_at, ..)| *decided_at == at) {
+            self.triggered = triggered;
+            return runs;
+        }
+        let runs = self.decide();
+        self.decided = Some((at, runs, self.triggered));
+        runs
+    }
+
+    fn decide(&mut self) -> bool {
         self.triggered = false;
         if self.on.is_empty() {
             return self.due();

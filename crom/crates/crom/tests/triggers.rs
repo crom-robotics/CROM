@@ -154,6 +154,22 @@ fn a_raises_b_listens(
 }
 
 #[test]
+fn a_stage_with_its_own_rate_loses_no_cycle_to_the_work_between_cycles() {
+    // More than a second: the work between cycles that is done every second whatever the
+    // time left falls in a cycle of b, and b still runs in every second cycle.
+    let ran = a_raises_b_listens(10, 150, &[], Duration::from_millis(20), None);
+    assert_eq!(ran.len(), 75, "{ran:?}");
+    assert!(ran.windows(2).all(|pair| pair[1] - pair[0] == 2), "{ran:?}");
+}
+
+#[test]
+fn a_cycle_run_for_a_trigger_is_one_however_long_the_sequence_runs() {
+    // Raised in every cycle for more than a second: one cycle of b, and one mark, in each.
+    let all: Vec<u64> = (1..=150).collect();
+    assert_eq!(a_raises_b_listens(10, 150, &all, NEVER, None), all);
+}
+
+#[test]
 fn a_stage_runs_in_the_very_cycle_a_stage_before_it_raises_its_trigger() {
     // By the clock b runs once (its first cycle) and never again in this test: every other
     // cycle of it is one in which a raised the trigger, and no other.
