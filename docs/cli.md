@@ -505,6 +505,26 @@ fault applied is said by the component the first time and every ten seconds afte
 step that suffers one shows it in `crom trace` (`fault:slow`).
 
 
+## `crom audit`
+
+Who did what to the running system: every request that changes it (rewiring, transitions,
+parameters, modes, restarts, the clock, faults, the black box, the seal), where it was asked
+and where it was made, made or refused, with who asked and on behalf of whom:
+
+```
+$ crom audit --since 10m
+2026-12-23 10:41:07.112  parameter /nav/planner (max_speed:=0.8): made; by crom (pid 51234) on laptop for crom-web:alice
+2026-12-23 10:41:07.114  parameter /nav/planner (max_speed:=0.8): made; by crom (pid 51234) on laptop
+2026-12-23 10:42:30.020  mode robot (safe): refused: no mode 'safe' on robot (there are: normal, degraded, stop); by crom (pid 51301) on laptop
+```
+
+The first line is where it was asked, the second where the component made it. `--json`
+gives every field (`op`, `target`, `detail`, `result`, `by`, `actor`, the instants);
+`--machine robot` reads the record of another machine, as its daemon keeps it. The record is
+always on: a ring in the memory of the domain, which the daemon keeps on disk as it comes
+(`$XDG_STATE_HOME/crom/audit/<domain>`, its newest pieces), so that it outlives the machine
+starting again. Reading it is what only looks: a machine with `role: viewer` may.
+
 ## `crom blackbox`
 
 ```
@@ -900,6 +920,7 @@ level is `CROM_LOG_LEVEL`).
 | `CROM_SHM_DIR` | The directory of the domain in shared memory (by default `/dev/shm/crom-<uid>-<domain>`) |
 | `CROM_ZENOH_ROUTER` | The router `cromd` reaches (`tcp/localhost:7447` by default) |
 | `CROM_AUTOSTART` | `0`: a component does not start `cromd` when there is none |
+| `CROM_ACTOR` | On behalf of whom this program acts (`crom-web:alice`): written with every change it asks for (`crom audit`) |
 | `CROM_IDLE_EXIT` | Seconds without components after which a `cromd` started on demand leaves (30) |
 | `CROM_STATS_PERIOD` | Seconds between the counters `cromd` prints on its output (off by default) |
 | `CROM_LOG_LEVEL` | The level of the messages of a program: `debug`, `info` (the default), `warn`, `error`, `fatal` |

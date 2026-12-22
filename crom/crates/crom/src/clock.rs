@@ -151,6 +151,14 @@ pub fn unpin(domain: &Domain) -> Result<(), Error> {
 }
 
 fn set_pin(domain: &Domain, pin: Option<&Pin>) -> Result<(), Error> {
+    let done = set_pin_asked(domain, pin);
+    let detail = pin.map_or_else(|| "unpin".to_string(), |p| format!("pin {p}"));
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "clock", "this domain", &detail, &result, &crate::audit::this_process());
+    done
+}
+
+fn set_pin_asked(domain: &Domain, pin: Option<&Pin>) -> Result<(), Error> {
     if !crate::daemon::held(domain) {
         return Err(Error::Unanswered {
             name: "cromd".into(),
@@ -188,6 +196,13 @@ pub struct Restarted {
 /// clock left behind. Refused while a source holds it, and in a domain sealed without
 /// `faults: allowed`.
 pub fn restart(domain: &Domain) -> Result<Restarted, Error> {
+    let done = restart_asked(domain);
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "clock", "this domain", "start again", &result, &crate::audit::this_process());
+    done
+}
+
+fn restart_asked(domain: &Domain) -> Result<Restarted, Error> {
     if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
         if !seal.faults {
             return Err(Error::Closed {

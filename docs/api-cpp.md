@@ -907,3 +907,10 @@ not made directly (abstract, or with private constructors).
 
 `crom::Rate rate(100.0)` (hertz) or `crom::Rate rate(10ms)`. `sleep()` waits until the next
 tick without drift; `missed()` counts the ticks it could not keep.
+
+## Who did what
+
+Every change a program asks of a running system (rewiring, transitions, parameters, modes,
+the clock, faults) is written where it is asked and where it is made, with the process
+that asked: [`crom audit`](cli.md#crom-audit) shows it. A program that acts for somebody
+says who with `CROM_ACTOR=crom-web:alice` in its environment.

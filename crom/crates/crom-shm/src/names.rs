@@ -27,6 +27,8 @@ pub const FAULTS: &str = ".faults";
 pub const FAULTS_LOCK: &str = ".faults.lock";
 /// The ring of the black box.
 pub const BLACKBOX: &str = "blackbox";
+/// The ring of who did what (D-140).
+pub const AUDIT: &str = "audit";
 /// The directory of the lifelines of the processes.
 pub const LIFELINES: &str = "lifelines";
 /// Who watches the lifelines, and since when.

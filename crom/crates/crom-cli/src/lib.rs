@@ -44,6 +44,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod access;
+pub mod audit;
 pub mod bag;
 pub mod blackbox;
 pub mod check;
@@ -538,6 +539,8 @@ pub enum Command {
     Fault(fault::Request),
     /// `crom blackbox ...` (D-109).
     Blackbox(blackbox::Request),
+    /// `crom audit`: who did what (D-140).
+    Audit(audit::Request),
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -786,6 +789,7 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
         ["sbom"] => Command::Sbom(sbom::from(p)?),
         ["fault", ..] => Command::Fault(fault::from(p)?),
         ["blackbox", ..] => Command::Blackbox(blackbox::from(p)?),
+        ["audit"] => Command::Audit(audit::from(p)?),
         ["shell"] => Command::Shell(arg(0)),
         ["env"] => Command::Env(arg(0)),
         ["run"] => {

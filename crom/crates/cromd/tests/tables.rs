@@ -136,3 +136,30 @@ fn a_clock_pinned_to_the_system_is_said() {
     let d = Daemon::start(63, &["--clock", "system"]);
     d.says("pinned to the system's", 1);
 }
+
+// Verifies SR-47.
+#[test]
+fn the_record_of_who_did_what_is_kept_on_disk_and_outlives_the_ring() {
+    let d = Daemon::start(64, &[]);
+    d.says("cromd: ", 1);
+    for n in 0..3 {
+        crom::audit::note(&d.domain, "parameter", "/pilot", &format!("max_speed:={n}"), "made", "a test");
+    }
+    // A domain in a directory of its own keeps its record in it.
+    let kept = crom::audit::dir(&d.domain);
+    assert!(kept.starts_with(d.domain.shm_dir()), "{kept:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crom::blackbox::disk::read_all(&kept).len() < 3 {
+        assert!(Instant::now() < deadline, "not kept on disk: {:?}", std::fs::read_dir(&kept).map(|d| d.count()));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Read once: from the disk, and from the ring only what is not there.
+    let all = crom::audit::entries(&d.domain);
+    assert_eq!(
+        all.iter().map(|e| e.detail.as_str()).collect::<Vec<_>>(),
+        ["max_speed:=0", "max_speed:=1", "max_speed:=2"]
+    );
+    // The ring gone (the memory of the machine started again): what was done stays.
+    std::fs::remove_file(d.domain.shm_dir().join(crom_shm::names::AUDIT)).unwrap();
+    assert_eq!(crom::audit::entries(&d.domain).len(), 3);
+}

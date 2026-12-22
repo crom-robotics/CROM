@@ -270,7 +270,7 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The box on disk: pieces of about `each` bytes, the oldest gone when there are too many.
-struct Pieces {
+pub(crate) struct Pieces {
     dir: PathBuf,
     each: u64,
     file: File,
@@ -280,7 +280,7 @@ struct Pieces {
 }
 
 impl Pieces {
-    fn open(dir: &Path, each: u64) -> std::io::Result<Pieces> {
+    pub(crate) fn open(dir: &Path, each: u64) -> std::io::Result<Pieces> {
         std::fs::create_dir_all(dir)?;
         let last = disk::pieces(dir).last().and_then(|p| {
             let n = p.file_name()?.to_str()?.strip_prefix("box-")?.strip_suffix(".crombox")?.parse().ok()?;
@@ -305,12 +305,12 @@ impl Pieces {
         dir.join(format!("box-{number}.crombox"))
     }
 
-    fn push(&mut self, record: &Record) {
+    pub(crate) fn push(&mut self, record: &Record) {
         self.pending.extend_from_slice(&disk::encode(record));
     }
 
     // What is pending, to disk; synced when `sync`. A piece full starts the next.
-    fn flush(&mut self, sync: bool) -> std::io::Result<()> {
+    pub(crate) fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         if !self.pending.is_empty() {
             self.file.write_all(&self.pending)?;
             self.len += self.pending.len() as u64;

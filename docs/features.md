@@ -104,9 +104,24 @@ the only names that leave it and the only ones that enter (`network:` in
 is waiting for it.
 
 Between machines, `access:` in the system file says what each one may publish, read, call,
-serve, rewire and set in modes ([deployment](deploy.md#who-may-do-what-access)). Not there
-yet: restricting what each component of the same user may read (each process under a user
-of its own).
+serve, rewire and set in modes ([deployment](deploy.md#who-may-do-what-access)), or simply
+its role: `viewer` sees everything and changes nothing (a screen, a dashboard), `operator`
+may do everything. Not there yet: restricting what each component of the same user may read
+(each process under a user of its own).
+
+## Who did what
+
+Every request that changes a running system leaves an entry: rewiring, transitions of the
+life cycle, parameters, modes, restarts, the clock, faults on purpose, the black box and the
+seal. It is written where it is asked and where it is made, made or refused, with the
+process and the machine that asked and, if the program says it, on behalf of whom
+(`CROM_ACTOR=crom-web:alice`, or `crom::audit::set_actor` in Rust: what a web interface or an
+assistant sets for the person behind it). A parameter changed or a transition asked with
+`ros2 param set` or `ros2 lifecycle set` from another machine is written by the component
+that made it, as asked through `cromd`; a rewiring asked by another machine, as asked by
+another machine, whose own record says who. It is always on, in a ring of fixed size in the
+memory of the domain (some thousands of entries, the newest kept), and never in the path of
+the data. `crom audit` reads it ([CLI](cli.md#crom-audit)).
 
 ## The daemon takes care of itself
 

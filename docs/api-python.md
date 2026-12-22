@@ -701,3 +701,10 @@ without drift; `missed` counts the ticks it could not keep.
 
 `crom.Throttle(period)` lets something through at most once per period: `if rarely():`,
 for a message a loop would otherwise repeat in every turn. The first time goes through.
+
+## Who did what
+
+Every change a program asks of a running system (rewiring, transitions, parameters, modes,
+the clock, faults) is written where it is asked and where it is made, with the process
+that asked: [`crom audit`](cli.md#crom-audit) shows it. A program that acts for somebody
+says who with `CROM_ACTOR=crom-web:alice` in its environment.

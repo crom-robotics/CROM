@@ -780,6 +780,15 @@ pub static ROOT: Cmd = group(
             ..NONE
         },
         leaf(
+            "audit",
+            &[],
+            &[valued(&["--since"], N, Value::Time(SOME, Duration::from_secs(30 * 86_400))), MACHINE, JSON],
+            &[(
+                "audit [--since T] [--machine M] [--json]",
+                "who did what to the running system: rewiring,\ntransitions, parameters, modes, restarts, the clock,\nfaults, the black box, the seal; asked and made",
+            )],
+        ),
+        leaf(
             "shell",
             &[opt("machine", Kind::Deployed)],
             &[],

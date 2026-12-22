@@ -43,6 +43,7 @@
 )]
 #![forbid(unsafe_code)]
 
+mod audit;
 mod blackbox;
 mod common;
 pub mod common_time;

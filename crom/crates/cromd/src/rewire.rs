@@ -49,6 +49,11 @@ fn trace_key(domain: u32, session: &str) -> String {
     format!("{DAEMON_PREFIX}/{domain}/trace/{session}")
 }
 
+// Where the record of who did what of a machine is read (D-140): what only looks.
+fn audit_key(domain: u32, session: &str) -> String {
+    format!("{DAEMON_PREFIX}/{domain}/audit/{session}")
+}
+
 /// Where the modes of a machine are seen and changed (D-105): its daemon answers.
 use crom_core::keys::modes_key;
 
@@ -68,6 +73,8 @@ fn modes_answer(domain: &Domain, host: &str, what: &str, payload: &str) -> Strin
                 Ok(None) => Err(format!("{host} has no modes")),
                 Err(e) => Err(e),
             };
+            // Who asked, as the request says it (D-140).
+            crom::audit::note_for(domain, "mode", host, mode, &crom::audit::result_of(&asked), by, None);
             match asked {
                 Ok(n) => format!("ok\t{n}"),
                 Err(why) => format!("err\t{why}"),
@@ -271,6 +278,30 @@ impl Shared {
         Ok(format!("file:{}", path.display()))
     }
 
+    // The record of who did what of a machine (this one too), written to a file of the domain
+    // as a trace is. Answers `file:<path>`.
+    fn audit_of(&self, machine: &str) -> Result<String, String> {
+        let text = if machine == self.host {
+            crom::audit::to_text(&crom::audit::entries(&self.domain))
+        } else {
+            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
+            let Some(session) = hosts.iter().find(|(_, h)| h.as_str() == machine).map(|(s, _)| s.clone()) else {
+                let mut names: Vec<String> = hosts.into_values().collect();
+                names.push(self.host.clone());
+                names.sort();
+                return Err(format!("no machine called {machine} in the domain (there are: {})", names.join(", ")));
+            };
+            let answers = ask_all(&self.session, &audit_key(self.domain.id(), &session), b"", remote::GATHER * 3)
+                .map_err(|e| format!("cannot ask {machine}: {e}"))?;
+            let answer = answers.into_iter().next().ok_or_else(|| format!("{machine} did not answer in time"))?;
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        let path = self.domain.shm_dir().join(format!(".cromd.audit.{}", std::process::id() ^ rand_tag()));
+        crom_shm::files::write_atomic(&path, text.as_bytes(), crom_shm::files::Durable::No)
+            .map_err(|e| format!("cannot write the record: {e}"))?;
+        Ok(format!("file:{}", path.display()))
+    }
+
     // What a program of this machine asks.
     fn handle(&self, request: &str, stop: &crom_shm::Stop) -> Result<String, String> {
         let request = Request::parse(request).ok_or_else(|| wire::refusal(request))?;
@@ -286,6 +317,7 @@ impl Shared {
             Request::Modes { machine, log } => self.modes(machine.as_deref(), *log),
             Request::ModeSet { machine, mode, by } => self.mode_set(machine.as_deref(), mode, by),
             Request::Trace { machine, follow } => self.trace_of(machine, *follow, stop),
+            Request::Audit { machine } => self.audit_of(machine),
             Request::Remap { machine, node, .. } | Request::Reset { machine, node, .. } => {
                 let here = remote::ports_here(&self.domain, &self.host).iter().any(|c| &c.node == node);
                 let mut places: Vec<(Option<String>, String)> = Vec::new();
@@ -425,6 +457,7 @@ impl Shared {
             Request::Ports
             | Request::Pictures
             | Request::Trace { .. }
+            | Request::Audit { .. }
             | Request::Modes { .. }
             | Request::ModeSet { .. } => return Err("not a request for a component".into()),
         };
@@ -438,6 +471,7 @@ impl Shared {
             Request::Ports
             | Request::Pictures
             | Request::Trace { .. }
+            | Request::Audit { .. }
             | Request::Modes { .. }
             | Request::ModeSet { .. } => return Err("not a request for a component".into()),
         };
@@ -475,6 +509,7 @@ pub(crate) struct Rewire {
     _ports: Queryable,
     _picture: Queryable,
     _trace: Queryable,
+    _audit: Queryable,
     _rewire: Queryable,
     _modes: Vec<Queryable>,
 }
@@ -539,6 +574,17 @@ impl Rewire {
             })
             .map_err(|e| e.to_string())?;
 
+        // Its record of who did what, for the tools of another machine: read when asked.
+        let (s, audit_reply) = (shared.clone(), audit_key(domain.id(), session_id));
+        let audit = session
+            .declare_queryable(&audit_reply.clone(), move |query| {
+                if let Some(pending) = query.keep() {
+                    let text = crom::audit::to_text(&crom::audit::entries(&s.domain));
+                    let _ = pending.reply(&audit_reply, text.as_bytes(), None);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
         // Its modes, seen and changed from other machines: files read and written, at once.
         let mut modes = Vec::new();
         for what in ["look", "set"] {
@@ -583,7 +629,27 @@ impl Rewire {
                         Some(Request::Remap { node, .. } | Request::Reset { node, .. }) => node.clone(),
                         _ => continue,
                     };
-                    let answer = match request.as_ref().map(|r| s.here(r)) {
+                    let done = request.as_ref().map(|r| s.here(r));
+                    // Asked by another machine: its own audit says who (D-140).
+                    let detail = match &request {
+                        Some(Request::Remap { rules, .. }) => {
+                            rules.iter().map(|(a, b)| format!("{a}:={b}")).collect::<Vec<_>>().join(" ")
+                        }
+                        _ => "back where declared".to_string(),
+                    };
+                    if let Some(done) = &done {
+                        let result = crom::audit::result_of(done);
+                        crom::audit::note_for(
+                            &s.domain,
+                            "remap",
+                            &node,
+                            &detail,
+                            &result,
+                            "another machine, through Zenoh",
+                            None,
+                        );
+                    }
+                    let answer = match done {
                         Some(Ok(done)) => format!("ok\n{done}"),
                         Some(Err(why)) => format!("err\n{why}"),
                         None => continue,
@@ -634,6 +700,7 @@ impl Rewire {
             _ports: ports,
             _picture: picture,
             _trace: trace,
+            _audit: audit,
             _rewire: rewire,
             _modes: modes,
         })

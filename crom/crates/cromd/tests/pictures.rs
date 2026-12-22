@@ -218,3 +218,51 @@ fn the_trace_of_another_machine_is_read_there_and_brought_here() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+// Verifies SR-47.
+#[test]
+fn the_record_of_who_did_what_of_another_machine_is_read_there_and_brought_here() {
+    let (a, b, _) = machines_and_endpoint();
+    crom::audit::note_for(&b.domain, "mode", "robot-b", "safe", "made", "crom (pid 7) on laptop", Some("crom-web:ana"));
+    let deadline = Instant::now() + WAIT;
+    let brought = loop {
+        match remote::audit(&a.domain, "robot-b") {
+            Ok(entries) if entries.iter().any(|e| e.op == "mode") => break entries,
+            other if Instant::now() > deadline => panic!("no record of robot-b: {other:?}"),
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let e = brought.iter().find(|e| e.op == "mode").unwrap();
+    assert_eq!((e.target.as_str(), e.detail.as_str(), e.by.as_str()), ("robot-b", "safe", "crom (pid 7) on laptop"));
+    assert_eq!(e.actor.as_deref(), Some("crom-web:ana"));
+    // Not robot-a's: what was done there stays there.
+    assert!(remote::audit(&a.domain, "robot-a").unwrap().iter().all(|e| e.op != "mode"));
+    let missing = remote::audit(&a.domain, "robot-z").unwrap_err();
+    assert!(missing.contains("no machine called robot-z"), "{missing}");
+    // No answer file is left behind.
+    let left: Vec<_> = std::fs::read_dir(&a.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".cromd.audit"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn entries_cross_between_machines_as_text_whatever_they_hold() {
+    let e = crom::audit::Entry {
+        wall_ns: 1,
+        domain_ns: -2,
+        pid: 3,
+        op: "parameter".into(),
+        target: "/a".into(),
+        detail: "x:=a\tb\nc\\d".into(),
+        result: "refused: why".into(),
+        by: "me".into(),
+        actor: None,
+    };
+    let with_actor = crom::audit::Entry { actor: Some("crom-web:alice".into()), ..e.clone() };
+    let text = crom::audit::to_text(&[e.clone(), with_actor.clone()]);
+    assert_eq!(crom::audit::from_text(&text), vec![e, with_actor]);
+    assert!(crom::audit::from_text("not\tan entry\n").is_empty());
+}

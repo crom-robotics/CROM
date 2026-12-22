@@ -201,6 +201,14 @@ pub fn declared(domain: &Domain) -> Result<Vec<Fault>, String> {
 
 /// Declares `faults` in `domain`, all of them (those there before go).
 pub fn declare(domain: &Domain, faults: &[Fault]) -> Result<(), String> {
+    let done = declare_asked(domain, faults);
+    let detail = if faults.is_empty() { "none".to_string() } else { format!("{} fault(s)", faults.len()) };
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "fault", "this domain", &detail, &result, &crate::audit::this_process());
+    done
+}
+
+fn declare_asked(domain: &Domain, faults: &[Fault]) -> Result<(), String> {
     let mut w = crom_core::record::Writer::new("faults", 1);
     for f in faults {
         w.line(&f.fields());

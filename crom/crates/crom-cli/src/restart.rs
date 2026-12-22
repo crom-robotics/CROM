@@ -55,6 +55,23 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
 
 /// `crom restart`, of `domain`: what it says, or why not.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
+    let done = run_asked(request, domain);
+    let changed = match request {
+        Request::Clear => Some("clear".to_string()),
+        Request::Load { file, .. } => Some(format!(
+            "load {}",
+            file.as_deref().unwrap_or(std::path::Path::new(crate::deploy::system::FILE)).display()
+        )),
+        Request::Show => None,
+    };
+    if let Some(detail) = changed {
+        let result = crom::audit::result_of(&done);
+        crom::audit::note(domain, "restart", "this domain", &detail, &result, &crom::audit::this_process());
+    }
+    done
+}
+
+fn run_asked(request: &Request, domain: &Domain) -> Result<String, String> {
     match request {
         Request::Show => {
             let table = Table::read(domain)?.ok_or("nothing is restarted in this domain (crom restart load)")?;

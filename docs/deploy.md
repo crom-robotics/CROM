@@ -410,7 +410,17 @@ access:
     serve: []
     rewire: [/viewer/*]         # components it may point elsewhere (crom remap), anywhere
     modes: [robot]              # machines whose mode it may change (crom mode set); * for all
+  screen:
+    role: viewer                # sees everything, changes nothing
 ```
+
+A role says it in one word: `viewer` reads every topic and calls only the services that only
+look (parameters read, state, type descriptions), of every node, and publishes, serves,
+rewires and changes modes nothing; `operator` (the default) may do everything, as a machine
+not named. What is listed wins over the role: `role: viewer` with `subscribe: [/odom]` reads
+only `/odom`. Deploying is not a role: it is whoever has the ssh key of the robot. Every
+change asked of the system, by any machine, is written where it is asked and where it is
+made ([`crom audit`](cli.md#crom-audit)).
 
 The rules go into the router and the nodes of the machine deployed, where they are checked
 for every message that comes in or goes out. What exists is always seen: a node of the

@@ -485,3 +485,10 @@ endif()
 The program is compiled to CommonJS, because `NODE_PATH` is what finds the packages of
 `crom_ts` in a workspace of colcon, and the `import` of ESM does not look at it. A program
 written as ESM loads `@crom/node` with `createRequire(import.meta.url)('@crom/node')`.
+
+## Who did what
+
+Every change a program asks of a running system (rewiring, transitions, parameters, modes,
+the clock, faults) is written where it is asked and where it is made, with the process
+that asked: [`crom audit`](cli.md#crom-audit) shows it. A program that acts for somebody
+says who with `CROM_ACTOR=crom-web:alice` in its environment.

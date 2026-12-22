@@ -322,6 +322,12 @@ impl StatusWriter {
         crate::request::take(self.word64(OFF_REQUEST_STATE), self.word64(OFF_REQUEST_CODE))
     }
 
+    /// The process that holds the mailbox of requests now (whoever asked the request being
+    /// taken); 0 when nobody holds it.
+    pub fn requester(&self) -> u32 {
+        (self.word64(OFF_CLAIM).load(SeqCst) >> 32) as u32
+    }
+
     /// Answers request `seq`, which it took, with `result`.
     pub fn complete(&self, seq: u64, result: u64) {
         crate::request::complete(self.word64(OFF_REQUEST_STATE), self.word64(OFF_RESULT), seq, result);

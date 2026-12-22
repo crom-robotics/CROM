@@ -67,8 +67,14 @@ impl BoxRing {
     /// Opens the ring of the domain at `base`, made with `bytes` of room if it is not there
     /// (a ring already there keeps its size). Its pages are touched here, not when written.
     pub fn open(base: &Path, bytes: usize) -> Result<BoxRing> {
+        Self::open_named(base, FILE, bytes)
+    }
+
+    /// A ring of the same kind in another file of the domain: the audit of who did what
+    /// (D-140) is one.
+    pub fn open_named(base: &Path, file: &str, bytes: usize) -> Result<BoxRing> {
         std::fs::create_dir_all(base).map_err(Error::Io)?;
-        let path = base.join(FILE);
+        let path = base.join(file);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -98,7 +104,7 @@ impl BoxRing {
         }
         if map.word64(OFF_VERSION).load(SeqCst) != VERSION || map.word64(OFF_CAPACITY).load(SeqCst) != capacity {
             return Err(Error::Io(std::io::Error::other(format!(
-                "{} is not a black box of this version",
+                "{} is not a ring of records of this version",
                 path.display()
             ))));
         }
@@ -163,6 +169,11 @@ impl BoxRing {
     /// Whether there is a ring in the domain at `base` (somebody turned it on).
     pub fn exists(base: &Path) -> bool {
         base.join(FILE).exists()
+    }
+
+    /// Whether the ring of another file of the domain is there.
+    pub fn exists_named(base: &Path, file: &str) -> bool {
+        base.join(file).exists()
     }
 
     /// Takes the ring of the domain at `base` away (it was turned off); open maps stay valid.

@@ -297,3 +297,9 @@ FM-48:
   effect: "A step takes longer than its budget, at random: deadlines crom check called met may be missed."
   detection: "Where the process watches its allocations (crom::rt::Watching in Rust, libcrom_watch for C, C++ and Ada), each one inside a real-time step is counted by its cycle, said at most every ten seconds, shown by crom ps, and on_alloc may stop or fault the run."
   hazards: [UCA-8]
+FM-49:
+  module: "crom/audit"
+  failure: "A change to a running system is made by a machine that should only look, or is made without a record of who asked it, on behalf of whom, and how it went."
+  effect: "The system is not in the state its operators believe, and the cause cannot be found after an incident."
+  detection: "Roles in access: (viewer sees everything and changes nothing), enforced by the router; every change, made or refused, written where it is asked and where it is made, with who asked and on behalf of whom (crom audit)."
+  hazards: [UCA-16]

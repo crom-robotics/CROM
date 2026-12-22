@@ -942,6 +942,16 @@ component runs) asks without waiting: `transition("/pilot", Transition::Deactiva
 why }` (`Failed`, `Withdrawn`: a transition not taken in time, which will never be made, or
 `InProgress`); `wait(timeout)` outside a step. `crom top` measures topics with the same.
 
+## Who did what: `crom::audit`
+
+Every change asked of a running system through `crom::remote`, `crom::manage` (and its
+`Manager`), `crom::clock`, `crom::faults` or the modes is written by the function that asks
+it, and again where it is made ([`crom audit`](cli.md#crom-audit)). A program that acts for
+somebody says who, once: `crom::audit::set_actor("crom-web:alice")` (or `CROM_ACTOR` in its
+environment, which the other languages use). `crom::audit::entries(&domain)` gives what the
+record of a domain holds, oldest first; `crom::audit::note` writes an entry of a change of the
+program's own.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

@@ -94,6 +94,7 @@ pub use lifetime::clear as clear_shutdown;
 pub mod yaml {
     pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};
 }
+pub mod audit;
 pub mod blackbox;
 pub mod faults;
 pub mod formats;

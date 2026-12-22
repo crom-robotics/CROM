@@ -668,3 +668,10 @@ drift; `Crom.Missed (Rate)` counts the ticks it could not keep.
 
 `Crom.Throttle` lets something through at most once per period (`Start (T, 2.0)`, then
 `if Allow (T) then ...`): for a message a step would otherwise repeat in every cycle.
+
+## Who did what
+
+Every change a program asks of a running system (rewiring, transitions, parameters, modes,
+the clock, faults) is written where it is asked and where it is made, with the process
+that asked: [`crom audit`](cli.md#crom-audit) shows it. A program that acts for somebody
+says who with `CROM_ACTOR=crom-web:alice` in its environment.

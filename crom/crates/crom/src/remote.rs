@@ -194,6 +194,13 @@ pub fn modes(domain: &Domain, machine: Option<&str>, log: bool) -> Result<Vec<cr
 /// Asks for mode `mode` on `machine` (the only machine with modes if `None`), on behalf of
 /// `by`: the machine and the number of the request, to follow with [`modes`].
 pub fn mode_set(domain: &Domain, machine: Option<&str>, mode: &str, by: &str) -> Result<(String, u64), String> {
+    let done = mode_set_asked(domain, machine, mode, by);
+    let target = machine.unwrap_or("this system");
+    crate::audit::note(domain, "mode", target, mode, &crate::audit::result_of(&done), &crate::audit::this_process());
+    done
+}
+
+fn mode_set_asked(domain: &Domain, machine: Option<&str>, mode: &str, by: &str) -> Result<(String, u64), String> {
     let request =
         wire::Request::ModeSet { machine: machine.map(str::to_string), mode: mode.to_string(), by: by.to_string() };
     let answer = match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request.text(), GATHER * 3) {
@@ -223,6 +230,22 @@ pub fn trace(domain: &Domain, machine: &str, follow: Duration) -> Result<(Vec<cr
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the trace cromd brought ({path}): {e}"));
     let _ = std::fs::remove_file(path);
     crate::traces::from_text(&text?)
+}
+
+/// The record of who did what of another machine (D-140), as its daemon reads it there:
+/// through the daemon of this machine.
+pub fn audit(domain: &Domain, machine: &str) -> Result<Vec<crate::audit::Entry>, String> {
+    let request = wire::Request::Audit { machine: machine.to_string() }.text();
+    let answer = match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request, GATHER * 6) {
+        Ok(Ok(text)) => text,
+        Ok(Err(why)) => return Err(why),
+        Err(_) => return Err("no cromd serves this domain here: the other machines are not reached".into()),
+    };
+    // Large: written to a file of the domain by the daemon, which says where.
+    let path = answer.strip_prefix("file:").ok_or_else(|| format!("cromd said: {answer}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the record cromd brought ({path}): {e}"));
+    let _ = std::fs::remove_file(path);
+    Ok(crate::audit::from_text(&text?))
 }
 
 /// The components of this machine (named `machine`) only.
@@ -278,15 +301,29 @@ pub fn remap(
     when_ready: Option<Duration>,
     timeout: Duration,
 ) -> Result<Vec<Remapped>, Error> {
-    let (machine, node) = split_machine(node)?;
-    let request = |fqn: String| wire::Request::Remap {
-        machine: machine.clone(),
-        node: fqn,
-        rules: rules.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
-        when_ready,
-        timeout,
-    };
-    route(domain, machine.as_deref(), node, request, |fqn| remap_here(domain, fqn, rules, when_ready, timeout), timeout)
+    let asked = node;
+    let done = (|| {
+        let (machine, node) = split_machine(node)?;
+        let request = |fqn: String| wire::Request::Remap {
+            machine: machine.clone(),
+            node: fqn,
+            rules: rules.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            when_ready,
+            timeout,
+        };
+        route(
+            domain,
+            machine.as_deref(),
+            node,
+            request,
+            |fqn| remap_here(domain, fqn, rules, when_ready, timeout),
+            timeout,
+        )
+    })();
+    let detail: Vec<String> = rules.iter().map(|(a, b)| format!("{a}:={b}")).collect();
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "remap", asked, &detail.join(" "), &result, &crate::audit::this_process());
+    done
 }
 
 // `machine:/node`, or a node of this machine.
@@ -457,9 +494,15 @@ pub fn remap_here(
 
 /// Points every port of component `node` back where it was declared.
 pub fn reset(domain: &Domain, node: &str, timeout: Duration) -> Result<Vec<Remapped>, Error> {
-    let (machine, node) = split_machine(node)?;
-    let request = |fqn: String| wire::Request::Reset { machine: machine.clone(), node: fqn, timeout };
-    route(domain, machine.as_deref(), node, request, |fqn| reset_here(domain, fqn, timeout), timeout)
+    let asked = node;
+    let done = (|| {
+        let (machine, node) = split_machine(node)?;
+        let request = |fqn: String| wire::Request::Reset { machine: machine.clone(), node: fqn, timeout };
+        route(domain, machine.as_deref(), node, request, |fqn| reset_here(domain, fqn, timeout), timeout)
+    })();
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "remap", asked, "back where declared", &result, &crate::audit::this_process());
+    done
 }
 
 /// [`reset`] of a component of this machine only.
@@ -559,6 +602,11 @@ pub mod wire {
             /// How long it may take.
             timeout: Duration,
         },
+        /// The record of who did what of a machine (D-140), as its daemon reads it.
+        Audit {
+            /// The machine, as `crom ps` names it.
+            machine: String,
+        },
     }
 
     fn ns(d: Duration) -> u64 {
@@ -576,6 +624,7 @@ pub mod wire {
                 Request::Ports => "ports".to_string(),
                 Request::Pictures => "pictures".to_string(),
                 Request::Trace { machine, follow } => format!("trace\t{machine}\t{}", ns(*follow)),
+                Request::Audit { machine } => format!("audit\t{machine}"),
                 Request::Remap { machine, node, rules, when_ready, timeout } => {
                     let rules: Vec<String> = rules.iter().map(|(a, b)| format!("{a}:={b}")).collect();
                     format!(
@@ -608,6 +657,7 @@ pub mod wire {
             match f.as_slice() {
                 ["ports"] => Some(Request::Ports),
                 ["pictures"] => Some(Request::Pictures),
+                ["audit", machine] if !machine.is_empty() => Some(Request::Audit { machine: machine.to_string() }),
                 ["trace", machine, follow] if !machine.is_empty() => {
                     Some(Request::Trace { machine: machine.to_string(), follow: duration(follow)? })
                 }

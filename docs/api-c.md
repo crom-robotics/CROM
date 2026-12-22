@@ -118,3 +118,10 @@ crom_options_t options = CROM_OPTIONS_INIT;
 crom_options_default(&options);
 crom_schedule_t schedule = CROM_SCHEDULE_INIT;
 ```
+
+## Who did what
+
+Every change a program asks of a running system (rewiring, transitions, parameters, modes,
+the clock, faults) is written where it is asked and where it is made, with the process
+that asked: [`crom audit`](cli.md#crom-audit) shows it. A program that acts for somebody
+says who with `CROM_ACTOR=crom-web:alice` in its environment.

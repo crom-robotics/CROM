@@ -392,6 +392,8 @@ struct Services {
     events: Option<BytesOut>,
     // How a change is told to the black box (D-109).
     teller: crate::report::Teller,
+    // Where who changed what is written (D-140).
+    domain: crom_core::domain::Domain,
 }
 
 #[derive(Debug)]
@@ -753,6 +755,7 @@ impl Services {
                 )
                 .ok(),
             teller: crate::report::Teller::of(component.domain()),
+            domain: component.domain().clone(),
         })
     }
 }
@@ -764,9 +767,20 @@ fn answer_each(
     buffer: &mut Vec<u8>,
     mut answer: impl FnMut(&mut Reader<'_>, &mut Vec<u8>) -> Result<(), MessageError>,
 ) {
+    answer_each_by(server, buffer, |r, out, _| answer(r, out));
+}
+
+// [`answer_each`], telling `answer` the process that asked (the client of a service carries
+// its pid): who changed what (D-140).
+fn answer_each_by(
+    server: &mut BytesServer,
+    buffer: &mut Vec<u8>,
+    mut answer: impl FnMut(&mut Reader<'_>, &mut Vec<u8>, u32) -> Result<(), MessageError>,
+) {
     while let Ok(Some((request, ticket))) = server.take() {
         buffer.clear();
-        let done = Reader::new(request).and_then(|mut reader| answer(&mut reader, buffer));
+        let pid = (ticket.parts().0 >> 32) as u32;
+        let done = Reader::new(request).and_then(|mut reader| answer(&mut reader, buffer, pid));
         if done.is_ok() {
             let _ = server.reply(ticket, buffer);
         }
@@ -832,19 +846,27 @@ impl State {
         let mut buffer = std::mem::take(&mut self.buffer);
         // The changes: each on its own, or all of them or none.
         let mut changed: Vec<(String, ParamValue)> = Vec::new();
+        // Who asked what, and how it went: for the audit, once the answers are given.
+        let mut audited: Vec<(u32, String, String)> = Vec::new();
         let entries = &mut self.entries;
-        answer_each(&mut services.set, &mut buffer, |r, out| {
+        let text = |name: &str, value: &Option<ParamValue>| {
+            format!("{name}:={}", value.as_ref().map_or_else(|| "(unset)".to_string(), ParamValue::to_text))
+        };
+        answer_each_by(&mut services.set, &mut buffer, |r, out, pid| {
             let asked = wire::read_parameters(r)?;
             let mut w = Writer::new(out);
             w.len(asked.len())?;
             for (name, value) in asked {
+                let detail = text(&name, &value);
                 let result = apply(entries, &name, value, &mut changed);
+                audited.push((pid, detail, crate::audit::result_of(&result)));
                 wire::put_result(&mut w, &result)?;
             }
             Ok(())
         });
-        answer_each(&mut services.set_atomically, &mut buffer, |r, out| {
+        answer_each_by(&mut services.set_atomically, &mut buffer, |r, out, pid| {
             let asked = wire::read_parameters(r)?;
+            let details: Vec<String> = asked.iter().map(|(n, v)| text(n, v)).collect();
             // Checked first, all of them; applied only if none is refused.
             let refused = asked.iter().find_map(|(name, value)| match (entries.get(name), value) {
                 (Some(entry), Some(value)) => entry.check(name, value.clone()).err(),
@@ -856,8 +878,21 @@ impl State {
                     let _ = apply(entries, &name, value, &mut changed);
                 }
             }
-            wire::put_result(&mut Writer::new(out), &refused.map_or(Ok(()), Err))
+            let result: Result<(), String> = refused.map_or(Ok(()), Err);
+            audited.push((pid, details.join(" "), crate::audit::result_of(&result)));
+            wire::put_result(&mut Writer::new(out), &result)
         });
+        for (pid, detail, result) in &audited {
+            crate::audit::note_for(
+                &services.domain,
+                "parameter",
+                &self.node,
+                detail,
+                result,
+                &crate::audit::process(*pid),
+                None,
+            );
+        }
         for (name, value) in &changed {
             let text = crate::report::line(format_args!("{name} = {}", value.to_text()));
             services.teller.keep(crate::blackbox::Kind::Parameter, crate::log::Level::Info, &self.node, text.as_str());

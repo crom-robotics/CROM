@@ -288,8 +288,9 @@ mod tests {
         assert_eq!(keys("/odom"), "*/odom/$*dds_$*/*/**");
         assert_eq!(keys("/robot/cmd_vel"), "*/robot/cmd_vel/$*dds_$*/*/**");
         assert_eq!(keys("/map*"), "*/map$*/**/$*dds_$*/*/**");
-        assert_eq!(keys("/robot/*"), "*/robot/$*/**/$*dds_$*/*/**");
-        assert_eq!(keys("/*"), "*/$*/**/$*dds_$*/*/**");
+        // A chunk that is only `*` is `*`: Zenoh refuses a lone `$*`.
+        assert_eq!(keys("/robot/*"), "*/robot/*/**/$*dds_$*/*/**");
+        assert_eq!(keys("/*"), "*/*/**/$*dds_$*/*/**");
     }
 
     #[test]
@@ -313,7 +314,7 @@ mod tests {
         assert!(text.contains("{ id: \"m0\", cert_common_names: [\"laptop\"] }"));
         assert!(text.contains("id: \"m0_publish_in\", permission: \"allow\", messages: [\"put\", \"delete\"], flows: [\"ingress\"], key_exprs: [\"*/goal_pose/$*dds_$*/*/**\"]"), "{text}");
         // Reading an action it calls: its feedback and status.
-        assert!(text.contains("\"*/navigate/_action/$*/**/$*dds_$*/*/**\""), "{text}");
+        assert!(text.contains("\"*/navigate/_action/*/**/$*dds_$*/*/**\""), "{text}");
         assert!(!text.contains("m0_serve"), "nothing to serve: no rule");
         // Rewiring: what it may ask, every daemon answering for its own, everything for the others.
         assert!(text.contains("id: \"m0_rewire_in\", permission: \"allow\", messages: [\"query\"], flows: [\"ingress\"], key_exprs: [\"@crom_rewire/*/*/nav/*/**\", \"@crom_rewire/*/*/listener\"]"), "{text}");

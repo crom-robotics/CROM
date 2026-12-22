@@ -386,6 +386,7 @@ impl Gateway {
             supervisor_unread: None,
             voice,
             blackbox: None,
+            audit: None,
             given_back: None,
             outflow: Arc::default(),
             arrivals: Arc::default(),
@@ -546,6 +547,8 @@ struct State {
     // How the daemon tells what happens (its log and the black box), and the archiver of the box.
     voice: crate::blackbox::Voice,
     blackbox: Option<crate::blackbox::Archiver>,
+    // The record of who did what, kept on disk always (D-140).
+    audit: Option<crate::audit::Keeper>,
     // The clock the conductor gave back when the pin changed, for whoever follows `/clock`.
     given_back: Option<crom::ClockDriver>,
     // What the forwarders sent and what came in, for the conductor.
@@ -649,6 +652,7 @@ impl State {
         self.write_graph();
         self.sync_clock();
         self.sync_blackbox();
+        self.sync_audit();
         self.sync_supervisor();
         self.sync_modes();
         self.write_network();
@@ -790,6 +794,23 @@ impl State {
             }
             self.clock_status = status;
             self.sources_written = Some(Instant::now());
+        }
+    }
+
+    // The record of who did what: kept on disk always, started again if its thread ended.
+    fn sync_audit(&mut self) {
+        if let Some(why) = self.audit.as_ref().and_then(crate::audit::Keeper::died) {
+            self.voice.say(Kind::Log, crom::Level::Error, &format!("audit: its thread ended ({why}): started again"));
+            self.audit = None;
+        }
+        if self.audit.is_none() {
+            match crate::audit::Keeper::start(&self.config.domain) {
+                Ok(k) => {
+                    self.audit = Some(k);
+                    self.reported.remove("audit");
+                }
+                Err(e) => self.problem("audit".into(), &format!("cannot keep the record of who did what: {e}")),
+            }
         }
     }
 

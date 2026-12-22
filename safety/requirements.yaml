@@ -321,3 +321,13 @@ SR-46:
     - "crom/crates/crom-shm/src/watch.rs#note"
     - "crom/crates/crom/src/run.rs#allocated"
     - "crom/crates/crom-sys/src/lib.rs#crom_alloc_note"
+SR-47:
+  text: "A machine with role viewer may read and ask what only looks, and change nothing; every request that changes a running system, made or refused, is written where it is asked and where it is made, with the process and machine that asked and on behalf of whom, in a ring of fixed size read by crom audit."
+  controls: [UCA-16, FM-49]
+  from: [D-140]
+  code:
+    - "crom/crates/crom-cli/src/access.rs#control"
+    - "crom/crates/crom-cli/src/deploy/system.rs#parse"
+    - "crom/crates/crom/src/audit.rs#note_for"
+    - "crom/crates/crom/src/run.rs#audit_answer"
+    - "crom/crates/crom/src/param.rs#serve_changes"

@@ -184,6 +184,18 @@ pub fn transition(
     transition: Transition,
     timeout: Duration,
 ) -> Result<(Option<State>, Option<State>), Refused> {
+    let done = transition_asked(domain, node, transition, timeout);
+    let result = crate::audit::result_of(&done);
+    crate::audit::note(domain, "transition", node, transition.name(), &result, &crate::audit::this_process());
+    done
+}
+
+fn transition_asked(
+    domain: &Domain,
+    node: &str,
+    transition: Transition,
+    timeout: Duration,
+) -> Result<(Option<State>, Option<State>), Refused> {
     let (path, info) = page(domain, node)?;
     let before = State::from_code(info.status.lifecycle);
     match crom_shm::request(&path, transition as u64, timeout) {
@@ -298,6 +310,20 @@ pub fn describe_parameters<S: Source>(
 /// `timeout`. Every value is judged by the component as when given any other way; the
 /// first it refuses is the error, with its reason.
 pub fn set_parameters<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    values: &[(&str, ParamValue)],
+    timeout: Duration,
+) -> Result<(), String> {
+    let done = set_parameters_asked(component, node, values, timeout);
+    let detail: Vec<String> = values.iter().map(|(n, v)| format!("{n}:={}", v.to_text())).collect();
+    let result = crate::audit::result_of(&done);
+    let domain = component.domain().clone();
+    crate::audit::note(&domain, "parameter", node, &detail.join(" "), &result, &crate::audit::this_process());
+    done
+}
+
+fn set_parameters_asked<S: Source>(
     component: &mut Component<S>,
     node: &str,
     values: &[(&str, ParamValue)],

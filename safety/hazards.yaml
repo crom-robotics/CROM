@@ -67,3 +67,6 @@ UCA-14:
 UCA-15:
   text: "An input changes in the middle of a step: the step computes with values of two instants."
   hazards: [H-2]
+UCA-16:
+  text: "A running system is changed from outside (its wiring, life cycle, parameters, modes, clock, faults) by a machine that may not, or nobody can tell afterwards who changed it."
+  hazards: [H-2, H-6]

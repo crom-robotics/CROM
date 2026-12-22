@@ -129,6 +129,12 @@ impl Domain {
         Self::from_values(Some(&id.to_string()), None)
     }
 
+    /// Whether it lives in its default directory, `/dev/shm/crom-<uid>-<id>`, not in one of
+    /// its own (`CROM_SHM_DIR`, as tests do).
+    pub fn in_default_dir(&self) -> bool {
+        self.shm_dir.as_os_str() == format!("/dev/shm/crom-{}-{}", own_uid(), self.id).as_str()
+    }
+
     /// Domain `id` in a given directory; mainly for tests.
     pub fn with_dir(id: u32, shm_dir: impl Into<PathBuf>) -> Result<Self, DomainError> {
         let dir: PathBuf = shm_dir.into();
@@ -251,6 +257,8 @@ impl Domain {
         faults_lock: crom_shm::names::FAULTS_LOCK, Owner::Store, Class::Lock;
         /// The ring of the black box.
         blackbox_ring: crom_shm::names::BLACKBOX, Owner::Store, Class::Page;
+        /// The ring of who did what (D-140).
+        audit_ring: crom_shm::names::AUDIT, Owner::Store, Class::Page;
         /// Who watches the lifelines, and since when.
         lifelines_watch: crom_shm::names::LIFELINES_WATCH, Owner::Store, Class::State;
     }

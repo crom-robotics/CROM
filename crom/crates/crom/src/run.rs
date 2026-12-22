@@ -995,6 +995,10 @@ pub struct Cycle {
     faults: Option<Arc<crate::faults::DomainFaults>>,
     // How it tells what happens to it: the console, and the black box if it is on (D-109).
     teller: Teller,
+    // The domain of its component: where who asked it for what is written (D-140), and the
+    // transition asked from outside that is being answered.
+    audit: Option<crom_core::domain::Domain>,
+    asked: Option<Transition>,
     origin: (Instant, u64),
     // Its cycles start when another cycle says: see `begin_within`.
     driven: bool,
@@ -1229,6 +1233,8 @@ impl Cycle {
             label: String::new(),
             faults: None,
             teller: Teller::default(),
+            audit: None,
+            asked: None,
             planned: None,
             relays: None,
             relayed: false,
@@ -1340,6 +1346,7 @@ impl Cycle {
         cycle.label.clone_from(&name);
         cycle.faults = crate::faults::of(component.domain());
         cycle.teller = Teller::of(component.domain());
+        cycle.audit = Some(component.domain().clone());
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
@@ -1981,6 +1988,7 @@ impl Cycle {
                     self.answer(Asker::Mailbox(seq), TRANSITION_UNKNOWN);
                     continue;
                 };
+                self.asked = Some(transition);
                 (Asker::Mailbox(seq), transition)
             } else {
                 // While it works, a look now and then is enough; at rest, every time.
@@ -1990,6 +1998,7 @@ impl Cycle {
                     self.answer(Asker::Service(ticket), TRANSITION_UNKNOWN);
                     continue;
                 };
+                self.asked = Some(transition);
                 (Asker::Service(ticket), transition)
             };
             let Some(target) = transition.from(self.state) else {
@@ -2040,6 +2049,7 @@ impl Cycle {
     }
 
     fn answer(&mut self, request: Asker, result: u64) {
+        self.audit_answer(&request, result);
         match request {
             Asker::Startup | Asker::Rollback | Asker::Reaction => {}
             Asker::Mailbox(seq) => {
@@ -2053,6 +2063,27 @@ impl Cycle {
                 }
             }
         }
+    }
+
+    // Writes who asked from outside for a transition, and how it went (D-140): the process
+    // that holds the mailbox of the page, or the client of the service of ROS 2.
+    fn audit_answer(&mut self, request: &Asker, result: u64) {
+        let asked = self.asked.take();
+        let Some(domain) = &self.audit else { return };
+        let pid = match request {
+            Asker::Mailbox(_) => self.status.as_ref().map_or(0, |s| s.requester()),
+            Asker::Service(ticket) => (ticket.parts().0 >> 32) as u32,
+            Asker::Startup | Asker::Rollback | Asker::Reaction => return,
+        };
+        let asked = asked.map_or("an unknown transition", Transition::name);
+        let outcome = match result {
+            TRANSITION_OK => "made".to_string(),
+            TRANSITION_INVALID => format!("refused: not from {}", self.state.name()),
+            TRANSITION_UNKNOWN => "refused: not a transition".to_string(),
+            TRANSITION_ERROR => "refused: its code failed".to_string(),
+            _ => "refused: its code said no".to_string(),
+        };
+        crate::audit::note_for(domain, "transition", &self.label, asked, &outcome, &crate::audit::process(pid), None);
     }
 
     // Its number in the description of the program, when it is asked for.

@@ -56,6 +56,10 @@ export interface BlackboxIncidentsAnswer { version: 1; incidents: { name: string
 
 export interface BlackboxShowAnswer { version: 1; events: BlackboxEvent[]; }
 
+export interface AuditAnswer { version: 1; entries: AuditEntry[]; }
+
+export interface AuditEntry { wall_ns: number; domain_ns: number; pid: number; op: string; target: string; detail: string; result: string; by: string; actor: string | null; }
+
 export interface CheckAnswer { version: 1; fits: boolean; errors: number; components: string[]; findings: { level: 'error' | 'warning' | 'note'; text: string; }[]; sealed: string | null; }
 
 export interface TraceStatsAnswer { version: 1; spans: { span: string; count: number; hz: number | null; time_avg_ns: number | null; time_max_ns: number; time_p99_ns: number; period_avg_ns: number | null; period_min_ns: number | null; period_max_ns: number | null; late_max_ns: number | null; }[]; }

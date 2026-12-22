@@ -126,6 +126,21 @@ fn incident_file(domain: &Domain, name: &str) -> Result<PathBuf, String> {
 
 /// `crom blackbox`, of `domain`.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
+    let done = run_asked(request, domain);
+    let changed = match request {
+        Request::On { .. } => Some("on".to_string()),
+        Request::Off => Some("off".to_string()),
+        Request::Mark(why) => Some(format!("mark: {why}")),
+        _ => None,
+    };
+    if let Some(detail) = changed {
+        let result = crom::audit::result_of(&done);
+        crom::audit::note(domain, "blackbox", "this domain", &detail, &result, &crom::audit::this_process());
+    }
+    done
+}
+
+fn run_asked(request: &Request, domain: &Domain) -> Result<String, String> {
     match request {
         Request::Show { follow: false, .. } | Request::Incidents | Request::Incident(_) => {
             Ok(answer(request, domain)?.text())

@@ -54,6 +54,20 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
 
 /// Runs a request: what it says.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
+    let done = run_asked(request, domain);
+    let changed = match request {
+        Request::Off => Some("lift".to_string()),
+        Request::Seal { file, .. } => Some(format!("seal with {}", file.display())),
+        Request::Status => None,
+    };
+    if let Some(detail) = changed {
+        let result = crom::audit::result_of(&done);
+        crom::audit::note(domain, "seal", "this domain", &detail, &result, &crom::audit::this_process());
+    }
+    done
+}
+
+fn run_asked(request: &Request, domain: &Domain) -> Result<String, String> {
     match request {
         Request::Status => Ok(status(domain)),
         Request::Off => Ok(if sealed::unseal(domain)? {

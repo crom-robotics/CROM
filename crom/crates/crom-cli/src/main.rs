@@ -139,6 +139,10 @@ fn run() -> Result<(), String> {
                 crom_cli::mode::answer(&domain, machine.as_deref(), Some(*all))?.said()
             }
             Command::Blackbox(request) => crom_cli::blackbox::json(request, &domain)?,
+            Command::Audit(request) => {
+                use crom_cli::views::Answer as _;
+                crom_cli::audit::answer(request, &domain)?.said()
+            }
             Command::TfFrames { wait, .. } => {
                 let mut c = component()?;
                 let tf = crom_cli::tf::listen(&mut c, *wait)?;
@@ -181,6 +185,10 @@ fn run() -> Result<(), String> {
         Command::Mode(request) => print!("{}", crom_cli::mode::run(&request, &domain)?),
         Command::Fault(request) => print!("{}", crom_cli::fault::run(&request, &domain)?),
         Command::Blackbox(request) => print!("{}", crom_cli::blackbox::run(&request, &domain)?),
+        Command::Audit(request) => {
+            use crom_cli::views::Answer as _;
+            print!("{}", crom_cli::audit::answer(&request, &domain)?.text());
+        }
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Restart(request) => print!("{}", crom_cli::restart::run(&request, &domain)?),
         Command::Sbom(request) => print!("{}", crom_cli::sbom::run(&request)?),

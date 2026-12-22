@@ -452,6 +452,31 @@ pub const BLACKBOX_INCIDENTS: Shape = Shape::Named(
 pub const BLACKBOX_SHOW: Shape =
     Shape::Named("BlackboxShowAnswer", &Shape::Obj(&[VERSION, ("events", Shape::List(&BOX_EVENT))]));
 
+/// `crom audit --json`: who did what (D-140).
+pub const AUDIT: Shape = Shape::Named(
+    "AuditAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        (
+            "entries",
+            Shape::List(&Shape::Named(
+                "AuditEntry",
+                &Shape::Obj(&[
+                    ("wall_ns", Shape::Int),
+                    ("domain_ns", Shape::Int),
+                    ("pid", Shape::Int),
+                    ("op", Shape::Str),
+                    ("target", Shape::Str),
+                    ("detail", Shape::Str),
+                    ("result", Shape::Str),
+                    ("by", Shape::Str),
+                    ("actor", Shape::Opt(&Shape::Str)),
+                ]),
+            )),
+        ),
+    ]),
+);
+
 /// `crom check --json`.
 pub const CHECK: Shape = Shape::Named(
     "CheckAnswer",
@@ -545,6 +570,7 @@ pub const ANSWERS: &[&Shape] = &[
     &BLACKBOX,
     &BLACKBOX_INCIDENTS,
     &BLACKBOX_SHOW,
+    &AUDIT,
     &CHECK,
     &TRACE_STATS,
     &TF_FRAMES,
