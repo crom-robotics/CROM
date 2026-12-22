@@ -65,63 +65,24 @@ pub fn cargo_packages(lock: &str) -> Vec<Package> {
 /// The packages of environment `environment` for `platform` in a `pixi.lock`: what is
 /// installed on a machine of that platform.
 pub fn pixi_packages(lock: &str, environment: &str, platform: &str) -> Result<Vec<Package>, String> {
-    // The URLs the environment installs on the platform (`environments:`).
-    let mut wanted: Vec<String> = Vec::new();
-    let (mut in_env, mut in_platform) = (false, false);
-    for line in lock.lines() {
-        if line == "packages:" {
-            break;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let text = line.trim();
-        match indent {
-            2 => in_env = text == format!("{environment}:"),
-            // A platform heads its list, at the same indentation as its items.
-            6 if in_env && !text.starts_with("- ") => in_platform = text == format!("{platform}:"),
-            4 if in_env => in_platform = false,
-            _ => {}
-        }
-        if in_env && in_platform {
-            if let Some(url) = text.strip_prefix("- conda: ").or_else(|| text.strip_prefix("- pypi: ")) {
-                wanted.push(url.to_string());
-            }
-        }
-    }
-    if wanted.is_empty() {
-        return Err(format!("the lock has no environment '{environment}' for {platform}"));
-    }
-    // What the lock says of each (`packages:`).
+    let wanted = crate::pixi_lock::wanted(lock, environment, platform)?;
     let mut out = Vec::new();
-    let mut lines = lock.lines().skip_while(|l| *l != "packages:").skip(1).peekable();
-    while let Some(line) = lines.next() {
-        let Some(url) = line.strip_prefix("- conda: ").or_else(|| line.strip_prefix("- pypi: ")) else { continue };
-        let mut fields: Vec<(String, String)> = Vec::new();
-        while let Some(next) = lines.peek() {
-            if next.starts_with("- ") {
-                break;
-            }
-            if let Some((k, v)) = next.strip_prefix("  ").and_then(|l| l.split_once(": ")) {
-                if !k.starts_with(' ') {
-                    fields.push((k.to_string(), v.trim().to_string()));
-                }
-            }
-            lines.next();
-        }
-        if !wanted.iter().any(|w| w == url) {
+    for entry in crate::pixi_lock::entries(lock) {
+        if !wanted.iter().any(|(w, _)| *w == entry.url) {
             continue;
         }
-        let get = |k: &str| fields.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        let url = entry.url.as_str();
         let built_here = !url.contains("://");
-        let (name, version) = match (get("name"), get("version")) {
-            (Some(n), Some(v)) => (n, v),
+        let (name, version) = match (entry.get("name"), entry.get("version")) {
+            (Some(n), Some(v)) => (n.to_string(), v.to_string()),
             _ => name_and_version(url).ok_or_else(|| format!("'{url}' does not say its name and version"))?,
         };
         out.push(Package {
             name,
             version,
             location: (!built_here).then(|| url.to_string()),
-            sha256: get("sha256"),
-            license: get("license"),
+            sha256: entry.get("sha256").map(str::to_string),
+            license: entry.get("license").map(str::to_string),
             kind: "conda",
         });
     }

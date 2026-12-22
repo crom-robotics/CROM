@@ -712,8 +712,9 @@ fn the_scripts_for_the_machine_are_valid_shell() {
     let id = release::environment_id(b"x", "robot", "linux-aarch64");
     for (name, script) in [
         ("probe", doctor::probe(m)),
-        ("prepare", release::prepare_script(m, &id, "laptop 42", 0)),
-        ("unpack", release::unpack_script(m, &id, None)),
+        ("prepare", release::prepare_script(m, &id, "laptop 42")),
+        ("room", release::make_room_script(m, &id, 1 << 30)),
+        ("install", crom_cli::deploy::environment::install_script(m, &id, "aa", "bb", true)),
         ("build", release::build_script(&s, m, 7, &id)),
     ] {
         let mut bash = std::process::Command::new("bash");
@@ -748,8 +749,7 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
     let prepare = |m: &crom_cli::deploy::system::Machine| {
         let mut bash = std::process::Command::new("bash");
         bash.arg("-s");
-        let out =
-            remote::run(bash, &release::prepare_script(m, "e1", "laptop 4242", 0), Duration::from_secs(10)).unwrap();
+        let out = remote::run(bash, &release::prepare_script(m, "e1", "laptop 4242"), Duration::from_secs(10)).unwrap();
         assert!(out.ok(), "{}", out.stderr);
         release::parse_before(&out.stdout)
     };
@@ -1248,7 +1248,7 @@ fn a_lock_left_by_a_deploy_of_this_computer_that_died_is_taken() {
     assert!(me.ends_with(&format!(" {}", std::process::id())), "{me}");
     // What goes in the script is only letters, digits and a few signs.
     let m = System::parse(KOBUKI).unwrap().machines[0].clone();
-    assert!(release::prepare_script(&m, "e1", "a'b; rm -rf / 1", 0).contains("echo 'a_b_ rm -rf _ 1' >"));
+    assert!(release::prepare_script(&m, "e1", "a'b; rm -rf / 1").contains("echo 'a_b_ rm -rf _ 1' >"));
 }
 
 // A home of its own, with a systemctl that writes down what it is asked and answers as the

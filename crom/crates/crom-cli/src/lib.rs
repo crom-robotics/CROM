@@ -60,6 +60,7 @@ pub mod mode;
 pub mod monitor;
 pub mod observe;
 pub mod param;
+pub mod pixi_lock;
 pub mod restart;
 pub mod sbom;
 pub mod seal;

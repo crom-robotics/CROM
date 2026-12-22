@@ -16,6 +16,7 @@
 //! machines it runs on, with the way back if it does not come up.
 
 pub mod doctor;
+pub mod environment;
 pub mod flow;
 pub mod init;
 pub mod packages;

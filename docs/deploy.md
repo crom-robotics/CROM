@@ -31,9 +31,9 @@ release 4 of demo is on fakebot
 ```
 
 The robot needs neither ROS 2 nor CROM installed: only Linux with systemd, ssh, rsync
-and bash. What runs there comes from the `pixi.lock` of your workspace, packed with
-[pixi-pack](https://github.com/Quantco/pixi-pack) for the platform of the robot. On your
-computer you need `pixi`, `pixi-pack`, `ssh` and `rsync`.
+and bash. What runs there comes from the `pixi.lock` of your workspace: its packages for
+the platform of the robot are sent and installed there by `pixi`, which deploy brings. On
+your computer you need `pixi`, `curl`, `ssh` and `rsync`.
 
 ## The description: `crom.system.yaml`
 
@@ -260,7 +260,8 @@ its units, its scripts, its SBOM) and a signature of that list by the authority 
 the certificate of the authority the first time (`<root>/trust/ca.pem`, out of the releases)
 and checks with the tools of its system, openssl and sha256sum:
 
-- the environment, before it is unpacked: its SHA-256, computed where it was packed;
+- the environment, before it is installed: its lock and the SHA-256 of each package that
+  came, from the lock;
 - the release, before it starts: its signature, and every file it lists;
 - the release, each time `cromd` starts: a file changed by hand on the machine stops it.
 
@@ -268,7 +269,7 @@ A system that declares rigor (`closed: true`) requires all of it; otherwise a mi
 said and the release runs. `crom deploy status` says whether the release that runs is still
 the one that was signed. Each release also has `sbom.spdx.json`: what it is made of (SPDX 2.3;
 `crom sbom` makes the same here). What the signature does not cover: a binary changed by hand
-inside an environment already unpacked (that needs the kernel: dm-verity, IMA).
+inside an environment already installed (that needs the kernel: dm-verity, IMA).
 
 ## What falls is put back: `restart:`
 
@@ -332,7 +333,7 @@ this computer while you develop. The environment of the robot then needs colcon,
 the compilers.
 
 With `build_on: here` (the default) the packages of `src/` are built on this computer, as
-conda packages for the platform of the robot, and the robot only unpacks them: nothing is
+conda packages for the platform of the robot, and the robot only installs them: nothing is
 compiled there. Right for a slow robot (a Raspberry Pi), and for a release you hand over.
 Without packages in `src/` there is nothing to build: the environment goes as it is.
 
@@ -358,8 +359,8 @@ Without packages in `src/` there is nothing to build: the environment goes as it
 deploying here_demo to armbot (crom@localhost:2224)
   [1/8] checking the machine ... ready (1.3 s)
   [2/8] building the packages here for linux-aarch64 ... 20 conda packages, 10 built again (126.5 s)
-  [3/8] packing environment 'default' with them ... packed 314 MiB (1.0 s)
-  [4/8] sending the environment ... sent and unpacked (26.0 s)
+  [3/8] gathering environment 'default' for linux-aarch64 ... 212 packages, 10 fetched (1.0 s)
+  [4/8] sending the environment ... 10 of 212 packages sent, installed (26.0 s)
   [5/8] sending the sources ... sent (0.7 s)
   [6/8] putting release 4 together ... together (0.7 s)
   [7/8] writing the release ... release 4 is ready (0.7 s)
@@ -367,9 +368,9 @@ deploying here_demo to armbot (crom@localhost:2224)
 release 4 of here_demo is on armbot
 ```
 
-The sources are still sent (parameters and maps are read from them). `pixi` and
-`pixi-pack` are needed here; `pixi-unpack` for the robot is fetched once and sent with the
-first environment.
+The sources are still sent (parameters and maps are read from them). `pixi` is needed
+here; for a robot of another platform, the `pixi` of its release (of the version here) is
+fetched once, checked against its SHA-256, and sent with the first environment.
 
 ## A secured network: `security: on`
 
@@ -462,14 +463,20 @@ runs it first and stops on a failure.
 ## What happens on the robot
 
 ```
-~/crom/envs/<id>/        an environment, unpacked once for each pixi.lock
+~/crom/envs/<id>/        an environment, installed once for each pixi.lock
+~/crom/channel/          the packages of the environments kept, as they came
+~/crom/pkgs/             the same packages, unpacked: environments link to them
 ~/crom/work/src          the sources as last sent; work/build and work/install, the build
 ~/crom/releases/<N>/     src, install, env -> ../../envs/<id>, bin, units, release.txt
 ~/crom/current           -> releases/<N>: what runs
 ```
 
-1. The environment of `pixi.lock` is packed here (once for each lock file) and sent and
-   unpacked there (once for each machine). A new lock file is a new environment.
+1. The environment of `pixi.lock` is installed there once for each lock file: its packages
+   are downloaded here once (`build/crom_deploy/channel`) and checked against the lock;
+   only those the robot lacks are sent, each checked there against its SHA-256; `pixi`
+   installs the environment, linking what the robot already had and unpacking only what
+   is new. A lock that changes one package sends and unpacks that package. What no kept
+   environment uses is removed. PyPI packages are not sent: take them from conda-forge.
 2. The sources are sent with rsync: everything but `build/`, `install/`, `log/`,
    `.pixi/`, `.git/` and `target/`, and what a `.cromignore` file says of its directory
    (as a `.gitignore` does).

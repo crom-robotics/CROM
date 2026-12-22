@@ -15,11 +15,10 @@
 //! `build_on: here`: the packages of a workspace, their order, and how each is built here
 //! for the robot.
 
-#[path = "support/executable.rs"]
-mod executable;
+use crom_cli::deploy::environment;
 use crom_cli::deploy::packages::{
     build_pins, closure, conda_name, conda_names, discover, distro_of, manifest, pack_manifest, parse_manifest,
-    source_hash, unpacker_name, workspace_manifest, Package,
+    source_hash, workspace_manifest, Package,
 };
 use crom_cli::deploy::release;
 use crom_cli::deploy::remote;
@@ -198,8 +197,6 @@ fn names_distros_and_lists() {
         Some("kilted".into())
     );
     assert_eq!(distro_of("channels = [\"conda-forge\"]"), None);
-    assert_eq!(unpacker_name("linux-aarch64"), Some("pixi-unpack-aarch64-unknown-linux-musl"));
-    assert_eq!(unpacker_name("osx-arm64"), None);
     let explicit = vec![
         ("ros-jazzy-ros-base".to_string(), "0.11.0".to_string()),
         ("ros-jazzy-crom".to_string(), "0.0.1".to_string()),
@@ -252,7 +249,7 @@ fn where_it_is_built_is_in_the_description() {
     assert!(e.iter().any(|x| x.contains("build_on: 'cloud' is not robot or here")), "{e:?}");
     let s = System::parse(base).unwrap();
     for (name, script) in [
-        ("unpack", release::unpack_tar_script(&s.machines[0], "e1", None)),
+        ("install", environment::install_script(&s.machines[0], "e1", "aa", "bb", false)),
         ("prebuilt", release::prebuilt_script(&s.machines[0], 3, "e1")),
     ] {
         let mut bash = std::process::Command::new("bash");
@@ -265,13 +262,15 @@ fn where_it_is_built_is_in_the_description() {
         prebuilt.contains("ln -sfn \"../../envs/e1\" \"$release/env\"") && !prebuilt.contains("colcon"),
         "{prebuilt}"
     );
-    let unpack = release::unpack_tar_script(&s.machines[0], "e1", None);
+    let install = environment::install_script(&s.machines[0], "e1", "aa", "bb", false);
     assert!(
-        unpack.contains("$gentle \"$root/tools/pixi-unpack\" -o \"$root/envs/e1\"")
-            && unpack.contains("gentle=\"nice -n 19\"")
-            && unpack.contains("packs/environment.tar"),
-        "{unpack}"
+        install.contains("$gentle \"$root/tools/pixi\" install --frozen --manifest-path \"$e/pixi.toml\"")
+            && install.contains("gentle=\"nice -n 19\"")
+            && install.contains("PIXI_CACHE_DIR=\"$root/pkgs\"")
+            && !install.contains("colcon"),
+        "{install}"
     );
+    assert!(environment::install_script(&s.machines[0], "e1", "aa", "bb", true).contains("for tool in colcon cmake"));
 }
 
 #[test]
@@ -305,25 +304,32 @@ fn what_the_tests_of_a_package_need_comes_from_the_workspace_too() {
 #[test]
 fn a_robot_without_room_is_told_before_sending_and_failed_deploys_leave_nothing() {
     let gib = 1u64 << 30;
-    // The iCreate3 of 2026-12-14: 1.9 GiB free for a pack of 0.66 GiB.
-    let e = release::room_for(gib * 2 / 3, Some(gib * 19 / 10), "icreate3").unwrap_err();
-    assert!(e.contains("icreate3 has 1.9 GiB free") && e.contains("about 6.0 GiB"), "{e}");
+    // The iCreate3 of 2026-12-14: 1.9 GiB free; a first environment of 0.66 GiB of packages.
+    let need = environment::room(gib * 2 / 3, gib * 2 / 3);
+    let e = release::room_for(need, Some(gib * 19 / 10), "icreate3").unwrap_err();
+    assert!(e.contains("icreate3 has 1.9 GiB free") && e.contains("about 4.3 GiB"), "{e}");
     assert!(e.contains("the current release and of the good one before it"), "{e}");
-    assert!(release::room_for(gib * 2 / 3, Some(gib * 7), "icreate3").is_ok());
+    // The next one, with a package new: it fits.
+    assert!(release::room_for(environment::room(gib / 100, gib * 2 / 3), Some(gib * 19 / 10), "icreate3").is_ok());
     // Exactly enough is enough; nothing said of the room, nothing checked.
-    assert!(release::room_for(gib, Some(gib * release::UNPACK_ROOM), "m").is_ok());
-    assert!(release::room_for(gib, Some(gib * release::UNPACK_ROOM - 1), "m").is_err());
+    assert!(release::room_for(gib, Some(gib), "m").is_ok());
+    assert!(release::room_for(gib, Some(gib - 1), "m").is_err());
     assert!(release::room_for(u64::MAX, None, "m").is_ok());
     assert!(release::room_for(0, Some(0), "m").is_ok());
-    // The machine says its free space; a garbled one is not believed.
-    let said = "release=2\ncurrent=1\nenv=no\nunpacker=yes\nfree=2040109465\n";
-    assert_eq!(release::parse_before(said).unwrap().free, Some(2_040_109_465));
-    assert_eq!(release::parse_before("release=2\nfree=lots\n").unwrap().free, None);
+    // The machine says its free space, its pixi and what its channel has; a garbled free is
+    // not believed.
+    let said = "release=2\ncurrent=1\nenv=no\npixi=pixi 0.81.0\nfree=2040109465\nsum=aa  linux-64/a.conda\n\
+                sum=bb  noarch/b.conda\n";
+    let before = release::parse_before(said).unwrap();
+    assert_eq!(before.free, Some(2_040_109_465));
+    assert_eq!(before.pixi.as_deref(), Some("pixi 0.81.0"));
+    assert!(before.known.contains("aa  linux-64/a.conda") && before.known.len() == 2);
+    let bare = release::parse_before("release=2\npixi=\nfree=lots\n").unwrap();
+    assert_eq!((bare.free, bare.pixi, bare.known.len()), (None, None, 0));
     assert_eq!(release::parse_before("release=2\n").unwrap().free, None);
 }
 
-// Runs a script of the deploy against a root of its own, with `pixi-unpack` and the
-// environment pack replaced by `unpack` (a shell body).
+// Runs a script of the deploy against a root of its own.
 fn run_in_root(script: &str, root: &std::path::Path) -> std::process::Output {
     let script = script.replacen(&script.lines().nth(1).unwrap().to_string(), &format!("root={}", root.display()), 1);
     std::process::Command::new("bash").arg("-c").arg(script).output().unwrap()
@@ -356,7 +362,7 @@ fn the_scripts_of_the_robot_clean_what_failed_and_keep_what_is_good() {
     std::os::unix::fs::symlink("releases/4", root.join("current")).unwrap();
     std::fs::write(root.join("tmp/.tmpABC/big"), "x").unwrap();
     // Prepare: the lock, the leftovers gone, the good one kept, the room said.
-    let out = run_in_root(&release::prepare_script(m, "now", "here 1", 0), &root);
+    let out = run_in_root(&release::prepare_script(m, "now", "here 1"), &root);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(root.join("envs/good/.complete").exists(), "the current one stays");
@@ -370,48 +376,20 @@ fn the_scripts_of_the_robot_clean_what_failed_and_keep_what_is_good() {
     assert!(root.join("tmp").is_dir() && std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
     let before = release::parse_before(&said).unwrap();
     assert!(before.has_environment && before.free.is_some_and(|f| f > 0), "{said}");
-    assert_eq!(before.dropped, None, "room enough: nothing more goes");
+    // Room enough: nothing more goes.
+    let out = run_in_root(&release::make_room_script(m, "brand-new", 0), &root);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && !said.contains("dropped=") && said.contains("free="), "{said}");
+    assert!(root.join("envs/old/.complete").exists());
     // Without room for a new environment, the one of the release before goes; the current stays.
-    std::fs::remove_dir_all(root.join("deploying")).unwrap();
-    let out = run_in_root(&release::prepare_script(m, "brand-new", "here 1", u64::MAX / 2), &root);
-    let tight = release::parse_before(&String::from_utf8_lossy(&out.stdout)).unwrap();
-    assert_eq!(tight.dropped, Some(2), "{}", String::from_utf8_lossy(&out.stdout));
+    let out = run_in_root(&release::make_room_script(m, "brand-new", u64::MAX / 2), &root);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("dropped=2\n"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     assert!(!root.join("envs/old").exists() && root.join("envs/good/.complete").exists());
     // With nothing more to drop, nothing more goes, and it says nothing.
-    std::fs::remove_dir_all(root.join("deploying")).unwrap();
-    let out = run_in_root(&release::prepare_script(m, "brand-new", "here 1", u64::MAX / 2), &root);
-    assert_eq!(release::parse_before(&String::from_utf8_lossy(&out.stdout)).unwrap().dropped, None);
+    let out = run_in_root(&release::make_room_script(m, "brand-new", u64::MAX / 2), &root);
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("dropped="));
     assert!(root.join("envs/good/.complete").exists(), "the current one never goes");
-    // An unpacker that fails half way: neither its environment nor its cache stay.
-    let unpacker = root.join("tools/pixi-unpack");
-    executable::write_executable(
-        &unpacker,
-        "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpX\"; echo x > \"$2/f\"; exit 1\n",
-    );
-    let out = run_in_root(&release::unpack_tar_script(m, "new", None), &root);
-    assert!(!out.status.success());
-    assert!(!root.join("envs/new").exists(), "the half environment is gone");
-    assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none(), "the cache is gone");
-    assert!(root.join("envs/good/.complete").exists(), "the good one stays");
-    // One that works: complete, and its cache gone too.
-    std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpY\"; echo x > \"$2/f\"\n").unwrap();
-    let out = run_in_root(&release::unpack_tar_script(m, "new", None), &root);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(root.join("envs/new/.complete").exists());
-    assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
-    // The environment that came is the one that was sent (D-114): checked before unpacking.
-    std::fs::create_dir_all(root.join("packs")).unwrap();
-    std::fs::write(root.join("packs/environment.tar"), b"the environment").unwrap();
-    let sent = crom::release::hash_file(&root.join("packs/environment.tar")).unwrap();
-    std::fs::write(root.join("packs/environment.tar"), b"the environmenT").unwrap();
-    let out = run_in_root(&release::unpack_tar_script(m, "checked", Some(&sent)), &root);
-    assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not the one that was sent"));
-    assert!(!root.join("envs/checked").exists(), "nothing unpacked");
-    std::fs::write(root.join("packs/environment.tar"), b"the environment").unwrap();
-    let out = run_in_root(&release::unpack_tar_script(m, "checked", Some(&sent)), &root);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(root.join("envs/checked/.complete").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -469,8 +447,8 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     std::fs::create_dir_all(root.join("tmp/.tmpKEEP")).unwrap();
     let s =
         System::parse("system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n").unwrap();
-    let prepare = release::prepare_script(&s.machines[0], "e", "here 1", 0).replacen(
-        &release::prepare_script(&s.machines[0], "e", "here 1", 0).lines().nth(1).unwrap().to_string(),
+    let prepare = release::prepare_script(&s.machines[0], "e", "here 1").replacen(
+        &release::prepare_script(&s.machines[0], "e", "here 1").lines().nth(1).unwrap().to_string(),
         &format!("root={r}"),
         1,
     );

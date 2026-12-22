@@ -2,7 +2,7 @@
 # crom deploy end to end on the fake robot: deploy the CROM examples, see them run, deploy a
 # release that does not come up and see the one before run again, roll back by hand.
 # usage: e2e.sh <crom_examples checkout> [crom binary]
-# Needs podman, pixi, pixi-pack, rsync and ssh. Takes a few minutes the first time (the
+# Needs podman, pixi, curl, rsync and ssh. Takes a few minutes the first time (the
 # environment is packed and the workspace built), less than a minute after.
 set -u
 EXAMPLES=$(cd "${1:?the crom_examples checkout}" && pwd)

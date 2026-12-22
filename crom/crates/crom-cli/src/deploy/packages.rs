@@ -521,46 +521,6 @@ pub fn build_here(
     Ok((files, changed.len()))
 }
 
-/// The Rust target that names a pixi platform in the releases of pixi-unpack.
-pub fn unpacker_name(platform: &str) -> Option<&'static str> {
-    match platform {
-        "linux-64" => Some("pixi-unpack-x86_64-unknown-linux-musl"),
-        "linux-aarch64" => Some("pixi-unpack-aarch64-unknown-linux-musl"),
-        _ => None,
-    }
-}
-
-/// pixi-unpack for the machine, of the version of pixi-pack here: fetched once and kept.
-pub fn unpacker(platform: &str, cache: &Path) -> Result<PathBuf, String> {
-    let name = unpacker_name(platform).ok_or_else(|| format!("no pixi-unpack for {platform}"))?;
-    let version = std::process::Command::new("pixi-pack")
-        .arg("--version")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .and_then(|v| v.split_whitespace().last().map(str::to_string))
-        .ok_or("pixi-pack is not installed here: pixi global install pixi-pack")?;
-    let file = cache.join(format!("{name}-{version}"));
-    if file.is_file() {
-        return Ok(file);
-    }
-    std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-    let url = format!("https://github.com/Quantco/pixi-pack/releases/download/v{version}/{name}");
-    let partial = cache.join(format!("{name}-{version}.partial"));
-    let mut curl = std::process::Command::new("curl");
-    curl.args(["--fail", "--silent", "--show-error", "--location", "--max-time", "300", "--output"])
-        .arg(&partial)
-        .arg(&url);
-    let out = super::remote::run(curl, "", std::time::Duration::from_secs(320))?;
-    if !out.ok() {
-        return Err(format!("cannot fetch {url}: {}", out.stderr.trim()));
-    }
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    std::fs::rename(&partial, &file).map_err(|e| e.to_string())?;
-    Ok(file)
-}
-
 /// The dependencies the user asked for in an environment (not what they bring), with the
 /// version the lock file has: `pixi list --explicit`.
 pub fn explicit_dependencies(

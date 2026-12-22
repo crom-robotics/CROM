@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A release made on the machine: the environment packed here and unpacked there once for
-//! each lock file, the sources sent, built there, and the release written.
+//! A release made on the machine: its environment installed there once for each lock file
+//! (see [`super::environment`]), the sources sent, built there, and the release written.
 //!
 //! On the machine, under its root:
 //!
 //! ```text
 //! envs/<id>/        an environment (env/ and activate.sh), shared by the releases built in it
+//! channel/, pkgs/    the packages of the environments kept, as they came and unpacked
 //! work/src          the sources as last sent; work/build, what colcon keeps between builds
 //! releases/<N>/     src (hard links), install, env -> ../../envs/<id>, bin, units, release.txt
 //! current           -> releases/<N>, what runs
@@ -77,28 +78,23 @@ pub struct Before {
     pub current_good: bool,
     /// Whether the environment is already there.
     pub has_environment: bool,
-    /// Whether pixi-unpack is there (for environments packed with packages built here).
-    pub has_unpacker: bool,
+    /// The pixi there (`pixi <version>`), if any.
+    pub pixi: Option<String>,
+    /// The packages its channel has, checked: lines of `sha256sum`.
+    pub known: std::collections::HashSet<String>,
     /// Free space where the system lives, in bytes, once what failed deploys left is gone.
     pub free: Option<u64>,
-    /// The good release before the current one whose environment went to make room.
-    pub dropped: Option<u32>,
 }
 
-/// How much room unpacking an environment takes, for each byte of its pack: measured on a
-/// Raspberry Pi (a pack of 0.7 GB: 2.5 GB of cache and 3.4 GB of environment at once).
-pub const UNPACK_ROOM: u64 = 9;
-
-/// Whether an environment packed in `pack` bytes fits in `free` bytes there; if not, why.
-pub fn room_for(pack: u64, free: Option<u64>, machine: &str) -> Result<(), String> {
+/// Whether `need` bytes fit in `free` bytes there; if not, why.
+pub fn room_for(need: u64, free: Option<u64>, machine: &str) -> Result<(), String> {
     let Some(free) = free else { return Ok(()) };
-    let need = pack.saturating_mul(UNPACK_ROOM);
     if free >= need {
         return Ok(());
     }
     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
     Err(format!(
-        "{machine} has {:.1} GiB free and the environment needs about {:.1} GiB to unpack: free space there \
+        "{machine} has {:.1} GiB free and the environment needs about {:.1} GiB: free space there \
          (crom keeps the environments of the current release and of the good one before it)",
         gib(free),
         gib(need)
@@ -120,11 +116,16 @@ pub fn stale_lock(owner: &str, host: &str, alive: impl Fn(u32) -> bool) -> bool 
     }
 }
 
+// The current release and the good one before it (what a failed release goes back to).
+const KEPT: &str = r#"current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
+previous=""
+for r in $(ls "$root/releases" | grep -E '^[0-9]+$' | sort -rn); do
+  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ]; then previous=$r; break; fi
+done
+"#;
+
 /// The script that takes the deploy lock (for `me`, see [`deployer`]) and says what is there.
-/// `need` is the room the environment takes to unpack, if it is not there yet: to make it,
-/// the environment of the good release before the current one goes (going back by hand
-/// then reaches only the current one; a failed release still goes back to it).
-pub fn prepare_script(machine: &Machine, environment: &str, me: &str, need: u64) -> String {
+pub fn prepare_script(machine: &Machine, environment: &str, me: &str) -> String {
     let me = me.replace(|c: char| !(c.is_ascii_alphanumeric() || " .-_".contains(c)), "_");
     format!(
         r#"set -e
@@ -147,11 +148,7 @@ rm -rf "$root/tmp" && mkdir -p "$root/tmp"
 for e in "$root"/envs/*; do [ -d "$e" ] && [ ! -e "$e/.complete" ] && rm -rf "$e"; done
 # Environments take gigabytes, and a small robot has few: kept, those of the current
 # release, of the good one before it (what a failed release goes back to) and of this deploy.
-current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
-previous=""
-for r in $(ls "$root/releases" | grep -E '^[0-9]+$' | sort -rn); do
-  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ]; then previous=$r; break; fi
-done
+{kept}removed=no
 for e in "$root"/envs/*; do
   [ -d "$e" ] || continue
   name=$(basename "$e"); used=no
@@ -159,26 +156,49 @@ for e in "$root"/envs/*; do
   for r in $current $previous; do
     [ "$(readlink "$root/releases/$r/env")" = "../../envs/$name" ] && used=yes
   done
-  [ $used = no ] && rm -rf "$e"
+  [ $used = no ] && {{ rm -rf "$e"; removed=yes; }}
 done
-free() {{ df -Pk "$root" | awk 'NR==2 {{print $4 * 1024}}'; }}
-if [ -n "$previous" ] && [ ! -e "$root/envs/{environment}/.complete" ] && [ "$(free)" -lt {need} ]; then
-  e=$(readlink "$root/releases/$previous/env" | sed 's|^\.\./\.\./envs/||')
-  if [ -n "$e" ] && [ -d "$root/envs/$e" ] && [ "$e" != '{environment}' ] && [ "$(readlink "$root/releases/$current/env")" != "../../envs/$e" ]; then
-    rm -rf "$root/envs/$e"; echo "dropped=$previous"
-  fi
-fi
-echo "free=$(free)"
+if [ $removed = yes ]; then
+{prune}fi
+echo "free=$(df -Pk "$root" | awk 'NR==2 {{print $4 * 1024}}')"
 last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
 echo "release=$(( ${{last:-0}} + 1 ))"
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
 echo "current=$current"
 if [ -n "$current" ] && [ -e "$root/releases/$current/.good" ]; then echo current_good=yes; fi
 if [ -e "$root/envs/{environment}/.complete" ]; then echo env=yes; else echo env=no; fi
-if [ -x "$root/tools/pixi-unpack" ]; then echo unpacker=yes; else echo unpacker=no; fi
+echo "pixi=$("$root/tools/pixi" --version 2>/dev/null | head -n 1)"
+[ -f "$root/channel/.sums" ] && sed 's/^/sum=/' "$root/channel/.sums"
+exit 0
 "#,
         root = shell_root(machine),
         alive = super::remote::JOB_ALIVE,
+        kept = KEPT,
+        prune = super::environment::PRUNE,
+    )
+}
+
+/// The script that makes `need` bytes of room for environment `environment`: the
+/// environment of the good release before the current one goes, if it is another one
+/// (going back by hand then reaches only the current one; a failed release still goes back
+/// to it), and what only it used. Says what went and the room there is.
+pub fn make_room_script(machine: &Machine, environment: &str, need: u64) -> String {
+    format!(
+        r#"set -e
+root={root}
+mkdir -p "$root/tmp"
+{kept}free() {{ df -Pk "$root" | awk 'NR==2 {{print $4 * 1024}}'; }}
+if [ -n "$previous" ] && [ "$(free)" -lt {need} ]; then
+  e=$(readlink "$root/releases/$previous/env" | sed 's|^\.\./\.\./envs/||')
+  if [ -n "$e" ] && [ -d "$root/envs/$e" ] && [ "$e" != '{environment}' ] && [ "$(readlink "$root/releases/$current/env")" != "../../envs/$e" ]; then
+    rm -rf "$root/envs/$e"; echo "dropped=$previous"
+{prune}  fi
+fi
+echo "free=$(free)"
+"#,
+        root = shell_root(machine),
+        kept = KEPT,
+        prune = super::environment::PRUNE,
     )
 }
 
@@ -209,48 +229,10 @@ pub fn parse_before(answer: &str) -> Result<Before, String> {
         current,
         current_good: get("current_good") == Some("yes"),
         has_environment: get("env") == Some("yes"),
-        has_unpacker: get("unpacker") == Some("yes"),
+        pixi: get("pixi").filter(|p| !p.is_empty()).map(str::to_string),
+        known: answer.lines().filter_map(|l| l.strip_prefix("sum=")).map(str::to_string).collect(),
         free: get("free").and_then(|f| f.parse().ok()),
-        dropped: get("dropped").and_then(|d| d.parse().ok()),
     })
-}
-
-/// The script that unpacks an environment sent to `packs/<id>.sh`, in its final place
-/// (its paths are written into it), and marks it complete at the end.
-pub fn unpack_script(machine: &Machine, id: &str, sha256: Option<&str>) -> String {
-    format!(
-        r#"set -e
-root={root}
-rm -rf "$root/envs/{id}"
-{check}
-# Failed half way: nothing of it stays to fill the disk.
-trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
-# Gently: the robot, and the release that runs on it, keep answering meanwhile.
-gentle="nice -n 19"; command -v ionice >/dev/null && gentle="$gentle ionice -c3"
-TMPDIR="$root/tmp" $gentle bash "$root/packs/{id}.sh" -o "$root/envs/{id}" -q
-rm -f "$root/packs/{id}.sh"
-rm -rf "$root/tmp" && mkdir -p "$root/tmp"
-source "$root/envs/{id}/activate.sh"
-for tool in colcon cmake; do
-  command -v $tool >/dev/null || {{ echo "missing=$tool"; exit 3; }}
-done
-touch "$root/envs/{id}/.complete"
-"#,
-        root = shell_root(machine),
-        check = pack_check(sha256, &format!("$root/packs/{id}.sh")),
-    )
-}
-
-// The environment is the one that was sent (D-114): its SHA-256, computed where it was packed,
-// checked before it is unpacked, with the tool of the system.
-fn pack_check(sha256: Option<&str>, pack: &str) -> String {
-    match sha256 {
-        None => String::new(),
-        Some(hash) => format!(
-            "if command -v sha256sum >/dev/null && ! echo \"{hash}  {pack}\" | sha256sum -c --quiet --strict >/dev/null 2>&1; then\n  \
-             echo \"the environment that came is not the one that was sent: not unpacked\" >&2; exit 4\nfi\n"
-        ),
-    }
 }
 
 // How work/ is built; a new way starts the build anew.
@@ -314,52 +296,6 @@ fn local(command: Command, limit: Duration, what: &str) -> Result<Output, String
     Ok(out)
 }
 
-/// Packs the environment of `system` for `machine`, once for each lock file; the pack is
-/// kept in `cache`. Returns its id and file.
-pub fn pack(
-    system: &System,
-    machine: &Machine,
-    workspace: &Path,
-    cache: &Path,
-) -> Result<(String, PathBuf, bool), String> {
-    let lock_path = workspace.join("pixi.lock");
-    let lock = std::fs::read(&lock_path).map_err(|_| {
-        format!(
-            "no pixi.lock in {}: the robot gets the environment of the lock file (run `pixi lock`)",
-            workspace.display()
-        )
-    })?;
-    let id = environment_id(&lock, &system.environment, &machine.platform);
-    let file = cache.join(format!("{id}.sh"));
-    if file.is_file() {
-        return Ok((id, file, false));
-    }
-    std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-    // pixi-pack ends the name of an executable pack with .sh whatever it is told.
-    let partial = cache.join(format!("{id}.partial.sh"));
-    let mut command = Command::new("pixi-pack");
-    command
-        .arg("--environment")
-        .arg(&system.environment)
-        .arg("--platform")
-        .arg(&machine.platform)
-        .arg("--create-executable")
-        .arg("--output-file")
-        .arg(&partial)
-        .arg("--use-cache")
-        .arg(cache.join("packages"))
-        .arg(workspace);
-    local(command, Duration::from_secs(3600), "pixi-pack").map_err(|e| {
-        if e.contains("cannot run") {
-            "pixi-pack is not installed here: pixi global install pixi-pack".to_string()
-        } else {
-            e
-        }
-    })?;
-    std::fs::rename(&partial, &file).map_err(|e| format!("cannot keep the pack: {e}"))?;
-    Ok((id, file, true))
-}
-
 /// Sends a file or a directory with rsync.
 pub fn rsync(target: &Target, from: &[String], to: &str, extra: &[String], limit: Duration) -> Result<Output, String> {
     let mut command = Command::new("rsync");
@@ -414,18 +350,17 @@ pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, worksp
     )
 }
 
-/// Packs the environment of `system` for `machine` with the packages built here in it: the
-/// packages from their own channel, what the user asked for at the versions of the lock,
-/// and what the solver adds for them. A plain tar, always at the same place on the
-/// machine: rsync sends only what changed from the last one.
-pub fn pack_with(
+/// The lock of the environment of `system` for `machine` with the packages built here in
+/// it: the packages from their own channel, what the user asked for at the versions of the
+/// lock, and what the solver adds for them (environment `default`).
+pub fn solve_with(
     system: &System,
     machine: &Machine,
     workspace: &Path,
     stage: &Path,
     packages: &[PathBuf],
     changed: bool,
-) -> Result<(String, PathBuf, bool), String> {
+) -> Result<String, String> {
     let user = std::fs::read_to_string(workspace.join("pixi.toml"))
         .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
     let distro = super::packages::distro_of(&user).ok_or("pixi.toml: no RoboStack channel (robostack-<distro>)")?;
@@ -444,6 +379,8 @@ pub fn pack_with(
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let manifest = super::packages::pack_manifest(&distro, &machine.platform, &stage.join("channel"), &explicit, &ours);
     let path = dir.join("pixi.toml");
+    // A package built again keeps its name (its version and build do not change with its
+    // sources): solved again, the lock takes its new SHA-256.
     if changed || std::fs::read_to_string(&path).ok().as_deref() != Some(manifest.as_str()) {
         std::fs::write(&path, &manifest).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         let _ = std::fs::remove_file(dir.join("pixi.lock"));
@@ -456,56 +393,7 @@ pub fn pack_with(
             system.environment
         )
     })?;
-    let bytes = std::fs::read(dir.join("pixi.lock")).map_err(|e| format!("no lock for the robot: {e}"))?;
-    let id = environment_id(&bytes, "here", &machine.platform);
-    let cache = workspace.join("build/crom_deploy/packs");
-    let file = cache.join(format!("{id}.tar"));
-    if file.is_file() {
-        return Ok((id, file, false));
-    }
-    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-    // A package built again keeps its name (its version and build do not change with its
-    // sources): the copy pixi-pack keeps of the last one would be packed instead.
-    for p in packages {
-        if let Some(name) = p.file_name() {
-            for subdir in [machine.platform.as_str(), "noarch"] {
-                let _ = std::fs::remove_file(cache.join("packages").join(subdir).join(name));
-            }
-        }
-    }
-    let partial = cache.join(format!("{id}.partial.tar"));
-    let mut command = Command::new("pixi-pack");
-    command
-        .arg("--platform")
-        .arg(&machine.platform)
-        .arg("--output-file")
-        .arg(&partial)
-        .arg("--use-cache")
-        .arg(cache.join("packages"))
-        .arg(&dir);
-    local(command, Duration::from_secs(3600), "pixi-pack")?;
-    std::fs::rename(&partial, &file).map_err(|e| format!("cannot keep the pack: {e}"))?;
-    Ok((id, file, true))
-}
-
-/// The script that unpacks a plain pack (`packs/environment.tar`) with pixi-unpack.
-pub fn unpack_tar_script(machine: &Machine, id: &str, sha256: Option<&str>) -> String {
-    format!(
-        r#"set -e
-root={root}
-rm -rf "$root/envs/{id}"
-{check}
-# Failed half way: nothing of it stays to fill the disk.
-trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
-# Gently: the robot, and the release that runs on it, keep answering meanwhile.
-gentle="nice -n 19"; command -v ionice >/dev/null && gentle="$gentle ionice -c3"
-TMPDIR="$root/tmp" $gentle "$root/tools/pixi-unpack" -o "$root/envs/{id}" -q "$root/packs/environment.tar"
-touch "$root/envs/{id}/.complete"
-rm -rf "$root/tmp" && mkdir -p "$root/tmp"
-"#,
-        root = shell_root(machine),
-        check = pack_check(sha256, "$root/packs/environment.tar"),
-    )
+    std::fs::read_to_string(dir.join("pixi.lock")).map_err(|e| format!("no lock for the robot: {e}"))
 }
 
 /// The script that makes release `n` of what was built here: its environment, and the

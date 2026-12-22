@@ -16,6 +16,7 @@
 //! first that fails stops the deploy with what to do.
 
 use super::doctor::{self, shell_root, Level};
+use super::environment;
 use super::release::{self, Before};
 use super::remote::{self, Target};
 use super::start::{self, Came};
@@ -86,6 +87,11 @@ fn long_on_machine(
     Ok(out.stdout)
 }
 
+// `1 package`, `2 packages`.
+fn packages(n: usize) -> String {
+    format!("{n} package{}", if n == 1 { "" } else { "s" })
+}
+
 /// Lets the machine take another deploy, whatever happened to this one.
 struct Unlock<'a> {
     target: &'a Target,
@@ -122,8 +128,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     }
 
     let here = system.build_on == "here";
-    let cache = workspace.join("build/crom_deploy/packs");
-    let (id, pack, made) = if here {
+    let (lock, environment) = if here {
         steps.begin(&format!("building the packages here for {}", machine.platform));
         let stage = workspace.join("build/crom_deploy/packages");
         let (packages, changed) = super::packages::build_here(&system.build, workspace, &machine.platform, &stage)?;
@@ -132,23 +137,25 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         } else {
             steps.end(&format!("{} conda packages, {changed} built again", packages.len()));
         }
-        steps.begin(&format!("packing environment '{}' with them", system.environment));
-        let packed = release::pack_with(system, machine, workspace, &stage, &packages, changed > 0)?;
-        let size = std::fs::metadata(&packed.1).map(|m| m.len()).unwrap_or(0);
-        steps.end(&format!("{} {} MiB", if packed.2 { "packed" } else { "already packed," }, size / (1024 * 1024)));
-        packed
+        (release::solve_with(system, machine, workspace, &stage, &packages, changed > 0)?, "default")
     } else {
-        steps.begin(&format!("packing environment '{}' for {}", system.environment, machine.platform));
-        let packed = release::pack(system, machine, workspace, &cache)?;
-        let size = std::fs::metadata(&packed.1).map(|m| m.len()).unwrap_or(0);
-        steps.end(&format!("{} {} MiB", if packed.2 { "packed" } else { "already packed," }, size / (1024 * 1024)));
-        packed
+        let lock = std::fs::read_to_string(workspace.join("pixi.lock")).map_err(|_| {
+            format!(
+                "no pixi.lock in {}: the robot gets the environment of the lock file (run `pixi lock`)",
+                workspace.display()
+            )
+        })?;
+        (lock, system.environment.as_str())
     };
+    steps.begin(&format!("gathering environment '{}' for {}", system.environment, machine.platform));
+    let env = environment::of_lock(&lock, environment, &machine.platform)?;
+    let id = release::environment_id(env.lock.as_bytes(), &system.environment, &machine.platform);
+    let fetched = environment::gather(&env.archives, &workspace.join("build/crom_deploy/channel"))?;
+    steps.end(&format!("{}, {fetched} fetched", packages(env.archives.len())));
 
     let me = release::deployer();
-    let need = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0).saturating_mul(release::UNPACK_ROOM);
     let prepare =
-        || on_machine(&target, &release::prepare_script(machine, &id, &me, need), Duration::from_secs(60), "preparing");
+        || on_machine(&target, &release::prepare_script(machine, &id, &me), Duration::from_secs(60), "preparing");
     let mut said = prepare()?;
     // A deploy of this computer that died (killed) left its lock: taken, and said.
     if let Some(owner) = release::busy_owner(&said) {
@@ -165,63 +172,63 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         }
     }
     let before: Before = release::parse_before(&said)?;
-    if let Some(r) = before.dropped {
-        steps.line(&format!(
-            "the environment of release {r} went to make room: going back by hand reaches only the current release"
-        ));
-    }
     let _unlock = Unlock { target: &target, machine };
     let n = before.release;
 
     steps.begin("sending the environment");
-    // What is sent, checked on the machine before it is unpacked (D-114).
-    let sent = if before.has_environment {
-        String::new()
-    } else {
-        crom::release::hash_file(&pack).map_err(|e| format!("cannot read {}: {e}", pack.display()))?
-    };
-    if !before.has_environment {
-        let size = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0);
-        release::room_for(size, before.free, &machine.name)?;
-    }
     if before.has_environment {
         steps.end("already there");
-    } else if here {
-        let root = release::rsync_root(machine);
-        if !before.has_unpacker {
-            let tool = super::packages::unpacker(&machine.platform, &workspace.join("build/crom_deploy/tools"))?;
-            release::rsync(
-                &target,
-                &[tool.to_string_lossy().to_string()],
-                &format!("{root}/tools/pixi-unpack"),
-                &[],
-                Duration::from_secs(600),
-            )?;
-        }
-        // Always the same file there: what did not change is not sent again.
-        let file = pack.to_string_lossy().to_string();
-        let to = format!("{root}/packs/environment.tar");
-        release::rsync(&target, &[file], &to, &["-z".to_string(), "--partial".to_string()], Duration::from_secs(7200))?;
-        long_on_machine(
-            &target,
-            machine,
-            "unpack",
-            &release::unpack_tar_script(machine, &id, Some(&sent)),
-            Duration::from_secs(3600),
-        )?;
-        steps.end("sent and unpacked");
-        let _ = made;
     } else {
+        let need = environment::room(env.new_bytes(&before.known), env.bytes());
+        let mut free = before.free;
+        if free.is_some_and(|f| f < need) {
+            let said = on_machine(
+                &target,
+                &release::make_room_script(machine, &id, need),
+                Duration::from_secs(300),
+                "making room",
+            )?;
+            let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
+            if let Some(r) = get("dropped") {
+                steps.line(&format!(
+                    "the environment of release {r} went to make room: going back by hand reaches only the current \
+                     release"
+                ));
+            }
+            free = get("free").and_then(|f| f.parse().ok());
+        }
+        release::room_for(need, free, &machine.name)?;
         let root = release::rsync_root(machine);
-        let file = pack.to_string_lossy().to_string();
-        let to = format!("{root}/packs/{id}.sh");
-        release::rsync(&target, &[file], &to, &["-z".to_string(), "--partial".to_string()], Duration::from_secs(7200))?;
-        let root = shell_root(machine);
+        let version = environment::pixi_version()?;
+        if before.pixi.as_deref() != Some(version.as_str()) {
+            let tool = environment::pixi_for(&machine.platform, &version, &workspace.join("build/crom_deploy/tools"))?;
+            let to = format!("{root}/tools/pixi");
+            release::rsync(&target, &[tool.to_string_lossy().to_string()], &to, &[], Duration::from_secs(600))?;
+        }
+        // The files the machine lacks, to its channel; then the lock and its lists.
+        let staged = workspace.join("build/crom_deploy/envs").join(&id);
+        let (lock_sha, sums_sha) = environment::stage(&env, &machine.platform, &staged)?;
+        let cache = workspace.join("build/crom_deploy/channel");
+        let files = format!("--files-from={}", staged.join("files").display());
+        let options = ["-z".to_string(), "--partial".to_string(), files, "--out-format=sent %n".to_string()];
+        let out = release::rsync(
+            &target,
+            &[format!("{}/", cache.display())],
+            &format!("{root}/channel/"),
+            &options,
+            Duration::from_secs(7200),
+        )?;
+        let sent = out.stdout.lines().filter(|l| l.starts_with("sent ") && !l.ends_with('/')).count();
+        let mut files = Vec::new();
+        for name in ["pixi.lock", "pixi.toml", "SHA256SUMS"] {
+            files.push(staged.join(name).to_string_lossy().to_string());
+        }
+        release::rsync(&target, &files, &format!("{root}/packs/{id}/"), &[], Duration::from_secs(300))?;
         let answer = remote::long_script(
             &target,
-            &root,
-            "unpack",
-            &release::unpack_script(machine, &id, Some(&sent)),
+            &shell_root(machine),
+            "install",
+            &environment::install_script(machine, &id, &lock_sha, &sums_sha, !here),
             Duration::from_secs(3600),
         )?;
         if let Some(tool) = answer.stdout.lines().find_map(|l| l.strip_prefix("missing=")) {
@@ -232,9 +239,11 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             ));
         }
         if !answer.ok() {
-            return Err(format!("unpacking the environment failed:\n  {}", answer.stdout.trim()));
+            let mut tail: Vec<&str> = answer.stdout.lines().chain(answer.stderr.lines()).rev().take(20).collect();
+            tail.reverse();
+            return Err(format!("installing the environment failed:\n  {}", tail.join("\n  ")));
         }
-        steps.end("sent and unpacked");
+        steps.end(&format!("{sent} of {} sent, installed", packages(env.archives.len())));
     }
 
     steps.begin("sending the sources");

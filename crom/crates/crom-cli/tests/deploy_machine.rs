@@ -64,8 +64,12 @@ machines:
 const PIXI_TOML: &str = "[workspace]\nchannels = [\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]\n";
 
 // pixi: builds a package into a .conda named as conda names it, lists what the user asked
-// for, solves (a lock of what it was given), indexes nothing; what it is asked, written down.
+// for, solves (a lock of the packages of the fixture and of the channel of the manifest),
+// indexes nothing, and installs as the machine does (an environment with a colcon that
+// fails while .build_fails is in the home there, a cmake and a crom); what it is asked,
+// written down.
 const PIXI: &str = r##"#!/bin/bash
+[ "$1" = --version ] && { echo "pixi 0.0.9"; exit 0; }
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
   build)
@@ -74,16 +78,22 @@ case "$1" in
     name=$(basename "$path"); echo "$name" > "$out/ros-jazzy-${name//_/-}-1.0.0-h0_0.conda" ;;
   list) echo '[{"name":"ros-jazzy-ros-base","version":"0.11.0","kind":"conda"},{"name":"pip","version":"24","kind":"pypi"}]' ;;
   lock) m=""; while [ $# -gt 0 ]; do case "$1" in --manifest-path) m=$2; shift 2 ;; *) shift ;; esac; done
-    sha256sum "$m" > "$(dirname "$m")/pixi.lock" ;;
+    ch=$(sed -n 's|^channels = \["file://\([^"]*\)".*|\1|p' "$m")
+    files=$(ls "$FAKE_HOME"/../fixture/linux-64/*.conda; [ -n "$ch" ] && find "$ch" -name '*.conda' | sort)
+    { echo "version: 7"; echo "environments:"; echo "  default:"; echo "    packages:"; echo "      linux-64:"
+      for f in $files; do echo "      - conda: file://$f"; done
+      echo "packages:"
+      for f in $files; do echo "- conda: file://$f"; echo "  sha256: $(sha256sum "$f" | cut -d' ' -f1)"; done
+    } > "$(dirname "$m")/pixi.lock" ;;
+  install) m=""; while [ $# -gt 0 ]; do case "$1" in --manifest-path) m=$2; shift 2 ;; *) shift ;; esac; done
+    dir="$(dirname "$m")/.pixi/envs/default"
+    mkdir -p "$dir/bin" "$dir/etc/conda/activate.d"
+    printf '#!/bin/bash\n[ -f "$HOME/.build_fails" ] && { echo "error: kobuki_driver does not build"; exit 1; }\nmkdir -p install; echo "# setup" > install/setup.bash\n' > "$dir/bin/colcon"
+    printf '#!/bin/bash\n' > "$dir/bin/cmake"
+    printf '#!/bin/bash\necho "$*" >> "$HOME/crom.log"\n' > "$dir/bin/crom"
+    chmod +x "$dir/bin/colcon" "$dir/bin/cmake" "$dir/bin/crom" ;;
 esac
 exit 0
-"##;
-
-// pixi-unpack, as the machine runs it: an environment with nothing but its activation.
-const PIXI_UNPACK: &str = r##"#!/bin/bash
-dir=""
-while [ $# -gt 0 ]; do case "$1" in -o) dir=$2; shift 2 ;; *) shift ;; esac; done
-mkdir -p "$dir"; echo "# environment" > "$dir/activate.sh"
 "##;
 
 // ssh: its options and destination dropped, what is left run here as the machine would.
@@ -124,31 +134,8 @@ esac
 exit 0
 "#;
 
-// pixi-pack: a pack that, run on the machine, makes an environment with a colcon (that fails
-// while .build_fails is in the home there) and a cmake.
-const PIXI_PACK: &str = r##"#!/bin/bash
-[ "$1" = --version ] && { echo "pixi-pack 0.0.9"; exit 0; }
-out=""; executable=no
-while [ $# -gt 0 ]; do
-  case "$1" in --output-file) out=$2; shift 2 ;; --create-executable) executable=yes; shift ;; *) shift ;; esac
-done
-echo "packed" >> "$(dirname "$out")/../packs.log"
-[ $executable = no ] && { echo "a tar" > "$out"; exit 0; }
-cat > "$out" <<'PACK'
-#!/bin/bash
-dir=""
-while [ $# -gt 0 ]; do case "$1" in -o) dir=$2; shift 2 ;; *) shift ;; esac; done
-mkdir -p "$dir/bin"
-printf '#!/bin/bash\n[ -f "$HOME/.build_fails" ] && { echo "error: kobuki_driver does not build"; exit 1; }\nmkdir -p install; echo "# setup" > install/setup.bash\n' > "$dir/bin/colcon"
-printf '#!/bin/bash\n' > "$dir/bin/cmake"
-printf '#!/bin/bash\necho "$*" >> "$HOME/crom.log"\n' > "$dir/bin/crom"
-chmod +x "$dir/bin/colcon" "$dir/bin/cmake" "$dir/bin/crom"
-echo "export PATH=\"$dir/bin:\$PATH\"" > "$dir/activate.sh"
-PACK
-chmod +x "$out"
-"##;
-
-// The lock of the workspace: environment robot, one package, as the SBOM reads it.
+// The lock of the workspace: environment robot, one package of the fixture (`{zlib}`, with
+// its SHA-256), as the SBOM and deploy read it.
 const LOCK: &str = "version: 6
 environments:
   robot:
@@ -156,10 +143,10 @@ environments:
     - url: https://conda.anaconda.org/conda-forge/
     packages:
       linux-64:
-      - conda: https://conda.anaconda.org/conda-forge/linux-64/zlib-1.3.1-h4ab18f5_1.conda
+      - conda: file://{zlib}
 packages:
-- conda: https://conda.anaconda.org/conda-forge/linux-64/zlib-1.3.1-h4ab18f5_1.conda
-  sha256: 57bdd289a9b2bd1f5ea7e9b5b5b0c1f2e8e5b6c5f8f3a3a2d2e0f3b1a8e7d6c5
+- conda: file://{zlib}
+  sha256: {sha}
   md5: 57aa7f1b4b3a1b8e5c2d9f0e6a7b8c9d
   license: Zlib
 ";
@@ -188,10 +175,7 @@ impl Machine {
             ("home/bin/systemctl", SYSTEMCTL),
             ("home/bin/journalctl", JOURNALCTL),
             ("home/bin/loginctl", LOGINCTL),
-            ("here/pixi-pack", PIXI_PACK),
             ("here/pixi", PIXI),
-            // Fetched once and kept: here, so that it is not fetched.
-            ("ws/build/crom_deploy/tools/pixi-unpack-x86_64-unknown-linux-musl-0.0.9", PIXI_UNPACK),
         ] {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -205,7 +189,16 @@ impl Machine {
         std::fs::create_dir_all(ws.join("src/kobuki_msgs")).unwrap();
         std::fs::write(ws.join("src/kobuki_msgs/package.xml"), "<package><name>kobuki_msgs</name></package>\n")
             .unwrap();
-        std::fs::write(ws.join("pixi.lock"), LOCK).unwrap();
+        // The package of the environment, in a channel of files.
+        let zlib = dir.join("fixture/linux-64/zlib-1.3.1-h4ab18f5_1.conda");
+        std::fs::create_dir_all(zlib.parent().unwrap()).unwrap();
+        std::fs::write(&zlib, "zlib").unwrap();
+        let sha = crom::release::hash_file(&zlib).unwrap();
+        std::fs::write(
+            ws.join("pixi.lock"),
+            LOCK.replace("{zlib}", &zlib.display().to_string()).replace("{sha}", &sha),
+        )
+        .unwrap();
         let driver = "<package><name>kobuki_driver</name><depend>kobuki_msgs</depend></package>\n";
         std::fs::write(ws.join("src/kobuki_driver/package.xml"), driver).unwrap();
         Machine { dir }
@@ -441,8 +434,8 @@ fn a_whole_deploy_sends_builds_signs_starts_and_keeps_its_releases() {
         &[
             "deploying kobuki_nav to kobuki (crom@kobuki.fake)",
             "[1/7] checking the machine ... ready",
-            "[2/7] packing environment 'robot' for linux-64 ... packed",
-            "sending the environment ... sent and unpacked",
+            "[2/7] gathering environment 'robot' for linux-64 ... 1 package, 1 fetched",
+            "sending the environment ... 1 of 1 package sent, installed",
             "sending the sources ... sent",
             "building release 1 on the machine ... built",
             "writing the release ... release 1 is ready, signed",
@@ -470,14 +463,13 @@ fn a_whole_deploy_sends_builds_signs_starts_and_keeps_its_releases() {
     assert_eq!(routers, "7 tcp/kobuki.fake:7447 kobuki\n");
     m.says("deploy status", &["release 1, from", "signature: valid, by the authority it trusts", "1 good, current"]);
 
-    // Again: the environment is there and the pack is kept, only the sources go.
-    let said =
-        m.says("deploy", &["already packed", "sending the environment ... already there", "release 2 of kobuki_nav"]);
-    assert_eq!(
-        std::fs::read_to_string(m.dir.join("ws/build/crom_deploy/packs.log")).unwrap().lines().count(),
-        1,
-        "{said}"
+    // Again: the environment is there and its package kept here, only the sources go.
+    let said = m.says(
+        "deploy",
+        &["1 package, 0 fetched", "sending the environment ... already there", "release 2 of kobuki_nav"],
     );
+    let installs = std::fs::read_to_string(m.dir.join("pixi.log")).unwrap_or_default();
+    assert_eq!(installs.lines().filter(|l| l.starts_with("install")).count(), 1, "{said}");
     assert_eq!(m.current(), "releases/2");
 
     // A build that fails: said with its last lines, the release set apart, the old one runs on.
@@ -508,8 +500,8 @@ fn built_here_only_what_changed_is_built_again_and_sent_ready_to_run() {
         "deploy",
         &[
             "[2/8] building the packages here for linux-64 ... 2 conda packages, 2 built again",
-            "[3/8] packing environment 'robot' with them ... packed",
-            "[4/8] sending the environment ... sent and unpacked",
+            "[3/8] gathering environment 'robot' for linux-64 ... 3 packages, 3 fetched",
+            "[4/8] sending the environment ... 3 of 3 packages sent, installed",
             "[6/8] putting release 1 together ... together",
             "release 1 of kobuki_nav is on kobuki",
         ],
@@ -517,7 +509,8 @@ fn built_here_only_what_changed_is_built_again_and_sent_ready_to_run() {
     let built: Vec<String> = pixi().lines().filter(|l| l.starts_with("build")).map(str::to_string).collect();
     assert_eq!(built.len(), 2, "{built:?}");
     assert!(built[0].contains("manifests/kobuki_msgs") && built[1].contains("manifests/kobuki_driver"), "in order");
-    assert!(exists(&m.root().join("tools/pixi-unpack")), "the unpacker went once");
+    assert!(exists(&m.root().join("tools/pixi")), "pixi went");
+    assert!(exists(&m.root().join("channel/linux-64/zlib-1.3.1-h4ab18f5_1.conda")), "the channel keeps the packages");
     assert!(
         exists(&m.root().join("releases/1/env/activate.sh"))
             && exists(&m.root().join("releases/1/src/crom_system.yaml"))
@@ -533,7 +526,7 @@ fn built_here_only_what_changed_is_built_again_and_sent_ready_to_run() {
     // Nothing changed: nothing built, the same pack, nothing sent but the sources.
     m.says(
         "deploy",
-        &["2 conda packages, 0 built again", "already packed", "sending the environment ... already there"],
+        &["2 conda packages, 0 built again", "3 packages, 0 fetched", "sending the environment ... already there"],
     );
     assert_eq!(pixi().lines().filter(|l| l.starts_with("build")).count(), 4, "pixi is asked, its cache keeps them");
 
