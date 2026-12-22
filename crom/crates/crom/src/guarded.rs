@@ -66,6 +66,18 @@ pub(crate) struct Over {
     pub(crate) limit: Duration,
 }
 
+impl Over {
+    // The two as one: how many in all, and the worse of them (the longest past its most).
+    // Nothing allocated: the name is shared.
+    pub(crate) fn merged(self, newer: Over) -> Over {
+        let count = self.count.saturating_add(newer.count);
+        let worse = newer.held.saturating_sub(newer.limit) > self.held.saturating_sub(self.limit);
+        let mut kept = if worse { newer } else { self };
+        kept.count = count;
+        kept
+    }
+}
+
 /// One wait for a guarded state: what the cycle that waited says of it.
 #[derive(Debug, Clone)]
 pub(crate) struct Wait {
@@ -176,14 +188,11 @@ impl Drop for Holding<'_> {
                 // Counted, and said by the cycle once its step ends: nothing allocated here
                 // but the name, shared.
                 let (held, limit) = (Duration::from_nanos(held), Duration::from_nanos(self.limit_ns));
-                let worse =
-                    h.over.as_ref().map_or(true, |o| held.saturating_sub(limit) > o.held.saturating_sub(o.limit));
-                let count = h.over.as_ref().map_or(0, |o| o.count) + 1;
-                if worse {
-                    h.over = Some(Over { count, name: self.name.clone(), held, limit });
-                } else if let Some(o) = h.over.as_mut() {
-                    o.count = count;
-                }
+                let this = Over { count: 1, name: self.name.clone(), held, limit };
+                h.over = Some(match h.over.take() {
+                    None => this,
+                    Some(before) => before.merged(this),
+                });
             }
         });
         self.holder.store(0, Ordering::Relaxed);
@@ -385,5 +394,34 @@ impl std::fmt::Display for WaitText<'_> {
             Some(holder) => write!(f, ", held by {}", holder.name()),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Over;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn over(name: &str, count: u64, held_us: u64, limit_us: u64) -> Over {
+        Over {
+            count,
+            name: Arc::from(name),
+            held: Duration::from_micros(held_us),
+            limit: Duration::from_micros(limit_us),
+        }
+    }
+
+    #[test]
+    fn of_two_holds_over_their_most_the_worse_is_kept_and_both_counted() {
+        // The newer is further past its most: it is kept.
+        let kept = over("a", 2, 300, 200).merged(over("b", 1, 900, 500));
+        assert_eq!((&*kept.name, kept.count, kept.held), ("b", 3, Duration::from_micros(900)));
+        // The newer is longer but less past its most: the older stays.
+        let kept = over("a", 1, 700, 100).merged(over("b", 4, 1000, 900));
+        assert_eq!((&*kept.name, kept.count), ("a", 5));
+        // Equal: the older stays; counts never wrap.
+        let kept = over("a", u64::MAX, 2, 1).merged(over("b", 1, 2, 1));
+        assert_eq!((&*kept.name, kept.count), ("a", u64::MAX));
     }
 }

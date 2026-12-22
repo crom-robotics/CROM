@@ -2503,13 +2503,7 @@ impl Cycle {
     fn over_hold(&mut self, over: crate::guarded::Over) {
         let merged = match self.over_hold.1.take() {
             None => over,
-            Some(before) => {
-                let count = before.count + over.count;
-                let worse = over.held.saturating_sub(over.limit) > before.held.saturating_sub(before.limit);
-                let mut kept = if worse { over } else { before };
-                kept.count = count;
-                kept
-            }
+            Some(before) => before.merged(over),
         };
         let now = Instant::now();
         if self.over_hold.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY) {
