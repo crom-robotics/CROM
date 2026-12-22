@@ -2235,7 +2235,7 @@ enum class Stop
 {
   /// The step asked for it with Cycle::stop().
   Step = CROM_STOP_STEP,
-  /// SIGINT, SIGTERM or crom::request_shutdown().
+  /// SIGINT, SIGTERM or crom::shutdown().
   Shutdown = CROM_STOP_SHUTDOWN,
   /// The cycles given to Schedule::max_cycles() were done.
   MaxCycles = CROM_STOP_MAX_CYCLES,

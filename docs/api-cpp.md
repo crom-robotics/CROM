@@ -236,7 +236,14 @@ crom_interface_package(my_interfaces DEPENDS std_msgs geometry_msgs)
 ```cpp
 crom::Component component("planner");               // root namespace
 crom::Component component("planner", "/robot1");
+crom::Component other("planner", "/", 7, "");        // domain 7 (its default directory)
+crom::Component tuned("planner", "/", {"prog", "--ros-args", "-p", "max_speed:=0.5"});
 ```
+
+A component takes its domain from the environment (`ROS_DOMAIN_ID`, `CROM_SHM_DIR`) unless
+it is given one (and a directory of shared memory, empty for the default), and its
+remappings and parameters from the command line of the process unless it is given its own
+arguments (the first the name of the program, as in `argv`).
 
 | | |
 |---|---|
@@ -246,7 +253,7 @@ crom::Component component("planner", "/robot1");
 `crom::Options`: `capacity` (largest message: by default what its type allows, or a small
 start that grows; `crom::Options::with_capacity(n)`), `max_readers` (64), `fixed` (memory
 reserved whole and never grown, for real time; `.as_fixed()`), `wait_free_readers`, and
-the QoS announced to ROS 2. With
+the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). With
 `local = true` the topic stays on this machine: an output is not sent outside, an input is
 not fed from outside, even when a ROS 2 node publishes the topic. With `integrity = true`
 (`.with_integrity()`) an output adds a check to what it writes and an input refuses what does not
@@ -578,7 +585,7 @@ state is given back. Only the activities and loops given use it while they run
 another one throws too: guarded states never lock each other. Its lock inherits priority,
 and free it costs one atomic operation. `max_hold(d)`, before its users run, declares the
 most any `with` holds it: the blocking `crom check` counts for the activities of more
-priority (D-139); a longer hold is counted (`hold_overruns` in `stats()`) and said by the
+priority; a longer hold is counted (`hold_overruns` in `stats()`) and said by the
 cycle of the step. `stats()` gives what it measured; `crom ps` shows the same for each
 activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
 
@@ -642,6 +649,10 @@ are the time of the domain: the clock of the system, or what a simulator or a re
 that is played back say, for every component at once. What is published is stamped with
 it, cycles are its instants and freshness is judged by it; nothing has to be set in the
 component.
+
+When the time of the domain starts again (another source, or a jump back: a simulator that
+restarts, a recording played from its start), `cycle.time_reset()` is true in the next
+step: what the step keeps with stamps of the time before is of another time.
 
 ## Transforms: TF
 
@@ -812,7 +823,7 @@ Example: `switchboard_cpp`.
 crom::clock::pin("sim");                          // what crom clock pin does
 std::optional<std::string> now = crom::clock::pinned();
 crom::clock::unpin();
-crom::clock::Restarted done = crom::clock::restart();  // crom fault clock-reset
+crom::clock::Restarted done = crom::clock::restart();  // crom fault clock reset
 ```
 
 A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_cpp`.

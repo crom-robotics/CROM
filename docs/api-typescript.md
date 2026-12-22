@@ -76,7 +76,8 @@ examples).
 
 A component says what it has to say as a node of ROS 2 does: `component.info(text)`, and
 `debug`, `warn`, `error`, `fatal`, or `log(level, text)`; on the standard error in the format
-of ROS 2, and on `/rosout`.
+of ROS 2, and on `/rosout`. Below `info` they are left out unless the environment says
+otherwise (`CROM_LOG_LEVEL=debug`).
 
 ## Starting, stopping and errors
 
@@ -243,6 +244,10 @@ second one ends the process as usual (see Starting, stopping and errors). A comp
 components still open are closed when the process ends, so what they had in the domain
 goes with them. Closing a component, or an input, while a run uses it is refused.
 
+`cycle.timeReset` is true in the first step after the time of the domain started again
+(another source, or a jump back: a simulator that restarts, a recording played from its
+start): what the step keeps with stamps of the time before is of another time.
+
 ## Services
 
 ```ts
@@ -381,7 +386,7 @@ import { clock } from '@crom/node';
 clock.pin('sim');                            // what crom clock pin does
 clock.pinned();                              // 'sim', or null
 clock.unpin();
-const { before, after } = clock.restart();   // crom fault clock-reset
+const { before, after } = clock.restart();   // crom fault clock reset
 ```
 
 A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_ts`.
@@ -449,6 +454,11 @@ What needs either is not offered, by design:
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a
   real-time loop of CROM in one program, which needs the threads above. A program of Node
   talks to ROS 2 through the topics of CROM, as every component does.
+
+Not offered yet, though nothing stands in the way: the settings of a TF buffer (how far
+ahead it extrapolates, how long it keeps: `Tf` has `at`, `latest`, `atThrough`, `set` and
+`update`, with the defaults of the core), `Throttle`, and setting the level of the messages
+from the program (`CROM_LOG_LEVEL` does it from outside).
 
 The examples in TypeScript (`crom_examples/ts`) are the others: talker and listener, services
 and actions, cycles (`relay_ts`, `lockstep_ts`, `metronome_ts`, `camera_ts`), activities,

@@ -127,7 +127,14 @@ is published. A `wstring` is a `str`, as a `string` is; on the wire it is UTF-16
 ```python
 component = crom.Component('planner')                  # root namespace
 component = crom.Component('planner', '/robot1')
+component = crom.Component('planner', domain_id=7)     # another domain (shm_dir= too)
+component = crom.Component('planner', arguments=['prog', '--ros-args', '-p', 'max_speed:=0.5'])
 ```
+
+A component takes its domain from the environment (`ROS_DOMAIN_ID`, `CROM_SHM_DIR`) unless
+it is given `domain_id` (and `shm_dir`), and its remappings and parameters from the command
+line of the process unless it is given `arguments` (a list like `sys.argv`; not with another
+domain).
 
 | | |
 |---|---|
@@ -402,6 +409,10 @@ are made: every message of the type fits; a type without a largest message (a st
 sequence without a bound) needs `capacity`/`size` in bytes, and the error says so; a value
 that does not fit is `crom.Status.TOO_LARGE` and changes nothing.
 
+There is no `Guarded` (large state shared in place, with priority inheritance) in Python:
+its own lock already serializes everything, so activities share a plain object. Nor real
+time, so `on_alloc` and allocation watching do not apply (`report.allocations` is 0).
+
 ## Actions
 
 ```python
@@ -458,6 +469,10 @@ the time of the domain: the clock of the system, or what a simulator or a record
 is played back say, for every component at once. What is published is stamped with it,
 cycles are its instants and freshness is judged by it; nothing has to be set in the
 component.
+
+When the time of the domain starts again (another source, or a jump back: a simulator that
+restarts, a recording played from its start), `cycle.time_reset` is true in the next step:
+what the step keeps with stamps of the time before is of another time.
 
 ## Transforms: TF
 
@@ -607,7 +622,7 @@ Example: `switchboard_py`.
 crom.clock.pin('sim')                # what crom clock pin does
 crom.clock.pinned()                  # 'sim', or None
 crom.clock.unpin()
-before, after = crom.clock.restart()  # crom fault clock-reset: the epochs
+before, after = crom.clock.restart()  # crom fault clock reset: the epochs
 ```
 
 A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_py`.
@@ -683,3 +698,6 @@ threads. Waiting does not hold the interpreter: other threads run, and Ctrl-C is
 
 `crom.Rate(100.0)` (hertz) or `crom.Rate(period=0.01)`. `sleep()` waits until the next tick
 without drift; `missed` counts the ticks it could not keep.
+
+`crom.Throttle(period)` lets something through at most once per period: `if rarely():`,
+for a message a loop would otherwise repeat in every turn. The first time goes through.

@@ -81,6 +81,7 @@ machines:
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
 external: [/scan, /odom]    # written by ROS 2 programs, outside what crom check asks
+multi: [/diagnostics]       # topics with several writers on purpose (crom check warns otherwise)
 chains:                     # paths that must be quick enough (crom check)
   scan_to_cmd:
     path: [/scan, /system_node, /cmd_vel]
@@ -408,6 +409,7 @@ access:
     call: [/navigate_to_pose]   # services and actions, by name
     serve: []
     rewire: [/viewer/*]         # components it may point elsewhere (crom remap), anywhere
+    modes: [robot]              # machines whose mode it may change (crom mode set); * for all
 ```
 
 The rules go into the router and the nodes of the machine deployed, where they are checked
@@ -416,7 +418,8 @@ laptop that publishes `/cmd_vel` appears in `ros2 topic list` and `crom graph`, 
 `crom why /cmd_vel` on the robot says that the access rules keep its data out. A `*` stays
 within one level of a name, but a trailing one also covers the levels below. A machine not
 named may rewire any component (`crom remap`); one named, only those in `rewire:`; a
-request refused is said as not answered. `crom deploy
+request refused is said as not answered. Every member may see the modes of every machine;
+only the machines in `modes:` may change them, and a machine not named may change any. `crom deploy
 --dry-run` writes the rules (`security/access.json5`) and them in words (`access.txt`).
 
 ## Is the robot ready? `crom doctor`
@@ -521,7 +524,8 @@ RMW_IMPLEMENTATION=rmw_fastrtps_cpp crom_dds_bridge --to-crom /odom /tf /tf_stat
 ```
 
 One process, a node of `rclcpp` over DDS on one side (`crom_dds_bridge`) and a component of
-CROM on the other (`dds_bridge`). Nothing runs while nothing comes: a message of DDS is
+CROM on the other (`dds_bridge`, or the name given with `--name`, for two bridges on one
+machine). Nothing runs while nothing comes: a message of DDS is
 written to CROM in its callback, and one of CROM wakes the thread that sends it to DDS (at
 rest it takes about 0.1 % of a core of a laptop, starting included). The messages
 pass as they travel, CDR bytes, with one copy: no code per type, the types come from the
@@ -590,4 +594,4 @@ behind; the next one from here sees that process is gone and takes it.
 options to every ssh and rsync (a key, a known hosts file).
 
 A description may have several machines; each is deployed with its own `--target`. Not
-there yet: every machine of a system in one go, signed releases.
+there yet: every machine of a system in one go.

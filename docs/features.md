@@ -47,9 +47,9 @@ A topic can have any number of writers and readers, CROM components and ROS 2 no
 - `get()` returns the value published last, whoever wrote it.
 - `drain()` gives the new value of **each** writer, oldest first: what a topic fed by
   several sources with different data needs. Each value says which writer it comes from.
-- Each writer admits a maximum number of readers (8 by default; `max_readers` in the
+- Each writer admits a maximum number of readers (64 by default; `max_readers` in the
   options of the output). One reader too many is told so, with what to change, and the
-  others are not disturbed. The transforms of a broadcaster admit 32.
+  others are not disturbed. The transforms of a broadcaster admit as many.
 
 ## Isolation and failures
 
@@ -103,8 +103,10 @@ the only names that leave it and the only ones that enter (`network:` in
 `cromd` says in its log what it keeps, and `crom why` says it for a topic, and who outside
 is waiting for it.
 
-Not there yet: restricting what each component of the same user may read (each process
-under a user of its own), and access control by topic between machines.
+Between machines, `access:` in the system file says what each one may publish, read, call,
+serve, rewire and set in modes ([deployment](deploy.md#who-may-do-what-access)). Not there
+yet: restricting what each component of the same user may read (each process under a user
+of its own).
 
 ## The daemon takes care of itself
 
@@ -146,6 +148,10 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
   for one node of a process. Relative, absolute and `~` names are resolved as ROS 2 resolves
   them, and the first rule that matches wins. A rule that cannot be read stops the program
   with what is wrong in it: it is never ignored.
+- **Other flags of ROS 2** are accepted, so the same launch lines work: `--log-level`,
+  `--log-config-file`, `--log-file-name`, `-e`/`--enclave` and their values are read and
+  not used (the level of the messages is `CROM_LOG_LEVEL`; the security of CROM is `crom
+  security`).
 - **Parameters** are those of a ROS 2 node: `ros2 param list|get|set|describe|dump`.
 - **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
   and a CROM client asks a ROS 2 action server.
@@ -427,8 +433,6 @@ follow or as slowly as they need, and every replay is the same replay. A compone
 does not answer is named, and time does not go on without it. (Who takes part: the
 components that hand their loop to CROM, on their own or several in a `Sequence`, which
 takes one turn for all of them. A program with a loop of its own still goes by itself.)
-
-Not there yet: a simulator advanced in lockstep the same way.
 
 ## Recording and playing back
 
@@ -769,8 +773,8 @@ crom check: 4 components in 5 processes (not described: camera)
   its period plus its deadline (the value of a writer that runs late), a warning.
 - Loops of components without cycles, where each value may set off the next without end.
 - Chains: a path of data with the longest it may take. Its bound is the period plus the
-  deadline of each component on it; a component without cycles, or in Python, cannot be
-  bounded.
+  deadline of each component on it; a component without cycles, or in Python or TypeScript,
+  cannot be bounded.
 - Guarded states: one shared by a real-time activity and one that is not (the real-time one
   waits as long as the other holds it), or by real-time ones with deadlines ten times apart,
   is a warning. The most each is held (`max_hold`, or `sections:` in the file) is the

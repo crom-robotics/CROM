@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/ROS%202-Rolling-22314E?logo=ros&logoColor=white" alt="ROS 2 Rolling">
+  <img src="https://img.shields.io/badge/ROS%202-Rolling%20%7C%20Lyrical%20%7C%20Jazzy-22314E?logo=ros&logoColor=white" alt="ROS 2 Rolling, Lyrical and Jazzy">
   <img src="https://img.shields.io/badge/core-Rust-CE422B?logo=rust&logoColor=white" alt="Core written in Rust">
   <img src="https://img.shields.io/badge/rustc-1.75%2B-CE422B?logo=rust&logoColor=white" alt="Rust 1.75 or newer">
   <img src="https://img.shields.io/badge/transport-Zenoh-00A3E0" alt="Zenoh">
@@ -26,7 +26,7 @@
   <img src="https://img.shields.io/badge/store-model%20checked%20with%20loom-8A2BE2" alt="Store model checked with loom">
   <img src="https://img.shields.io/badge/local%20transport-shared%20memory-2E8B57" alt="Shared memory between local components">
   <img src="https://img.shields.io/badge/large%20messages-zero--copy-2E8B57" alt="Zero-copy reads of large messages">
-  <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20%7C%20Python%20%7C%20Ada%20%7C%20C-CE422B" alt="Rust, C++, Python, Ada and C APIs">
+  <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20%7C%20Python%20%7C%20Ada%20%7C%20TypeScript%20%7C%20C-CE422B" alt="Rust, C++, Python, Ada, TypeScript and C APIs">
 </p>
 <p align="center">
   <a href="https://github.com/crom-robotics/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/crom-robotics/CROM" alt="Last commit"></a>
@@ -61,8 +61,8 @@ to grow next to the ROS 2 software you already have, not instead of it.
   without copies.
 - **A small API.** A topic holds a value: `set` writes it, `get` reads the latest one.
   No callbacks, executors or queues to configure for the common case.
-- **Rust, C++, Python and Ada**, with the same model in all of them; components written in
-  different languages talk to each other.
+- **Rust, C++, Python, Ada and TypeScript**, with the same model in all of them, on one C
+  interface; components written in different languages talk to each other.
 - **Part of the ROS 2 graph.** The `cromd` daemon connects a CROM system with ROS 2 nodes
   running `rmw_zenoh`, in both directions, and announces every component as a node.
 - **Several writers and readers per topic**, mixing CROM components and ROS 2 nodes.
@@ -73,6 +73,31 @@ to grow next to the ROS 2 software you already have, not instead of it.
   real connections and how far behind each reader is, without subscribing to anything.
 - **Remapping at run time.** Inputs and outputs can be pointed to another topic while the
   component runs.
+- **Cycles with a contract.** A step runs at a fixed rate without drift, on a picture of its
+  inputs that cannot change mid-step, never on data older than it said it accepts
+  (`max_age`), with a deadline and a budget; messages can expire (`valid_for`) and be checked
+  (`integrity`). A missed deadline, a stale input, a step that never ends, a daemon that is
+  gone or an allocation in a real-time step is counted and said, with a declared reaction.
+- **Real time.** Priorities derived from deadlines, memory locked, cycles tied to a
+  processor, a data path that never allocates or calls the system, and allocations of your
+  own real-time steps watched.
+- **Several activities in one program**, each at its rate in a thread CROM makes, sharing
+  state without locks (`Shared`, `Mailbox`) or in place with priority inheritance
+  (`Guarded`); several components in a declared order (`Sequence`), in one process or
+  across processes.
+- **Everything a ROS 2 node offers**: services and actions without callbacks, parameters,
+  the managed life cycle, TF, logging to `/rosout`, recordings in MCAP that `ros2 bag`
+  reads, simulated time and repeatable replays in lockstep.
+- **A system checked before it runs.** `crom check` asks every program what it declares and
+  says whether it fits: writers, types, freshness, chains, memory, and real-time cycles that
+  meet their deadlines on each processor. A sealed system refuses anything else. Modes say
+  what it does when a part fails, `cromd` restarts what falls, and a black box keeps what
+  happened before a failure.
+- **Evidence for safety.** A hazard and failure analysis of the core, with every requirement
+  traced to its code and its tests, a safety manual and a threat model, with IEC 61508-3 SIL
+  2 as the target of the evidence ([docs/safety-manual.md](docs/safety-manual.md)).
+- **Secure when asked.** Mutual TLS between machines, `access:` rules per machine, signed
+  releases.
 - **From the desk to the robot.** `crom deploy` installs a system on a robot from the pixi
   environment of the workspace, with its packages built here for the robot (or on it),
   runs it as a service, and goes back to the release before when the new one does not
@@ -105,7 +130,7 @@ A ROS 2 `listener` hears this talker, and this listener hears a ROS 2 `talker`.
 
 ## By Crom! Try it
 
-In a ROS 2 Rolling workspace, with the examples next to CROM:
+In a ROS 2 Rolling, Lyrical or Jazzy workspace, with the examples next to CROM:
 
 ```bash
 mkdir -p crom_ws/src && cd crom_ws
@@ -140,8 +165,17 @@ there is nothing to launch for it.
 [C++ API](docs/api-cpp.md) ·
 [Python API](docs/api-python.md) ·
 [Ada API](docs/api-ada.md) ·
+[TypeScript API](docs/api-typescript.md) ·
 [Rust API](docs/api-rust.md) ·
-[C interface](docs/api-c.md)
+[C interface](docs/api-c.md) ·
+[From ROS 2 to CROM: the words](docs/ros2-to-crom.md) ·
+[Deployment](docs/deploy.md) ·
+[Memory](docs/memory.md) ·
+[Extending CROM](docs/extending.md) ·
+[Formats and versions](docs/formats.md) ·
+[Safety manual](docs/safety-manual.md) ·
+[Safety analysis](docs/safety-analysis.md) ·
+[Threat model](docs/threat-model.md)
 
 ## Packages
 
@@ -151,6 +185,8 @@ there is nothing to launch for it.
 | [`crom_cpp`](crom_cpp) | The C++ API |
 | [`crom_py`](crom_py) | The Python API |
 | [`crom_ada`](crom_ada) | The Ada API, built where an Ada compiler is installed |
+| [`crom_ts`](crom_ts) | The TypeScript API for Node, built where Node is installed |
+| [`crom_dds_bridge`](crom_dds_bridge) | A bridge of topics between DDS and CROM, for hardware that speaks only DDS |
 | [`crom_idl`](crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
 | [`crom_interfaces`](crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
 | [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |

@@ -385,7 +385,7 @@ crom_status_t crom_remote_reset(
 void crom_remote_free(crom_remote_t * answer);
 
 /* The clock of the domain of ROS_DOMAIN_ID and CROM_SHM_DIR (D-125), as crom clock pin|unpin
- * and crom fault clock-reset. A pin lasts while the daemon of the domain lives:
+ * and crom fault clock reset. A pin lasts while the daemon of the domain lives:
  * "system", "sim", "gazebo" or "gazebo <world>" (CROM_ERR_ARGUMENT otherwise); NULL takes it
  * away. CROM_ERR_UNANSWERED if no daemon serves the domain. */
 crom_status_t crom_clock_pin(const char * pin);

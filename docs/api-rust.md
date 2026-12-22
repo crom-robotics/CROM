@@ -158,6 +158,15 @@ outside, even when a ROS 2 node publishes the topic (`local_talker` in the examp
 `Options::default().valid_for(d)` makes each message of an output good for `d` after it is
 published: older, every reader of CROM takes it as none, whether it declared a `max_age` or
 not (`deadman` in the examples) ([features](features.md#messages-that-expire)).
+`Options::default().integrity()` checks the messages of a topic: an output adds a CRC-32C
+to each, an input refuses what does not match, and `refused()` counts it; every writer of
+the topic must declare it (`checked_talker`, `guarded_listener`).
+
+The builder also has `domain(...)` and `interfaces(...)` (where messages come from),
+`arguments(...)` (the command line it takes its parameters from; by default that of the
+process), `autostart(bool)` (whether it starts `cromd` when none runs) and `hidden()`: out
+of the graph of ROS 2, seen by CROM only (`crom ps`, `crom lifecycle`, traces), as the
+component of a process is.
 
 A topic does not need to exist to connect to it: an input returns `None` until someone
 writes it.
@@ -175,6 +184,7 @@ writes it.
 | `drain(f)` | call `f` with the new value of every writer, oldest first |
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` (as of at most 0.1 s ago) | whether the topic has live writers, and how many |
+| `refused()` | with integrity on, how many messages it refused because their check did not match |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
@@ -460,7 +470,7 @@ with no step of any activity in progress: an activity that would start a step me
 holds that cycle (counted in `held`), so one in real time never waits. `activities.rs` in
 `crom_examples` is a complete program.
 
-`crom::process::component()` is the component of the process (D-124): one per process, made
+`crom::process::component()` is the component of the process: one per process, made
 the first time, called as the program and out of the graph of ROS 2 (it offers nothing to
 it), for a program that only wants activities. Its activities run with `crom::run` as any.
 
@@ -537,7 +547,7 @@ it is made). `stats()` says how many times it was used and waited for, the longe
 hold; `crom ps` says the same for each activity, the trace marks each wait (`wait:costmap`),
 and a late cycle says what it waited for and who held it. `max_hold(d)`, before its users
 run, declares the most a `with` holds it: what `crom check` counts as the blocking of the
-activities of more priority (D-139); a longer hold is counted (`hold_overruns` in `stats()`)
+activities of more priority; a longer hold is counted (`hold_overruns` in `stats()`)
 and said by the cycle of the step. Keep inside only what needs it:
 copy out, or write in, the least. `costmap_guard` in `crom_examples` is a complete program.
 
@@ -684,6 +694,11 @@ The cycles of an instant run one at a time, in the order of the names of their
 components, and `run_due` returns when all have ended, with the instant the next one is
 due at. The same inputs give the same run, bit by bit.
 
+When the time of the domain starts again (another source, or a jump back: a simulator that
+restarts, a recording played from its start), `ctx.time_reset()` is true in the next step:
+what the step keeps with stamps of the time before (a last stamp, a filter, a history) is
+of another time. Outside a step, `component.time_epoch()` changes each time it happens.
+
 A source that follows another time and drives it when it can (the daemon with a world of
 Gazebo, `crom clock pin gazebo`) goes from one to the other without letting the clock go:
 `Lockstep::take_over(driver, &domain, now)` takes a `ClockDriver` into lockstep, and
@@ -810,7 +825,7 @@ moves as one, with all its parts. Example: `switchboard`.
 crom::clock::pin(&domain, &crom::clock::Pin::parse("sim")?)?;         // what crom clock pin does
 let now = crom::clock::pinned(&domain);                              // Some(Pin::Sim)
 crom::clock::unpin(&domain)?;                                        // crom clock unpin
-let done = crom::clock::restart(&domain)?;                           // crom fault clock-reset
+let done = crom::clock::restart(&domain)?;                           // crom fault clock reset
 ```
 
 A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin`.
@@ -910,7 +925,7 @@ if changes.value() != seen {
 `Changes` is a count that changes whenever a writer comes to the domain or leaves it: a tool
 that follows the topics (as `crom bag record` does) looks again only then. `slots` gives each
 writer of a topic and its shared memory, with the readers in it, and `refused_by` what each
-reader refused because a check did not match (D-110). Nothing here reads a message. In the
+reader refused because a check did not match. Nothing here reads a message. In the
 other languages, `system_view("topic info", topic)` says the same writers and readers.
 
 ## Other components, seen and asked: `crom::observe`, `Manager`
@@ -930,4 +945,6 @@ why }` (`Failed`, `Withdrawn`: a transition not taken in time, which will never 
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not
-"what is left"); `missed()` counts the ticks it could not keep.
+"what is left"); `missed()` counts the ticks it could not keep. `crom::Throttle::new(period)`
+lets something through at most once per period (`allow()`): a message a step would
+otherwise repeat in every cycle.

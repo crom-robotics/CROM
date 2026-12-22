@@ -127,9 +127,10 @@ endif()
 <depend>geometry_msgs</depend>
 ```
 
-`crom_ada_add_executable(<name> <main.adb> [TYPES <type>...] [SOURCE_DIRS <dir>...])`
-builds the program whose main procedure is in `<main.adb>`, with the sources next to it and
-in `SOURCE_DIRS`, and with the packages of the message types.
+`crom_ada_add_executable(<name> <main.adb> [TYPES <type>...] [SOURCE_DIRS <dir>...]
+[WATCH_ALLOCATIONS])` builds the program whose main procedure is in `<main.adb>`, with the
+sources next to it and in `SOURCE_DIRS`, and with the packages of the message types;
+`WATCH_ALLOCATIONS` links `libcrom_watch`, so that allocations in real-time steps are seen.
 
 With `gprbuild` by hand, in a shell where the workspace is sourced:
 
@@ -201,7 +202,8 @@ Scans.Connect (Laser, Component, "/scan", (Capacity => 1024 * 1024, others => <>
 
 `Crom.Options`: `Capacity` (largest message: by default what its type allows, or a small
 start that grows), `Max_Readers` (64), `Fixed` (memory reserved whole and never grown, for
-real time), `Wait_Free_Readers`, and the QoS announced to ROS 2. With `Local => True` the topic stays on this machine: an output is
+real time), `Wait_Free_Readers`, and the QoS announced to ROS 2 (`Depth`, `Reliable`,
+`Transient_Local`). With `Local => True` the topic stays on this machine: an output is
 not sent outside, an input is not fed from outside, even when a ROS 2 node publishes it.
 With `Integrity => True` an output adds a check to what it writes and an input refuses what does not
 match (damaged, of another topic, without a check) as if it had not come; every writer of the
@@ -291,8 +293,10 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 - **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
   and a step that takes longer is counted (`Report.Budget_Overruns`) and said.
-- **No allocation in real time.** Linked with `libcrom_watch` (`-lcrom_watch` before the
-  C library, or `LD_PRELOAD=libcrom_watch.so`), every allocation made inside a real-time
+- **No allocation in real time.** Built with
+  `crom_ada_add_executable(<name> <main.adb> ... WATCH_ALLOCATIONS)`, which links
+  `libcrom_watch` ahead of the C library (or run with `LD_PRELOAD=libcrom_watch.so`), every
+  allocation made inside a real-time
   step is counted (`Report.Allocations`, `crom ps`) and said at most every ten seconds;
   `On_Alloc => Crom.Stop` ends the run with `By_Allocated` instead.
 - **A step that does not end.** A step that is still running after ten times its deadline
@@ -334,6 +338,10 @@ Without a component: `Create (A, Name, S, Ports, Handler)` (no `Node`) makes an 
 the component of the process, the `Run` that takes no `Node` runs them, and `Crom.Now` is the
 clock of the domain. That component is one per process, called as the program; CROM sees
 it, ROS 2 does not.
+
+`Crom.Time_Reset (Cycle)` is true in the first step after the time of the domain started
+again (another source, or a jump back: a simulator that restarts, a recording played from
+its start): what the step keeps with stamps of the time before is of another time.
 
 ## Activities and sequences: tasks CROM makes
 
@@ -394,7 +402,7 @@ it while they run (`Crom.Activity_Error` from anywhere else); before and after, 
 `Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
 other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
 before its users run, declares the most any `Use_State` holds it: the blocking `crom check`
-counts for the activities of more priority (D-139); a longer hold is counted
+counts for the activities of more priority; a longer hold is counted
 (`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Statistics` gives
 what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
 program.
@@ -408,7 +416,8 @@ Crom.Log_Warn (Component, "the map is old");
 
 `Log_Debug`, `Log_Info`, `Log_Warn`, `Log_Error` and `Log_Fatal` (or `Crom.Log`) print on
 the standard error of the program, in the format of ROS 2, and publish on `/rosout`.
-`Crom.Set_Log_Level` leaves out the less serious ones.
+`Crom.Set_Log_Level` leaves out the less serious ones; below `Info` they are left out
+unless `CROM_LOG_LEVEL` (`debug`, `info`, `warn`, `error`, `fatal`) says otherwise.
 
 An output connected with `History => 32` in its options keeps its last messages, and
 `Drain` on any input of the topic delivers every one of them, oldest first.
@@ -549,8 +558,14 @@ still during the step. A lookup never waits: `Known` is `False` when the transfo
 there, and `Why` says why. A little ahead of the latest transform the answer is where the
 frames would be by going on at the speed they had, and `Extrapolated` says so.
 `Lookup_Through` goes through a frame that does not move; `Then_Apply`, `Inverse`, `Apply`
-and `Yaw` work on transforms. `tf_broadcaster_ada` and `tf_listener_ada` in `crom_examples`
-are complete programs.
+and `Yaw` work on transforms. `Latest` gives the newest transform there is. `Create_For`
+makes the buffer of a named cycle of the component (an activity), which updates it;
+`Update` takes in what arrived, for a program without cycles. `Set` tells this buffer alone
+where a frame is (`Fixed` for every instant). `Set_Future_Extrapolation` says how far ahead
+of the latest transform a lookup is still answered (50 ms by default; zero turns it off),
+and `Set_Cache` how long transforms are kept (10 s). Unlike the other languages there is no
+window of past instants to extrapolate from. `tf_broadcaster_ada` and `tf_listener_ada` in
+`crom_examples` are complete programs.
 
 ## Rewiring from outside: `Crom.Remote`
 
@@ -566,7 +581,7 @@ failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switc
 Crom.Clock.Pin ("sim");                    --  what crom clock pin does
 Put_Line (Crom.Clock.Pinned);              --  "sim", or "" if none
 Crom.Clock.Unpin;
-Crom.Clock.Restart (Before, After);        --  crom fault clock-reset: the epochs
+Crom.Clock.Restart (Before, After);        --  crom fault clock reset: the epochs
 ```
 
 A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Without a daemon, `Unanswered_Error`. Example: `clock_pin_ada`.
@@ -650,3 +665,6 @@ executable stack.
 
 `Crom.Start (Rate, 100.0)` (hertz). `Crom.Sleep (Rate)` waits until the next tick without
 drift; `Crom.Missed (Rate)` counts the ticks it could not keep.
+
+`Crom.Throttle` lets something through at most once per period (`Start (T, 2.0)`, then
+`if Allow (T) then ...`): for a message a step would otherwise repeat in every cycle.

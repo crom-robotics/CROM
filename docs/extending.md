@@ -46,7 +46,7 @@ component**: what it reads does not make it appear in `crom ps`.
 | rewire components (`crom remap`) | `crom::remote` | `crom::remote` | `crom.remote` | `remote` | `Crom.Remote` |
 | the clock (`crom clock pin`) | `crom::clock` | `crom::clock` | `crom.clock` | `clock` | `Crom.Clock` |
 | installed types and their text | `crom::types` | `crom::type_definition` | `crom.type_definition` | `typeDefinition` | `Crom.Generic_Topics` |
-| topics as CDR bytes, any type | `connect_in_bytes` | `connect_in_generic` | `connect_in_generic` | | `Crom.Generic_Topics` |
+| topics as CDR bytes, any type | `connect_in_bytes` | `connect_in_generic` | `connect_in_generic` | `connectInGeneric` | `Crom.Generic_Topics` |
 | recordings, traces, black box | `crom-formats` | | | | |
 | stop in order, say why | `crom::init`, `ok`, `why` | the same | the same | the same | `Crom.Init`, `Ok`, `Why` |
 

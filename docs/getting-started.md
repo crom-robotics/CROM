@@ -709,7 +709,7 @@ and some never start:
 ros2 run crom_examples relay 700
 ```
 ```
-/relay     local  872240  alive  1   1    -    running: 2.0 Hz, 8 steps, 0 held, 8 late, 3 skipped, step 700.2 ms (max 700.2 ms)
+/relay     local  872240  alive  1   1    -    0      running: 2.0 Hz, 8 steps, 0 held, 8 late, 3 skipped, step 700.2 ms (max 700.2 ms)
 ```
 
 A step that does not return at all shows as `stalled`. `crom ps --json` gives the same

@@ -7,8 +7,16 @@ crom graph [--once|--table|--dot] [--all]  the live map: who is connected to who
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
 crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
-crom deploy init|check|status|rollback|stop|start|enable|disable|remove|logs   install a system on a robot (see deploy.md)
+crom seal [<file>] | --off             only what was checked may run
+crom schedule [set|clear]              the order and activation of the activities of a machine
+crom mode [load|set|log|clear]         the modes of the system
+crom restart [load|clear]              what cromd puts back when it falls
+crom fault ...                         faults on purpose: topics, components, the clock
+crom blackbox [on|off|incidents|show|mark]   what happened before a failure
+crom sbom                              the software of a system, as SPDX
+crom deploy [init|check|status|rollback|stop|start|enable|disable|remove|logs]   install a system on a robot (see deploy.md)
 crom doctor                            can the robot take it, and what to change
+crom shell|run|env [<machine>]         a terminal (a command, the variables) that sees a robot
 crom trace stats|gantt|hist|record [--machine M]   what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components
 crom param list|get|set|describe       the parameters of the components
@@ -19,7 +27,11 @@ crom topic echo <topic> [<type>] [--once | --count N] [--timeout S]
 crom topic hz <topic> [<type>] [--window N] [--timeout S]
 crom service list [-t]
 crom action list [-t]
-crom daemon [stop|restart]             the cromd of the domain
+crom tf tree|list|echo|static set      the transforms of the domain
+crom bag record|play|info              recordings, in MCAP as ros2 bag
+crom clock [pin|unpin]                 the time of the domain
+crom generate cpp|rust|ada|ts          the message code of a language
+crom daemon [status|stop|restart]      the cromd of the domain
 crom security [enable|disable]         a secured network (mutual TLS)
 crom completion bash|zsh|fish          the completion script of a shell
 ```
@@ -696,7 +708,8 @@ cromd of domain 0 started again: pid 3712004, started by a component: it leaves 
   security off
 ```
 
-Which `cromd` serves the domain, who started it, and whether it reaches the router. `stop`
+Which `cromd` serves the domain, who started it, and whether it reaches the router
+(`crom daemon status` says the same). `stop`
 asks it to leave in order (SIGTERM, as SIGINT does): it withdraws what it announced and
 removes what it wrote in the domain; one that has not left after `--timeout` seconds (10 by
 default) is killed. The components go on exchanging data among them, without ROS 2 nodes and
@@ -704,6 +717,12 @@ other machines, until a `cromd` starts again. `restart` stops it and starts anot
 component would, so that does not wait; it also takes a change of `crom security`. One run
 by systemd (`crom deploy`) is only stopped with `systemctl --user stop`: it would be started
 again.
+
+`cromd` is started for you: by the first component of the domain, by `crom` or by `crom
+deploy`. Its own flags (`--machine`, `--blackbox`, `--integrity`, `--valid-for`, `--modes`,
+`--restart`, `--sealed`, `--clock`, `--export`, `--import`, `--time-reference`) are written by
+`crom deploy` into the unit of each machine, from the system file: there is no need to give
+them by hand.
 
 ## `crom security`
 
@@ -770,7 +789,7 @@ without a certificate here, with what to do (`crom security enable`).
 code. `eval "$(crom env icreate3)"` sets the same variables in the terminal itself (for
 scripts). A `crom shell` inside another is refused: exit the first.
 
-## `crom generate cpp`, `crom generate ada`, `crom generate ts`
+## `crom generate cpp`, `crom generate rust`, `crom generate ada`, `crom generate ts`
 
 ```bash
 crom generate cpp --out generated sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist
@@ -788,6 +807,16 @@ file, `crom-types.d.ts`, and takes whole services and actions too; with `--answe
 types of what the commands say with `--json` (`answers.ts`, kept in `@crom/types`). The build of a package
 normally runs it for you: see the [C++](api-cpp.md), [Ada](api-ada.md) and
 [TypeScript](api-typescript.md) pages.
+
+```bash
+crom generate cpp --out generated --package sensor_msgs
+crom generate rust --out crom_sensor_msgs --package sensor_msgs
+```
+
+With `--package` it writes the code of every interface of one package and only of it (for
+Rust, the whole crate `crom_<package>`), and prints the packages its types contain, so that
+the package of interfaces depends on them: what `crom_interface_package()` does for each
+`crom_<package>`. `--quiet` keeps to itself the types it skipped.
 
 ## `crom trace`
 
@@ -858,3 +887,29 @@ had not taken the request it is withdrawn ("withdrawn, it will not be done"), an
 had, `set` says the component is still doing it (its end shows in `crom lifecycle get`). A
 request is never put over one still being done. The step of a component only runs while it
 is active.
+
+## Environment variables
+
+What a component, `cromd` and `crom` read from the environment. ROS 2's `ROS_DOMAIN_ID`
+and `--ros-args` are read as ROS 2 reads them (`--log-level` is accepted and ignored: the
+level is `CROM_LOG_LEVEL`).
+
+| Variable | What it does |
+|---|---|
+| `ROS_DOMAIN_ID` | The domain (0 by default) |
+| `CROM_SHM_DIR` | The directory of the domain in shared memory (by default `/dev/shm/crom-<uid>-<domain>`) |
+| `CROM_ZENOH_ROUTER` | The router `cromd` reaches (`tcp/localhost:7447` by default) |
+| `CROM_AUTOSTART` | `0`: a component does not start `cromd` when there is none |
+| `CROM_IDLE_EXIT` | Seconds without components after which a `cromd` started on demand leaves (30) |
+| `CROM_STATS_PERIOD` | Seconds between the counters `cromd` prints on its output (off by default) |
+| `CROM_LOG_LEVEL` | The level of the messages of a program: `debug`, `info` (the default), `warn`, `error`, `fatal` |
+| `CROM_BLACKBOX` | `1`: this process writes the black box even if the system does not ask for it |
+| `CROM_BLACKBOX_DIR` | Where `cromd` keeps the black box on disk (by default `$XDG_STATE_HOME/crom/blackbox/<domain>`) |
+| `CROM_FAULTS` | `1`: the components accept the faults of `crom fault` |
+| `CROM_DESCRIBE` | Set by `crom check`: the program says what it declares and ends, without running a step |
+| `CROM_SCHEDULE` | Set by `crom deploy`: the file with the order of the activities of the machine |
+| `CROM_SECURITY_DIR` | Where the certificates and configurations of `crom security` are (`~/.config/crom/security`) |
+| `CROM_ROUTERS_FILE` | The machines `crom deploy` wrote down for `crom shell` (`~/.config/crom/routers`) |
+| `CROM_SSH_OPTIONS` | Options for every ssh and rsync of `crom deploy` |
+| `CROM_SHELL` | Set in a terminal of `crom shell`: the machine it reaches |
+| `CROM_DOMAIN`, `CROM_DOMAIN_DIR`, `CROM_CLI` | Set for a command of your own, `crom-<name>` ([extending](extending.md)) |

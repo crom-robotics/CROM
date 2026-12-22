@@ -11,7 +11,9 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [Threat model](threat-model.md) | What CROM protects, who it trusts, and what it does not protect against |
 | [Safety analysis](safety-analysis.md) | The evidence for certification: hazards, failure modes, requirements, the code and tests of each, assumptions of use (written from `safety/`) |
 | [Safety manual](safety-manual.md) | For whoever builds a safety system with CROM: what it guarantees, the assumptions of use, what it detects and how soon, and how to configure for safety |
-| [The `crom` command](cli.md) | Monitoring and inspection from the terminal |
+| [The `crom` command](cli.md) | Monitoring, inspection, checking and the rest of the tools, from the terminal; the environment variables |
+| [Deployment](deploy.md) | The system file, `crom deploy` to a robot, `crom doctor`, security and access, hardware that speaks only DDS |
+| [Formats and versions](formats.md) | The formats of the store and on disk, the versions of the C interface, and what changed in each |
 | [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |
 | [Python API](api-python.md) | Components, inputs and outputs, messages built at run time |
 | [Ada API](api-ada.md) | Components, inputs and outputs, generated messages |

@@ -25,9 +25,9 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 2 | 0.0.1 | status 6: what guarded states did to the steps of each cycle (waits, longest wait, longest hold) |
 | 3 | 0.0.1 | control 2: each rule of a remap has one fate (answered or given up), decided once, so a quick next request never undoes an answer |
 | 4 | 0.0.1 | slot 5: the writer of a fixed topic helps its readers so that they never wait (a word per reader in its segment, and two in each reader's), and readers count their retries |
-| 5 | 0.0.1 | slot 6: how long each message of its writer is good for (`valid_for`, Aud-8) |
-| 6 | 0.0.1 | status 7: the processor the cycles are tied to, so that cromd sends what they write from it (D-134) |
-| 7 | 0.0.1 | status 8: what real-time steps allocated, and whether the process watches it (Aud-4, D-139) |
+| 5 | 0.0.1 | slot 6: how long each message of its writer is good for (`valid_for`) |
+| 6 | 0.0.1 | status 7: the processor the cycles are tied to, so that cromd sends what they write from it |
+| 7 | 0.0.1 | status 8: what real-time steps allocated, and whether the process watches it |
 
 ## On disk: every version reads what came before
 
@@ -97,12 +97,12 @@ version always has its line here: a test of `crom-sys` compares it with the head
 
 | ABI | What changed |
 |---|---|
-| 1.1 | `crom_guarded_set_max_hold`, the most a guarded state is held (D-139), and `crom_guarded_stats_t.hold_overruns`, the holds longer than that; `crom_bridge_trace`, a stretch of a step made outside the threads of CROM in the trace of its cycle; what real-time steps allocate (Aud-4, D-139): `crom_alloc_note` (called by `libcrom_watch`), `crom_schedule_t.on_alloc`, `crom_run_report_t.allocations`, `CROM_STOP_ALLOCATED` |
-| 1.0 | the C interface of CROM 1.0 (Aud-23): the structs that may grow start with `size_t size` (`CROM_..._INIT`), and the library reads and writes no more of them than that; a list the library gives is stepped by the size of its first (`CROM_AT`); `crom_options_default` writes into a struct; versions are major.minor (`crom_abi_major`, `crom_abi_minor`): a program built for 1.N runs with any 1.M, M >= N; `crom_topic_view_t.message_size`; `crom_action_timeout`; flags of the options and schedules read as bytes, 0 or 1 |
-| 30 | the simplicity of D-136: `crom_server_wait`, a server that serves without a rate of its own; `crom_service_timeout`, the time of a call with none given; `crom_type_room`, the size of a shared value or a mailbox from its type |
-| 29 | `crom_schedule_t.on_daemon_lost` and `daemon_lost_after_ns`: what the cycles do when the daemon of the domain is gone, and `CROM_STOP_DAEMON_LOST` (Aud-9) |
-| 28 | `crom_options_t.valid_for_ns`: how long each message of an output is good for after it is published, and `crom_in_expired`, whether a value a binding keeps is past it (Aud-8) |
-| 27 | starting and stopping a program (D-129): `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; `crom_shutdown_requested`, `crom_shutdown_request` and `crom_shutdown_take_signals` are gone |
+| 1.1 | `crom_guarded_set_max_hold`, the most a guarded state is held, and `crom_guarded_stats_t.hold_overruns`, the holds longer than that; `crom_bridge_trace`, a stretch of a step made outside the threads of CROM in the trace of its cycle; what real-time steps allocate: `crom_alloc_note` (called by `libcrom_watch`), `crom_schedule_t.on_alloc`, `crom_run_report_t.allocations`, `CROM_STOP_ALLOCATED` |
+| 1.0 | the C interface of CROM 1.0: the structs that may grow start with `size_t size` (`CROM_..._INIT`), and the library reads and writes no more of them than that; a list the library gives is stepped by the size of its first (`CROM_AT`); `crom_options_default` writes into a struct; versions are major.minor (`crom_abi_major`, `crom_abi_minor`): a program built for 1.N runs with any 1.M, M >= N; `crom_topic_view_t.message_size`; `crom_action_timeout`; flags of the options and schedules read as bytes, 0 or 1 |
+| 30 | simpler services and shared values: `crom_server_wait`, a server that serves without a rate of its own; `crom_service_timeout`, the time of a call with none given; `crom_type_room`, the size of a shared value or a mailbox from its type |
+| 29 | `crom_schedule_t.on_daemon_lost` and `daemon_lost_after_ns`: what the cycles do when the daemon of the domain is gone, and `CROM_STOP_DAEMON_LOST` |
+| 28 | `crom_options_t.valid_for_ns`: how long each message of an output is good for after it is published, and `crom_in_expired`, whether a value a binding keeps is past it |
+| 27 | starting and stopping a program: `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; `crom_shutdown_requested`, `crom_shutdown_request` and `crom_shutdown_take_signals` are gone |
 | 26 | the clock of the domain from outside: `crom_clock_pin`, `crom_clock_pinned`, `crom_clock_restart` |
 | 25 | installed types: `crom_type_definition`, `crom_types_installed` |
 | 24 | what `crom` says of a domain: `crom_system_view`, `crom_system_watch_create`, `_look`, `_destroy` |

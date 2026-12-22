@@ -37,16 +37,19 @@ else()
   set(crom_ada_AVAILABLE FALSE)
 endif()
 
-# crom_ada_add_executable(<name> <main.adb> [TYPES <type>...] [SOURCE_DIRS <dir>...])
+# crom_ada_add_executable(<name> <main.adb> [TYPES <type>...] [SOURCE_DIRS <dir>...]
+#                         [WATCH_ALLOCATIONS])
 #
 # Builds the Ada program whose main procedure is in <main.adb>, with the sources next to
 # it and those in SOURCE_DIRS, and with the Ada packages of the given ROS 2 message types
 # (and of every type they contain). The program is left in ${<name>_PROGRAM}.
+# WATCH_ALLOCATIONS links libcrom_watch ahead of the C library: the allocations of its
+# real-time steps are counted, said and shown by crom ps (Aud-4, D-139).
 #
 # The definitions are read from the installed message packages, so those must be found
 # (a <depend> on them in package.xml is enough).
 function(crom_ada_add_executable name main)
-  cmake_parse_arguments(ARG "" "" "TYPES;SOURCE_DIRS" ${ARGN})
+  cmake_parse_arguments(ARG "WATCH_ALLOCATIONS" "" "TYPES;SOURCE_DIRS" ${ARGN})
   if(NOT crom_ada_AVAILABLE)
     message(FATAL_ERROR "crom_ada_add_executable(${name}): CROM for Ada is not available; check crom_ada_AVAILABLE")
   endif()
@@ -111,10 +114,14 @@ function(crom_ada_add_executable name main)
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${project_file}.new" "${project_file}")
 
   get_filename_component(crom_prefix "${crom_DIR}/../../.." ABSOLUTE)
+  set(watch "")
+  if(ARG_WATCH_ALLOCATIONS)
+    set(watch "-Wl,--no-as-needed" "-lcrom_watch" "-Wl,--as-needed")
+  endif()
   add_custom_target(${name} ALL
     ${generate}
     COMMAND ${GPRBUILD_EXECUTABLE} -q -j0 -aP ${crom_ada_GPR_DIR} -P ${project_file}
-      -largs "-L${crom_prefix}/lib"
+      -largs "-L${crom_prefix}/lib" ${watch}
     COMMENT "gprbuild (${name})"
     VERBATIM)
   set(${name}_PROGRAM "${dir}/bin/${name}" PARENT_SCOPE)
