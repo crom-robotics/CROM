@@ -440,6 +440,26 @@ std::thread::scope(|threads| {
 fast_sequence.add(&controller, &mut scan, command)?.cycle("fast").hz(50.0);
 ```
 
+A stage also runs when a stage before it asks, with a trigger of the sequence:
+
+```rust
+let news = sequence.trigger("news");
+sequence.add(&sensors, &mut scan, |_, scan| {
+    if scan.updated() { news.raise()?; }      // only in the step of a stage that declared it
+    Ok(())
+})?.raises(&news);
+sequence.add(&localizer, ports, step)?.hz(50.0).on(&news).at_most(100.0);
+```
+
+Raised in a cycle, the stages after it with `on` run in that cycle, whatever their rate
+says, and their next cycle by the clock is a whole period later. `at_most(hz)` is the most
+often a stage runs: a trigger that comes sooner waits for the first cycle that is not, and
+several that wait are one. A stage that only runs or publishes raises nothing. `run` refuses
+what cannot work: `on` for a trigger no stage before raises, a trigger nobody raises or
+nobody listens to, `on` without a rate of its own, an `at_most` below its rate or above the
+sequence's. A [`Loop`] has triggers the same way (`loop.trigger("news")`). In `crom trace`
+a cycle run for a trigger is marked `triggered`, and a trigger that waited, `deferred`.
+
 A component can have other cycles besides its main ones, each with a name, its rate and its
 thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
 its main cycles take it through it, and the others follow (their step runs while the

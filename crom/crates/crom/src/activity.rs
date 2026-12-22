@@ -214,6 +214,7 @@ pub struct Loop<'a> {
     owner: Arc<Owner>,
     schedule: Schedule,
     stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
+    triggers: Vec<crate::Trigger>,
 }
 
 impl std::fmt::Debug for Loop<'_> {
@@ -226,7 +227,20 @@ impl<'a> Loop<'a> {
     /// A loop called `name` (what errors say) with the rate, deadline and real time of
     /// `schedule`.
     pub fn new(name: &str, schedule: Schedule) -> Self {
-        Loop { owner: Owner::new(name, Described::Loop(name.to_string())), schedule, stages: Vec::new() }
+        Loop {
+            owner: Owner::new(name, Described::Loop(name.to_string())),
+            schedule,
+            stages: Vec::new(),
+            triggers: Vec::new(),
+        }
+    }
+
+    /// A trigger of this loop, as [`Sequence::trigger`]: a stage raises it in its step and
+    /// the stages after it that listen to it run in that same cycle.
+    pub fn trigger(&mut self, name: &str) -> crate::Trigger {
+        let trigger = crate::Trigger::new(name);
+        self.triggers.push(trigger.clone());
+        trigger
     }
 
     /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
@@ -247,10 +261,10 @@ impl<'a> Loop<'a> {
     /// Runs it in this thread until it is told to stop, as [`Sequence::run`] does, with
     /// what it was given as its own.
     pub fn run_alone(self) -> Result<SequenceReport, Error> {
-        let Loop { owner, schedule, stages } = self;
+        let Loop { owner, schedule, stages, triggers } = self;
         let _running = Running::enter(&owner);
         // Alone, a loop is a sequence: it belongs to no run.
-        Sequence::from_loop(stages).run_until(schedule, None, None)
+        Sequence::from_loop(stages, triggers).run_until(schedule, None, None)
     }
 
     /// Adds a component at the end of the loop, as [`Sequence::add`] does.
@@ -447,12 +461,12 @@ pub fn drive(
         let loop_threads: Vec<_> = loops
             .into_iter()
             .map(|each| {
-                let Loop { owner, schedule, stages } = each;
+                let Loop { owner, schedule, stages, triggers } = each;
                 let together = together.clone();
                 threads.spawn(move || {
                     let _running = Running::enter(&owner);
                     // The signals are for the thread that drives the run.
-                    let result = Sequence::from_loop(stages).run_until(
+                    let result = Sequence::from_loop(stages, triggers).run_until(
                         schedule.handle_signals(false),
                         Some(&together),
                         Some(&crate::run::Looped {

@@ -116,6 +116,7 @@ pub mod sweep;
 pub mod tf;
 mod throttle;
 mod time;
+mod trigger;
 pub mod users;
 pub mod validity;
 mod watch;
@@ -171,6 +172,7 @@ pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, Shar
 pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
 pub use throttle::Throttle;
 pub use time::{ns_from_msg, ns_to_msg, Duration, Time};
+pub use trigger::Trigger;
 pub use watch::{Stuck, STUCK_EXIT};
 
 /// Describes an installed message type as JSON, without a component: fields, constants

@@ -665,6 +665,17 @@ component keeps its own contracts, counters and traces. A component of a sequenc
 a rate of its own (thirty times per second in a sequence at fifty), kept without drift and
 shown as such, and can have code for the transitions of its life cycle.
 
+A component of a sequence can also run because another one asks, besides its rate: a
+*trigger* of the sequence, which a stage raises in its step (a new reading arrived) and
+which makes the stages after it that listen to it run in that same cycle, in their order.
+Nothing else raises it: a stage that merely runs or publishes triggers nobody. A stage
+says how often at most it runs for triggers; one that comes too soon waits for the first
+cycle that is not, so a fast sensor never drags the whole sequence to its rate. A cycle
+run for a trigger puts the next one by the clock a whole period away. What cannot work is
+said before anything runs (a stage that listens to what nobody before it raises, a trigger
+nobody raises), and `crom trace` marks each cycle run for a trigger (`triggered`) and each
+trigger that had to wait (`deferred`).
+
 Several components of a process can share one life cycle: one of them is taken through it
 and runs the code for its transitions, and the others follow. A system made of components
 is then configured, activated and shut down as one. Each member can have its own code for the

@@ -1038,6 +1038,18 @@ pub struct Cycle {
     // of its sequence are counted in (and which time that is).
     pace: Option<(i64, u64)>,
     within: Option<(i64, u64)>,
+    // A stage and the triggers of its sequence (D-144): those it may raise in its step, those
+    // that make it run besides its own rate, the least time between two of its cycles, a
+    // trigger that came too soon and waits, and when it last ran (as `pace`).
+    raises: Vec<crate::Trigger>,
+    on: Vec<crate::Trigger>,
+    least_gap: Option<Duration>,
+    pending: bool,
+    last_turn: Option<(i64, u64)>,
+    // Whether the cycle that begins runs for a trigger, and the names of its marks in the
+    // trace, once found.
+    triggered: bool,
+    trigger_marks: Option<(u32, u32)>,
     // What these cycles are called in what is said about them.
     label: String,
     // What the schedule of the system says of them (D-49 (2)): their place in an order, or
@@ -1230,6 +1242,13 @@ impl Cycle {
             held_name: None,
             pace: None,
             within: None,
+            raises: Vec::new(),
+            on: Vec::new(),
+            least_gap: None,
+            pending: false,
+            last_turn: None,
+            triggered: false,
+            trigger_marks: None,
             label: String::new(),
             faults: None,
             teller: Teller::default(),
@@ -1734,8 +1753,10 @@ impl Cycle {
             if self.state != State::Active {
                 if self.driven {
                     // A stage that is not active sits this cycle out, and owes nothing
-                    // when it comes back.
+                    // when it comes back: no cycle of its own, no trigger that waited.
                     self.pace = None;
+                    self.pending = false;
+                    self.last_turn = None;
                     return Ok(Begin::Rest);
                 }
                 // Nothing runs; requests are looked at often, and the schedule starts
@@ -1757,7 +1778,7 @@ impl Cycle {
             }
             // A stage with a rate of its own only runs in the cycles of its sequence
             // that are its own.
-            if self.driven && !self.due() {
+            if self.driven && !self.turn() {
                 return Ok(Begin::Rest);
             }
             // A simulator or a recording drives the clock: the cycles are its instants,
@@ -2360,6 +2381,86 @@ impl Cycle {
         }
     }
 
+    // Whether this stage runs in this cycle of its sequence: because its rate says so, or
+    // because a trigger it listens to was raised by a stage before it (D-144). A trigger that
+    // comes sooner than `least_gap` after its last cycle waits for the first cycle that is
+    // not; a cycle run for a trigger moves its next one by the clock a whole period away.
+    fn turn(&mut self) -> bool {
+        self.triggered = false;
+        if self.on.is_empty() {
+            return self.due();
+        }
+        // Without a rate of its own it runs in every cycle: nothing to add (refused at the
+        // start of the run, so this is a stage whose rate is that of its sequence).
+        let Some((nominal, time)) = self.within else { return true };
+        let waited = std::mem::take(&mut self.pending);
+        let asked = waited || self.on.iter().any(crate::Trigger::raised);
+        // By the clock first: its instants are where they were.
+        if self.due() {
+            self.last_turn = Some((nominal, time));
+            return true;
+        }
+        if !asked {
+            return false;
+        }
+        if let (Some(gap), Some((last, counted_in))) = (self.least_gap, self.last_turn) {
+            let gap = crom_shm::signed_ns_of(gap);
+            if counted_in == time && nominal >= last && nominal - last < gap {
+                self.pending = true;
+                if !waited {
+                    self.mark_trigger(false);
+                }
+                return false;
+            }
+        }
+        let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
+        self.pace = Some((nominal.saturating_add(period), time));
+        self.last_turn = Some((nominal, time));
+        self.triggered = true;
+        self.mark_trigger(true);
+        true
+    }
+
+    // In the trace of the stage: a cycle that runs for a trigger (`triggered`), or a trigger
+    // that has to wait (`deferred`). `crom trace stats` counts them.
+    fn mark_trigger(&mut self, ran: bool) {
+        let Some(trace) = &self.trace else { return };
+        let (triggered, deferred) =
+            *self.trigger_marks.get_or_insert_with(|| (trace.name_id("triggered"), trace.name_id("deferred")));
+        let now = crom_shm::monotonic_now_ns();
+        trace.record(if ran { triggered } else { deferred }, now, now, 0);
+    }
+
+    /// The triggers this stage may raise in its step. For the bindings to other languages,
+    /// which make the cycle of a stage themselves: see [`StageSetup::raises`].
+    #[doc(hidden)]
+    pub fn raises(&mut self, trigger: &crate::Trigger) {
+        if !self.raises.iter().any(|t| t.same(trigger)) {
+            self.raises.push(trigger.clone());
+        }
+    }
+
+    /// A trigger that makes this stage run. See [`StageSetup::on`].
+    #[doc(hidden)]
+    pub fn on(&mut self, trigger: &crate::Trigger) {
+        if !self.on.iter().any(|t| t.same(trigger)) {
+            self.on.push(trigger.clone());
+        }
+    }
+
+    /// The least time between two cycles of this stage. See [`StageSetup::at_most`].
+    #[doc(hidden)]
+    pub fn at_most_every(&mut self, gap: Duration) {
+        self.least_gap = Some(gap);
+    }
+
+    // Its step begins (`true`) or ends: the triggers it declared can be raised meanwhile.
+    fn open_triggers(&self, open: bool) {
+        for trigger in &self.raises {
+            trigger.open(open);
+        }
+    }
+
     // Whether this cycle of the sequence is one of this stage. Its cycles are fixed
     // instants one period of its own apart, each run in the first cycle of the sequence
     // at or after it: no drift, whatever the two rates are.
@@ -2750,7 +2851,9 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                         stop: Cell::new(false),
                         trace: self.cycle.trace.as_ref(),
                     };
+                    self.cycle.open_triggers(true);
                     let result = (self.on_event)(Event::Step(&ctx), &mut self.ports);
+                    self.cycle.open_triggers(false);
                     let stop = ctx.stop.get();
                     self.cycle.end(&mut self.ports);
                     return result.map(|()| stop);
@@ -2793,6 +2896,9 @@ pub struct StageSetup {
     period: Option<Result<Duration, f64>>,
     deadline: Option<Duration>,
     start: Option<State>,
+    raises: Vec<crate::Trigger>,
+    on: Vec<crate::Trigger>,
+    at_most: Option<Result<Duration, f64>>,
 }
 
 impl StageSetup {
@@ -2829,6 +2935,31 @@ impl StageSetup {
         self.start = Some(state);
         self
     }
+
+    /// The step of this component may raise `trigger` ([`crate::Trigger::raise`]), for the
+    /// stages after it that listen to it.
+    pub fn raises(&mut self, trigger: &crate::Trigger) -> &mut Self {
+        self.raises.push(trigger.clone());
+        self
+    }
+
+    /// The component also runs in the cycles of the sequence in which a stage before it
+    /// raised `trigger`, besides those of its own rate ([`StageSetup::hz`]). A cycle run
+    /// for a trigger puts the next one by the clock a whole period away. Several triggers
+    /// can be given.
+    pub fn on(&mut self, trigger: &crate::Trigger) -> &mut Self {
+        self.on.push(trigger.clone());
+        self
+    }
+
+    /// With triggers, the component runs at most `hz` times per second: a trigger that
+    /// comes sooner than that after its last cycle waits for the first cycle of the
+    /// sequence that is not, and several that wait are one. Not less often than its own
+    /// rate nor more often than the sequence; [`Sequence::run`] says so.
+    pub fn at_most(&mut self, hz: f64) -> &mut Self {
+        self.at_most = Some(period_of_hz(hz).map_err(|_| hz));
+        self
+    }
 }
 
 type MakeStage<'a> = Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
@@ -2860,6 +2991,7 @@ pub(crate) type MakeSendStage<'a> =
 #[derive(Default)]
 pub struct Sequence<'a> {
     stages: Vec<(String, StageSetup, MakeStage<'a>)>,
+    triggers: Vec<crate::Trigger>,
 }
 
 impl std::fmt::Debug for Sequence<'_> {
@@ -2902,10 +3034,23 @@ where
         let schedule = schedule
             .for_stage(period, setup.deadline, setup.start, managed)
             .map_err(|reason| Error::Cycle { name: label.clone(), reason })?;
-        let cycle = match &setup.cycle {
+        let mut cycle = match &setup.cycle {
             Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
             None => Cycle::for_component(component, schedule)?,
         };
+        for trigger in &setup.raises {
+            cycle.raises(trigger);
+        }
+        for trigger in &setup.on {
+            cycle.on(trigger);
+        }
+        match setup.at_most {
+            None => {}
+            Some(Ok(gap)) => cycle.at_most_every(gap),
+            Some(Err(asked)) => {
+                return Err(Error::Cycle { name: label.clone(), reason: format!("{asked} is not a rate for at_most") })
+            }
+        }
         Ok(Box::new(StageOf { cycle, ports, on_event }))
     }
 }
@@ -2913,7 +3058,17 @@ where
 impl<'a> Sequence<'a> {
     /// A sequence with nothing in it yet.
     pub fn new() -> Self {
-        Sequence { stages: Vec::new() }
+        Sequence { stages: Vec::new(), triggers: Vec::new() }
+    }
+
+    /// A trigger of this sequence, called `name` in what is said about it: a stage raises
+    /// it in its step ([`StageSetup::raises`]) and the stages after it that listen to it
+    /// ([`StageSetup::on`]) run in that same cycle, whatever their rate. See
+    /// [`crate::Trigger`].
+    pub fn trigger(&mut self, name: &str) -> crate::Trigger {
+        let trigger = crate::Trigger::new(name);
+        self.triggers.push(trigger.clone());
+        trigger
     }
 
     /// Adds a component at the end of the sequence, with its ports and its step, as in
@@ -2984,7 +3139,10 @@ impl<'a> Sequence<'a> {
     }
 
     // A sequence of what a loop made in the thread that owns it.
-    pub(crate) fn from_loop(stages: Vec<(String, StageSetup, MakeSendStage<'a>)>) -> Self {
+    pub(crate) fn from_loop(
+        stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
+        triggers: Vec<crate::Trigger>,
+    ) -> Self {
         let stages = stages
             .into_iter()
             .map(|(name, setup, make)| {
@@ -2993,7 +3151,7 @@ impl<'a> Sequence<'a> {
                 (name, setup, make)
             })
             .collect();
-        Sequence { stages }
+        Sequence { stages, triggers }
     }
 
     /// How many components it has.
@@ -3028,6 +3186,8 @@ impl<'a> Sequence<'a> {
             let name = crom_core::names::Activity::name(&name, setup.cycle.as_deref());
             stages.push((name, make(schedule, &setup)?));
         }
+        check_triggers(&self.triggers, &stages, schedule.period)?;
+        let triggers = self.triggers;
         let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;
         if let Some(together) = together {
             whole.end_with(together);
@@ -3057,6 +3217,10 @@ impl<'a> Sequence<'a> {
         loop {
             match whole.begin(&mut StagePorts(&mut stages))? {
                 Begin::Step(_) => {
+                    // What was raised in the cycle before is not raised in this one.
+                    for trigger in &triggers {
+                        trigger.lower();
+                    }
                     let mut stop = false;
                     for (_, stage) in &mut stages {
                         stop |= stage.run_once(&whole)?;
@@ -3251,6 +3415,65 @@ impl Cycle {
     pub(crate) fn domain(&self) -> Option<&crom_core::domain::Domain> {
         self.audit.as_ref()
     }
+}
+
+// What cannot work with the triggers of a sequence is said before anything runs (D-144).
+fn check_triggers(
+    triggers: &[crate::Trigger],
+    stages: &[(String, Box<dyn Stage + '_>)],
+    period: Duration,
+) -> Result<(), Error> {
+    let wrong = |name: &str, reason: String| Err(Error::Cycle { name: name.to_string(), reason });
+    let own = |trigger: &crate::Trigger| triggers.iter().any(|t| t.same(trigger));
+    let mut raised_so_far: Vec<&crate::Trigger> = Vec::new();
+    let mut listened: Vec<&crate::Trigger> = Vec::new();
+    for (name, stage) in stages {
+        let cycle = stage.cycle();
+        for trigger in cycle.raises.iter().chain(&cycle.on) {
+            if !own(trigger) {
+                return wrong(name, format!("the trigger '{}' is not of this sequence", trigger.name()));
+            }
+        }
+        for trigger in &cycle.on {
+            if !raised_so_far.iter().any(|t| t.same(trigger)) {
+                return wrong(
+                    name,
+                    format!("it runs on the trigger '{}', which no stage before it raises", trigger.name()),
+                );
+            }
+            listened.push(trigger);
+        }
+        if !cycle.on.is_empty() && cycle.schedule.period == period {
+            return wrong(
+                name,
+                "it runs on a trigger but has no rate of its own: it already runs in every cycle".to_string(),
+            );
+        }
+        if let Some(gap) = cycle.least_gap {
+            if cycle.on.is_empty() {
+                return wrong(name, "at_most without a trigger to run on".to_string());
+            }
+            if gap > cycle.schedule.period {
+                return wrong(
+                    name,
+                    format!("at_most is less often than its own rate ({gap:?} against {:?})", cycle.schedule.period),
+                );
+            }
+            if gap < period {
+                return wrong(name, format!("at_most is more often than its sequence ({gap:?} against {period:?})"));
+            }
+        }
+        raised_so_far.extend(cycle.raises.iter());
+    }
+    for trigger in triggers {
+        if !raised_so_far.iter().any(|t| t.same(trigger)) {
+            return wrong(trigger.name(), "a trigger no stage raises".to_string());
+        }
+        if !listened.iter().any(|t| t.same(trigger)) {
+            return wrong(trigger.name(), "a trigger no stage runs on".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// A sequence that is a loop of a run: its name and, to trace it as a whole, the domain
