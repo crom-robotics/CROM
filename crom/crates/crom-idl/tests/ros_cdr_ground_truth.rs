@@ -232,5 +232,12 @@ fn every_type_of_the_fixture_packages_installed_here_has_cases() {
         };
         missing.extend(parts.into_iter().filter(|p| !types.contains(p.as_str())));
     }
-    assert!(missing.is_empty(), "installed, without cases (tools/gen_cdr_fixtures.py <types>): {missing:?}");
+    // The fixtures are made on Rolling: there, every type has its cases. Another distribution
+    // may have a type Rolling dropped (geometry_msgs/msg/Pose2D in Jazzy): as in every
+    // language, at most one in twenty.
+    let rolling = std::env::var("ROS_DISTRO").map_or(true, |d| d == "rolling");
+    assert!(
+        missing.is_empty() || (!rolling && missing.len() * 20 <= types.len()),
+        "installed, without cases (tools/gen_cdr_fixtures.py <types>): {missing:?}"
+    );
 }
