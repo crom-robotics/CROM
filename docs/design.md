@@ -9754,8 +9754,18 @@ its traces. Then the docs and the website.
 `usage()` in C++, Python, TypeScript (also in the looking worker) and Ada, `UsageAnswer` in
 `@crom/types`, `usage_watch` in five languages. The CPU of a process has the grain of the
 kernel's clock (10 ms in each second: 1 % of a core). Measured on the laptop with four cycles
-running: 1.4 ms of CPU a look, 0.14 % of a core at one look a second (the Raspberry Pi comes
-with U2). U2 done: each daemon answers `@crom/<domain>/usage/<session>` with the reading of its
+running: 1.4 ms of CPU a look, 0.14 % of a core at one look a second. On the Raspberry Pi 4 of
+the iCreate3 with EasyNav (3 processes, 18 cycles, 400 slots, 820 files in the domain): a look
+first cost about 120 ms, because it took the whole picture of the domain, opening and mapping
+every slot. Usage reads lightly now: a `usage::Reader` (one in a watch, one in each daemon)
+keeps the status pages mapped (`crom_shm::StatusPages`), reads the control files and lists a
+directory only when it changed (or changed within a second: the grain of its time), looks for
+each process once per look, and counts the shared memory at most every `SHM_EVERY` (10 s; a
+walk stats every file, 25 ms there). Measured there, steady (the difference of two runs): 120,
+13, 6.9 and then **5.5 ms of CPU a look**, 0.55 % of a core at one look a second, by `crom
+usage` on the robot itself; a daemon that answers another machine does a part of that (the
+reading and its text). Found on the way: `crom ps`, `crom top`, `crom graph` and the live views
+of Crom Manager still take the whole picture each look (about 100 ms there). U2 done: each daemon answers `@crom/<domain>/usage/<session>` with the reading of its
 machine, taken when asked (`usage::encode`, a line per thing, the cycles as `Picture` writes
 them, now with their processor); the mailbox request `usage` gathers them as `pictures` does
 (one function, `gather`, for both) with the machines that did not answer as `silent`;

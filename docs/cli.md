@@ -204,7 +204,8 @@ challenger (this machine)
 ```
 
 Everything is read, never estimated: the machine from `/proc` and `/sys`, the cycles from
-their status pages in shared memory (the components do not notice). Rates are between two
+their status pages in shared memory (the components do not notice). The shared memory of the
+domain is counted at most every 10 s (it stats every file of the domain). Rates are between two
 looks, so the first comes a period after it starts; what cannot be read is said as `?`.
 Switches are those a process did not ask for; faults, those that read from disk. The process
 CPU is in cores (100 % is one core busy the whole time). Step and lateness are of the last
