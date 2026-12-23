@@ -3,10 +3,13 @@
 Crom Manager is the console of CROM in a browser. It is off until you start it, runs on your
 own computer, and is reached only from it.
 
-Today it shows the system of this machine's CROM domain as `crom ps`, `crom top` and
-`crom graph` see it (an overview, the graph, the components and the topics), and points
-the ports of running components elsewhere, checked first. Life cycles, parameters, timings
-and deployments come in the next versions.
+It shows the system of a CROM domain as `crom ps`, `crom top` and `crom graph` see it (an
+overview, its machines, the graph, the components and the topics), points the ports of running
+components elsewhere (checked first, also by dragging a connection on the graph), takes a
+component through its life cycle, changes its parameters and the mode of the system, records
+traces, reads the audit trail and the black box, and deploys a system file with `crom deploy`.
+Everything it does goes through CROM itself: it judges nothing on its own, and every change it
+makes is in the audit trail with the user it was made for.
 
 ## Start, look, stop
 
@@ -168,7 +171,12 @@ choose the machines (their order is the order of the deploy), **Check the machin
 plan says what happens: one machine after another, the first alone first, and none after one
 that fails. Typing the name of the system confirms it. Each machine then goes through the
 steps of `crom deploy` (it checks, builds, signs and starts its release, and goes back by
-itself if it does not come up), shown as they go, with what it said. **Rollback…** goes back
+itself if it does not come up), shown as they go, with what it said. A long step has a bar:
+how many packages, bytes or processes of how many (a percentage only when `crom deploy` knows
+the total), what it is at, and how long the step and the whole deploy have taken. A step may
+count two things one after the other (bytes sent, then packages installed): the bar starts
+again for the second. When the tool below has said nothing for 20 s, the page says so: it
+may be working on a long piece, or stuck. **Rollback…** goes back
 to the good release before on one machine, after a confirmation, and **Logs** shows what its
 processes said lately. One deploy or rollback at a time.
 
