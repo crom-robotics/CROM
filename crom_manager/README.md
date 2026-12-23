@@ -14,6 +14,10 @@ npm run coverage    # tests, 90 % floor
 npm run build       # web/dist, which is kept in the repository
 ```
 
+The shapes of what `crom` answers come from `crom_ts/types/src/answers.ts`, and those of the
+API from `server/src/protocol.ts`: the pages import both as types only, so nothing of them
+is bundled.
+
 Commit `web/dist` together with the change. The buildfarm never runs npm. CI rebuilds
 `dist` from the lockfile and fails if it differs.
 

@@ -14,11 +14,16 @@
 
 // The frame of every page: the bar on top, the sections on the side, the page in the middle.
 
-import type { Connection } from './api';
-import { useManager } from './api';
+import { useState } from 'react';
+import { Components } from './Components';
+import type { Connection, Live } from './live';
+import { useLive } from './live';
 import { Overview } from './Overview';
 import type { Choice } from './theme';
 import { useTheme } from './theme';
+import { Topics } from './Topics';
+import { timeOfDay } from './units';
+import { TITLES, useView, VIEWS } from './view';
 
 const CONNECTION: Record<Connection, string> = {
   connecting: 'Connecting',
@@ -34,27 +39,48 @@ const THEME: Record<Choice, string> = {
 
 export function App() {
   const { choice, theme, cycle } = useTheme();
-  const { connection, info } = useManager();
+  const live = useLive();
+  const view = useView();
+  // Paused: what is shown stays as it was; the connection goes on underneath.
+  const [frozen, setFrozen] = useState<{ at: number; live: Live } | null>(null);
+  const shown = frozen?.live ?? live;
   return (
     <div className="shell">
       <header className="top">
         <img className="brand-icon" src={theme === 'dark' ? '/static/crom_icon_dark.png' : '/static/crom_icon.png'} alt="" />
         <span className="brand">Crom Manager</span>
-        <span className={`connection ${connection}`} role="status" aria-live="polite">
+        <span className={`connection ${live.connection}`} role="status" aria-live="polite">
           <span className="dot" aria-hidden="true" />
-          {CONNECTION[connection]}
+          {CONNECTION[live.connection]}
         </span>
+        <button
+          type="button"
+          className={`pause${frozen ? ' on' : ''}`}
+          aria-pressed={frozen !== null}
+          onClick={() => setFrozen(frozen ? null : { at: Date.now(), live })}
+        >
+          {frozen ? 'Resume' : 'Pause'}
+        </button>
         <button type="button" className="theme" onClick={cycle} title={THEME[choice]} aria-label={THEME[choice]}>
           {choice === 'auto' ? '◐' : choice === 'light' ? '☀' : '☾'}
         </button>
       </header>
       <nav className="side" aria-label="Sections">
-        <a className="current" href="#overview" aria-current="page">
-          Overview
-        </a>
+        {VIEWS.map((v) => (
+          <a key={v} className={v === view ? 'current' : undefined} href={`#${v}`} aria-current={v === view ? 'page' : undefined}>
+            {TITLES[v]}
+          </a>
+        ))}
       </nav>
       <main className="page">
-        <Overview connection={connection} info={info} />
+        {frozen && (
+          <p className="paused" role="note">
+            Paused at {timeOfDay(frozen.at)}: what is shown does not change until you resume.
+          </p>
+        )}
+        {view === 'overview' && <Overview live={shown} connection={live.connection} />}
+        {view === 'components' && <Components sample={shown.ps} />}
+        {view === 'topics' && <Topics sample={shown.top} />}
       </main>
     </div>
   );

@@ -54,9 +54,14 @@ declare module 'node:crypto' {
   export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
 }
 declare module 'node:child_process' {
+  export interface Readable {
+    on(event: 'data', f: (chunk: Uint8Array) => void): this;
+  }
   export interface ChildProcess {
     pid?: number;
     exitCode: number | null;
+    stdout: Readable | null;
+    stderr: Readable | null;
     unref(): void;
     kill(signal?: string): boolean;
     on(event: 'exit', f: (code: number | null, signal: string | null) => void): this;
@@ -70,6 +75,12 @@ declare module 'node:child_process' {
       stdio?: (string | number)[];
       env?: Record<string, string | undefined>;
     },
+  ): ChildProcess;
+  export function execFile(
+    command: string,
+    args: string[],
+    options: { timeout?: number; maxBuffer?: number; env?: Record<string, string | undefined>; killSignal?: string },
+    callback: (error: (Error & { code?: string | number; killed?: boolean }) | null, stdout: string, stderr: string) => void,
   ): ChildProcess;
 }
 declare module 'node:net' {
@@ -87,10 +98,13 @@ declare module 'node:http' {
     on(event: 'end' | 'close', f: () => void): this;
     on(event: 'error', f: (error: Error) => void): this;
     resume(): void;
+    pause(): void;
+    destroy(): void;
   }
   export interface ServerResponse {
     statusCode: number;
     headersSent: boolean;
+    writableLength: number;
     setHeader(name: string, value: string | number | string[]): this;
     writeHead(status: number, headers?: Record<string, string | number | string[]>): this;
     write(chunk: string | Uint8Array): boolean;

@@ -33,7 +33,7 @@ export default defineConfig({
     globals: true,
     coverage: {
       include: ['src/**'],
-      exclude: ['src/main.tsx'],
+      exclude: ['src/main.tsx', 'src/test/**'],
       thresholds: { lines: 90, functions: 90, branches: 90, statements: 90 },
     },
   },

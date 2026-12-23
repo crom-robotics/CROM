@@ -18,6 +18,8 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import assert = require('node:assert/strict');
+import type { Runner } from '../server/src/watch';
 
 /** A directory of the test's own, removed at the end. */
 export function scratch(name: string): { dir: string; done: () => void } {
@@ -72,3 +74,57 @@ export function events(port: number, cookie: string, until: string): Promise<{ s
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export const PS = '{"version":1,"daemon":true,"nodes":[],"silent":[]}';
+export const TOP = '{"version":1,"daemon":true,"topics":[],"machines":[],"silent":[]}';
+
+/** A runner the test drives: what `ps` answers, and the `top` streams it started. */
+export class FakeRunner implements Runner {
+  ps: () => Promise<string> = async () => PS;
+  psCalls = 0;
+  psBusy = 0;
+  psMostBusy = 0;
+  streams: { args: string[]; at: number; line: (t: string) => void; ended: (w: string) => void; stopped: boolean }[] = [];
+  async once(args: string[]): Promise<string> {
+    assert.deepEqual(args, ['ps', '--json']);
+    this.psCalls++;
+    this.psBusy++;
+    this.psMostBusy = Math.max(this.psMostBusy, this.psBusy);
+    try {
+      return await this.ps();
+    } finally {
+      this.psBusy--;
+    }
+  }
+  stream(args: string[], line: (t: string) => void, ended: (w: string) => void) {
+    const st = { args, at: Date.now(), line, ended, stopped: false };
+    this.streams.push(st);
+    return { stop: () => void (st.stopped = true) };
+  }
+  get top() {
+    return this.streams[this.streams.length - 1] as FakeRunner['streams'][number];
+  }
+}
+
+
+/** An event stream kept open: what has arrived so far, until it is closed. */
+export function openEvents(port: number, cookie: string): Promise<{ text: () => string; pause: () => void; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/v1/events', headers: { Host: `127.0.0.1:${port}`, Cookie: cookie } }, (res) => {
+      res.on('data', (c) => (text += new TextDecoder().decode(c)));
+      resolve({ text: () => text, pause: () => res.pause(), close: () => req.destroy() });
+    });
+    req.on('error', (e) => (text ? undefined : reject(e)));
+    req.end();
+  });
+}
+
+/** Waits until the condition holds, or fails after the time. */
+export async function until(what: string, f: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!f()) {
+    if (Date.now() > end) throw new Error(`not within ${ms} ms: ${what}`);
+    await sleep(5);
+  }
+}

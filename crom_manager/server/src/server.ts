@@ -21,11 +21,15 @@ import type { AddressInfo } from 'node:net';
 import { cookie, cookieName, hostAllowed, originAllowed, same, secret, Sessions } from './auth';
 import { removeState, State, writeState } from './state';
 import type { Where } from './args';
+import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
+import { cromRunner, Runner, WatchOptions, Watcher } from './watch';
 
 /** The browsers kept informed at once; one more is refused. */
 export const MOST_CLIENTS = 16;
 /** A comment on the events every so often, so that a dead connection is noticed. */
 export const HEARTBEAT_MS = 15000;
+/** A page this far behind in reading misses looks (each one is whole: the next replaces it). */
+export const MOST_BEHIND_BYTES = 1024 * 1024;
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -58,16 +62,7 @@ export function version(dir = __dirname): string {
   }
 }
 
-/** What the server says of itself (never its token). */
-export interface ManagerInfo {
-  version: 1;
-  manager: string;
-  instance: string;
-  pid: number;
-  started_ms: number;
-  node: string;
-  domain: string | null;
-}
+export type { ManagerInfo } from './protocol';
 
 export interface Options extends Where {
   instance: string;
@@ -76,6 +71,9 @@ export interface Options extends Where {
   /** The pages as Vite builds them: index.html, assets/, and what public/ has. */
   webRoot: string;
   env?: Record<string, string | undefined>;
+  /** How the system is looked at (`crom` by default). */
+  runner?: Runner;
+  watch?: WatchOptions;
 }
 
 /** Listens on the port, or on a free one if it is taken and not strict; says the port. */
@@ -127,12 +125,16 @@ export class Manager {
   private readonly clients = new Set<http.ServerResponse>();
   private heartbeat: { unref(): void } | null = null;
   private stateWritten = false;
+  private readonly watcher: Watcher;
+  /** Looks not sent to a page that was behind in reading. */
+  dropped = 0;
   port = 0;
 
   constructor(private readonly options: Options) {
     this.server = http.createServer((req, res) => this.handle(req, res));
     // A failing connection is the client's: it never takes the server down.
     this.server.on('error', (e) => console.error(`crom manager: ${e.message}`));
+    this.watcher = new Watcher(options.runner ?? cromRunner(options.env ?? process.env), (sample) => this.broadcast(sample), options.watch);
   }
 
   /** Listens and writes its state: from then on `status` finds it. */
@@ -158,6 +160,7 @@ export class Manager {
   /** Stops listening, closes the browsers' connections and removes its state. */
   close(): Promise<void> {
     if (this.stateWritten) removeState(this.options.dir, this.options.instance);
+    this.watcher.stop();
     for (const c of this.clients) c.end();
     this.clients.clear();
     this.stopHeartbeat();
@@ -177,6 +180,24 @@ export class Manager {
       node: process.version,
       domain: (this.options.env ?? process.env)['CROM_DOMAIN'] ?? null,
     };
+  }
+
+  /** What the system looked like last, and whether it is being looked at. */
+  system(): SystemAnswer {
+    return { version: 1, watching: this.watcher.watching, ps: this.watcher.last('ps'), top: this.watcher.last('top') };
+  }
+
+  get watching(): boolean {
+    return this.watcher.watching;
+  }
+
+  // A look to every page; one far behind in reading skips it (the next one replaces it).
+  private broadcast(sample: Sample) {
+    const text = `event: sample\ndata: ${JSON.stringify(sample)}\n\n`;
+    for (const c of this.clients) {
+      if (c.writableLength > MOST_BEHIND_BYTES) this.dropped++;
+      else c.write(text);
+    }
   }
 
   get clientCount(): number {
@@ -237,6 +258,7 @@ export class Manager {
     }
     if (url.pathname === '/api/v1/manager') return this.json(res, 200, this.info());
     if (url.pathname === '/api/v1/events') return this.events(req, res);
+    if (url.pathname === '/api/v1/system') return this.json(res, 200, this.system());
     return this.refuse(res, 404, `${url.pathname}: not found`, api);
   }
 
@@ -264,11 +286,20 @@ export class Manager {
     }
     res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`retry: 2000\nevent: manager\ndata: ${JSON.stringify(this.info())}\n\n`);
+    // What is known already, at once; then each new look.
+    for (const command of ['ps', 'top'] as const) {
+      const last = this.watcher.last(command);
+      if (last) res.write(`event: sample\ndata: ${JSON.stringify(last)}\n\n`);
+    }
     this.clients.add(res);
     this.startHeartbeat();
+    this.watcher.start();
     req.on('close', () => {
       this.clients.delete(res);
-      if (this.clients.size === 0) this.stopHeartbeat();
+      if (this.clients.size === 0) {
+        this.stopHeartbeat();
+        this.watcher.stop();
+      }
     });
   }
 

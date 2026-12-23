@@ -19,7 +19,7 @@ import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { listen, Manager, MOST_CLIENTS, staticFile, version } from '../server/src/server';
 import { readState } from '../server/src/state';
-import { events, request, scratch, sleep } from './helpers';
+import { events, FakeRunner, openEvents, PS, request, scratch, sleep, TOP, until } from './helpers';
 
 const s = scratch('server');
 after(s.done);
@@ -35,10 +35,11 @@ fs.writeFileSync(path.join(web, 'icon.png'), 'png');
 fs.writeFileSync(path.join(web, 'blob.bin'), 'bin');
 fs.writeFileSync(path.join(s.dir, 'secret.txt'), 'TOP-SECRET-CONTENT');
 
-async function manager(name: string, env: Record<string, string> = {}): Promise<Manager> {
+// Never the real crom: a runner the test drives.
+async function manager(name: string, env: Record<string, string> = {}, runner = new FakeRunner(), periodMs = 20): Promise<Manager> {
   const dir = path.join(s.dir, name);
   fs.mkdirSync(dir);
-  const m = new Manager({ instance: ID, host: '127.0.0.1', port: 0, strict: true, dir, webRoot: web, env });
+  const m = new Manager({ instance: ID, host: '127.0.0.1', port: 0, strict: true, dir, webRoot: web, env, runner, watch: { periodMs } });
   await m.start();
   return m;
 }
@@ -260,4 +261,53 @@ test('the version: from version.json beside the server, or unknown', () => {
   assert.equal(version(dir), '1.2.3');
   fs.writeFileSync(path.join(dir, 'version.json'), '{"v":1}');
   assert.equal(version(dir), 'unknown');
+});
+
+test('the system is looked at only while a page listens; a new page gets what is known at once', async () => {
+  const r = new FakeRunner();
+  const m = await manager('watch', {}, r, 1000);
+  try {
+    const c = await login(m);
+    const idle = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
+    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null });
+    assert.equal(r.psCalls, 0, 'nothing looked at for nobody');
+    const page = await openEvents(m.port, c);
+    await until('a look of ps', () => page.text().includes('"command":"ps"'));
+    assert.equal(m.watching, true);
+    r.top.line(TOP);
+    await until('a look of top', () => page.text().includes('"command":"top"'));
+    const now = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
+    assert.equal(now.watching, true);
+    assert.equal(now.ps.answer.daemon, true);
+    assert.deepEqual(now.top.answer.topics, []);
+    // A second page: the looks already taken, right after who the server is.
+    const second = await events(m.port, c, '"command":"top"');
+    assert.match(second.text, /event: manager\n[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"ps"[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"top"/);
+    page.close();
+    await until('nobody left', () => m.clientCount === 0);
+    assert.equal(m.watching, false);
+    assert.equal(r.top.stopped, true);
+    const after = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
+    assert.equal(after.watching, false);
+    assert.ok(after.ps, 'the last looks are kept, with their time');
+  } finally {
+    await m.close();
+  }
+});
+
+test('a page far behind in reading misses looks; the others do not wait for it', async () => {
+  const r = new FakeRunner();
+  const big = PS.replace('"silent":[]', `"silent":[],"pad":"${'x'.repeat(512 * 1024)}"`);
+  r.ps = async () => big;
+  const m = await manager('behind', {}, r, 1);
+  try {
+    const c = await login(m);
+    const slow = await openEvents(m.port, c);
+    slow.pause();
+    await until('looks dropped for the slow page', () => m.dropped > 0, 10000);
+    slow.close();
+  } finally {
+    await m.close();
+  }
+  assert.equal(m.watching, false);
 });

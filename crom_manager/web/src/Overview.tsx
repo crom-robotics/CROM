@@ -12,38 +12,106 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Overview: for now, the Crom Manager itself. What is not known is said so, never made up.
+// Overview: the system at a glance, and what should be looked at. Only what crom says.
 
-import type { Connection, ManagerInfo } from './api';
-import { clock, duration } from './format';
+import type { Connection, Live, ManagerInfo } from './live';
+import { Known, Source } from './parts';
+import { attention, counts, psOf, topicCounts, topOf } from './system';
+import { bytes, clock, duration } from './units';
 
-function Row({ name, value }: { name: string; value: string | null }) {
+function Manager({ info, now }: { info: ManagerInfo | null; now: number }) {
   return (
-    <>
-      <dt>{name}</dt>
-      <dd className={value === null ? 'unknown' : undefined}>{value ?? 'not known'}</dd>
-    </>
+    <article className="card">
+      <h2>This Crom Manager</h2>
+      <dl className="facts">
+        <dt>Version</dt>
+        <dd><Known value={info?.manager} /></dd>
+        <dt>Running since</dt>
+        <dd><Known value={info} show={(i) => `${clock(i.started_ms)} (${duration(now - i.started_ms)})`} /></dd>
+        <dt>Process</dt>
+        <dd><Known value={info} show={(i) => `pid ${i.pid}, Node ${i.node}`} /></dd>
+        <dt>CROM domain</dt>
+        <dd><Known value={info?.domain} /></dd>
+      </dl>
+    </article>
   );
 }
 
-export function Overview({ connection, info, now = Date.now() }: { connection: Connection; info: ManagerInfo | null; now?: number }) {
+function Figure({ value, label, href }: { value: number | null; label: string; href?: string }) {
+  const body = (
+    <>
+      <span className="figure-value">
+        <Known value={value} />
+      </span>
+      <span className="figure-label">{label}</span>
+    </>
+  );
+  return href ? <a className="figure" href={href}>{body}</a> : <div className="figure">{body}</div>;
+}
+
+export function Overview({ live, connection, now = Date.now() }: { live: Live; connection: Connection; now?: number }) {
+  const ps = psOf(live.ps);
+  const top = topOf(live.top);
+  const c = ps ? counts(ps) : null;
+  const t = top ? topicCounts(top) : null;
+  const notes = attention(live.ps, live.top);
   return (
     <section aria-labelledby="overview-title">
       <h1 id="overview-title">Overview</h1>
-      <article className="card">
-        <h2>This Crom Manager</h2>
-        {connection === 'lost' && (
-          <p className="warning" role="alert">
-            The server does not answer: what follows is what it said last. Is it still running? <code>crom manager status</code>
+      {connection === 'lost' && (
+        <p className="warning" role="alert">
+          The server does not answer: what follows is what it said last. Is it still running? <code>crom manager status</code>
+        </p>
+      )}
+      <p className="sources">
+        <Source sample={live.ps} label="Components" /> · <Source sample={live.top} label="Topics" />
+      </p>
+      <div className="figures">
+        <Figure value={c?.local ?? null} label="CROM components here" href="#components" />
+        <Figure value={c?.ros2 ?? null} label="ROS 2 nodes" href="#components" />
+        <Figure value={c?.machines ?? null} label="on other machines" href="#components" />
+        <Figure value={t?.topics ?? null} label="topics here" href="#topics" />
+        <Figure value={t?.flowing ?? null} label="with data flowing" href="#topics" />
+      </div>
+      <div className="columns">
+        <article className="card">
+          <h2>Needs a look</h2>
+          {!ps && !top && !notes.length ? (
+            <p className="unknown">Nothing known yet.</p>
+          ) : notes.length === 0 ? (
+            <p>Nothing that crom ps and crom top report.</p>
+          ) : (
+            <ul className="notes">
+              {notes.map((n, i) => (
+                <li key={i} className={n.tone}>
+                  {n.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </article>
+        <article className="card">
+          <h2>CROM components by state</h2>
+          {c === null ? (
+            <p className="unknown">Not known.</p>
+          ) : c.states.length === 0 ? (
+            <p>No CROM component runs on this machine.</p>
+          ) : (
+            <dl className="facts">
+              {c.states.map(([state, n]) => (
+                <div key={state} className="fact">
+                  <dt>{state}</dt>
+                  <dd>{n}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <p className="small">
+            Shared memory of the topics: <Known value={t?.memory} show={bytes} />
           </p>
-        )}
-        <dl className="facts">
-          <Row name="Version" value={info?.manager ?? null} />
-          <Row name="Running since" value={info ? `${clock(info.started_ms)} (${duration(now - info.started_ms)})` : null} />
-          <Row name="Process" value={info ? `pid ${info.pid}, Node ${info.node}` : null} />
-          <Row name="CROM domain" value={info?.domain ?? null} />
-        </dl>
-      </article>
+        </article>
+      </div>
+      <Manager info={live.info} now={now} />
     </section>
   );
 }

@@ -45,7 +45,9 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/version.json "\"${crom_manager_VERSION}\"
 # The server, compiled with the compiler that crom_ts keeps; the pages beside it, as built.
 add_custom_command(
   OUTPUT ${OUT}/server/main.js
+  # @crom/types gives the shapes of the answers of crom (only types: nothing of it runs here).
   COMMAND ${NODE_EXECUTABLE} ${crom_ts_TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/server/tsconfig.json --outDir ${OUT}/server
+    --baseUrl ${crom_ts_NODE_MODULES}
   COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/version.json ${OUT}/server/version.json
   COMMAND ${CMAKE_COMMAND} -E rm -rf ${OUT}/web
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${DIST} ${OUT}/web
@@ -65,6 +67,7 @@ if(BUILD_TESTING)
   add_custom_command(
     OUTPUT ${TEST_OUT}/test/args.test.js
     COMMAND ${NODE_EXECUTABLE} ${crom_ts_TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/test/tsconfig.json --outDir ${TEST_OUT}
+      --baseUrl ${crom_ts_NODE_MODULES}
     DEPENDS ${TEST_SOURCES} ${SERVER_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/test/tsconfig.json
     COMMENT "crom_manager tests"
     VERBATIM)

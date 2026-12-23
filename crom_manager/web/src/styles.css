@@ -158,7 +158,6 @@ h2 {
 }
 
 .card {
-  max-width: 640px;
   padding: 1rem 1.25rem;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -190,6 +189,277 @@ h2 {
   padding: 0.5rem 0.75rem;
   border-left: 3px solid var(--warn);
   background: var(--accent-soft);
+}
+
+h3 {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.92rem;
+  color: var(--weak);
+}
+
+.card + .card,
+.columns + .card {
+  margin-top: 1rem;
+}
+
+.small {
+  color: var(--weak);
+  font-size: 0.9em;
+}
+
+.unknown {
+  color: var(--weak);
+  font-style: italic;
+}
+
+.facts .fact {
+  display: contents;
+}
+
+/* Where a look comes from, and when. */
+.sources {
+  margin: -0.5rem 0 1rem;
+  color: var(--weak);
+  font-size: 0.9em;
+}
+
+.source.bad,
+.notes .bad {
+  color: var(--bad);
+}
+
+/* The figures of the overview. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.figure {
+  display: flex;
+  flex-direction: column;
+  padding: 0.75rem 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+a.figure:hover,
+a.figure:focus-visible {
+  border-color: var(--accent);
+}
+
+.figure-value {
+  font-size: 1.6rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.figure-label {
+  color: var(--weak);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 1rem;
+}
+
+.notes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notes li {
+  padding: 0.35rem 0 0.35rem 0.75rem;
+  border-left: 3px solid var(--weak);
+  margin-bottom: 0.35rem;
+}
+
+.notes li.bad {
+  border-color: var(--bad);
+}
+
+.notes li.warn {
+  border-color: var(--warn);
+}
+
+/* A state: its colour, and always its word. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.state::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--weak);
+}
+
+.state.ok::before {
+  background: var(--ok);
+}
+
+.state.warn::before {
+  background: var(--warn);
+}
+
+.state.bad::before {
+  background: var(--bad);
+}
+
+.state.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.tag {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 0.8em;
+  color: var(--weak);
+}
+
+/* Filters and tables. */
+.filters {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.filters input,
+.filters select {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.filters input {
+  min-width: 240px;
+}
+
+.split {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.table-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  margin-bottom: 1rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+th,
+td {
+  padding: 0.4rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+th {
+  color: var(--weak);
+  font-weight: 600;
+  font-size: 0.85em;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+td.type {
+  color: var(--weak);
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover,
+tbody tr.chosen {
+  background: var(--accent-soft);
+}
+
+button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.link:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.inspector {
+  flex: 0 0 360px;
+  position: sticky;
+  top: 0;
+}
+
+.inspector h2 {
+  word-break: break-all;
+}
+
+/* Live or paused. */
+.pause {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pause.on {
+  border-color: var(--warn);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.paused {
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--warn);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 1000px) {
+  .columns,
+  .split {
+    display: block;
+  }
+
+  .inspector {
+    position: static;
+    margin-top: 1rem;
+  }
 }
 
 @media (max-width: 640px) {

@@ -3,9 +3,9 @@
 Crom Manager is the console of CROM in a browser. It is off until you start it, runs on your
 own computer, and is reached only from it.
 
-This first version starts, stops and secures the console, and shows the console itself. The
-views of the system (graph, components, timings, rewiring, deployments) are coming in the
-next versions.
+Today it shows the system of this machine's CROM domain as `crom ps` and `crom top` see it:
+an overview, the components and the topics. The graph, rewiring, life cycles, parameters,
+timings and deployments come in the next versions.
 
 ## Start, look, stop
 
@@ -46,6 +46,27 @@ and clean up. What the server writes goes to `manager.log`, next to that file.
   inside another site.
 - **Programs.** A program can use the token as `Authorization: Bearer <token>`.
 
+## What it shows
+
+The system is looked at only while a page is open. The console runs `crom ps --json` every
+second, and one `crom top --json` that reports every second. It shows what they say, and
+nothing worked out on top of it. Each view says when its look was taken, or why there is
+none (for example, `crom` was not found). A value that is not known is shown as a dash,
+never as zero. **Pause** freezes what is shown, while the connection goes on underneath;
+**Resume** follows the system again.
+
+| View | What it shows |
+|---|---|
+| **Overview** | How many CROM components run here, ROS 2 nodes, components on other machines, topics, topics with data flowing. **Needs a look**: components that are dead, stalled or held, with their cause; silent machines; topics that are read but that nobody writes; `cromd` not running; a look that failed. The CROM components by state, and the shared memory of the topics. |
+| **Components** | Every component and node with where it runs, its state, rate, last step, deadline, and late, held and skipped cycles. Filter by name or state, and by place. Click one to see all its figures, with their units: life cycle, real-time priority, longest step and start delay (observed: not a proven worst case), lock waits, allocations in steps, cause. |
+| **Topics** | Every topic on this machine with writers and readers (here + outside), rate, age, size, shared memory and the lag of its slowest reader; the topics of other machines below. Filter by name or type. |
+
+The colour of a state always comes with its word: `dead` and `stalled` in red, `held`,
+`unconfigured` and `inactive` in amber, `finalized` in grey, the rest in green.
+
+The cost, measured on a PC while a page is open: about 1.3 % of one CPU and 62 MB of
+memory. With no page open, it does nothing.
+
 ## Light and dark
 
 The console follows the system's theme. The button at the top right cycles through system,
@@ -56,14 +77,16 @@ light and dark, and the browser remembers the choice.
 | Request | Answer |
 |---|---|
 | `GET /api/v1/manager` | `{"version": 1, "manager", "instance", "pid", "started_ms", "node", "domain"}`: the server itself (never its token) |
-| `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then what changes. At most 16 pages at once |
+| `GET /api/v1/system` | `{"version": 1, "watching", "ps", "top"}`: the last look of each command (or `null`), and whether the system is being looked at |
+| `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top", "taken_ms", "answer", "error"}`, where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 Errors are `{"version": 1, "error": "<why>"}`, with the HTTP status.
 
 ## Packaging
 
-The package is `crom_manager`, and it needs Node 18 or later. The server uses nothing but
-Node itself. The pages are built with React and Vite from `crom_manager/web`
+The package is `crom_manager`, and it needs Node 18 or later. It runs the `crom` that ran it
+(`CROM_CLI`), or the one on the `PATH`. The server uses nothing but Node itself. The pages
+are built with React and Vite from `crom_manager/web`
 (`npm ci && npm run build`), and the result, `web/dist`, is kept in the repository: building
 the package never fetches anything. CI checks that `web/dist` is what the lockfile builds.
 The licences of the bundled packages are in `THIRD_PARTY_LICENSES.txt`, installed with the
