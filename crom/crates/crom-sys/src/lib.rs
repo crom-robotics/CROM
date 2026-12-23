@@ -2436,7 +2436,8 @@ fn tick_of(found: Begin) -> crom_tick_t {
             late_ns: nanos(t.late),
             time_reset: i32::from(t.time_reset),
             mode_changed: i32::from(t.mode_changed),
-            ..crom_tick_t::default()
+            deadline_misses: t.deadline_misses,
+            skipped: t.skipped,
         },
         Begin::Held(t) => crom_tick_t {
             kind: CROM_TICK_HELD,
@@ -2444,6 +2445,8 @@ fn tick_of(found: Begin) -> crom_tick_t {
             cycle: t.cycle,
             now_ns: t.now.nanoseconds(),
             late_ns: nanos(t.late),
+            deadline_misses: t.deadline_misses,
+            skipped: t.skipped,
             ..crom_tick_t::default()
         },
         Begin::Stop(stop) => quiet(CROM_TICK_STOP, stop_code(stop)),

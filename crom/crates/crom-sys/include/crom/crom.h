@@ -815,10 +815,8 @@ typedef struct crom_tick_t
    * computed for the mode before (a plan, a window of measures) is of another mode. Never
    * after a change that failed back to the same mode. 0 otherwise. */
   int32_t mode_changed;
-  /* (1.4) In a step the library calls (of an activity or a stage of a loop): cycles of its
-   * loop, or its own, that ended after their deadline since the run started, before this
-   * one; and those that never started because the ones before took too long. 0 in a cycle
-   * the caller drives with crom_cycle_begin(): its report says them. */
+  /* (1.4) Cycles that ended after their deadline since the run started, before this one; and
+   * those that never started because the ones before took too long. Of its loop, in a stage. */
   uint64_t deadline_misses;
   uint64_t skipped;
 } crom_tick_t;

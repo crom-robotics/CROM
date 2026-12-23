@@ -50,6 +50,11 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
         assert_eq!(unsafe { crom_bridge_trace(bridge, empty.as_ptr(), start, start) }, CROM_ERR_ARGUMENT);
         assert_eq!(unsafe { crom_bridge_trace(bridge, null(), start, start) }, CROM_ERR_ARGUMENT);
         assert_eq!(unsafe { crom_bridge_trace(null(), work.as_ptr(), start, start) }, CROM_ERR_ARGUMENT);
+        // What it is told of the cycles before: the third took three periods.
+        assert_eq!((tick.deadline_misses > 0, tick.skipped > 0), (n > 3, n > 3), "cycle {n}: {tick:?}");
+        if n == 3 {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
         assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
     }
     let traced = std::fs::read_dir(format!("{dir}/trace")).map(|d| d.count()).unwrap_or(0);

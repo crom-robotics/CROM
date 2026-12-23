@@ -772,8 +772,6 @@ fn span_of<'a>(trace: Option<&'a TraceWriter>, name: &str) -> SpanGuard<'a> {
 #[derive(Debug)]
 pub struct Ctx<'a> {
     tick: Tick,
-    // Cycles that ended late, and that never started, of the loop if it is a stage.
-    counts: (u64, u64),
     period: Duration,
     stop: Cell<bool>,
     trace: Option<&'a TraceWriter>,
@@ -828,13 +826,13 @@ impl Ctx<'_> {
     /// How many cycles ended after their deadline since the run started, before this one:
     /// of the loop or sequence, for the step of one of its stages (D-147).
     pub fn deadline_misses(&self) -> u64 {
-        self.counts.0
+        self.tick.deadline_misses
     }
 
     /// How many cycles never started because the ones before took too long, since the run
     /// started: of the loop or sequence, for the step of one of its stages.
     pub fn skipped(&self) -> u64 {
-        self.counts.1
+        self.tick.skipped
     }
 
     /// Whether the time of the domain started again since the step before (D-101): see
@@ -940,6 +938,11 @@ pub struct Tick {
     /// computed for the mode before (a plan, a window of measures) is of another mode.
     /// Never after a change that failed back to the same mode.
     pub mode_changed: bool,
+    /// Cycles that ended after their deadline since the run started, before this one; of the
+    /// whole sequence, in a stage.
+    pub deadline_misses: u64,
+    /// Cycles that never started because the ones before took too long, counted the same way.
+    pub skipped: u64,
 }
 
 /// What [`Cycle::begin`] found.
@@ -1945,6 +1948,8 @@ impl Cycle {
             late,
             time_reset,
             mode_changed,
+            deadline_misses: self.report.deadline_misses,
+            skipped: self.report.skipped,
         };
 
         // The picture of the inputs, and whether their contracts hold.
@@ -2375,6 +2380,8 @@ impl Cycle {
             late,
             time_reset: false,
             mode_changed: false,
+            deadline_misses: self.report.deadline_misses,
+            skipped: self.report.skipped,
         };
         self.report.held += 1;
         if let Some(trace) = &self.trace {
@@ -2448,7 +2455,13 @@ impl Cycle {
         // A rate of its own is kept on the time the cycles of the sequence are counted in.
         self.sequence = Some((whole.schedule.period, whole.nominal()));
         self.within = (self.schedule.period != whole.schedule.period).then(|| whole.nominal());
-        self.begin(ports)
+        // What its step is told of the cycles so far is of the whole sequence.
+        let told = |tick| Tick { deadline_misses: whole.report.deadline_misses, skipped: whole.report.skipped, ..tick };
+        Ok(match self.begin(ports)? {
+            Begin::Step(tick) => Begin::Step(told(tick)),
+            Begin::Held(tick) => Begin::Held(told(tick)),
+            other => other,
+        })
     }
 
     // The instant the cycle in progress was scheduled for, and which time it is counted
@@ -3015,7 +3028,6 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                 Begin::Step(tick) => {
                     let ctx = Ctx {
                         tick,
-                        counts: whole.counts(),
                         period: self.cycle.period(),
                         stop: Cell::new(false),
                         trace: self.cycle.trace.as_ref(),
@@ -3548,13 +3560,8 @@ impl<S: Source> Component<S> {
         loop {
             match cycle.begin(&mut ports)? {
                 Begin::Step(tick) => {
-                    let ctx = Ctx {
-                        tick,
-                        counts: cycle.counts(),
-                        period: schedule.period,
-                        stop: Cell::new(false),
-                        trace: cycle.trace.as_ref(),
-                    };
+                    let ctx =
+                        Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
                     let result = on_event(Event::Step(&ctx), &mut ports);
                     let stop = ctx.stop.get();
                     cycle.end(&mut ports);
@@ -3614,8 +3621,7 @@ impl Cycle {
         loop {
             match self.begin(ports)? {
                 Begin::Step(tick) => {
-                    let ctx =
-                        Ctx { tick, counts: self.counts(), period, stop: Cell::new(false), trace: self.trace.as_ref() };
+                    let ctx = Ctx { tick, period, stop: Cell::new(false), trace: self.trace.as_ref() };
                     let result = step(&ctx, ports);
                     let stop = ctx.stop.get();
                     self.end(ports);
@@ -3633,11 +3639,6 @@ impl Cycle {
     // Ends these cycles when `together` is set: the other activities of a run (D-87).
     pub(crate) fn end_with(&mut self, together: &Arc<std::sync::atomic::AtomicBool>) {
         self.together = Some(together.clone());
-    }
-
-    // Its cycles that ended late and those that never started.
-    pub(crate) fn counts(&self) -> (u64, u64) {
-        (self.report.deadline_misses, self.report.skipped)
     }
 
     // What these cycles are called in what is said about them.

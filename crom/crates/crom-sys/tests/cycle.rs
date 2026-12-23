@@ -344,9 +344,11 @@ fn stopping_deadlines_and_reports() {
             on_alloc: 0,
         },
     );
+    let mut told = Vec::new();
     for number in 1..=3u64 {
         let tick = begin(cycle, &[]);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, number));
+        told.push((tick.deadline_misses, tick.skipped));
         if number == 2 {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -358,6 +360,7 @@ fn stopping_deadlines_and_reports() {
     }
     let tick = begin(cycle, &[]);
     assert_eq!((tick.kind, tick.stop), (CROM_TICK_STOP, CROM_STOP_STEP));
+    assert_eq!(told, [(0, 0), (0, 0), (1, 1)], "the cycles late and skipped before each one");
     let r = report(cycle);
     // Cycle 2 ran 50 ms: its own deadline, the tick at 40 ms skipped, and cycle 3 late.
     assert_eq!((r.stop, r.steps, r.held, r.skipped), (CROM_STOP_STEP, 3, 0, 1), "{r:?}");
