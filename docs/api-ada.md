@@ -409,6 +409,25 @@ is `Crom.Argument_Error`. `At_Most` is the least time between two of its cycles:
 that comes sooner waits for the first cycle that is not. `Run` refuses what cannot work (a
 trigger nobody raises or nobody listens to).
 
+```ada
+Scans.Create (Fast, "scans", (To_Unbounded_String ("/scan"), To_Unbounded_String ("/imu")));
+Fast.Add (Perception, Scan_Ports, Perceiver'Access, On => (1 => Scans'Unchecked_Access), At_Most => 0.02);
+Fast.Add (Sensors, Sensor_Ports, Reader'Access, On_New_Data => True);   --  on its own inputs
+...   --  in the step of Perceiver:
+if Scans.Has_New ("/scan") then ...       --  or Has_New (1), Fired
+```
+
+A stage can also run **as soon as new data comes** (D-156), also between the cycles of its
+sequence, which wakes up for it: a trigger the core raises when a sample arrives on its
+topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
+that listen; the others wait for the clock, whose instants stay where they were. For data,
+`At_Most` bounds the runs for data, besides those of the clock (so it may be more often than
+the sequence); without it, as many runs for data as the sequence has cycles. In the step,
+`Fired` and `Has_New` say whether, and on which topic, there is data the stage has not had
+since its last run. The topics are watched without reading them: a watcher in the slot's
+table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
+`crom_examples` is a complete program.
+
 ### Configuring again without ending the run
 
 ```ada

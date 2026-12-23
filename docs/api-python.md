@@ -414,6 +414,28 @@ stage runs: a trigger that comes sooner waits for the first cycle that is not. W
 work is refused when the stage is added or when the loop runs. In `crom trace`, a cycle run
 for a trigger is marked `triggered` and a trigger that waited `deferred`.
 
+```python
+scans = fast.trigger_on('scans', ['/scan', '/imu'])  # a crom.DataTrigger, raised by the core
+
+def perceive(cycle):
+    if scans.has_new('/scan'):                       # or has_new(0), fired()
+        ...
+
+fast.add(perception, perceive, [scan], on=[scans], at_most=50.0)
+fast.add(sensors, read, [scan, imu], on_new_data=True)   # on its own inputs
+```
+
+A stage can also run **as soon as new data comes** (D-156), also between the cycles of its
+sequence, which wakes up for it: a trigger the core raises when a sample arrives on its
+topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
+that listen; the others wait for the clock, whose instants stay where they were. For data,
+`at_most` bounds the runs for data, besides those of the clock (so it may be more often than
+the sequence); without it, as many runs for data as the sequence has cycles. In the step,
+`fired` and `has_new` say whether, and on which topic, there is data the stage has not had
+since its last run. The topics are watched without reading them: a watcher in the slot's
+table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
+`crom_examples` is a complete program.
+
 A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work
 to be done a moment later by the thread that drives the life cycle, with no step in progress
 in any cycle of the component or of its group, and never waits: it can be asked in a step.

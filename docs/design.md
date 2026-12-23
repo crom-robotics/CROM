@@ -2861,8 +2861,14 @@ its 0 branches not covered (`tools/coverage_core.sh`).
 **Status.** Rust core done (2026-12-23): `crom_shm::Watcher`, `crom::data_watch`, data cycles
 in `Cycle`, the checks; tests of the core (`data_triggers`: a publication seen within 30 ms in
 a loop of 10 Hz whose clock keeps its place, two topics, at_most, `on_new_data` with a writer
-that comes later, what is refused) and of the watcher. Next: C 1.9 and the languages, the
-`on_data` example, EasyNav's sensors.
+that comes later, what is refused) and of the watcher. Then C 1.9 (`crom_loop_trigger_on`,
+`crom_trigger_fired`, `crom_trigger_has_new`, `crom_stage_t.on_new_data`; unsafe of crom-sys
+544 -> 550, approved), Python (`trigger_on`, `DataTrigger`, `on_new_data=`), C++
+(`trigger(name, topics)` gives a `TopicTrigger` without `raise()`, `Stage::on_new_data()`) and
+Ada (`Create (T, Q, Name, Topics)`, `Fired`, `Has_New`, `On_New_Data`), each with its tests,
+and the `on_data` example in Rust, C++, Python and Ada (a lidar out of step with a sequence of
+5 Hz, each scan seen within milliseconds). The core keeps 0 branches not covered (CE-122 is
+the one exception added). Next: EasyNav's sensors on the data of their inputs.
 
 ## 9. The life cycle
 
