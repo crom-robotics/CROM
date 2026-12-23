@@ -137,6 +137,8 @@ pub struct Reader {
     controls: (Option<std::time::SystemTime>, Vec<(u32, String)>),
     // The shared memory of the domain, with when it was counted.
     shm: Option<(u64, Option<u64>)>,
+    // The name of this machine, read once.
+    machine: String,
 }
 
 impl Reader {
@@ -153,6 +155,7 @@ impl Reader {
             pages: crom_shm::StatusPages::new(&domain.status_dir()),
             controls: (None, Vec::new()),
             shm: None,
+            machine: crate::remote::machine_label(None),
         }
     }
 
@@ -192,7 +195,7 @@ impl Reader {
                 bytes
             }
         };
-        let mut reading = read(&Seen::from_sets(processes, cycles), shm, &self.root);
+        let mut reading = read(&self.machine, &Seen::from_sets(processes, cycles), shm, &self.root);
         if let Some(g) = daemon.as_ref().filter(|g| !g.host.is_empty()) {
             reading.machine = g.host.clone();
         }
@@ -200,14 +203,14 @@ impl Reader {
     }
 }
 
-/// Reads this machine, whose CROM processes and cycles are `seen` and whose shared memory
-/// takes `shm` bytes; `root` is `/` but for tests.
-pub fn read(seen: &Seen, shm: Option<u64>, root: &Path) -> Reading {
+/// Reads this machine, named `machine`, whose CROM processes and cycles are `seen` and whose
+/// shared memory takes `shm` bytes; `root` is `/` but for tests.
+pub fn read(machine: &str, seen: &Seen, shm: Option<u64>, root: &Path) -> Reading {
     let text = |path: &str| std::fs::read_to_string(root.join(path)).ok();
     let (all, cores) = text("proc/stat").map(|t| stat(&t)).unwrap_or((None, Vec::new()));
     let meminfo = text("proc/meminfo").map(|t| meminfo(&t)).unwrap_or_default();
     Reading {
-        machine: crate::remote::machine_label(None),
+        machine: machine.to_string(),
         local: true,
         mono_ns: crom_shm::monotonic_now_ns(),
         cores,

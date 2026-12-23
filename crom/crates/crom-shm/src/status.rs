@@ -636,12 +636,13 @@ fn header(map: &Map) -> Option<(String, u32)> {
 /// consistent copy could be taken in [`READ_BUSY_FOR`] (its writer kept updating it).
 pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
     let Some(map) = map_status(path)? else { return Ok(None) };
-    Ok(info_of(&map))
+    Ok(info_of(&map, &mut |pid, start| proc::is_alive(pid, start)))
 }
 
 // What a mapped status page says now; `None` if it is not a complete one, or busy for too
 // long.
-fn info_of(map: &Map) -> Option<StatusInfo> {
+// `alive` says whether a process (pid and start) is still running.
+fn info_of(map: &Map, alive: &mut dyn FnMut(u32, u64) -> bool) -> Option<StatusInfo> {
     let (name, pid) = header(map)?;
     let word32 = |offset: usize| map.word32(offset).load(SeqCst);
     let word64 = |offset: usize| map.word64(offset).load(SeqCst);
@@ -669,7 +670,7 @@ fn info_of(map: &Map) -> Option<StatusInfo> {
         words = copy();
     }
     let words = words?;
-    let alive = proc::is_alive(pid, word64(OFF_START));
+    let alive = alive(pid, word64(OFF_START));
     let cause = read_text(&word64, TextField::CAUSE);
     let role = read_text(&word64, TextField::ROLE);
     let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
@@ -713,7 +714,10 @@ impl StatusPages {
             self.list();
             self.listed = changed;
         }
-        self.pages.iter().filter_map(|(_, map)| info_of(map)).collect()
+        // Each process is looked for once per look, however many pages it has.
+        let mut known: std::collections::BTreeMap<(u32, u64), bool> = std::collections::BTreeMap::new();
+        let mut alive = |pid: u32, start: u64| *known.entry((pid, start)).or_insert_with(|| proc::is_alive(pid, start));
+        self.pages.iter().filter_map(|(_, map)| info_of(map, &mut alive)).collect()
     }
 
     fn list(&mut self) {

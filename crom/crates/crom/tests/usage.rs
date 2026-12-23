@@ -162,11 +162,11 @@ fn a_machine_read_from_kept_files() {
     // Shared memory: a file, and one inside a directory.
     s.put("shm/slot", &"x".repeat(10_000));
     s.put("shm/status/page", "y");
-    let r = usage::read(&usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("shm")), &s.0);
+    let r = usage::read("lab", &usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("shm")), &s.0);
     assert!(r.local);
     // The daemon of the domain is one of its processes, marked.
     view.outside = Some(crom_core::graph::GraphSnapshot { daemon_pid: 4242, host: "me".into(), entries: Vec::new() });
-    let with_daemon = usage::read(&usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("shm")), &s.0);
+    let with_daemon = usage::read("lab", &usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("shm")), &s.0);
     assert!(with_daemon.processes[0].daemon);
     assert_eq!(r.cores.len(), 2);
     assert_eq!(r.isolated.iter().copied().collect::<Vec<_>>(), vec![1]);
@@ -189,7 +189,7 @@ fn a_machine_that_says_nothing_is_not_known_never_zero() {
     s.put("proc/4242/stat", &pid_stat(1, 1, 0, 7, 9));
     let mut view = empty_view(&s);
     view.cycles.push(cycle(4242, "/node", "", CycleStatus::default()));
-    let r = usage::read(&usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("nowhere")), &s.0);
+    let r = usage::read("lab", &usage::Seen::of_view(&view), usage::shm_taken(&s.0.join("nowhere")), &s.0);
     assert!(r.cores.is_empty() && r.all.is_none() && r.isolated.is_empty());
     assert_eq!((r.memory_total, r.memory_available, r.shm, r.network, r.temperature), (None, None, None, None, None));
     assert_eq!((r.processes[0].threads, r.processes[0].memory, r.processes[0].switches), (Some(7), None, None));
@@ -223,7 +223,7 @@ fn reading(mono_ns: u64, cpu: (u64, u64), net: (u64, u64), proc_: (u32, u64, u64
         ..CycleStatus::default()
     };
     view.cycles.push(cycle(proc_.0, "/node", "loop rt", st));
-    let mut r = usage::read(&usage::Seen::of_view(&view), usage::shm_taken(&s.0), &s.0);
+    let mut r = usage::read("lab", &usage::Seen::of_view(&view), usage::shm_taken(&s.0), &s.0);
     r.mono_ns = mono_ns;
     r.network = Some(net);
     r
