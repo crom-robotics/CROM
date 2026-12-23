@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub use crom::traces::{collect, Rec};
+pub use crom::traces::{collect, span_stats, stats_json, Rec};
 
 pub use crom_formats::trace::{from_yaets, keep_last, to_perfetto, to_yaets};
 
@@ -54,47 +54,6 @@ fn table(rows: &[Vec<String>]) -> String {
     out
 }
 
-fn percentile(sorted: &[u64], fraction: f64) -> u64 {
-    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
-    sorted.get(index).copied().unwrap_or(0)
-}
-
-// The figures of one span, nanoseconds.
-struct SpanStats<'a> {
-    row: &'a str,
-    count: usize,
-    time_avg: f64,
-    time_max: u64,
-    time_p99: u64,
-    // Between the start of one and the start of the next: average, least, most.
-    period: Option<(f64, u64, u64)>,
-    late_max: Option<u64>,
-}
-
-fn span_stats(recs: &[Rec]) -> Vec<SpanStats<'_>> {
-    by_row(recs)
-        .into_iter()
-        .map(|(row, spans)| {
-            let mut times: Vec<u64> = spans.iter().map(|r| r.end - r.start).collect();
-            times.sort_unstable();
-            let gaps: Vec<u64> = spans.windows(2).map(|w| w[1].start.saturating_sub(w[0].start)).collect();
-            let period = (!gaps.is_empty()).then(|| {
-                let mean = gaps.iter().sum::<u64>() as f64 / gaps.len() as f64;
-                (mean, *gaps.iter().min().unwrap_or(&0), *gaps.iter().max().unwrap_or(&0))
-            });
-            SpanStats {
-                row,
-                count: spans.len(),
-                time_avg: times.iter().sum::<u64>() as f64 / times.len() as f64,
-                time_max: *times.last().unwrap_or(&0),
-                time_p99: percentile(&times, 0.99),
-                period,
-                late_max: spans.iter().filter_map(|r| r.scheduled.map(|s| r.start.saturating_sub(s))).max(),
-            }
-        })
-        .collect()
-}
-
 /// `crom trace stats`: for every span, how often it ran, how long it took and how
 /// regular it was.
 pub fn stats(recs: &[Rec]) -> String {
@@ -127,33 +86,6 @@ pub fn stats(recs: &[Rec]) -> String {
         ]);
     }
     table(&rows)
-}
-
-/// `crom trace stats --json`: the same figures for programs, one object per span, times in
-/// nanoseconds (`null` where there is none: a span seen once has no period).
-pub fn stats_json(recs: &[Rec]) -> String {
-    use crate::json::Value;
-    let ns = |v: Option<f64>| v.map_or(Value::Null, |v| Value::Int(v.round() as i64));
-    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
-    let spans = span_stats(recs)
-        .into_iter()
-        .map(|s| {
-            let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then(|| 1e9 / mean));
-            Value::obj(vec![
-                ("span", Value::Str(s.row.to_string())),
-                ("count", int(s.count as u64)),
-                ("hz", hz.map_or(Value::Null, Value::Num)),
-                ("time_avg_ns", ns(Some(s.time_avg))),
-                ("time_max_ns", int(s.time_max)),
-                ("time_p99_ns", int(s.time_p99)),
-                ("period_avg_ns", ns(s.period.map(|p| p.0))),
-                ("period_min_ns", ns(s.period.map(|p| p.1 as f64))),
-                ("period_max_ns", ns(s.period.map(|p| p.2 as f64))),
-                ("late_max_ns", ns(s.late_max.map(|l| l as f64))),
-            ])
-        })
-        .collect();
-    crate::shape::say(&crate::shape::TRACE_STATS, &Value::answer(vec![("spans", Value::List(spans))]))
 }
 
 /// `crom trace gantt`: one line per span, time from left to right.

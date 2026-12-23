@@ -37,6 +37,8 @@ import {
   type BlackboxShowAnswer,
   type ModeAnswer,
   type ParamDescribeAnswer,
+  type TraceSpansAnswer,
+  type TraceStatsAnswer,
 } from '@crom/types';
 import { check, decodeList, koffi, lib, sized, taken, text, toldError } from './lib.ts';
 import { ask } from './pool.ts';
@@ -421,6 +423,10 @@ export interface SystemAnswers {
   'blackbox show': BlackboxShowAnswer;
   /** `argument`: the node. It asks the node: only through `Manager.systemView`. */
   'param describe': ParamDescribeAnswer;
+  /** `argument`: how long to follow the traces (1 s if none, at most 30 s). */
+  'trace stats': TraceStatsAnswer;
+  /** The spans themselves (the newest 20000), to draw; `argument` as for 'trace stats'. */
+  'trace spans': TraceSpansAnswer;
 }
 
 /** Asks other components of the domain of the environment (ROS_DOMAIN_ID, CROM_SHM_DIR)

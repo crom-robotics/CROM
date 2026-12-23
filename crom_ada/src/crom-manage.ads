@@ -94,7 +94,7 @@ package Crom.Manage is
    --  "lifecycle list", "lifecycle get" (of the component Argument), "node list", "service list",
    --  "action list" (with where each comes from: crom or ros2), "mode", "mode log", "audit"
    --  and "blackbox" (how far back in Argument), "blackbox incidents", "blackbox show" (an
-   --  incident). "param describe" asks the node: a Manager's System_View. The other machines
+   --  incident), "trace stats" and "trace spans" (how long to follow). "param describe" asks the node: a Manager's System_View. The other machines
    --  of the domain are asked: outside a step. Argument_Error for a What it does not know or a
    --  wrong Argument.
    function System_View (C : Component'Class; What : String; Argument : String := "") return String;

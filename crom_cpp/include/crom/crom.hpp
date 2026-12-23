@@ -3544,7 +3544,7 @@ public:
   /// "lifecycle list", "lifecycle get" (of the component `argument`), "node list",
   /// "service list", "action list" (with `origin`: crom or ros2), "mode", "mode log", "audit"
   /// and "blackbox" (how far back in `argument`), "blackbox incidents", "blackbox show" (an
-  /// incident). "param describe" asks the node: Manager::system_view. The other machines of
+  /// incident), "trace stats" and "trace spans" (how long to follow). "param describe" asks the node: Manager::system_view. The other machines of
   /// the domain are asked: outside a step.
   std::string system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt) const
   {

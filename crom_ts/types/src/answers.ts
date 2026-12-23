@@ -84,6 +84,10 @@ export interface CheckAnswer { version: 1; fits: boolean; errors: number; compon
 
 export interface TraceStatsAnswer { version: 1; spans: { span: string; count: number; hz: number | null; time_avg_ns: number | null; time_max_ns: number; time_p99_ns: number; period_avg_ns: number | null; period_min_ns: number | null; period_max_ns: number | null; late_max_ns: number | null; }[]; }
 
+export interface TraceSpansAnswer { version: 1; lost: number; left_out: number; spans: TraceSpan[]; }
+
+export interface TraceSpan { span: string; start_ns: number; end_ns: number; scheduled_ns: number | null; pid: number; }
+
 export interface TfFramesAnswer { version: 1; frames: { frame: string; parent: string | null; static: boolean; hz: number | null; age_s: number | null; }[]; }
 
 export interface TfEchoAnswer { version: 1; source: string; target: string; static: boolean; stamp_s: number | null; age_s: number | null; extrapolated: boolean; translation: number[]; quaternion: number[]; rpy: number[]; }

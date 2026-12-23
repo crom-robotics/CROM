@@ -214,3 +214,28 @@ fn a_component_restarted_under_its_name_drops_what_its_dead_run_left() {
     assert_eq!(map.boxes.iter().find(|b| b.id == "/ghost").unwrap().health, Health::Bad);
     assert!(map.links.iter().any(|l| l.name == "/old" && l.to == "/ghost"));
 }
+
+// D-149: the traces of a time, as any tool gets them: the figures of each span, and the
+// spans themselves to draw.
+#[test]
+fn the_traces_of_a_time_are_answers_of_the_core() {
+    let s = System::new();
+    let domain = s.t.domain();
+    let stats = parse(&answer(&domain, "trace stats", Some("400ms")).unwrap()).unwrap();
+    let talker = find(stats.get("spans").unwrap(), "span", "/talker");
+    assert!(talker.get("count").and_then(Value::as_f64).unwrap() >= 20.0, "{}", talker.line());
+    let hz = talker.get("hz").and_then(Value::as_f64).unwrap();
+    assert!((50.0..150.0).contains(&hz), "{hz}");
+    let spans = parse(&answer(&domain, "trace spans", Some("200ms")).unwrap()).unwrap();
+    assert_eq!(spans.get("left_out"), Some(&Value::Int(0)));
+    let list = spans.get("spans").unwrap().as_list().unwrap();
+    let mine: Vec<&Value> = list.iter().filter(|x| x.get("span").and_then(Value::as_str) == Some("/talker")).collect();
+    assert!(mine.len() >= 10, "{}", spans.line());
+    let start = mine[0].get("start_ns").and_then(Value::as_f64).unwrap();
+    let end = mine[0].get("end_ns").and_then(Value::as_f64).unwrap();
+    assert!(end >= start && mine[0].get("scheduled_ns").and_then(Value::as_f64).is_some());
+    // More than the most, or not a time: said, nothing followed.
+    let long = answer(&domain, "trace stats", Some("31s")).unwrap_err();
+    assert_eq!(long, "'trace stats': at most 30 s of traces at once");
+    assert!(answer(&domain, "trace spans", Some("soon")).unwrap_err().starts_with("'trace spans': "));
+}

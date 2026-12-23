@@ -78,9 +78,10 @@ pub enum Takes {
 
 /// The answers [`answer`] gives and what each takes: `topic info` its topic, `lifecycle get`
 /// and `param describe` the component, `blackbox show` the incident (a name of `blackbox
-/// incidents`), `audit` and `blackbox` how far back (`30s`, `5min`). `param describe` asks
+/// incidents`), `audit` and `blackbox` how far back (`30s`, `5min`), `trace stats` and
+/// `trace spans` how long to follow the traces (1 s if none, at most [`MOST_TRACE`]). `param describe` asks
 /// the component itself: only through a [`crate::manage::Manager`] (D-149).
-pub const ANSWERS: [(&str, Takes); 18] = [
+pub const ANSWERS: [(&str, Takes); 20] = [
     ("ps", Takes::Nothing),
     ("graph", Takes::Nothing),
     ("remap", Takes::Nothing),
@@ -99,7 +100,12 @@ pub const ANSWERS: [(&str, Takes); 18] = [
     ("blackbox incidents", Takes::Nothing),
     ("blackbox show", Takes::One),
     ("param describe", Takes::One),
+    ("trace stats", Takes::Since),
+    ("trace spans", Takes::Since),
 ];
+
+/// The longest a `trace stats` or `trace spans` answer follows the traces.
+pub const MOST_TRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 // Those that ask a component, and so need one to ask with.
 const ASKING: [&str; 1] = ["param describe"];
@@ -159,6 +165,17 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
                 .said()
         }
         "blackbox incidents" => journal::BoxAnswer::incidents(domain).said(),
+        "trace stats" | "trace spans" => {
+            let follow = back(Some(std::time::Duration::from_secs(1)))?.unwrap_or_default();
+            if follow > MOST_TRACE {
+                return Err(format!("'{what}': at most {} s of traces at once", MOST_TRACE.as_secs()));
+            }
+            let (recs, lost) = crate::traces::collect(domain, follow, None)?;
+            match what {
+                "trace stats" => crate::traces::stats_json(&recs),
+                _ => crate::traces::spans_json(&recs, lost),
+            }
+        }
         _ => journal::BoxAnswer::incident(domain, given)?.said(),
     })
 }

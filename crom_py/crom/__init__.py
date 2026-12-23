@@ -2138,7 +2138,8 @@ class Component(_Handle):
         ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``), ``'node list'``,
         ``'service list'``, ``'action list'`` (with where each comes from: crom or ros2), ``'mode'``,
         ``'mode log'``, ``'audit'`` and ``'blackbox'`` (how far back in ``argument``), ``'blackbox
-        incidents'``, ``'blackbox show'`` (an incident). ``'param describe'`` asks the node:
+        incidents'``, ``'blackbox show'`` (an incident), ``'trace stats'`` and ``'trace spans'`` (how long to follow the
+        traces). ``'param describe'`` asks the node:
         :meth:`crom.manage.Manager.system_view`. The other machines of the domain are asked:
         outside a step."""
         return _system_view(self._get(), what, argument)

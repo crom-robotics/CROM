@@ -28,6 +28,7 @@ process.env['ROS_DOMAIN_ID'] = '46';
 process.env['CROM_AUTOSTART'] = '0';
 after(() => stopWorker());
 
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const status = (code: Status) => (e: unknown) => e instanceof CromError && e.status === code;
 
 // A listener that reads its input every few milliseconds, in the thread of Node.
@@ -82,6 +83,31 @@ test('in a worker: the thread of Node reads the port while the remap waits for i
     await assert.rejects(remote.resetAsync('/ts_remote_listener', { timeout: -1 }), status(Status.Argument));
   } finally {
     l.stop();
+  }
+});
+
+test('a change that waits never holds a look: they go by two lanes', async () => {
+  const reader = new Component('ts_lanes_reader');
+  reader.connectIn('/ts_lanes_from', 'std_msgs/msg/String');
+  try {
+    // Nobody writes where it would go: the remap waits up to 2 s for data, then is refused.
+    const started = Date.now();
+    const waiting = remote.remapAsync('/ts_lanes_reader', { '/ts_lanes_from': '/ts_lanes_nobody' }, { whenReady: 2, timeout: 3 });
+    const failed = waiting.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await pause(200);
+    // Meanwhile a look, and a watch, answer at once.
+    const looked = await systemViewAsync('ps');
+    assert(looked.nodes.some((n) => n.node === '/ts_lanes_reader'));
+    const watch = await systemWatchAsync();
+    await watch.look();
+    await watch.close();
+    assert(Date.now() - started < 1500, `the looks waited for the change: ${Date.now() - started} ms`);
+    assert((await failed) instanceof CromError, 'the change still ends on its own');
+  } finally {
+    reader.close();
   }
 });
 

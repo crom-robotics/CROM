@@ -673,6 +673,29 @@ pub const TF_ECHO: Shape = Shape::Named(
     ]),
 );
 
+/// The spans of a time, as a program draws them (`crom::traces::spans_json`).
+pub const TRACE_SPANS: Shape = Shape::Named(
+    "TraceSpansAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("lost", Shape::Int),
+        ("left_out", Shape::Int),
+        (
+            "spans",
+            Shape::List(&Shape::Named(
+                "TraceSpan",
+                &Shape::Obj(&[
+                    ("span", Shape::Str),
+                    ("start_ns", Shape::Int),
+                    ("end_ns", Shape::Int),
+                    ("scheduled_ns", Shape::Opt(&Shape::Int)),
+                    ("pid", Shape::Int),
+                ]),
+            )),
+        ),
+    ]),
+);
+
 /// Every answer, as TypeScript names them.
 pub const ANSWERS: &[&Shape] = &[
     &PS,
@@ -698,6 +721,7 @@ pub const ANSWERS: &[&Shape] = &[
     &AUDIT,
     &CHECK,
     &TRACE_STATS,
+    &TRACE_SPANS,
     &TF_FRAMES,
     &TF_ECHO,
 ];

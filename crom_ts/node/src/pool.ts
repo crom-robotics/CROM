@@ -13,9 +13,11 @@
 // limitations under the License.
 
 // Management that waits, without stopping the thread of Node (D-149): calls of the C
-// interface that wait (asking other machines, a component taking a rule) are made in one
-// worker thread, which reads crom_last_error() in the thread that failed, so that every
-// reason arrives whole. The answer is a Promise; the thread of Node goes on meanwhile.
+// interface that wait (asking other machines, a component taking a rule) are made in worker
+// threads, which read crom_last_error() in the thread that failed, so that every reason
+// arrives whole. The answer is a Promise; the thread of Node goes on meanwhile. Two lanes,
+// a worker each: looking (watches and views) and acting (rewiring, following traces), so that
+// a change that waits for a component, or traces followed for seconds, never holds a look.
 
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -34,67 +36,91 @@ export type Op =
 /** What the worker answers: a value, or the status and reason of a failure. */
 export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; status: number; message: string };
 
-let worker: Worker | null = null;
-let next = 1;
 type Flight = Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>;
-// What the worker of now has not answered.
-let pending: Flight = new Map();
 
 function fail(flight: Flight, why: string): void {
   for (const p of flight.values()) p.reject(new CromError(Status.Io, `the worker of @crom/node ended: ${why}`));
 }
 
-// The worker and what it had in flight are let go: the next request starts another.
-function release(): Flight {
-  const flight = pending;
-  worker = null;
-  pending = new Map();
-  return flight;
-}
+let next = 1;
 
-function started(): Worker {
-  if (worker) return worker;
-  const w = new Worker(join(__dirname, 'worker.js'), { env: process.env });
-  w.on('message', (value) => {
-    if (worker !== w) return;
-    const r = value as Reply;
-    const p = pending.get(r.id);
-    if (!p) return;
-    pending.delete(r.id);
-    if (pending.size === 0) w.unref();
-    if (r.ok) p.resolve(r.value);
-    else p.reject(new CromError(r.status as Status, r.message));
-  });
-  w.on('error', (e) => {
-    if (worker === w) fail(release(), e.message);
-  });
-  w.on('exit', (code) => {
-    if (worker === w) fail(release(), `exit ${code}`);
-  });
-  // Idle, it does not keep the program alive.
-  w.unref();
-  worker = w;
-  return w;
-}
+// One worker and what it has not answered; a new one when the last ended.
+class Lane {
+  private worker: Worker | null = null;
+  private pending: Flight = new Map();
 
-/** Asks the worker; the answer comes as a Promise. */
-export function ask<T>(request: Op): Promise<T> {
-  const w = started();
-  const id = next++;
-  return new Promise<T>((resolve, reject) => {
-    pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+  // The worker and what it had in flight are let go: the next request starts another.
+  private release(): Flight {
+    const flight = this.pending;
+    this.worker = null;
+    this.pending = new Map();
+    return flight;
+  }
+
+  private started(): Worker {
+    if (this.worker) return this.worker;
+    const w = new Worker(join(__dirname, 'worker.js'), { env: process.env });
+    w.on('message', (value) => {
+      if (this.worker !== w) return;
+      const r = value as Reply;
+      const p = this.pending.get(r.id);
+      if (!p) return;
+      this.pending.delete(r.id);
+      if (this.pending.size === 0) w.unref();
+      if (r.ok) p.resolve(r.value);
+      else p.reject(new CromError(r.status as Status, r.message));
+    });
+    w.on('error', (e) => {
+      if (this.worker === w) fail(this.release(), e.message);
+    });
+    w.on('exit', (code) => {
+      if (this.worker === w) fail(this.release(), `exit ${code}`);
+    });
+    // Idle, it does not keep the program alive.
+    w.unref();
+    this.worker = w;
+    return w;
+  }
+
+  ask<T>(request: Op): Promise<T> {
+    const w = this.started();
+    const id = next++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      w.ref();
+      w.postMessage({ id, ...request });
+    });
+  }
+
+  // Lets the worker go: what it had in flight, and when it has ended; null if there is none.
+  halt(): { flight: Flight; ended: Promise<number> } | null {
+    const w = this.worker;
+    if (!w) return null;
+    const flight = this.release();
+    // An answer that comes now is ignored: it would let the program end before the worker does.
     w.ref();
-    w.postMessage({ id, ...request });
-  });
+    return { flight, ended: w.terminate() };
+  }
 }
 
-/** Ends the worker (what is in flight fails); the next call starts another. */
+const looking = new Lane();
+const acting = new Lane();
+
+/** Whether `request` may wait long: a change (or its check), or traces followed for a while. */
+export function acts(request: Op): boolean {
+  if (request.op === 'view') return request.what.startsWith('trace ');
+  return request.op === 'remap' || request.op === 'check' || request.op === 'reset';
+}
+
+/** Asks the worker of its lane; the answer comes as a Promise. */
+export function ask<T>(request: Op): Promise<T> {
+  return (acts(request) ? acting : looking).ask<T>(request);
+}
+
+/** Ends the workers (what is in flight fails); the next call starts others. */
 export async function stopWorker(): Promise<void> {
-  const w = worker;
-  if (!w) return;
-  const flight = release();
-  // An answer that comes now is ignored: it would let the program end before the worker does.
-  w.ref();
-  await w.terminate();
-  fail(flight, 'stopped');
+  const halted = [looking.halt(), acting.halt()].filter((h) => h !== null);
+  await Promise.all(halted.map((h) => h.ended));
+  // Failed here, as the stop ends: whoever awaits the stop is told at once.
+  for (const h of halted) fail(h.flight, 'stopped');
 }

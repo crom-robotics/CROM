@@ -120,3 +120,108 @@ pub fn from_text(text: &str) -> Result<(Vec<Rec>, u64), String> {
     }
     Ok((recs, lost))
 }
+
+fn percentile(sorted: &[u64], fraction: f64) -> u64 {
+    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
+    sorted.get(index).copied().unwrap_or(0)
+}
+
+/// The figures of one span, in nanoseconds: what `crom trace stats` says of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpanStats<'a> {
+    /// The span: a component's steps, or `<component>:<name>`.
+    pub row: &'a str,
+    /// How many times it ran.
+    pub count: usize,
+    /// How long it took, on average.
+    pub time_avg: f64,
+    /// The longest it took.
+    pub time_max: u64,
+    /// What 99 in 100 of its runs took at most.
+    pub time_p99: u64,
+    /// Between the start of one and the start of the next: average, least, most.
+    pub period: Option<(f64, u64, u64)>,
+    /// For a step, the most it started after its cycle had to.
+    pub late_max: Option<u64>,
+}
+
+/// The figures of every span of `recs`, by span.
+pub fn span_stats(recs: &[Rec]) -> Vec<SpanStats<'_>> {
+    let mut rows: BTreeMap<&str, Vec<&Rec>> = BTreeMap::new();
+    for r in recs {
+        rows.entry(r.row.as_str()).or_default().push(r);
+    }
+    rows.into_iter()
+        .map(|(row, spans)| {
+            let mut times: Vec<u64> = spans.iter().map(|r| r.end - r.start).collect();
+            times.sort_unstable();
+            let gaps: Vec<u64> = spans.windows(2).map(|w| w[1].start.saturating_sub(w[0].start)).collect();
+            let period = (!gaps.is_empty()).then(|| {
+                let mean = gaps.iter().sum::<u64>() as f64 / gaps.len() as f64;
+                (mean, *gaps.iter().min().unwrap_or(&0), *gaps.iter().max().unwrap_or(&0))
+            });
+            SpanStats {
+                row,
+                count: spans.len(),
+                time_avg: times.iter().sum::<u64>() as f64 / times.len() as f64,
+                time_max: *times.last().unwrap_or(&0),
+                time_p99: percentile(&times, 0.99),
+                period,
+                late_max: spans.iter().filter_map(|r| r.scheduled.map(|s| r.start.saturating_sub(s))).max(),
+            }
+        })
+        .collect()
+}
+
+/// `crom trace stats --json`: the figures of every span for programs, times in nanoseconds
+/// (`null` where there is none: a span seen once has no period).
+pub fn stats_json(recs: &[Rec]) -> String {
+    use crate::system::json::Value;
+    let ns = |v: Option<f64>| v.map_or(Value::Null, |v| Value::Int(v.round() as i64));
+    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let spans = span_stats(recs)
+        .into_iter()
+        .map(|s| {
+            let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then(|| 1e9 / mean));
+            Value::obj(vec![
+                ("span", Value::Str(s.row.to_string())),
+                ("count", int(s.count as u64)),
+                ("hz", hz.map_or(Value::Null, Value::Num)),
+                ("time_avg_ns", ns(Some(s.time_avg))),
+                ("time_max_ns", int(s.time_max)),
+                ("time_p99_ns", int(s.time_p99)),
+                ("period_avg_ns", ns(s.period.map(|p| p.0))),
+                ("period_min_ns", ns(s.period.map(|p| p.1 as f64))),
+                ("period_max_ns", ns(s.period.map(|p| p.2 as f64))),
+                ("late_max_ns", ns(s.late_max.map(|l| l as f64))),
+            ])
+        })
+        .collect();
+    crate::system::shape::say(&crate::system::shape::TRACE_STATS, &Value::answer(vec![("spans", Value::List(spans))]))
+}
+
+/// The most spans [`spans_json`] gives: the newest of them.
+pub const MOST_SPANS: usize = 20_000;
+
+/// The spans themselves, for a program that draws them (Crom Manager): the newest
+/// [`MOST_SPANS`], oldest first, with how many were left out and how many the rings lost.
+pub fn spans_json(recs: &[Rec], lost: u64) -> String {
+    use crate::system::json::Value;
+    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let skip = recs.len().saturating_sub(MOST_SPANS);
+    let spans = recs[skip..]
+        .iter()
+        .map(|r| {
+            Value::obj(vec![
+                ("span", Value::Str(r.row.clone())),
+                ("start_ns", int(r.start)),
+                ("end_ns", int(r.end)),
+                ("scheduled_ns", r.scheduled.map_or(Value::Null, int)),
+                ("pid", Value::Int(i64::from(r.pid))),
+            ])
+        })
+        .collect();
+    let answer =
+        Value::answer(vec![("lost", int(lost)), ("left_out", int(skip as u64)), ("spans", Value::List(spans))]);
+    crate::system::shape::say(&crate::system::shape::TRACE_SPANS, &answer)
+}
