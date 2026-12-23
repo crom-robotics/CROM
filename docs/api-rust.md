@@ -797,7 +797,13 @@ change to a read-only parameter) is refused: at the declaration it is an
 `Error::Parameter`, from outside the one who asked is told why. A whole number is taken
 where a number is expected, and `[]` for a list of any type. Declaring a parameter again the
 same way gives another handle of it, with the value it has now. `component.param_given(name)`
-tells whether a value was given from outside. A parameter with no value of its own, which
+tells whether a value was given from outside. `component.param_names()` lists what was
+declared and `component.param_declared(name)` gives a handle of one whatever its type
+(`Param<ParamValue>`): the whole configuration of a component, to show it, save it or sign
+it. `component.freeze_parameters(reason)` refuses from then on every change, from outside or
+from inside, saying `reason` (parameters are still read, and new ones declared), until
+`component.unfreeze_parameters()`: what a system whose configuration was checked does
+before it moves. A parameter with no value of its own, which
 must be given from outside, is declared without a default, as in rclcpp:
 `component.param_required::<f64>("robot_radius")?` (or `ParamOptions::new().required()`);
 without a value given the component is not made, and `crom check` says it before anything

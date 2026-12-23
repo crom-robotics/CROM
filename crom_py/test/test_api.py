@@ -1660,6 +1660,52 @@ def test_a_parameter_nobody_gave_is_not_given(domain):
     assert status_of(node.param_given, 7) == crom.Status.ARGUMENT
 
 
+def test_the_whole_configuration_of_a_component_can_be_read(domain):
+    node = domain.component('node')
+    assert node.param_names() == []
+    assert node.param_values() == {}
+    speed = node.param('speed', 1.5)
+    node.param('flag', True)
+    node.param('count', 3)
+    node.param('frame', 'map')
+    node.param('raw', b'\x00\xff')
+    node.param('controller.gains', [1.0, 0.5])
+    names = node.param('names', ['a', 'b c'])
+    assert node.param_names() == [
+        'controller.gains', 'count', 'flag', 'frame', 'names', 'raw', 'speed']
+    values = node.param_values()
+    assert values == {
+        'controller.gains': [1.0, 0.5], 'count': 3, 'flag': True, 'frame': 'map',
+        'names': ['a', 'b c'], 'raw': b'\x00\xff', 'speed': 1.5}
+    assert type(values['flag']) is bool and type(values['count']) is int
+    # The values of now, every time.
+    speed.set(0.25)
+    names.set(['z'])
+    values = node.param_values()
+    assert (values['speed'], values['names']) == (0.25, ['z'])
+
+
+def test_frozen_parameters_do_not_change_until_they_are_let_go(domain):
+    node = domain.component('node')
+    speed = node.param('speed', 1.5)
+    node.unfreeze_parameters()
+    speed.set(1.0)
+    node.freeze_parameters('the configuration is signed')
+    with pytest.raises(crom.Error) as refused:
+        speed.set(2.0)
+    assert refused.value.status == crom.Status.ARGUMENT
+    assert 'cannot be changed: the configuration is signed' in str(refused.value)
+    assert speed.get() == 1.0
+    assert node.param_values() == {'speed': 1.0}
+    late = node.param('late', 1)
+    assert status_of(late.set, 2) == crom.Status.ARGUMENT
+    assert status_of(node.freeze_parameters, 7) == crom.Status.ARGUMENT
+    node.unfreeze_parameters()
+    speed.set(2.0)
+    late.set(2)
+    assert (speed.get(), late.get()) == (2.0, 2)
+
+
 def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
     told = domain.component('teller').tf_broadcaster()
     asker = domain.component('asker')

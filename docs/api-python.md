@@ -566,7 +566,12 @@ of `range`, a change to a `read_only` parameter) is refused: at the declaration 
 outside are applied between cycles by `run()`; a component with a loop of its own calls
 `component.serve_parameters()` there. Declaring a parameter again the same way gives another
 handle of it, with the value it has now. `component.param_given(name)` tells whether a value
-was given from outside, and `crom.Component(name, arguments=[...])` makes a component with
+was given from outside. `component.param_names()` lists what was declared and
+`component.param_values()` gives every parameter with its value now, as a `dict`: the whole
+configuration of a component, to show it, save it or sign it.
+`component.freeze_parameters(reason)` refuses from then on every change, from outside or
+from inside, saying `reason` (parameters are still read, and new ones declared), until
+`component.unfreeze_parameters()`. And `crom.Component(name, arguments=[...])` makes a component with
 a command line of its own. `cruise.py` in `crom_examples` is a complete program.
 
 ## Messages for people

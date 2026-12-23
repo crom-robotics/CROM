@@ -2344,6 +2344,83 @@ TEST(Param, what_was_declared_is_what_is_admitted)
   EXPECT_EQ(node.param("far", 1.0, limits).get(), 1.0);
 }
 
+TEST(Param, the_whole_configuration_of_a_component_can_be_read)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  EXPECT_TRUE(node.param_names().empty());
+  EXPECT_TRUE(node.param_values().empty());
+  auto speed = node.param("speed", 1.5);
+  auto flag = node.param("flag", true);
+  auto count = node.param("count", 3);
+  auto frame = node.param("frame", "map");
+  auto bytes = node.param("bytes", std::vector<std::uint8_t>{0, 255});
+  auto flags = node.param("flags", std::vector<bool>{true, false});
+  auto counts = node.param("counts", std::vector<std::int64_t>{-1, 1});
+  auto gains = node.param("controller.gains", std::vector<double>{1.0, 0.5});
+  auto names = node.param("names", std::vector<std::string>{"a", "b c"});
+  auto none = node.param("none", std::vector<std::string>{});
+
+  // In order, whatever the order they were declared in.
+  EXPECT_EQ(
+    node.param_names(),
+    (std::vector<std::string>{"bytes", "controller.gains", "count", "counts", "flag", "flags", "frame",
+      "names", "none", "speed"}));
+  auto values = node.param_values();
+  ASSERT_EQ(values.size(), 10u);
+  EXPECT_EQ(values.at("speed"), crom::ParamValue(1.5));
+  EXPECT_EQ(values.at("flag"), crom::ParamValue(true));
+  EXPECT_EQ(values.at("count"), crom::ParamValue(std::int64_t{3}));
+  EXPECT_EQ(values.at("frame"), crom::ParamValue(std::string("map")));
+  EXPECT_EQ(values.at("bytes"), crom::ParamValue(std::vector<std::uint8_t>{0, 255}));
+  EXPECT_EQ(values.at("flags"), crom::ParamValue(std::vector<bool>{true, false}));
+  EXPECT_EQ(values.at("counts"), crom::ParamValue(std::vector<std::int64_t>{-1, 1}));
+  EXPECT_EQ(values.at("controller.gains"), crom::ParamValue(std::vector<double>{1.0, 0.5}));
+  EXPECT_EQ(values.at("names"), crom::ParamValue(std::vector<std::string>{"a", "b c"}));
+  EXPECT_EQ(values.at("none"), crom::ParamValue(std::vector<std::string>{}));
+  // The type of each is the one it was declared with.
+  EXPECT_TRUE(std::holds_alternative<std::int64_t>(values.at("count")));
+  EXPECT_TRUE(std::holds_alternative<double>(values.at("speed")));
+
+  // The values of now, every time.
+  speed.set(0.25);
+  names.set({"z"});
+  values = node.param_values();
+  EXPECT_EQ(std::get<double>(values.at("speed")), 0.25);
+  EXPECT_EQ(std::get<std::vector<std::string>>(values.at("names")), (std::vector<std::string>{"z"}));
+}
+
+TEST(Param, frozen_they_do_not_change_until_they_are_let_go)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto speed = node.param("speed", 1.5);
+  node.unfreeze_parameters();  // nothing to let go: nothing happens
+  speed.set(1.0);
+
+  node.freeze_parameters("the configuration is signed");
+  try {
+    speed.set(2.0);
+    FAIL() << "a frozen parameter changed";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Argument);
+    EXPECT_NE(std::string(e.what()).find("cannot be changed: the configuration is signed"), std::string::npos)
+      << e.what();
+  }
+  EXPECT_EQ(speed.get(), 1.0);
+  EXPECT_FALSE(speed.updated());
+  // They are read, and new ones declared; those do not change either.
+  EXPECT_EQ(std::get<double>(node.param_values().at("speed")), 1.0);
+  auto late = node.param("late", 1);
+  EXPECT_EQ(status_of([&] {late.set(2);}), crom::Status::Argument);
+
+  node.unfreeze_parameters();
+  speed.set(2.0);
+  late.set(2);
+  EXPECT_EQ(speed.get(), 2.0);
+  EXPECT_EQ(late.get(), 2);
+}
+
 TEST(Param, a_step_reads_one_value_from_start_to_end)
 {
   Domain domain;

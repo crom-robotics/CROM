@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 2;
+pub const ABI_MINOR: u32 = 3;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -3278,6 +3278,70 @@ pub unsafe extern "C" fn crom_component_serve_parameters(component: *mut crom_co
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library.
         unsafe { shared(component, "component") }?.locked().serve_parameters();
+        Ok(())
+    })
+}
+
+/// The names of the parameters of a component, one per line: see `crom.h` (D-146).
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_parameter_names(
+    component: *mut crom_component_t,
+    names: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `names`.
+        let (mut names, component) = unsafe { (out(names, "names")?, shared(component, "component")?) };
+        names.put(std::ptr::null_mut());
+        let listed = component.locked().param_names().join("\n");
+        // The name of a parameter holds letters, digits, '_' and '.': never a NUL.
+        let c = CString::new(listed).map_err(|_| Fail(CROM_ERR_IO, "a name with a NUL in it".into()))?;
+        names.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// A handle of a parameter declared before, whatever its type: see `crom.h` (D-146).
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_find(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    param: *mut *mut crom_param_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `param`.
+        let (mut param, name, component) =
+            unsafe { (out(param, "param")?, text(name, "name")?, shared(component, "component")?) };
+        param.put(std::ptr::null_mut());
+        let inner = component.locked().param_declared(name)?;
+        let made = crom_param_t {
+            inner,
+            text: CString::default(),
+            texts: Vec::new(),
+            pointers: Vec::new(),
+            flags: Vec::new(),
+        };
+        param.put(Box::into_raw(Box::new(made)));
+        Ok(())
+    })
+}
+
+/// No parameter of the component changes from now on (`reason` says why to who asks), or,
+/// with a null `reason`, they change again: see `crom.h` (D-146).
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_freeze_parameters(
+    component: *mut crom_component_t,
+    reason: *const c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, and a NUL-terminated
+        // text or null.
+        let (reason, component) = unsafe { (maybe_text(reason, "reason")?, shared(component, "component")?) };
+        let component = component.locked();
+        match reason {
+            Some(reason) => component.freeze_parameters(reason),
+            None => component.unfreeze_parameters(),
+        }
         Ok(())
     })
 }

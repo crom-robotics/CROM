@@ -406,6 +406,8 @@ struct State {
     // Values given on the command line, by name.
     overrides: Vec<(String, String)>,
     buffer: Vec<u8>,
+    // Why no parameter changes now, if none does (D-146).
+    frozen: Option<String>,
 }
 
 /// A parameter as a program declares it.
@@ -440,6 +442,7 @@ impl ParamShared {
                 no_services: false,
                 overrides,
                 buffer: Vec::new(),
+                frozen: None,
             }),
             changes: AtomicU64::new(0),
             served: AtomicBool::new(false),
@@ -669,6 +672,39 @@ impl<S: Source> Component<S> {
         self.params().lock().overrides.iter().any(|(given, _)| given == name)
     }
 
+    /// The names of the parameters declared so far, in order (D-146).
+    pub fn param_names(&self) -> Vec<String> {
+        self.params().lock().entries.keys().cloned().collect()
+    }
+
+    /// A handle of a parameter declared before, whatever its type: what reads the whole
+    /// configuration of a component, with [`Component::param_names`] (D-146).
+    pub fn param_declared(&self, name: &str) -> Result<Param<ParamValue>, Error> {
+        let shared = self.params().clone();
+        let state = shared.lock();
+        let entry = state.entries.get(name).ok_or_else(|| parameter_error(name, "not declared".into()))?;
+        let (value, version) = (entry.value.clone(), entry.version);
+        drop(state);
+        Ok(Param { shared, name: name.to_string(), value, version, seen: 0 })
+    }
+
+    /// From now on no parameter of this component changes, from outside or from inside:
+    /// every change is refused with `reason`. What a system whose configuration was
+    /// checked and signed does before it moves (D-146). Parameters can still be declared.
+    pub fn freeze_parameters(&self, reason: &str) {
+        self.params().lock().frozen = Some(reason.to_string());
+    }
+
+    /// The parameters of this component change again.
+    pub fn unfreeze_parameters(&self) {
+        self.params().lock().frozen = None;
+    }
+
+    /// Whether the parameters of this component are frozen.
+    pub fn parameters_frozen(&self) -> bool {
+        self.params().lock().frozen.is_some()
+    }
+
     /// Answers what was asked about the parameters of this component from outside, and
     /// applies the changes asked for. The cycles of the component do it between steps
     /// ([`Component::run`]); a component that runs a loop of its own calls it there.
@@ -713,6 +749,9 @@ impl<T: ParamType> Param<T> {
     pub fn set(&mut self, value: T) -> Result<(), Error> {
         let mut state = self.shared.lock();
         let name = self.name.clone();
+        if let Some(reason) = state.frozen_refusal(&name) {
+            return Err(parameter_error(&name, reason));
+        }
         let entry = state.entries.get_mut(&name).ok_or_else(|| parameter_error(&name, "not declared".into()))?;
         let value = entry.check(&name, value.into_value()).map_err(|reason| parameter_error(&name, reason))?;
         entry.value = value.clone();
@@ -805,7 +844,16 @@ fn read_names(r: &mut Reader<'_>) -> Result<Vec<String>, MessageError> {
     (0..count).map(|_| r.string()).collect()
 }
 
+fn frozen_text(name: &str, reason: &str) -> String {
+    format!("parameter '{name}' cannot be changed: {reason}")
+}
+
 impl State {
+    // Why parameter `name` cannot change now, if the parameters are frozen.
+    fn frozen_refusal(&self, name: &str) -> Option<String> {
+        self.frozen.as_ref().map(|reason| frozen_text(name, reason))
+    }
+
     // Whether a change was asked for: only then do the cycles of the component have to
     // stand still while it is applied.
     fn changes_asked(&mut self) -> bool {
@@ -861,6 +909,8 @@ impl State {
         let mut changed: Vec<(String, ParamValue)> = Vec::new();
         // Who asked what, and how it went: for the audit, once the answers are given.
         let mut audited: Vec<(u32, String, String)> = Vec::new();
+        let frozen = self.frozen.clone();
+        let frozen = |name: &str| frozen.as_ref().map(|reason| frozen_text(name, reason));
         let entries = &mut self.entries;
         let text = |name: &str, value: &Option<ParamValue>| {
             format!("{name}:={}", value.as_ref().map_or_else(|| "(unset)".to_string(), ParamValue::to_text))
@@ -871,7 +921,7 @@ impl State {
             w.len(asked.len())?;
             for (name, value) in asked {
                 let detail = text(&name, &value);
-                let result = apply(entries, &name, value, &mut changed);
+                let result = frozen(&name).map_or_else(|| apply(entries, &name, value, &mut changed), Err);
                 audited.push((pid, detail, crate::audit::result_of(&result)));
                 wire::put_result(&mut w, &result)?;
             }
@@ -882,6 +932,7 @@ impl State {
             let details: Vec<String> = asked.iter().map(|(n, v)| text(n, v)).collect();
             // Checked first, all of them; applied only if none is refused.
             let refused = asked.iter().find_map(|(name, value)| match (entries.get(name), value) {
+                (Some(_), Some(_)) if frozen(name).is_some() => frozen(name),
                 (Some(entry), Some(value)) => entry.check(name, value.clone()).err(),
                 (None, _) => Some(format!("parameter '{name}' was not declared")),
                 (_, None) => Some(format!("parameter '{name}' cannot be undeclared")),

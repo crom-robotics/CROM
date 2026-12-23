@@ -364,6 +364,25 @@ struct ParamCodec<std::vector<std::string>>
   }
 };
 
+/// The value of a parameter whatever its type (D-146): its types, in the order of CROM_PARAM_*.
+using AnyParam = std::variant<bool, std::int64_t, double, std::string, std::vector<std::uint8_t>,
+    std::vector<bool>, std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>>;
+
+inline AnyParam param_any(const crom_param_value_t & value)
+{
+  switch (value.type) {
+    case CROM_PARAM_BOOL: return ParamCodec<bool>::from_c(value);
+    case CROM_PARAM_INTEGER: return ParamCodec<std::int64_t>::from_c(value);
+    case CROM_PARAM_DOUBLE: return ParamCodec<double>::from_c(value);
+    case CROM_PARAM_STRING: return ParamCodec<std::string>::from_c(value);
+    case CROM_PARAM_BYTE_ARRAY: return ParamCodec<std::vector<std::uint8_t>>::from_c(value);
+    case CROM_PARAM_BOOL_ARRAY: return ParamCodec<std::vector<bool>>::from_c(value);
+    case CROM_PARAM_INTEGER_ARRAY: return ParamCodec<std::vector<std::int64_t>>::from_c(value);
+    case CROM_PARAM_DOUBLE_ARRAY: return ParamCodec<std::vector<double>>::from_c(value);
+    default: return ParamCodec<std::vector<std::string>>::from_c(value);
+  }
+}
+
 struct ActionServerDeleter
 {
   void operator()(crom_action_server_t * handle) const noexcept {crom_action_server_destroy(handle);}
@@ -957,6 +976,10 @@ private:
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
   std::string type_;
 };
+
+/// The value of a parameter whatever its type: bool, std::int64_t, double, std::string or a
+/// std::vector of one of them (or of std::uint8_t, for bytes). See Component::param_values().
+using ParamValue = detail::AnyParam;
 
 /// What a parameter admits, said when it is declared.
 struct ParamOptions
@@ -3324,6 +3347,51 @@ public:
     detail::check(crom_param_given(handle_.get(), name.c_str(), &given));
     return given;
   }
+
+  /// The names of the parameters declared so far, in order (D-146).
+  std::vector<std::string> param_names()
+  {
+    char * listed = nullptr;
+    detail::check(crom_component_parameter_names(handle_.get(), &listed));
+    const std::string text(listed);
+    crom_string_free(listed);
+    std::vector<std::string> names;
+    for (std::size_t from = 0; from < text.size(); ) {
+      const std::size_t end = std::min(text.find('\n', from), text.size());
+      names.push_back(text.substr(from, end - from));
+      from = end + 1;
+    }
+    return names;
+  }
+
+  /// Every parameter declared so far with its value now, by name: the whole configuration
+  /// of the component, to show it, save it or sign it (D-146).
+  ///
+  ///   for (const auto & [name, value] : component.param_values()) { ... std::visit ... }
+  std::map<std::string, ParamValue> param_values()
+  {
+    std::map<std::string, ParamValue> values;
+    for (const auto & name : param_names()) {
+      crom_param_t * found = nullptr;
+      detail::check(crom_param_find(handle_.get(), name.c_str(), &found));
+      const std::unique_ptr<crom_param_t, detail::ParamDeleter> owned(found);
+      crom_param_value_t value{};
+      detail::check(crom_param_get(found, &value));
+      values.emplace(name, detail::param_any(value));
+    }
+    return values;
+  }
+
+  /// From now on no parameter of this component changes, from outside or from inside:
+  /// every change is refused, and `reason` says why. What a system whose configuration was
+  /// checked does before it moves (D-146). They are still read, and new ones declared.
+  void freeze_parameters(const std::string & reason)
+  {
+    detail::check(crom_component_freeze_parameters(handle_.get(), reason.c_str()));
+  }
+
+  /// The parameters of this component change again.
+  void unfreeze_parameters() {detail::check(crom_component_freeze_parameters(handle_.get(), nullptr));}
 
   /// Answers what was asked about the parameters of this component from outside, and
   /// applies the changes asked for. run() does it between steps; a component that runs

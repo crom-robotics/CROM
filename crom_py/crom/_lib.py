@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 2
+ABI_MAJOR, ABI_MINOR = 1, 3
 
 
 class Status(enum.IntEnum):
@@ -450,6 +450,9 @@ def _declare(lib):
         'crom_param_set': (c.c_int, [void_p, c.POINTER(CParamValue)]),
         'crom_param_given': (c.c_int, [void_p, char_p, c.POINTER(c.c_bool)]),
         'crom_component_serve_parameters': (c.c_int, [void_p]),
+        'crom_component_parameter_names': (c.c_int, [void_p, out_ptr]),
+        'crom_param_find': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_component_freeze_parameters': (c.c_int, [void_p, char_p]),
         'crom_now_ns': (c.c_int, [void_p, c.POINTER(c.c_int64)]),
         'crom_cycle_lead': (c.c_int, [void_p, void_p]),
         'crom_tf_create': (c.c_int, [void_p, out_ptr]),

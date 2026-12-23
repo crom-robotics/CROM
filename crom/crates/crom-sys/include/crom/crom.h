@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 2u
+#define CROM_ABI_MINOR 3u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -1306,6 +1306,22 @@ crom_status_t crom_param_set(crom_param_t * param, const crom_param_value_t * va
  * applies the changes asked for. The cycles of a component do it between steps; a
  * component that runs a loop of its own calls it there. */
 crom_status_t crom_component_serve_parameters(crom_component_t * component);
+
+/* (1.3) The names of the parameters declared so far in the component, in order and one per
+ * line (D-146). Free `names` with crom_string_free(). With crom_param_find(), what reads
+ * the whole configuration of a component. */
+crom_status_t crom_component_parameter_names(crom_component_t * component, char ** names);
+
+/* A handle of a parameter declared before, whatever its type: crom_param_get() says it.
+ * CROM_ERR_ARGUMENT if no such parameter was declared. Destroy it with
+ * crom_param_destroy(). */
+crom_status_t crom_param_find(crom_component_t * component, const char * name, crom_param_t ** param);
+
+/* From now on no parameter of the component changes, from outside or from inside: every
+ * change is refused, and `reason` says why. What a system whose configuration was checked
+ * does before it moves (D-146). Parameters are still read, and new ones declared. With a
+ * null `reason` they change again. */
+crom_status_t crom_component_freeze_parameters(crom_component_t * component, const char * reason);
 
 /* ---- Other components, seen and asked (D-123) ----
  *

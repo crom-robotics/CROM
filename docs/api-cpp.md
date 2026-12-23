@@ -755,7 +755,14 @@ from outside the one who asked is told why. Changes from outside are applied bet
 cycles by `run()`; a component with a loop of its own calls `component.serve_parameters()`
 there. Declaring a parameter again the same way gives another handle of it, with the value
 it has now: what a part of a component that is made again gets. `component.param_given(name)`
-tells whether a value was given from outside, and
+tells whether a value was given from outside. `component.param_names()` lists what was
+declared and `component.param_values()` gives every parameter with its value now (a
+`std::map` of `crom::ParamValue`, a `std::variant` of the types of a parameter): the whole
+configuration of a component, to show it, save it or sign it.
+`component.freeze_parameters(reason)` refuses from then on every change, from outside or
+from inside, saying `reason` (parameters are still read, and new ones declared), until
+`component.unfreeze_parameters()`: what a system whose configuration was checked does
+before it moves. And
 `crom::Component(name, ns, {"prog", "--ros-args", "-p", "max_speed:=0.5"})` makes a
 component with a command line of its own. `cruise.cpp` in `crom_examples` is a complete
 program.

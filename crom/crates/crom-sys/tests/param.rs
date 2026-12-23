@@ -308,3 +308,67 @@ fn misuse_is_refused_and_harms_nobody() {
         crom_param_destroy(x);
     }
 }
+
+#[test]
+fn the_parameters_of_a_component_are_listed_and_found() {
+    let t = Test::new();
+    let mut names: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_component_parameter_names(t.component, &mut names) }, CROM_OK);
+    assert_eq!(unsafe { CStr::from_ptr(names) }.to_str().unwrap(), "");
+    unsafe { crom_string_free(names) };
+    let speed = t.declare("speed", &double(1.5), null());
+    let count = t.declare("count", &integer(3), null());
+    assert_eq!(unsafe { crom_component_parameter_names(t.component, &mut names) }, CROM_OK);
+    assert_eq!(unsafe { CStr::from_ptr(names) }.to_str().unwrap(), "count\nspeed");
+    unsafe { crom_string_free(names) };
+
+    let (name, mut found) = (c("speed"), null_mut());
+    assert_eq!(unsafe { crom_param_find(t.component, name.as_ptr(), &mut found) }, CROM_OK);
+    let mut value = double(0.0);
+    assert_eq!(unsafe { crom_param_get(found, &mut value) }, CROM_OK);
+    assert_eq!((value.type_, value.double_value), (CROM_PARAM_DOUBLE, 1.5));
+    // It is the same parameter: a change through one handle is seen through the other.
+    assert_eq!(unsafe { crom_param_set(speed, &double(0.5)) }, CROM_OK);
+    assert_eq!(unsafe { crom_param_get(found, &mut value) }, CROM_OK);
+    assert_eq!(value.double_value, 0.5);
+
+    let (missing, mut none) = (c("nothing"), null_mut());
+    unsafe {
+        assert_eq!(crom_param_find(t.component, missing.as_ptr(), &mut none), CROM_ERR_ARGUMENT);
+        assert!(none.is_null() && last_error().contains("not declared"), "{}", last_error());
+        assert_eq!(crom_param_find(null_mut(), name.as_ptr(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_param_find(t.component, null(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_param_find(t.component, name.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_parameter_names(null_mut(), &mut names), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_parameter_names(t.component, null_mut()), CROM_ERR_ARGUMENT);
+        crom_param_destroy(found);
+        crom_param_destroy(speed);
+        crom_param_destroy(count);
+    }
+}
+
+#[test]
+fn frozen_parameters_refuse_every_change_until_they_are_let_go() {
+    let t = Test::new();
+    let speed = t.declare("speed", &double(1.5), null());
+    let reason = c("the configuration is signed");
+    assert_eq!(unsafe { crom_component_freeze_parameters(t.component, reason.as_ptr()) }, CROM_OK);
+    assert_eq!(unsafe { crom_param_set(speed, &double(2.0)) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("cannot be changed: the configuration is signed"), "{}", last_error());
+    let mut value = double(0.0);
+    assert_eq!(unsafe { crom_param_get(speed, &mut value) }, CROM_OK);
+    assert_eq!(value.double_value, 1.5);
+    // New ones are declared, and do not change either.
+    let late = t.declare("late", &integer(1), null());
+    assert_eq!(unsafe { crom_param_set(late, &integer(2)) }, CROM_ERR_ARGUMENT);
+
+    assert_eq!(unsafe { crom_component_freeze_parameters(t.component, null()) }, CROM_OK);
+    assert_eq!(unsafe { crom_param_set(speed, &double(2.0)) }, CROM_OK);
+    // Letting go what is not frozen is nothing.
+    assert_eq!(unsafe { crom_component_freeze_parameters(t.component, null()) }, CROM_OK);
+    unsafe {
+        assert_eq!(crom_component_freeze_parameters(null_mut(), reason.as_ptr()), CROM_ERR_ARGUMENT);
+        crom_param_destroy(speed);
+        crom_param_destroy(late);
+    }
+}

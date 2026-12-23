@@ -850,3 +850,96 @@ fn what_crom_check_asks_of_a_value_and_a_file() {
         [("max_speed".to_string(), "2.0".to_string()), ("use_sim_time".to_string(), "true".to_string())]
     );
 }
+
+#[test]
+fn the_whole_configuration_of_a_component_can_be_read() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    assert!(c.param_names().is_empty());
+    assert!(reason(c.param_declared("max_speed").unwrap_err()).contains("not declared"));
+    let mut speed = c.param("max_speed", 1.0).unwrap();
+    let _frame = c.param_with("frame", String::from("map"), ParamOptions::new().read_only()).unwrap();
+    let _gains = c.param("controller.gains", vec![1.0, 0.5]).unwrap();
+    let _names = c.param("names", vec![String::from("a"), String::from("b")]).unwrap();
+    // In order, whatever the order they were declared in.
+    assert_eq!(c.param_names(), ["controller.gains", "frame", "max_speed", "names"]);
+    let values: Vec<ParamValue> =
+        c.param_names().iter().map(|name| c.param_declared(name).unwrap().get().clone()).collect();
+    assert_eq!(
+        values,
+        [
+            ParamValue::Doubles(vec![1.0, 0.5]),
+            ParamValue::String("map".into()),
+            ParamValue::Double(1.0),
+            ParamValue::Strings(vec!["a".into(), "b".into()]),
+        ]
+    );
+    // A handle of any type follows the parameter like the one that declared it.
+    let mut any = c.param_declared("max_speed").unwrap();
+    speed.set(1.5).unwrap();
+    assert!(any.updated());
+    assert_eq!(*any.get(), ParamValue::Double(1.5));
+    // And changes it under the same rules.
+    any.set(ParamValue::Double(0.5)).unwrap();
+    assert_eq!(*speed.get(), 0.5);
+    assert!(reason(any.set(ParamValue::String("fast".into())).unwrap_err()).contains("of type double"));
+    assert!(c.param_declared("frame").unwrap().set(ParamValue::String("odom".into())).is_err());
+    assert!(c.param_declared("").is_err());
+}
+
+#[test]
+fn frozen_parameters_do_not_change_from_inside_or_outside() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let mut asker = t.component("tool");
+    let mut tool = Tool::new(&mut asker, "/robot");
+    let mut speed = c.param("max_speed", 1.0).unwrap();
+    let mut count = c.param("count", 3i64).unwrap();
+    assert!(!c.parameters_frozen());
+    // Unfreezing what is not frozen is nothing.
+    c.unfreeze_parameters();
+    speed.set(1.25).unwrap();
+
+    c.freeze_parameters("the configuration is signed");
+    assert!(c.parameters_frozen());
+    let why = reason(speed.set(2.0).unwrap_err());
+    assert_eq!(why, "parameter 'max_speed' cannot be changed: the configuration is signed");
+    let results = tool.set(
+        &[
+            ("max_speed", Some(ParamValue::Double(1.5))),
+            ("count", Some(ParamValue::Integer(4))),
+            // The same value is a change asked for all the same.
+            ("count", Some(ParamValue::Integer(3))),
+            ("nothing", Some(ParamValue::Bool(true))),
+        ],
+        &|| c.serve_parameters(),
+    );
+    for result in &results[..3] {
+        assert!(result.as_ref().unwrap_err().contains("the configuration is signed"), "{results:?}");
+    }
+    assert!(results[3].as_ref().unwrap_err().contains("the configuration is signed"), "{results:?}");
+    let atomic = tool
+        .set_all(&[("max_speed", Some(ParamValue::Double(1.5))), ("count", Some(ParamValue::Integer(4)))], &|| {
+            c.serve_parameters()
+        });
+    assert!(atomic.unwrap_err().contains("'max_speed' cannot be changed: the configuration is signed"));
+    assert_eq!((*speed.get(), *count.get()), (1.25, 3));
+    assert!(!speed.updated() && !count.updated());
+    // They are still read, and new ones are declared.
+    assert_eq!(
+        tool.get(&["max_speed", "count"], &|| c.serve_parameters()),
+        [Some(ParamValue::Double(1.25)), Some(ParamValue::Integer(3))]
+    );
+    let mut late = c.param("late", true).unwrap();
+    assert!(late.set(false).is_err());
+    // Frozen again, the last reason is the one said.
+    c.freeze_parameters("moving");
+    assert!(reason(speed.set(2.0).unwrap_err()).ends_with(": moving"));
+
+    c.unfreeze_parameters();
+    assert!(!c.parameters_frozen());
+    speed.set(2.0).unwrap();
+    let results = tool.set(&[("count", Some(ParamValue::Integer(4)))], &|| c.serve_parameters());
+    assert_eq!(results, [Ok(())]);
+    assert_eq!((*speed.get(), *count.get(), *late.get()), (2.0, 4, true));
+}

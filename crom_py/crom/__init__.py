@@ -2130,6 +2130,46 @@ class Component(_Handle):
             self._get(), _lib.text(name, 'the name of the parameter'), ctypes.byref(given)))
         return given.value
 
+    def param_names(self):
+        """Give the names of the parameters declared so far, in order."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_component_parameter_names(self._get(), ctypes.byref(pointer)))
+        listed = _lib.taken_text(pointer)
+        return listed.split('\n') if listed else []
+
+    def param_values(self):
+        """Give every parameter declared so far with its value now, by name.
+
+        The whole configuration of the component, to show it, save it or sign it.
+        """
+        values = {}
+        for name in self.param_names():
+            pointer = ctypes.c_void_p()
+            _lib.check(_lib.lib.crom_param_find(
+                self._get(), _lib.text(name, 'the name of the parameter'),
+                ctypes.byref(pointer)))
+            try:
+                c_value = _lib.CParamValue()
+                _lib.check(_lib.lib.crom_param_get(pointer, ctypes.byref(c_value)))
+                values[name] = _param_from_c(c_value)
+            finally:
+                _lib.lib.crom_param_destroy(pointer)
+        return values
+
+    def freeze_parameters(self, reason):
+        """Refuse from now on every change of a parameter of this component.
+
+        From outside or from inside, and ``reason`` says why: what a system whose
+        configuration was checked does before it moves. Parameters are still read, and
+        new ones declared.
+        """
+        _lib.check(_lib.lib.crom_component_freeze_parameters(
+            self._get(), _lib.text(reason, 'the reason')))
+
+    def unfreeze_parameters(self):
+        """Let the parameters of this component change again."""
+        _lib.check(_lib.lib.crom_component_freeze_parameters(self._get(), None))
+
     def serve_parameters(self):
         """Answer what was asked about the parameters of this component from outside.
 
