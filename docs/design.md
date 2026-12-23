@@ -2871,7 +2871,13 @@ that comes later, what is refused) and of the watcher. Then C 1.9 (`crom_loop_tr
 Ada (`Create (T, Q, Name, Topics)`, `Fired`, `Has_New`, `On_New_Data`), each with its tests,
 and the `on_data` example in Rust, C++, Python and Ada (a lidar out of step with a sequence of
 5 Hz, each scan seen within milliseconds). The core keeps 0 branches not covered (CE-122 is
-the one exception added). Next: EasyNav's sensors on the data of their inputs.
+the one exception added). EasyNav's sensors run on a trigger by data on the topics of their
+configuration (`SensorsNode::input_topics`, read from the parameters, so known when the loops
+are made): in the Kobuki simulation (rt loop of 200 Hz, a scan every 100 ms) the time from a
+scan written to the step of the sensors went from median 3.57 ms (mean 2.94, max 4.0) to
+median 1.11 ms (mean 1.64, max 4.1), and to the controller from 3.64 to 1.24 ms; it reaches
+the goal, also in safety mode. The longest stays: a scan that comes as a cycle begins waits for
+that cycle. A loop that is idle wakes in about 0.1 ms (`on_data`).
 
 ## 9. The life cycle
 
