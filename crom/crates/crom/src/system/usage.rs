@@ -90,9 +90,72 @@ pub struct Reading {
     pub cycles: Vec<StatusInfo>,
 }
 
-/// Reads this machine, whose processes and cycles are those of `view`; `root` is `/` but
-/// for tests.
-pub fn read(view: &View, shm_dir: &Path, root: &Path) -> Reading {
+/// The CROM processes of a machine and its cycles: what [`read`] measures.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// Each process, with its components and whether it is the daemon of the domain.
+    pub processes: BTreeMap<u32, (Vec<String>, bool)>,
+    /// The cycles, from their status pages.
+    pub cycles: Vec<StatusInfo>,
+}
+
+impl Seen {
+    /// What `domain` has on this machine, read lightly: a file per component (its control),
+    /// the status pages of the cycles and the daemon's snapshot; no slot is opened, so a look
+    /// costs the same however many topics there are.
+    pub fn of(domain: &crate::Domain) -> Seen {
+        let mut processes: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
+        for c in crom_shm::control::controls(&domain.control_dir()) {
+            processes.entry(c.pid).or_default().0.insert(c.node);
+        }
+        let cycles: Vec<StatusInfo> = crom_shm::scan_status(&domain.status_dir())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, info)| info)
+            .filter(|info| info.alive)
+            .collect();
+        for c in &cycles {
+            processes.entry(c.pid).or_default().0.insert(c.name.clone());
+        }
+        let daemon = crom_core::graph::GraphSnapshot::read(domain.shm_dir())
+            .ok()
+            .flatten()
+            .map(|g| g.daemon_pid)
+            .filter(|pid| crom_shm::pid_runs(*pid));
+        if let Some(pid) = daemon {
+            processes.entry(pid).or_default().1 = true;
+        }
+        Seen::from_sets(processes, cycles)
+    }
+
+    /// The processes and cycles of `view` (a full picture, as `crom ps` takes it).
+    pub fn of_view(view: &View) -> Seen {
+        let mut found: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
+        for r in view.records.iter().chain(view.services.iter()) {
+            found.entry(r.pid).or_default().0.insert(fqn(r));
+        }
+        for c in &view.cycles {
+            found.entry(c.pid).or_default().0.insert(c.name.clone());
+        }
+        if let Some(g) = &view.outside {
+            found.entry(g.daemon_pid).or_default().1 = true;
+        }
+        Seen::from_sets(found, view.cycles.clone())
+    }
+
+    fn from_sets(found: BTreeMap<u32, (BTreeSet<String>, bool)>, cycles: Vec<StatusInfo>) -> Seen {
+        let processes = found
+            .into_iter()
+            .filter(|(pid, _)| *pid != 0)
+            .map(|(pid, (n, d))| (pid, (n.into_iter().collect(), d)))
+            .collect();
+        Seen { processes, cycles }
+    }
+}
+
+/// Reads this machine, whose CROM processes and cycles are `seen`; `root` is `/` but for
+/// tests.
+pub fn read(seen: &Seen, shm_dir: &Path, root: &Path) -> Reading {
     let text = |path: &str| std::fs::read_to_string(root.join(path)).ok();
     let (all, cores) = text("proc/stat").map(|t| stat(&t)).unwrap_or((None, Vec::new()));
     let meminfo = text("proc/meminfo").map(|t| meminfo(&t)).unwrap_or_default();
@@ -105,14 +168,15 @@ pub fn read(view: &View, shm_dir: &Path, root: &Path) -> Reading {
         isolated: text("sys/devices/system/cpu/isolated").map(|t| cpu_list(&t)).unwrap_or_default(),
         memory_total: meminfo.get("MemTotal").map(|kb| kb * 1024),
         memory_available: meminfo.get("MemAvailable").map(|kb| kb * 1024),
-        shm: taken(shm_dir),
+        shm: shm_taken(shm_dir),
         network: text("proc/net/dev").and_then(|t| net(&t)),
         temperature: hottest(&root.join("sys/class/thermal")),
-        processes: processes(view)
-            .into_iter()
-            .filter_map(|(pid, (nodes, daemon))| process(root, pid, nodes, daemon))
+        processes: seen
+            .processes
+            .iter()
+            .filter_map(|(pid, (nodes, daemon))| process(root, *pid, nodes.clone(), *daemon))
             .collect(),
-        cycles: view.cycles.clone(),
+        cycles: seen.cycles.clone(),
     }
 }
 
@@ -207,6 +271,26 @@ fn hottest(dir: &Path) -> Option<f64> {
         .reduce(f64::max)
 }
 
+/// How often the shared memory of a domain is counted again: a walk stats every file (25 ms
+/// of a Raspberry Pi 4 with a navigation stack), and what it takes changes slowly.
+pub const SHM_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+// What the shared memory of `dir` took when last counted, at most SHM_EVERY ago.
+fn shm_taken(dir: &Path) -> Option<u64> {
+    static KEPT: std::sync::Mutex<BTreeMap<PathBuf, (u64, Option<u64>)>> = std::sync::Mutex::new(BTreeMap::new());
+    let now = crom_shm::monotonic_now_ns();
+    let every = u64::try_from(SHM_EVERY.as_nanos()).unwrap_or(u64::MAX);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    match kept.get(dir) {
+        Some((at, bytes)) if now.saturating_sub(*at) < every => *bytes,
+        _ => {
+            let bytes = taken(dir);
+            kept.insert(dir.to_path_buf(), (now, bytes));
+            bytes
+        }
+    }
+}
+
 /// What the files under `dir` take in memory (their blocks, not their length: slots are
 /// sparse), in bytes.
 fn taken(dir: &Path) -> Option<u64> {
@@ -224,21 +308,6 @@ fn taken(dir: &Path) -> Option<u64> {
             .sum()
     }
     dir.is_dir().then(|| walk(dir, 0))
-}
-
-/// The CROM processes of `view`, with their components; the daemon too.
-fn processes(view: &View) -> BTreeMap<u32, (Vec<String>, bool)> {
-    let mut found: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
-    for r in view.records.iter().chain(view.services.iter()) {
-        found.entry(r.pid).or_default().0.insert(fqn(r));
-    }
-    for c in &view.cycles {
-        found.entry(c.pid).or_default().0.insert(c.name.clone());
-    }
-    if let Some(g) = &view.outside {
-        found.entry(g.daemon_pid).or_default().1 = true;
-    }
-    found.into_iter().filter(|(pid, _)| *pid != 0).map(|(pid, (n, d))| (pid, (n.into_iter().collect(), d))).collect()
 }
 
 /// One process, from `/proc/<pid>/stat` and `status`; `None` if it is gone.

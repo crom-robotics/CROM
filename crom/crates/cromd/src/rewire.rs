@@ -583,13 +583,10 @@ impl Rewire {
         let usage = session
             .declare_queryable(&key, move |query| {
                 if let Some(pending) = query.keep() {
-                    if let Ok(view) = crom::system::View::take(&s.domain) {
-                        let mut reading =
-                            crom::system::usage::read(&view, s.domain.shm_dir(), std::path::Path::new("/"));
-                        reading.machine = s.host.clone();
-                        let text = crom::system::usage::encode(&reading);
-                        let _ = pending.reply(&usage_reply, text.as_bytes(), None);
-                    }
+                    let seen = crom::system::usage::Seen::of(&s.domain);
+                    let mut reading = crom::system::usage::read(&seen, s.domain.shm_dir(), std::path::Path::new("/"));
+                    reading.machine = s.host.clone();
+                    let _ = pending.reply(&usage_reply, crom::system::usage::encode(&reading).as_bytes(), None);
                 }
             })
             .map_err(|e| e.to_string())?;

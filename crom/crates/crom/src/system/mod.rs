@@ -248,15 +248,19 @@ impl Watch {
     /// What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
     /// rates since the last look of `usage`, `null` on the first.
     pub fn usage(&mut self) -> Result<String, String> {
-        let view = View::take(&self.domain)?;
-        let mut here = usage::read(&view, self.domain.shm_dir(), std::path::Path::new("/"));
-        // Named as its daemon names it to the other machines.
-        if let Some(g) = view.outside.as_ref().filter(|g| !g.host.is_empty()) {
+        let seen = usage::Seen::of(&self.domain);
+        let mut here = usage::read(&seen, self.domain.shm_dir(), std::path::Path::new("/"));
+        // A daemon that runs serves the domain; it names this machine to the others.
+        let daemon = crom_core::graph::GraphSnapshot::read(self.domain.shm_dir())
+            .ok()
+            .flatten()
+            .filter(|g| crom_shm::pid_runs(g.daemon_pid));
+        if let Some(g) = daemon.as_ref().filter(|g| !g.host.is_empty()) {
             here.machine = g.host.clone();
         }
         let mut now = vec![here];
         // The other machines, each read by its own daemon (D-154).
-        let silent = if view.outside.is_some() {
+        let silent = if daemon.is_some() {
             let (theirs, silent) = crate::remote::usages(&self.domain);
             now.extend(theirs);
             silent
