@@ -2030,7 +2030,7 @@ struct SimClock {
     subscriber: Option<Subscriber>,
     following: Arc<Following>,
     // Stops the clock when `/clock` says nothing new for too long.
-    watch: Option<std::thread::JoinHandle<()>>,
+    _watch: crom_shm::Worker,
 }
 
 // What the subscriber of `/clock` and the thread that watches over it share.
@@ -2118,21 +2118,15 @@ impl SimClock {
     // The clock it holds, for another to drive, standing where it is.
     fn into_driver(mut self) -> Option<crom::ClockDriver> {
         self.subscriber = None;
-        let driver = self.following.end();
-        if let Some(watch) = self.watch.take() {
-            let _ = watch.join();
-        }
-        driver
+        self.following.end()
     }
 }
 
 impl Drop for SimClock {
     fn drop(&mut self) {
         self.subscriber = None;
+        // Its thread is told before it is joined, with the worker.
         drop(self.following.end());
-        if let Some(watch) = self.watch.take() {
-            let _ = watch.join();
-        }
     }
 }
 
@@ -2174,11 +2168,9 @@ fn follow_clock(
         })
         .map_err(|e| Some(GatewayError::Session(e)))?;
     let watched = following.clone();
-    let watch = std::thread::Builder::new()
-        .name("cromd-sim-clock".into())
-        .spawn(move || watched.watch())
-        .map_err(|e| Some(GatewayError::Io(e)))?;
-    Ok(SimClock { subscriber: Some(subscriber), following, watch: Some(watch) })
+    let watch =
+        crom_shm::Worker::spawn("cromd-sim-clock", move |_| watched.watch()).map_err(|e| Some(GatewayError::Io(e)))?;
+    Ok(SimClock { subscriber: Some(subscriber), following, _watch: watch })
 }
 
 // The time a sample under `prefix` (`<domain>/clock/`) says, if it is one of `/clock` itself,

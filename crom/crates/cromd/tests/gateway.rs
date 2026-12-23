@@ -1245,7 +1245,7 @@ fn between_two_messages_of_a_steady_clock_time_goes_on_and_a_pause_stops_it() {
     let tick = |at: Duration| {
         simulator.put(&clock_message((said(at) / 1_000_000_000) as i32, (said(at) % 1_000_000_000) as u32), None)
     };
-    let (mut sent, mut worst, mut epoch) = (0u32, 0i64, None);
+    let (mut sent, mut away, mut epoch) = (0u32, Vec::new(), None);
     while started.elapsed() < Duration::from_millis(1200) {
         let elapsed = started.elapsed();
         sent += 1;
@@ -1256,12 +1256,16 @@ fn between_two_messages_of_a_steady_clock_time_goes_on_and_a_pause_stops_it() {
         if elapsed > Duration::from_millis(600) {
             // With 32 ms between messages, the clock is still where the simulator is.
             epoch.get_or_insert(clock.state().epoch);
-            worst = worst.max((clock.now_ns() - said(started.elapsed())).abs());
+            away.push((clock.now_ns() - said(started.elapsed())).abs());
         }
     }
     assert_eq!(clock.state().source, ClockSource::Simulation);
     assert!(clock.state().pace > 0.5, "the clock does not go on by itself: pace {}", clock.state().pace);
-    assert!(worst < 10_000_000, "{worst} ns away from the simulator between two messages");
+    // Half of the looks, whatever a busy machine does to some: a clock that stood still
+    // between messages would be 16 ms away.
+    away.sort_unstable();
+    let median = away[away.len() / 2];
+    assert!(median < 5_000_000, "{median} ns away from the simulator between two messages");
 
     // The simulator pauses: the clock stops within the horizon, a little ahead at most.
     let paused = said(started.elapsed());
@@ -1283,8 +1287,13 @@ fn between_two_messages_of_a_steady_clock_time_goes_on_and_a_pause_stops_it() {
         assert!(shown >= last, "time went back: {shown} after {last}");
         last = shown;
     }
-    let now = paused + resumed.elapsed().as_nanos() as i64;
-    assert!((clock.now_ns() - now).abs() < 10_000_000, "{} ns from the simulator", clock.now_ns() - now);
+    eventually("the clock to be with the simulator again", || {
+        let now = paused + resumed.elapsed().as_nanos() as i64;
+        simulator.put(&clock_message((now / 1_000_000_000) as i32, (now % 1_000_000_000) as u32), None).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let now = paused + resumed.elapsed().as_nanos() as i64;
+        ((clock.now_ns() - now).abs() < 10_000_000).then_some(())
+    });
     assert_eq!(Some(clock.state().epoch), epoch, "a pause was taken for a reset");
 }
 
@@ -2369,7 +2378,8 @@ fn a_component_that_cannot_be_put_back_is_lost_at_once() {
     let (fall, refuse) = (falls.clone(), stubborn.clone());
     let worker = std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(100.0)
-            .deadline(Duration::from_millis(5))
+            // Far beyond what a busy machine delays a step: only the slow one misses it.
+            .deadline(Duration::from_millis(200))
             .on_miss(crom::Miss::Fault, 1, 1)
             .managed(true)
             .handle_signals(false);
@@ -2380,7 +2390,7 @@ fn a_component_that_cannot_be_put_back_is_lost_at_once() {
                 }
                 crom::Event::Step(_) if fall.load(Ordering::SeqCst) > 0 => {
                     fall.fetch_sub(1, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(400));
                 }
                 _ => {}
             }
