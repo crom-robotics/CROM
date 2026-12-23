@@ -613,8 +613,12 @@ mod tests {
         assert_eq!(w("deploy --file other.yaml --target "), s(&["lab"]));
         // Of the machine given; of none when there are several and none is given.
         assert_eq!(w("deploy logs --target kobuki "), s(&["cromd", "driver", "easynav"]));
-        assert_eq!(w("deploy --dry-run "), s(&["--file", "--no-check", "--target"]), "after a flag, no subcommand");
-        assert_eq!(w("deploy check "), s(&["--file", "--no-check"]));
+        assert_eq!(
+            w("deploy --dry-run "),
+            s(&["--file", "--json", "--no-check", "--target"]),
+            "after a flag, no subcommand"
+        );
+        assert_eq!(w("deploy check "), s(&["--file", "--json", "--no-check"]));
         assert_eq!(w("check --"), s(&["--file", "--json", "--live", "--seal", "--timeout"]));
         assert_eq!(w("seal --"), s(&["--machine", "--off"]));
         assert_eq!(w("deploy logs --file other.yaml "), s(&["camera", "cromd"]));
