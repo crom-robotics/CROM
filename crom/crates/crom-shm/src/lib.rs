@@ -246,7 +246,8 @@ pub use status::{
 };
 #[cfg(not(loom))]
 pub use topic::{
-    slot_name, valid_writer_id, writers, writers_of, Epoch, Relay, Stop, MAX_WRITER_ID_LEN, WRITER_SEPARATOR,
+    slot_name, slots, topic_key, valid_writer_id, writers, writers_of, Epoch, Relay, Stop, MAX_WRITER_ID_LEN,
+    WRITER_SEPARATOR,
 };
 #[cfg(not(loom))]
 pub use trace::{

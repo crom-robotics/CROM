@@ -15,7 +15,7 @@
 //! The data path of a component in steady state does not allocate: reading, writing,
 //! the picture of a cycle, its status and its trace.
 
-use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Miss, Options, Schedule};
+use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Miss, Options, Realtime, Schedule};
 use crom_idl::MemorySource;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -197,6 +197,65 @@ fn the_cycles_of_a_component_do_not_allocate() {
     let report = cycle.report();
     assert_eq!((report.steps, report.held, held.report().held), (300, 0, 300));
     drop((cycle, held, out, input, starving, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An input that a real-time step reads without having declared it: writers of other topics
+// that come and go cost its step nothing, and its own writer is found all the same (D-152).
+// Verifies SR-30.
+#[test]
+fn a_step_does_not_read_the_directory_when_writers_come_and_go() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-writers", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut undeclared = c.connect_in::<Reading>("/reading").unwrap();
+    let mut late = c.connect_in::<Reading>("/late").unwrap();
+    let mut other = component(&dir, "other");
+    let schedule = Schedule::every(Duration::from_millis(1)).realtime(Realtime::IfPermitted).handle_signals(false);
+    let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+    let mut step = |body: &mut dyn FnMut()| match cycle.begin(&mut ()).unwrap() {
+        Begin::Step(_) => {
+            body();
+            cycle.end(&mut ());
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    out.set(&Reading { count: 0, value: 0.5 }).unwrap();
+    for _ in 0..3 {
+        step(&mut || assert!(undeclared.get().unwrap().is_some() && late.get().unwrap().is_none()));
+    }
+    let mut allocations = 0;
+    let mut comers = Vec::new();
+    for n in 1..=60 {
+        // One comes in each cycle, and every third one goes.
+        comers.push(other.connect_out::<Reading>(&format!("/comer_{n}")).unwrap());
+        if n % 3 == 0 {
+            comers.remove(0);
+        }
+        out.set(&Reading { count: n, value: 0.5 }).unwrap();
+        step(&mut || {
+            allocations += allocations_in(|| {
+                assert_eq!(undeclared.get().unwrap().unwrap().count, n);
+                assert!(late.get().unwrap().is_none());
+            });
+        });
+    }
+    assert_eq!(allocations, 0, "a step read the directory");
+    // Its own writer: found a few cycles later at most.
+    let mut writer = other.connect_out::<Reading>("/late").unwrap();
+    writer.set(&Reading { count: 7, value: 0.5 }).unwrap();
+    let mut seen = None;
+    for _ in 0..50 {
+        step(&mut || seen = seen.or(late.get().unwrap().map(|r| r.count)));
+    }
+    assert_eq!(seen, Some(7), "a writer that came was never found");
+    // Outside a step it is seen at once.
+    drop(writer);
+    let mut again = other.connect_out::<Reading>("/late").unwrap();
+    again.set(&Reading { count: 8, value: 0.5 }).unwrap();
+    assert_eq!(late.get().unwrap().map(|r| r.count), Some(8));
+    drop((cycle, out, undeclared, late, comers, again, other, c));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

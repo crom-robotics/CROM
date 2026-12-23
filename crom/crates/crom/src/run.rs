@@ -39,6 +39,8 @@ use std::time::{Duration, Instant};
 thread_local! {
     // How many steps this thread is inside of (a stage of a sequence is inside two).
     static STEPS: Cell<u32> = const { Cell::new(0) };
+    // How many of them are real-time ones.
+    static REALTIME_STEPS: Cell<u32> = const { Cell::new(0) };
     // Whether this thread is taking the picture of the inputs, as a cycle begins.
     static BEGINNING: Cell<bool> = const { Cell::new(false) };
 }
@@ -47,6 +49,11 @@ thread_local! {
 /// step. What a real-time cycle must not do (look for new writers) waits for the end.
 pub(crate) fn in_cycle() -> bool {
     in_step() || BEGINNING.with(Cell::get)
+}
+
+/// Whether this thread is in the step of a real-time cycle, or of a stage of one.
+pub(crate) fn in_realtime_step() -> bool {
+    REALTIME_STEPS.with(|steps| steps.get() > 0)
 }
 
 // Marks the picture of the inputs as being taken, while it lives.
@@ -1127,7 +1134,7 @@ pub struct Cycle {
     reaction: Option<Transition>,
     // The bell of the daemon of its domain, and whether what its page says of its health (life
     // cycle, cause) changed in a step and is still to be told (D-118): told once the step ends.
-    daemon_bell: Option<Arc<crom_shm::Epoch>>,
+    daemon_bell: Option<Arc<crate::directory::Directory>>,
     health_untold: bool,
     // Whether the daemon of the domain is there (Aud-9): its beat, once it was seen.
     daemon: DaemonWatch,
@@ -1435,7 +1442,7 @@ impl Cycle {
         let writer =
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
-        cycle.daemon_bell = crate::record::bell(component.domain().shm_dir());
+        cycle.daemon_bell = crate::directory::Directory::of(component.domain().shm_dir()).ok();
         let beat = crom_shm::lifeline::WatchView::path(component.domain().shm_dir());
         // Opened now, as the inputs do: a daemon already there costs no call between cycles.
         cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat);
@@ -1526,7 +1533,7 @@ impl Cycle {
         // what it is woken for.
         self.publish(self.published.get());
         if let Some(bell) = &self.daemon_bell {
-            bell.ring_daemon();
+            bell.epoch().ring_daemon();
         }
     }
 
@@ -1586,6 +1593,8 @@ impl Cycle {
         let started = Instant::now();
         self.watch_daemon();
         ports.each(&mut |port| port.between_cycles());
+        // What the inputs its steps read without declaring them asked for.
+        crate::directory::serve();
         let took = started.elapsed();
         self.idle_cost = took.max(self.idle_cost.saturating_mul(7) / 8);
         self.idle_done = Instant::now();
@@ -1936,7 +1945,7 @@ impl Cycle {
         }
         // Whether the system reached another mode since the last step (D-121): one load. Data
         // that went stale during the change does not count against the new mode.
-        let mode = self.daemon_bell.as_ref().map(|b| b.mode());
+        let mode = self.daemon_bell.as_ref().map(|b| b.epoch().mode());
         let mode_changed = self.step_mode.is_some_and(|before| Some(before) != mode);
         if self.stale_mode != mode {
             self.stale_run = 0;
@@ -1995,6 +2004,7 @@ impl Cycle {
             self.suffer_faults();
             // What the step allocates from here on is counted (Aud-4): real-time steps only.
             if self.schedule.realtime != Realtime::Off {
+                REALTIME_STEPS.with(|steps| steps.set(steps.get() + 1));
                 crom_shm::watch::enter();
                 self.alloc_mark = Some(crom_shm::watch::seen());
             }
@@ -2783,6 +2793,7 @@ impl Cycle {
     fn leave_alloc_mark(&mut self) -> u64 {
         match self.alloc_mark.take() {
             Some(at) => {
+                REALTIME_STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
                 crom_shm::watch::leave();
                 crom_shm::watch::seen().wrapping_sub(at)
             }

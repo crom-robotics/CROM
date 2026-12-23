@@ -24,8 +24,9 @@
 //! directory only when something really changed, and it can sleep on the
 //! counter to wake up when a writer appears.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
@@ -87,34 +88,33 @@ pub fn writers(base: &Path, topic: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// The writers of each of `topics` (as [`writers`] gives them), reading the directory once:
-/// what tools use to look at every topic of a domain, which on a small computer with
-/// hundreds of slots costs a reading per topic otherwise. A topic without slots is absent.
-pub fn writers_of<'a>(
-    base: &Path,
-    topics: impl IntoIterator<Item = &'a str>,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    let mut prefixes = std::collections::BTreeMap::new();
-    for topic in topics {
-        if topic.contains(WRITER_SEPARATOR) {
-            return Err(Error::InvalidName);
-        }
-        prefixes.insert(format!("{}%{:02X}", encode_name(topic)?, WRITER_SEPARATOR as u8), topic.to_string());
+/// What the slots of `topic` are kept under in [`slots`].
+pub fn topic_key(topic: &str) -> Result<String> {
+    if topic.contains(WRITER_SEPARATOR) {
+        return Err(Error::InvalidName);
     }
+    encode_name(topic)
+}
+
+/// The writers of every topic of a domain (as [`writers`] gives them), by [`topic_key`],
+/// reading the directory once: on a small computer with hundreds of slots, a reading per
+/// topic costs. A topic without slots is absent.
+pub fn slots(base: &Path) -> Result<HashMap<String, Vec<String>>> {
     let entries = match std::fs::read_dir(base) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(err) => return Err(Error::Io(err)),
     };
-    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // The separator is encoded, so the key of a topic is all of the name before it.
+    let separator = format!("%{:02X}", WRITER_SEPARATOR as u8);
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for entry in entries {
         let name = entry.map_err(Error::Io)?.file_name();
         let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".data")) else { continue };
-        // The separator is encoded, so the prefix of a topic is all of the name before it.
-        let Some(at) = name.find(&format!("%{:02X}", WRITER_SEPARATOR as u8)) else { continue };
-        let (prefix, id) = (&name[..at + 3], &name[at + 3..]);
-        if let Some(topic) = prefixes.get(prefix).filter(|_| valid_writer_id(id)) {
-            out.entry(topic.clone()).or_default().push(id.to_string());
+        let Some((key, id)) = name.split_once(&separator).filter(|(_, id)| valid_writer_id(id)) else { continue };
+        match out.get_mut(key) {
+            Some(ids) => ids.push(id.to_string()),
+            None => drop(out.insert(key.to_string(), vec![id.to_string()])),
         }
     }
     for ids in out.values_mut() {
@@ -123,9 +123,26 @@ pub fn writers_of<'a>(
     Ok(out)
 }
 
+/// The writers of each of `topics`, reading the directory once (see [`slots`]).
+pub fn writers_of<'a>(
+    base: &Path,
+    topics: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let slots = slots(base)?;
+    let mut out = std::collections::BTreeMap::new();
+    for topic in topics {
+        if let Some(ids) = slots.get(&topic_key(topic)?) {
+            out.insert(topic.to_string(), ids.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// The change counter of a base directory, shared by every process using it.
 pub struct Epoch {
     map: Map,
+    // The device and the inode of its file, which stays its own while it is mapped.
+    id: (u64, u64),
 }
 
 impl std::fmt::Debug for Epoch {
@@ -151,10 +168,17 @@ impl Epoch {
         // Every participant of this user bumps it; only the owner can fix the mode.
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         // Growing to the same size from several processes at once is harmless.
-        if file.metadata().map_err(Error::Io)?.len() < EPOCH_SIZE as u64 {
+        let meta = file.metadata().map_err(Error::Io)?;
+        if meta.len() < EPOCH_SIZE as u64 {
             crate::map::reserve(&file, EPOCH_SIZE as u64).map_err(Error::Io)?;
         }
-        Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)? })
+        Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)?, id: (meta.dev(), meta.ino()) })
+    }
+
+    /// Which counter it is: a domain removed and made again in the same place has another.
+    #[must_use]
+    pub fn id(&self) -> (u64, u64) {
+        self.id
     }
 
     fn word(&self) -> &AtomicU32 {

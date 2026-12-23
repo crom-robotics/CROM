@@ -16,6 +16,7 @@
 
 use crate::clock::Clock;
 use crate::control::{ControlPort, Taken};
+use crate::directory::{Directory, Look, Present};
 use crate::error::{Error, MessageError};
 use crate::integrity::{Check, Refusal, Verdict};
 use crate::report::Teller;
@@ -26,7 +27,7 @@ use crom_core::domain::Domain;
 use crom_core::endpoint::EndpointRecord;
 use crom_idl::cdr::{Codec, Value};
 use crom_idl::TypeHash;
-use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer};
+use crom_shm::{HistoryReader, HistoryWriter, Reader, Writer};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -162,7 +163,9 @@ struct Sources {
     topic: String,
     ros_type: String,
     type_hash: TypeHash,
-    epoch: Epoch,
+    // The slots of the domain, and what this topic is called there.
+    directory: Arc<Directory>,
+    key: String,
     // Epoch the list corresponds to; `None` until a scan succeeds.
     seen: Option<u32>,
     list: Vec<Source>,
@@ -211,7 +214,8 @@ impl Sources {
             topic: topic.to_string(),
             ros_type: record.ros_type.clone(),
             type_hash,
-            epoch: Epoch::open(base).map_err(Error::Shm)?,
+            directory: Directory::of(base).map_err(Error::Shm)?,
+            key: crom_shm::topic_key(topic).map_err(Error::Shm)?,
             seen: None,
             list: Vec::new(),
             next_key: 0,
@@ -245,9 +249,7 @@ impl Sources {
         if self.deferred && crate::run::in_cycle() {
             return Ok(());
         }
-        // Loaded before looking: a change during the scan is seen next time.
-        let epoch = self.epoch.value();
-        if self.seen == Some(epoch) {
+        if self.seen == Some(self.directory.epoch().value()) {
             return Ok(());
         }
         // A scan that keeps failing (a writer of another type) is not repeated on every call.
@@ -255,8 +257,16 @@ impl Sources {
         if now < self.next_attempt {
             return Err(Error::TypeMismatch { topic: self.topic.clone(), requested: self.ros_type.clone() });
         }
-        let present = crom_shm::writers(&self.base, &self.topic).map_err(Error::Shm)?;
-        for writer in &present {
+        let look = match (self.started, crate::run::in_realtime_step(), self.deferred) {
+            (true, true, _) => Look::Known,
+            (true, false, true) => Look::Idle,
+            _ => Look::Now,
+        };
+        let Some(Present { epoch, writers }) = self.directory.writers(&self.key, look).map_err(Error::Shm)? else {
+            return Ok(());
+        };
+        let present = writers.as_deref().unwrap_or_default();
+        for writer in present {
             if self.list.iter().any(|s| s.writer == *writer) {
                 continue;
             }
@@ -538,7 +548,7 @@ impl Sources {
             self.check_writers();
             // Sleeps in the kernel until any writer publishes or a writer appears; in slices.
             // The slot of a writer that was killed never rings: waiting on it changes nothing.
-            let epoch = self.seen.map(|seen| (&self.epoch, seen));
+            let epoch = self.seen.map(|seen| (self.directory.epoch(), seen));
             Reader::wait_any(&self.list, epoch, left.min(ORPHAN_CHECK)).map_err(Error::Shm)?;
         }
     }

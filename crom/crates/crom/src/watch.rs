@@ -208,8 +208,8 @@ fn look() {
                 status.set_cause(&format!("stuck in its step for {}", text(took)));
                 // The daemon (restarts, modes) is told at once: this thread is in no step.
                 let base = status.path().parent().and_then(std::path::Path::parent);
-                if let Some(bell) = base.and_then(crate::record::bell) {
-                    bell.ring_daemon();
+                if let Some(bell) = base.and_then(|base| crate::directory::Directory::of(base).ok()) {
+                    bell.epoch().ring_daemon();
                 }
             }
             match w.stuck {

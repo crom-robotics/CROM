@@ -72,6 +72,7 @@ pub mod bridge;
 pub mod clock;
 mod component;
 mod control;
+mod directory;
 mod error;
 mod group;
 mod guarded;
