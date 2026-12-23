@@ -17,8 +17,8 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Deployments, Job } from '../Deployments';
-import type { DeployJob } from '../../../server/src/protocol';
+import { amount, Deployments, Job, Progress, QUIET_WARN_S, span } from '../Deployments';
+import type { DeployJob, DeployTargetState } from '../../../server/src/protocol';
 
 type Answer = { status: number; body: unknown };
 let routes: Map<string, (body: Record<string, unknown> | null) => Answer>;
@@ -48,8 +48,8 @@ const doctor = (machine: string, ready: boolean) => ({
 const JOB: DeployJob = {
   version: 1, id: 1, kind: 'deploy', system: '/ws/crom.system.yaml', started_ms: 1, running: true,
   targets: [
-    { name: 'kobuki', state: 'running', step: 'sending the sources', total: 8, release: null, why: null, lines: ['[1/8] checking the machine', '  ready (0.3 s)'] },
-    { name: 'arm', state: 'pending', step: null, total: null, release: null, why: null, lines: [] },
+    { name: 'kobuki', state: 'running', step: 'sending the sources', n: 2, total: 8, step_started_ms: 31_002, progress: null, release: null, why: null, lines: ['[1/8] checking the machine', '  ready (0.3 s)'] },
+    { name: 'arm', state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, why: null, lines: [] },
   ],
 };
 
@@ -171,8 +171,11 @@ describe('deployments', () => {
   });
 
   it('a deploy, machine by machine, as it goes and as it ended', () => {
-    const { rerender } = render(<Job job={JOB} />);
-    expect(screen.getByRole('heading').textContent).toBe('Deploy 1 running');
+    const { rerender } = render(<Job job={JOB} nowMs={61_002} />);
+    expect(screen.getByRole('heading').textContent).toBe('Deploy 1 running · 1 min 1 s');
+    // The step without progress yet: a bar that moves, its number and how long it takes.
+    expect(screen.getByLabelText('Progress of kobuki').getAttribute('value')).toBeNull();
+    expect(screen.getByText('step 2 of 8 · 30 s')).toBeTruthy();
     expect(screen.getAllByText('running')).toHaveLength(2);
     expect(screen.getByText(/\[1\/8\] checking the machine/)).toBeTruthy();
     rerender(
@@ -186,13 +189,58 @@ describe('deployments', () => {
             { ...JOB.targets[1]!, state: 'skipped', why: 'not tried: a machine before it failed' },
           ],
         }}
+        nowMs={61_002}
       />,
     );
     expect(screen.getByRole('heading').textContent).toContain('Rollback 1');
+    expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.getByText('ended')).toBeTruthy();
     expect(screen.getByText('no room on kobuki').className).toBe('bad');
     expect(screen.getByText('not tried: a machine before it failed').className).toBe('small');
-    rerender(<Job job={{ ...JOB, running: false, targets: [{ ...JOB.targets[0]!, state: 'done', step: null, release: 4, lines: [] }] }} />);
+    rerender(<Job job={{ ...JOB, running: false, targets: [{ ...JOB.targets[0]!, state: 'done', step: null, release: 4, lines: [] }] }} nowMs={61_002} />);
     expect(screen.getByText(/release 4 runs/)).toBeTruthy();
+  });
+
+  it('the time and amounts of a step, as a person reads them', () => {
+    expect([span(0), span(59.9), span(60), span(3599), span(3600), span(7322), span(-3)]).toEqual(['0 s', '59 s', '1 min 0 s', '59 min 59 s', '1 h 0 min', '2 h 2 min', '0 s']);
+    expect([amount(0, 'bytes'), amount(1023, 'bytes'), amount(1024, 'bytes'), amount(5 * 1024 ** 3, 'bytes'), amount(3 * 1024 ** 5, 'bytes')]).toEqual(['0 B', '1023 B', '1.0 KiB', '5.0 GiB', '3072.0 TiB']);
+    expect([amount(6, 'packages'), amount(2, 'processes')]).toEqual(['6', '2']);
+  });
+
+  it('a long step: a bar with a percentage only when the total is known, and a warning when quiet', () => {
+    const at = 100_000;
+    const t = (progress: DeployTargetState['progress']): DeployTargetState => ({ ...JOB.targets[0]!, step_started_ms: at - 12_000, progress });
+    const { rerender } = render(<Progress t={t({ done: 6, total: 33, unit: 'packages', what: 'crom_std_msgs', quiet_s: 3, seconds: null, at_ms: at })} nowMs={at} />);
+    const bar = screen.getByLabelText('Progress of kobuki');
+    expect([bar.getAttribute('max'), bar.getAttribute('value')]).toEqual(['33', '6']);
+    expect(screen.getByText('step 2 of 8 · 6 of 33 packages · 18 % · crom_std_msgs · 12 s')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    // No total: no percentage, a bar that moves; bytes as bytes.
+    rerender(<Progress t={t({ done: 3 * 1024 * 1024, total: null, unit: 'bytes', what: null, quiet_s: 0, seconds: null, at_ms: at })} nowMs={at} />);
+    expect(screen.getByLabelText('Progress of kobuki').getAttribute('value')).toBeNull();
+    expect(screen.getByText('step 2 of 8 · 3.0 MiB · 12 s')).toBeTruthy();
+    // A total of zero is not known either; more done than the total stays full.
+    rerender(<Progress t={t({ done: 4, total: 0, unit: 'processes', what: null, quiet_s: 0, seconds: null, at_ms: at })} nowMs={at} />);
+    expect(screen.getByText('step 2 of 8 · 4 processes · 12 s')).toBeTruthy();
+    rerender(<Progress t={t({ done: 40, total: 30, unit: 'packages', what: 'cargo', quiet_s: 0, seconds: null, at_ms: at })} nowMs={at} />);
+    expect(screen.getByLabelText('Progress of kobuki').getAttribute('value')).toBe('30');
+    expect(screen.getByText('step 2 of 8 · 40 of 30 packages · 100 % · cargo · 12 s')).toBeTruthy();
+    // The time of the step as crom deploy counts it, growing between its events.
+    rerender(<Progress t={t({ done: 1, total: 2, unit: 'bytes', what: null, quiet_s: 0, seconds: 95, at_ms: at })} nowMs={at + 5_000} />);
+    expect(screen.getByText('step 2 of 8 · 1 B of 2 B · 50 % · 1 min 40 s')).toBeTruthy();
+    // Another phase of the same step: a new unit, the count from the start again.
+    rerender(<Progress t={t({ done: 1, total: 10, unit: 'packages', what: null, quiet_s: 0, seconds: 100, at_ms: at })} nowMs={at} />);
+    expect(screen.getByLabelText('Progress of kobuki').getAttribute('value')).toBe('1');
+    expect(screen.getByText('step 2 of 8 · 1 of 10 packages · 10 % · 1 min 40 s')).toBeTruthy();
+    // Quiet: as said, and growing while nothing new comes.
+    rerender(<Progress t={t({ done: 6, total: 33, unit: 'packages', what: null, quiet_s: QUIET_WARN_S, seconds: null, at_ms: at })} nowMs={at} />);
+    expect(screen.getByRole('status').textContent).toContain(`Nothing heard from it for ${QUIET_WARN_S} s`);
+    rerender(<Progress t={t({ done: 6, total: 33, unit: 'packages', what: null, quiet_s: 15, seconds: null, at_ms: at })} nowMs={at + 4_000} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(<Progress t={t({ done: 6, total: 33, unit: 'packages', what: null, quiet_s: 15, seconds: null, at_ms: at })} nowMs={at + 30_000} />);
+    expect(screen.getByRole('status').textContent).toContain('Nothing heard from it for 45 s');
+    // A step without its number, nor a start: only what is known.
+    rerender(<Progress t={{ ...t(null), n: null, step_started_ms: null }} nowMs={at} />);
+    expect(screen.getByLabelText('Progress of kobuki')).toBeTruthy();
   });
 });

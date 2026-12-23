@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
-import { cromRunner, Deployer, deployRequest, Deployments, failure, Ran, Runner } from '../server/src/deploy';
+import { cromRunner, Deployer, deployRequest, Deployments, failure, progressOf, Ran, Runner } from '../server/src/deploy';
 import type { DeployJob } from '../server/src/protocol';
 import { BadRequest } from '../server/src/rewire';
 import { Manager } from '../server/src/server';
@@ -101,10 +101,32 @@ test('what crom deploy says is read; what went wrong, its last line', async () =
   await assert.rejects(new Deployer(FILE, async () => ok('nothing')).doctor('kobuki'), /failed/);
 });
 
+test('a progress event is read only when well formed', () => {
+  const good = { event: 'progress', n: 1, done: 6, total: 33, unit: 'packages', what: 'x', quiet_s: 3, seconds: 12.5 };
+  assert.deepEqual(progressOf(good), { done: 6, total: 33, unit: 'packages', what: 'x', quiet_s: 3, seconds: 12.5 });
+  // Not known: absent; null as well.
+  const { total: _t, what: _w, quiet_s: _q, seconds: _s, ...bare } = good;
+  assert.deepEqual(progressOf(bare), { done: 6, total: null, unit: 'packages', what: null, quiet_s: 0, seconds: null });
+  assert.deepEqual(progressOf({ ...good, total: null, what: null }), { done: 6, total: null, unit: 'packages', what: null, quiet_s: 3, seconds: 12.5 });
+  assert.deepEqual(progressOf({ ...good, total: -1, what: 7, quiet_s: Infinity, seconds: -2 }), { done: 6, total: null, unit: 'packages', what: null, quiet_s: 0, seconds: null });
+  for (const bad of [null, 3, { ...good, event: 'step' }, { ...good, done: '6' }, { ...good, done: NaN }, { ...good, done: -1 }, { ...good, unit: 'apples' }, { ...good, unit: 'seconds' }, { ...good, unit: undefined }]) {
+    assert.equal(progressOf(bad), null, JSON.stringify(bad));
+  }
+});
+
 test('a deploy goes machine after machine; after one that fails, none', async () => {
   const crom = new FakeCrom();
   crom.plans.set('kobuki', {
-    events: [{ event: 'start', total: 2 }, { event: 'step', n: 1, total: 2, what: 'checking' }, { event: 'stepped', n: 1, said: 'ready', seconds: 0.2 }, { event: 'line', text: 'warn low' }, { event: 'failed', why: 'no room' }],
+    events: [
+      { event: 'start', total: 2 },
+      { event: 'progress', n: 1, done: 1, total: 9, unit: 'packages', what: 'early', quiet_s: 0, seconds: 0 },
+      { event: 'step', n: 1, total: 2, what: 'checking' },
+      { event: 'progress', n: 1, done: 6, total: 33, unit: 'packages', what: 'crom_std_msgs', quiet_s: 3, seconds: 4 },
+      { event: 'progress', n: 1, done: 7, unit: 'bytes', quiet_s: 4, seconds: 5 },
+      { event: 'stepped', n: 1, said: 'ready', seconds: 0.2 },
+      { event: 'line', text: 'warn low' },
+      { event: 'failed', why: 'no room' },
+    ],
     code: 1,
   });
   const seen: DeployJob[] = [];
@@ -118,7 +140,14 @@ test('a deploy goes machine after machine; after one that fails, none', async ()
   assert.deepEqual([k!.state, k!.why, k!.total], ['failed', 'no room', 2]);
   assert.deepEqual(k!.lines, ['[1/2] checking', '  ready (0.2 s)', 'warn low']);
   assert.deepEqual([a!.state, a!.why], ['skipped', 'not tried: a machine before it failed']);
-  assert(seen.some((j) => j.targets[0]!.step === 'checking'), 'the step is said while it runs');
+  assert(seen.some((j) => j.targets[0]!.step === 'checking' && j.targets[0]!.n === 1 && j.targets[0]!.step_started_ms !== null), 'the step is said while it runs');
+  // Progress: only inside a step, its last value, not a line, gone once the step ends.
+  const told = seen.map((j) => j.targets[0]!.progress).filter((p) => p !== null);
+  assert.deepEqual(
+    told.map((p) => [p.done, p.total, p.unit, p.what, p.quiet_s, p.seconds, typeof p.at_ms]),
+    [[6, 33, 'packages', 'crom_std_msgs', 3, 4, 'number'], [7, null, 'bytes', null, 4, 5, 'number']],
+  );
+  assert.deepEqual([k!.progress, k!.step_started_ms], [null, null]);
   assert.equal(crom.asked.filter((x) => x.startsWith('deploy --target')).length, 1, 'arm never tried');
   // Again, both fine: the release of each; a rollback the same way.
   crom.plans.delete('kobuki');
@@ -221,7 +250,8 @@ test('without a system file the console says how to give one', async () => {
     assert.equal(said.status, 404);
     assert.match(String(said.value['error']), /crom manager start --system <crom.system.yaml>/);
     assert.equal((await post(m, c, '/api/v1/deploy/apply', { targets: ['a'] })).status, 404);
-    assert.deepEqual((await get(m, c, '/api/v1/deploy/job')).value, { version: 1, job: null });
+    const none = (await get(m, c, '/api/v1/deploy/job')).value;
+    assert.deepEqual([none['job'], typeof none['now_ms']], [null, 'number']);
     assert.equal((await get(m, c, '/api/v1/manager')).value['system'], null);
   } finally {
     await m.close();

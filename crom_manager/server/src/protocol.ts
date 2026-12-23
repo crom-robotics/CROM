@@ -186,12 +186,33 @@ export interface DeployTargetState {
   state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
   /** The step it is in, while running. */
   step: string | null;
+  /** Its number, of `total` steps. */
+  n: number | null;
   total: number | null;
+  /** When the step began (the server's clock). */
+  step_started_ms: number | null;
+  /** How far the step is, if crom deploy says (at most once a second); null between. */
+  progress: DeployProgress | null;
   /** The release that runs there once done. */
   release: number | null;
   why: string | null;
   /** The last lines it said. */
   lines: string[];
+}
+
+/** How far a long step is: `done` of `total` (null when not known) `unit`, on `what`. Within
+ * one step the unit may change and the count start again: another phase of it. */
+export interface DeployProgress {
+  done: number;
+  total: number | null;
+  unit: 'packages' | 'bytes' | 'processes';
+  what: string | null;
+  /** Seconds since the tool below said something, when told. */
+  quiet_s: number;
+  /** Seconds since the step began, as crom deploy counts them, when told; null if not said. */
+  seconds: number | null;
+  /** When it was told (the server's clock). */
+  at_ms: number;
 }
 
 /** GET /api/v1/deploy/job, and the event `deploy`: the deploy of the console, running or ended. */

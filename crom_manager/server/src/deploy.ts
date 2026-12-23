@@ -21,7 +21,7 @@ import * as child from 'node:child_process';
 import * as path from 'node:path';
 import type { DeployEventAnswer, DeployStatusAnswer, DeployTargetsAnswer, DoctorAnswer } from '@crom/types';
 import { BadRequest } from './rewire';
-import type { DeployJob, DeployKind, DeployTargetState } from './protocol';
+import type { DeployJob, DeployKind, DeployProgress, DeployTargetState } from './protocol';
 
 /** The most a command may say before it is cut (its last lines are kept). */
 export const MOST_OUTPUT = 4 * 1024 * 1024;
@@ -181,6 +181,23 @@ export class Deployer {
   }
 }
 
+const UNITS: readonly string[] = ['packages', 'bytes', 'processes'];
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/** The progress an event says, if it is one and well formed; anything else, null. */
+export function progressOf(e: unknown): Omit<DeployProgress, 'at_ms'> | null {
+  const p = e as Partial<DeployEventAnswer> | null;
+  if (!p || p.event !== 'progress' || !count(p.done) || !UNITS.includes(p.unit as string)) return null;
+  return {
+    done: p.done,
+    total: count(p.total) ? p.total : null,
+    unit: p.unit!,
+    what: typeof p.what === 'string' ? p.what : null,
+    quiet_s: count(p.quiet_s) ? p.quiet_s : 0,
+    seconds: count(p.seconds) ? p.seconds : null,
+  };
+}
+
 /** A deploy as a page asked it: the machines, in order (the first goes alone first). */
 export function deployRequest(body: unknown): { targets: string[] } {
   const o = body as Record<string, unknown> | null;
@@ -218,7 +235,7 @@ export class Deployments {
       system: deployer.file,
       started_ms: Date.now(),
       running: true,
-      targets: targets.map((name) => ({ name, state: 'pending', step: null, total: null, release: null, why: null, lines: [] })),
+      targets: targets.map((name) => ({ name, state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, why: null, lines: [] })),
     };
     this.job = job;
     this.told(job);
@@ -251,16 +268,27 @@ export class Deployments {
     if (e.event === 'start' && e.total !== undefined) t.total = e.total;
     if (e.event === 'step') {
       t.step = e.what ?? null;
+      t.n = e.n ?? null;
       t.total = e.total ?? t.total;
+      t.step_started_ms = Date.now();
+      t.progress = null;
       this.keep(t, `[${e.n}/${e.total}] ${e.what}`);
     }
-    if (e.event === 'stepped') this.keep(t, `  ${e.said} (${(e.seconds ?? 0).toFixed(1)} s)`);
+    // Progress of the step: kept as its last value, not as a line.
+    const p = progressOf(e);
+    if (p && t.step !== null) t.progress = { ...p, at_ms: Date.now() };
+    if (e.event === 'stepped') {
+      t.progress = null;
+      this.keep(t, `  ${e.said} (${(e.seconds ?? 0).toFixed(1)} s)`);
+    }
     if (e.event === 'line' && e.text !== undefined) this.keep(t, e.text);
     this.told(job);
   }
 
   private ended(t: DeployTargetState, e: DeployEventAnswer): void {
     t.step = null;
+    t.step_started_ms = null;
+    t.progress = null;
     if (e.event === 'done') {
       t.state = 'done';
       t.release = e.release ?? null;

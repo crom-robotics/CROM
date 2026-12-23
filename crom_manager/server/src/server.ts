@@ -405,7 +405,7 @@ export class Manager {
   private async deployRead(res: http.ServerResponse, url: URL): Promise<void> {
     const d = this.deployer;
     const route = url.pathname;
-    if (route === '/api/v1/deploy/job') return this.json(res, 200, { version: 1, job: this.deployments.current });
+    if (route === '/api/v1/deploy/job') return this.json(res, 200, { version: 1, job: this.deployments.current, now_ms: Date.now() });
     if (!d) return this.json(res, 404, { version: 1, error: NO_SYSTEM });
     try {
       if (route === '/api/v1/deploy') return this.json(res, 200, { version: 1, file: d.file, targets: await d.targets() });

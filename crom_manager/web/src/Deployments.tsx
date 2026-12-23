@@ -18,7 +18,7 @@
 // and followed as it goes. A rollback, its logs, one machine at a time.
 
 import { useEffect, useState } from 'react';
-import type { DeployJob, DeploySystemAnswer, DeployTargetState } from '../../server/src/protocol';
+import type { DeployJob, DeployProgress, DeploySystemAnswer, DeployTargetState } from '../../server/src/protocol';
 import type { DeployStatusAnswer, DoctorAnswer } from '../../server/src/protocol';
 import { ask, read, useRead, why } from './manage';
 import { Known, State } from './parts';
@@ -26,6 +26,76 @@ import { Refused } from './rewire';
 
 /** How often a deploy that runs is looked at again. */
 export const JOB_EVERY_MS = 1000;
+
+/** After this long with nothing heard from the tool below, the step is said to be quiet. */
+export const QUIET_WARN_S = 20;
+
+/** A span of time, as a person reads it. */
+export function span(s: number): string {
+  const t = Math.max(0, Math.floor(s));
+  if (t < 60) return `${t} s`;
+  if (t < 3600) return `${Math.floor(t / 60)} min ${t % 60} s`;
+  return `${Math.floor(t / 3600)} h ${Math.floor((t % 3600) / 60)} min`;
+}
+
+/** An amount of a progress unit. */
+export function amount(n: number, unit: DeployProgress['unit']): string {
+  if (unit === 'bytes') {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let v = n;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i++;
+    }
+    return i === 0 ? `${v} B` : `${v.toFixed(1)} ${units[i]}`;
+  }
+  return `${n}`;
+}
+
+/** How far a long step is: a bar (with a percentage only when the total is known), what it is
+ * on, how long the step has taken, and a warning when the tool below has gone quiet. A new
+ * unit in the same step is another phase of it: the bar starts again. */
+export function Progress({ t, nowMs }: { t: DeployTargetState; nowMs: number }) {
+  const p = t.progress;
+  // How long the step has taken: as crom deploy counts it when said, else by the server's clock.
+  const took =
+    p !== null && p.seconds !== null
+      ? p.seconds + Math.max(0, nowMs - p.at_ms) / 1000
+      : t.step_started_ms === null
+        ? null
+        : (nowMs - t.step_started_ms) / 1000;
+  const known = p !== null && p.total !== null && p.total > 0;
+  const pct = known ? Math.min(100, Math.floor((p.done / p.total!) * 100)) : null;
+  const quiet = p === null ? 0 : p.quiet_s + Math.max(0, nowMs - p.at_ms) / 1000;
+  const label = `Progress of ${t.name}`;
+  let said = '';
+  if (p !== null) {
+    const of = p.unit === 'bytes' ? '' : ` ${p.unit}`;
+    said = known ? `${amount(p.done, p.unit)} of ${amount(p.total!, p.unit)}${of}` : `${amount(p.done, p.unit)}${of}`;
+  }
+  return (
+    <div className="deploy-progress">
+      {known ? (
+        <progress aria-label={label} max={p.total!} value={Math.min(p.done, p.total!)} />
+      ) : (
+        <progress aria-label={label} />
+      )}
+      <span className="small">
+        {t.n !== null && t.total !== null && `step ${t.n} of ${t.total}`}
+        {said && ` · ${said}`}
+        {pct !== null && ` · ${pct} %`}
+        {p?.what && ` · ${p.what}`}
+        {took !== null && ` · ${span(took)}`}
+      </span>
+      {quiet >= QUIET_WARN_S && (
+        <p className="warning" role="status">
+          Nothing heard from it for {span(quiet)}: it may be busy on a long piece, or stuck.
+        </p>
+      )}
+    </div>
+  );
+}
 
 type Look<T> = { value: T } | { error: string } | 'asking';
 
@@ -67,11 +137,12 @@ function Doctor({ look }: { look: Look<DoctorAnswer> }) {
 }
 
 /** A deploy of the console, as it goes. */
-export function Job({ job }: { job: DeployJob }) {
+export function Job({ job, nowMs }: { job: DeployJob; nowMs: number }) {
   return (
     <div className="card" aria-label="The deploy">
       <h2>
         {job.kind === 'deploy' ? 'Deploy' : 'Rollback'} {job.id} {job.running ? <span className="warning">running</span> : <span className="small">ended</span>}
+        {job.running && <span className="small"> · {span((nowMs - job.started_ms) / 1000)}</span>}
       </h2>
       {job.targets.map((t) => (
         <div key={t.name} className="deploy-target">
@@ -85,6 +156,7 @@ export function Job({ job }: { job: DeployJob }) {
             )}
             {t.release !== null && <span> · release {t.release} runs</span>}
           </p>
+          {t.state === 'running' && t.step && <Progress t={t} nowMs={nowMs} />}
           {t.why && <p className={t.state === 'failed' ? 'bad' : 'small'}>{t.why}</p>}
           {t.lines.length > 0 && <pre className="deploy-lines">{t.lines.join('\n')}</pre>}
         </div>
@@ -97,7 +169,7 @@ type Phase = 'choose' | 'checking' | 'planned' | 'started';
 
 export function Deployments({ jobEveryMs = JOB_EVERY_MS }: { jobEveryMs?: number }) {
   const system = useRead<DeploySystemAnswer>('/api/v1/deploy', 0);
-  const jobRead = useRead<{ version: 1; job: DeployJob | null }>('/api/v1/deploy/job', jobEveryMs);
+  const jobRead = useRead<{ version: 1; job: DeployJob | null; now_ms: number }>('/api/v1/deploy/job', jobEveryMs);
   const [status, setStatus] = useState<Record<string, Look<DeployStatusAnswer>>>({});
   const [chosen, setChosen] = useState<string[]>([]);
   const [phase, setPhase] = useState<Phase>('choose');
@@ -298,7 +370,7 @@ export function Deployments({ jobEveryMs = JOB_EVERY_MS }: { jobEveryMs?: number
           )}
         </div>
       )}
-      {job && <Job job={job} />}
+      {job && <Job job={job} nowMs={jobRead.value?.now_ms ?? Date.now()} />}
       {logs && (
         <div className="card">
           <h3>
