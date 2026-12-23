@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 8u
+#define CROM_ABI_MINOR 9u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -1608,6 +1608,11 @@ typedef struct crom_stage_t
    * loop (D-147): a rate that is part of the configuration. One that cannot be ends the run. */
   crom_rate_fn rate;
   crom_rate_fn at_most_rate;
+  /* (1.9) It also runs as soon as one of its own inputs has new data, also between the
+   * cycles of its loop (D-156): a trigger by data on the topics of its ports, at most as
+   * often as `at_most_every_ns` (or `at_most_rate`) for data, besides its own rate; without
+   * one, as many times for data as the loop has cycles. */
+  bool on_new_data;
 } crom_stage_t;
 
 /* A loop called `name` with the rate, deadline and real time of `schedule`. */
@@ -1622,6 +1627,20 @@ crom_status_t crom_loop_add(crom_loop_t * loop, const crom_stage_t * stage);
  * stage that listens to what no stage before it raises, a trigger nobody raises or nobody
  * listens to). Destroyed after the loop has run. */
 crom_status_t crom_loop_trigger(crom_loop_t * loop, const char * name, crom_trigger_t ** trigger);
+/* (1.9) A trigger of the loop raised by the core when new data comes on `topics` (`count`
+ * full names, at most 64, each once; D-156): the stages that name it in `on` run as soon as
+ * there is some, also between the cycles of the loop, which wakes up for them; a cycle woken
+ * by data runs only the stages that listen, and the clock of the loop keeps its place. For
+ * them `at_most_every_ns` bounds the runs for data, besides those of their own rate. No step
+ * raises it (crom_trigger_raise refuses), and no stage names it in `raises`. */
+crom_status_t crom_loop_trigger_on(
+  crom_loop_t * loop, const char * name, const char * const * topics, size_t count, crom_trigger_t ** trigger);
+/* (1.9) In the step of a stage that listens to a trigger by data: whether one of its topics
+ * has data the stage has not had since its last run (`fired`), and whether the topic at
+ * `index` of its list has (`has_new`; false for a place it has not). False for a trigger that
+ * is not by data. Never wait, nothing allocated. */
+crom_status_t crom_trigger_fired(const crom_trigger_t * trigger, bool * fired);
+crom_status_t crom_trigger_has_new(const crom_trigger_t * trigger, size_t index, bool * has_new);
 /* Raises it for the cycle in progress: only in the step of a stage that declared it
  * (CROM_ERR_ARGUMENT anywhere else, and nothing is raised). One atomic write: never waits. */
 crom_status_t crom_trigger_raise(const crom_trigger_t * trigger);

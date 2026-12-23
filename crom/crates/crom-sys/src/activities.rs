@@ -108,6 +108,8 @@ pub struct crom_stage_t {
     /// The most often it runs, asked with `user` (1.4), instead of `at_most_every_ns`; NULL:
     /// none.
     pub at_most_rate: Option<crom_rate_fn>,
+    /// (1.9) It also runs on the data of its own inputs (D-156).
+    pub on_new_data: bool,
 }
 
 /// A loop: components one after the other, in a thread of its own.
@@ -298,6 +300,7 @@ pub(crate) fn stage_base() -> crom_stage_t {
         at_most_every_ns: 0,
         rate: None,
         at_most_rate: None,
+        on_new_data: false,
     }
 }
 
@@ -409,6 +412,9 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
                 cycle.on(&(**trigger).inner);
             }
         }
+        if given.on_new_data {
+            cycle.on_new_data();
+        }
         if let Some(gap) = duration_of(given.at_most_every_ns, "stage: at most every")? {
             cycle.at_most_every(gap);
         }
@@ -441,6 +447,60 @@ pub unsafe extern "C" fn crom_loop_trigger(
             unsafe { (handle(looped, "loop")?, text(name, "name")?, out(created, "trigger")?) };
         let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
         created.put(Box::into_raw(Box::new(crom_trigger_t { inner: inner.trigger(name) })));
+        Ok(())
+    })
+}
+
+/// Makes a trigger of a loop raised by the core when new data comes on `topics` (D-156, 1.9).
+#[no_mangle]
+pub unsafe extern "C" fn crom_loop_trigger_on(
+    looped: *mut crom_loop_t,
+    name: *const c_char,
+    topics: *const *const c_char,
+    count: usize,
+    created: *mut *mut crom_trigger_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // (`count` of them in `topics`) and a writable `created`.
+        let (looped, name, topics, mut created) = unsafe {
+            let topics: Result<Vec<&str>, Fail> =
+                crate::array(topics, count, "topics")?.iter().map(|t| text(*t, "a topic")).collect();
+            (handle(looped, "loop")?, text(name, "name")?, topics?, out(created, "trigger")?)
+        };
+        let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
+        let data = inner.trigger_on(name, &topics)?;
+        created.put(Box::into_raw(Box::new(crom_trigger_t { inner: data.trigger().clone() })));
+        Ok(())
+    })
+}
+
+/// Whether a trigger by data has, for the stage whose step runs, data it has not had since
+/// its last run (D-156, 1.9). Never waits, nothing allocated.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_fired(trigger: *const crom_trigger_t, fired: *mut bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a non-null trigger is a handle made by this library, and `fired` writable.
+        let (trigger, mut fired) =
+            unsafe { (trigger.as_ref().ok_or_else(|| argument("trigger is null"))?, out(fired, "fired")?) };
+        fired.put(trigger.inner.new_bits() != 0);
+        Ok(())
+    })
+}
+
+/// Whether the topic at `index` of a trigger by data has data the stage whose step runs has
+/// not had (D-156, 1.9); false for a place it has not. Never waits, nothing allocated.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_has_new(
+    trigger: *const crom_trigger_t,
+    index: usize,
+    has_new: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a non-null trigger is a handle made by this library, and `has_new` writable.
+        let (trigger, mut has_new) =
+            unsafe { (trigger.as_ref().ok_or_else(|| argument("trigger is null"))?, out(has_new, "has_new")?) };
+        has_new.put(index < crom::MOST_TOPICS && trigger.inner.new_bits() & (1 << index) != 0);
         Ok(())
     })
 }

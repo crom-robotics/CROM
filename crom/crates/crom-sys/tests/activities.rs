@@ -145,6 +145,7 @@ fn stage(book: &Book, ports: &[crom_port_t]) -> crom_stage_t {
         at_most_every_ns: 0,
         rate: None,
         at_most_rate: None,
+        on_new_data: false,
     }
 }
 
@@ -1113,5 +1114,133 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
             crom_loop_destroy(looped);
             crom_component_destroy(component);
         }
+    }
+}
+
+// D-156: what the step of a stage on data was told in each of its runs.
+struct OnData {
+    trigger: *mut crom_trigger_t,
+    told: Mutex<Vec<(bool, bool, bool, bool)>>,
+}
+
+unsafe extern "C" fn on_data_step(
+    user: *mut c_void,
+    _step: *mut crom_step_t,
+    _tick: *const crom_tick_t,
+) -> crom_status_t {
+    let on = unsafe { &*(user as *const OnData) };
+    let (mut fired, mut first, mut second, mut far) = (false, false, false, true);
+    unsafe {
+        assert_eq!(crom_trigger_fired(on.trigger, &mut fired), CROM_OK);
+        assert_eq!(crom_trigger_has_new(on.trigger, 0, &mut first), CROM_OK);
+        assert_eq!(crom_trigger_has_new(on.trigger, 1, &mut second), CROM_OK);
+        assert_eq!(crom_trigger_has_new(on.trigger, 70, &mut far), CROM_OK);
+    }
+    on.told.lock().unwrap().push((fired, first, second, far));
+    CROM_OK
+}
+
+#[test]
+fn a_stage_of_a_loop_runs_on_new_data_from_c() {
+    let t = TestDir::new();
+    let (writer, listener) = (t.component("writer"), t.component("listener"));
+    let (topic, ty) = (c("/news"), c(TYPE));
+    let mut out = null_mut();
+    assert_eq!(unsafe { crom_connect_out(writer, topic.as_ptr(), ty.as_ptr(), null(), &mut out) }, CROM_OK);
+    let mut schedule = every_ms(100);
+    schedule.max_cycles = 8;
+    let name = c("on_data");
+    let mut looped = null_mut();
+    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+    let (news, other) = (c("/news"), c("/other"));
+    let topics = [news.as_ptr(), other.as_ptr()];
+    let mut trigger = null_mut();
+    let data = c("data");
+    let made = unsafe { crom_loop_trigger_on(looped, data.as_ptr(), topics.as_ptr(), 2, &mut trigger) };
+    assert_eq!(made, CROM_OK, "{}", last_error());
+    // No step raises it.
+    assert_eq!(unsafe { crom_trigger_raise(trigger) }, CROM_ERR_ARGUMENT);
+    let on = OnData { trigger, told: Mutex::new(Vec::new()) };
+    let book = Book::default();
+    let triggers = [trigger];
+    let mut stage = stage(&book, &[]);
+    stage.component = listener;
+    stage.step = Some(on_data_step);
+    stage.user = &on as *const OnData as *mut c_void;
+    stage.period_ns = 3_600_000_000_000;
+    stage.on = triggers.as_ptr();
+    stage.on_count = 1;
+    stage.at_most_every_ns = 10_000_000;
+    assert_eq!(unsafe { crom_loop_add(looped, &stage) }, CROM_OK, "{}", last_error());
+    // Two publications between cycles, from another thread.
+    let out_address = out as usize;
+    let publisher = std::thread::spawn(move || {
+        for ms in [250u64, 230] {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+            let status = unsafe { crom_out_set(out_address as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) };
+            assert_eq!(status, CROM_OK);
+        }
+    });
+    assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
+    publisher.join().unwrap();
+    let told = on.told.lock().unwrap().clone();
+    // Its first run by the clock, and one for each publication: told which topic brought it.
+    assert_eq!(told.iter().filter(|t| t.0).count(), 2, "{told:?}");
+    assert!(told.iter().all(|(fired, first, second, far)| fired == first && !second && !far), "{told:?}");
+    // Outside a step nothing is new; null arguments are refused.
+    let (mut fired, mut has) = (true, true);
+    unsafe {
+        assert_eq!(crom_trigger_fired(trigger, &mut fired), CROM_OK);
+        assert_eq!(crom_trigger_has_new(trigger, 0, &mut has), CROM_OK);
+        assert!(!fired && !has);
+        assert_eq!(crom_trigger_fired(null(), &mut fired), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_trigger_fired(trigger, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_trigger_has_new(null(), 0, &mut has), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_trigger_has_new(trigger, 0, null_mut()), CROM_ERR_ARGUMENT);
+        crom_loop_destroy(looped);
+        crom_trigger_destroy(trigger);
+        crom_out_destroy(out);
+        crom_component_destroy(listener);
+        crom_component_destroy(writer);
+    }
+}
+
+#[test]
+fn triggers_by_data_from_c_refuse_what_is_not_valid() {
+    let t = TestDir::new();
+    let a = t.component("a");
+    let book = Book::default();
+    let name = c("refusing_data");
+    let mut schedule = every_ms(2);
+    schedule.max_cycles = 2;
+    let mut looped = null_mut();
+    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+    let (data, scan, relative) = (c("data"), c("/scan"), c("scan"));
+    let mut trigger = null_mut();
+    let one = [scan.as_ptr()];
+    unsafe {
+        assert_eq!(crom_loop_trigger_on(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_loop_trigger_on(looped, null(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), null(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), one.as_ptr(), 0, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_loop_trigger_on(looped, data.as_ptr(), [relative.as_ptr()].as_ptr(), 1, &mut trigger),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), [null()].as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
+        assert!(trigger.is_null(), "nothing made on failure");
+    }
+    // A stage on the data of its inputs that has none: refused when the loop runs.
+    let mut lonely = stage(&book, &[]);
+    lonely.component = a;
+    lonely.on_new_data = true;
+    assert_eq!(unsafe { crom_loop_add(looped, &lonely) }, CROM_OK, "{}", last_error());
+    assert_ne!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK);
+    assert!(last_error().contains("no input"), "{}", last_error());
+    unsafe {
+        crom_loop_destroy(looped);
+        crom_component_destroy(a);
     }
 }

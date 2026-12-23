@@ -2615,6 +2615,12 @@ impl Cycle {
         }
     }
 
+    /// It also runs on the data of its own inputs. See [`StageSetup::on_new_data`].
+    #[doc(hidden)]
+    pub fn on_new_data(&mut self) {
+        self.on_inputs = true;
+    }
+
     /// A trigger that makes this stage run. See [`StageSetup::on`].
     #[doc(hidden)]
     pub fn on(&mut self, trigger: &crate::Trigger) {

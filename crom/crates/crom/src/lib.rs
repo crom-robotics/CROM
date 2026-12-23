@@ -174,7 +174,7 @@ pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, Shar
 pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
 pub use throttle::Throttle;
 pub use time::{ns_from_msg, ns_to_msg, Duration, Time};
-pub use trigger::{DataTrigger, Trigger, Which};
+pub use trigger::{DataTrigger, Trigger, Which, MOST_TOPICS};
 pub use watch::{Stuck, STUCK_EXIT};
 
 /// Describes an installed message type as JSON, without a component: fields, constants

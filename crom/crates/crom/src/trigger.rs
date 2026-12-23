@@ -83,7 +83,10 @@ impl Trigger {
         }
     }
 
-    pub(crate) fn new_bits(&self) -> u64 {
+    /// Which of its topics have data the stage that runs now has not had, a bit each (0 for a
+    /// trigger that is not by data): for the bindings, which keep the trigger itself.
+    #[doc(hidden)]
+    pub fn new_bits(&self) -> u64 {
         self.0.data.as_ref().map_or(0, |(_, new)| new.load(Ordering::Acquire))
     }
 
