@@ -31,8 +31,8 @@ import { BoxNode, HEALTH, KIND } from './BoxNode';
 import { FlowEdge } from './FlowEdge';
 import type { BoxData, LinkData, Position } from './model';
 import { layout, linkId, structure, toFlow } from './model';
-import type { End, Proposal } from './rewire';
-import { plan } from './rewire';
+import type { Proposal } from './rewire';
+import { dragged, plan } from './rewire';
 
 const NODE_TYPES = { box: BoxNode };
 const EDGE_TYPES = { flow: FlowEdge };
@@ -181,10 +181,9 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
   const dropped = (old: Edge<LinkData>, to: Connection) => {
     const link = old.data?.link;
     if (!g || !link || !ports) return;
-    // The writer end moved if the reader stayed; otherwise the reader end.
-    const end: End = to.target === old.target ? 'source' : 'target';
-    const onto = end === 'source' ? to.source : to.target;
-    const p = plan(g, ports, psOf(ps), top, link, end, onto);
+    const moved = dragged(old, to);
+    if (!moved) return;
+    const p = plan(g, ports, psOf(ps), top, link, moved.end, moved.onto);
     if (p === null) return;
     if ('why' in p) {
       setNotice(p.why);
@@ -258,8 +257,9 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
       </div>
       {rewire && (
         <p className="paused" role="note">
-          Rewire: drag the start of a connection to another writer (the reader reads what it writes), or its end to another reader (the writer
-          writes where it reads). Nothing changes until CROM checks it and you confirm.
+          Rewire: take the orange circle at the start of a line and drop it on another box that writes (the reader reads what that box
+          writes), or the one at its end on another box that reads (the writer writes where that box reads). Nothing changes until CROM
+          checks it and you confirm.
         </p>
       )}
       {notice && (
@@ -273,7 +273,7 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
         <p>Nothing to draw: no component, and nothing connected.</p>
       ) : (
         <div className="split">
-          <div className="canvas" tabIndex={0} aria-label="The map" aria-keyshortcuts="Tab Shift+Tab / a p r Escape" onKeyDown={keys}>
+          <div className={`canvas${rewire ? ' rewiring' : ''}`} tabIndex={0} aria-label="The map" aria-keyshortcuts="Tab Shift+Tab / a p r Escape" onKeyDown={keys}>
             <ReactFlow<Node<BoxData>, Edge<LinkData>>
               nodes={flow.nodes}
               edges={flow.edges}
@@ -285,6 +285,10 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
               nodesConnectable={false}
               edgesReconnectable={rewire}
               onReconnect={dropped}
+              // The ends are big enough to take, and a drop near a box takes any of its points.
+              reconnectRadius={16}
+              connectionRadius={60}
+              connectionMode={'loose' as never}
               elementsSelectable
               onNodeClick={(_, n) => setChosenId(n.id)}
               onEdgeClick={(_, e) => setChosenId(e.id)}

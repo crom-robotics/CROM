@@ -87,6 +87,18 @@ function topicsAt(g: GraphAnswer, ports: RemoteComponent[], ps: PsAnswer | null,
   return [...new Set([...seen, ...own])].sort();
 }
 
+/** Which end of a connection was dragged, and onto which box, from the connection React Flow
+ * gives back (a drop on any point of a box may come in either order): the end of the old one
+ * still in it stayed. Null if nothing moved. */
+export function dragged(old: { source: string; target: string }, to: { source: string; target: string }): { end: End; onto: string } | null {
+  const ends = [to.source, to.target];
+  const other = (stayed: string) => (to.source === stayed ? to.target : to.source);
+  if (ends.includes(old.source) && ends.includes(old.target)) return null;
+  if (ends.includes(old.source)) return { end: 'target', onto: other(old.source) };
+  if (ends.includes(old.target)) return { end: 'source', onto: other(old.target) };
+  return null;
+}
+
 /** What dragging `end` of `link` onto box `onto` proposes, or why it cannot be. */
 export function plan(
   g: GraphAnswer,

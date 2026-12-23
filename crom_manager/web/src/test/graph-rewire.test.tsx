@@ -19,7 +19,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Graph } from '../graph/Graph';
 import { linkId, toFlow } from '../graph/model';
-import { plan, reconnectable, resolve, topicsOf, typeOf } from '../graph/rewire';
+import { dragged, plan, reconnectable, resolve, topicsOf, typeOf } from '../graph/rewire';
 import type { GraphAnswer, PsAnswer, RemoteComponent, TopAnswer } from '../live';
 import { box, link, node, PS, sample, topic, TOP } from './fixtures';
 import { FakeServer } from './server';
@@ -160,6 +160,17 @@ describe('what dragging a connection means', () => {
     });
   });
 
+  it('which end was dragged: the end of the old connection still in the new one stayed, in either order', () => {
+    const old = { source: '/talker', target: '/listener' };
+    expect(dragged(old, { source: '/talker2', target: '/listener' })).toEqual({ end: 'source', onto: '/talker2' });
+    expect(dragged(old, { source: '/listener', target: '/talker2' })).toEqual({ end: 'source', onto: '/talker2' });
+    expect(dragged(old, { source: '/talker', target: '/echo' })).toEqual({ end: 'target', onto: '/echo' });
+    expect(dragged(old, { source: '/echo', target: '/talker' })).toEqual({ end: 'target', onto: '/echo' });
+    expect(dragged(old, { source: '/talker', target: '/listener' })).toBeNull();
+    expect(dragged(old, { source: '/listener', target: '/talker' })).toBeNull();
+    expect(dragged(old, { source: '/a', target: '/b' })).toBeNull();
+  });
+
   it('the proposal is drawn until the map shows the connection made', () => {
     const at = new Map();
     const drawn = toFlow(G, at, null, '', true, { from: '/talker2', to: '/listener' });
@@ -187,7 +198,7 @@ describe('the graph in rewire mode', () => {
     show(server);
     expect(seen.props!.edgesReconnectable).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Rewire' }));
-    expect(screen.getByRole('note').textContent).toMatch(/drag the start of a connection/);
+    expect(screen.getByRole('note').textContent).toMatch(/take the orange circle at the start of a line/);
     await waitFor(() => expect(server.asked.some((a) => a.url === '/api/v1/ports')).toBe(true));
     expect(seen.props!.edgesReconnectable).toBe(true);
     drop('/talker', '/listener', { source: '/talker2', target: '/listener' });
@@ -215,7 +226,8 @@ describe('the graph in rewire mode', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/writes no topic of type std_msgs\/msg\/String/);
     drop('/talker', '/listener', { source: '/talker', target: '/listener' });
     expect(screen.getByRole('alert').textContent).toMatch(/writes no topic/); // a drop in place changes nothing
-    drop('/talker', '/listener', { source: '/talker', target: '/echo' });
+    // Dropped on any point of /echo, in whichever order React Flow gives it.
+    drop('/talker', '/listener', { source: '/echo', target: '/talker' });
     expect(screen.getByRole('complementary', { name: 'Rewire' }).textContent).toMatch(/Its output \/chatter would write/);
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Close the rewiring' }));

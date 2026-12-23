@@ -654,6 +654,24 @@ button.link:focus-visible {
   stroke-dasharray: 2 3;
 }
 
+/* Rewire: the ends of the lines that can be dragged, and the points of the boxes, shown. */
+.rewiring .react-flow__edgeupdater {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.rewiring .react-flow__edgeupdater:hover {
+  fill: var(--accent);
+}
+
+.rewiring .react-flow__handle {
+  width: 12px;
+  height: 12px;
+  background: var(--accent);
+  border: 2px solid var(--panel);
+}
+
 .react-flow__edge.link.proposal .react-flow__edge-path {
   stroke: var(--accent);
   stroke-width: 2.5;
