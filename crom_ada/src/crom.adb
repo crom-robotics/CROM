@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 7;
+   ABI_Minor : constant := 8;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -399,7 +399,8 @@ package body Crom is
          On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
          On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
          Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
-         On_Alloc             => Miss'Pos (S.On_Alloc));
+         On_Alloc             => Miss'Pos (S.On_Alloc),
+         Lifecycle_Services   => Lifecycle_Services_Mode'Pos (S.Lifecycle_Services));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
@@ -854,6 +855,8 @@ package body Crom is
       Field
         ("crom_schedule_t.daemon_lost_after_ns", R8.Daemon_Lost_After_Ns'Position, R8.Daemon_Lost_After_Ns'Size / 8);
       Field ("crom_schedule_t.on_alloc", R8.On_Alloc'Position, R8.On_Alloc'Size / 8);
+      Field
+        ("crom_schedule_t.lifecycle_services", R8.Lifecycle_Services'Position, R8.Lifecycle_Services'Size / 8);
       Size ("crom_tick_t", C.Tick'Object_Size / 8, C.Tick'Alignment);
       Field ("crom_tick_t.size", R9.Size'Position, R9.Size'Size / 8);
       Field ("crom_tick_t.kind", R9.Kind'Position, R9.Kind'Size / 8);

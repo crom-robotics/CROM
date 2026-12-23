@@ -117,6 +117,7 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         on_daemon_lost: 0,
         daemon_lost_after_ns: 0,
         on_alloc: 0,
+        lifecycle_services: 0,
     }
 }
 
@@ -342,6 +343,7 @@ fn stopping_deadlines_and_reports() {
             on_daemon_lost: 0,
             daemon_lost_after_ns: 0,
             on_alloc: 0,
+            lifecycle_services: 0,
         },
     );
     let mut told = Vec::new();
@@ -396,6 +398,7 @@ fn a_request_to_shut_down_ends_the_cycles() {
         on_daemon_lost: 0,
         daemon_lost_after_ns: 0,
         on_alloc: 0,
+        lifecycle_services: 0,
     };
     let cycle = create(t.component, slow);
     assert!(crom_ok());
@@ -1266,4 +1269,43 @@ fn allocations_told_inside_a_real_time_step_are_counted_and_may_stop_it() {
     assert_eq!(unsafe { crom_cycle_create(t.component, &wrong, &mut none) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("on_alloc: 9 is not a CROM_MISS_ value"), "{}", last_error());
     assert!(none.is_null());
+}
+
+// The services of a ROS 2 managed node as the schedule asks for them (D-157): by the rule
+// (managed or not starting active), always or never; any other value is refused.
+#[test]
+fn the_schedule_says_whether_the_services_of_a_managed_node_are_offered() {
+    let services = |t: &Test| {
+        std::fs::read_dir(t.dir.join("endpoints"))
+            .map(|entries| {
+                entries
+                    .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+                    .filter(|text| text.contains("/node/get_state"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let cases = [
+        // (managed, lifecycle_services, offered)
+        (0, CROM_LIFECYCLE_SERVICES_BY_RULE, false),
+        (1, CROM_LIFECYCLE_SERVICES_BY_RULE, true),
+        (1, CROM_LIFECYCLE_SERVICES_NOT_OFFERED, false),
+        (0, CROM_LIFECYCLE_SERVICES_OFFERED, true),
+    ];
+    for (managed, choice, offered) in cases {
+        let t = Test::new();
+        let asked = crom_schedule_t { managed, lifecycle_services: choice, ..schedule(2, 1) };
+        let cycle = create(t.component, asked);
+        assert_eq!(services(&t) > 0, offered, "managed {managed}, lifecycle_services {choice}");
+        unsafe { crom_cycle_destroy(cycle) };
+    }
+    let t = Test::new();
+    for wrong in [3, -1] {
+        let asked = crom_schedule_t { lifecycle_services: wrong, ..schedule(2, 1) };
+        let mut none = null_mut();
+        assert_eq!(unsafe { crom_cycle_create(t.component, &asked, &mut none) }, CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("is not a choice of lifecycle services"), "{}", last_error());
+        assert!(none.is_null());
+        assert_eq!(unsafe { crom_schedule_check(&asked) }, CROM_ERR_ARGUMENT);
+    }
 }

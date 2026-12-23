@@ -31,6 +31,7 @@
 #include <optional>
 #include <algorithm>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -90,6 +91,14 @@ public:
 private:
   std::string dir_;
 };
+
+// The component of the process is made once per process (D-124): every test that uses it
+// works in this domain, which lasts as long as the program.
+const Domain & process_domain()
+{
+  static const Domain domain;
+  return domain;
+}
 
 String text(const std::string & data)
 {
@@ -3718,7 +3727,7 @@ TEST(Activities, of_the_process_without_a_component)
 {
   // D-124: a program of ROS 2 takes activities from CROM without making a component; they
   // are of the component of the process, called as the program.
-  Domain domain;
+  const Domain & domain = process_domain();
   setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
   setenv("ROS_DOMAIN_ID", "6", 1);
   setenv("CROM_AUTOSTART", "0", 1);
@@ -3835,4 +3844,303 @@ TEST(Api, a_tool_sees_the_domain_without_being_a_component)
   unsetenv("CROM_ACTOR");
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
+}
+
+namespace
+{
+
+// Components written as classes (D-157).
+class Counter : public crom::Component
+{
+public:
+  Counter(const Domain & domain, const std::string & name, std::uint64_t stop_at = 0)
+  : crom::Component(name, "/", 6, domain.dir()), stop_at_(stop_at) {}
+
+  void step(crom::Cycle & cycle) override
+  {
+    ++steps;
+    if (stop_at_ > 0 && cycle.number() >= stop_at_) {
+      cycle.stop();
+    }
+  }
+
+  std::atomic<int> steps{0};
+
+private:
+  std::uint64_t stop_at_;
+};
+
+class Governed : public Counter
+{
+public:
+  using Counter::Counter;
+
+  bool on_transition(crom::Transition transition) override
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    told.push_back(transition);
+    return true;
+  }
+
+  std::mutex mutex;
+  std::vector<crom::Transition> told;
+};
+
+class NoStep : public crom::Component
+{
+public:
+  explicit NoStep(const Domain & domain)
+  : crom::Component("no_step", "/", 6, domain.dir()) {}
+};
+
+// Whether `node` offers the services of a ROS 2 managed node, by the records of the domain.
+bool offers_lifecycle(const Domain & domain, const std::string & node)
+{
+  const auto dir = std::filesystem::path(domain.dir()) / "endpoints";
+  if (!std::filesystem::exists(dir)) {
+    return false;
+  }
+  for (const auto & entry : std::filesystem::directory_iterator(dir)) {
+    std::ifstream in(entry.path());
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (text.find(node + "/get_state") != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+static_assert(crom::detail::overrides_step<Counter>);
+static_assert(!crom::detail::overrides_step<crom::Component>);
+static_assert(!crom::detail::overrides_step<NoStep>);
+static_assert(crom::detail::overrides_on_transition<Governed>);
+static_assert(!crom::detail::overrides_on_transition<Counter>);
+
+TEST(Inheritance, a_class_runs_its_step_at_the_rate_of_the_schedule)
+{
+  Domain domain;
+  Counter counter(domain, "counter", 20);
+  const auto start = std::chrono::steady_clock::now();
+  const auto report = counter.run(every(10ms));
+  const auto took = std::chrono::steady_clock::now() - start;
+  EXPECT_EQ(report.steps, 20u);
+  EXPECT_EQ(counter.steps, 20);
+  EXPECT_EQ(report.stop, crom::Stop::Step);
+  // 20 cycles at 100 Hz: the first at once, the last 190 ms later.
+  EXPECT_GE(took, 185ms);
+  EXPECT_LT(took, 2s);
+  // With max_cycles, and with inputs.
+  Counter again(domain, "again");
+  auto input = again.connect_in<String>("/inheritance_text");
+  EXPECT_EQ(again.run(every(1ms).max_cycles(3), crom::Inputs(input)).steps, 3u);
+  EXPECT_EQ(again.steps, 3);
+  // The lambda style is still there for the same object.
+  int by_lambda = 0;
+  again.run(every(1ms).max_cycles(2), [&](crom::Cycle &) {++by_lambda;});
+  EXPECT_EQ(by_lambda, 2);
+  EXPECT_EQ(again.steps, 3);
+}
+
+TEST(Inheritance, its_transitions_go_to_on_transition_and_the_services_only_when_declared)
+{
+  Domain domain;
+  Governed quiet(domain, "quiet", 3);
+  quiet.run(every(1ms));
+  EXPECT_EQ(quiet.told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate}));
+  // A class that starts active offers nothing to ROS 2 unless it says so.
+  EXPECT_FALSE(offers_lifecycle(domain, "/quiet"));
+  Governed asked(domain, "asked", 3);
+  std::thread looking([&] {asked.run(every(5ms).lifecycle_services(true));});
+  bool seen = false;
+  for (int i = 0; i < 200 && !seen; ++i) {
+    seen = offers_lifecycle(domain, "/asked");
+    std::this_thread::sleep_for(1ms);
+  }
+  looking.join();
+  EXPECT_TRUE(seen);
+  // One that does not start active is written to be driven: it offers them.
+  Governed waiting(domain, "waiting");
+  std::thread waits([&] {waiting.run(every(1ms).start_in(crom::State::Inactive).max_cycles(1));});
+  bool offered = false;
+  for (int i = 0; i < 500 && !offered; ++i) {
+    offered = offers_lifecycle(domain, "/waiting");
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_TRUE(offered);
+  EXPECT_EQ(waiting.steps, 0);
+  // Asked once it made its way to inactive: before, activate is not a transition it has.
+  for (int i = 0; i < 500 && waiting.state() != crom::State::Inactive; ++i) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_EQ(waiting.state(), crom::State::Inactive);
+  auto tool = domain.component("tool");
+  auto manager = tool.manager(3s);
+  const bool activated = manager.transition("/waiting", crom::Transition::Activate).wait(5s).done;
+  EXPECT_TRUE(activated);
+  if (!activated) {
+    crom::shutdown();
+  }
+  waits.join();
+  crom::clear_shutdown();
+  EXPECT_EQ(waiting.steps, 1);
+  {
+    std::lock_guard<std::mutex> lock(waiting.mutex);
+    EXPECT_EQ(waiting.told.back(), crom::Transition::Activate);
+  }
+  // Declared not offered, though it waits.
+  Governed silent(domain, "silent");
+  std::thread silence([&] {
+      silent.run(every(1ms).start_in(crom::State::Inactive).lifecycle_services(false).max_cycles(1));
+    });
+  std::this_thread::sleep_for(100ms);
+  EXPECT_FALSE(offers_lifecycle(domain, "/silent"));
+  crom::shutdown();
+  silence.join();
+  crom::clear_shutdown();
+}
+
+TEST(Inheritance, a_component_without_its_step_says_so)
+{
+  Domain domain;
+  NoStep none(domain);
+  try {
+    none.run(every(1ms).max_cycles(3));
+    FAIL() << "a component without a step ran";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Argument);
+    EXPECT_NE(std::string(e.what()).find("component 'no_step' has no step"), std::string::npos) << e.what();
+  }
+  auto plain = domain.component("plain");
+  EXPECT_EQ(status_of([&] {plain.run(every(1ms).max_cycles(3));}), crom::Status::Argument);
+}
+
+TEST(Inheritance, classes_and_lambdas_share_a_loop_of_the_process)
+{
+  const Domain & domain = process_domain();
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "6", 1);
+  setenv("CROM_AUTOSTART", "0", 1);
+  // Names of their own: the domain is the one of every test of the process.
+  static std::atomic<int> run{0};
+  const auto n = std::to_string(run++);
+  Counter fast(domain, "fast" + n, 40);
+  Governed slow(domain, "slow" + n);
+  auto lambda = domain.component("lambda" + n);
+  int by_lambda = 0;
+  crom::Loop main_loop("main_loop", every(2ms));
+  main_loop.add(fast);
+  main_loop.add(slow).hz(250.0);
+  main_loop.add(lambda, [&](crom::Cycle &) {++by_lambda;});
+  const auto reports = crom::run(main_loop);
+  ASSERT_EQ(reports.loops.size(), 1u);
+  ASSERT_EQ(reports.loops[0].stages.size(), 3u);
+  EXPECT_EQ(reports.loops[0].stages[0].steps, 40u);
+  EXPECT_EQ(fast.steps, 40);
+  // Half as often, and the lambda in every cycle.
+  EXPECT_GE(slow.steps, 18);
+  EXPECT_LE(slow.steps, 22);
+  EXPECT_GE(by_lambda, 39);
+  {
+    // Its own code made its transitions, also in a loop.
+    std::lock_guard<std::mutex> lock(slow.mutex);
+    EXPECT_EQ(slow.told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate}));
+  }
+  // The reports for people: one line each.
+  std::ostringstream out;
+  out << reports;
+  EXPECT_NE(out.str().find("loop 0: "), std::string::npos) << out.str();
+  EXPECT_NE(out.str().find("stage 0: 40 steps (step)"), std::string::npos) << out.str();
+  EXPECT_NE(out.str().find("stage 2: "), std::string::npos) << out.str();
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
+  unsetenv("CROM_AUTOSTART");
+}
+
+TEST(Inheritance, a_sequence_takes_classes_too)
+{
+  Domain domain;
+  Counter first(domain, "first", 5);
+  Governed second(domain, "second");
+  crom::Sequence sequence;
+  sequence.add(first);
+  sequence.add(second);
+  const auto report = sequence.run(every(1ms));
+  ASSERT_EQ(report.stages.size(), 2u);
+  EXPECT_EQ(first.steps, 5);
+  EXPECT_EQ(second.steps, 5);
+  std::lock_guard<std::mutex> lock(second.mutex);
+  EXPECT_EQ(second.told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate}));
+}
+
+TEST(Inheritance, a_report_reads_in_one_line)
+{
+  crom::RunReport report;
+  report.steps = 7;
+  report.stop = crom::Stop::MaxCycles;
+  report.deadline_misses = 1;
+  report.max_step = 1500us;
+  std::ostringstream out;
+  out << report;
+  EXPECT_EQ(out.str(), "7 steps (max_cycles), 0 held, 1 late, 0 skipped, longest step 1500 us, latest start 0 us");
+  report.realtime = 80;
+  report.allocations = 2;
+  report.budget_overruns = 3;
+  std::ostringstream more;
+  more << report;
+  EXPECT_NE(more.str().find(", real time 80, 3 over budget, 2 allocated"), std::string::npos) << more.str();
+  EXPECT_STREQ(crom::to_string(crom::Stop::DaemonLost), "daemon_lost");
+}
+
+namespace
+{
+
+// A component whose activities run its own methods (D-157).
+class Twofold : public crom::Component
+{
+public:
+  explicit Twofold(const Domain & domain)
+  : crom::Component("twofold", "/", 6, domain.dir()),
+    fast_(activity("fast", every(1ms))),
+    slow_(activity("slow", every(5ms)))
+  {
+    fast_.step(this, &Twofold::fast);
+    slow_.step(crom::Inputs(), this, &Twofold::slow);
+  }
+
+  std::vector<crom::Activity *> activities() {return {&fast_, &slow_};}
+
+  std::atomic<int> fast_steps{0};
+  std::atomic<int> slow_steps{0};
+
+private:
+  void fast(crom::Cycle &) {++fast_steps;}
+
+  void slow(crom::Cycle & cycle)
+  {
+    ++slow_steps;
+    if (cycle.number() >= 5) {
+      cycle.stop();
+    }
+  }
+
+  crom::Activity fast_;
+  crom::Activity slow_;
+};
+
+}  // namespace
+
+TEST(Inheritance, the_step_of_an_activity_is_a_method)
+{
+  Domain domain;
+  Twofold twofold(domain);
+  const auto reports = crom::run(twofold, twofold.activities());
+  ASSERT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(twofold.slow_steps, 5);
+  EXPECT_EQ(reports.activities[1].steps, 5u);
+  EXPECT_GE(twofold.fast_steps, 15);
+  // Without its object or its method, said.
+  auto other = twofold.activity("other", every(1ms));
+  EXPECT_EQ(status_of([&] {other.step<Twofold>(nullptr, nullptr);}), crom::Status::Argument);
 }

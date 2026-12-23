@@ -14,6 +14,7 @@
 
 """The Python API: components that read and write topics through shared memory."""
 
+import atexit
 import itertools
 import os
 import shutil
@@ -53,6 +54,12 @@ def domain():
     d = Domain()
     yield d
     shutil.rmtree(d.dir, ignore_errors=True)
+
+
+# The component of the process is made once per process (D-124): every test that uses it
+# works in this domain, which lasts as long as the tests.
+_PROCESS_DOMAIN = Domain()
+atexit.register(shutil.rmtree, _PROCESS_DOMAIN.dir, True)
 
 
 def status_of(function, *arguments, **keywords):
@@ -2690,9 +2697,10 @@ def test_other_components_are_seen_measured_and_asked(domain):
         runner.join()
 
 
-def test_activities_of_the_process_without_a_component(domain, monkeypatch):
+def test_activities_of_the_process_without_a_component(monkeypatch):
     # D-124: a program of ROS 2 takes activities from CROM without making a component; they
     # are of the component of the process, named after the script or module (here pytest).
+    domain = _PROCESS_DOMAIN
     monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
     monkeypatch.setenv('ROS_DOMAIN_ID', '8')
     monkeypatch.setenv('CROM_AUTOSTART', '0')
@@ -3107,3 +3115,144 @@ def test_a_tool_manages_the_domain_and_reads_what_it_kept(domain, monkeypatch):
     modes = crom.system_modes()
     with pytest.raises(crom.Error):
         modes.status()
+
+
+# Components written as classes (D-157).
+class _Counter(crom.Component):
+
+    def __init__(self, domain, name, stop_at=None):
+        super().__init__(name, domain_id=8, shm_dir=domain.dir)
+        self.steps = 0
+        self._stop_at = stop_at
+
+    def step(self, cycle):
+        self.steps += 1
+        if self._stop_at is not None and cycle.number >= self._stop_at:
+            cycle.stop()
+
+
+class _Governed(_Counter):
+
+    def __init__(self, *arguments, **keywords):
+        super().__init__(*arguments, **keywords)
+        self.told = []
+
+    def on_transition(self, transition):
+        self.told.append(transition)
+        return True
+
+
+def _offers_lifecycle(domain, node):
+    path = os.path.join(domain.dir, 'endpoints')
+    if not os.path.isdir(path):
+        return False
+    for name in os.listdir(path):
+        try:
+            with open(os.path.join(path, name)) as record:
+                if f'{node}/get_state' in record.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def test_a_class_runs_its_step_at_the_rate_asked_for(domain):
+    counter = _Counter(domain, 'counter', stop_at=20)
+    start = time.monotonic()
+    report = counter.run(period=0.01, handle_signals=False)
+    took = time.monotonic() - start
+    assert (report.steps, counter.steps, report.stop) == (20, 20, crom.Stop.STEP)
+    # 20 cycles at 100 Hz: the first at once, the last 190 ms later.
+    assert 0.185 <= took < 2.0
+    # With inputs and max_cycles; and the step given by hand is still there.
+    again = _Counter(domain, 'again')
+    text = again.connect_in('std_msgs/msg/String', '/inheritance_text')
+    assert again.run(period=0.001, inputs=[text], max_cycles=3, handle_signals=False).steps == 3
+    by_hand = []
+    again.run(lambda cycle: by_hand.append(cycle.number), period=0.001, max_cycles=2, handle_signals=False)
+    assert (again.steps, by_hand) == (3, [1, 2])
+
+
+def test_a_class_makes_its_transitions_and_offers_the_services_only_when_declared(domain):
+    quiet = _Governed(domain, 'quiet', stop_at=3)
+    quiet.run(period=0.001, handle_signals=False)
+    assert quiet.told == ['configure', 'activate']
+    assert not _offers_lifecycle(domain, '/quiet')
+    asked = _Governed(domain, 'asked', stop_at=3)
+    seen = []
+    looking = threading.Thread(
+        target=lambda: asked.run(period=0.005, handle_signals=False, lifecycle_services=True))
+    looking.start()
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        if _offers_lifecycle(domain, '/asked'):
+            seen.append(True)
+        time.sleep(0.001)
+    looking.join(10)
+    assert seen
+    waiting = _Governed(domain, 'waiting')
+    waits = threading.Thread(target=lambda: waiting.run(
+        period=0.001, start='inactive', max_cycles=1, handle_signals=False))
+    waits.start()
+    deadline = time.monotonic() + 5
+    while not _offers_lifecycle(domain, '/waiting') and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert _offers_lifecycle(domain, '/waiting')
+    while waiting.state != 'inactive' and time.monotonic() < deadline:
+        time.sleep(0.001)
+    done = domain.component('tool').manager(timeout=3).transition('/waiting', 'activate').wait(5).done
+    if not done:
+        crom.shutdown()
+    waits.join(10)
+    crom.clear_shutdown()
+    assert done
+    assert (waiting.steps, waiting.told[-1]) == (1, 'activate')
+    assert status_of(lambda: _Counter(domain, 'x').run(hz=10, lifecycle_services='yes')) == crom.Status.ARGUMENT
+
+
+def test_a_component_without_its_step_says_so(domain):
+    plain = domain.component('plain')
+    with pytest.raises(crom.Error) as caught:
+        plain.run(hz=100, max_cycles=1, handle_signals=False)
+    assert caught.value.status == crom.Status.ARGUMENT
+    assert "component 'plain' has no step" in str(caught.value)
+    loop = crom.Loop('loop', period=0.001)
+    assert status_of(loop.add, plain) == crom.Status.ARGUMENT
+
+
+def test_classes_and_functions_share_a_loop_of_the_process(monkeypatch):
+    domain = _PROCESS_DOMAIN
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    monkeypatch.setenv('CROM_AUTOSTART', '0')
+    n = next(_counter)
+    fast = _Counter(domain, f'fast{n}', stop_at=40)
+    slow = _Governed(domain, f'slow{n}')
+    plain = domain.component(f'plain{n}')
+    by_function = []
+    main_loop = crom.Loop('main_loop', period=0.002)
+    main_loop.add(fast)
+    main_loop.add(slow, hz=250.0)
+    main_loop.add(plain, lambda cycle: by_function.append(cycle.number))
+    reports = crom.run(main_loop)
+    (whole, stages), = reports.loops
+    assert stages[0].steps == fast.steps == 40
+    assert 18 <= slow.steps <= 22
+    assert len(by_function) >= 39
+    assert slow.told == ['configure', 'activate']
+    # A list of the process may mix activities and loops.
+    again = crom.Loop('again', period=0.001)
+    counter = _Counter(domain, f'again{n}', stop_at=3)
+    again.add(counter)
+    assert crom.run([again]).loops[0][1][0].steps == 3
+
+
+def test_a_sequence_takes_classes_too(domain):
+    first = _Counter(domain, 'first', stop_at=5)
+    second = _Governed(domain, 'second')
+    sequence = crom.Sequence()
+    sequence.add(first)
+    sequence.add(second)
+    sequence.run(period=0.001, handle_signals=False)
+    assert (first.steps, second.steps) == (5, 5)
+    assert second.told == ['configure', 'activate']

@@ -56,7 +56,8 @@ package body Crom.Activities is
       On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
       On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
       Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
-      On_Alloc             => Miss'Pos (S.On_Alloc));
+      On_Alloc             => Miss'Pos (S.On_Alloc),
+      Lifecycle_Services   => Lifecycle_Services_Mode'Pos (S.Lifecycle_Services));
 
    function To_Report (R : Crom.C.Run_Report) return Run_Report is
      (Reason            => Stop_Reason'Val (Integer (R.Stop)),

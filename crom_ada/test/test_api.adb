@@ -3450,6 +3450,72 @@ procedure Test_Api is
 
    procedure T48 is new Test (A_View_Of_The_System_Is_Asked_In_A_Step);
 
+   --  Whether Node offers the services of a ROS 2 managed node, by the records of Dir.
+   function Offers_Lifecycle (Dir, Node : String) return Boolean is
+      use Ada.Directories;
+      Endpoints : constant String := Dir & "/endpoints";
+      Search    : Search_Type;
+      Item      : Directory_Entry_Type;
+      Found     : Boolean := False;
+   begin
+      if not Exists (Endpoints) then
+         return False;
+      end if;
+      Start_Search (Search, Endpoints, "*", (Ordinary_File => True, others => False));
+      while not Found and then More_Entries (Search) loop
+         Get_Next_Entry (Search, Item);
+         declare
+            File : Ada.Text_IO.File_Type;
+         begin
+            Ada.Text_IO.Open (File, Ada.Text_IO.In_File, Full_Name (Item));
+            while not Found and then not Ada.Text_IO.End_Of_File (File) loop
+               Found := Ada.Strings.Fixed.Index (Ada.Text_IO.Get_Line (File), Node & "/get_state") > 0;
+            end loop;
+            Ada.Text_IO.Close (File);
+         exception
+            when others => null;
+         end;
+      end loop;
+      End_Search (Search);
+      return Found;
+   end Offers_Lifecycle;
+
+   --  The services of a managed node as the schedule says (D-157).
+   procedure The_Schedule_Says_Whether_The_Lifecycle_Services_Are_Offered is
+      Dir    : constant String := New_Domain;
+      Node   : Crom.Component;
+      Plain  : Crom.Component;
+      Seen   : Boolean := False;
+      Report : Crom.Run_Report;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Seen := Seen or else Offers_Lifecycle (Dir, "/offered");
+      end Step;
+
+      procedure Plain_Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Seen := Seen or else Offers_Lifecycle (Dir, "/plain");
+      end Plain_Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+      procedure Run_Plain is new Crom.Run_Alone (Plain_Step);
+      Asked : Crom.Schedule := Every (0.002, 20);
+   begin
+      Create (Node, Dir, "offered");
+      Create (Plain, Dir, "plain");
+      Asked.Lifecycle_Services := Crom.Services_Offered;
+      Run (Node, Asked, Report);
+      Check (Seen, "offered when asked");
+      Seen := False;
+      Run_Plain (Plain, Every (0.002, 20), Report);
+      Check (not Seen, "a plain run offers none");
+   end The_Schedule_Says_Whether_The_Lifecycle_Services_Are_Offered;
+
+   procedure T49 is new Test (The_Schedule_Says_Whether_The_Lifecycle_Services_Are_Offered);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -3505,6 +3571,7 @@ begin
    T46 ("a step sees what was counted so far");
    T47 ("a family of guarded states is declared");
    T48 ("a view of the system is asked in a step");
+   T49 ("the schedule says whether the lifecycle services are offered");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

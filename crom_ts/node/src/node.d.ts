@@ -16,6 +16,7 @@
 // what it uses. A program that has @types/node gets the same names, compatible.
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
+  export function readdirSync(path: string): string[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
 }

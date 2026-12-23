@@ -1,4 +1,4 @@
-abi 1.7
+abi 1.8
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
@@ -83,6 +83,7 @@ crom_schedule_t.on_stuck 88 4
 crom_schedule_t.on_daemon_lost 92 4
 crom_schedule_t.daemon_lost_after_ns 96 8
 crom_schedule_t.on_alloc 104 4
+crom_schedule_t.lifecycle_services 108 4
 crom_tick_t 64 8
 crom_tick_t.size 0 8
 crom_tick_t.kind 8 4

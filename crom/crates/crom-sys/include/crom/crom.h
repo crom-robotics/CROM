@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 7u
+#define CROM_ABI_MINOR 8u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -697,7 +697,23 @@ typedef struct crom_schedule_t
    * a crom_miss_t (zero: count it and say it, at most every ten seconds; CROM_MISS_STOP ends
    * with CROM_STOP_ALLOCATED). 1.1. */
   int32_t on_alloc;
+  /* Whether the component offers the services of a ROS 2 managed node (`change_state`,
+   * `get_state`... of lifecycle_msgs, and `transition_event`): a crom_lifecycle_services_t.
+   * Zero: when `managed` or when it does not start active. Only for the main cycles of a
+   * component. 1.8 (D-157). */
+  int32_t lifecycle_services;
 } crom_schedule_t;
+
+/* Whether a component offers the services of a ROS 2 managed node (D-157). */
+typedef enum crom_lifecycle_services_t
+{
+  /* When it takes part in its transitions (`managed`) or does not start active. */
+  CROM_LIFECYCLE_SERVICES_BY_RULE = 0,
+  /* Always. */
+  CROM_LIFECYCLE_SERVICES_OFFERED = 1,
+  /* Never: `crom lifecycle` still drives it. */
+  CROM_LIFECYCLE_SERVICES_NOT_OFFERED = 2
+} crom_lifecycle_services_t;
 
 /* What a step that does not end makes the process do. */
 typedef enum crom_stuck_t

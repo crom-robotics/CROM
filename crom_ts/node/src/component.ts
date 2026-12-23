@@ -80,6 +80,7 @@ const Schedule = koffi.struct('crom_schedule_t', {
   on_daemon_lost: 'int32_t',
   daemon_lost_after_ns: 'int64_t',
   on_alloc: 'int32_t',
+  lifecycle_services: 'int32_t',
 });
 const Tick = koffi.struct('crom_tick_t', {
   size: 'size_t',
@@ -687,6 +688,9 @@ export interface RunOptions {
   /** The same when the daemon of the domain is gone, once it was seen: [reaction, seconds];
    * 'stop' ends with 'daemon_lost'. By default 'warn' after 3 s. */
   onDaemonLost?: Miss | [Miss, number];
+  /** Whether it offers the services of a ROS 2 managed node (`ros2 lifecycle`). By default,
+   * when it has onTransition or does not start active. `crom lifecycle` drives it either way. */
+  lifecycleServices?: boolean;
 }
 
 // Seconds as nanoseconds for the schedule: a finite number, zero or more.
@@ -746,9 +750,17 @@ function scheduleOf(options: RunOptions): Record<string, unknown> {
     schedule['on_daemon_lost'] = MISSES[parts[0] as Miss];
     if (parts.length === 2) schedule['daemon_lost_after_ns'] = scheduleNanos(parts[1], 'onDaemonLost: the time the daemon may be gone');
   }
+  if (options.lifecycleServices !== undefined) {
+    if (typeof options.lifecycleServices !== 'boolean') throw new CromError(Status.Argument, 'lifecycleServices is true or false');
+    schedule['lifecycle_services'] = options.lifecycleServices ? LIFECYCLE_SERVICES_OFFERED : LIFECYCLE_SERVICES_NOT_OFFERED;
+  }
   check(scheduleCheck(schedule));
   return schedule;
 }
+
+// What crom_lifecycle_services_t says (D-157).
+const LIFECYCLE_SERVICES_OFFERED = 1;
+const LIFECYCLE_SERVICES_NOT_OFFERED = 2;
 
 function nextTurn(bridge: unknown): Promise<Turn> {
   return new Promise((resolve, reject) => {

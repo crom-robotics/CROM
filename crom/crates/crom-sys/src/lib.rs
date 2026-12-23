@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 7;
+pub const ABI_MINOR: u32 = 8;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1879,7 +1879,17 @@ pub struct crom_schedule_t {
     /// What to do when a real-time step allocates (ABI 1.1, Aud-4): a `CROM_MISS_` value;
     /// zero: count it and say it.
     pub on_alloc: i32,
+    /// Whether it offers the services of a ROS 2 managed node (ABI 1.8, D-157): a
+    /// `CROM_LIFECYCLE_SERVICES_` value; zero: by the rule.
+    pub lifecycle_services: i32,
 }
+
+/// The services of a managed node by the rule: when managed or not starting active (D-157).
+pub const CROM_LIFECYCLE_SERVICES_BY_RULE: i32 = 0;
+/// The services of a managed node, always.
+pub const CROM_LIFECYCLE_SERVICES_OFFERED: i32 = 1;
+/// No services of a managed node: `crom lifecycle` still drives it.
+pub const CROM_LIFECYCLE_SERVICES_NOT_OFFERED: i32 = 2;
 
 /// A stuck step is said, once (D-104).
 pub const CROM_STUCK_WARN: i32 = 0;
@@ -2239,6 +2249,12 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     };
     built = built.on_daemon_lost(miss_of(on_daemon_lost, "on_daemon_lost")?, lost_after);
     built = built.on_alloc(miss_of(c.on_alloc, "on_alloc")?);
+    built = match c.lifecycle_services {
+        CROM_LIFECYCLE_SERVICES_BY_RULE => built,
+        CROM_LIFECYCLE_SERVICES_OFFERED => built.lifecycle_services(true),
+        CROM_LIFECYCLE_SERVICES_NOT_OFFERED => built.lifecycle_services(false),
+        other => return Err(argument(&format!("schedule: {other} is not a choice of lifecycle services"))),
+    };
     built.validate()?;
     Ok(built)
 }
@@ -4746,6 +4762,7 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         on_daemon_lost: CROM_MISS_WARN,
         daemon_lost_after_ns: 0,
         on_alloc: CROM_MISS_WARN,
+        lifecycle_services: CROM_LIFECYCLE_SERVICES_BY_RULE,
     }
 }
 

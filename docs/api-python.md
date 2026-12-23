@@ -295,6 +295,34 @@ its leader ends with it). The run ends with `crom.Stop.FINALIZED` when the compo
 
 A component with `on_transition`, or with a `start` other than `'active'`, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
+`lifecycle_services=True` or `False` says it outright, either way.
+
+### A component written as a class
+
+A subclass of `crom.Component` defines `step(self, cycle)` and, if it wants,
+`on_transition(self, name)` (D-157); `run`, `Loop.add` and `Sequence.add` take it without a
+step, and `crom.run(loop)` runs loops of the process:
+
+```python
+class Motor(crom.Component):
+    def __init__(self):
+        super().__init__('motor')
+        self.x = 0.0
+
+    def step(self, cycle):
+        self.x += 1.0
+
+    def on_transition(self, name):   # optional
+        return True
+
+Motor().run(hz=10)
+```
+
+A class always takes part in its transitions, and offers the services of a ROS 2 managed
+node only with `lifecycle_services=True` or a `start` other than `'active'`, as in C++. One
+without `step` is told so. The steps of activities can be methods:
+`self.activity('count', self.count, hz=10)`. `inheritance_py`, `inheritance_lifecycle_py` and
+`inheritance_activities_py` in `crom_examples` are complete programs.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of

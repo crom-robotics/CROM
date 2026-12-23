@@ -212,7 +212,11 @@ is active. `start: 'unconfigured'` (or `'inactive'`) makes it wait until it is t
 from outside (`crom lifecycle set`, or a manager). `onTransition(transition)` is its code for
 each transition (`'configure'`, `'activate'`...): it returns whether it is accepted, and may
 be `async`; what it throws is a failure, which ends the run. Without it, transitions are
-simply made. `component.state` says where it is. `component.transition(name, code)` makes
+simply made. `lifecycleServices: true` (or `false`) says whether it offers the services of a
+ROS 2 managed node; by default, when it has `onTransition` or does not start active.
+A class that extends `Component` gives its methods to `run` (`inheritance_ts`,
+`inheritance_lifecycle_ts`, `inheritance_activities_ts` in `crom_examples`).
+`component.state` says where it is. `component.transition(name, code)` makes
 one by hand, for programs without cycles and for tests: the code runs at once there, so it
 cannot be `async`.
 

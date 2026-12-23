@@ -2284,10 +2284,16 @@ class Component(_Handle):
             return Client(pointer, found, name)
         return wrapper(pointer, found)
 
-    def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
+    def run(self, step=None, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
             handle_signals=True, on_transition=None, start='active', cycle=None,
-            on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None):
+            on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
+            lifecycle_services=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
+
+        A component written as a class (D-157) defines ``step(self, cycle)`` and, if it
+        wants, ``on_transition(self, name)``, and runs without them: ``motor.run(hz=10)``.
+        It then offers the services of a ROS 2 managed node only if ``lifecycle_services``
+        says so or it does not start active, as in C++.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
         cycle works on a picture of ``inputs``: what each of them held when the cycle began
@@ -2339,9 +2345,25 @@ class Component(_Handle):
                 Status.ARGUMENT,
                 'cycles with a name follow the life cycle of the component: it is the main '
                 'ones that take start and on_transition')
+        if step is None:
+            step = self._own_step()
+            if on_transition is None and cycle is None:
+                on_transition = getattr(self, 'on_transition', None)
+                if on_transition is not None and lifecycle_services is None:
+                    lifecycle_services = start != 'active'
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck, on_daemon_lost)
+            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
+            lifecycle_services)
+
+    def _own_step(self):
+        # The step of a component written as a class (D-157).
+        step = getattr(self, 'step', None)
+        if not callable(step):
+            raise Error(
+                Status.ARGUMENT,
+                f'component {self.name!r} has no step: define step(self, cycle), or give run() one')
+        return step
 
     def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
                  max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
@@ -2725,6 +2747,10 @@ def _positive_ns(seconds, what, limit=86400.0):
 _ns = _lib.ns
 
 
+# What crom_lifecycle_services_t says (D-157).
+_LIFECYCLE_SERVICES_OFFERED, _LIFECYCLE_SERVICES_NOT_OFFERED = 1, 2
+
+
 def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None, on_daemon_lost=None):
     # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
     # crom_schedule_check): this only says it in Python.
@@ -2884,7 +2910,7 @@ def _create_cycle(component, cycle, schedule, pointer):
 
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
          on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None,
-         on_stuck=None, on_daemon_lost=None):
+         on_stuck=None, on_daemon_lost=None, lifecycle_services=None):
     handles, count = _handles(step, inputs)
     schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost)
     if on_miss is not None:
@@ -2898,6 +2924,11 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
         raise Error(Status.ARGUMENT, 'on_transition must be callable')
     schedule.start_state = _STATES[start]
     schedule.managed = on_transition is not None
+    if lifecycle_services is not None:
+        if not isinstance(lifecycle_services, bool):
+            raise Error(Status.ARGUMENT, 'lifecycle_services is True or False (None: by the rule)')
+        schedule.lifecycle_services = (
+            _LIFECYCLE_SERVICES_OFFERED if lifecycle_services else _LIFECYCLE_SERVICES_NOT_OFFERED)
     pointer = ctypes.c_void_p()
     tick, lib = _lib.CTick(), _lib.lib
     with _Signals(schedule, handle_signals):
@@ -2961,9 +2992,12 @@ class Sequence:
         self._triggers.append(trigger)
         return trigger
 
-    def add(self, component, step, inputs=(), *, cycle=None, hz=None, period=None,
+    def add(self, component, step=None, inputs=(), *, cycle=None, hz=None, period=None,
             deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None):
         """Add a component at the end of the sequence, with its step and its ports.
+
+        Without ``step``, a component written as a class (D-157) runs its ``step(cycle)``
+        and, if it defines one, its ``on_transition(name)``.
 
         ``inputs`` are its ports: topics, :class:`Shared` readers and writers,
         :class:`Mailbox` senders and receivers; while it runs they are its own.
@@ -2996,6 +3030,10 @@ class Sequence:
         """
         if not isinstance(component, Component):
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
+        if step is None:
+            step = component._own_step()
+            if on_transition is None and cycle is None:
+                on_transition = getattr(component, 'on_transition', None)
         raises, on = tuple(raises), tuple(on)
         for trigger in raises + on:
             if not isinstance(trigger, Trigger):
@@ -3263,7 +3301,7 @@ class Loop:
         """Its name."""
         return self._name
 
-    def add(self, component, step, inputs=(), **stage):
+    def add(self, component, step=None, inputs=(), **stage):
         """Add a component at the end of the loop, as :meth:`Sequence.add` does."""
         self._stages.add(component, step, inputs, **stage)
         return self
@@ -3357,12 +3395,18 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
 
     ``crom.run([control, plan])``, without a component, runs activities of the process
     (:func:`crom.activity`, D-124): this thread drives the life cycle of the component of the
-    process, which ``crom lifecycle set /program ...`` takes through it too.
+    process, which ``crom lifecycle set /program ...`` takes through it too. Loops go there
+    as well: ``crom.run(main_loop)`` or ``crom.run([control, main_loop])`` (D-157).
     """
+    if isinstance(component, Loop):
+        component = [component]
     if isinstance(component, (list, tuple)):
         if activities or loops:
-            raise Error(Status.ARGUMENT, 'a run of the process takes its activities alone')
-        component, activities = None, component
+            raise Error(Status.ARGUMENT, 'a run of the process takes its activities and loops alone')
+        given = tuple(component)
+        component = None
+        activities = tuple(a for a in given if not isinstance(a, Loop))
+        loops = tuple(looped for looped in given if isinstance(looped, Loop))
     elif not isinstance(component, Component):
         raise Error(Status.ARGUMENT, 'a run belongs to a crom.Component, or to the process')
     activities, loops = tuple(activities), tuple(loops)

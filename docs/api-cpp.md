@@ -423,6 +423,37 @@ down. `heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
+`Schedule::lifecycle_services(bool)` says it outright, either way.
+
+### A component written as a class
+
+A class derived from `crom::Component` overrides `step()` and, if it wants, `on_transition()`
+(D-157). `run`, `Loop::add` and `Sequence::add` take it without a closure:
+
+```cpp
+class Motor : public crom::Component
+{
+public:
+  Motor() : crom::Component("motor") {}
+  void step(crom::Cycle & cycle) override {...}
+  bool on_transition(crom::Transition t) override {...}   // optional: accepts by default
+};
+
+Motor motor;
+motor.run(crom::Schedule::hz(10.0));          // or run(schedule, crom::Inputs(...))
+
+crom::Loop main_loop("main_loop", crom::Schedule::hz(500.0));
+main_loop.add(motor).hz(100.0);               // add(motor, crom::Inputs(...)) with ports
+crom::run(main_loop);                         // loops of the process, no component needed
+```
+
+`add()` does not compile a class without `step()`; `run()` of one throws `component 'x' has
+no step`. A class always takes part in its transitions, and offers the services of a ROS 2
+managed node only when its schedule says so (`lifecycle_services(true)`) or it does not start
+active; in a loop or sequence, when it overrides `on_transition()`. The step of an activity
+can be a method: `count_.step(this, &MyNode::count)`. `std::cout << report` prints a report
+in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and `inheritance_activities_cpp`
+in `crom_examples` are complete programs.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of

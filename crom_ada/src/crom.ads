@@ -270,6 +270,12 @@ package Crom is
      (Stuck_Warn,  --  say it, once, with the cause in `crom ps`
       Stuck_Exit); --  say it and end the process with code 70 (systemd starts it again)
 
+   --  Whether a component offers the services of a ROS 2 managed node (D-157).
+   type Lifecycle_Services_Mode is
+     (Services_By_Rule,      --  when it has code for its transitions or does not start active
+      Services_Offered,      --  always
+      Services_Not_Offered); --  never: `crom lifecycle` still drives it
+
    --  When the step of a component runs.
    type Schedule is record
       --  Time between two cycles: more than zero, at most a day.
@@ -314,6 +320,8 @@ package Crom is
       --  (crom_watch_allocations in CMake): Warn (the default) counts it in the report and
       --  says it; Stop ends with By_Allocated.
       On_Alloc : Miss := Warn;
+      --  Whether it offers the services of a ROS 2 managed node (`ros2 lifecycle`).
+      Lifecycle_Services : Lifecycle_Services_Mode := Services_By_Rule;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.

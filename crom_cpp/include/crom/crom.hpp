@@ -46,6 +46,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -2025,6 +2026,16 @@ public:
     return *this;
   }
 
+  /// Whether the component offers the services of a ROS 2 managed node (`ros2 lifecycle`,
+  /// the lifecycle managers of ROS 2). By default, one that has code for its transitions or
+  /// does not start active offers them; a component written as a class (D-157), one that
+  /// does not start active. `crom lifecycle` drives every component either way.
+  Schedule & lifecycle_services(bool offered)
+  {
+    c_.lifecycle_services = offered ? CROM_LIFECYCLE_SERVICES_OFFERED : CROM_LIFECYCLE_SERVICES_NOT_OFFERED;
+    return *this;
+  }
+
   /// Ties the cycles to one processor, by its number, with or without realtime().
   Schedule & cpu(unsigned cpu)
   {
@@ -2308,6 +2319,42 @@ struct RunReport
   /// Allocations inside real-time steps, where the program watches them (Schedule::on_alloc()).
   std::uint64_t allocations{0};
 };
+
+/// The name of why a run ended: "step", "shutdown"...
+inline const char * to_string(Stop stop)
+{
+  switch (stop) {
+    case Stop::Step: return "step";
+    case Stop::Shutdown: return "shutdown";
+    case Stop::MaxCycles: return "max_cycles";
+    case Stop::Finalized: return "finalized";
+    case Stop::DeadlineMissed: return "deadline_missed";
+    case Stop::Stale: return "stale";
+    case Stop::Together: return "together";
+    case Stop::DaemonLost: return "daemon_lost";
+    case Stop::Allocated: return "allocated";
+  }
+  return "unknown";
+}
+
+/// A report in one line, for people (D-157): `std::cout << report`.
+inline std::ostream & operator<<(std::ostream & out, const RunReport & r)
+{
+  const auto us = [](std::chrono::nanoseconds d) {return d.count() / 1000;};
+  out << r.steps << " steps (" << to_string(r.stop) << "), " << r.held << " held, " << r.deadline_misses <<
+    " late, " << r.skipped << " skipped, longest step " << us(r.max_step) << " us, latest start " <<
+    us(r.max_late) << " us";
+  if (r.realtime) {
+    out << ", real time " << *r.realtime;
+  }
+  if (r.budget_overruns > 0) {
+    out << ", " << r.budget_overruns << " over budget";
+  }
+  if (r.allocations > 0) {
+    out << ", " << r.allocations << " allocated";
+  }
+  return out;
+}
 
 /// What stopped the program (D-129): the first cause, kept.
 struct Why
@@ -3239,11 +3286,31 @@ public:
     return *this;
   }
 
-  ~Component()
+  virtual ~Component()
   {
     // Out of its group before its code for the transitions goes.
     handle_.reset();
   }
+
+  /// The step of a component written as a class (D-157): what run(schedule) and
+  /// Loop::add(component) call in each cycle. Override it:
+  ///
+  ///     class Motor : public crom::Component
+  ///     {
+  ///     public:
+  ///       Motor() : crom::Component("motor") {}
+  ///       void step(crom::Cycle & cycle) override {...}
+  ///     };
+  ///
+  /// One that is not overridden throws when it is called: there is no step to run.
+  virtual void step(Cycle &)
+  {
+    throw Error(Status::Argument, "component '" + name() + "' has no step: override step(), or give run() one");
+  }
+
+  /// The code of a component written as a class for the transitions of its life cycle,
+  /// as on_transition in run(): whether it accepts `transition`. By default, it accepts.
+  virtual bool on_transition(Transition) {return true;}
 
   /// Makes the life cycle of `leader` the life cycle of this component too: several
   /// components of one process that are configured, activated and shut down as one.
@@ -3739,6 +3806,25 @@ public:
     return run_cycles(managed, inputs, step, on_transition);
   }
 
+  /// Runs step() and on_transition() of a component written as a class (D-157), as
+  /// run(schedule, inputs, step, on_transition) does. It offers the services of a ROS 2
+  /// managed node only if `schedule` says so (Schedule::lifecycle_services()) or it does
+  /// not start active: C++ cannot tell here whether on_transition() was overridden.
+  RunReport run(const Schedule & schedule, const Inputs & inputs)
+  {
+    crom_schedule_t own = schedule.c_;
+    own.managed = true;
+    if (own.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
+      const bool active = own.start_state == 0 || own.start_state == CROM_STATE_ACTIVE;
+      own.lifecycle_services = active ? CROM_LIFECYCLE_SERVICES_NOT_OFFERED : CROM_LIFECYCLE_SERVICES_OFFERED;
+    }
+    auto own_step = [this](Cycle & cycle) {step(cycle);};
+    return run_cycles(own, inputs, own_step, [this](Transition t) {return on_transition(t);});
+  }
+
+  /// run() of a component written as a class that reads no inputs: `motor.run(schedule)`.
+  RunReport run(const Schedule & schedule) {return run(schedule, Inputs());}
+
   /// run() for a component that reads no inputs: `component.run(schedule, step)` (D-136).
   template<typename Step,
     typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
@@ -3907,6 +3993,17 @@ private:
   std::unique_ptr<detail::TransitionCode> on_transition_;
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
 };
+
+namespace detail
+{
+// Whether a class derived from Component overrides step() or on_transition() (D-157):
+// &C::f names Component's own when it does not.
+template<typename C>
+constexpr bool overrides_step = !std::is_same_v<decltype(&C::step), void (Component::*)(Cycle &)>;
+template<typename C>
+constexpr bool overrides_on_transition =
+  !std::is_same_v<decltype(&C::on_transition), bool (Component::*)(Transition)>;
+}  // namespace detail
 
 /// What happened during the run of a Sequence.
 struct SequenceReport
@@ -4141,6 +4238,28 @@ private:
   Stage & add(Component & component, Step && step)
   {
     return add(component, Inputs(), std::forward<Step>(step));
+  }
+
+  /// Adds a component written as a class (D-157): its step() runs in each cycle, and its
+  /// on_transition(), if it overrides it, makes its transitions, as in add() with code
+  /// for the transitions.
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  Stage & add(C & component, const Inputs & inputs)
+  {
+    static_assert(detail::overrides_step<C>, "a component added without a step overrides step()");
+    Component & base = component;
+    Stage & stage = add(base, inputs, [&component](Cycle & cycle) {component.step(cycle);});
+    if constexpr (detail::overrides_on_transition<C>) {
+      stage.on_transition_ = [&component](Transition t) {return component.on_transition(t);};
+    }
+    return stage;
+  }
+
+  /// add() of a component written as a class that reads no inputs: `sequence.add(motor)`.
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  Stage & add(C & component)
+  {
+    return add(component, Inputs());
   }
 
   /// add() with code for the transitions, for a component that reads no inputs.
@@ -4407,6 +4526,20 @@ public:
     return stages_.add(component, std::forward<Step>(step));
   }
 
+  /// Adds a component written as a class (D-157), as Sequence::add(component, inputs) does.
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  Sequence::Stage & add(C & component, const Inputs & ports)
+  {
+    return stages_.add(component, ports);
+  }
+
+  /// Adds a component written as a class that reads no inputs: `loop.add(motor)`.
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  Sequence::Stage & add(C & component)
+  {
+    return stages_.add(component);
+  }
+
   /// add() with code for the transitions, for a component that reads no inputs.
   template<typename Step, typename OnTransition,
     typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
@@ -4467,6 +4600,24 @@ public:
     return this->step(Inputs(), std::forward<Step>(step));
   }
 
+  /// A method of `object` as its step, with its ports (D-157):
+  /// `control_.step(crom::Inputs(cmd), this, &Motor::control)`. `object` must outlive the run.
+  template<typename T>
+  Activity & step(const Inputs & ports, T * object, void (T::* method)(Cycle &))
+  {
+    if (object == nullptr || method == nullptr) {
+      throw Error(Status::Argument, "activity '" + name_ + "': a method step needs its object and its method");
+    }
+    return step(ports, [object, method](Cycle & cycle) {(object->*method)(cycle);});
+  }
+
+  /// A method of `object` as its step, without ports: `count_.step(this, &MyNode::count)`.
+  template<typename T>
+  Activity & step(T * object, void (T::* method)(Cycle &))
+  {
+    return step(Inputs(), object, method);
+  }
+
   /// Its name.
   const std::string & name() const {return name_;}
 
@@ -4501,6 +4652,29 @@ struct RunReports
   /// Each loop, as a whole and each of its stages.
   std::vector<SequenceReport> loops;
 };
+
+/// A sequence or a loop for people: the whole, then each stage on its own line.
+inline std::ostream & operator<<(std::ostream & out, const SequenceReport & report)
+{
+  out << report.whole;
+  for (std::size_t i = 0; i < report.stages.size(); ++i) {
+    out << "\n  stage " << i << ": " << report.stages[i];
+  }
+  return out;
+}
+
+/// The reports of a run for people: each activity, then each loop.
+inline std::ostream & operator<<(std::ostream & out, const RunReports & reports)
+{
+  const char * between = "";
+  for (std::size_t i = 0; i < reports.activities.size(); ++i, between = "\n") {
+    out << between << "activity " << i << ": " << reports.activities[i];
+  }
+  for (std::size_t i = 0; i < reports.loops.size(); ++i, between = "\n") {
+    out << between << "loop " << i << ": " << reports.loops[i];
+  }
+  return out;
+}
 
 namespace detail
 {
@@ -4611,6 +4785,21 @@ inline RunReports run(
   std::function<bool(Transition)> on_transition = {})
 {
   return detail::run_all(nullptr, activities, {}, start, std::move(on_transition));
+}
+
+/// Runs loops of the process (D-124, D-157), each in a thread the core makes, as above:
+/// this thread drives the life cycle of the component of the process, which the
+/// components of the loops follow.
+inline RunReports run(
+  const std::vector<Loop *> & loops, State start = State::Active, std::function<bool(Transition)> on_transition = {})
+{
+  return detail::run_all(nullptr, {}, loops, start, std::move(on_transition));
+}
+
+/// run() of one loop of the process: `crom::run(main_loop)`.
+inline RunReports run(Loop & loop, State start = State::Active, std::function<bool(Transition)> on_transition = {})
+{
+  return run(std::vector<Loop *>{&loop}, start, std::move(on_transition));
 }
 
 /// What time it is by the clock of the domain (the system's, a simulator's or a

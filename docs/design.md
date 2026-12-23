@@ -3600,7 +3600,8 @@ int main(int argc, char ** argv)
 }
 ```
 
-There is no file, no generated code and no class to inherit from. The declaration is
+There is no file and no generated code, and no class has to be inherited (one may be, 15.15,
+D-157). The declaration is
 verified when the program starts (type, hash, permissions, the seal if there is one), and a
 component whose declaration fails does not reach `Active`.
 
@@ -6940,6 +6941,78 @@ crates are generated once, as for C++, Ada and TypeScript). 5 s for actions (it 
 any long goal, such as navigation).
 
 **Status.** Implemented in the five languages.
+
+### 15.15 Components written as classes (D-157)
+
+**What.** A programmer from ROS 2 writes a node as a class: its state in members, its work in
+methods. CROM takes such a class as it is, next to the style with closures, which stays:
+
+```cpp
+class Motor : public crom::Component
+{
+public:
+  Motor() : crom::Component("motor") {}
+  void step(crom::Cycle & cycle) override {...}                 // what each cycle does
+  bool on_transition(crom::Transition t) override {...}        // optional
+};
+
+Motor motor;
+motor.run(crom::Schedule::hz(10.0));    // or with crom::Inputs(...)
+
+crom::Loop main_loop("main_loop", crom::Schedule::hz(500.0));
+main_loop.add(motor);                   // .hz(), inputs... as with a closure
+main_loop.add(sensor, [&](crom::Cycle & c) {...});
+crom::run(main_loop);                   // loops of the process (D-124)
+```
+
+**How.**
+
+1. **C++.** `crom::Component` has `virtual void step(Cycle &)` and `virtual bool
+   on_transition(Transition)` (accepts by default), and a virtual destructor. `run(schedule
+   [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
+   call them; each one only hands the existing overload a closure, so there is no second
+   path. The step of an activity may be a method too: `count_.step(this, &Node::count)`
+   (with ports first, if any).
+2. **A class without a step.** `add()` knows the class, and does not compile one that does not
+   override `step()`. `run()` cannot know it: the base `step()` throws `component 'x' has no
+   step`, which ends the run at its first cycle.
+3. **Its transitions and the services of ROS 2.** By D-136, code for the transitions makes a
+   component managed, and a managed one offers the services of a ROS 2 managed node. In a
+   loop or sequence `add()` sees whether the class overrides `on_transition()` and follows
+   that rule. `run()` cannot (C++17 has no way to tell there whether a virtual function was
+   overridden), so a class always takes part in its transitions, and offers the services only
+   when its schedule says so (`Schedule::lifecycle_services(true)`) or when it does not start
+   active. A beginner's class adds nothing to the graph of ROS 2.
+4. **`lifecycle_services` in every language.** The choice the core always had
+   (`Schedule::lifecycle_services` in Rust) is now in the C interface (`crom_schedule_t`
+   field `lifecycle_services`, `crom_lifecycle_services_t`: by the rule, offered, not offered;
+   ABI 1.8, in the padding of the struct, which keeps its 112 bytes), C++
+   `Schedule::lifecycle_services(bool)`, Python `run(lifecycle_services=)`, Ada
+   `Schedule.Lifecycle_Services` and TypeScript `lifecycleServices`.
+5. **Python.** The same: a subclass of `crom.Component` defines `step(self, cycle)` and, if it
+   wants, `on_transition(self, name)`; `run(hz=10)`, `Loop.add(node)`, `Sequence.add(node)` and
+   `crom.run(loop)` take it without a step. Python can see the methods, but follows the rule of
+   point 3 so that both languages say the same.
+6. **Rust, Ada and TypeScript** keep their own idioms: a struct that owns its component and
+   whose methods are called by the closures (Rust), a type derived from `Crom.Component` with
+   its primitives in a package and handlers that call them (Ada), a class that extends
+   `Component` whose methods are given to `run` (TypeScript). Examples `inheritance`,
+   `inheritance_lifecycle` and `inheritance_activities` in the five languages.
+7. **Reports for people.** C++ `std::cout << report` (`RunReport`, `SequenceReport`,
+   `RunReports`) and `crom::to_string(Stop)`; Python reports print as dataclasses.
+
+**Why.** The way a ROS 2 programmer already writes a node should work (3.2): CROM is learnt
+from what is known. Overriding a step costs nothing at run time beyond one virtual call.
+
+**Rejected.** A separate class for components with a life cycle (as `rclcpp_lifecycle`): one
+more class to learn, and every CROM component already has a life cycle (9.1). Deciding the
+services by detecting the override at run time (not portable in C++17). Offering the services
+to every class (it would fill the graph of ROS 2 for a beginner's class that never asked for
+them). Making the classes not movable: a class is used like the closures it replaces, which
+also refer to the object.
+
+**Status.** Implemented in C++ and Python, `lifecycle_services` in the five languages, the
+examples in the five.
 
 ## 16. How the code is kept coherent
 
@@ -12612,3 +12685,4 @@ When you add a decision, add its row.
 | D-153 | 20.7 Room on the robot, long steps, and the deploy lock | 19.15 |
 | D-154 | 19.18 Usage: what the system costs, live, on every machine | 19.15, 19.12 |
 | D-156 | 8.23 Triggers by data: a stage runs as soon as new data comes | 8.21, 8.10 |
+| D-157 | 15.15 Components written as classes | 3.2, 8.11, 9.3, 15.14 |

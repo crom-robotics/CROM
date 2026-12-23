@@ -267,6 +267,7 @@ private package Crom.C is
       On_Daemon_Lost       : Integer_32;
       Daemon_Lost_After_Ns : Integer_64;
       On_Alloc             : Integer_32;
+      Lifecycle_Services   : Integer_32;
    end record
      with Convention => C;
 

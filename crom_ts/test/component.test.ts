@@ -15,7 +15,7 @@
 // Components, topics and cycles from Node (D-120): the steps run in the thread of Node,
 // a thread of the core runs each cycle, and two runs go on at once.
 
-import { rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { spawn } from 'node:child_process';
@@ -461,4 +461,38 @@ test('a run makes every step it reports', async () => {
   assert.equal(steps, 5);
   assert.equal(report.steps, 5);
   component.close();
+});
+
+// Whether `node` offers the services of a ROS 2 managed node, by the records of the domain.
+function offersLifecycle(node: string): boolean {
+  const endpoints = `${dir}/endpoints`;
+  if (!existsSync(endpoints)) return false;
+  return readdirSync(endpoints).some((name) => {
+    try {
+      return readFileSync(`${endpoints}/${name}`, 'utf8').includes(`${node}/get_state`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+test('the services of a managed node are offered as the run says (D-157)', async () => {
+  const offered = new Component('ts_offered');
+  let seen = false;
+  await offered.run({ hz: 200, maxCycles: 20, lifecycleServices: true }, () => {
+    seen ||= offersLifecycle('/ts_offered');
+  });
+  assert(seen, 'lifecycleServices: true offers them');
+  const quiet = new Component('ts_quiet');
+  let none = true;
+  await quiet.run({ hz: 200, maxCycles: 20, onTransition: () => true, lifecycleServices: false }, () => {
+    none &&= !offersLifecycle('/ts_quiet');
+  });
+  assert(none, 'lifecycleServices: false offers none, though it has onTransition');
+  await assert.rejects(
+    quiet.run({ hz: 10, lifecycleServices: 'yes' as never }, () => undefined),
+    (e: unknown) => e instanceof CromError && e.status === Status.Argument,
+  );
+  offered.close();
+  quiet.close();
 });

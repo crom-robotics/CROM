@@ -245,6 +245,12 @@ The value handed out is a copy that belongs to the caller.
 
 A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is published.
 
+A component can be a type of its own: `type My_Node is new Crom.Component with record ...`,
+with its methods as primitives in a package and `Node.Log_Info (...)`, `Node.Create (...)` in
+prefix notation; the step given to `Run` and the handlers of activities and transitions call
+them (`inheritance_ada`, `inheritance_lifecycle_ada`, `inheritance_activities_ada` in
+`crom_examples`).
+
 ## A cycle: `Crom.Run`
 
 For a component that does the same thing at a fixed rate, `Crom.Run` takes care of the
@@ -299,6 +305,10 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   allocation made inside a real-time
   step is counted (`Report.Allocations`, `crom ps`) and said at most every ten seconds;
   `On_Alloc => Crom.Stop` ends the run with `By_Allocated` instead.
+- **The services of a ROS 2 managed node.** `Lifecycle_Services => Crom.Services_Offered`
+  (or `Services_Not_Offered`) says whether the component offers them; by default
+  (`Services_By_Rule`), when it has code for its transitions or does not start active.
+  `crom lifecycle` drives it either way (D-157).
 - **A step that does not end.** A step that is still running after ten times its deadline
   (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
   is said too. `Stuck_After => 2.0, On_Stuck => Crom.Stuck_Exit` sets the time and ends
