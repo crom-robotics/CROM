@@ -3401,8 +3401,8 @@ impl<'a> Sequence<'a> {
         trigger
     }
 
-    /// A trigger of this sequence that the core raises when new data comes on `topics` (full
-    /// names, at most 64): the stages that listen to it ([`StageSetup::on`]) run as soon as
+    /// A trigger of this sequence that the core raises when new data comes on `topics` (at
+    /// most 64; a relative name as the component of the first stage that listens resolves it): the stages that listen to it ([`StageSetup::on`]) run as soon as
     /// there is some, also between the cycles of the sequence (D-156). See
     /// [`crate::DataTrigger`].
     pub fn trigger_on(&mut self, name: &str, topics: &[&str]) -> Result<crate::DataTrigger, Error> {
@@ -3566,8 +3566,21 @@ impl<'a> Sequence<'a> {
                     reason: "a trigger by data needs a stage of a component, which says the domain".to_string(),
                 });
             };
-            let listeners = stages.iter().enumerate().map(|(i, (_, stage))| (i, stage.cycle().on.clone())).collect();
-            crate::data_watch::DataWatch::new(&domain, &triggers, listeners)?
+            let listeners: Vec<(usize, Vec<crate::Trigger>)> =
+                stages.iter().enumerate().map(|(i, (_, stage))| (i, stage.cycle().on.clone())).collect();
+            // A relative name, as the component of the first stage that listens resolves it.
+            let mut resolved = Vec::new();
+            for trigger in triggers.iter().filter(|t| t.is_data()) {
+                let first = stages.iter().find(|(_, s)| s.cycle().on.iter().any(|t| t.same(trigger)));
+                let component = first.map_or("/", |(name, _)| crom_core::names::Activity::component_of(name));
+                let (namespace, node) = crom_core::names::split_fqn(component).unwrap_or(("/", "crom"));
+                let topics: Result<Vec<String>, _> =
+                    trigger.topics().iter().map(|t| crom_core::names::resolve(namespace, node, t)).collect();
+                resolved.push(
+                    topics.map_err(|e| Error::Cycle { name: trigger.name().to_string(), reason: e.to_string() })?,
+                );
+            }
+            crate::data_watch::DataWatch::new(&domain, &triggers, &resolved, listeners)?
                 .map(|watch| std::sync::Arc::new(std::sync::Mutex::new(watch)))
         } else {
             None

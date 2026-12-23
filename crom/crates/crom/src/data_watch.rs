@@ -37,6 +37,8 @@ pub(crate) struct DataWatch {
     dir: Arc<Directory>,
     base: std::path::PathBuf,
     triggers: Vec<Trigger>,
+    // The topics of each, resolved to full names.
+    topics: Vec<Vec<String>>,
     // The stages that listen, by their place in the sequence, with the triggers they listen
     // to (places in `triggers`).
     listeners: Vec<(usize, Vec<usize>)>,
@@ -56,11 +58,13 @@ pub(crate) struct DataWatch {
 }
 
 impl DataWatch {
-    /// For the triggers by data among `triggers`, listened to by the stages of `listeners`
-    /// (their place in the sequence, and the triggers they listen to); `None` if there are none.
+    /// For the triggers by data among `triggers`, their topics resolved in `topics` (in the
+    /// same order), listened to by the stages of `listeners` (their place in the sequence,
+    /// and the triggers they listen to); `None` if there are none.
     pub(crate) fn new(
         domain: &crom_core::domain::Domain,
         triggers: &[Trigger],
+        topics: &[Vec<String>],
         listeners: Vec<(usize, Vec<Trigger>)>,
     ) -> Result<Option<DataWatch>, crate::Error> {
         let data: Vec<Trigger> = triggers.iter().filter(|t| t.is_data()).cloned().collect();
@@ -81,6 +85,7 @@ impl DataWatch {
             dir,
             base: domain.shm_dir().to_path_buf(),
             triggers: data,
+            topics: topics.to_vec(),
             listeners,
             slots: Vec::new(),
             watchers: Vec::new(),
@@ -102,8 +107,8 @@ impl DataWatch {
         }
         let mut complete = true;
         let mut wanted: Vec<(usize, usize, String)> = Vec::new();
-        for (t, trigger) in self.triggers.iter().enumerate() {
-            for (i, topic) in trigger.topics().iter().enumerate() {
+        for (t, topics) in self.topics.iter().enumerate() {
+            for (i, topic) in topics.iter().enumerate() {
                 let Ok(key) = crom_shm::topic_key(topic) else { continue };
                 match self.dir.writers(&key, Look::Idle) {
                     Ok(Some(present)) => {

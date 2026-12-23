@@ -1628,7 +1628,8 @@ crom_status_t crom_loop_add(crom_loop_t * loop, const crom_stage_t * stage);
  * listens to). Destroyed after the loop has run. */
 crom_status_t crom_loop_trigger(crom_loop_t * loop, const char * name, crom_trigger_t ** trigger);
 /* (1.9) A trigger of the loop raised by the core when new data comes on `topics` (`count`
- * full names, at most 64, each once; D-156): the stages that name it in `on` run as soon as
+ * names, at most 64, each once, a relative one as the component of the first stage that
+ * names it in `on` resolves it; D-156): the stages that name it in `on` run as soon as
  * there is some, also between the cycles of the loop, which wakes up for them; a cycle woken
  * by data runs only the stages that listen, and the clock of the loop keeps its place. For
  * them `at_most_every_ns` bounds the runs for data, besides those of their own rate. No step

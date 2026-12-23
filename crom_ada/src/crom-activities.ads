@@ -99,7 +99,8 @@ package Crom.Activities is
    --  the step of a component added with it in Raises, Argument_Error anywhere else.
    procedure Raise_It (T : Trigger);
 
-   --  The topics of a trigger by data (D-156), full names.
+   --  The topics of a trigger by data (D-156); a relative name as the component of the first
+   --  component that listens resolves it.
    type Topic_List is array (Positive range <>) of Ada.Strings.Unbounded.Unbounded_String;
 
    --  A trigger of Q called Name that the core raises when new data comes on Topics (at most

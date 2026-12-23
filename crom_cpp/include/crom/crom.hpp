@@ -4395,8 +4395,8 @@ private:
     return triggers_.emplace_back(Trigger(name));
   }
 
-  /// A trigger of this sequence that the core raises when new data comes on `topics` (full
-  /// names, at most 64): the stages that listen to it (Stage::on()) run as soon as there is
+  /// A trigger of this sequence that the core raises when new data comes on `topics` (at
+  /// most 64; a relative name as the component of the first stage that listens resolves it): the stages that listen to it (Stage::on()) run as soon as there is
   /// some, also between the cycles of the sequence (D-156). See TopicTrigger.
   TopicTrigger trigger(const std::string & name, std::vector<std::string> topics)
   {

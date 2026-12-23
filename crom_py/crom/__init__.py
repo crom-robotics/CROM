@@ -2994,7 +2994,8 @@ class Sequence:
 
     def trigger_on(self, name, topics):
         """Make a trigger of this sequence that the core raises when new data comes on
-        ``topics`` (full names, at most 64): the stages that name it in ``on`` run as soon as
+        ``topics`` (at most 64; a relative name as the component of the first stage that listens
+        resolves it): the stages that name it in ``on`` run as soon as
         there is some, also between the cycles of the sequence (D-156). See
         :class:`DataTrigger`.
         """

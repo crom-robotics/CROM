@@ -2781,7 +2781,10 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
 
 **How.**
 
-1. **A trigger by data is a trigger** (`crom::TopicTrigger`, Rust `crate::DataTrigger`): `.on()`
+1. **A trigger by data is a trigger** (`crom::TopicTrigger`, Rust `crate::DataTrigger`) on
+   topic names as a program has them: a relative one (`scan`, as configurations write them)
+   is resolved as the component of the first stage that listens resolves the names of its
+   ports, and `has_new` takes the name as it was given. `.on()`
    takes it like any other, `.raises()` does not, and it has no `raise()` (a step cannot raise
    it: the compiler says so). Its name goes to the description, `crom check` and the trace as
    the other triggers do.

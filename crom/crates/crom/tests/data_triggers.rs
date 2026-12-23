@@ -286,12 +286,12 @@ fn what_cannot_be_is_refused() {
     let t = TestDomain::new();
     let (a, b) = (t.component("a"), t.component("b"));
     let mut sequence = Sequence::new();
-    // The topics: one at least, at most 64, full names, each once.
+    // The topics: one at least, at most 64, names of topics, each once.
     assert!(sequence.trigger_on("none", &[]).is_err());
     let many: Vec<String> = (0..65).map(|i| format!("/t{i}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     assert!(sequence.trigger_on("many", &many).unwrap_err().to_string().contains("at most 64"));
-    assert!(sequence.trigger_on("rel", &["scan"]).unwrap_err().to_string().contains("full name"));
+    assert!(sequence.trigger_on("bad", &["sc an"]).unwrap_err().to_string().contains("name of a topic"));
     assert!(sequence.trigger_on("twice", &["/a", "/a"]).unwrap_err().to_string().contains("twice"));
     assert!(sequence.trigger_on("max", &many[..64]).is_ok());
     // No step raises it; a stage that says it does is refused.
@@ -368,4 +368,33 @@ fn a_notice_held_back_is_taken_by_the_next_run_of_the_clock() {
     drop(publisher);
     // One run for data at once, the other publication taken by the clock: no run for nothing.
     assert_eq!(fired.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_relative_topic_is_the_one_the_stage_that_listens_resolves() {
+    let t = TestDomain::new();
+    let mut source = MemorySource::new();
+    source.insert(TEXT, "string data");
+    let listener =
+        Component::builder("listener").namespace("/robot").domain(t.domain()).interfaces(source).build().unwrap();
+    let publisher =
+        Publisher::start(&t, "w", "/robot/scan", Duration::from_millis(100), vec![Duration::from_millis(100)]);
+    let mut sequence = Sequence::new();
+    let data = sequence.trigger_on("scans", &["scan"]).unwrap();
+    let fired = Arc::new(AtomicU64::new(0));
+    let (f, d) = (fired.clone(), data.clone());
+    sequence
+        .add(&listener, (), move |_, ()| {
+            // Asked by the name it was given.
+            if d.has_new("scan") {
+                f.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+        .unwrap()
+        .every(Duration::from_secs(3600))
+        .on(&data);
+    sequence.run(every(150).max_cycles(3)).unwrap();
+    drop(publisher);
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
 }

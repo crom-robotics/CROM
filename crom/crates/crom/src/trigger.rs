@@ -139,8 +139,9 @@ impl Trigger {
     }
 }
 
-/// A trigger by data called `name` on `topics` (full names): one at least, at most
-/// [`MOST_TOPICS`], each once.
+/// A trigger by data called `name` on `topics`: one at least, at most [`MOST_TOPICS`], each
+/// once. A relative name is resolved as the component of the first stage that listens
+/// resolves the names of its ports.
 pub(crate) fn on_topics(name: &str, topics: &[&str]) -> Result<Trigger, Error> {
     let wrong = |reason: String| Err(Error::Cycle { name: name.to_string(), reason });
     if topics.is_empty() {
@@ -151,8 +152,8 @@ pub(crate) fn on_topics(name: &str, topics: &[&str]) -> Result<Trigger, Error> {
     }
     let mut named: Vec<String> = Vec::with_capacity(topics.len());
     for topic in topics {
-        if crom_core::names::validate_fqn(topic).is_err() {
-            return wrong(format!("'{topic}' is not the full name of a topic"));
+        if crom_core::names::resolve("/", "crom", topic).is_err() {
+            return wrong(format!("'{topic}' is not the name of a topic"));
         }
         if named.iter().any(|t| t == topic) {
             return wrong(format!("'{topic}' is given twice"));

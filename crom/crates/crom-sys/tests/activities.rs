@@ -1216,7 +1216,7 @@ fn triggers_by_data_from_c_refuse_what_is_not_valid() {
     schedule.max_cycles = 2;
     let mut looped = null_mut();
     assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
-    let (data, scan, relative) = (c("data"), c("/scan"), c("scan"));
+    let (data, scan, relative) = (c("data"), c("/scan"), c("sc an"));
     let mut trigger = null_mut();
     let one = [scan.as_ptr()];
     unsafe {
