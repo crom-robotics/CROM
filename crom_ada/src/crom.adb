@@ -937,6 +937,7 @@ package body Crom is
       Field ("crom_stage_t.at_most_every_ns", R12.At_Most_Every_Ns'Position, R12.At_Most_Every_Ns'Size / 8);
       Field ("crom_stage_t.rate", R12.Rate'Position, R12.Rate'Size / 8);
       Field ("crom_stage_t.at_most_rate", R12.At_Most_Rate'Position, R12.At_Most_Rate'Size / 8);
+      Field ("crom_stage_t.on_new_data", R12.On_New_Data'Position, R12.On_New_Data'Size / 8);
       Size ("crom_guarded_stats_t", C.Guarded_Stats'Object_Size / 8, C.Guarded_Stats'Alignment);
       Field ("crom_guarded_stats_t.size", R13.Size'Position, R13.Size'Size / 8);
       Field ("crom_guarded_stats_t.uses", R13.Uses'Position, R13.Uses'Size / 8);

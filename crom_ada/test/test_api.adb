@@ -3262,6 +3262,82 @@ procedure Test_Api is
 
    procedure T45 is new Test (Triggers_That_Cannot_Work_Are_Refused);
 
+   --  D-156: publishes in the cycles of the sequence in its list.
+   type Publishes is new Crom.Activities.Step_Handler with record
+      Out_Port : access Strings.Output;
+      Count    : Natural := 0;
+   end record;
+   overriding procedure On_Step (H : in out Publishes; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Publishes; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      H.Count := H.Count + 1;
+      if H.Count in 3 | 7 then
+         Strings.Set (H.Out_Port.all, Text ("news"));
+      end if;
+   end On_Step;
+
+   --  Counts its runs for data, and what it is told of them.
+   type Hears is new Crom.Activities.Step_Handler with record
+      Data      : access Crom.Activities.Trigger;
+      In_Port   : access Strings.Input;
+      Fired     : Natural := 0;
+      Told_Well : Boolean := True;
+   end record;
+   overriding procedure On_Step (H : in out Hears; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Hears; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      if H.Data.Fired then
+         H.Fired := H.Fired + 1;
+         H.Told_Well := H.Told_Well and then H.Data.Has_New (1) and then H.Data.Has_New ("/news")
+           and then not H.Data.Has_New (2) and then not H.Data.Has_New ("/nowhere");
+      end if;
+   end On_Step;
+
+   procedure Runs_On_Data is
+      Dir      : constant String := New_Domain;
+      A, B     : Crom.Component;
+      Data     : aliased Crom.Activities.Trigger;
+      Out_Port : aliased Strings.Output;
+      In_Port  : aliased Strings.Input;
+      Writer   : aliased Publishes;
+      Listener : aliased Hears;
+      Q        : Crom.Activities.Sequence;
+      Own_A    : Crom.Activities.Port_Set;
+      Own_B    : Crom.Activities.Port_Set;
+      Whole    : Crom.Run_Report;
+      Stages   : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (A, Dir, "a");
+      Create (B, Dir, "b");
+      Strings.Connect (Out_Port, A, "/news");
+      Strings.Connect (In_Port, B, "/news");
+      Q.Create ("on_data", Every (0.02, 10));
+      Data.Create (Q, "data", (To_Unbounded_String ("/news"), To_Unbounded_String ("/other")));
+      begin
+         Data.Raise_It;
+         Check (False, "a trigger by data is raised by the core only");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (not Data.Fired and then not Data.Has_New (1), "nothing before it runs");
+      Writer.Out_Port := Out_Port'Unchecked_Access;
+      Listener.Data := Data'Unchecked_Access;
+      Listener.In_Port := In_Port'Unchecked_Access;
+      Crom.Activities.Own (Own_A, Out_Port);
+      Crom.Activities.Own (Own_B, In_Port);
+      Q.Add (A, Own_A, Writer'Access);
+      Q.Add (B, Own_B, Listener'Access, Period => 3600.0, On => (1 => Data'Unchecked_Access), At_Most => 0.001);
+      Q.Run (Whole, Stages);
+      --  What the writer published in a cycle woke a cycle for the listener at once.
+      Check (Listener.Fired = 2, "runs for data:" & Natural'Image (Listener.Fired));
+      Check (Listener.Told_Well, "told which topic brought data");
+      Check (Writer.Count = 10, "the clock kept its cycles:" & Natural'Image (Writer.Count));
+   end Runs_On_Data;
+
+   procedure T45b is new Test (Runs_On_Data);
+
    type Count_List is array (1 .. 4) of Interfaces.Unsigned_64;
 
    --  What each of four cycles of 20 ms sees; the second takes 65 ms.
@@ -3568,6 +3644,7 @@ begin
    T43 ("work that fails ends the run");
    T44 ("rates are asked and triggers raised");
    T45 ("triggers that cannot work are refused");
+   T45b ("a stage on a trigger by data runs as soon as data comes");
    T46 ("a step sees what was counted so far");
    T47 ("a family of guarded states is declared");
    T48 ("a view of the system is asked in a step");

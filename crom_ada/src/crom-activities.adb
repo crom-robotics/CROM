@@ -12,9 +12,11 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Ada.Unchecked_Deallocation;
 with Crom.Glue;
 with GNAT.Threads;
 with Interfaces.C;
+with Interfaces.C.Strings;
 with System.Address_To_Access_Conversions;
 
 package body Crom.Activities is
@@ -195,7 +197,8 @@ package body Crom.Activities is
       On_Count         => 0,
       At_Most_Every_Ns => 0,
       Rate             => (if K.Rate = null then null else On_Rate_C'Access),
-      At_Most_Rate     => (if K.At_Most = null then null else On_At_Most_C'Access));
+      At_Most_Rate     => (if K.At_Most = null then null else On_At_Most_C'Access),
+      On_New_Data      => Interfaces.C.C_bool (False));
 
    ---------------
    -- Port sets --
@@ -298,6 +301,64 @@ package body Crom.Activities is
       T.Handle := Handle;
    end Create;
 
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Topics : Topic_List) is
+      use Ada.Strings.Unbounded;
+      type Text_Array is array (Positive range <>) of Interfaces.C.Strings.chars_ptr with Convention => C;
+      Handle : aliased System.Address := System.Null_Address;
+      Given  : Text_Array (1 .. Topics'Length) := (others => Interfaces.C.Strings.Null_Ptr);
+      Status : Integer;
+   begin
+      if Q.Handle = System.Null_Address then
+         raise Argument_Error with "this sequence was not created, or already ran";
+      end if;
+      for Index in Topics'Range loop
+         Given (Index - Topics'First + 1) := Interfaces.C.Strings.New_String (To_String (Topics (Index)));
+      end loop;
+      Status := Integer
+        (Crom.C.Loop_Trigger_On
+           (Q.Handle, To_C (Name, "the name of the trigger"),
+            (if Given'Length = 0 then System.Null_Address else Given'Address),
+            Interfaces.C.size_t (Given'Length), Handle'Access));
+      for Text of Given loop
+         Interfaces.C.Strings.Free (Text);
+      end loop;
+      Check (Status);
+      Finalize (T);
+      T.Handle := Handle;
+      T.Topics := new Topic_List'(Topics);
+   end Create;
+
+   function Fired (T : Trigger) return Boolean is
+      Result : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
+   begin
+      if T.Handle /= System.Null_Address then
+         Check (Integer (Crom.C.Trigger_Fired (T.Handle, Result'Access)));
+      end if;
+      return Boolean (Result);
+   end Fired;
+
+   function Has_New (T : Trigger; Index : Positive) return Boolean is
+      Result : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
+   begin
+      if T.Handle /= System.Null_Address then
+         Check (Integer (Crom.C.Trigger_Has_New (T.Handle, Interfaces.C.size_t (Index - 1), Result'Access)));
+      end if;
+      return Boolean (Result);
+   end Has_New;
+
+   function Has_New (T : Trigger; Topic : String) return Boolean is
+      use Ada.Strings.Unbounded;
+   begin
+      if T.Topics /= null then
+         for Index in T.Topics'Range loop
+            if To_String (T.Topics (Index)) = Topic then
+               return Has_New (T, Index - T.Topics'First + 1);
+            end if;
+         end loop;
+      end if;
+      return False;
+   end Has_New;
+
    procedure Raise_It (T : Trigger) is
    begin
       if T.Handle = System.Null_Address then
@@ -307,8 +368,10 @@ package body Crom.Activities is
    end Raise_It;
 
    overriding procedure Finalize (T : in out Trigger) is
+      procedure Free is new Ada.Unchecked_Deallocation (Topic_List, Topic_List_Access);
       Handle : constant System.Address := T.Handle;
    begin
+      Free (T.Topics);
       T.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
          Crom.C.Trigger_Destroy (Handle);
@@ -342,7 +405,8 @@ package body Crom.Activities is
       Raises        : Trigger_List := No_Triggers;
       On            : Trigger_List := No_Triggers;
       At_Most       : Duration := 0.0;
-      At_Most_From  : access Rate_Source'Class := null)
+      At_Most_From  : access Rate_Source'Class := null;
+      On_New_Data   : Boolean := False)
    is
       Name   : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
       Stage  : aliased Crom.C.Stage;
@@ -374,6 +438,7 @@ package body Crom.Activities is
       Stage.On := Heard'Address;
       Stage.On_Count := Heard'Length;
       Stage.At_Most_Every_Ns := To_Ns (At_Most);
+      Stage.On_New_Data := Interfaces.C.C_bool (On_New_Data);
       Check (Integer (Crom.C.Loop_Add (Q.Handle, Stage'Access)));
       Q.Count := Q.Count + 1;
    end Add;

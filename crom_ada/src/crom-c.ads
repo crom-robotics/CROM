@@ -472,6 +472,7 @@ private package Crom.C is
       At_Most_Every_Ns : Integer_64;
       Rate             : Rate_Fn;
       At_Most_Rate     : Rate_Fn;
+      On_New_Data      : C_bool := False;
    end record
      with Convention => C;
 
@@ -487,6 +488,21 @@ private package Crom.C is
 
    function Trigger_Raise (Trigger : System.Address) return int
      with Import, Convention => C, External_Name => "crom_trigger_raise";
+
+   --  (1.9) A trigger by data of a loop, and what it says in a step (D-156).
+   function Loop_Trigger_On
+     (Handle : System.Address;
+      Name    : char_array;
+      Topics  : System.Address;
+      Count   : size_t;
+      Trigger : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_loop_trigger_on";
+
+   function Trigger_Fired (Trigger : System.Address; Fired : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_trigger_fired";
+
+   function Trigger_Has_New (Trigger : System.Address; Index : size_t; Has_New : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_trigger_has_new";
 
    procedure Trigger_Destroy (Trigger : System.Address)
      with Import, Convention => C, External_Name => "crom_trigger_destroy";

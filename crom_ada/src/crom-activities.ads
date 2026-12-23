@@ -34,6 +34,7 @@
 --  their topics held when its cycle began. The ports, the handlers and the activities and
 --  sequences must outlive the run. The steps run in tasks the core makes.
 
+with Ada.Strings.Unbounded;
 private with Ada.Exceptions;
 private with Ada.Finalization;
 private with Crom.C;
@@ -98,6 +99,24 @@ package Crom.Activities is
    --  the step of a component added with it in Raises, Argument_Error anywhere else.
    procedure Raise_It (T : Trigger);
 
+   --  The topics of a trigger by data (D-156), full names.
+   type Topic_List is array (Positive range <>) of Ada.Strings.Unbounded.Unbounded_String;
+
+   --  A trigger of Q called Name that the core raises when new data comes on Topics (at most
+   --  64), made before the components that name it are added (D-156). A component added with
+   --  it in On runs as soon as there is data, also between the cycles of the sequence, which
+   --  wakes up for it; the components that do not listen wait for the clock, whose instants
+   --  stay where they were. No step raises it: Raise_It refuses. For data, At_Most bounds the
+   --  runs for data, besides those of its own rate.
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Topics : Topic_List);
+
+   --  In the step of a component that listens to a trigger by data: whether one of its topics
+   --  has data the component has not had since its last run, and whether the topic at Index
+   --  of its list (from 1), or called Topic, has. Never waiting; False outside such a step.
+   function Fired (T : Trigger) return Boolean;
+   function Has_New (T : Trigger; Index : Positive) return Boolean;
+   function Has_New (T : Trigger; Topic : String) return Boolean;
+
    type Trigger_Access is access all Trigger'Class;
    type Trigger_List is array (Positive range <>) of Trigger_Access;
 
@@ -114,6 +133,7 @@ package Crom.Activities is
    --  rate, its next cycle by the clock a whole period later. At_Most: with On, the least
    --  time between two of its cycles (zero: none), a trigger that comes sooner waits for the
    --  first cycle that is not; At_Most_From: the most often, in hertz, asked as Hz_From is.
+   --  On_New_Data: it also runs as soon as one of its own Ports has new data (D-156).
    --  At most 32 components.
    procedure Add
      (Q             : in out Sequence;
@@ -128,7 +148,8 @@ package Crom.Activities is
       Raises        : Trigger_List := No_Triggers;
       On            : Trigger_List := No_Triggers;
       At_Most       : Duration := 0.0;
-      At_Most_From  : access Rate_Source'Class := null);
+      At_Most_From  : access Rate_Source'Class := null;
+      On_New_Data   : Boolean := False);
 
    --  How many components it has.
    function Length (Q : Sequence) return Natural;
@@ -213,8 +234,12 @@ private
 
    overriding procedure Finalize (Q : in out Sequence);
 
+   type Topic_List_Access is access Topic_List;
+
    type Trigger is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
+      --  Of a trigger by data: its topics, to find one by its name.
+      Topics : Topic_List_Access := null;
    end record;
 
    overriding procedure Finalize (T : in out Trigger);
