@@ -76,7 +76,12 @@ export function useLive(url = '/api/v1/events'): Live {
     const source = new EventSource(url);
     source.addEventListener('manager', (e) => {
       const info = parseInfo((e as MessageEvent<string>).data);
-      setLive((l) => ({ ...l, connection: 'live', info: info ?? l.info }));
+      setLive((l) => {
+        // Another domain: what was said of the one before is not of this one.
+        const moved = info !== null && l.info !== null && info.domain !== l.info.domain;
+        const looks = moved ? { ps: null, top: null, graph: null, 'graph-all': null } : {};
+        return { ...l, ...looks, connection: 'live', info: info ?? l.info };
+      });
     });
     source.addEventListener('sample', (e) => {
       const s = parseSample((e as MessageEvent<string>).data);

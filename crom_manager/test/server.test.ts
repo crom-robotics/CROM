@@ -320,15 +320,16 @@ test('one change at a time on a component, named with its machine or not; others
 });
 
 test('the API says what the server is, never its token; a bearer token also opens it', async () => {
-  const m = await manager('api', { CROM_DOMAIN: '7' });
+  const m = await manager('api', { ROS_DOMAIN_ID: '7' });
   try {
     const c = await login(m);
     const a = await request(m.port, '/api/v1/manager', { Cookie: c });
     assert.equal(a.status, 200);
     assert.equal(a.headers['cache-control'], 'no-store');
     const info = JSON.parse(a.body);
-    assert.deepEqual(Object.keys(info).sort(), ['domain', 'instance', 'manager', 'node', 'pid', 'started_ms', 'version']);
-    assert.equal(info.domain, '7');
+    assert.deepEqual(Object.keys(info).sort(), ['domain', 'fixed_dir', 'instance', 'manager', 'node', 'pid', 'started_ms', 'version']);
+    assert.equal(info.domain, 7);
+    assert.equal(info.fixed_dir, null);
     assert.equal(info.instance, ID);
     assert.equal(info.node, process.version);
     assert.doesNotMatch(a.body, new RegExp(m.token));
@@ -340,7 +341,7 @@ test('the API says what the server is, never its token; a bearer token also open
   }
   const n = await manager('api-none');
   try {
-    assert.equal(n.info().domain, null);
+    assert.equal(n.info().domain, 0, 'ROS_DOMAIN_ID not set: domain 0, as the core takes it');
   } finally {
     await n.close();
   }
@@ -484,4 +485,68 @@ test('a page far behind in reading misses looks; the others do not wait for it',
     await m.close();
   }
   assert.equal(m.watching, false);
+});
+
+test('another domain from the pages: every page told, what was said forgotten, looked at again there', async () => {
+  const r = new FakeSource();
+  const env: Record<string, string | undefined> = { ROS_DOMAIN_ID: '3' };
+  const switched: number[] = [];
+  const dir = path.join(s.dir, 'domain');
+  fs.mkdirSync(dir);
+  const m = new Manager({
+    instance: ID, host: '127.0.0.1', port: 0, strict: true, dir, webRoot: web, env,
+    source: r.asSource(), rewirer: new FakeRewirer(), watch: { periodMs: 20 },
+    switchDomain: async (d) => void switched.push(d),
+  });
+  await m.start();
+  try {
+    const c = await login(m);
+    const page = await openEvents(m.port, c);
+    await until('a look of ps', () => page.text().includes('"command":"ps"'));
+    for (const bad of [{}, { domain: -1 }, { domain: 233 }, { domain: 1.5 }, { domain: '4' }]) {
+      assert.equal((await post(m, c, '/api/v1/domain', bad)).status, 400, JSON.stringify(bad));
+    }
+    // The same one: nothing done.
+    assert.equal((await post(m, c, '/api/v1/domain', { domain: 3 })).status, 200);
+    assert.deepEqual(switched, []);
+    const answer = await post(m, c, '/api/v1/domain', { domain: 63 });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.value['domain'], 63);
+    assert.deepEqual(switched, [63]);
+    assert.equal(env['ROS_DOMAIN_ID'], '63');
+    await until('the page told', () => page.text().includes('"domain":63'));
+    assert.equal(m.watching, true, 'looked at again');
+    // While a change runs, or where CROM_SHM_DIR fixes it: refused.
+    const busy = new FakeRewirer();
+    const pending = later<unknown>();
+    busy.answer = async () => pending.promise;
+    page.close();
+  } finally {
+    await m.close();
+  }
+  const fixed = await manager('fixed', { ROS_DOMAIN_ID: '1', CROM_SHM_DIR: '/dev/shm/mine' });
+  try {
+    const c = await login(fixed);
+    assert.equal(fixed.info().fixed_dir, '/dev/shm/mine');
+    const refused = await post(fixed, c, '/api/v1/domain', { domain: 2 });
+    assert.equal(refused.status, 409);
+    assert.match(refused.value['error'] as string, /fixed by CROM_SHM_DIR=\/dev\/shm\/mine/);
+  } finally {
+    await fixed.close();
+  }
+  const w = new FakeRewirer();
+  const pending = later<unknown>();
+  w.answer = async () => pending.promise;
+  const held = await manager('held', { ROS_DOMAIN_ID: '1' }, new FakeSource(), 20, w);
+  try {
+    const c = await login(held);
+    const remap = post(held, c, '/api/v1/remap/apply', { node: '/l', rules: { '/a': '/b' } });
+    await until('the remap asked', () => w.asked.length === 1);
+    const refused = await post(held, c, '/api/v1/domain', { domain: 2 });
+    assert.deepEqual(refused, { status: 409, value: { version: 1, error: 'a change is in progress: wait for it' } });
+    pending.resolve([]);
+    await remap;
+  } finally {
+    await held.close();
+  }
 });

@@ -106,6 +106,11 @@ export class Watcher {
     return this.latest.get(command) ?? null;
   }
 
+  /** Forgets every look: what was said of another domain must not be shown for this one. */
+  forget(): void {
+    this.latest.clear();
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;

@@ -31,7 +31,7 @@ function Manager({ info, now }: { info: ManagerInfo | null; now: number }) {
         <dt>Process</dt>
         <dd><Known value={info} show={(i) => `pid ${i.pid}, Node ${i.node}`} /></dd>
         <dt>CROM domain</dt>
-        <dd><Known value={info?.domain} /></dd>
+        <dd><Known value={info} show={(i) => `${i.domain}${i.fixed_dir ? ` (${i.fixed_dir})` : ''}`} /></dd>
       </dl>
     </article>
   );

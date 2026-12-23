@@ -84,8 +84,45 @@ code {
   font-size: 1.05rem;
 }
 
-.connection {
+.domain {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.domain-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.domain-pick input {
+  width: 4.5rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.domain-pick button {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.domain-pick button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.connection {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;

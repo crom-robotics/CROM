@@ -15,7 +15,7 @@
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { accept, Sample, Watcher } from '../server/src/watch';
-import { FakeSource, GRAPH, later, PS, scratch, sleep, TOP } from './helpers';
+import { FakeSource, GRAPH, later, PS, scratch, sleep, TOP, until } from './helpers';
 
 const s = scratch('watch');
 after(s.done);
@@ -55,7 +55,8 @@ test('ps, top and the map: each every period, one look at a time, top and the ma
   const w = new Watcher(f.asSource(), (x) => got.push(x), { periodMs: 10 });
   w.start();
   w.start();
-  await sleep(150);
+  // At least three looks of each: however loaded the machine is.
+  await until('three looks of each', () => ['ps', 'top', 'graph'].every((c) => of(got, c).length >= 3), 10000);
   w.stop();
   assert(of(got, 'ps').length >= 3, `${of(got, 'ps').length} looks of ps`);
   assert.equal(f.psMostBusy, 1, 'never two at a time');

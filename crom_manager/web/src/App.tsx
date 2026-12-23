@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import { Components } from './Components';
+import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
 import type { Connection, Live } from './live';
 import { useLive } from './live';
@@ -53,6 +54,7 @@ export function App() {
       <header className="top">
         <img className="brand-icon" src={theme === 'dark' ? '/static/crom_icon_dark.png' : '/static/crom_icon.png'} alt="" />
         <span className="brand">Crom Manager</span>
+        <Domain info={live.info} />
         <span className={`connection ${live.connection}`} role="status" aria-live="polite">
           <span className="dot" aria-hidden="true" />
           {CONNECTION[live.connection]}

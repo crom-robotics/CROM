@@ -20,7 +20,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
-import { probe, running, start, status, stop } from '../server/src/control';
+import { probe, running, shellDomain, start, status, stop } from '../server/src/control';
 import { main } from '../server/src/main';
 import { listen } from '../server/src/server';
 import { alive, readState, State, stateDir, stateFile, writeState } from '../server/src/state';
@@ -45,12 +45,14 @@ after(() => {
   s.done();
 });
 
-// A process that looks like a server of this instance and does what it is told on SIGTERM.
-function impostor(instance: string, leaves: boolean): number {
-  const code = leaves ? 'setInterval(() => {}, 1000)' : "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)";
-  const p = child.spawn(process.execPath, ['-e', code, '--', '--instance', instance], { stdio: ['ignore', 'ignore', 'ignore'] });
+// A process that looks like a server of this instance and does what it is told on SIGTERM;
+// ready once it says so (its handler in place), however long Node takes to start.
+function impostor(instance: string, leaves: boolean): Promise<number> {
+  const handler = leaves ? '' : "process.on('SIGTERM', () => {}); ";
+  const code = `${handler}console.log('ready'); setInterval(() => {}, 1000)`;
+  const p = child.spawn(process.execPath, ['-e', code, '--', '--instance', instance], { stdio: ['ignore', 'pipe', 'ignore'] });
   spawned.push(p.pid as number);
-  return p.pid as number;
+  return new Promise((resolve) => p.stdout?.on('data', () => resolve(p.pid as number)));
 }
 
 const state = (over: Partial<State>): State => ({
@@ -60,7 +62,10 @@ const state = (over: Partial<State>): State => ({
 test('start, start again, status, the page, stop', async () => {
   const started = await start(DIR, ANY, PROGRAM);
   assert.equal(started.code, 0, started.text);
-  assert.match(started.text, /^Crom Manager is running: open this address in a browser\n {2}http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]{43}\nStop it with: crom manager stop\n$/);
+  assert.match(
+    started.text,
+    /^Crom Manager is running: open this address in a browser\n {2}http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]{43}\nStop it with: crom manager stop\nIt looks at CROM domain \d+\.\n$/,
+  );
   const st = readState(DIR) as State;
   spawned.push(st.pid);
   assert.notEqual(st.pid, process.pid);
@@ -76,7 +81,17 @@ test('start, start again, status, the page, stop', async () => {
   assert.equal(words.code, 0);
   assert.match(words.text, new RegExp(`^Crom Manager is running \\(pid ${st.pid}\\)`));
   const json = JSON.parse((await status(DIR, true)).text);
-  assert.deepEqual(json, { version: 1, running: true, answering: true, url: `${st.url}?token=${st.token}`, pid: st.pid, started_ms: st.started_ms });
+  assert.deepEqual(json, { version: 1, running: true, answering: true, url: `${st.url}?token=${st.token}`, pid: st.pid, started_ms: st.started_ms, domain: shellDomain() });
+  // From a shell on another domain: said, and how to get there.
+  const saved = process.env['ROS_DOMAIN_ID'];
+  process.env['ROS_DOMAIN_ID'] = String(shellDomain() + 1);
+  try {
+    assert.match((await status(DIR, false)).text, /This shell is on domain \d+: choose it at the top of the page/);
+    assert.match((await start(DIR, ANY, PROGRAM)).text, /This shell is on domain/);
+  } finally {
+    if (saved === undefined) delete process.env['ROS_DOMAIN_ID'];
+    else process.env['ROS_DOMAIN_ID'] = saved;
+  }
 
   // The pages, as a browser gets them.
   const login = await request(st.port, `/?token=${st.token}`);
@@ -97,7 +112,7 @@ test('start, start again, status, the page, stop', async () => {
   assert.equal(fs.existsSync(stateFile(DIR)), false);
   assert.deepEqual(await stop(DIR, 5000), { text: 'Crom Manager is not running\n', code: 0 });
   assert.deepEqual(await status(DIR, false), { text: 'Crom Manager is not running (start it with: crom manager start)\n', code: 0 });
-  assert.deepEqual(JSON.parse((await status(DIR, true)).text), { version: 1, running: false, answering: false, url: null, pid: null, started_ms: null });
+  assert.deepEqual(JSON.parse((await status(DIR, true)).text), { version: 1, running: false, answering: false, url: null, pid: null, started_ms: null, domain: null });
 });
 
 test('a state left by a server that is gone, or by a pid now of another program, is removed', async () => {
@@ -112,8 +127,7 @@ test('a state left by a server that is gone, or by a pid now of another program,
 
 test('stop: one that does not leave on SIGTERM is killed', async () => {
   const instance = 'ef'.repeat(16);
-  const pid = impostor(instance, false);
-  await sleep(300);
+  const pid = await impostor(instance, false);
   writeState(DIR, state({ instance, pid }));
   const out = await stop(DIR, 300);
   assert.equal(out.code, 0);
@@ -124,8 +138,7 @@ test('stop: one that does not leave on SIGTERM is killed', async () => {
 
 test('status: one that runs but does not answer is said so', async () => {
   const instance = '12'.repeat(16);
-  const pid = impostor(instance, true);
-  await sleep(300);
+  const pid = await impostor(instance, true);
   // Its port: one that nobody listens on.
   const free = http.createServer(() => undefined);
   const port = await listen(free, '127.0.0.1', 0, true);
@@ -156,7 +169,19 @@ test('start: a server that never listens is killed after the time', async () => 
   fs.writeFileSync(program, "console.log('waiting'); setInterval(() => {}, 1000)");
   const out = await start(DIR, ANY, program, 400);
   assert.equal(out.code, 1);
-  assert.equal(out.text, 'crom manager: it could not start (did not listen within 0.4 s):\nwaiting\n');
+  // What it wrote, if Node started in time to write it (a loaded machine may not).
+  assert.match(out.text, /^crom manager: it could not start \(did not listen within 0\.4 s\)(:\nwaiting)?\n$/);
+  // And killed: no process of it is left.
+  const left = () =>
+    fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => {
+      try {
+        return fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').includes(program);
+      } catch {
+        return false;
+      }
+    });
+  for (let i = 0; i < 100 && left().length > 0; i++) await sleep(20);
+  assert.deepEqual(left(), []);
   const missing = await start(DIR, ANY, path.join(s.dir, 'none.js'), 2000);
   assert.equal(missing.code, 1);
   assert.match(missing.text, /could not start \(exit 1\)/);

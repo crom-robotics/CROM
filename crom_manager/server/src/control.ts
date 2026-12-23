@@ -19,6 +19,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { Where } from './args';
+import type { ManagerInfo } from './protocol';
 import { alive, isOurs, logFile, loginUrl, readState, removeState, State } from './state';
 
 /** How long `start` waits for the server to listen. */
@@ -41,7 +42,12 @@ export function running(dir: string): State | null {
 }
 
 /** Whether the server answers at its address with its own instance (within the time). */
-export function probe(s: State, timeoutMs = 2000): Promise<boolean> {
+export async function probe(s: State, timeoutMs = 2000): Promise<boolean> {
+  return (await ask(s, timeoutMs)) !== null;
+}
+
+/** What the server says of itself, if it answers at its address with its own instance. */
+export function ask(s: State, timeoutMs = 2000): Promise<ManagerInfo | null> {
   return new Promise((resolve) => {
     const req = http.request(
       {
@@ -56,18 +62,32 @@ export function probe(s: State, timeoutMs = 2000): Promise<boolean> {
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           try {
-            const info = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as { instance?: unknown };
-            resolve(res.statusCode === 200 && info.instance === s.instance);
+            const info = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as ManagerInfo;
+            resolve(res.statusCode === 200 && info.instance === s.instance ? info : null);
           } catch {
-            resolve(false);
+            resolve(null);
           }
         });
       },
     );
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', () => resolve(false));
+    req.on('error', () => resolve(null));
     req.end();
   });
+}
+
+/** The domain of this shell (ROS_DOMAIN_ID), as the core takes it: 0 when not set. */
+export function shellDomain(env: Record<string, string | undefined> = process.env): number {
+  const id = Number(env['ROS_DOMAIN_ID'] || '0');
+  return Number.isInteger(id) ? id : 0;
+}
+
+// Which domain it looks at, and a word if it is not the one of this shell.
+function lookingAt(info: ManagerInfo | null): string {
+  if (!info) return '';
+  const mine = shellDomain();
+  const other = info.domain === mine ? '' : `\nThis shell is on domain ${mine}: choose it at the top of the page (or crom manager stop, then start here)`;
+  return `It looks at CROM domain ${info.domain}${info.fixed_dir ? ` (${info.fixed_dir})` : ''}.${other}\n`;
 }
 
 function said(s: State, first: string): string {
@@ -80,7 +100,7 @@ function said(s: State, first: string): string {
  */
 export async function start(dir: string, where: Where, program: string, timeoutMs = START_TIMEOUT_MS): Promise<Outcome> {
   const now = running(dir);
-  if (now) return { text: said(now, 'Crom Manager is already running'), code: 0 };
+  if (now) return { text: said(now, 'Crom Manager is already running') + lookingAt(await ask(now)), code: 0 };
   const instance = crypto.randomBytes(16).toString('hex');
   const log = logFile(dir);
   const fd = fs.openSync(log, 'w', 0o600);
@@ -95,7 +115,7 @@ export async function start(dir: string, where: Where, program: string, timeoutM
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     const s = readState(dir);
-    if (s && s.instance === instance) return { text: said(s, 'Crom Manager is running'), code: 0 };
+    if (s && s.instance === instance) return { text: said(s, 'Crom Manager is running') + lookingAt(await ask(s)), code: 0 };
     if (ended !== null) break;
     await sleep(25);
   }
@@ -143,16 +163,17 @@ export async function stop(dir: string, timeoutMs: number): Promise<Outcome> {
 /** Whether it runs and where, in words or as JSON (version 1). */
 export async function status(dir: string, json: boolean): Promise<Outcome> {
   const s = running(dir);
-  const answering = s ? await probe(s) : false;
+  const info = s ? await ask(s) : null;
+  const answering = info !== null;
   if (json) {
     const answer = s
-      ? { version: 1, running: true, answering, url: loginUrl(s), pid: s.pid, started_ms: s.started_ms }
-      : { version: 1, running: false, answering: false, url: null, pid: null, started_ms: null };
+      ? { version: 1, running: true, answering, url: loginUrl(s), pid: s.pid, started_ms: s.started_ms, domain: info?.domain ?? null }
+      : { version: 1, running: false, answering: false, url: null, pid: null, started_ms: null, domain: null };
     return { text: `${JSON.stringify(answer)}\n`, code: 0 };
   }
   if (!s) return { text: 'Crom Manager is not running (start it with: crom manager start)\n', code: 0 };
   if (!answering) {
     return { text: `Crom Manager runs (pid ${s.pid}) but does not answer at ${s.url}: crom manager stop, then start\n`, code: 1 };
   }
-  return { text: said(s, `Crom Manager is running (pid ${s.pid})`), code: 0 };
+  return { text: said(s, `Crom Manager is running (pid ${s.pid})`) + lookingAt(info), code: 0 };
 }

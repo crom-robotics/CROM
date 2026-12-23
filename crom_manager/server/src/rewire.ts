@@ -78,6 +78,18 @@ export function remapRequest(body: unknown): RemapRequest {
   return { node, rules, when_ready_s: seconds(o['when_ready_s'], 'when_ready_s'), timeout_s: seconds(o['timeout_s'], 'timeout_s') };
 }
 
+/** The highest ROS_DOMAIN_ID (crom_core::domain::MAX_DOMAIN_ID). */
+export const MOST_DOMAIN = 232;
+
+/** A domain as the page asked for it, or why it cannot be taken. */
+export function domainRequest(body: unknown): number {
+  const d = object(body)['domain'];
+  if (typeof d !== 'number' || !Number.isInteger(d) || d < 0 || d > MOST_DOMAIN) {
+    throw new BadRequest(`domain: a whole number from 0 to ${MOST_DOMAIN}`);
+  }
+  return d;
+}
+
 /** A reset as the page asked it, or why it cannot be taken. */
 export function resetRequest(body: unknown): ResetRequest {
   const o = object(body);

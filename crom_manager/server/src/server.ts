@@ -22,15 +22,21 @@ import { cookie, cookieName, hostAllowed, originAllowed, same, secret, Sessions 
 import { removeState, State, writeState } from './state';
 import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
-import { answers, BadRequest, cromRewirer, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
+import { answers, BadRequest, cromRewirer, domainRequest, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
 import { cromSource, Source, WatchOptions, Watcher } from './watch';
 
 /** The browsers kept informed at once; one more is refused. */
 export const MOST_CLIENTS = 16;
 /** A comment on the events every so often, so that a dead connection is noticed. */
 export const HEARTBEAT_MS = 15000;
+// @crom/node takes the domain from the environment of its worker: a new worker, a new domain.
+async function switchCrom(domain: number): Promise<void> {
+  process.env['ROS_DOMAIN_ID'] = String(domain);
+  await (require('@crom/node') as typeof import('@crom/node')).stopWorker();
+}
+
 /** The requests that change the system: POST only, from the pages, with a session. */
-export const CHANGES = ['/api/v1/remap/check', '/api/v1/remap/apply', '/api/v1/remap/reset'];
+export const CHANGES = ['/api/v1/remap/check', '/api/v1/remap/apply', '/api/v1/remap/reset', '/api/v1/domain'];
 
 /** The largest body of a request a page sends (a remap is a few hundred bytes). */
 export const MOST_BODY_BYTES = 16 * 1024;
@@ -81,6 +87,8 @@ export interface Options extends Where {
   source?: Source;
   rewirer?: Rewirer;
   watch?: WatchOptions;
+  /** Makes @crom/node look at another domain (its worker takes the environment again). */
+  switchDomain?: (domain: number) => Promise<void>;
 }
 
 /** Listens on the port, or on a free one if it is taken and not strict; says the port. */
@@ -137,6 +145,7 @@ export class Manager {
   private readonly watcher: Watcher;
   private readonly rewirer: Rewirer;
   readonly operations = new Operations();
+  private switching = false;
   /** Looks not sent to a page that was behind in reading. */
   dropped = 0;
   port = 0;
@@ -191,8 +200,43 @@ export class Manager {
       pid: process.pid,
       started_ms: this.startedMs,
       node: process.version,
-      domain: (this.options.env ?? process.env)['CROM_DOMAIN'] ?? null,
+      domain: this.domain,
+      fixed_dir: this.env['CROM_SHM_DIR'] || null,
     };
+  }
+
+  private get env(): Record<string, string | undefined> {
+    return this.options.env ?? process.env;
+  }
+
+  /** The domain looked at: ROS_DOMAIN_ID, 0 when not set (as the core takes it). */
+  get domain(): number {
+    const id = Number(this.env['ROS_DOMAIN_ID'] || '0');
+    return Number.isInteger(id) ? id : 0;
+  }
+
+  /** Looks at another domain: what was said of this one is forgotten, every page told. */
+  async lookAt(domain: number): Promise<void> {
+    if (domain === this.domain) return;
+    if (this.env['CROM_SHM_DIR']) {
+      throw Object.assign(new Error(`the domain is fixed by CROM_SHM_DIR=${this.env['CROM_SHM_DIR']}: start Crom Manager without it`), { busyOperation: true });
+    }
+    if (this.switching || this.operations.inProgress > 0) {
+      throw Object.assign(new Error('a change is in progress: wait for it'), { busyOperation: true });
+    }
+    this.switching = true;
+    try {
+      const watching = this.watcher.watching;
+      this.watcher.stop();
+      this.watcher.forget();
+      this.env['ROS_DOMAIN_ID'] = String(domain);
+      await (this.options.switchDomain ?? switchCrom)(domain);
+      const text = `event: manager\ndata: ${JSON.stringify(this.info())}\n\n`;
+      for (const c of this.clients) c.write(text);
+      if (watching && this.clients.size > 0) this.watcher.start();
+    } finally {
+      this.switching = false;
+    }
   }
 
   /** What the system looked like last, and whether it is being looked at. */
@@ -325,6 +369,10 @@ export class Manager {
     }
     try {
       const body = await this.body(req);
+      if (route === '/api/v1/domain') {
+        await this.lookAt(domainRequest(body));
+        return this.json(res, 200, this.info());
+      }
       if (route === '/api/v1/remap/check') {
         const r = remapRequest(body);
         return this.json(res, 200, answers.result(r.node, false, await this.rewirer.check(r.node, r.rules, r.when_ready_s)));

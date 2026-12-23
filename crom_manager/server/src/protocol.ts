@@ -26,7 +26,15 @@ export interface ManagerInfo {
   pid: number;
   started_ms: number;
   node: string;
-  domain: string | null;
+  /** The CROM domain it looks at (ROS_DOMAIN_ID): chosen in the pages. */
+  domain: number;
+  /** CROM_SHM_DIR, when it fixes where the domain is (then it cannot be changed here). */
+  fixed_dir: string | null;
+}
+
+/** POST /api/v1/domain: look at another domain of this machine. */
+export interface DomainRequest {
+  domain: number;
 }
 
 /** The commands the system is looked at with. */
