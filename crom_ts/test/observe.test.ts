@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status, systemView, systemWatch } from '@crom/node';
+import { Component, CromError, Status, systemView, systemWatch, type AskedOutcome, type AskedRequest, type SystemAnswers } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-observe-${process.pid}`;
 // Gone when the process ends: what closes after the tests does not make it again.
@@ -172,4 +172,50 @@ test('what the commands of crom say is read as their --json says it (D-125)', ()
   }
   watch.close();
   asker.close();
+});
+
+test('a view of the system is asked in a step and looked at in a later one, read and typed (D-151)', async () => {
+  const watcher = new Component('ts_view_watcher');
+  const out = watcher.connectOut('/ts_viewed', 'std_msgs/msg/String');
+  out.set({ data: 'hi' });
+  const manager = watcher.manager(3);
+  let asked: AskedRequest<SystemAnswers['ps']> | undefined;
+  let seen: AskedOutcome<SystemAnswers['ps']> | undefined;
+  let askedIn = 0;
+  let toldIn = 0;
+  await watcher.run({ hz: 200, maxCycles: 2000 }, (cycle) => {
+    if (!asked) {
+      asked = manager.systemView('ps');
+      askedIn = cycle.number;
+    } else if ((seen = asked.outcome())) {
+      toldIn = cycle.number;
+      cycle.stop();
+    }
+  });
+  assert(seen, 'never told');
+  assert(toldIn > askedIn);
+  assert.equal(seen.done, true);
+  assert.equal(seen.why, undefined);
+  assert(seen.told?.nodes.some((n) => n.node === '/ts_view_watcher'), JSON.stringify(seen));
+  // Told again by the same request, also when waited for.
+  assert.deepEqual(asked!.outcome(), seen);
+  assert.deepEqual(await asked!.wait(5), seen);
+  // With an argument, the type of its answer; the same as the view that waits.
+  const info = await manager.systemView('topic info', '/ts_viewed').wait(5);
+  assert.equal(info.told?.topic, '/ts_viewed');
+  assert.equal(info.told?.version, watcher.systemView('topic info', '/ts_viewed').version);
+  // What cannot be told: not done, and why.
+  const nobody = await manager.systemView('lifecycle get', '/ts_nobody').wait(5);
+  assert.equal(nobody.done, false);
+  assert.equal(nobody.told, undefined);
+  assert(nobody.why?.includes('/ts_nobody'), JSON.stringify(nobody));
+  // What is not a view is refused at once.
+  const argument = (e: unknown) => e instanceof CromError && e.status === Status.Argument;
+  assert.throws(() => manager.systemView('nothing' as 'ps'), argument);
+  assert.throws(() => manager.systemView('topic info'), argument);
+  assert.throws(() => manager.systemView('ps', 'x'), argument);
+  assert.throws(() => manager.systemView('topic info', 'a\0b'), argument);
+  manager.close();
+  assert.throws(() => manager.systemView('ps'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  watcher.close();
 });

@@ -337,6 +337,13 @@ inside. A change from outside (`ros2 param set`, `crom param set`) is checked ag
 was declared and applied between cycles; one that breaks it is refused. This is
 `cruise_ts` in `crom_examples`.
 
+`component.paramNames()` lists what was declared and `component.paramValues()` gives every
+parameter with its value now, by name: the whole configuration of a component, to show it,
+save it or sign it. `component.freezeParameters(reason)` refuses from then on every change,
+from outside or from inside, saying `reason` (parameters are still read, and new ones
+declared), until `component.unfreezeParameters()`: what a system whose configuration was
+checked does before it moves.
+
 ## Transforms
 
 ```ts
@@ -446,6 +453,10 @@ made and then `{ done }` or `{ done: false, how, why }`; it never waits, also in
 `wait(timeout)` waits away from the thread of Node, and ends with the text of the core if no
 answer came in time. This is `supervisor_ts` in `crom_examples`.
 
+`manager.systemView('graph')` asks what `component.systemView` says without waiting either
+(D-151): a step that watches the system asks in one cycle and looks in a later one, where
+`outcome()?.told` has the answer, read and typed as there (`GraphAnswer`).
+
 ## What TypeScript does not have
 
 Every step runs in the one thread of JavaScript, and no thread of CROM calls JavaScript.
@@ -459,6 +470,14 @@ What needs either is not offered, by design:
   by a thread of CROM. In TypeScript each stage is a run of its own (`two_rates_ts`), and an
   order between components is declared in the system file (`ordered_ts`). The `pipeline`
   example has no TypeScript version.
+  So neither are their triggers nor the rates given as a function (`hz`, `at_most`).
+- **Work with no step in progress** (`when_quiet`): the core does it in the thread that drives
+  the life cycle, and only there takes the transitions it makes. In TypeScript that is a
+  thread of CROM, which cannot call JavaScript. A component that configures itself again ends
+  its run, does it (`transition()`, `set()`) and runs again.
+- **What a step sees counted so far** (`deadline_misses`, `skipped` of the cycle): the bridge
+  of the steps does not carry it. The report of the run has both, and so does
+  `component.observe()`, outside a step.
 - **`follow` with code** (`follow_with`): the code of a follower would be called by the
   thread of its leader; it goes in the `onTransition` of the leader.
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a

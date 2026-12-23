@@ -34,7 +34,15 @@ import { check, copied, koffi, lib, sized, text, toldError } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
-import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
+import {
+  freezeParameters,
+  Param,
+  PARAM_LAYOUT,
+  paramNames,
+  paramValues,
+  type ParamOptions,
+  type ParamValue,
+} from './param.ts';
 import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
 import { takeSignals } from './lifetime.ts';
@@ -950,6 +958,33 @@ export class Component {
    * (integer), a number (double), a string, a Uint8Array, or an array of one of those. */
   param(name: string, defaultValue: unknown, options: ParamOptions = {}): Param {
     return this.keep(new Param(this.handle, text(name, 'the name of the parameter'), defaultValue, options));
+  }
+
+  /** The names of the parameters declared so far, in order (D-146). */
+  paramNames(): string[] {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return paramNames(this.handle);
+  }
+
+  /** Every parameter declared so far with its value now, by name: the whole configuration of
+   * the component, to show it, save it or sign it. */
+  paramValues(): Record<string, ParamValue> {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return paramValues(this.handle);
+  }
+
+  /** Refuses from now on every change of a parameter, from outside or from inside, saying
+   * `reason`: what a system whose configuration was checked does before it moves. They are
+   * still read, and new ones declared. */
+  freezeParameters(reason: string): void {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    freezeParameters(this.handle, text(reason, 'the reason'));
+  }
+
+  /** Lets the parameters change again. */
+  unfreezeParameters(): void {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    freezeParameters(this.handle, null);
   }
 
   /** Says `message` as the component, at `level`: on the standard error in the format of

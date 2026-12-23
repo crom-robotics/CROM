@@ -16,7 +16,7 @@
 // wants and changed from outside (`ros2 param`) between cycles. No callback.
 
 import { CromError, Status } from '@crom/types';
-import { check, koffi, lib } from './lib.ts';
+import { check, koffi, lib, taken, text } from './lib.ts';
 
 const CParamValue = koffi.struct('crom_param_value_t', {
   type: 'uint8_t',
@@ -42,6 +42,9 @@ const declare = lib.func('int crom_param_declare(void *, const char *, const cro
 const destroy = lib.func('void crom_param_destroy(void *)');
 const get = lib.func('int crom_param_get(void *, _Out_ crom_param_value_t *)');
 const updated = lib.func('int crom_param_updated(void *, _Out_ bool *)');
+const namesOf = lib.func('int crom_component_parameter_names(void *, _Out_ void **)');
+const find = lib.func('int crom_param_find(void *, const char *, _Out_ void **)');
+const freeze = lib.func('int crom_component_freeze_parameters(void *, const char *)');
 const set = lib.func('int crom_param_set(void *, const crom_param_value_t *)');
 
 /** The types a parameter can have, with the numbers of rcl_interfaces/msg/ParameterType. */
@@ -189,6 +192,36 @@ function fromC(v: Record<string, unknown>): ParamValue {
     default:
       throw new CromError(Status.Internal, `a parameter of an unknown type ${String(v['type'])}`);
   }
+}
+
+/** @internal The names of the parameters declared so far in `component`, in order (D-146). */
+export function paramNames(component: unknown): string[] {
+  const out: unknown[] = [null];
+  check(namesOf(component, out));
+  const listed = taken(out[0]);
+  return listed === '' ? [] : listed.split('\n');
+}
+
+/** @internal Every parameter declared so far in `component` with its value now, by name. */
+export function paramValues(component: unknown): Record<string, ParamValue> {
+  return Object.fromEntries(
+    paramNames(component).map((name) => {
+      const out: unknown[] = [null];
+      check(find(component, name, out));
+      try {
+        const v: Record<string, unknown> = {};
+        check(get(out[0], v));
+        return [name, fromC(v)];
+      } finally {
+        destroy(out[0]);
+      }
+    }),
+  );
+}
+
+/** @internal No parameter of `component` changes from now on, saying `reason`; null: they do. */
+export function freezeParameters(component: unknown, reason: string | null): void {
+  check(freeze(component, reason === null ? null : text(reason, 'the reason')));
 }
 
 /** What a parameter admits. */

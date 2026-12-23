@@ -107,3 +107,84 @@ test('bad declarations are refused with the cause', () => {
   assert.throws(() => p.get(), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
   node.close();
 });
+
+test('the whole configuration is read by name, whatever the type of each parameter', () => {
+  const node = new Component('ts_params_all');
+  assert.deepEqual(node.paramNames(), []);
+  assert.deepEqual(node.paramValues(), {});
+  const speed = node.param('speed', 1.0);
+  node.param('count', -9223372036854775808n);
+  node.param('flag', false);
+  node.param('label', 'ñandú');
+  node.param('blob', Uint8Array.from([0, 255]));
+  node.param('flags', [true, false]);
+  node.param('counts', [1n, -2n]);
+  node.param('ratios', [0.5, -1.25]);
+  node.param('names', ['a', '']);
+  // Declared and let go of: it stays declared.
+  node.param('none', [], { type: 'integer_array' }).close();
+  const names = node.paramNames();
+  assert.deepEqual(names, [...names].sort());
+  assert.equal(names.length, 10);
+  // Its value now, not its default; and reading them all takes nothing from a handle.
+  const other = node.param('speed', 1.0);
+  speed.set(1.5);
+  assert.deepEqual(node.paramValues(), {
+    speed: 1.5,
+    count: -9223372036854775808n,
+    flag: false,
+    label: 'ñandú',
+    blob: Uint8Array.from([0, 255]),
+    flags: [true, false],
+    counts: [1n, -2n],
+    ratios: [0.5, -1.25],
+    names: ['a', ''],
+    none: [],
+  });
+  assert.equal(other.updated(), true);
+  node.close();
+  const closed = (e: unknown) => e instanceof CromError && e.status === Status.Closed;
+  assert.throws(() => node.paramNames(), closed);
+  assert.throws(() => node.paramValues(), closed);
+});
+
+test('frozen parameters are read and declared, never changed, from inside or outside', async () => {
+  const node = new Component('ts_params_frozen');
+  const speed = node.param('speed', 1.0);
+  const boss = new Component('ts_params_boss');
+  const manager = boss.manager(3);
+  node.freezeParameters('it is signed');
+  const refused = (e: unknown) => argument(e) && /speed/.test((e as Error).message) && /it is signed/.test((e as Error).message);
+  assert.throws(() => speed.set(2.0), refused);
+  const late = node.param('late', 7.0);
+  assert.throws(() => late.set(8.0), argument);
+  assert.deepEqual(node.paramValues(), { speed: 1.0, late: 7.0 });
+  // From outside, while it runs: refused with the reason; then taken once they change again.
+  let stop = false;
+  const running = node.run({ hz: 100 }, (cycle) => {
+    if (stop) cycle.stop();
+  });
+  try {
+    const outside = await manager.setParameters('/ts_params_frozen', { speed: 0.5 }).wait(5);
+    assert.equal(outside.done, false);
+    assert(outside.why?.includes('it is signed'), outside.why);
+    assert.equal(speed.get(), 1.0);
+    node.unfreezeParameters();
+    assert.deepEqual(await manager.setParameters('/ts_params_frozen', { speed: 0.5 }).wait(5), { done: true });
+    assert.equal(speed.get(), 0.5);
+  } finally {
+    stop = true;
+    await running;
+  }
+  // Twice is harmless; a reason that is not a text is refused, and freezes nothing.
+  node.unfreezeParameters();
+  assert.throws(() => node.freezeParameters('a\0b'), argument);
+  assert.throws(() => node.freezeParameters(null as unknown as string), argument);
+  speed.set(2.0);
+  assert.equal(speed.get(), 2.0);
+  boss.close();
+  node.close();
+  const closed = (e: unknown) => e instanceof CromError && e.status === Status.Closed;
+  assert.throws(() => node.freezeParameters('late'), closed);
+  assert.throws(() => node.unfreezeParameters(), closed);
+});

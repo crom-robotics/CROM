@@ -99,6 +99,7 @@ const managerTransition = lib.func('int crom_manager_transition(void *, const ch
 const managerSetParameters = lib.func(
   'int crom_manager_set_parameters(void *, const char *, const char **, const crom_param_value_t *, size_t, _Out_ void **)',
 );
+const managerSystemView = lib.func('int crom_manager_system_view(void *, const char *, const char *, _Out_ void **)');
 const askedOutcome = lib.func('int crom_asked_outcome(void *, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **)');
 const askedWait = lib.func(
   'int crom_asked_wait(void *, int64_t, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **, _Out_ void **)',
@@ -157,12 +158,14 @@ export interface TopicView {
   lag: number | undefined;
 }
 
-/** How a request to another component went. */
-export interface AskedOutcome {
+/** How a request went; `T` is what it tells once done (`Manager.systemView`). */
+export interface AskedOutcome<T = undefined> {
   done: boolean;
   /** If not done: 'failed', 'withdrawn' (it will never be made) or 'in_progress'. */
   how?: (typeof HOW)[number];
   why?: string;
+  /** What was asked to be told, once done; not there if it tells nothing. */
+  told?: T;
 }
 
 const seconds = (ns: unknown) => Number(ns) / 1e9;
@@ -243,18 +246,19 @@ export class TopicWatch {
 }
 
 // What a request says: the text of `why` is the caller's, taken whatever the phase.
-function outcomeOf(phase: number, how: number, why: unknown): AskedOutcome | undefined {
+function outcomeOf<T>(phase: number, how: number, why: unknown): AskedOutcome<T> | undefined {
   const text = why ? taken(why) : undefined;
   if (phase === PENDING) return undefined;
-  if (phase === DONE) return { done: true };
+  if (phase === DONE) return { done: true, ...(text ? { told: JSON.parse(text) as T } : {}) };
   return { done: false, how: HOW[how] ?? 'failed', ...(text !== undefined ? { why: text } : {}) };
 }
 
 // A request nobody closed goes when it is collected: it goes on regardless.
 const forgotten = new FinalizationRegistry((handle: unknown) => askedDestroy(handle));
 
-/** A request to another component: how it went, looked at never waiting, or waited for. */
-export class AskedRequest {
+/** A request to another component, or for a view of the system (`T`): how it went, looked at
+ * never waiting, or waited for. */
+export class AskedRequest<T = undefined> {
   /** @internal */ handle: unknown;
   private waiting = false;
 
@@ -265,17 +269,17 @@ export class AskedRequest {
   }
 
   /** How it went, once it has; undefined while it is made. Never waits: also in a step. */
-  outcome(): AskedOutcome | undefined {
+  outcome(): AskedOutcome<T> | undefined {
     const phase = [0];
     const how = [0];
     const why: unknown[] = [null];
     check(askedOutcome(this.free(), phase, how, why));
-    return outcomeOf(phase[0] as number, how[0] as number, why[0]);
+    return outcomeOf<T>(phase[0] as number, how[0] as number, why[0]);
   }
 
   /** Waits at most `timeout` seconds for how it went, away from the thread of Node; a
    * CromError with Status.Unanswered if no answer came in time. Not for a step. */
-  wait(timeout = 10): Promise<AskedOutcome> {
+  wait(timeout = 10): Promise<AskedOutcome<T>> {
     if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
       return Promise.reject(new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`));
     }
@@ -295,7 +299,11 @@ export class AskedRequest {
         this.waiting = false;
         if (error) return reject(error);
         if (code !== Status.Ok) return reject(toldError(code, said[0]));
-        resolve(outcomeOf(phase[0] as number, how[0] as number, why[0]) ?? { done: false, how: 'in_progress' });
+        try {
+          resolve(outcomeOf<T>(phase[0] as number, how[0] as number, why[0]) ?? { done: false, how: 'in_progress' });
+        } catch (e) {
+          reject(e);
+        }
       });
     });
   }
@@ -317,8 +325,8 @@ export class AskedRequest {
   }
 }
 
-/** Asks other components without waiting: a transition, parameters, each to be answered
- * within the time it was made with. */
+/** Asks without waiting: a transition or parameters of other components, a view of the
+ * system, each to be answered within the time it was made with. */
 export class Manager {
   /** @internal */ handle: unknown;
 
@@ -339,6 +347,15 @@ export class Manager {
     if (code === undefined) throw new CromError(Status.Argument, `'${String(transition)}' is not a transition`);
     const out: unknown[] = [null];
     check(managerTransition(this.open(), text(node, 'node'), code, out));
+    return new AskedRequest(out[0]);
+  }
+
+  /** Asks what `Component.systemView` gives, never waiting (D-151): its outcome has it,
+   * read, in `told`. A step asks in one cycle and looks in a later one. */
+  systemView<K extends keyof SystemAnswers>(what: K, argument?: string): AskedRequest<SystemAnswers[K]> {
+    const out: unknown[] = [null];
+    const given = argument === undefined ? null : text(argument, 'argument');
+    check(managerSystemView(this.open(), text(what, 'what'), given, out));
     return new AskedRequest(out[0]);
   }
 
