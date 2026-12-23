@@ -16,6 +16,7 @@
 //! them elsewhere while it runs (`crom remap`). Each port looks at the page when it is
 //! used, between cycles in a component that runs them.
 
+use crate::Domain;
 use crom_core::endpoint::EndpointRecord;
 use crom_shm::control::{Asked, Control, PortKind};
 use std::collections::HashMap;
@@ -112,16 +113,28 @@ pub(crate) fn page(dir: &Path, node: &str) -> Option<Arc<Control>> {
 }
 
 impl ControlPort {
-    /// The port of `record` in the page of its component in `dir`; `None` for what is not
-    /// declared by it, or when the page cannot be made or is full (it then cannot be
-    /// remapped from outside, and works the same).
-    pub(crate) fn attach(dir: &Path, record: &EndpointRecord, kind: PortKind) -> Option<ControlPort> {
+    /// The port of `record` in the page of its component; `None` for what is not declared by
+    /// it, or when the page cannot be made or is full (it then cannot be remapped from
+    /// outside, and works the same: said once).
+    pub(crate) fn attach(domain: &Domain, record: &EndpointRecord, kind: PortKind) -> Option<ControlPort> {
         if !remappable(record) {
             return None;
         }
         let node = crom_core::names::node_fqn(&record.namespace, &record.node).ok()?;
-        let page = page(dir, &node)?;
-        let index = page.add_port(kind, &record.topic, &record.ros_type)?;
+        let page = page(&domain.control_dir(), &node)?;
+        let Some(index) = page.add_port(kind, &record.topic, &record.ros_type) else {
+            if page.first_refusal() {
+                let text = crate::report::line(format_args!(
+                    "{} and what is declared after it cannot be pointed elsewhere while it runs, nor is listed by \
+                     crom remap: a component has room for {} ports there",
+                    record.topic,
+                    crom_shm::control::MAX_CONTROL_PORTS
+                ));
+                let teller = crate::report::Teller::of(domain);
+                teller.tell(crate::blackbox::Kind::Log, crate::Level::Warn, &node, crate::io::now_ns(), text.as_str());
+            }
+            return None;
+        };
         // What was asked before it existed is not for it.
         let seen = page.seq();
         Some(ControlPort { page, index, seen })

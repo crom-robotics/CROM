@@ -92,6 +92,24 @@ fn a_logger_keeps_warnings_and_worse_not_the_rest() {
 }
 
 #[test]
+fn a_component_with_more_ports_than_its_page_holds_says_so_once() {
+    let dir = Dir::new("ports").on();
+    let mut types = crom_idl::MemorySource::new();
+    types.insert("t/msg/N", "int64 n");
+    let mut c =
+        Component::builder("hub").domain(Domain::with_dir(7, &dir.0).unwrap()).interfaces(types).build().unwrap();
+    let fits = crom_shm::control::MAX_CONTROL_PORTS;
+    let mut all = Vec::new();
+    for i in 0..fits + 3 {
+        all.push(c.connect_in_dyn(&format!("/t{i}"), "t/msg/N", crom::Options::default()).unwrap());
+        assert_eq!(entries(&dir.0).iter().filter(|e| e.source == "/hub").count(), usize::from(i >= fits), "at {i}");
+    }
+    let said = entries(&dir.0).into_iter().find(|e| e.source == "/hub").unwrap();
+    assert_eq!((said.level, said.kind), (Level::Warn, Some(Kind::Log)));
+    assert!(said.text.starts_with(&format!("/t{fits} and what is declared after it")), "{}", said.text);
+}
+
+#[test]
 fn late_cycles_are_kept_with_their_component() {
     let dir = Dir::new("late").on();
     let c = component(&dir.0, "slow");

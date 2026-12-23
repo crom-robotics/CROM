@@ -190,7 +190,7 @@ impl Movable {
         file: Option<crate::record::Announced>,
         kind: Option<PortKind>,
     ) -> Self {
-        let control = kind.and_then(|kind| ControlPort::attach(&domain.control_dir(), &record, kind));
+        let control = kind.and_then(|kind| ControlPort::attach(domain, &record, kind));
         Movable {
             record,
             endpoints: domain.endpoints_dir(),

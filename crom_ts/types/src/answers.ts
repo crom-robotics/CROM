@@ -14,7 +14,9 @@ export interface TopAnswer { version: 1; daemon: boolean; topics: TopTopic[]; ma
 
 export interface TopTopic { topic: string; type: string; writers: number; outside_writers: number; readers: number; outside_readers: number; hz: number | null; age_s: number | null; size: number | null; memory: number; lag: number | null; }
 
-export interface GraphAnswer { version: 1; daemon: boolean; connections: { from: string; topic: string; to: string; via: string; }[]; boxes: MapBox[]; links: MapLink[]; unreached: string | null; silent: SilentMachine[]; }
+export interface GraphAnswer { version: 1; daemon: boolean; connections: { from: string; topic: string; to: string; via: string; }[]; ends: TopicEnd[]; boxes: MapBox[]; links: MapLink[]; unreached: string | null; silent: SilentMachine[]; }
+
+export interface TopicEnd { topic: string; node: string; writes: boolean; type: string; origin: 'here' | 'crom' | 'ros2'; machine: string | null; alive: boolean; kept: boolean; }
 
 export interface MapBox { id: string; kind: 'component' | 'ros2' | 'crom' | 'nobody'; lines: string[]; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; detail: string[]; }
 

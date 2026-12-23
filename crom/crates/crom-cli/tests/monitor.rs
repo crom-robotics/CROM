@@ -1143,6 +1143,57 @@ fn the_graph_shows_what_stays_here_while_somebody_outside_waits_for_it() {
 }
 
 #[test]
+fn the_graph_tells_programs_the_type_of_every_end() {
+    let t = TestDomain::new();
+    let mut base = t.component("/", "base");
+    let _scan = base.connect_in_dyn("/scan", TEXT, Options::default()).unwrap();
+    let _cmd = base.connect_out_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
+    // The same topic with another type, and with the same one on another machine.
+    t.outside(vec![
+        entry(GraphKind::Publisher, "", "/lidar", "/scan", "t/msg/Count"),
+        entry(GraphKind::Subscription, "robot-b", "/logger", "/scan", TEXT),
+        entry(GraphKind::ServiceServer, "", "/lidar", "/reset", "t/srv/Reset"),
+    ]);
+    let ends = |view: &View, all: bool| -> Vec<String> {
+        let said = crom::system::answers::graph(None, view, all);
+        let mut lines: Vec<String> = said
+            .get("ends")
+            .unwrap()
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let word = |k: &str| match e.get(k).unwrap() {
+                    crom::system::json::Value::Bool(b) => b.to_string(),
+                    crom::system::json::Value::Null => "-".to_string(),
+                    v => v.as_str().unwrap().to_string(),
+                };
+                ["topic", "node", "writes", "type", "origin", "machine", "alive", "kept"].map(word).join(" ")
+            })
+            .collect();
+        lines.sort();
+        lines
+    };
+    let mut view = t.view();
+    assert_eq!(
+        ends(&view, false),
+        [
+            "/cmd_vel /base true t/msg/Text here - true true",
+            "/scan /base false t/msg/Text here - true false",
+            "/scan /lidar true t/msg/Count ros2 - true false",
+            "/scan /logger false t/msg/Text crom robot-b true false",
+        ]
+    );
+    assert!(ends(&view, true).len() >= 4);
+    // What a process that is gone left is said to be so.
+    view.alive_pids = Some(Default::default());
+    assert_eq!(ends(&view, false).iter().filter(|l| l.contains(" here - false ")).count(), 2);
+    // Without a daemon, only what is here.
+    view.outside = None;
+    assert_eq!(ends(&view, false).len(), 2);
+}
+
+#[test]
 fn why_says_when_the_access_rules_keep_out_what_a_machine_publishes() {
     let t = TestDomain::new();
     let mut base = t.component("/", "base");

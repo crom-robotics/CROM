@@ -215,6 +215,7 @@ pub const GRAPH: Shape = Shape::Named(
                 ("via", Shape::Str),
             ])),
         ),
+        ("ends", Shape::List(&TOPIC_END)),
         ("boxes", Shape::List(&MAP_BOX)),
         ("links", Shape::List(&MAP_LINK)),
         ("unreached", Shape::Opt(&Shape::Str)),
@@ -223,6 +224,21 @@ pub const GRAPH: Shape = Shape::Named(
 );
 
 const HEALTH: Shape = Shape::Word(&["ok", "idle", "outside", "warn", "bad"]);
+
+/// An end of a topic, with its own type. `kept`: nothing of it crosses to other machines.
+const TOPIC_END: Shape = Shape::Named(
+    "TopicEnd",
+    &Shape::Obj(&[
+        ("topic", Shape::Str),
+        ("node", Shape::Str),
+        ("writes", Shape::Bool),
+        ("type", Shape::Str),
+        ("origin", Shape::Word(&["here", "crom", "ros2"])),
+        ("machine", Shape::Opt(&Shape::Str)),
+        ("alive", Shape::Bool),
+        ("kept", Shape::Bool),
+    ]),
+);
 
 /// A box of the map: a component, a node, or the missing end of a connection.
 const MAP_BOX: Shape = Shape::Named(

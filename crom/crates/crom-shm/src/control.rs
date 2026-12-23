@@ -26,7 +26,7 @@ use crate::proc;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -270,6 +270,8 @@ pub struct Control {
     path: PathBuf,
     // Ports are added and removed by the threads of the program one at a time.
     ports: Mutex<()>,
+    // Whether a port that did not fit was said already.
+    refused: AtomicBool,
 }
 
 impl std::fmt::Debug for Control {
@@ -304,7 +306,7 @@ impl Control {
                 return Err(e);
             }
         };
-        let control = Control { page: Page { map }, path, ports: Mutex::new(()) };
+        let control = Control { page: Page { map }, path, ports: Mutex::new(()), refused: AtomicBool::new(false) };
         let p = &control.page;
         p.w64(OFF_PID).store(u64::from(pid), SeqCst);
         p.w64(OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
@@ -337,6 +339,11 @@ impl Control {
         p.w64(at + P_STATE).store(kind as u64, SeqCst);
         p.w64(at + P_GEN).fetch_add(1, SeqCst);
         Some(index)
+    }
+
+    /// Whether this is the first port that does not fit: it is said once for each page.
+    pub fn first_refusal(&self) -> bool {
+        !self.refused.swap(true, SeqCst)
     }
 
     /// The port at `index` points at `current` now.
@@ -694,6 +701,7 @@ mod tests {
             all.push(i);
         }
         assert_eq!(all.len(), MAX_CONTROL_PORTS - 2);
+        assert!(c.first_refusal() && !c.first_refusal());
         // Texts of every length come back whole.
         for n in [1, 7, 8, 9, 63, 64, 255] {
             let name = format!("/{}", "b".repeat(n));

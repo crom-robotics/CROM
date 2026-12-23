@@ -683,7 +683,7 @@ impl RawIn {
             }
         }
         let file = crate::record::Announced::publish(&domain.endpoints_dir(), &record)?;
-        let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Input);
+        let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Input);
         Ok(RawIn {
             topic: record.topic.as_str().into(),
             endpoints: domain.endpoints_dir(),
@@ -978,7 +978,7 @@ impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, shape: Shape) -> Result<Self, Error> {
         let (record, writer, history, file) = Self::open(domain, record, &shape)?;
         let clock = Clock::of(domain)?;
-        let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Output);
+        let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Output);
         crate::describe::memory(&record, &shape);
         // A topic of its own: not the hidden ones services and actions travel on.
         let topic = record.direction == crom_core::endpoint::Direction::Publisher

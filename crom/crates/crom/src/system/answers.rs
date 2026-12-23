@@ -17,10 +17,11 @@
 //! JSON answer has `"version"` ([`crate::system::json::VERSION`]).
 
 use crate::system::json::Value;
-use crate::system::monitor::View;
+use crate::system::monitor::{self, View};
 use crate::Domain;
 use crom_core::endpoint::Direction;
 use crom_core::endpoint::EndpointRecord;
+use crom_core::graph::GraphKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -506,6 +507,47 @@ fn texts(items: impl IntoIterator<Item = String>) -> Value {
     Value::List(items.into_iter().map(Value::Str).collect())
 }
 
+// Every end of a topic that this machine sees, each with its own type: its components' and
+// what the daemon sees outside. For programs: the map is for people.
+fn ends(view: &View, all: bool) -> Vec<Value> {
+    let shown = |topic: &str| all || !crate::system::map::is_infrastructure(topic);
+    let end = |topic: &str, node: String, writes: bool, ros_type: &str| {
+        vec![
+            ("topic", Value::Str(topic.to_string())),
+            ("node", Value::Str(node)),
+            ("writes", Value::Bool(writes)),
+            ("type", Value::Str(ros_type.to_string())),
+        ]
+    };
+    let policy = view.network.as_ref().map(|n| n.policy.clone()).unwrap_or_default();
+    let mut out = Vec::new();
+    for r in view.records.iter().filter(|r| shown(&r.topic)) {
+        let mut e = end(&r.topic, monitor::fqn(r), r.direction == Direction::Publisher, &r.ros_type);
+        e.push(("origin", Value::Str("here".to_string())));
+        e.push(("machine", Value::Null));
+        e.push(("alive", Value::Bool(view.is_alive(r.pid))));
+        e.push(("kept", Value::Bool(policy.kept(r).is_some())));
+        out.push(Value::obj(e));
+    }
+    for o in view.outside.iter().flat_map(|g| &g.entries) {
+        let writes = match o.kind {
+            GraphKind::Publisher => true,
+            GraphKind::Subscription => false,
+            _ => continue,
+        };
+        if !shown(&o.name) {
+            continue;
+        }
+        let mut e = end(&o.name, o.node.clone(), writes, &o.ros_type);
+        e.push(("origin", Value::Str(origin_of(o).to_string())));
+        e.push(("machine", Value::maybe(o.is_crom().then_some(o.host.as_str()))));
+        e.push(("alive", Value::Bool(true)));
+        e.push(("kept", Value::Bool(false)));
+        out.push(Value::obj(e));
+    }
+    out
+}
+
 /// `crom graph --json`: the connections, as the table says them, and the map, as `crom
 /// graph` draws it (D-149): its boxes and links, each with how it is doing. Rates need two
 /// looks: without `before` they are `null` (not known), never zero.
@@ -579,6 +621,7 @@ pub fn graph(before: Option<&View>, view: &View, all: bool) -> Value {
     Value::answer(vec![
         ("daemon", Value::Bool(view.outside.is_some())),
         ("connections", Value::List(list)),
+        ("ends", Value::List(ends(view, all))),
         ("boxes", Value::List(boxes)),
         ("links", Value::List(links)),
         ("unreached", Value::maybe(map.unreached.as_deref())),
