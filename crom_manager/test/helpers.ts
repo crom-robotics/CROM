@@ -20,7 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Rewirer } from '../server/src/rewire';
 import type { Reading, Steward, Value } from '../server/src/manage';
-import type { GraphAnswer, PsAnswer, TopAnswer } from '../server/src/protocol';
+import type { GraphAnswer, PsAnswer, TopAnswer, UsageAnswer } from '../server/src/protocol';
 import type { Source, SourceWatch } from '../server/src/watch';
 
 /** A directory of the test's own, removed at the end. */
@@ -80,6 +80,7 @@ export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export const PS = { version: 1, daemon: true, nodes: [], silent: [] };
 export const TOP = { version: 1, daemon: true, topics: [], machines: [], silent: [] };
 export const GRAPH = { version: 1, daemon: true, connections: [], boxes: [], links: [], unreached: null, silent: [] };
+export const USAGE = { version: 1, machines: [], silent: [] };
 
 /** A promise the test settles when it wants. */
 export function later<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
@@ -97,6 +98,7 @@ export class FakeSource {
   ps: () => Promise<unknown> = async () => PS;
   look: () => Promise<unknown> = async () => TOP;
   graph: (all: boolean) => Promise<unknown> = async () => GRAPH;
+  usage: () => Promise<unknown> = async () => USAGE;
   watchFails: string | null = null;
   psCalls = 0;
   psBusy = 0;
@@ -122,6 +124,7 @@ export class FakeSource {
         return {
           look: () => this.look() as Promise<TopAnswer>,
           graph: (all) => this.graph(all) as Promise<GraphAnswer>,
+          usage: () => this.usage() as Promise<UsageAnswer>,
           close: async () => void this.closed++,
         };
       },

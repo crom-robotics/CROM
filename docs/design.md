@@ -9878,7 +9878,8 @@ component that is opened.
   back) starts a new line: never a negative rate, never a line joining two runs. A process
   that ended leaves its line where it ended.
 - **Only while looked at.** Crom Manager starts the watch when a page shows the Dashboard (the
-  view opens its own stream of events, `/api/v1/usage/events`, and closes it when left) and
+  page asks its stream of events for it, `/api/v1/events?usage=1`, as the Graph asks for every
+  topic with `all=1`: one mechanism of looks asked on demand in the server for both) and
   stops it when no page shows it: one look a second, never two at a time, as the other looks
   (19.15). The traces of a component are followed only while its detail is open. Nothing is
   asked of the components: their status pages are read from shared memory, so no real-time
@@ -9978,7 +9979,17 @@ machine, taken when asked (`usage::encode`, a line per thing, the cycles as `Pic
 them, now with their processor); the mailbox request `usage` gathers them as `pictures` does
 (one function, `gather`, for both) with the machines that did not answer as `silent`;
 `Watch::usage` adds them when a daemon serves the domain, and names this machine as its daemon
-names it to the others; `crom usage --machine M`. Next: U3, the Dashboard view.
+names it to the others; `crom usage --machine M`. U3 and U4 done: the Dashboard view of Crom
+Manager (`charts.tsx`: the card, the chart with its gaps, marks, shared cursor and reference
+lines, the strip of cores; `Dashboard.tsx`), and the opened component, whose traces
+(`/api/v1/traces/stats?seconds=1`) are read each second only while it is open; tests of the
+server (usage only for the pages that ask, the first look at once, no look after the last page
+leaves: a timer of a look asked on demand looked once more after it was no longer asked, for
+the map with every topic too, fixed) and of the pages (128, 98 % of lines, 93 % of branches).
+The figures of a step are the average, the 99th percentile and the largest (what `trace stats`
+gives), and of lateness the largest: the median of the design is not in the traces' figures. A
+reference far above what is drawn (a deadline of 100 ms over steps of 20 µs) is not drawn: it
+would flatten the line; the card says it.
 
 ## 20. Deployment
 

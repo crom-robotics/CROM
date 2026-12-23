@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import { Components } from './Components';
+import { Dashboard } from './Dashboard';
 import { Deployments } from './Deployments';
 import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
@@ -48,8 +49,11 @@ export function App() {
   const { choice, theme, cycle } = useTheme();
   // The map with every topic (`a`): asked of the server only while it is shown.
   const [all, setAll] = useState(false);
-  const live = useLive(all ? '/api/v1/events?all=1' : '/api/v1/events');
   const { view, select } = useView();
+  // What is asked of the server only while it is shown: the map with every topic, and what
+  // the system costs (the Dashboard).
+  const asked = [all && view === 'graph' ? 'all=1' : '', view === 'dashboard' ? 'usage=1' : ''].filter(Boolean);
+  const live = useLive(asked.length ? `/api/v1/events?${asked.join('&')}` : '/api/v1/events');
   // Paused: what is shown stays as it was; the connection goes on underneath.
   const [frozen, setFrozen] = useState<{ at: number; live: Live } | null>(null);
   const shown = frozen?.live ?? live;
@@ -100,6 +104,9 @@ export function App() {
             all={all}
             onAll={() => setAll(!all)}
           />
+        )}
+        {view === 'dashboard' && (
+          <Dashboard key={live.info?.domain ?? -1} usage={shown.usage} top={shown.top} paused={frozen !== null} />
         )}
         {view === 'machines' && <Machines ps={shown.ps} graph={shown.graph} top={shown.top} />}
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}

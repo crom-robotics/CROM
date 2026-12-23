@@ -16,11 +16,12 @@
 
 import { useEffect, useState } from 'react';
 
-export const VIEWS = ['overview', 'machines', 'graph', 'components', 'topics', 'modes', 'traces', 'audit', 'blackbox', 'deployments'] as const;
+export const VIEWS = ['overview', 'dashboard', 'machines', 'graph', 'components', 'topics', 'modes', 'traces', 'audit', 'blackbox', 'deployments'] as const;
 export type View = (typeof VIEWS)[number];
 
 export const TITLES: Record<View, string> = {
   overview: 'Overview',
+  dashboard: 'Dashboard',
   machines: 'Machines',
   graph: 'Graph',
   components: 'Components',

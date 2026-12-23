@@ -416,7 +416,7 @@ test('the system is looked at only while a page listens; a new page gets what is
   try {
     const c = await login(m);
     const idle = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
-    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null, graph: null, 'graph-all': null });
+    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null, graph: null, 'graph-all': null, usage: null });
     assert.equal(r.psCalls, 0, 'nothing looked at for nobody');
     const page = await openEvents(m.port, c);
     await until('a look of ps', () => page.text().includes('"command":"ps"'));
@@ -441,6 +441,36 @@ test('the system is looked at only while a page listens; a new page gets what is
     const after = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(after.watching, false);
     assert.ok(after.ps, 'the last looks are kept, with their time');
+  } finally {
+    await m.close();
+  }
+});
+
+test('what the system costs goes only to the pages that show the Dashboard, while one does', async () => {
+  const r = new FakeSource();
+  let asked = 0;
+  r.usage = async () => {
+    asked++;
+    return { version: 1, machines: [], silent: [] };
+  };
+  const m = await manager('usage', {}, r, 20);
+  try {
+    const c = await login(m);
+    const plain = await openEvents(m.port, c);
+    await sleep(60);
+    assert.equal(asked, 0, 'nothing read for a page that does not show it');
+    const shown = await openEvents(m.port, c, '?usage=1');
+    await until('what the system costs', () => shown.text().includes('"command":"usage"'));
+    assert(!plain.text().includes('"command":"usage"'), 'not to a page that did not ask');
+    const late = await events(m.port, c, '"command":"usage"', '?usage=1');
+    assert.match(late.text, /"command":"usage"/);
+    shown.close();
+    await until('no page shows it', () => m.clientCount === 1);
+    await sleep(30);
+    const n = asked;
+    await sleep(60);
+    assert.equal(asked, n, 'no more once nobody shows it');
+    plain.close();
   } finally {
     await m.close();
   }

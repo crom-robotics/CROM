@@ -1005,3 +1005,46 @@ p.bad {
   font-size: 12px;
   white-space: pre-wrap;
 }
+
+/* The Dashboard (D-154): cards with a chart each, as the original design drew them. */
+.dash-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 8px 0 16px; }
+.dash-controls button { border: 1px solid var(--border); background: var(--panel); color: var(--text); padding: 3px 10px; cursor: pointer; }
+.dash-controls button:first-child { border-radius: 6px 0 0 6px; }
+.dash-controls button:last-child { border-radius: 0 6px 6px 0; }
+.dash-controls button.on { background: var(--accent-soft); border-color: var(--accent); }
+.dash-machine, .dash-crom { margin-bottom: 18px; }
+.dash-machine h3, .dash-crom h3 { margin: 6px 0; font-size: 1rem; }
+.dash-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.dash-cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.chart-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px 6px; }
+.chart-card.marked { border-color: var(--accent); }
+.chart-card header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; min-width: 0; }
+/* The title is never cut; the note and the figure give way to it. */
+.chart-title { font-weight: 600; font-size: 0.85rem; white-space: nowrap; flex-shrink: 0; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.chart-note { color: var(--weak); font-size: 0.75rem; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chart-figure { margin-left: auto; font-family: ui-monospace, monospace; font-size: 0.8rem; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+svg.chart { display: block; width: 100%; height: 48px; overflow: visible; }
+.dash-cores svg.chart, .dash-component svg.chart { height: 28px; }
+svg.chart.strip { height: auto; min-height: 24px; }
+svg.chart .grid { stroke: var(--border); stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+svg.chart .area { fill: var(--accent-soft); stroke: none; }
+svg.chart .line { fill: none; stroke: var(--accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+svg.chart .line.second { stroke: var(--outside); stroke-dasharray: 3 2; }
+svg.chart .mark { stroke: var(--weak); stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
+svg.chart .mark.bad { stroke: var(--bad); stroke-dasharray: none; stroke-width: 1.5; }
+svg.chart .cursor { stroke: var(--text); stroke-width: 1; opacity: 0.6; vector-effect: non-scaling-stroke; }
+svg.chart .cell { fill: var(--accent); }
+svg.chart .cell.marked { fill: var(--outside); }
+.dash-components { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.dash-component { border: 2px solid var(--border); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--side); }
+.dash-component.ok { border-color: var(--ok); }
+.dash-component.warn { border-color: var(--warn); border-style: dashed; }
+.dash-component.bad { border-color: var(--bad); border-style: double; border-width: 4px; }
+.dash-component > header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.dash-component-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warn-note { color: var(--warn); }
+svg.chart .reference { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.dash-detail { border: 2px solid var(--accent); border-radius: 12px; padding: 10px 12px; margin: 8px 0 16px; background: var(--panel); }
+.dash-detail > header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.dash-detail svg.chart { height: 80px; }
+.dash-component .open { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 1px 8px; cursor: pointer; }

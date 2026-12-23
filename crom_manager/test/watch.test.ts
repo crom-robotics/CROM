@@ -15,7 +15,7 @@
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { accept, Sample, Watcher } from '../server/src/watch';
-import { FakeSource, GRAPH, later, PS, scratch, sleep, TOP, until } from './helpers';
+import { FakeSource, GRAPH, USAGE, later, PS, scratch, sleep, TOP, until } from './helpers';
 
 const s = scratch('watch');
 after(s.done);
@@ -175,6 +175,43 @@ test('the map with every topic: looked at only while asked for, with a watch of 
   await sleep(30);
   w.stop();
   assert.equal(w.last('graph-all')?.error, 'no domain');
+});
+
+test('what the system costs: read only while a page shows it, the first look at once', async () => {
+  const f = new FakeSource();
+  let asked = 0;
+  f.usage = async () => {
+    asked++;
+    return USAGE;
+  };
+  const got: Sample[] = [];
+  const w = new Watcher(f.asSource(), (x) => got.push(x), { periodMs: 10 });
+  w.start();
+  await sleep(30);
+  assert.equal(asked, 0, 'nothing read while no page shows it');
+  w.setUsage(true);
+  await sleep(5);
+  assert(asked >= 1, 'the first look at once: the rates need one before them');
+  await sleep(40);
+  assert(of(got, 'usage').length >= 3);
+  w.setUsage(false);
+  await sleep(5);
+  const n = asked;
+  await sleep(40);
+  assert.equal(asked, n, 'no more once nobody shows it');
+  // A failing look says why; an answer of another shape is refused.
+  f.usage = async () => {
+    throw new Error('no daemon');
+  };
+  w.setUsage(true);
+  await sleep(20);
+  assert.equal(w.last('usage')?.error, 'no daemon');
+  f.usage = async () => ({ version: 1, machines: 'many', silent: [] });
+  await sleep(30);
+  assert.match(w.last('usage')?.error ?? '', /without 'machines'/);
+  w.stop();
+  await sleep(5);
+  assert.equal(f.closed, f.watches, 'every watch closed');
 });
 
 test('a watch of the map with every topic made after it was no longer wanted is closed', async () => {

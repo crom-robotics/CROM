@@ -15,14 +15,15 @@
 // What the system looks like, as `crom ps`, `top` and `graph` say it (D-120: their answers
 // are the contract), through @crom/node, only while a page looks.
 
-import type { Answer, Command, GraphAnswer, PsAnswer, Sample, TopAnswer } from './protocol';
+import type { Answer, Command, GraphAnswer, PsAnswer, Sample, TopAnswer, UsageAnswer } from './protocol';
 
 export type { Command, Sample } from './protocol';
 
-/** A watch of the system, look after look: one for top, one for the map. */
+/** A watch of the system, look after look: one for top, one for the map, one for usage. */
 export interface SourceWatch {
   look(): Promise<TopAnswer>;
   graph(all: boolean): Promise<GraphAnswer>;
+  usage(): Promise<UsageAnswer>;
   close(): Promise<void>;
 }
 
@@ -47,6 +48,7 @@ const LISTS: Record<Command, string[]> = {
   top: ['topics', 'machines', 'silent'],
   graph: ['connections', 'boxes', 'links', 'silent'],
   'graph-all': ['connections', 'boxes', 'links', 'silent'],
+  usage: ['machines', 'silent'],
 };
 
 /** The answer, or why it is not one this console reads. */
@@ -83,10 +85,9 @@ export class Watcher {
   private generation = 0;
   private readonly timers = new Set<{ unref(): void }>();
   private watches: SourceWatch[] = [];
-  // The map with every topic: a watch of its own, only while a page asks for it.
-  private all = false;
-  private allGeneration = 0;
-  private allWatch: SourceWatch | null = null;
+  // Looks a page asks for (the map with every topic, what the system costs): a watch of
+  // their own each, only while a page asks for them.
+  private readonly demands = new Map<Command, { generation: number; watch: SourceWatch | null }>();
   private readonly periodMs: number;
 
   constructor(
@@ -118,64 +119,90 @@ export class Watcher {
     this.loop(generation, 'ps', () => this.source.ps());
     void this.withWatch(generation, 'top', (w) => w.look());
     void this.withWatch(generation, 'graph', (w) => w.graph(false));
-    if (this.all) this.startAll();
+    for (const command of this.demands.keys()) this.startDemand(command);
   }
 
   /** Whether a page asks for the map with every topic: looked at only while one does. */
   setAll(all: boolean): void {
-    if (all === this.all) return;
-    this.all = all;
-    if (all && this.running) this.startAll();
-    if (!all) this.stopAll();
+    this.setDemand('graph-all', all);
   }
 
-  private startAll(): void {
-    const generation = ++this.allGeneration;
+  /** Whether a page shows what the system costs (D-154): read only while one does. */
+  setUsage(usage: boolean): void {
+    this.setDemand('usage', usage);
+  }
+
+  private setDemand(command: Command, wanted: boolean): void {
+    if (wanted === this.demands.has(command)) return;
+    if (wanted) {
+      this.demands.set(command, { generation: 0, watch: null });
+      if (this.running) this.startDemand(command);
+    } else {
+      this.stopDemand(command);
+      this.demands.delete(command);
+    }
+  }
+
+  // What each look asked on demand is, on its own watch.
+  private demanded(command: Command, watch: SourceWatch): Promise<unknown> {
+    return command === 'usage' ? watch.usage() : watch.graph(true);
+  }
+
+  private startDemand(command: Command): void {
+    const demand = this.demands.get(command);
+    if (!demand) return;
+    const generation = ++demand.generation;
+    const current = () => this.demands.get(command)?.generation === generation;
     void this.source.watch().then(
       (watch) => {
-        if (generation !== this.allGeneration || !this.running) {
+        if (!current() || !this.running) {
           void watch.close().catch(() => undefined);
           return;
         }
-        this.allWatch = watch;
+        demand.watch = watch;
         const look = () =>
-          watch.graph(true).then(
+          this.demanded(command, watch).then(
             (value) => {
-              if (generation !== this.allGeneration) return;
-              const got = accept('graph-all', value);
-              this.emit('graph-all', got.answer, got.error);
+              if (!current()) return;
+              const got = accept(command, value);
+              this.emit(command, got.answer, got.error);
             },
             (e) => {
-              if (generation === this.allGeneration) this.emit('graph-all', null, why(e));
+              if (current()) this.emit(command, null, why(e));
             },
           );
         const next = () => {
-          if (generation !== this.allGeneration) return;
+          if (!current()) return;
           const t = setTimeout(() => {
             this.timers.delete(t);
-            void look().finally(next);
+            // No longer asked for: not even one more look.
+            if (current()) void look().finally(next);
           }, this.periodMs);
           this.timers.add(t);
         };
-        next();
+        // What it costs needs a look before the first rates: taken at once.
+        if (command === 'usage') void look().finally(next);
+        else next();
       },
       (e) => {
-        if (generation === this.allGeneration) this.emit('graph-all', null, why(e));
+        if (current()) this.emit(command, null, why(e));
       },
     );
   }
 
-  private stopAll(): void {
-    this.allGeneration++;
-    const w = this.allWatch;
-    this.allWatch = null;
+  private stopDemand(command: Command): void {
+    const demand = this.demands.get(command);
+    if (!demand) return;
+    demand.generation++;
+    const w = demand.watch;
+    demand.watch = null;
     if (w) void w.close().catch(() => undefined);
   }
 
   stop(): void {
     this.running = false;
     this.generation++;
-    this.stopAll();
+    for (const command of this.demands.keys()) this.stopDemand(command);
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     const closing = this.watches;

@@ -14,9 +14,24 @@
 
 // What the server and its pages say to each other (version 1): only types, shared by both.
 
-import type { GraphAnswer, PsAnswer, TopAnswer } from '@crom/types';
+import type { GraphAnswer, PsAnswer, TopAnswer, UsageAnswer } from '@crom/types';
 
-export type { CycleStatus, GraphAnswer, MapBox, MapLink, PsAnswer, PsNode, SilentMachine, TopAnswer, TopTopic } from '@crom/types';
+export type {
+  CycleStatus,
+  GraphAnswer,
+  MapBox,
+  MapLink,
+  PsAnswer,
+  PsNode,
+  SilentMachine,
+  TopAnswer,
+  TopTopic,
+  UsageAnswer,
+  UsageCore,
+  UsageCycle,
+  UsageMachine,
+  UsageProcess,
+} from '@crom/types';
 export type {
   AuditAnswer,
   AuditEntry,
@@ -63,10 +78,10 @@ export interface DomainRequest {
 }
 
 /** The commands the system is looked at with. */
-export type Command = 'ps' | 'top' | 'graph' | 'graph-all';
+export type Command = 'ps' | 'top' | 'graph' | 'graph-all' | 'usage';
 
 /** What a command answers. */
-export type Answer = PsAnswer | TopAnswer | GraphAnswer;
+export type Answer = PsAnswer | TopAnswer | GraphAnswer | UsageAnswer;
 
 /** One look of a command (event `sample`): its answer, or why there is none. */
 export interface Sample {
@@ -87,6 +102,8 @@ export interface SystemAnswer {
   graph: Sample | null;
   /** The map with the topics and services every node has, while a page asks for it. */
   'graph-all': Sample | null;
+  /** What each machine, process and cycle costs (D-154), while a page shows the Dashboard. */
+  usage: Sample | null;
 }
 
 /** Every refusal or failure of the API, with its HTTP status. */
