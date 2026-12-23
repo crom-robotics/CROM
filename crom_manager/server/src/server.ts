@@ -24,6 +24,7 @@ import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
 import { answers, BadRequest, cromRewirer, domainRequest, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
 import { cromSource, Source, WatchOptions, Watcher } from './watch';
+import { Deployer, deployRequest, Deployments, MOST_LOG_LINES } from './deploy';
 import { cromSteward, incidentOf, modeRequest, nameOf, NotDone, paramsRequest, secondsOf, sinceOf, Steward, transitionRequest, typed } from './manage';
 
 /** The browsers kept informed at once; one more is refused. */
@@ -45,9 +46,13 @@ export const CHANGES = [
   '/api/v1/lifecycle/transition',
   '/api/v1/params/set',
   '/api/v1/mode/set',
+  '/api/v1/deploy/apply',
+  '/api/v1/deploy/rollback',
 ];
 
 const DONE = { version: 1, done: true } as const;
+
+const NO_SYSTEM = 'Crom Manager was started without a system to deploy: crom manager start --system <crom.system.yaml>';
 
 // What the pages read of the domain (GET), each as one answer of the core.
 const READINGS: Record<string, (s: Steward, q: URLSearchParams) => Promise<unknown>> = {
@@ -111,6 +116,8 @@ export interface Options extends Where {
   rewirer?: Rewirer;
   /** How the life cycle, parameters and modes are changed and the journal read. */
   steward?: Steward;
+  /** How the system file given at start is deployed (crom deploy by default). */
+  deployer?: Deployer;
   watch?: WatchOptions;
   /** Makes @crom/node look at another domain (its worker takes the environment again). */
   switchDomain?: (domain: number) => Promise<void>;
@@ -170,6 +177,8 @@ export class Manager {
   private readonly watcher: Watcher;
   private readonly rewirer: Rewirer;
   private readonly steward: Steward;
+  private readonly deployer: Deployer | null;
+  readonly deployments: Deployments;
   readonly operations = new Operations();
   private switching = false;
   /** Looks not sent to a page that was behind in reading. */
@@ -183,6 +192,8 @@ export class Manager {
     this.watcher = new Watcher(options.source ?? cromSource(), (sample) => this.broadcast(sample), options.watch);
     this.rewirer = options.rewirer ?? cromRewirer();
     this.steward = options.steward ?? cromSteward();
+    this.deployer = options.deployer ?? (options.system ? new Deployer(options.system) : null);
+    this.deployments = new Deployments((job) => this.notify('deploy', job));
   }
 
   /** Listens and writes its state: from then on `status` finds it. */
@@ -230,6 +241,7 @@ export class Manager {
       node: process.version,
       domain: this.domain,
       fixed_dir: this.env['CROM_SHM_DIR'] || null,
+      system: this.deployer?.file ?? null,
     };
   }
 
@@ -287,6 +299,12 @@ export class Manager {
       if (c.writableLength > MOST_BEHIND_BYTES) this.dropped++;
       else c.write(text);
     }
+  }
+
+  // Something every page is told at once (a deploy as it goes).
+  private notify(event: string, value: unknown) {
+    const text = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
+    for (const c of this.clients) c.write(text);
   }
 
   get clientCount(): number {
@@ -357,6 +375,7 @@ export class Manager {
     if (url.pathname === '/api/v1/ports') return void this.ports(res);
     const read = READINGS[url.pathname];
     if (read) return void this.reading(res, () => read(this.steward, url.searchParams));
+    if (url.pathname.startsWith('/api/v1/deploy')) return void this.deployRead(res, url);
     if (url.pathname === '/api/v1/params') {
       return void this.reading(res, () => this.steward.describe(nameOf(url.searchParams.get('node'), 'node')));
     }
@@ -378,6 +397,29 @@ export class Manager {
       this.json(res, 200, await f());
     } catch (e) {
       this.json(res, e instanceof NotDone ? 422 : httpStatus(e), { version: 1, error: (e as Error).message });
+    }
+  }
+
+  // What the pages read of deploying: the system file and its machines, what runs on one,
+  // whether one can take it, its logs, and the deploy of the console.
+  private async deployRead(res: http.ServerResponse, url: URL): Promise<void> {
+    const d = this.deployer;
+    const route = url.pathname;
+    if (route === '/api/v1/deploy/job') return this.json(res, 200, { version: 1, job: this.deployments.current });
+    if (!d) return this.json(res, 404, { version: 1, error: NO_SYSTEM });
+    try {
+      if (route === '/api/v1/deploy') return this.json(res, 200, { version: 1, file: d.file, targets: await d.targets() });
+      const target = await d.machine(url.searchParams.get('target'));
+      if (route === '/api/v1/deploy/status') return this.json(res, 200, await d.status(target));
+      if (route === '/api/v1/deploy/doctor') return this.json(res, 200, await d.doctor(target));
+      if (route === '/api/v1/deploy/logs') {
+        const n = url.searchParams.get('lines') ?? '100';
+        if (!/^\d{1,4}$/.test(n) || Number(n) < 1 || Number(n) > MOST_LOG_LINES) throw new BadRequest(`lines: 1 to ${MOST_LOG_LINES}`);
+        return this.json(res, 200, { version: 1, target, text: await d.logs(target, Number(n)) });
+      }
+      return this.json(res, 404, { version: 1, error: `${route}: not found` });
+    } catch (e) {
+      return this.json(res, e instanceof BadRequest ? 400 : 502, { version: 1, error: (e as Error).message });
     }
   }
 
@@ -435,6 +477,16 @@ export class Manager {
         await this.operations.run(r.node, () => this.steward.setParameters(r.node, typed(r)));
         return this.json(res, 200, DONE);
       }
+      if (route === '/api/v1/deploy/apply' || route === '/api/v1/deploy/rollback') {
+        const d = this.deployer;
+        if (!d) return this.json(res, 404, { version: 1, error: NO_SYSTEM });
+        const o = body as Record<string, unknown> | null;
+        const asked = route.endsWith('apply') ? deployRequest(body).targets : [o && typeof o === 'object' ? o['target'] : undefined];
+        const targets: string[] = [];
+        for (const t of asked) targets.push(await d.machine(t));
+        const job = this.deployments.start(d, route.endsWith('apply') ? 'deploy' : 'rollback', targets);
+        return this.json(res, 202, job);
+      }
       if (route === '/api/v1/mode/set') {
         const r = modeRequest(body);
         // One change of mode at a time, whatever the mode.
@@ -486,6 +538,8 @@ export class Manager {
       const last = this.watcher.last(command);
       if (last) res.write(`event: sample\ndata: ${JSON.stringify(last)}\n\n`);
     }
+    const job = this.deployments.current;
+    if (job) res.write(`event: deploy\ndata: ${JSON.stringify(job)}\n\n`);
     this.clients.add(res);
     if (all) this.allClients.add(res);
     this.startHeartbeat();

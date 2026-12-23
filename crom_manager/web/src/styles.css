@@ -979,3 +979,19 @@ p.bad {
 .timeline-span:hover {
   fill: var(--warn);
 }
+
+/* Deployments: what each machine said, as it goes. */
+.deploy-target {
+  border-top: 1px solid var(--border);
+  padding-top: 0.4rem;
+}
+.deploy-lines {
+  max-height: 16rem;
+  overflow: auto;
+  background: var(--side);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.4rem 0.6rem;
+  font-size: 12px;
+  white-space: pre-wrap;
+}

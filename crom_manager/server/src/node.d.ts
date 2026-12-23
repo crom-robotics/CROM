@@ -56,6 +56,8 @@ declare module 'node:crypto' {
 declare module 'node:child_process' {
   export interface Readable {
     on(event: 'data', f: (chunk: Uint8Array) => void): this;
+    on(event: 'data', f: (chunk: string) => void): this;
+    setEncoding(encoding: 'utf8'): this;
   }
   export interface ChildProcess {
     pid?: number;
@@ -66,6 +68,7 @@ declare module 'node:child_process' {
     kill(signal?: string): boolean;
     on(event: 'exit', f: (code: number | null, signal: string | null) => void): this;
     on(event: 'error', f: (error: Error) => void): this;
+    on(event: 'close', f: (code: number | null, signal: string | null) => void): this;
   }
   export function spawn(
     command: string,
@@ -74,6 +77,7 @@ declare module 'node:child_process' {
       detached?: boolean;
       stdio?: (string | number)[];
       env?: Record<string, string | undefined>;
+      cwd?: string;
     },
   ): ChildProcess;
   export function execFile(

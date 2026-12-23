@@ -327,7 +327,7 @@ test('the API says what the server is, never its token; a bearer token also open
     assert.equal(a.status, 200);
     assert.equal(a.headers['cache-control'], 'no-store');
     const info = JSON.parse(a.body);
-    assert.deepEqual(Object.keys(info).sort(), ['domain', 'fixed_dir', 'instance', 'manager', 'node', 'pid', 'started_ms', 'version']);
+    assert.deepEqual(Object.keys(info).sort(), ['domain', 'fixed_dir', 'instance', 'manager', 'node', 'pid', 'started_ms', 'system', 'version']);
     assert.equal(info.domain, 7);
     assert.equal(info.fixed_dir, null);
     assert.equal(info.instance, ID);

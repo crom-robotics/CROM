@@ -14,6 +14,8 @@
 
 // What `crom manager` is asked.
 
+import { resolve } from 'node:path';
+
 /** The port tried first; another free one if it is taken and none was asked. */
 export const DEFAULT_PORT = 7420;
 /** Only this machine: the console is reached from elsewhere through `ssh -L`. */
@@ -24,6 +26,8 @@ export interface Where {
   port: number;
   /** A port asked with --port: no other one if it is taken. */
   strict: boolean;
+  /** The system file deployed from the console (--system), as an absolute path; none: no deploys. */
+  system?: string | null;
 }
 
 export type Request =
@@ -36,10 +40,12 @@ export type Request =
 export const HELP = `Crom Manager: the console of CROM in a browser, off until started
 usage: crom manager <command>
 
-  start [--port N] [--host H]   start it and say the address to open in a browser; it
+  start [--port N] [--host H] [--system F]
+                                start it and say the address to open in a browser; it
                                 runs on after the terminal is given back. --port: this
                                 port or none (default: ${DEFAULT_PORT}, or a free one);
-                                --host: 127.0.0.1 (default), ::1 or localhost
+                                --host: 127.0.0.1 (default), ::1 or localhost;
+                                --system: the crom.system.yaml it deploys (crom deploy)
   stop [--timeout T]            stop it (T: 10 s by default, then it is killed)
   status [--json]               whether it runs, and at which address
 `;
@@ -82,7 +88,15 @@ function where(f: Map<string, string>): Where {
     throw new Error(`--host ${host}: only this machine (${LOOPBACK.join(', ')}); from another one, use ssh -L`);
   }
   const port = f.get('--port');
-  return { host, port: port === undefined ? DEFAULT_PORT : parsePort(port), strict: port !== undefined };
+  const system = f.get('--system');
+  if (system !== undefined && (system === '' || system.includes('\0'))) throw new Error('--system: a file');
+  return {
+    host,
+    port: port === undefined ? DEFAULT_PORT : parsePort(port),
+    strict: port !== undefined,
+    // Where the command was typed: the server runs elsewhere.
+    system: system === undefined ? null : resolve(system),
+  };
 }
 
 /** The request in the arguments after `crom manager`; throws with the reason. */
@@ -96,7 +110,7 @@ export function parse(args: string[]): Request {
       if (rest.length) throw new Error(`unknown argument: '${rest[0]}'`);
       return { kind: 'help' };
     case 'start':
-      return { kind: 'start', ...where(flags(rest, ['--port', '--host'])) };
+      return { kind: 'start', ...where(flags(rest, ['--port', '--host', '--system'])) };
     case 'stop': {
       const timeout = flags(rest, ['--timeout']).get('--timeout');
       return { kind: 'stop', timeoutMs: timeout === undefined ? 10000 : parseDuration(timeout) };
@@ -105,7 +119,7 @@ export function parse(args: string[]): Request {
       return { kind: 'status', json: flags(rest, [], ['--json']).has('--json') };
     // What `start` runs in the background; not for people.
     case 'serve': {
-      const f = flags(rest, ['--port', '--host', '--instance'], ['--strict-port']);
+      const f = flags(rest, ['--port', '--host', '--instance', '--system'], ['--strict-port']);
       const instance = f.get('--instance');
       if (!instance || !/^[0-9a-f]{32}$/.test(instance)) throw new Error('serve needs --instance <32 hex digits>');
       return { kind: 'serve', instance, ...where(f), strict: f.has('--strict-port') };

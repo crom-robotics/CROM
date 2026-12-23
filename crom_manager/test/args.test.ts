@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import * as path from 'node:path';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { DEFAULT_PORT, HELP, parse, parseDuration } from '../server/src/args';
@@ -25,10 +26,10 @@ test('help: no command, help, --help and -h; its first line is the summary crom 
 });
 
 test('start: the default port is tried first, on this machine', () => {
-  assert.deepEqual(parse(['start']), { kind: 'start', host: '127.0.0.1', port: DEFAULT_PORT, strict: false });
-  assert.deepEqual(parse(['start', '--port', '8000']), { kind: 'start', host: '127.0.0.1', port: 8000, strict: true });
-  assert.deepEqual(parse(['start', '--port', '0', '--host', '::1']), { kind: 'start', host: '::1', port: 0, strict: true });
-  assert.deepEqual(parse(['start', '--host', 'localhost']), { kind: 'start', host: 'localhost', port: DEFAULT_PORT, strict: false });
+  assert.deepEqual(parse(['start']), { kind: 'start', host: '127.0.0.1', port: DEFAULT_PORT, strict: false, system: null });
+  assert.deepEqual(parse(['start', '--port', '8000']), { kind: 'start', host: '127.0.0.1', port: 8000, strict: true, system: null });
+  assert.deepEqual(parse(['start', '--port', '0', '--host', '::1']), { kind: 'start', host: '::1', port: 0, strict: true, system: null });
+  assert.deepEqual(parse(['start', '--host', 'localhost']), { kind: 'start', host: 'localhost', port: DEFAULT_PORT, strict: false, system: null });
 });
 
 test('start: refuses another machine, bad ports and wrong flags', () => {
@@ -41,6 +42,14 @@ test('start: refuses another machine, bad ports and wrong flags', () => {
   assert.throws(() => parse(['start', '--port', '1', '--port', '2']), /--port given twice/);
   assert.throws(() => parse(['start', '--open']), /unknown argument: '--open'/);
   assert.deepEqual(parse(['start', '--port', '65535']).kind, 'start');
+});
+
+test('start --system: the file it deploys, as a path from where it was typed', () => {
+  const p = parse(['start', '--system', 'ws/crom.system.yaml']) as { system: string };
+  assert.equal(p.system, path.resolve('ws/crom.system.yaml'));
+  assert.equal((parse(['serve', '--instance', 'ab'.repeat(16), '--system', '/w/s.yaml']) as { system: string }).system, '/w/s.yaml');
+  assert.throws(() => parse(['start', '--system', '']), /--system: a file/);
+  assert.throws(() => parse(['start', '--system']), /--system needs a value/);
 });
 
 test('stop: 10 s by default, or the time given in any of its units', () => {
@@ -69,8 +78,8 @@ test('status: in words or as JSON', () => {
 });
 
 test('serve: needs its instance; the port is strict only if start was given one', () => {
-  assert.deepEqual(parse(['serve', '--instance', ID]), { kind: 'serve', instance: ID, host: '127.0.0.1', port: DEFAULT_PORT, strict: false });
-  assert.deepEqual(parse(['serve', '--instance', ID, '--port', '9000']), { kind: 'serve', instance: ID, host: '127.0.0.1', port: 9000, strict: false });
+  assert.deepEqual(parse(['serve', '--instance', ID]), { kind: 'serve', instance: ID, host: '127.0.0.1', port: DEFAULT_PORT, strict: false, system: null });
+  assert.deepEqual(parse(['serve', '--instance', ID, '--port', '9000']), { kind: 'serve', instance: ID, host: '127.0.0.1', port: 9000, strict: false, system: null });
   assert.deepEqual(parse(['serve', '--instance', ID, '--port', '9000', '--strict-port']).kind, 'serve');
   assert.equal((parse(['serve', '--instance', ID, '--strict-port']) as { strict: boolean }).strict, true);
   assert.throws(() => parse(['serve']), /needs --instance/);

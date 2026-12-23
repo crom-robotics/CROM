@@ -17,7 +17,7 @@
 import { vi } from 'vitest';
 import type { CycleStatus, GraphAnswer, ManagerInfo, MapBox, MapLink, PsAnswer, PsNode, Sample, TopAnswer, TopTopic } from '../live';
 
-export const INFO: ManagerInfo = { version: 1, manager: '0.0.1', instance: 'a'.repeat(32), pid: 42, started_ms: Date.UTC(2026, 11, 23, 10), node: 'v18.19.1', domain: 0, fixed_dir: null };
+export const INFO: ManagerInfo = { version: 1, manager: '0.0.1', instance: 'a'.repeat(32), pid: 42, started_ms: Date.UTC(2026, 11, 23, 10), node: 'v18.19.1', domain: 0, fixed_dir: null, system: null };
 
 export function cycle(over: Partial<CycleStatus> = {}): CycleStatus {
   return {

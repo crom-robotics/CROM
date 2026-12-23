@@ -23,7 +23,7 @@ it already has.
 
 | Command | What it does |
 |---|---|
-| `crom manager start [--port N] [--host H]` | Starts it and prints the address. It tries port 7420, or a free one if that one is taken; `--port N` asks for that port only (0: any free one). `--host`: `127.0.0.1` (default), `::1` or `localhost` |
+| `crom manager start [--port N] [--host H] [--system F]` | Starts it and prints the address. It tries port 7420, or a free one if that one is taken; `--port N` asks for that port only (0: any free one). `--host`: `127.0.0.1` (default), `::1` or `localhost`. `--system F`: the system file it deploys (see Deploying) |
 | `crom manager status [--json]` | Says whether it runs, and its address. `--json`: `{"version": 1, "running", "answering", "url", "pid", "started_ms"}` |
 | `crom manager stop [--timeout T]` | Stops it. If it has not left after `T` (10 s by default; `2.5`, `500ms`, `1min`), it is killed |
 
@@ -152,6 +152,29 @@ figures** gives, for every span, how often it ran, how long it took (average, lo
 that time on a line, a row each (the newest 20000; what was left out or overwritten is said).
 The live views go on meanwhile: what waits long goes by a worker of its own.
 
+## Deploying
+
+Started with a system file, the console deploys it with `crom deploy`, as you would from a
+terminal, with your own ssh credentials (they never reach a page):
+
+```bash
+crom manager start --system ~/ws/crom.system.yaml
+```
+
+**Deployments** lists the machines of that file, each with what runs there (`crom deploy
+status`: the release, whether it runs, its signature, the good releases kept). To deploy,
+choose the machines (their order is the order of the deploy), **Check the machines** runs
+`crom doctor` on each (one that is not ready blocks the deploy, with what to fix), and the
+plan says what happens: one machine after another, the first alone first, and none after one
+that fails. Typing the name of the system confirms it. Each machine then goes through the
+steps of `crom deploy` (it checks, builds, signs and starts its release, and goes back by
+itself if it does not come up), shown as they go, with what it said. **Rollback…** goes back
+to the good release before on one machine, after a confirmation, and **Logs** shows what its
+processes said lately. One deploy or rollback at a time.
+
+The page never runs a command nor names a file: only the file given at start, only its
+machines, and `crom deploy` with fixed arguments.
+
 ## Light and dark
 
 The console follows the system's theme. The button at the top right cycles through system,
@@ -180,6 +203,13 @@ light and dark, and the browser remembers the choice.
 | `GET /api/v1/blackbox/incident?name=X` | `crom blackbox show X --json`: `X` a name of the list, never a path |
 | `GET /api/v1/traces/stats?seconds=N` | `crom trace stats --json` of the next `N` seconds (1 to 30) |
 | `GET /api/v1/traces/spans?seconds=N` | the spans of the next `N` seconds: `{"version": 1, "lost", "left_out", "spans": [{"span", "start_ns", "end_ns", "scheduled_ns", "pid"}]}` |
+| `GET /api/v1/deploy` | `{"version": 1, "file", "targets"}`: the system file given at start and `crom deploy check --json` of it (404 if none was given) |
+| `GET /api/v1/deploy/status?target=M` | `crom deploy status --json` of machine `M` of that file |
+| `GET /api/v1/deploy/doctor?target=M` | `crom doctor --json`: each check, and whether it is ready |
+| `GET /api/v1/deploy/logs?target=M&lines=N` | `{"version": 1, "target", "text"}`: the last `N` lines (1 to 1000) of `crom deploy logs` |
+| `POST /api/v1/deploy/apply` | `{"targets": [M, ...]}` → 202 and the job: each machine in order, the first alone first, none after one that fails |
+| `POST /api/v1/deploy/rollback` | `{"target": M}` → 202 and the job |
+| `GET /api/v1/deploy/job` | `{"version": 1, "job"}`: the last deploy or rollback, running or ended, each machine with its state (pending, running, done, failed, skipped), step, release, why and last lines; also the event `deploy` as it changes |
 | `GET /api/v1/events[?all=1]` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph" \| "graph-all", "taken_ms", "answer", "error"}` (`graph-all`, the map with every topic, only with `?all=1`), where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 `node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a

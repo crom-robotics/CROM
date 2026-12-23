@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import { Components } from './Components';
+import { Deployments } from './Deployments';
 import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
 import { Machines } from './Machines';
@@ -107,6 +108,7 @@ export function App() {
         {view === 'traces' && <Traces key={live.info?.domain ?? -1} />}
         {view === 'audit' && <Audit key={live.info?.domain ?? -1} />}
         {view === 'blackbox' && <Blackbox key={live.info?.domain ?? -1} />}
+        {view === 'deployments' && <Deployments />}
       </main>
     </div>
   );

@@ -14,12 +14,21 @@
 
 // `crom manager`: `crom-manager`, run by `crom` as one of its extensions (D-107).
 
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { HELP, parse, Request } from './args';
 import { start, status, stop } from './control';
 import { Manager } from './server';
 import { stateDir } from './state';
+
+function isFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /** The pages, installed beside the server. */
 export const WEB_ROOT = path.join(__dirname, '..', 'web');
@@ -63,6 +72,10 @@ export async function main(args: string[], out: Output = process.stdout, err: Ou
     }
     if (request.kind === 'serve') return await serve(request);
     const dir = stateDir();
+    if (request.kind === 'start' && request.system && !isFile(request.system)) {
+      err.write(`crom manager: --system ${request.system}: no such file\n`);
+      return 2;
+    }
     const outcome =
       request.kind === 'start'
         ? await start(dir, request, __filename)

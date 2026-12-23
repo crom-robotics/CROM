@@ -195,6 +195,8 @@ test('main: help, a wrong request, and the commands with their exit', async () =
   assert.equal(await main(['--help'], o, e), 0);
   assert.match(out.join(''), /^Crom Manager: the console of CROM in a browser/);
   assert.equal(await main(['frobnicate'], o, e), 2);
+  assert.equal(await main(['start', '--system', path.join(s.dir, 'no-such.yaml')], o, e), 2);
+  assert.match(err.join(''), /--system .*no-such.yaml: no such file/);
   assert.match(err.join(''), /crom manager: unknown command: 'frobnicate'/);
   assert.equal(await main(['status'], o, e), 0);
   assert.match(out.join(''), /is not running/);

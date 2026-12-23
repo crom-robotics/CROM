@@ -34,6 +34,11 @@ export type {
   TraceSpan,
   TraceSpansAnswer,
   TraceStatsAnswer,
+  DeployEventAnswer,
+  DeployMachine,
+  DeployStatusAnswer,
+  DeployTargetsAnswer,
+  DoctorAnswer,
 } from '@crom/types';
 
 /** GET /api/v1/manager, and the first event of /api/v1/events. */
@@ -48,6 +53,8 @@ export interface ManagerInfo {
   domain: number;
   /** CROM_SHM_DIR, when it fixes where the domain is (then it cannot be changed here). */
   fixed_dir: string | null;
+  /** The system file it deploys (`--system`), or none. */
+  system: string | null;
 }
 
 /** POST /api/v1/domain: look at another domain of this machine. */
@@ -167,4 +174,40 @@ export interface ModeChangeRequest {
 export interface DoneAnswer {
   version: 1;
   done: true;
+}
+
+/** What a deploy job does to its machines: a deploy, or going back a release. */
+export type DeployKind = 'deploy' | 'rollback';
+
+/** A machine of a deploy job, as it goes. */
+export interface DeployTargetState {
+  name: string;
+  /** pending, running, done, failed, or skipped (a machine before it failed). */
+  state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+  /** The step it is in, while running. */
+  step: string | null;
+  total: number | null;
+  /** The release that runs there once done. */
+  release: number | null;
+  why: string | null;
+  /** The last lines it said. */
+  lines: string[];
+}
+
+/** GET /api/v1/deploy/job, and the event `deploy`: the deploy of the console, running or ended. */
+export interface DeployJob {
+  version: 1;
+  id: number;
+  kind: DeployKind;
+  system: string;
+  started_ms: number;
+  running: boolean;
+  targets: DeployTargetState[];
+}
+
+/** GET /api/v1/deploy: the system file given at start, and its machines. */
+export interface DeploySystemAnswer {
+  version: 1;
+  file: string;
+  targets: import('@crom/types').DeployTargetsAnswer;
 }

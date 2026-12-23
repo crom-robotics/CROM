@@ -105,6 +105,7 @@ export async function start(dir: string, where: Where, program: string, timeoutM
   const log = logFile(dir);
   const fd = fs.openSync(log, 'w', 0o600);
   const args = [program, 'serve', '--instance', instance, '--host', where.host, '--port', String(where.port)];
+  if (where.system) args.push('--system', where.system);
   if (where.strict) args.push('--strict-port');
   let ended: string | null = null;
   const server = child.spawn(process.execPath, args, { detached: true, stdio: ['ignore', fd, fd], env: process.env });
