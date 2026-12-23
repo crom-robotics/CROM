@@ -1074,7 +1074,7 @@ pub struct Cycle {
     on: Vec<crate::Trigger>,
     least_gap: Option<Duration>,
     pending: bool,
-    last_turn: Option<(i64, u64)>,
+    last_turn: Option<i64>,
     // Whether the cycle that begins runs for a trigger, and the names of its marks in the
     // trace, once found.
     triggered: bool,
@@ -1187,7 +1187,6 @@ fn announce_time_source(source: ClockSource, who: &str, teller: &Teller) {
         ClockSource::Replay => "time is now the one of a recording played with its clock: crom clock",
         ClockSource::Common => "time is now the one common to the machines of the domain: crom clock",
     };
-    let who = if who.is_empty() { "crom" } else { who };
     teller.tell(Kind::Clock, crate::Level::Info, who, crate::io::now_ns(), text);
 }
 
@@ -2499,32 +2498,31 @@ impl Cycle {
             self.triggered = triggered;
             return runs;
         }
-        let runs = self.decide();
+        let runs = self.decide(at);
         self.decided = Some((at, runs, self.triggered));
         runs
     }
 
-    fn decide(&mut self) -> bool {
+    // Whether it runs in the cycle of its sequence at `nominal`, of `time`. Of a stage with
+    // a rate of its own: one without runs in every cycle, and a trigger adds nothing.
+    fn decide(&mut self, (nominal, time): (i64, u64)) -> bool {
         self.triggered = false;
         if self.on.is_empty() {
-            return self.due();
+            return self.due((nominal, time));
         }
-        // Without a rate of its own it runs in every cycle: nothing to add (refused at the
-        // start of the run, so this is a stage whose rate is that of its sequence).
-        let Some((nominal, time)) = self.within else { return true };
         let waited = std::mem::take(&mut self.pending);
         let asked = waited || self.on.iter().any(crate::Trigger::raised);
         // By the clock first: its instants are where they were.
-        if self.due() {
-            self.last_turn = Some((nominal, time));
+        if self.due((nominal, time)) {
+            self.last_turn = Some(nominal);
             return true;
         }
         if !asked {
             return false;
         }
-        if let (Some(gap), Some((last, counted_in))) = (self.least_gap, self.last_turn) {
-            let gap = crom_shm::signed_ns_of(gap);
-            if counted_in == time && nominal >= last && nominal - last < gap {
+        // Its last turn was in this same time: when time is reset, the clock comes first.
+        if let (Some(gap), Some(last)) = (self.least_gap, self.last_turn) {
+            if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
                 if !waited {
                     self.mark_trigger(false);
@@ -2534,7 +2532,7 @@ impl Cycle {
         }
         let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
         self.pace = Some((nominal.saturating_add(period), time));
-        self.last_turn = Some((nominal, time));
+        self.last_turn = Some(nominal);
         self.triggered = true;
         self.mark_trigger(true);
         true
@@ -2609,15 +2607,16 @@ impl Cycle {
         };
         // Counted in as a step: activated again, it would wait for this to end.
         let activations = self.life.as_ref().map_or(0, |life| life.activations());
-        let Some(rates) = self.rates.as_mut() else { return Ok(()) };
-        rates.asked_in = activations;
-        let own = rates.own.as_mut().map(|f| asked(f, "a stage")).transpose();
-        let most = rates.most.as_mut().map(|f| asked(f, "at_most")).transpose();
+        let own = self.rates.as_mut().and_then(|rates| {
+            rates.asked_in = activations;
+            rates.own.as_mut().map(|f| asked(f, "a stage"))
+        });
+        let most = self.rates.as_mut().and_then(|rates| rates.most.as_mut().map(|f| asked(f, "at_most")));
         self.leave_step();
-        if let Some(period) = own? {
+        if let Some(period) = own.transpose()? {
             self.schedule.period = period;
         }
-        if let Some(gap) = most? {
+        if let Some(gap) = most.transpose()? {
             self.least_gap = Some(gap);
         }
         if self.schedule.period < sequence {
@@ -2655,8 +2654,7 @@ impl Cycle {
     // Whether this cycle of the sequence is one of this stage. Its cycles are fixed
     // instants one period of its own apart, each run in the first cycle of the sequence
     // at or after it: no drift, whatever the two rates are.
-    fn due(&mut self) -> bool {
-        let Some((nominal, time)) = self.within else { return true };
+    fn due(&mut self, (nominal, time): (i64, u64)) -> bool {
         let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
         // The first one, or the first after time was reset, is due at once.
         let due = match self.pace {

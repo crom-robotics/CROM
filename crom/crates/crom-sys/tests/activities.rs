@@ -1023,6 +1023,14 @@ fn a_rate_is_asked_from_c_once_and_not_given_twice() {
         given.at_most_rate = Some(rate);
         given.at_most_every_ns = 8_000_000;
         assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_ERR_ARGUMENT);
+        // Asked, and not given too: taken (and refused by the loop without a trigger, below).
+        given.at_most_every_ns = 0;
+        let mut other = null_mut();
+        assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut other) }, CROM_OK);
+        assert_eq!(unsafe { crom_loop_add(other, &given) }, CROM_OK, "{}", last_error());
+        assert_ne!(unsafe { crom_loop_run(other, null_mut(), null_mut(), 0) }, CROM_OK);
+        assert!(last_error().contains("at_most without a trigger"), "{}", last_error());
+        unsafe { crom_loop_destroy(other) };
         (given.at_most_rate, given.at_most_every_ns) = (None, 0);
         assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_OK, "{}", last_error());
         let status = unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) };
@@ -1078,6 +1086,8 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
         // Two: with the first failing, the second is never done, and freed all the same.
         assert_eq!(leave(Some(down_and_up), Some(count_freed)), CROM_OK, "{}", last_error());
         assert_eq!(leave(Some(down_and_up), Some(count_freed)), CROM_OK);
+        // And one with nothing to free.
+        assert_eq!(leave(Some(down_and_up), None), CROM_OK);
         let book = Book::default();
         let (name, mut looped) = (c("rt"), null_mut());
         let mut schedule = every_ms(2);
@@ -1092,7 +1102,7 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
         };
         let done = given.done.load(Ordering::SeqCst);
         if answer == CROM_OK {
-            assert_eq!((status, done), (CROM_OK, 2), "{}", last_error());
+            assert_eq!((status, done), (CROM_OK, 3), "{}", last_error());
         } else {
             assert_ne!(status, CROM_OK);
             assert!(last_error().contains("its work between cycles failed"), "{}", last_error());

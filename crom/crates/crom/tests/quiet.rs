@@ -306,6 +306,32 @@ fn the_most_often_needs_a_trigger_also_when_it_is_asked() {
 }
 
 #[test]
+fn one_of_its_two_rates_may_be_asked_and_the_other_given() {
+    // 100 cycles of 2 ms, at most every 20 ms: 10, not 100, whichever of the two is asked.
+    for asks_own in [true, false] {
+        let run = |most: f64| {
+            let t = TestDomain::new();
+            let (a, b) = (t.component("a"), t.component("b"));
+            let mut sequence = Sequence::new();
+            let news = sequence.trigger("news");
+            let raiser = news.clone();
+            sequence.add(&a, (), move |_, ()| raiser.raise()).unwrap().raises(&news);
+            let setup = sequence.add(&b, (), |_, ()| Ok(())).unwrap();
+            if asks_own {
+                setup.hz_from(|| 0.01).on(&news).at_most(most);
+            } else {
+                setup.hz(0.01).on(&news).at_most_from(move || most);
+            }
+            Ok::<u64, Error>(sequence.run(every(2).max_cycles(100))?.stages[1].1.steps)
+        };
+        let steps = run(50.0).unwrap();
+        assert!((9..=11).contains(&steps), "{asks_own}: {steps}");
+        let more = reason(run(1000.0).unwrap_err());
+        assert!(more.contains("at_most is more often than its sequence"), "{asks_own}: {more}");
+    }
+}
+
+#[test]
 fn the_last_rate_given_is_the_one_it_has() {
     let t = TestDomain::new();
     let (a, b) = (t.component("a"), t.component("b"));

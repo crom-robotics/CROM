@@ -187,6 +187,19 @@ fn a_stage_runs_in_the_very_cycle_a_stage_before_it_raises_its_trigger() {
 }
 
 #[test]
+fn a_trigger_declared_twice_is_one() {
+    let t = TestDomain::new();
+    let (a, b) = (t.component("a"), t.component("b"));
+    let mut sequence = Sequence::new();
+    let news = sequence.trigger("news");
+    let raiser = news.clone();
+    sequence.add(&a, (), move |_, ()| raiser.raise()).unwrap().raises(&news).raises(&news);
+    sequence.add(&b, (), |_, ()| Ok(())).unwrap().every(NEVER).on(&news).on(&news);
+    let report = sequence.run(every(1).max_cycles(10)).unwrap();
+    assert_eq!(report.stages[1].1.steps, 10, "once in each cycle");
+}
+
+#[test]
 fn nothing_raised_nothing_runs_but_by_the_clock() {
     assert_eq!(a_raises_b_listens(2, 30, &[], NEVER, None), [1]);
 }

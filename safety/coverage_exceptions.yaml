@@ -726,3 +726,44 @@ CE-115:
   kind: interleaving
   reason: "A bridge destroyed while its caller keeps its cycle from coming back for five seconds."
   shown_by: ["crom/crates/crom-sys/tests/bridge.rs::a_managed_bridge_answers_its_transitions_and_ends_when_destroyed_running"]
+CE-116:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if crate::describe::requested() {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_rate_that_is_asked_is_said_as_it_would_be_now"]
+CE-117:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(Ok(period)) = rates.own.as_mut().map(|f| period_of_hz((f.0)())) {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_rate_that_is_asked_is_said_as_it_would_be_now"]
+CE-118:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if stage.cycle().described.is_some() {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::activities_and_loops_say_what_is_their_own"]
+CE-119:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if !self.rates_owed() || self.enter_step() != Entry::Entered {"
+  never: "true"
+  kind: interleaving
+  reason: "A stage active again asks for its rates just as other work between cycles begins: it asks in the next cycle."
+  shown_by: ["crom/crates/crom/tests/quiet.rs::a_group_goes_down_and_up_inside_a_run_with_its_new_rates"]
+CE-120:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.rates_owed() {"
+  never: "true"
+  kind: interleaving
+  reason: "A stage whose rates could not be asked in this cycle, as other work between cycles was beginning: it does not run in it."
+  shown_by: ["crom/crates/crom/tests/quiet.rs::a_group_goes_down_and_up_inside_a_run_with_its_new_rates"]
+CE-121:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "let Some(trace) = &self.trace else { return };"
+  never: "false"
+  kind: defensive
+  reason: "The stage of a component has a trace: it is made with its cycle, which fails without it."

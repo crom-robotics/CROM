@@ -198,6 +198,16 @@ fn run_program(which: &str) {
             let _pose = crom::Guarded::new("state_pose", 0u8, &[]).unwrap();
             crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
         }
+        "asked_rates" => {
+            // Stages whose rates are asked (D-147): one that can be, and one that cannot yet.
+            let (a, b, late) = (component("a"), component("b"), component("late"));
+            let mut sequence = crom::Sequence::new();
+            let news = sequence.trigger("news");
+            sequence.add(&a, (), never).unwrap().raises(&news);
+            sequence.add(&b, (), never).unwrap().hz_from(|| 20.0).on(&news).at_most_from(|| 40.0);
+            sequence.add(&late, (), never).unwrap().hz_from(|| 0.0);
+            sequence.run(hz(100.0)).unwrap();
+        }
         "slow_start" => {
             let mut c = component("slow");
             let mut out = text_out(&mut c, "/slow");
@@ -414,6 +424,19 @@ fn activities_and_loops_say_what_is_their_own() {
     // And the most each is held, where declared (D-139).
     assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "holds", "grid"]), "300us", "{text}");
     assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "holds", "grid"]), "300us", "{text}");
+    nothing_left(&d.real);
+}
+
+#[test]
+fn a_rate_that_is_asked_is_said_as_it_would_be_now() {
+    let d = describe("asked_rates", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    let of = |node: &str, key: &str| scalar(&y, &[node, "crom", "cycle", key]).to_string();
+    assert_eq!((of("/b", "rate"), of("/b", "at_most")), ("20.0".into(), "40.0".into()), "{text}");
+    // One it cannot give yet: that of its sequence.
+    assert_eq!(of("/late", "rate"), "100.0", "{text}");
     nothing_left(&d.real);
 }
 
