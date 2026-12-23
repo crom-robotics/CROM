@@ -234,7 +234,9 @@ impl<T> Guarded<T> {
     /// of higher priority that waits for it raises this one to its priority until `f`
     /// returns. Returns what `f` returns. [`Error::Activity`] from an activity that was not
     /// declared, from any other thread while the declared ones run, or inside another
-    /// `with` (of this or of another `Guarded`): nothing runs then.
+    /// `with` (of this or of another `Guarded`): nothing runs then. A state nobody was
+    /// declared for is anybody's, at any time: `crom check` then knows of nobody that waits
+    /// for it.
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Error> {
         let inner = &*self.inner;
         if INSIDE.with(Cell::get) {
@@ -247,8 +249,10 @@ impl<T> Guarded<T> {
         let here = activity::current();
         {
             let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
-            let allowed =
-                if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
+            // Nobody declared: anybody, at any time. Somebody declared: they, and any other
+            // thread while none of them runs.
+            let allowed = users.is_empty()
+                || if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
             if !allowed {
                 return Err(Error::Activity {
                     port: inner.name.to_string(),

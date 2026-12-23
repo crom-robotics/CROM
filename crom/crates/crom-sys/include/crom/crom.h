@@ -1631,9 +1631,9 @@ void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
 
 /* Large state shared by activities (D-98): the lock with priority inheritance, who may use
  * it and its measures; the state itself is the caller's, reached inside `body`. Any thread
- * may use it until `crom_guarded_share` gives the activities and loops that do, before they
- * run; while they run, only them (said again only while none of them runs). Before and
- * after, any thread. `crom_guarded_with` calls `body(user)` holding it: CROM_ERR_ACTIVITY,
+ * and any activity may use it, at any time, until `crom_guarded_share` gives the activities
+ * and loops that do, before they run; while they run, only them (said again only while none
+ * of them runs). Before and after, any thread. `crom_guarded_with` calls `body(user)` holding it: CROM_ERR_ACTIVITY,
  * and `body` is not called, from an activity not declared, from another thread while they
  * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. */
 typedef struct crom_guarded_stats_t

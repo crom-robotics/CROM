@@ -185,6 +185,64 @@ fn the_activities_declared_share_it_and_the_others_may_not_while_they_run() {
 }
 
 #[test]
+fn a_state_nobody_was_declared_for_is_anybodys_also_while_activities_run() {
+    // What something shared by the whole of a program is: its activities, the code of its
+    // transitions and any other thread use it, and none sees it half written.
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let mut writer = c.activity("writer", every(1)).unwrap();
+    let mut reader = c.activity("reader", every(1)).unwrap();
+    let board = Guarded::new("board", vec![0u64; 2048], &[]).unwrap();
+    assert!(board.users().is_empty());
+    let torn = Arc::new(AtomicU64::new(0));
+    {
+        let board = board.clone();
+        writer
+            .step((), move |ctx, _| {
+                board.with(|cells| cells.iter_mut().for_each(|c| *c = ctx.number()))?;
+                if ctx.number() >= 60 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    {
+        let (board, torn) = (board.clone(), torn.clone());
+        reader
+            .step((), move |_, _| {
+                if !board.with(|cells| cells.iter().all(|c| *c == cells[0]))? {
+                    torn.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    // A thread that is of no activity, while they run.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let outside = {
+        let (board, torn, stop) = (board.clone(), torn.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut looks = 0u64;
+            while !stop.load(Ordering::SeqCst) {
+                if !board.with(|cells| cells.iter().all(|c| *c == cells[0])).unwrap() {
+                    torn.fetch_add(1, Ordering::SeqCst);
+                }
+                looks += 1;
+            }
+            looks
+        })
+    };
+    crom::run(&c, vec![writer, reader]).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    assert!(outside.join().unwrap() > 0);
+    assert_eq!(torn.load(Ordering::SeqCst), 0, "somebody saw the state half written");
+    assert_eq!(board.with(|cells| cells[0]).unwrap(), 60);
+    // Inside another with() it is refused as any other.
+    assert!(matches!(board.with(|_| board.with(|_| ()).is_err()), Ok(true)));
+}
+
+#[test]
 fn a_thread_that_waits_is_counted_with_how_long_it_waited() {
     let g = Guarded::new("slow", 0u64, &[]).unwrap();
     let holder = {
