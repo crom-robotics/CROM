@@ -27,6 +27,12 @@ it already has.
 | `crom manager status [--json]` | Says whether it runs, and its address. `--json`: `{"version": 1, "running", "answering", "url", "pid", "started_ms"}` |
 | `crom manager stop [--timeout T]` | Stops it. If it has not left after `T` (10 s by default; `2.5`, `500ms`, `1min`), it is killed |
 
+It looks at the CROM domain of the shell it was started from (`ROS_DOMAIN_ID`), and the bar
+on top says which: click it to look at another domain of this machine (0 to 232). What it
+knew of the domain before is forgotten. `start` and `status` say the domain, and say so when
+your shell is on another one. With `CROM_SHM_DIR` set, the domain is fixed and is not
+changed from the page.
+
 There is one Crom Manager per user. It writes down where it runs in
 `$XDG_RUNTIME_DIR/crom/manager.json`; if the server is gone, `status` and `start` notice it
 and clean up. What the server writes goes to `manager.log`, next to that file.
@@ -118,8 +124,9 @@ light and dark, and the browser remembers the choice.
 
 | Request | Answer |
 |---|---|
-| `GET /api/v1/manager` | `{"version": 1, "manager", "instance", "pid", "started_ms", "node", "domain"}`: the server itself (never its token) |
+| `GET /api/v1/manager` | `{"version": 1, "manager", "instance", "pid", "started_ms", "node", "domain", "fixed_dir"}`: the server itself (never its token) |
 | `GET /api/v1/system` | `{"version": 1, "watching", "ps", "top", "graph"}`: the last look of each command (or `null`), and whether the system is being looked at |
+| `POST /api/v1/domain` | `{"domain"}` → the server itself, now looking at that domain (409 while a change runs, or if `CROM_SHM_DIR` fixes it) |
 | `GET /api/v1/ports` | `{"version": 1, "components": [{"node", "pid", "machine", "ports": [{"kind", "declared", "current", "rosType"}]}]}`: what can be rewired, on every machine |
 | `POST /api/v1/remap/check` | `{"node", "rules": {port: topic}, "when_ready_s"?}` → `{"version": 1, "node", "done": false, "rules": [{"kind", "port", "before", "now"}]}`: what it would do |
 | `POST /api/v1/remap/apply` | the same, with `"timeout_s"?` → `"done": true`: what it did |
