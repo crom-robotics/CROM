@@ -60,7 +60,7 @@ never as zero. **Pause** freezes what is shown, while the connection goes on und
 | View | What it shows |
 |---|---|
 | **Overview** | How many CROM components run here, ROS 2 nodes, components on other machines, topics, topics with data flowing. **Needs a look**: components that are dead, stalled or held, with their cause; silent machines; topics that are read but that nobody writes; `cromd` not running; a look that failed. The CROM components by state, and the shared memory of the topics. |
-| **Graph** | The map `crom graph` draws in the terminal, in the browser: a box for each CROM component, ROS 2 node and component of another machine, and a line for each topic (solid), service (dashed) and action (dotted), from who writes to who reads, moving while data flows. The colour of each is the health the core judges, the same as the terminal's, and the legend says it in words. Click a box or a line to read what the core says of it. Zoom, pan, a minimap, a search that dims the rest; a box moved by hand stays where it is left until boxes come or go. |
+| **Graph** | The map `crom graph` draws in the terminal, in the browser, with the same judgement of health: a box for each CROM component, ROS 2 node and component of another machine, and a line for each topic (solid), service (dashed) and action (dotted), from who writes to who reads. Marks run along the lines as in the terminal while something flows: `*` on a topic, `?` and `!` on a service, `>` and `<` on an action, faster the higher the rate. Green fine, yellow to look at, red wrong, grey quiet, cyan seen and not measured; the legend says it in words. Click a box or a line (or Tab, Shift-Tab) to read what the core says of it. **All topics** (`a`) adds the topics and services every node has. The machines that told nothing are named. Zoom, pan, a minimap, a search (`/`) that dims the rest, pause (`p`); a box moved by hand stays where it is left until boxes come or go. |
 | **Components** | Every component and node with where it runs, its state, rate, last step, deadline, and late, held and skipped cycles. Filter by name or state, and by place. Click one to see all its figures, with their units: life cycle, real-time priority, longest step and start delay (observed: not a proven worst case), lock waits, allocations in steps, cause. |
 | **Topics** | Every topic on this machine with writers and readers (here + outside), rate, age, size, shared memory and the lag of its slowest reader; the topics of other machines below. Filter by name or type. |
 
@@ -75,6 +75,13 @@ A `crom` older than the map (without `boxes` in `crom graph --json`) is said so 
 view; the other views work with it.
 
 ## Pointing ports elsewhere
+
+**In the graph**, *Rewire* (`r`) lets you drag the ends of a connection: its start (who
+writes) dropped on another box makes the reader read a topic of the same type that box
+writes; its end (who reads) dropped on another box makes the writer write where that box
+reads. Only the ends that move a CROM component can be dragged. The change is drawn dashed
+in orange, and goes through the same steps as below; the old line goes when the map shows
+the new one.
 
 In **Components**, the details of a CROM component (here or on another machine) list its
 ports: what each one reads, writes, serves or asks, where it was declared and where it
@@ -117,7 +124,7 @@ light and dark, and the browser remembers the choice.
 | `POST /api/v1/remap/check` | `{"node", "rules": {port: topic}, "when_ready_s"?}` → `{"version": 1, "node", "done": false, "rules": [{"kind", "port", "before", "now"}]}`: what it would do |
 | `POST /api/v1/remap/apply` | the same, with `"timeout_s"?` → `"done": true`: what it did |
 | `POST /api/v1/remap/reset` | `{"node", "timeout_s"?}` → what it did |
-| `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph", "taken_ms", "answer", "error"}`, where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
+| `GET /api/v1/events[?all=1]` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph" \| "graph-all", "taken_ms", "answer", "error"}` (`graph-all`, the map with every topic, only with `?all=1`), where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 `node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a
 POST from the console's own pages (`Origin`), with a session or the token, as
