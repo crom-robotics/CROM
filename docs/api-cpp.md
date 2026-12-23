@@ -917,9 +917,11 @@ auto top = component.system_watch();                             // `crom top --
 std::string changed = top.look();
 auto map = component.system_watch();                             // a watch for the map
 std::string graph = map.graph();                                 // `crom graph --json`, rates
+auto costs = component.system_watch();                           // a watch for usage
+std::string used = costs.usage();                                // `crom usage --json`, rates
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.
 
 A tool that looks without being a component uses the free functions: `crom::system_view("topic list")` and `crom::system_watch()`, of the domain of the environment; one that also changes things, `crom::system_manager()` (transitions, parameters, `system_view("param describe", node)`) and `crom::system_modes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)).
 

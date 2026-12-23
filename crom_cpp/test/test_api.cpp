@@ -664,6 +664,13 @@ TEST(Api, the_answers_of_crom_are_given_as_their_json)
     EXPECT_NE(said.find("\"boxes\""), std::string::npos) << said;
     EXPECT_NE(said.find("\"/asker\""), std::string::npos) << said;
   }
+  // What it costs, look after look (D-154): rates only from the second look.
+  auto used = component.system_watch();
+  const auto first = used.usage();
+  EXPECT_NE(first.find("\"interval\":null"), std::string::npos) << first;
+  const auto second = used.usage();
+  EXPECT_NE(second.find("\"machines\""), std::string::npos) << second;
+  EXPECT_NE(second.find("\"local\":true"), std::string::npos) << second;
 }
 
 TEST(Api, objects_can_be_moved_and_outlive_their_component)

@@ -50,6 +50,8 @@ function run(r: Op): unknown {
       return watchOf(r.watch).look();
     case 'watch.graph':
       return watchOf(r.watch).graph(r.all);
+    case 'watch.usage':
+      return watchOf(r.watch).usage();
     case 'watch.close':
       watches.get(r.watch)?.close();
       watches.delete(r.watch);

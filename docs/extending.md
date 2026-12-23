@@ -42,7 +42,7 @@ component**: what it reads does not make it appear in `crom ps`.
 | To | Rust | C++ | Python | TypeScript | Ada |
 |---|---|---|---|---|---|
 | see what `crom <cmd> --json` says | `crom::system::answer` | `crom::system_view` | `crom.system_view` | `systemView` | `Crom.Manage.System_View` |
-| follow it (`crom top`) | `crom::system::Watch` | `crom::system_watch` | `crom.system_watch` | `systemWatch` | `Crom.Manage.System_Watch` |
+| follow it (`crom top`, `crom usage`) | `crom::system::Watch` | `crom::system_watch` | `crom.system_watch` | `systemWatch` | `Crom.Manage.System_Watch` |
 | change components (`crom lifecycle set`, `param set`), describe their parameters | `crom::manage::Manager` | `crom::system_manager` | `crom.system_manager` | `systemManager` | `Crom.Manage.Create (Manager)` |
 | change the mode (`crom mode set`) | `crom::modes::Modes::of_domain` | `crom::system_modes` | `crom.system_modes` | `systemModes` | `Crom.Modes.Create (Modes)` |
 | rewire components (`crom remap`) | `crom::remote` | `crom::remote` | `crom.remote` | `remote` | `Crom.Remote` |

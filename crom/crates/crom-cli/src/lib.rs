@@ -382,6 +382,15 @@ pub enum Command {
         /// Machine-readable output.
         json: bool,
     },
+    /// `usage [--once] [--period S] [--json]` (D-154)
+    Usage {
+        /// Print one answer and stop.
+        once: bool,
+        /// Time between two looks.
+        period: Duration,
+        /// Machine-readable output.
+        json: bool,
+    },
     /// `graph [--once | --table | --dot] [--all] [--json [--period T]]`
     Graph {
         /// How it is shown.
@@ -610,6 +619,11 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
     Ok(match p.path.as_slice() {
         ["ps"] => Command::Ps { json: p.has("--json") },
         ["top"] => Command::Top {
+            once: p.has("--once"),
+            period: p.time("--period").unwrap_or(Duration::from_secs(1)),
+            json: p.has("--json"),
+        },
+        ["usage"] => Command::Usage {
             once: p.has("--once"),
             period: p.time("--period").unwrap_or(Duration::from_secs(1)),
             json: p.has("--json"),

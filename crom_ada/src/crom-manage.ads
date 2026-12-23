@@ -118,6 +118,10 @@ package Crom.Manage is
    --  the map.
    function Graph (W : in out System_Watch; All_Of : Boolean := False) return String;
 
+   --  What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
+   --  the rates since the look of usage before, null on the first.
+   function Usage (W : in out System_Watch) return String;
+
    --  How a request went: Ended is False while it is made; then Done, or How and Why. Told is
    --  what was asked to be told, once Done (the JSON text of a System_View).
    type Asked_Outcome is record

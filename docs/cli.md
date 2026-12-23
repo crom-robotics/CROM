@@ -3,6 +3,7 @@
 ```
 crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
+crom usage [--once] [--period S] [--json]  what each machine, process and cycle costs, live
 crom graph [--once|--table|--dot] [--all] [--json [--period S]]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
@@ -181,6 +182,39 @@ TOPIC     TYPE                           WR   RD   HZ    AGE     SIZE     MEM   
 | `LAG` | how many messages the slowest reader is behind |
 
 It refreshes every second (`--period`). `--once` prints one table; `--json` is for scripts.
+
+## `crom usage`
+
+What the system costs (D-154): the cores, memory, network and temperature of the machine,
+and each CROM process (and `cromd`) and each cycle.
+
+```
+challenger (this machine)
+  cpu     █░░░░░░░░░░░░░░░░░░░   3 %
+  memory  ████░░░░░░░░░░░░░░░░ 11.5 GB of 65.5 GB, CROM 53.1 MB, shared memory 2.8 MB
+  network in 1 kB/s, out 759 B/s
+  temperature 54 °C
+  core 0  ███░░░░░░░  30 %
+  core 1  ░░░░░░░░░░   4 % isolated, real time
+  processes
+    1447320 ░░░░░░░░░░   0 %   4.4 MB  switches 0/s  faults 0/s  /lidar
+    1447324 ░░░░░░░░░░   0 %  15.2 MB  switches 0/s  faults 1/s  cromd
+  cycles
+    /lidar running: steps 10/s, late 0/s, skipped 0/s, step 17 µs (max 19 µs), late by 399 µs (max 480 µs)
+```
+
+Everything is read, never estimated: the machine from `/proc` and `/sys`, the cycles from
+their status pages in shared memory (the components do not notice). Rates are between two
+looks, so the first comes a period after it starts; what cannot be read is said as `?`.
+Switches are those a process did not ask for; faults, those that read from disk. The process
+CPU is in cores (100 % is one core busy the whole time). Step and lateness are of the last
+step (sampled); late and skipped are counted exactly. Nothing is read while nobody asks.
+
+It refreshes every second (`--period`, at least 0.1 s). `--once` prints one look; `--json`
+gives one answer per look (`UsageAnswer` in `@crom/types`): per machine its `cores`
+(`busy`, `isolated`, `rt`: tied real-time cycles), `memory` (`total`, `available`, `shm`,
+`crom`), `network`, `temperature`, `processes` and `cycles`, with rates per second and `null`
+for what is not known.
 
 ## `crom graph`
 

@@ -101,3 +101,13 @@ export interface DeployEventAnswer { version: 1; event: 'start' | 'step' | 'prog
 export interface TfFramesAnswer { version: 1; frames: { frame: string; parent: string | null; static: boolean; hz: number | null; age_s: number | null; }[]; }
 
 export interface TfEchoAnswer { version: 1; source: string; target: string; static: boolean; stamp_s: number | null; age_s: number | null; extrapolated: boolean; translation: number[]; quaternion: number[]; rpy: number[]; }
+
+export interface UsageAnswer { version: 1; machines: UsageMachine[]; silent: SilentMachine[]; }
+
+export interface UsageMachine { machine: string; local: boolean; interval: number | null; cpu: number | null; cores: UsageCore[]; memory: { total: number | null; available: number | null; shm: number | null; crom: number; }; network: { in: number | null; out: number | null; }; temperature: number | null; processes: UsageProcess[]; cycles: UsageCycle[]; }
+
+export interface UsageCore { core: number; busy: number | null; isolated: boolean; rt: boolean; }
+
+export interface UsageProcess { pid: number; start: number; nodes: string[]; daemon: boolean; cpu: number | null; memory: number | null; threads: number | null; switches: number | null; faults: number | null; }
+
+export interface UsageCycle { node: string; role: string | null; pid: number; state: string; period: number; deadline: number; core: number | null; rt_priority: number | null; steps: number | null; held: number | null; deadline_misses: number | null; skipped: number | null; lock_waits: number | null; allocations: number | null; last_step: number; last_late: number; max_step: number; max_late: number; }

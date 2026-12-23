@@ -187,6 +187,15 @@ class SystemWatch:
         _lib.check(_lib.lib.crom_system_watch_graph(self._pointer, bool(all), ctypes.byref(pointer)))
         return json.loads(_lib.taken_text(pointer))
 
+    def usage(self):
+        """What each machine, process and cycle costs, as ``crom usage --json`` says it (D-154).
+
+        Rates are since the look of usage before, ``None`` on the first.
+        """
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_system_watch_usage(self._pointer, ctypes.byref(pointer)))
+        return json.loads(_lib.taken_text(pointer))
+
 
 class Manager:
     """Asks other components without waiting: a transition, parameters."""

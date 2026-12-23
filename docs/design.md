@@ -9741,14 +9741,21 @@ look, of a silent machine, and across two machines with different clocks; the ma
 with a machine that answers late or not at all; the cost measured, before and after, with the
 navigation stack of D-135 on the Raspberry Pi (the goal: under 0.5 % of a core for `cromd` at
 one look a second, nothing without a page open); the pages with the coverage floor of the
-console. An example in each language: a watcher that warns when a component passes a limit of
-CPU or memory.
+console. An example in each language, `usage_watch`: the answers of a few looks as JSON lines,
+as a tool that draws them reads them (C++ and Ada print the text the core gives, as the other
+examples of answers do).
 
 **Steps.** U1 the answer, the watch, `crom usage`, C and every language, on this machine. U2
 the other machines, through the daemons. U3 the Dashboard view. U4 the opened component, with
 its traces. Then the docs and the website.
 
-**Status.** Designed; for 1.0.
+**Status.** For 1.0. U1 done: `crom::system::usage` (`read`, `machine`, `answer`, `text`),
+`Watch::usage`, `crom usage [--once] [--period S] [--json]`, C 1.7 `crom_system_watch_usage`,
+`usage()` in C++, Python, TypeScript (also in the looking worker) and Ada, `UsageAnswer` in
+`@crom/types`, `usage_watch` in five languages. The CPU of a process has the grain of the
+kernel's clock (10 ms in each second: 1 % of a core). Measured on the laptop with four cycles
+running: 1.4 ms of CPU a look, 0.14 % of a core at one look a second (the Raspberry Pi comes
+with U2). Next: U2, the other machines.
 
 ## 20. Deployment
 

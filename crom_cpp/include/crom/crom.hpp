@@ -2746,6 +2746,17 @@ public:
     return said;
   }
 
+  /// What each machine, process and cycle costs, as `crom usage --json` says it (JSON text,
+  /// D-154): the rates since the look of usage before, null on the first. Outside a step.
+  std::string usage()
+  {
+    char * json = nullptr;
+    detail::check(crom_system_watch_usage(handle_.get(), &json));
+    std::string said(json);
+    crom_string_free(json);
+    return said;
+  }
+
 private:
   friend class Component;
   friend SystemWatch system_watch();

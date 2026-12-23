@@ -799,6 +799,89 @@ pub const DEPLOY_EVENT: Shape = Shape::Named(
     ]),
 );
 
+/// A core of a machine, in `crom usage --json`.
+const USAGE_CORE: Shape = Shape::Named(
+    "UsageCore",
+    &Shape::Obj(&[
+        ("core", Shape::Int),
+        ("busy", Shape::Opt(&Shape::Num)),
+        ("isolated", Shape::Bool),
+        ("rt", Shape::Bool),
+    ]),
+);
+
+/// A CROM process (or the daemon), in `crom usage --json`.
+const USAGE_PROCESS: Shape = Shape::Named(
+    "UsageProcess",
+    &Shape::Obj(&[
+        ("pid", Shape::Int),
+        ("start", Shape::Int),
+        ("nodes", Shape::List(&Shape::Str)),
+        ("daemon", Shape::Bool),
+        ("cpu", Shape::Opt(&Shape::Num)),
+        ("memory", Shape::Opt(&Shape::Int)),
+        ("threads", Shape::Opt(&Shape::Int)),
+        ("switches", Shape::Opt(&Shape::Num)),
+        ("faults", Shape::Opt(&Shape::Num)),
+    ]),
+);
+
+/// The cycles of a component, in `crom usage --json`.
+const USAGE_CYCLE: Shape = Shape::Named(
+    "UsageCycle",
+    &Shape::Obj(&[
+        ("node", Shape::Str),
+        ("role", Shape::Opt(&Shape::Str)),
+        ("pid", Shape::Int),
+        ("state", Shape::Str),
+        ("period", Shape::Num),
+        ("deadline", Shape::Num),
+        ("core", Shape::Opt(&Shape::Int)),
+        ("rt_priority", Shape::Opt(&Shape::Int)),
+        ("steps", Shape::Opt(&Shape::Num)),
+        ("held", Shape::Opt(&Shape::Num)),
+        ("deadline_misses", Shape::Opt(&Shape::Num)),
+        ("skipped", Shape::Opt(&Shape::Num)),
+        ("lock_waits", Shape::Opt(&Shape::Num)),
+        ("allocations", Shape::Opt(&Shape::Num)),
+        ("last_step", Shape::Num),
+        ("last_late", Shape::Num),
+        ("max_step", Shape::Num),
+        ("max_late", Shape::Num),
+    ]),
+);
+
+/// A machine, in `crom usage --json`.
+const USAGE_MACHINE: Shape = Shape::Named(
+    "UsageMachine",
+    &Shape::Obj(&[
+        ("machine", Shape::Str),
+        ("local", Shape::Bool),
+        ("interval", Shape::Opt(&Shape::Num)),
+        ("cpu", Shape::Opt(&Shape::Num)),
+        ("cores", Shape::List(&USAGE_CORE)),
+        (
+            "memory",
+            Shape::Obj(&[
+                ("total", Shape::Opt(&Shape::Int)),
+                ("available", Shape::Opt(&Shape::Int)),
+                ("shm", Shape::Opt(&Shape::Int)),
+                ("crom", Shape::Int),
+            ]),
+        ),
+        ("network", Shape::Obj(&[("in", Shape::Opt(&Shape::Num)), ("out", Shape::Opt(&Shape::Num))])),
+        ("temperature", Shape::Opt(&Shape::Num)),
+        ("processes", Shape::List(&USAGE_PROCESS)),
+        ("cycles", Shape::List(&USAGE_CYCLE)),
+    ]),
+);
+
+/// `crom usage --json` (D-154): what each machine, process and cycle costs.
+pub const USAGE: Shape = Shape::Named(
+    "UsageAnswer",
+    &Shape::Obj(&[VERSION, ("machines", Shape::List(&USAGE_MACHINE)), ("silent", Shape::List(&SILENT))]),
+);
+
 /// Every answer, as TypeScript names them.
 pub const ANSWERS: &[&Shape] = &[
     &PS,
@@ -831,6 +914,7 @@ pub const ANSWERS: &[&Shape] = &[
     &DEPLOY_EVENT,
     &TF_FRAMES,
     &TF_ECHO,
+    &USAGE,
 ];
 
 // TypeScript of `shape`; its named parts are added to `named` (once each).

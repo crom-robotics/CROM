@@ -21,6 +21,7 @@ import {
   Status,
   type ClockAnswer,
   type GraphAnswer,
+  type UsageAnswer,
   type RemapPortsAnswer,
   type LifecycleGetAnswer,
   type LifecycleListAnswer,
@@ -101,6 +102,7 @@ const systemWatchCreate = lib.func('int crom_system_watch_create(void *, _Out_ v
 const systemWatchLook = lib.func('int crom_system_watch_look(void *, _Out_ void **)');
 const systemWatchDestroy = lib.func('void crom_system_watch_destroy(void *)');
 const systemWatchGraph = lib.func('int crom_system_watch_graph(void *, bool, _Out_ void **)');
+const systemWatchUsage = lib.func('int crom_system_watch_usage(void *, _Out_ void **)');
 const managerCreate = lib.func('int crom_manager_create(void *, int64_t, _Out_ void **)');
 const managerDestroy = lib.func('void crom_manager_destroy(void *)');
 const managerTransition = lib.func('int crom_manager_transition(void *, const char *, int32_t, _Out_ void **)');
@@ -489,6 +491,15 @@ export class SystemWatch {
     return JSON.parse(taken(out[0])) as GraphAnswer;
   }
 
+  /** What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
+   * the rates since the look of usage before, null on the first. */
+  usage(): UsageAnswer {
+    if (!this.handle) throw new CromError(Status.Closed, 'the system watch is closed');
+    const out: unknown[] = [null];
+    check(systemWatchUsage(this.handle, out));
+    return JSON.parse(taken(out[0])) as UsageAnswer;
+  }
+
   close(): void {
     if (this.handle) systemWatchDestroy(this.handle);
     this.handle = null;
@@ -524,6 +535,11 @@ export class AsyncSystemWatch {
   /** The map since the look before, as `crom graph --json` says it, with its rates. */
   async graph(all = false): Promise<GraphAnswer> {
     return ask({ op: 'watch.graph', watch: this.live(), all: Boolean(all) });
+  }
+
+  /** What each machine, process and cycle costs, as `crom usage --json` says it. */
+  async usage(): Promise<UsageAnswer> {
+    return ask({ op: 'watch.usage', watch: this.live() });
   }
 
   async close(): Promise<void> {

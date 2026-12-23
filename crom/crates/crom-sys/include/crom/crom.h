@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 6u
+#define CROM_ABI_MINOR 7u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -1445,6 +1445,10 @@ crom_status_t crom_system_watch_look(crom_system_watch_t * watch, char ** json);
  * look of top and one of the map are looks alike: use a watch for each); `all` keeps the
  * topics and services every node has. */
 crom_status_t crom_system_watch_graph(crom_system_watch_t * watch, bool all, char ** json);
+/* (1.7) What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
+ * cores, memory, network, temperature, the CROM processes and their cycles, with the rates
+ * since the look of usage before (null on the first). Read only when asked. */
+crom_status_t crom_system_watch_usage(crom_system_watch_t * watch, char ** json);
 /* Null is accepted. */
 void crom_system_watch_destroy(crom_system_watch_t * watch);
 

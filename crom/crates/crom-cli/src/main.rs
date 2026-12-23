@@ -65,8 +65,9 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
     }
-    // `--json` where the grammar offers it (D-107; `ps`, `top` and `trace` take it themselves).
-    let json = crom_cli::grammar::takes_json(&words) && !matches!(words.first(), Some(&("ps" | "top" | "trace")));
+    // `--json` where the grammar offers it (D-107; `ps`, `top`, `usage` and `trace` take it themselves).
+    let json =
+        crom_cli::grammar::takes_json(&words) && !matches!(words.first(), Some(&("ps" | "top" | "usage" | "trace")));
     let command = parse(&args)?;
     if command == Command::Help {
         print!("{}{}", crom_cli::usage(), crom_cli::extension::help());
@@ -251,6 +252,25 @@ fn run() -> Result<(), String> {
                     break;
                 }
                 before = now;
+            }
+        }
+        Command::Usage { once, period, json } => {
+            // Rates need two looks: the first is taken a period before the first answer.
+            let mut watch = crom::system::Watch::new(&domain)?;
+            watch.usage()?;
+            loop {
+                std::thread::sleep(period);
+                let said = watch.usage()?;
+                let text = if json { said } else { crom::system::usage::text(&crom::system::json::parse(&said)?) };
+                if once || json {
+                    print!("{text}");
+                } else {
+                    print!("\x1b[2J\x1b[H{text}");
+                }
+                let _ = std::io::stdout().flush();
+                if once {
+                    break;
+                }
             }
         }
         Command::Graph { mode, all, .. } => {

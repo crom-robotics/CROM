@@ -564,6 +564,25 @@ pub unsafe extern "C" fn crom_system_watch_graph(
     })
 }
 
+/// What each machine, process and cycle costs since the last look, as `crom usage --json`
+/// (D-154, 1.7): see `crom.h`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_watch_usage(
+    watch: *mut crom_system_watch_t,
+    json: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `json`.
+        let (mut json, watch) = unsafe { (out(json, "json")?, handle(watch, "watch")?) };
+        json.put(std::ptr::null_mut());
+        outside_a_step("usage")?;
+        let said = watch.inner.usage().map_err(system_failure)?;
+        let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
+        json.put(c.into_raw());
+        Ok(())
+    })
+}
+
 /// Null is accepted.
 #[no_mangle]
 pub unsafe extern "C" fn crom_system_watch_destroy(watch: *mut crom_system_watch_t) {

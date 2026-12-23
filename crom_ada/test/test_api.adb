@@ -2049,6 +2049,19 @@ procedure Test_Api is
             end;
          end loop;
       end;
+      --  What it costs, look after look (D-154): rates only from the second look.
+      declare
+         Used : Crom.Manage.System_Watch;
+      begin
+         Crom.Manage.Create (Used, Node);
+         declare
+            First  : constant String := Crom.Manage.Usage (Used);
+            Second : constant String := Crom.Manage.Usage (Used);
+         begin
+            Check (Ada.Strings.Fixed.Index (First, """interval"":null") > 0, "the first usage: " & First);
+            Check (Ada.Strings.Fixed.Index (Second, """local"":true") > 0, "the second usage: " & Second);
+         end;
+      end;
    end The_Answers_Of_Crom;
 
    --  Ports by the name of their type, with CDR bytes (D-94, D-125).

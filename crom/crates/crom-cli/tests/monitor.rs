@@ -109,6 +109,15 @@ fn command_line() {
         parse(&args(&["top", "--json", "--period", "0.25", "--once"])),
         Ok(Command::Top { once: true, period: Duration::from_millis(250), json: true })
     );
+    assert_eq!(
+        parse(&args(&["usage"])),
+        Ok(Command::Usage { once: false, period: Duration::from_secs(1), json: false })
+    );
+    assert_eq!(
+        parse(&args(&["usage", "--json", "--period", "0.5", "--once"])),
+        Ok(Command::Usage { once: true, period: Duration::from_millis(500), json: true })
+    );
+    assert!(parse(&args(&["usage", "--period", "0.01"])).is_err());
     assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { mode: GraphMode::Live, all: false, period: None }));
     assert_eq!(
         parse(&args(&["graph", "--dot"])),

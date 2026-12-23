@@ -30,7 +30,7 @@ export type Op =
   | { op: 'reset'; node: string; timeout?: number }
   | { op: 'view'; what: string; argument?: string }
   | { op: 'watch.create' }
-  | { op: 'watch.look' | 'watch.close'; watch: number }
+  | { op: 'watch.look' | 'watch.usage' | 'watch.close'; watch: number }
   | { op: 'watch.graph'; watch: number; all: boolean };
 
 /** What the worker answers: a value, or the status and reason of a failure. */

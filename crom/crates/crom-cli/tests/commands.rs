@@ -118,6 +118,12 @@ fn what_runs_is_seen_by_every_listing() {
     p.says("ps --json", &["\"daemon\":false", "\"node\":\"/talker\",\"where\":\"local\""]);
     p.says("top --once --period 0.05", &["/chatter  t/msg/Text  1   1", "14 B", NO_DAEMON]);
     p.says("top --once --json --period 0.05", &["\"topic\":\"/chatter\",\"type\":\"t/msg/Text\",\"writers\":1"]);
+    // What it costs (D-154): this process holds both components.
+    p.says("usage --once --period 0.1", &["(this machine)", "cpu ", "memory ", "/robot/listener /talker"]);
+    p.says(
+        "usage --once --json --period 0.1",
+        &["\"version\":1", "\"local\":true", "\"nodes\":[\"/robot/listener\",\"/talker\"]"],
+    );
     // The graph, every way it is drawn: not a terminal, so once and not live.
     for words in ["graph", "graph --table"] {
         p.says(words, &["/talker  /chatter  /robot/listener  shm", NO_DAEMON]);

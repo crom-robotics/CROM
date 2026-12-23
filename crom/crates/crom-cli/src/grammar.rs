@@ -204,6 +204,12 @@ pub static ROOT: Cmd = group(
             &[("top [--once] [--period T] [--json]", "topics: writers, readers, rate, age, size, memory, reader lag")],
         ),
         leaf(
+            "usage",
+            &[],
+            &[flag(&["--once"]), valued(&["--period"], N, Value::Time(Duration::from_millis(100), HOUR)), JSON],
+            &[("usage [--once] [--period T] [--json]", "what each machine, process and cycle costs: cores, memory, network, steps")],
+        ),
+        leaf(
             "graph",
             &[],
             &[

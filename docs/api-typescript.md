@@ -433,11 +433,13 @@ const top = component.systemWatch();                         // `crom top --json
 const changed = top.look();                                  // TopAnswer
 const map = component.systemWatch();                         // a watch for the map
 const graph = map.graph();                                   // GraphAnswer, with rates
+const costs = component.systemWatch();                       // a watch for usage
+const used = costs.usage();                                  // UsageAnswer, with rates
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program.
 
-A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment; one that also changes things, `systemManager()` (transitions, parameters, `systemView('param describe', node)`) and `systemModes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()` and `graph(all)` are Promises. The calls that may wait long (a remap, its check or reset, traces followed for a while) go by a worker of their own, so that they never hold a look.
+A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment; one that also changes things, `systemManager()` (transitions, parameters, `systemView('param describe', node)`) and `systemModes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()`, `graph(all)` and `usage()` are Promises. The calls that may wait long (a remap, its check or reset, traces followed for a while) go by a worker of their own, so that they never hold a look.
 
 ## Other components, seen and asked
 

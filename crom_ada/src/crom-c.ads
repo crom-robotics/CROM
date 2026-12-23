@@ -609,6 +609,10 @@ private package Crom.C is
    function System_Watch_Graph (Watch : System.Address; All_Of : C_bool; Json : access Strings.chars_ptr) return int
      with Import, Convention => C, External_Name => "crom_system_watch_graph";
 
+   --  (1.7) What each machine, process and cycle costs (D-154).
+   function System_Watch_Usage (Watch : System.Address; Json : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_system_watch_usage";
+
    procedure System_Watch_Destroy (Watch : System.Address)
      with Import, Convention => C, External_Name => "crom_system_watch_destroy";
 

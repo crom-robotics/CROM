@@ -28,6 +28,7 @@
 # raised 2026-12-23: crom-sys 526 -> 536: D-147, configuring again without ending the run (crom_component_when_quiet, whose work and context are the caller's, and the rates of a stage asked with a function), approved by fmrico on 2026-12-23
 # raised 2026-12-23: D-149 (fmrico OK 2026-12-23): crom_remote_check and crom_system_watch_graph, what a remap would do and the map with its rates, for Crom Manager and every language (crom-sys 536 -> 540)
 # raised 2026-12-23: crom-sys 540 -> 542: D-151, a view of the system asked without waiting (crom_manager_system_view), approved by fmrico on 2026-12-23
+# raised 2026-12-23: D-154 (fmrico OK 2026-12-23): crom_system_watch_usage, what each machine, process and cycle costs, for Crom Manager and every language (crom-sys 542 -> 544)
 crom 0
 crom-cli 0
 crom-core 0
@@ -35,5 +36,5 @@ cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 69
-crom-sys 542
+crom-sys 544
 crom-zenoh 54

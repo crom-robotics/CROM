@@ -2890,6 +2890,11 @@ def test_the_answers_of_crom_are_read_as_their_json(domain):
         said = the_map.graph(all_)
         assert said['version'] == 1 and isinstance(said['links'], list), said
         assert any(b['id'] == '/asker' for b in said['boxes']), said
+    # What it costs, look after look (D-154): rates only from the second look.
+    used = component.system_watch()
+    assert used.usage()['machines'][0]['interval'] is None
+    here = used.usage()['machines'][0]
+    assert here['local'] and here['cores'] and isinstance(here['processes'], list), here
 
 
 # D-94, D-125: ports by the name of their type, with CDR bytes.

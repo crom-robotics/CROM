@@ -62,7 +62,7 @@ fn a_tool_manages_the_domain_of_its_environment_without_being_a_component() {
     std::env::set_var("CROM_AUTOSTART", "0");
     std::env::set_var("CROM_ACTOR", "crom-manager:tester");
 
-    assert_eq!((crom_abi_major(), crom_abi_minor()), (1, 6));
+    assert_eq!((crom_abi_major(), crom_abi_minor() >= 6), (1, true));
     // A manager with no component: it asks as the tool, for its actor.
     let mut manager = null_mut();
     assert_eq!(unsafe { crom_manager_create(null(), 3_000_000_000, &mut manager) }, CROM_OK, "{}", last_error());

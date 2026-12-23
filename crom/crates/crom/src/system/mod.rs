@@ -25,6 +25,7 @@ pub mod json;
 pub mod map;
 pub mod monitor;
 pub mod shape;
+pub mod usage;
 
 pub use crom_core::endpoint::{REPLY_SUFFIX, REQUEST_SUFFIX};
 pub use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
@@ -216,12 +217,14 @@ pub fn answer_asking<S: crate::types::Source>(
 pub struct Watch {
     domain: Domain,
     before: View,
+    // The readings of the look before, for `usage` (D-154).
+    used: Vec<usage::Reading>,
 }
 
 impl Watch {
     /// Takes the first picture of `domain`.
     pub fn new(domain: &Domain) -> Result<Watch, String> {
-        Ok(Watch { domain: domain.clone(), before: View::take_all(domain)? })
+        Ok(Watch { domain: domain.clone(), before: View::take_all(domain)?, used: Vec::new() })
     }
 
     /// What changed since the last look (or since [`Watch::new`]), as `crom top --json`
@@ -239,6 +242,16 @@ impl Watch {
         let now = View::take_all(&self.domain)?;
         let said = shape::say(&shape::GRAPH, &answers::graph(Some(&self.before), &now, all));
         self.before = now;
+        Ok(said)
+    }
+
+    /// What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
+    /// rates since the last look of `usage`, `null` on the first.
+    pub fn usage(&mut self) -> Result<String, String> {
+        let view = View::take(&self.domain)?;
+        let now = vec![usage::read(&view, self.domain.shm_dir(), std::path::Path::new("/"))];
+        let said = shape::say(&shape::USAGE, &usage::answer(&self.used, &now, view.silent_json()));
+        self.used = now;
         Ok(said)
     }
 }

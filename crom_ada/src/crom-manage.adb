@@ -167,6 +167,16 @@ package body Crom.Manage is
       return Taken (Json);
    end Graph;
 
+   function Usage (W : in out System_Watch) return String is
+      Json : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+   begin
+      if W.Handle = System.Null_Address then
+         raise Argument_Error with "this system watch was not created";
+      end if;
+      Check (Integer (Crom.C.System_Watch_Usage (W.Handle, Json'Access)));
+      return Taken (Json);
+   end Usage;
+
    overriding procedure Finalize (W : in out System_Watch) is
    begin
       if W.Handle /= System.Null_Address then

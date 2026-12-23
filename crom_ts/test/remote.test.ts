@@ -130,11 +130,21 @@ test('the answers of crom and the map, look after look, in a worker', async () =
     await watch.close();
     await assert.rejects(watch.look(), status(Status.Closed));
     await map.close();
+    // What it costs, look after look (D-154): rates only from the second look.
+    const used = await systemWatchAsync();
+    assert.equal((await used.usage()).machines[0]?.interval, null);
+    const machine = (await used.usage()).machines[0];
+    assert(machine !== undefined);
+    assert(machine.local && machine.cores.length > 0 && machine.interval !== null, JSON.stringify(machine));
+    assert(machine.processes.some((p) => p.pid === process.pid), JSON.stringify(machine.processes));
+    await used.close();
     // The same map, in the thread of Node.
     const here = systemWatch();
     assert(Array.isArray(here.graph().links));
+    assert.equal(here.usage().version, 1);
     here.close();
     assert.throws(() => here.graph(), status(Status.Closed));
+    assert.throws(() => here.usage(), status(Status.Closed));
   } finally {
     l.stop();
   }
