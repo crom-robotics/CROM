@@ -47,6 +47,11 @@ pub fn actor() -> Option<String> {
     set.or_else(|| std::env::var(ACTOR).ok()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
 }
 
+/// Who a command line acts for: its actor (`crom-manager:alice`), or `user@machine`.
+pub fn operator() -> String {
+    actor().unwrap_or_else(crom_core::host::operator)
+}
+
 /// A process of this machine as the audit names it: `crom (pid 4211) on robot`.
 pub fn process(pid: u32) -> String {
     let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim().to_string());

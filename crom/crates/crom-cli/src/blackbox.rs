@@ -154,9 +154,9 @@ fn run_asked(request: &Request, domain: &Domain) -> Result<String, String> {
     }
 }
 
-// Who marks: the user and the machine.
+// Who marks: the actor, or the user and the machine.
 fn who() -> String {
-    crom_core::host::operator()
+    crom::audit::operator()
 }
 
 // What comes into the ring, until interrupted: on the word of important events, or every

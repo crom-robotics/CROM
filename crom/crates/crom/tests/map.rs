@@ -242,3 +242,36 @@ fn the_traces_of_a_time_are_answers_of_the_core() {
     assert_eq!(long, "'trace stats': at most 30 s of traces at once");
     assert!(answer(&domain, "trace spans", Some("soon")).unwrap_err().starts_with("'trace spans': "));
 }
+
+// A node ROS 2 hides (its name starts with `_`, as the node of the modes of each daemon) is not
+// a box of the map, nor an end of its links, unless every topic is asked for.
+#[test]
+fn a_hidden_node_is_left_out_of_the_map_unless_every_topic_is_asked_for() {
+    use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
+    let t = TestDomain::new();
+    let mut here = t.component("here");
+    let _scan = here.connect_out::<StdString>("/scan").unwrap();
+    let _mode = here.connect_in::<StdString>("/crom/mode").unwrap();
+    let entry = |kind: GraphKind, node: &str, name: &str| GraphEntry {
+        kind,
+        host: String::new(),
+        session: "s1".into(),
+        node: node.into(),
+        name: name.into(),
+        ros_type: if name.is_empty() { String::new() } else { "std_msgs/msg/String".into() },
+    };
+    let entries = vec![
+        entry(GraphKind::Node, "/camera", ""),
+        entry(GraphKind::Node, "/_crom_lab", ""),
+        entry(GraphKind::Publisher, "/_crom_lab", "/crom/mode"),
+        entry(GraphKind::Subscription, "/camera", "/scan"),
+    ];
+    GraphSnapshot { daemon_pid: std::process::id(), host: "me".into(), entries }.write(t.domain().shm_dir()).unwrap();
+    let view = View::take(&t.domain()).unwrap();
+    let ids = |all: bool| model(None, &view, all).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+    let plain = ids(false);
+    assert!(!plain.iter().any(|b| b.contains("_crom_lab")), "{plain:?}");
+    // What it writes is written all the same: nobody is said to be missing.
+    assert!(!plain.iter().any(|b| b.contains("nobody")), "{plain:?}");
+    assert!(ids(true).iter().any(|b| b.contains("_crom_lab")));
+}

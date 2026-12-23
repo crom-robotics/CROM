@@ -85,8 +85,11 @@ fn an_entry_says_what_on_what_how_who_and_for_whom_and_the_ring_comes_round() {
     assert_eq!(crom::audit::actor().as_deref(), Some("crom-web:alice"));
     crom::audit::note(&domain, "clock", "this domain", "pin sim", "made", "me");
     assert_eq!(crom::audit::entries(&domain)[2].actor.as_deref(), Some("crom-web:alice"));
+    // A command line names the actor, or user@machine without one.
+    assert_eq!(crom::audit::operator(), "crom-web:alice");
     crom::audit::set_actor("");
     assert_eq!(crom::audit::actor(), None);
+    assert_eq!(crom::audit::operator(), crom_core::host::operator());
     // What could break a record is cleaned out of it.
     crom::audit::note(&domain, "parameter", "/a", "x:=1\u{1f}2\nthree", "made", "me");
     assert_eq!(crom::audit::entries(&domain)[3].detail, "x:=1 2 three");

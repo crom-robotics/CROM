@@ -184,6 +184,12 @@ fn without_leftovers(view: &View) -> Cow<'_, View> {
     Cow::Owned(kept)
 }
 
+// Whether a node is hidden, as ROS 2 hides it: its name starts with `_` (the node of the
+// modes of each daemon, `_crom_<machine>`, is one).
+fn hidden_node(node: &str) -> bool {
+    node.rsplit('/').next().is_some_and(|n| n.starts_with('_'))
+}
+
 /// The map of `now`; with `before`, how much flows between the two.
 pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
     let now = &*without_leftovers(now);
@@ -555,7 +561,16 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         }
     }
 
-    let links = merge(links);
+    let mut links = merge(links);
+
+    // A node ROS 2 hides is not drawn, nor its links, unless every topic is asked for; what it
+    // writes still counts as written (no "nobody writes" for it).
+    if !all {
+        let hidden: BTreeSet<String> =
+            now.outside_entries().iter().filter(|e| hidden_node(&e.node)).map(monitor::outside_label).collect();
+        links.retain(|l| !hidden.contains(&l.from) && !hidden.contains(&l.to));
+        boxes.retain(|id, _| !hidden.contains(id));
+    }
 
     // A box with nothing to say and nothing to connect is left out (a node of the tools).
     let linked: BTreeSet<&str> = links.iter().flat_map(|l| [l.from.as_str(), l.to.as_str()]).collect();

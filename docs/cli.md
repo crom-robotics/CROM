@@ -258,7 +258,8 @@ each connection, and the colour of each saying how it is doing.
 Keys: `Tab` and `Shift-Tab` choose a box or a line, and the pane below says all about it
 (its topics, rates, ages, problems); the arrows or `hjkl` move the picture; `/` keeps only
 what matches; `a` shows the topics every component has (`/rosout`, `/parameter_events`,
-lifecycle and parameter services), hidden by default as `--all` does; `p` stops the
+lifecycle and parameter services) and the nodes ROS 2 hides (a name that starts with `_`,
+such as `_crom_<machine>` of each daemon), hidden by default as `--all` does; `p` stops the
 picture; `q` leaves.
 
 Boxes go in columns from who writes to who reads. In a loop (the robot's driver feeds the
@@ -1014,7 +1015,7 @@ level is `CROM_LOG_LEVEL`).
 | `CROM_SHM_DIR` | The directory of the domain in shared memory (by default `/dev/shm/crom-<uid>-<domain>`) |
 | `CROM_ZENOH_ROUTER` | The router `cromd` reaches (`tcp/localhost:7447` by default) |
 | `CROM_AUTOSTART` | `0`: a component does not start `cromd` when there is none |
-| `CROM_ACTOR` | On behalf of whom this program acts (`crom-web:alice`): written with every change it asks for (`crom audit`) |
+| `CROM_ACTOR` | On behalf of whom this program acts (`crom-web:alice`): written with every change it asks for (`crom audit`), and the cause of `crom mode set`, the mark of `crom blackbox mark` and who made a release name it instead of `user@machine` |
 | `CROM_IDLE_EXIT` | Seconds without components after which a `cromd` started on demand leaves (30) |
 | `CROM_STATS_PERIOD` | Seconds between the counters `cromd` prints on its output (off by default) |
 | `CROM_LOG_LEVEL` | The level of the messages of a program: `debug`, `info` (the default), `warn`, `error`, `fatal` |

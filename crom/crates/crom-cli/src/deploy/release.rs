@@ -368,7 +368,7 @@ pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, worksp
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "-".to_string());
-    let from = crom_core::host::operator();
+    let from = crom::audit::operator();
     let since = crom_shm::system_now_ns().div_euclid(1_000_000_000);
     format!(
         "release={n}\nsystem={}\nmachine={}\nenvironment={id}\nworkspace_version={version}\nfrom={from}\nmade_at={since}\n",

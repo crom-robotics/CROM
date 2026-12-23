@@ -192,7 +192,7 @@ fn set(
 }
 
 fn who() -> String {
-    crom_core::host::operator()
+    crom::audit::operator()
 }
 
 /// The line of `crom ps` on the modes, when the domain has them.

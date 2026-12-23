@@ -5469,6 +5469,9 @@ its usefulness does not depend on how much has been moved.
 **Rules.**
 - Never filter ROS 2 nodes out of a view by default. `crom graph --here` is the explicit way
   to see only the local machine.
+- The map leaves out, as ROS 2 does, a node whose name starts with `_` (the modes node
+  `_crom_<machine>` of each daemon) unless every topic is asked for (`--all`); what it writes
+  still counts as written, so its topics never show as "nobody writes".
 - An operation that is not possible on a ROS 2 node (live remap, lifecycle of an unmanaged
   node) is refused with a reason.
 
@@ -10988,7 +10991,9 @@ another machine, the name its daemon gives (with security on, Zenoh already lets
 only what its certificate allows; the name itself is what the asker says, and it is
 documented so); and, when given, **on behalf of whom**: `CROM_ACTOR` or
 `crom::audit::set_actor("crom-manager:alice")`, what a console or an assistant sets for the
-person behind it, which travels with the request. A parameter set or a transition asked with
+person behind it, which travels with the request; the command line names it too where it says
+who (`crom::audit::operator()`: the cause of `crom mode set`, `crom blackbox mark`, who made a
+release), or `user@machine` without one. A parameter set or a transition asked with
 `ros2 param set` or `ros2 lifecycle set` from another machine is written by the component
 that made it, as asked through `cromd`. A rewiring asked by another machine is written there
 as "another machine, through Zenoh" (the protocol of `remap` does not carry who asks and was
