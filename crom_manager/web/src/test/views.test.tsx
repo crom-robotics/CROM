@@ -13,14 +13,21 @@
 // limitations under the License.
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Components } from '../Components';
 import type { Live } from '../live';
 import { Overview } from '../Overview';
 import { Topics } from '../Topics';
 import { INFO, node, PS, sample, TOP } from './fixtures';
 
-afterEach(cleanup);
+// The inspector asks the server for the ports: none here.
+beforeEach(() => {
+  vi.stubGlobal('fetch', () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ version: 1, components: [] }) }));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null, graph: null };
 const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP), graph: null };

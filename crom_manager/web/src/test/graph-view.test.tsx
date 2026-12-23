@@ -18,8 +18,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentType, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Graph } from '../graph/Graph';
-import { GRAPH, sample } from './fixtures';
+import { Graph, placeOf } from '../graph/Graph';
+import { box, GRAPH, sample } from './fixtures';
 
 type Props = {
   nodes: { id: string; type: string; data: unknown; position: { x: number; y: number } }[];
@@ -158,5 +158,24 @@ describe('Graph', () => {
     expect((screen.getByTestId('node /talker').firstElementChild as HTMLElement).className).toBe('box component ok');
     expect(screen.getByText(/cromd is not running: only this machine is seen/)).toBeTruthy();
     expect(screen.getByText(/does not reach the router/)).toBeTruthy();
+  });
+});
+
+describe('from a box to its ports', () => {
+  it('a CROM component, here or on another machine, has a place in crom ps; the others none', () => {
+    expect(placeOf(box('/talker'))).toEqual({ where: 'local', node: '/talker' });
+    expect(placeOf(box('/driver [crom@robot-b]', { kind: 'crom' }))).toEqual({ where: 'crom@robot-b', node: '/driver' });
+    expect(placeOf(box('/odd', { kind: 'crom' }))).toBeNull();
+    expect(placeOf(box('/rviz', { kind: 'ros2' }))).toBeNull();
+    expect(placeOf(box('nobody', { kind: 'nobody' }))).toBeNull();
+  });
+
+  it('the details of a component lead to its ports in Components', () => {
+    render(<Graph sample={sample('graph', GRAPH)} theme="light" />);
+    fireEvent.click(screen.getByTestId('node /talker'));
+    const link = within(screen.getByRole('complementary')).getByRole('link', { name: /Its ports/ });
+    expect(link.getAttribute('href')).toBe('#components?select=local%20%2Ftalker');
+    fireEvent.click(screen.getByTestId('node /rviz'));
+    expect(within(screen.getByRole('complementary')).queryByRole('link')).toBeNull();
   });
 });

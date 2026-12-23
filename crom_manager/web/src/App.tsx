@@ -20,6 +20,7 @@ import { Graph } from './graph/Graph';
 import type { Connection, Live } from './live';
 import { useLive } from './live';
 import { Overview } from './Overview';
+import { topOf } from './system';
 import type { Choice } from './theme';
 import { useTheme } from './theme';
 import { Topics } from './Topics';
@@ -41,7 +42,7 @@ const THEME: Record<Choice, string> = {
 export function App() {
   const { choice, theme, cycle } = useTheme();
   const live = useLive();
-  const view = useView();
+  const { view, select } = useView();
   // Paused: what is shown stays as it was; the connection goes on underneath.
   const [frozen, setFrozen] = useState<{ at: number; live: Live } | null>(null);
   const shown = frozen?.live ?? live;
@@ -81,7 +82,7 @@ export function App() {
         )}
         {view === 'overview' && <Overview live={shown} connection={live.connection} />}
         {view === 'graph' && <Graph sample={shown.graph} theme={theme} />}
-        {view === 'components' && <Components sample={shown.ps} />}
+        {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
       </main>
     </div>

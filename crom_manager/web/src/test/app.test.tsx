@@ -96,6 +96,16 @@ describe('App', () => {
     expect(document.querySelectorAll('tbody tr')).toHaveLength(3 + 1);
   });
 
+  it('the address can choose a component: its details open, with its ports', async () => {
+    media(false);
+    vi.stubGlobal('fetch', () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ version: 1, components: [] }) }));
+    window.location.hash = '#components?select=local%20%2Fcontroller';
+    render(<App />);
+    act(() => (FakeSource.last as FakeSource).emit('sample', sample('ps', PS)));
+    expect(screen.getByRole('complementary', { name: 'Details of /controller' })).toBeTruthy();
+    expect(await screen.findByText(/It takes no rules from outside/)).toBeTruthy();
+  });
+
   it('starts in the section of the address', () => {
     media(false);
     window.location.hash = '#topics';

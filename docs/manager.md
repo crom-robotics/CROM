@@ -4,8 +4,9 @@ Crom Manager is the console of CROM in a browser. It is off until you start it, 
 own computer, and is reached only from it.
 
 Today it shows the system of this machine's CROM domain as `crom ps`, `crom top` and
-`crom graph` see it: an overview, the graph, the components and the topics. Rewiring, life
-cycles, parameters, timings and deployments come in the next versions.
+`crom graph` see it (an overview, the graph, the components and the topics), and points
+the ports of running components elsewhere, checked first. Life cycles, parameters, timings
+and deployments come in the next versions.
 
 ## Start, look, stop
 
@@ -48,9 +49,10 @@ and clean up. What the server writes goes to `manager.log`, next to that file.
 
 ## What it shows
 
-The system is looked at only while a page is open. The console runs `crom ps --json` every
-second, and one `crom top --json` and one `crom graph --json` that report every second. It
-shows what they say, and nothing worked out on top of it. Each view says when its look was taken, or why there is
+The system is looked at only while a page is open. Every second, the console takes what
+`crom ps`, `crom top` and `crom graph` say, through `@crom/node` (its calls that wait run in
+a worker thread, so the console never stops meanwhile). It shows what they say, and nothing
+worked out on top of it. Each view says when its look was taken, or why there is
 none (for example, `crom` was not found). A value that is not known is shown as a dash,
 never as zero. **Pause** freezes what is shown, while the connection goes on underneath;
 **Resume** follows the system again.
@@ -72,6 +74,34 @@ CPU did not show. With no page open, it does nothing.
 A `crom` older than the map (without `boxes` in `crom graph --json`) is said so in the Graph
 view; the other views work with it.
 
+## Pointing ports elsewhere
+
+In **Components**, the details of a CROM component (here or on another machine) list its
+ports: what each one reads, writes, serves or asks, where it was declared and where it
+points now. From the graph, the details of a box lead there. A change goes in four steps:
+
+1. **Prepare.** *Point elsewhere* on a port, and the topic it should go to: the topics of
+   the same type are offered; a service or an action takes a name. An input can wait until
+   its new topic has data (two seconds by default), so it is never left without a value.
+2. **Check.** CROM checks it where the component runs, as `crom remap --check` does: the
+   port, the name, the type, a sealed system. Nothing changes. The page says what would
+   change, and who already writes and reads where it would go (an input where nobody
+   writes; an output where somebody writes already).
+3. **Confirm and apply.** *Apply…* asks you to confirm, then CROM does it, all or nothing,
+   between two cycles of the component. CROM checks again: what was fine a moment ago may
+   not be now.
+4. **Verify.** The console looks at the ports again until the port points where it was
+   asked (*Verified*), or says it does not see it yet.
+
+*Reset to declared…* points every port of the component back where it was declared. One
+change at a time on a component; a refusal says why, as CROM says it. ROS 2 nodes are
+shown, not rewired. A change made here lasts while the components run: it is not saved in
+`crom.system.yaml`.
+
+Every change is in the record of who did what (`crom audit`), made by the console on behalf
+of the user who started it: `... for crom-manager:<user>`. A check changes nothing and is
+not there.
+
 ## Light and dark
 
 The console follows the system's theme. The button at the top right cycles through system,
@@ -83,14 +113,24 @@ light and dark, and the browser remembers the choice.
 |---|---|
 | `GET /api/v1/manager` | `{"version": 1, "manager", "instance", "pid", "started_ms", "node", "domain"}`: the server itself (never its token) |
 | `GET /api/v1/system` | `{"version": 1, "watching", "ps", "top", "graph"}`: the last look of each command (or `null`), and whether the system is being looked at |
+| `GET /api/v1/ports` | `{"version": 1, "components": [{"node", "pid", "machine", "ports": [{"kind", "declared", "current", "rosType"}]}]}`: what can be rewired, on every machine |
+| `POST /api/v1/remap/check` | `{"node", "rules": {port: topic}, "when_ready_s"?}` → `{"version": 1, "node", "done": false, "rules": [{"kind", "port", "before", "now"}]}`: what it would do |
+| `POST /api/v1/remap/apply` | the same, with `"timeout_s"?` → `"done": true`: what it did |
+| `POST /api/v1/remap/reset` | `{"node", "timeout_s"?}` → what it did |
 | `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph", "taken_ms", "answer", "error"}`, where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
-Errors are `{"version": 1, "error": "<why>"}`, with the HTTP status.
+`node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a
+POST from the console's own pages (`Origin`), with a session or the token, as
+`application/json` of at most 16 KiB; names of at most 256 characters without spaces, at
+most 32 rules, waits of at most 60 s. Errors are `{"version": 1, "error": "<why>"}`, with
+the HTTP status: 400 a request badly made, 401 no session, 403 another origin, 409 a change
+on that component in progress (or CROM busy), 413 too large, 415 not JSON, 422 refused by
+CROM (no such component or port, another type), 502 CROM could not do it.
 
 ## Packaging
 
-The package is `crom_manager`, and it needs Node 18 or later. It runs the `crom` that ran it
-(`CROM_CLI`), or the one on the `PATH`. The server uses nothing but Node itself. The pages
+The package is `crom_manager`, and it needs Node 18 or later. The server uses Node and
+`@crom/node` and `@crom/types` (package `crom_ts`), nothing from npm. The pages
 are built with React and Vite from `crom_manager/web`
 (`npm ci && npm run build`), and the result, `web/dist`, is kept in the repository: building
 the package never fetches anything. CI checks that `web/dist` is what the lockfile builds.

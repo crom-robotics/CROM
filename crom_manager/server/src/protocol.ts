@@ -59,3 +59,57 @@ export interface ErrorAnswer {
   version: 1;
   error: string;
 }
+
+/** A port of a component that can be rewired: `kind` is in, out, server, client,
+ * action_server or action_client; `declared` names it in a rule. */
+export interface RemotePort {
+  kind: string;
+  declared: string;
+  current: string;
+  rosType: string;
+}
+
+/** A component that can be rewired; `machine:/node` names it from another machine. */
+export interface RemoteComponent {
+  node: string;
+  pid: number;
+  machine: string;
+  ports: RemotePort[];
+}
+
+/** What a rule did, or would do. */
+export interface RemoteChange {
+  kind: string;
+  port: string;
+  before: string;
+  now: string;
+}
+
+/** GET /api/v1/ports. */
+export interface PortsAnswer {
+  version: 1;
+  components: RemoteComponent[];
+}
+
+/** POST /api/v1/remap/check and /apply: `node` as `machine:/node` or `/node`. */
+export interface RemapRequest {
+  node: string;
+  rules: Record<string, string>;
+  /** Inputs switch only once the new topic has data, within this. */
+  when_ready_s?: number;
+  timeout_s?: number;
+}
+
+/** POST /api/v1/remap/reset. */
+export interface ResetRequest {
+  node: string;
+  timeout_s?: number;
+}
+
+/** What was done (`done`), or would be done (a check). */
+export interface RemapResult {
+  version: 1;
+  node: string;
+  done: boolean;
+  rules: RemoteChange[];
+}

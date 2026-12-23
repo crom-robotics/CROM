@@ -17,7 +17,24 @@
 import { useEffect, useState } from 'react';
 import type { ManagerInfo, Sample } from '../../server/src/protocol';
 
-export type { CycleStatus, GraphAnswer, ManagerInfo, MapBox, MapLink, PsAnswer, PsNode, Sample, SilentMachine, TopAnswer, TopTopic } from '../../server/src/protocol';
+export type {
+  CycleStatus,
+  GraphAnswer,
+  ManagerInfo,
+  MapBox,
+  MapLink,
+  PortsAnswer,
+  PsAnswer,
+  PsNode,
+  RemapResult,
+  RemoteChange,
+  RemoteComponent,
+  RemotePort,
+  Sample,
+  SilentMachine,
+  TopAnswer,
+  TopTopic,
+} from '../../server/src/protocol';
 
 /** connecting: not yet; live: events arrive; lost: the server is gone or stopped answering. */
 export type Connection = 'connecting' | 'live' | 'lost';

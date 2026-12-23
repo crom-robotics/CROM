@@ -18,8 +18,9 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import assert = require('node:assert/strict');
-import type { Runner } from '../server/src/watch';
+import type { Rewirer } from '../server/src/rewire';
+import type { GraphAnswer, PsAnswer, TopAnswer } from '../server/src/protocol';
+import type { Source, SourceWatch } from '../server/src/watch';
 
 /** A directory of the test's own, removed at the end. */
 export function scratch(name: string): { dir: string; done: () => void } {
@@ -75,19 +76,33 @@ export function events(port: number, cookie: string, until: string): Promise<{ s
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export const PS = '{"version":1,"daemon":true,"nodes":[],"silent":[]}';
-export const TOP = '{"version":1,"daemon":true,"topics":[],"machines":[],"silent":[]}';
-export const GRAPH = '{"version":1,"daemon":true,"connections":[],"boxes":[],"links":[],"unreached":null,"silent":[]}';
+export const PS = { version: 1, daemon: true, nodes: [], silent: [] };
+export const TOP = { version: 1, daemon: true, topics: [], machines: [], silent: [] };
+export const GRAPH = { version: 1, daemon: true, connections: [], boxes: [], links: [], unreached: null, silent: [] };
 
-/** A runner the test drives: what `ps` answers, and the `top` streams it started. */
-export class FakeRunner implements Runner {
-  ps: () => Promise<string> = async () => PS;
+/** A promise the test settles when it wants. */
+export function later<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve: (v: T) => void = () => undefined;
+  let reject: (e: unknown) => void = () => undefined;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  return { promise, resolve, reject };
+}
+
+/** A source the test drives: what ps, the looks and the watches answer, and how often. */
+export class FakeSource {
+  ps: () => Promise<unknown> = async () => PS;
+  look: () => Promise<unknown> = async () => TOP;
+  graph: (all: boolean) => Promise<unknown> = async () => GRAPH;
+  watchFails: string | null = null;
   psCalls = 0;
   psBusy = 0;
   psMostBusy = 0;
-  streams: { args: string[]; at: number; line: (t: string) => void; ended: (w: string) => void; stopped: boolean }[] = [];
-  async once(args: string[]): Promise<string> {
-    assert.deepEqual(args, ['ps', '--json']);
+  watches = 0;
+  closed = 0;
+  async psOf(): Promise<unknown> {
     this.psCalls++;
     this.psBusy++;
     this.psMostBusy = Math.max(this.psMostBusy, this.psBusy);
@@ -97,23 +112,44 @@ export class FakeRunner implements Runner {
       this.psBusy--;
     }
   }
-  stream(args: string[], line: (t: string) => void, ended: (w: string) => void) {
-    const st = { args, at: Date.now(), line, ended, stopped: false };
-    this.streams.push(st);
-    return { stop: () => void (st.stopped = true) };
-  }
-  /** The last stream started of a command. */
-  of(command: string) {
-    return this.streams.filter((x) => x.args[0] === command).pop() as FakeRunner['streams'][number];
-  }
-  get top() {
-    return this.of('top');
-  }
-  get graph() {
-    return this.of('graph');
+  asSource(): Source {
+    return {
+      ps: () => this.psOf() as Promise<PsAnswer>,
+      watch: async (): Promise<SourceWatch> => {
+        if (this.watchFails) throw new Error(this.watchFails);
+        this.watches++;
+        return {
+          look: () => this.look() as Promise<TopAnswer>,
+          graph: (all) => this.graph(all) as Promise<GraphAnswer>,
+          close: async () => void this.closed++,
+        };
+      },
+    };
   }
 }
 
+/** A rewirer the test drives: what each call answers, and what it was asked. */
+export class FakeRewirer implements Rewirer {
+  asked: string[] = [];
+  answer: (op: string, node: string, rules?: Record<string, string>) => Promise<unknown> = async (op, node, rules) =>
+    Object.entries(rules ?? { '/a': '/a' }).map(([port, topic]) => ({ kind: 'in', port, before: port, now: op === 'reset' ? port : topic }));
+  ports = async () => {
+    this.asked.push('ports');
+    return [{ node: '/listener', pid: 7, machine: 'here', ports: [{ kind: 'in', declared: '/a', current: '/a', rosType: 'std_msgs/msg/String' }] }];
+  };
+  check = async (node: string, rules: Record<string, string>, whenReady?: number) => {
+    this.asked.push(`check ${node} ${JSON.stringify(rules)} ${whenReady}`);
+    return this.answer('check', node, rules) as never;
+  };
+  remap = async (node: string, rules: Record<string, string>, whenReady?: number, timeout?: number) => {
+    this.asked.push(`remap ${node} ${JSON.stringify(rules)} ${whenReady} ${timeout}`);
+    return this.answer('remap', node, rules) as never;
+  };
+  reset = async (node: string, timeout?: number) => {
+    this.asked.push(`reset ${node} ${timeout}`);
+    return this.answer('reset', node) as never;
+  };
+}
 
 /** An event stream kept open: what has arrived so far, until it is closed. */
 export function openEvents(port: number, cookie: string): Promise<{ text: () => string; pause: () => void; close: () => void }> {

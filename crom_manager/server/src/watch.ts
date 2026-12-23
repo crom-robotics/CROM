@@ -12,86 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// What the system looks like, as `crom ps --json`, `crom top --json` and `crom graph --json`
-// say it (D-120: the answers of the commands are the contract), only while a page looks.
+// What the system looks like, as `crom ps`, `top` and `graph` say it (D-120: their answers
+// are the contract), through @crom/node, only while a page looks.
 
-import * as child from 'node:child_process';
-import type { Answer, Command, Sample } from './protocol';
+import type { Answer, Command, GraphAnswer, PsAnswer, Sample, TopAnswer } from './protocol';
 
 export type { Command, Sample } from './protocol';
 
-/** How the commands are run: `crom` itself, or what a test gives. */
-export interface Runner {
-  /** Runs `crom <args>` and gives what it printed; rejects with the reason. */
-  once(args: string[], timeoutMs: number): Promise<string>;
-  /** Runs `crom <args>` and gives each line it prints, until it ends or is stopped. */
-  stream(args: string[], line: (text: string) => void, ended: (why: string) => void): { stop(): void };
+/** A watch of the system, look after look: one for top, one for the map. */
+export interface SourceWatch {
+  look(): Promise<TopAnswer>;
+  graph(all: boolean): Promise<GraphAnswer>;
+  close(): Promise<void>;
 }
 
-/** The longest answer taken: more is a broken command, not a system. */
-export const MOST_BYTES = 16 * 1024 * 1024;
-
-function reason(e: Error & { code?: string | number; killed?: boolean; stderr?: string }, program: string): string {
-  if (e.code === 'ENOENT') return `${program} was not found (CROM_CLI, or crom on the PATH)`;
-  if (e.killed) return `${program} did not answer in time`;
-  const said = (e.stderr ?? '').trim().split('\n').pop();
-  return said ? said : e.message;
+/** Where the answers come from: @crom/node, or what a test gives. */
+export interface Source {
+  ps(): Promise<PsAnswer>;
+  watch(): Promise<SourceWatch>;
 }
 
-/** The real one: the `crom` that ran this extension (CROM_CLI), or the one on the PATH. */
-export function cromRunner(env: Record<string, string | undefined> = process.env): Runner {
-  const program = env['CROM_CLI'] || 'crom';
+/** The real one: @crom/node, whose calls that wait go to its worker (D-149). */
+export function cromSource(): Source {
+  const crom = require('@crom/node') as typeof import('@crom/node');
   return {
-    once(args, timeoutMs) {
-      return new Promise((resolve, reject) => {
-        child.execFile(program, args, { timeout: timeoutMs, maxBuffer: MOST_BYTES, env, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
-          if (error) reject(new Error(reason(Object.assign(error, { stderr }), program)));
-          else resolve(stdout);
-        });
-      });
-    },
-    stream(args, line, ended) {
-      const p = child.spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
-      let buffered = '';
-      let stderr = '';
-      let over = false;
-      const decoder = new TextDecoder();
-      p.stdout?.on('data', (chunk: Uint8Array) => {
-        buffered += decoder.decode(chunk);
-        if (buffered.length > MOST_BYTES) {
-          over = true;
-          p.kill('SIGKILL');
-          return;
-        }
-        let at: number;
-        while ((at = buffered.indexOf('\n')) >= 0) {
-          const text = buffered.slice(0, at);
-          buffered = buffered.slice(at + 1);
-          if (text.trim()) line(text);
-        }
-      });
-      p.stderr?.on('data', (chunk: Uint8Array) => {
-        stderr = (stderr + decoder.decode(chunk)).slice(-4096);
-      });
-      let done = false;
-      const finish = (why: string) => {
-        if (done) return;
-        done = true;
-        ended(why);
-      };
-      p.on('error', (e) => finish(reason(e as Error & { code?: string }, program)));
-      p.on('exit', (code, signal) => {
-        if (over) return finish(`${program} ${args[0]} gave a line longer than ${MOST_BYTES} bytes`);
-        const said = stderr.trim().split('\n').pop();
-        finish(said || `${program} ${args[0]} ended (${signal ?? `exit ${code}`})`);
-      });
-      return {
-        stop() {
-          done = true;
-          p.kill('SIGTERM');
-        },
-      };
-    },
+    ps: () => crom.systemViewAsync('ps'),
+    watch: () => crom.systemWatchAsync(),
   };
 }
 
@@ -102,21 +48,14 @@ const LISTS: Record<Command, string[]> = {
   graph: ['connections', 'boxes', 'links', 'silent'],
 };
 
-/** The answer in a line of `crom <command> --json`, or why it is not one this console reads. */
-export function parse(command: Command, text: string): { answer: Answer | null; error: string | null } {
-  let v: unknown;
-  try {
-    v = JSON.parse(text);
-  } catch {
-    return { answer: null, error: `crom ${command} did not answer JSON` };
-  }
-  const o = v as Record<string, unknown> | null;
+/** The answer, or why it is not one this console reads. */
+export function accept(command: Command, value: unknown): { answer: Answer | null; error: string | null } {
+  const o = value as Record<string, unknown> | null;
   if (typeof o !== 'object' || o === null || typeof o['version'] !== 'number') {
     return { answer: null, error: `crom ${command} gave something that is not an answer` };
   }
   if (o['version'] !== 1) return { answer: null, error: `crom ${command} answers in version ${o['version']}; this console reads version 1` };
-  const lists = LISTS[command];
-  const missing = lists.find((k) => !Array.isArray(o[k]));
+  const missing = LISTS[command].find((k) => !Array.isArray(o[k]));
   if (missing) {
     // An older crom: its graph had only the connections, not the map.
     const older = command === 'graph' && Array.isArray(o['connections']) ? ': this crom is older than the map (D-149)' : '';
@@ -126,41 +65,31 @@ export function parse(command: Command, text: string): { answer: Answer | null; 
 }
 
 export interface WatchOptions {
-  /** Time between two looks of `ps`, and the period of `top`. */
+  /** Time between two looks of each. */
   periodMs?: number;
-  /** The longest a look of `ps` may take. */
-  timeoutMs?: number;
-  /** The longest wait before `top` is started again after it ended. */
-  mostBackoffMs?: number;
 }
 
-/** The commands that report every period by themselves, kept running while looking. */
-export const STREAMS: Command[] = ['top', 'graph'];
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Looks at the system while started: `ps` every period (one at a time, never piling up), and
- * one `top` and one `graph` that report every period, each started again (waiting longer each
- * time) if it ends.
+ * Looks at the system while started: ps, top and the map every period, each one look at a
+ * time (never piling up), each failing on its own. Its watches are made when it starts and
+ * closed when it stops: nothing is asked of the system while nobody looks.
  */
 export class Watcher {
   private readonly latest = new Map<Command, Sample>();
   private running = false;
-  private psTimer: { unref(): void } | null = null;
-  private readonly streams = new Map<Command, { stop(): void }>();
-  private readonly restarts = new Map<Command, { unref(): void }>();
-  private readonly failures = new Map<Command, number>();
+  private generation = 0;
+  private readonly timers = new Set<{ unref(): void }>();
+  private watches: SourceWatch[] = [];
   private readonly periodMs: number;
-  private readonly timeoutMs: number;
-  private readonly mostBackoffMs: number;
 
   constructor(
-    private readonly runner: Runner,
+    private readonly source: Source,
     private readonly sampled: (s: Sample) => void,
     options: WatchOptions = {},
   ) {
     this.periodMs = options.periodMs ?? 1000;
-    this.timeoutMs = options.timeoutMs ?? 5000;
-    this.mostBackoffMs = options.mostBackoffMs ?? 10000;
   }
 
   get watching(): boolean {
@@ -175,19 +104,20 @@ export class Watcher {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.failures.clear();
-    void this.lookPs();
-    for (const command of STREAMS) this.startStream(command);
+    const generation = ++this.generation;
+    this.loop(generation, 'ps', () => this.source.ps());
+    void this.withWatch(generation, 'top', (w) => w.look());
+    void this.withWatch(generation, 'graph', (w) => w.graph(false));
   }
 
   stop(): void {
     this.running = false;
-    if (this.psTimer) clearTimeout(this.psTimer);
-    this.psTimer = null;
-    for (const t of this.restarts.values()) clearTimeout(t);
-    this.restarts.clear();
-    for (const s of this.streams.values()) s.stop();
-    this.streams.clear();
+    this.generation++;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    const closing = this.watches;
+    this.watches = [];
+    for (const w of closing) void w.close().catch(() => undefined);
   }
 
   private emit(command: Command, answer: Answer | null, error: string | null) {
@@ -196,43 +126,48 @@ export class Watcher {
     this.sampled(s);
   }
 
-  private async lookPs(): Promise<void> {
-    let got: { answer: Answer | null; error: string | null };
+  // A watch of its own for top or the map; until it can be made, the reason, and again.
+  private async withWatch(generation: number, command: Command, look: (w: SourceWatch) => Promise<unknown>): Promise<void> {
+    let watch: SourceWatch;
     try {
-      got = parse('ps', await this.runner.once(['ps', '--json'], this.timeoutMs));
+      watch = await this.source.watch();
     } catch (e) {
-      got = { answer: null, error: (e as Error).message };
+      if (generation !== this.generation) return;
+      this.emit(command, null, why(e));
+      this.later(generation, () => void this.withWatch(generation, command, look));
+      return;
     }
-    if (!this.running) return;
-    this.emit('ps', got.answer, got.error);
-    this.psTimer = setTimeout(() => void this.lookPs(), this.periodMs);
+    if (generation !== this.generation) {
+      void watch.close().catch(() => undefined);
+      return;
+    }
+    this.watches.push(watch);
+    // The first look is the picture the next compares with: wait a period first.
+    this.later(generation, () => this.loop(generation, command, () => look(watch)));
   }
 
-  private startStream(command: Command): void {
-    const period = String(this.periodMs / 1000);
-    const stream = this.runner.stream(
-      [command, '--json', '--period', period],
-      (text) => {
-        const got = parse(command, text);
-        if (got.answer) this.failures.set(command, 0);
+  // One look every period, the next once this one is over.
+  private loop(generation: number, command: Command, look: () => Promise<unknown>): void {
+    look().then(
+      (value) => {
+        if (generation !== this.generation) return;
+        const got = accept(command, value);
         this.emit(command, got.answer, got.error);
       },
-      (why) => {
-        if (!this.running) return;
-        this.streams.delete(command);
-        this.emit(command, null, why);
-        const failures = this.failures.get(command) ?? 0;
-        this.failures.set(command, failures + 1);
-        const wait = Math.min(this.mostBackoffMs, this.periodMs * 2 ** failures);
-        this.restarts.set(
-          command,
-          setTimeout(() => {
-            this.restarts.delete(command);
-            if (this.running) this.startStream(command);
-          }, wait),
-        );
+      (e) => {
+        if (generation !== this.generation) return;
+        this.emit(command, null, why(e));
       },
-    );
-    this.streams.set(command, stream);
+    ).finally(() => {
+      if (generation === this.generation) this.later(generation, () => this.loop(generation, command, look));
+    });
+  }
+
+  private later(generation: number, f: () => void): void {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      if (generation === this.generation) f();
+    }, this.periodMs);
+    this.timers.add(t);
   }
 }

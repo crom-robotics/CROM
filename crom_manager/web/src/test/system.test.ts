@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { matches } from '../Components';
 import { parseInfo, parseSample } from '../live';
 import { attention, counts, placeOf, psOf, stateOf, stateTone, topicCounts, topOf } from '../system';
-import { viewOf } from '../view';
+import { componentsLink, selectOf, viewOf } from '../view';
 import { INFO, node, PS, sample, TOP, topic } from './fixtures';
 
 describe('what crom says, in words', () => {
@@ -87,6 +87,11 @@ describe('what crom says, in words', () => {
     expect(viewOf('')).toBe('overview');
     expect(viewOf('#graph')).toBe('graph');
     expect(viewOf('#trace')).toBe('overview');
+    expect(viewOf('#components?select=x')).toBe('components');
+    expect(selectOf('#components?select=local%20%2Fplanner')).toBe('local /planner');
+    expect(selectOf('#components')).toBeNull();
+    expect(selectOf('#components?other=1')).toBeNull();
+    expect(componentsLink('crom@robot-b', '/driver')).toBe('#components?select=crom%40robot-b%20%2Fdriver');
   });
 });
 

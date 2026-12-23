@@ -15,7 +15,8 @@
 // Components: every CROM component and ROS 2 node crom ps sees, and one of them in detail.
 
 import { useState } from 'react';
-import type { CycleStatus, PsNode, Sample } from './live';
+import type { CycleStatus, PsNode, Sample, TopAnswer } from './live';
+import { Ports } from './Ports';
 import { Known, Source, State } from './parts';
 import { Place, placeOf, psOf, stateOf } from './system';
 import { hz, seconds } from './units';
@@ -29,7 +30,7 @@ export function matches(n: PsNode, text: string, place: Place | 'all'): boolean 
 
 const rate = (c: CycleStatus) => (c.period > 0 ? hz(1 / c.period) : null);
 
-function Inspector({ node }: { node: PsNode }) {
+function Inspector({ node, top }: { node: PsNode; top: TopAnswer | null }) {
   const c = node.cycle;
   return (
     <aside className="card inspector" aria-label={`Details of ${node.node}`}>
@@ -77,14 +78,16 @@ function Inspector({ node }: { node: PsNode }) {
           <dd><Known value={c.cause} /></dd>
         </dl>
       )}
+      <h3>Ports</h3>
+      <Ports node={node} top={top} />
     </aside>
   );
 }
 
-export function Components({ sample }: { sample: Sample | null }) {
+export function Components({ sample, top = null, initial = null }: { sample: Sample | null; top?: TopAnswer | null; initial?: string | null }) {
   const [text, setText] = useState('');
   const [place, setPlace] = useState<Place | 'all'>('all');
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(initial);
   const ps = psOf(sample);
   const nodes = (ps?.nodes ?? []).filter((n) => matches(n, text, place)).sort((a, b) => a.node.localeCompare(b.node) || a.where.localeCompare(b.where));
   const key = (n: PsNode) => `${n.where} ${n.node}`;
@@ -150,7 +153,7 @@ export function Components({ sample }: { sample: Sample | null }) {
           </table>
           {ps === null ? <p className="unknown">Not known yet.</p> : nodes.length === 0 && <p>None {text || place !== 'all' ? 'matches' : 'is running'}.</p>}
         </div>
-        {selected && <Inspector node={selected} />}
+        {selected && <Inspector node={selected} top={top} />}
       </div>
     </section>
   );

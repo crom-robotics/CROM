@@ -22,12 +22,18 @@ import { cookie, cookieName, hostAllowed, originAllowed, same, secret, Sessions 
 import { removeState, State, writeState } from './state';
 import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
-import { cromRunner, Runner, WatchOptions, Watcher } from './watch';
+import { answers, BadRequest, cromRewirer, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
+import { cromSource, Source, WatchOptions, Watcher } from './watch';
 
 /** The browsers kept informed at once; one more is refused. */
 export const MOST_CLIENTS = 16;
 /** A comment on the events every so often, so that a dead connection is noticed. */
 export const HEARTBEAT_MS = 15000;
+/** The requests that change the system: POST only, from the pages, with a session. */
+export const CHANGES = ['/api/v1/remap/check', '/api/v1/remap/apply', '/api/v1/remap/reset'];
+
+/** The largest body of a request a page sends (a remap is a few hundred bytes). */
+export const MOST_BODY_BYTES = 16 * 1024;
 /** A page this far behind in reading misses looks (each one is whole: the next replaces it). */
 export const MOST_BEHIND_BYTES = 1024 * 1024;
 
@@ -71,8 +77,9 @@ export interface Options extends Where {
   /** The pages as Vite builds them: index.html, assets/, and what public/ has. */
   webRoot: string;
   env?: Record<string, string | undefined>;
-  /** How the system is looked at (`crom` by default). */
-  runner?: Runner;
+  /** How the system is looked at and rewired (@crom/node by default). */
+  source?: Source;
+  rewirer?: Rewirer;
   watch?: WatchOptions;
 }
 
@@ -126,6 +133,8 @@ export class Manager {
   private heartbeat: { unref(): void } | null = null;
   private stateWritten = false;
   private readonly watcher: Watcher;
+  private readonly rewirer: Rewirer;
+  readonly operations = new Operations();
   /** Looks not sent to a page that was behind in reading. */
   dropped = 0;
   port = 0;
@@ -134,7 +143,8 @@ export class Manager {
     this.server = http.createServer((req, res) => this.handle(req, res));
     // A failing connection is the client's: it never takes the server down.
     this.server.on('error', (e) => console.error(`crom manager: ${e.message}`));
-    this.watcher = new Watcher(options.runner ?? cromRunner(options.env ?? process.env), (sample) => this.broadcast(sample), options.watch);
+    this.watcher = new Watcher(options.source ?? cromSource(), (sample) => this.broadcast(sample), options.watch);
+    this.rewirer = options.rewirer ?? cromRewirer();
   }
 
   /** Listens and writes its state: from then on `status` finds it. */
@@ -227,10 +237,16 @@ export class Manager {
     }
     const method = req.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
-      req.resume();
       if (!originAllowed(req.headers['origin'] as string | undefined, this.port)) {
+        req.resume();
         return this.refuse(res, 403, 'a change is only taken from the pages of Crom Manager', api);
       }
+      if (!this.authorized(req)) {
+        req.resume();
+        return this.refuse(res, 401, 'open the address that crom manager start (or status) gives', api);
+      }
+      if (method === 'POST' && CHANGES.includes(url.pathname)) return void this.change(req, res, url.pathname);
+      req.resume();
       return this.refuse(res, 405, `${method} ${url.pathname}: not a request of Crom Manager`, api);
     }
     // The token opens a session, and the address is given again without it.
@@ -260,7 +276,66 @@ export class Manager {
     if (url.pathname === '/api/v1/manager') return this.json(res, 200, this.info());
     if (url.pathname === '/api/v1/events') return this.events(req, res);
     if (url.pathname === '/api/v1/system') return this.json(res, 200, this.system());
+    if (url.pathname === '/api/v1/ports') return void this.ports(res);
     return this.refuse(res, 404, `${url.pathname}: not found`, api);
+  }
+
+  // The components that can be rewired, and their ports, of every machine.
+  private async ports(res: http.ServerResponse): Promise<void> {
+    try {
+      this.json(res, 200, answers.ports(await this.rewirer.ports()));
+    } catch (e) {
+      this.json(res, httpStatus(e), { version: 1, error: (e as Error).message });
+    }
+  }
+
+  // The body of a request, as JSON: at most MOST_BODY_BYTES.
+  private body(req: http.IncomingMessage): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      let over = false;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > MOST_BODY_BYTES) over = true;
+        else chunks.push(c);
+      });
+      req.on('end', () => {
+        if (over) return reject(Object.assign(new BadRequest(`a request of more than ${MOST_BODY_BYTES} bytes`), { tooLarge: true }));
+        try {
+          resolve(JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))));
+        } catch {
+          reject(new BadRequest('the body is not JSON'));
+        }
+      });
+      req.on('error', (e) => reject(e));
+    });
+  }
+
+  // A check, a remap or a reset: the request checked as data, then CROM checks and does it.
+  private async change(req: http.IncomingMessage, res: http.ServerResponse, route: string): Promise<void> {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+      req.resume();
+      return this.json(res, 415, { version: 1, error: 'a change is sent as application/json' });
+    }
+    try {
+      const body = await this.body(req);
+      if (route === '/api/v1/remap/check') {
+        const r = remapRequest(body);
+        return this.json(res, 200, answers.result(r.node, false, await this.rewirer.check(r.node, r.rules, r.when_ready_s)));
+      }
+      if (route === '/api/v1/remap/apply') {
+        const r = remapRequest(body);
+        const done = await this.operations.run(r.node, () => this.rewirer.remap(r.node, r.rules, r.when_ready_s, r.timeout_s));
+        return this.json(res, 200, answers.result(r.node, true, done));
+      }
+      const r = resetRequest(body);
+      const done = await this.operations.run(r.node, () => this.rewirer.reset(r.node, r.timeout_s));
+      return this.json(res, 200, answers.result(r.node, true, done));
+    } catch (e) {
+      const status = (e as { tooLarge?: boolean }).tooLarge ? 413 : (e as { busyOperation?: boolean }).busyOperation ? 409 : httpStatus(e);
+      return this.json(res, status, { version: 1, error: (e as Error).message });
+    }
   }
 
   // A session of a page, or the token itself as a bearer (programs: `status`, later MCP).

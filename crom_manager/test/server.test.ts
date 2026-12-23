@@ -19,7 +19,7 @@ import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { listen, Manager, MOST_CLIENTS, staticFile, version } from '../server/src/server';
 import { readState } from '../server/src/state';
-import { events, FakeRunner, GRAPH, openEvents, PS, request, scratch, sleep, TOP, until } from './helpers';
+import { events, FakeRewirer, FakeSource, later, openEvents, PS, request, scratch, sleep, until } from './helpers';
 
 const s = scratch('server');
 after(s.done);
@@ -35,11 +35,28 @@ fs.writeFileSync(path.join(web, 'icon.png'), 'png');
 fs.writeFileSync(path.join(web, 'blob.bin'), 'bin');
 fs.writeFileSync(path.join(s.dir, 'secret.txt'), 'TOP-SECRET-CONTENT');
 
-// Never the real crom: a runner the test drives.
-async function manager(name: string, env: Record<string, string> = {}, runner = new FakeRunner(), periodMs = 20): Promise<Manager> {
+// Never the real crom: a source and a rewirer the test drives.
+async function manager(
+  name: string,
+  env: Record<string, string> = {},
+  source = new FakeSource(),
+  periodMs = 20,
+  rewirer = new FakeRewirer(),
+): Promise<Manager> {
   const dir = path.join(s.dir, name);
   fs.mkdirSync(dir);
-  const m = new Manager({ instance: ID, host: '127.0.0.1', port: 0, strict: true, dir, webRoot: web, env, runner, watch: { periodMs } });
+  const m = new Manager({
+    instance: ID,
+    host: '127.0.0.1',
+    port: 0,
+    strict: true,
+    dir,
+    webRoot: web,
+    env,
+    source: source.asSource(),
+    rewirer,
+    watch: { periodMs },
+  });
   await m.start();
   return m;
 }
@@ -157,7 +174,7 @@ test('another name for the server (DNS rebinding) is refused, even with a sessio
   }
 });
 
-test('a change comes only from its own pages, and there is none yet', async () => {
+test('a change comes only from its own pages, with a session; nothing else is one', async () => {
   const m = await manager('change');
   try {
     const c = await login(m);
@@ -168,6 +185,135 @@ test('a change comes only from its own pages, and there is none yet', async () =
     const own = await request(m.port, '/api/v1/manager', { Cookie: c, Origin: `http://127.0.0.1:${m.port}` }, 'POST', '{}');
     assert.equal(own.status, 405);
     assert.equal(JSON.parse(own.body).error, 'POST /api/v1/manager: not a request of Crom Manager');
+    // From its pages, but without a session: refused before anything is read.
+    const origin = { Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json' };
+    const nobody = await request(m.port, '/api/v1/remap/check', origin, 'POST', '{"node":"/x","rules":{"/a":"/b"}}');
+    assert.equal(nobody.status, 401);
+    assert.equal((await request(m.port, '/api/v1/ports')).status, 401);
+  } finally {
+    await m.close();
+  }
+});
+
+// A POST of a page of this server: its session, its Origin, JSON.
+async function post(m: Manager, c: string, route: string, body: unknown, extra: Record<string, string> = {}) {
+  const headers = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json', ...extra };
+  const a = await request(m.port, route, headers, 'POST', typeof body === 'string' ? body : JSON.stringify(body));
+  return { status: a.status, value: JSON.parse(a.body) as Record<string, unknown> };
+}
+
+test('rewiring from the pages: ports, check, apply and reset, as CROM answers them', async () => {
+  const w = new FakeRewirer();
+  const m = await manager('rewire', {}, new FakeSource(), 20, w);
+  try {
+    const c = await login(m);
+    const ports = JSON.parse((await request(m.port, '/api/v1/ports', { Cookie: c })).body);
+    assert.equal(ports.version, 1);
+    assert.equal(ports.components[0].ports[0].declared, '/a');
+    const checked = await post(m, c, '/api/v1/remap/check', { node: 'here:/listener', rules: { '/a': '/b' }, when_ready_s: 1.5 });
+    assert.deepEqual(checked, {
+      status: 200,
+      value: { version: 1, node: 'here:/listener', done: false, rules: [{ kind: 'in', port: '/a', before: '/a', now: '/b' }] },
+    });
+    const applied = await post(m, c, '/api/v1/remap/apply', { node: '/listener', rules: { '/a': '/b' }, timeout_s: 2 });
+    assert.equal(applied.value['done'], true);
+    const reset = await post(m, c, '/api/v1/remap/reset', { node: '/listener' });
+    assert.deepEqual((reset.value['rules'] as { now: string }[])[0]?.now, '/a');
+    assert.deepEqual(w.asked, [
+      'ports',
+      'check here:/listener {"/a":"/b"} 1.5',
+      'remap /listener {"/a":"/b"} undefined 2',
+      'reset /listener undefined',
+    ]);
+  } finally {
+    await m.close();
+  }
+});
+
+test('what a page sends is checked as data before CROM is asked anything', async () => {
+  const w = new FakeRewirer();
+  const m = await manager('badly', {}, new FakeSource(), 20, w);
+  try {
+    const c = await login(m);
+    const route = '/api/v1/remap/apply';
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`/p${i}`, '/t']));
+    for (const [body, part] of [
+      ['not json', 'the body is not JSON'],
+      ['[1]', 'a JSON object is expected'],
+      [{ rules: { '/a': '/b' } }, 'node: a name is expected'],
+      [{ node: '', rules: { '/a': '/b' } }, 'node: a name is expected'],
+      [{ node: 'x'.repeat(257), rules: { '/a': '/b' } }, 'longer than 256 characters'],
+      [{ node: '/a b', rules: { '/a': '/b' } }, "node: '/a b' has a space or a control character"],
+      [{ node: '/a\u0001', rules: { '/a': '/b' } }, 'a control character'],
+      [{ node: '/l', rules: {} }, 'rules: at least one'],
+      [{ node: '/l', rules: [] }, 'a JSON object is expected'],
+      [{ node: '/l', rules: many }, 'rules: at most 32'],
+      [{ node: '/l', rules: { '/a': 7 } }, 'the topic of /a: a name is expected'],
+      [{ node: '/l', rules: { '/a': '/b' }, when_ready_s: 0 }, 'when_ready_s: a number of seconds'],
+      [{ node: '/l', rules: { '/a': '/b' }, timeout_s: 61 }, 'timeout_s: a number of seconds'],
+      [{ node: '/l', rules: { '/a': '/b' }, timeout_s: '2' }, 'timeout_s: a number of seconds'],
+    ] as [unknown, string][]) {
+      const a = await post(m, c, route, body);
+      assert.equal(a.status, 400, JSON.stringify(body));
+      assert.match(a.value['error'] as string, new RegExp(part.replace(/[()[\]]/g, '.')), JSON.stringify(body));
+    }
+    const reset = await post(m, c, '/api/v1/remap/reset', { node: 7 });
+    assert.equal(reset.status, 400);
+    const type = await post(m, c, route, { node: '/l', rules: { '/a': '/b' } }, { 'Content-Type': 'text/plain' });
+    assert.equal(type.status, 415);
+    const big = await post(m, c, route, { node: '/l', rules: { '/a': '/b' }, pad: 'x'.repeat(17 * 1024) });
+    assert.equal(big.status, 413);
+    assert.deepEqual(w.asked, [], 'CROM was asked nothing');
+  } finally {
+    await m.close();
+  }
+});
+
+test('what CROM refuses is said with its reason, each kind with its status', async () => {
+  const w = new FakeRewirer();
+  const m = await manager('refused', {}, new FakeSource(), 20, w);
+  try {
+    const c = await login(m);
+    for (const [status, http] of [[1, 400], [2, 422], [4, 422], [5, 422], [12, 409], [14, 409], [9, 502]]) {
+      w.answer = async () => {
+        throw Object.assign(new Error(`refused with ${status}`), { status });
+      };
+      const a = await post(m, c, '/api/v1/remap/check', { node: '/l', rules: { '/a': '/b' } });
+      assert.deepEqual(a, { status: http, value: { version: 1, error: `refused with ${status}` } }, String(status));
+    }
+    w.answer = async () => {
+      throw new Error('broken');
+    };
+    assert.equal((await post(m, c, '/api/v1/remap/reset', { node: '/l' })).status, 500);
+    w.ports = async () => {
+      throw Object.assign(new Error('no cromd'), { status: 9 });
+    };
+    const ports = await request(m.port, '/api/v1/ports', { Cookie: c });
+    assert.deepEqual([ports.status, JSON.parse(ports.body)], [502, { version: 1, error: 'no cromd' }]);
+  } finally {
+    await m.close();
+  }
+});
+
+test('one change at a time on a component, named with its machine or not; others go on', async () => {
+  const w = new FakeRewirer();
+  const pending = later<unknown>();
+  w.answer = async (op, node) => (node.endsWith('/slow') && op !== 'check' ? pending.promise : []);
+  const m = await manager('busy', {}, new FakeSource(), 20, w);
+  try {
+    const c = await login(m);
+    const first = post(m, c, '/api/v1/remap/apply', { node: '/slow', rules: { '/a': '/b' } });
+    await until('the first one asked', () => w.asked.length === 1);
+    assert.equal(m.operations.inProgress, 1);
+    const again = await post(m, c, '/api/v1/remap/reset', { node: 'robot:/slow' });
+    assert.deepEqual(again, { status: 409, value: { version: 1, error: 'an operation on /slow is in progress: wait for it' } });
+    // A check changes nothing: it goes on; another component too.
+    assert.equal((await post(m, c, '/api/v1/remap/check', { node: '/slow', rules: { '/a': '/c' } })).status, 200);
+    assert.equal((await post(m, c, '/api/v1/remap/apply', { node: '/other', rules: { '/a': '/c' } })).status, 200);
+    pending.resolve([{ kind: 'in', port: '/a', before: '/a', now: '/b' }]);
+    assert.equal((await first).status, 200);
+    assert.equal(m.operations.inProgress, 0);
+    assert.equal((await post(m, c, '/api/v1/remap/reset', { node: '/slow' })).status, 200, 'free again');
   } finally {
     await m.close();
   }
@@ -264,8 +410,8 @@ test('the version: from version.json beside the server, or unknown', () => {
 });
 
 test('the system is looked at only while a page listens; a new page gets what is known at once', async () => {
-  const r = new FakeRunner();
-  const m = await manager('watch', {}, r, 1000);
+  const r = new FakeSource();
+  const m = await manager('watch', {}, r, 50);
   try {
     const c = await login(m);
     const idle = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
@@ -274,9 +420,7 @@ test('the system is looked at only while a page listens; a new page gets what is
     const page = await openEvents(m.port, c);
     await until('a look of ps', () => page.text().includes('"command":"ps"'));
     assert.equal(m.watching, true);
-    r.top.line(TOP);
     await until('a look of top', () => page.text().includes('"command":"top"'));
-    r.graph.line(GRAPH);
     await until('a look of graph', () => page.text().includes('"command":"graph"'));
     const now = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(now.watching, true);
@@ -292,8 +436,7 @@ test('the system is looked at only while a page listens; a new page gets what is
     page.close();
     await until('nobody left', () => m.clientCount === 0);
     assert.equal(m.watching, false);
-    assert.equal(r.top.stopped, true);
-    assert.equal(r.graph.stopped, true);
+    await until('its watches closed', () => r.closed === 2);
     const after = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(after.watching, false);
     assert.ok(after.ps, 'the last looks are kept, with their time');
@@ -303,8 +446,8 @@ test('the system is looked at only while a page listens; a new page gets what is
 });
 
 test('a page far behind in reading misses looks; the others do not wait for it', async () => {
-  const r = new FakeRunner();
-  const big = PS.replace('"silent":[]', `"silent":[],"pad":"${'x'.repeat(512 * 1024)}"`);
+  const r = new FakeSource();
+  const big = { ...PS, pad: 'x'.repeat(512 * 1024) };
   r.ps = async () => big;
   const m = await manager('behind', {}, r, 1);
   try {

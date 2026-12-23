@@ -14,6 +14,7 @@
 
 // `crom manager`: `crom-manager`, run by `crom` as one of its extensions (D-107).
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { HELP, parse, Request } from './args';
 import { start, status, stop } from './control';
@@ -25,6 +26,8 @@ export const WEB_ROOT = path.join(__dirname, '..', 'web');
 
 // The server itself, in the foreground until SIGTERM or SIGINT.
 async function serve(request: Extract<Request, { kind: 'serve' }>): Promise<number> {
+  // Whatever it changes, the audit says it was asked through Crom Manager, by whom (D-140).
+  process.env['CROM_ACTOR'] = `crom-manager:${os.userInfo().username}`;
   const manager = new Manager({ ...request, dir: stateDir(), webRoot: WEB_ROOT });
   const state = await manager.start();
   console.log(`crom manager: listening at ${state.url} (pid ${state.pid})`);

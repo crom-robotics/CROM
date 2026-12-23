@@ -22,16 +22,26 @@ export type View = (typeof VIEWS)[number];
 export const TITLES: Record<View, string> = { overview: 'Overview', graph: 'Graph', components: 'Components', topics: 'Topics' };
 
 export function viewOf(hash: string): View {
-  const v = hash.replace(/^#/, '');
+  const v = hash.replace(/^#/, '').split('?')[0] ?? '';
   return (VIEWS as readonly string[]).includes(v) ? (v as View) : 'overview';
 }
 
-export function useView(): View {
-  const [view, setView] = useState<View>(() => viewOf(window.location.hash));
+/** What the address chooses in its view (`#components?select=local%20%2Fplanner`), or null. */
+export function selectOf(hash: string): string | null {
+  const at = hash.indexOf('?');
+  return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get('select');
+}
+
+/** The address of a component of crom ps in Components, chosen: `where node`. */
+export const componentsLink = (where: string, node: string) => `#components?select=${encodeURIComponent(`${where} ${node}`)}`;
+
+export function useView(): { view: View; select: string | null } {
+  const read = () => ({ view: viewOf(window.location.hash), select: selectOf(window.location.hash) });
+  const [state, setState] = useState(read);
   useEffect(() => {
-    const changed = () => setView(viewOf(window.location.hash));
+    const changed = () => setState(read());
     window.addEventListener('hashchange', changed);
     return () => window.removeEventListener('hashchange', changed);
   }, []);
-  return view;
+  return state;
 }

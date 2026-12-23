@@ -24,6 +24,7 @@ import { Source } from '../parts';
 import { graphOf } from '../system';
 import type { Theme } from '../theme';
 import { hz } from '../units';
+import { componentsLink } from '../view';
 import { BoxNode, HEALTH, KIND } from './BoxNode';
 import type { BoxData, LinkData, Position } from './model';
 import { layout, linkId, structure, toFlow } from './model';
@@ -33,6 +34,14 @@ const NODE_TYPES = { box: BoxNode };
 const LINK_KIND: Record<string, string> = { topic: 'topic', service: 'service', action: 'action' };
 
 type Chosen = { box: MapBox } | { link: MapLink } | null;
+
+/** Where a box of a CROM component is in crom ps: `local`, or `crom@host` with its name. */
+export function placeOf(box: MapBox): { where: string; node: string } | null {
+  if (box.kind === 'component') return { where: 'local', node: box.id };
+  if (box.kind !== 'crom') return null;
+  const m = /^(.*) \[(crom@[^\]]+)\]$/.exec(box.id);
+  return m ? { where: m[2] as string, node: m[1] as string } : null;
+}
 
 function Inspector({ chosen, onClose }: { chosen: Exclude<Chosen, null>; onClose: () => void }) {
   const title = 'box' in chosen ? chosen.box.lines[0] ?? chosen.box.id : chosen.link.name;
@@ -67,6 +76,11 @@ function Inspector({ chosen, onClose }: { chosen: Exclude<Chosen, null>; onClose
         </p>
       )}
       <pre className="detail">{detail.join('\n')}</pre>
+      {'box' in chosen && placeOf(chosen.box) && (
+        <p>
+          <a href={componentsLink(placeOf(chosen.box)!.where, placeOf(chosen.box)!.node)}>Its ports, and pointing them elsewhere →</a>
+        </p>
+      )}
     </aside>
   );
 }
