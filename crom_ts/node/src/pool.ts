@@ -36,19 +36,27 @@ export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok:
 
 let worker: Worker | null = null;
 let next = 1;
-const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
+type Flight = Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>;
+// What the worker of now has not answered.
+let pending: Flight = new Map();
 
-// Every request in flight fails with the reason; the next one starts another worker.
-function lost(why: string): void {
+function fail(flight: Flight, why: string): void {
+  for (const p of flight.values()) p.reject(new CromError(Status.Io, `the worker of @crom/node ended: ${why}`));
+}
+
+// The worker and what it had in flight are let go: the next request starts another.
+function release(): Flight {
+  const flight = pending;
   worker = null;
-  for (const p of pending.values()) p.reject(new CromError(Status.Io, `the worker of @crom/node ended: ${why}`));
-  pending.clear();
+  pending = new Map();
+  return flight;
 }
 
 function started(): Worker {
   if (worker) return worker;
   const w = new Worker(join(__dirname, 'worker.js'), { env: process.env });
   w.on('message', (value) => {
+    if (worker !== w) return;
     const r = value as Reply;
     const p = pending.get(r.id);
     if (!p) return;
@@ -57,9 +65,11 @@ function started(): Worker {
     if (r.ok) p.resolve(r.value);
     else p.reject(new CromError(r.status as Status, r.message));
   });
-  w.on('error', (e) => lost(e.message));
+  w.on('error', (e) => {
+    if (worker === w) fail(release(), e.message);
+  });
   w.on('exit', (code) => {
-    if (worker === w) lost(`exit ${code}`);
+    if (worker === w) fail(release(), `exit ${code}`);
   });
   // Idle, it does not keep the program alive.
   w.unref();
@@ -82,7 +92,9 @@ export function ask<T>(request: Op): Promise<T> {
 export async function stopWorker(): Promise<void> {
   const w = worker;
   if (!w) return;
-  worker = null;
+  const flight = release();
+  // An answer that comes now is ignored: it would let the program end before the worker does.
+  w.ref();
   await w.terminate();
-  lost('stopped');
+  fail(flight, 'stopped');
 }

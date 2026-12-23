@@ -122,3 +122,17 @@ test('a worker that is stopped fails what is in flight, and the next call starts
   await stopWorker();
   await stopWorker();
 });
+
+// The answer and the stop cross, sooner or later; what is asked meanwhile is of a new worker.
+test('a worker stopped at any moment of an answer lets the program go on', async () => {
+  for (let i = 0; i < 30; i++) {
+    const flight = remote.portsAsync().then(() => 'answered', () => 'stopped');
+    await new Promise((done) => setTimeout(done, i % 6));
+    const stopped = stopWorker();
+    const asked = remote.portsAsync();
+    await stopped;
+    assert(['answered', 'stopped'].includes(await flight));
+    assert(Array.isArray(await asked), 'the new worker is not stopped');
+    await stopWorker();
+  }
+});
