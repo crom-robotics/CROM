@@ -208,6 +208,29 @@ fn packages_are_gathered_once_and_checked_against_the_lock() {
 }
 
 #[test]
+fn packages_of_a_channel_here_come_as_paths() {
+    // What pixi writes for a channel of this computer (`build_on: here`): the path as it
+    // is, with no `file://` and nothing escaped.
+    let d = dir("paths");
+    let source = d.0.join("a b/ch \u{e9}%20+x");
+    let lock = channel(&source, FILES).replace("- conda: file:///", "- conda: /");
+    assert!(lock.contains(&format!("- conda: {}/linux-64/a-1.0-h0.conda\n", source.display())), "{lock}");
+    let env = environment::of_lock(&lock, "robot", "linux-64").unwrap();
+    assert_eq!(
+        env.archives.iter().map(|a| a.path()).collect::<Vec<_>>(),
+        ["linux-64/a-1.0-h0.conda", "noarch/b-2.0-py_0.tar.bz2"]
+    );
+    assert!(!env.lock.contains(&d.0.display().to_string()), "nothing of here: {}", env.lock);
+    let cache = d.0.join("cache");
+    assert_eq!(environment::gather(&env.archives, &cache).unwrap(), 2);
+    assert_eq!(std::fs::read_to_string(cache.join("linux-64/a-1.0-h0.conda")).unwrap(), "package a");
+    // A directory of sources, by its path, is still refused.
+    let sources = lock.replace("/linux-64/a-1.0-h0.conda", "/src/a");
+    let e = environment::of_lock(&sources, "robot", "linux-64").unwrap_err();
+    assert!(e.contains("is built from its sources by pixi"), "{e}");
+}
+
+#[test]
 fn what_goes_to_the_machine_is_staged_with_its_hashes() {
     let d = dir("stage");
     let env = environment::of_lock(&channel(&d.0.join("src"), FILES), "robot", "linux-64").unwrap();

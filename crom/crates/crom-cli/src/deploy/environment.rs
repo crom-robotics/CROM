@@ -57,6 +57,15 @@ impl Archive {
         format!("{}/{}", self.subdir, self.file)
     }
 
+    /// The file it is, for one of a channel on this computer: pixi writes those as a path,
+    /// as it is; a URL has its `%xx`.
+    fn local(&self) -> Option<PathBuf> {
+        match self.url.strip_prefix("file://") {
+            Some(path) => Some(PathBuf::from(unescape(path))),
+            None => self.url.starts_with('/').then(|| PathBuf::from(&self.url)),
+        }
+    }
+
     /// Its line in a `sha256sum` list.
     pub fn sum(&self) -> String {
         format!("{}  {}", self.sha256, self.path())
@@ -168,7 +177,9 @@ pub fn of_lock(lock: &str, environment: &str, platform: &str) -> Result<Environm
 
 // The file of a package from its URL and what the lock says of it.
 fn archive(url: &str, entry: &crate::pixi_lock::Entry) -> Result<Archive, String> {
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("file://")) {
+    let built = url.ends_with(".conda") || url.ends_with(".tar.bz2");
+    let known = ["https://", "http://", "file://"].iter().any(|s| url.starts_with(s));
+    if !known && !(url.starts_with('/') && built) {
         return Err(format!(
             "'{url}' is built from its sources by pixi: crom deploy sends built packages (`build:` in the system \
              builds the packages of the workspace)"
@@ -179,7 +190,7 @@ fn archive(url: &str, entry: &crate::pixi_lock::Entry) -> Result<Archive, String
         return Err(format!("'{url}' does not name a package file"));
     };
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_graphic() && c != '/');
-    if !plain(file) || !plain(subdir) || !(file.ends_with(".conda") || file.ends_with(".tar.bz2")) {
+    if !plain(file) || !plain(subdir) || !built {
         return Err(format!("'{url}' does not name a package file"));
     }
     let sha256 = entry
@@ -214,9 +225,8 @@ pub fn gather(archives: &[Archive], cache: &Path) -> Result<usize, String> {
     for a in &missing {
         let dir = cache.join(&a.subdir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        match a.url.strip_prefix("file://") {
-            Some(path) => {
-                let from = PathBuf::from(unescape(path));
+        match a.local() {
+            Some(from) => {
                 std::fs::copy(&from, partial(a)).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
             }
             None => downloads.push(a),
