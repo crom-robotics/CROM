@@ -116,12 +116,12 @@ function MachineCharts({ name, history, shared }: { name: string; history: Sampl
         <Card title={`CPU (${cores.length} cores)`} note={shared.windowLabel} figure={at(cpu, cursor, percent, `${percent(mean(known(cpu)))} avg`)}>
           <Chart points={cpu} max={1} {...shared} label={`CPU of ${name}`} />
         </Card>
-        <Card title="Memory" figure={at(used, cursor, (v) => (v === null ? 'not known' : bytes(v)), memoryFigure)}>
+        <Card title="Memory" note="used; dashed: CROM's shared memory" figure={at(used, cursor, (v) => (v === null ? 'not known' : bytes(v)), memoryFigure)}>
           <Chart points={used} second={crom} max={total ?? undefined} {...shared} label={`Memory of ${name}, and what CROM takes`} />
         </Card>
         <Card
           title="Network"
-          note="in, out"
+          note="line: in; dashed: out"
           figure={at(netIn, cursor, rate, `in ${rate(latest(netIn))} · out ${rate(latest(netOut))}`)}
         >
           <Chart points={netIn} second={netOut} floor={1024} {...shared} label={`Network of ${name}`} />
@@ -194,7 +194,7 @@ function CromCharts({ usage, top, shared }: { usage: Sample[]; top: Sample[]; sh
         <Card title="Bytes" note="per second" figure={at(traffic, cursor, rate, rate(latest(traffic)))}>
           <Chart points={traffic} floor={1024} {...shared} label="Bytes per second of the domain" />
         </Card>
-        <Card title="Cycles" note="running; not running" figure={at(trouble, cursor, (v) => (v === null ? 'not known' : `${v} not running`), cycleFigure)}>
+        <Card title="Cycles" note="line: running; dashed: not running" figure={at(trouble, cursor, (v) => (v === null ? 'not known' : `${v} not running`), cycleFigure)}>
           <Chart points={running} second={trouble} max={totalCycles ?? undefined} {...shared} label="Cycles running and not running" />
         </Card>
         <Card title="cromd" note="CPU of the daemons" figure={at(daemon, cursor, percent, percent(latest(daemon)))}>
@@ -364,13 +364,11 @@ function ComponentDetail({
         const worst = traced(traces, span, (x) => x.time_max_ns);
         const late = traced(traces, span, (x) => x.late_max_ns);
         const figure = (v: number | null) => (v === null ? 'not known' : seconds(v));
-        const steps =
-          traces.length === 0
-            ? 'reading the traces…'
-            : `avg ${figure(latest(average))} · p99 ${figure(latest(p99))} · max ${figure(latest(worst))}`;
+        const spread =
+          traces.length === 0 ? 'reading the traces…' : `line: average; dashed: largest · p99 ${figure(latest(p99))} · max ${figure(latest(worst))}`;
         return (
           <div className="dash-row" key={`${c.node} ${c.role ?? ''}`}>
-            <Card title={`${c.node}${c.role ? ` (${c.role})` : ''}: step`} note="avg; largest" figure={at(average, cursor, figure, steps)}>
+            <Card title={`${c.node}${c.role ? ` (${c.role})` : ''}: step`} note={spread} figure={at(average, cursor, figure, `avg ${figure(latest(average))}`)}>
               <Chart points={average} second={worst} references={[c.deadline].filter((d) => d > 0)} height={80} {...shared} label={`Steps of ${c.node}`} />
             </Card>
             <Card title={`${c.node}: late`} note={c.period > 0 ? `largest, of ${seconds(c.period)}` : 'largest'} figure={at(late, cursor, figure, figure(latest(late)))}>
@@ -483,7 +481,9 @@ export function Dashboard({ usage, top, paused }: { usage: Sample | null; top: S
           {processes.length === 0 && <p className="small">No CROM process.</p>}
           {opened && <ComponentDetail who={opened} history={history} traces={traces} shared={shared} onClose={() => setOpened(null)} />}
           <div className="dash-components">
-            {processes.map((p) => (
+            {processes
+              .filter((p) => !(opened && p.key.machine === opened.machine && p.key.pid === opened.pid && p.key.start === opened.start))
+              .map((p) => (
               <ComponentCard
                 key={`${p.key.machine} ${p.key.pid} ${p.key.start}`}
                 who={p.key}

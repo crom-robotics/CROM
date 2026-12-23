@@ -297,7 +297,10 @@ describe('Dashboard', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
-    expect(screen.getByText(/avg 20 µs · p99 35 µs · max 40 µs/)).toBeTruthy();
+    expect(screen.getByText('avg 20 µs')).toBeTruthy();
+    expect(screen.getByText(/p99 35 µs · max 40 µs/)).toBeTruthy();
+    // The opened one is not in the grid twice.
+    expect(screen.queryByRole('button', { name: 'Open /lidar' })).toBeNull();
     expect(screen.getByText('500 µs')).toBeTruthy();
     // A deadline far above the steps would flatten them: not drawn; one near is.
     const steps = screen.getByRole('img', { name: 'Steps of /lidar' });
@@ -323,7 +326,8 @@ describe('Dashboard', () => {
     });
     // Not in the traces: not known, never a zero; no period, no line across.
     expect(screen.getByText('/quiet (drives the life cycle): step')).toBeTruthy();
-    expect(screen.getByText(/avg not known · p99 not known · max not known/)).toBeTruthy();
+    expect(screen.getByText('avg not known')).toBeTruthy();
+    expect(screen.getByText(/p99 not known · max not known/)).toBeTruthy();
     expect(screen.getByRole('img', { name: 'How late /quiet starts' }).querySelector('line.reference')).toBeNull();
     // The process is gone in the next look: what it was is not known any more.
     rerender(<Dashboard usage={usageAt(Date.now() + 1000, answer([machineOf('lab', { processes: [], cycles: [] })]))} top={null} paused={false} />);
