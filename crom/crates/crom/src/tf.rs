@@ -374,6 +374,21 @@ struct Frame {
     samples: VecDeque<Sample>,
 }
 
+// Why a frame has no transform at an instant. Made and dropped by a lookup that then answers
+// ahead of what is known: it holds no text, so that costs no memory.
+#[derive(Debug, Clone, Copy)]
+enum Miss {
+    Nothing,
+    Outside { asked: i64, known: (i64, i64) },
+}
+
+// The frames from one on, towards the root: `count` of them.
+#[derive(Debug, Clone, Copy)]
+struct Path {
+    from: usize,
+    count: usize,
+}
+
 impl Frame {
     fn parent(&self) -> Option<usize> {
         self.fixed.map(|(parent, _)| parent).or_else(|| self.samples.back().map(|s| s.parent))
@@ -397,20 +412,16 @@ impl Frame {
     }
 
     // The transform to its parent at an instant; `None` asks for any (a fixed frame).
-    fn at(&self, when: Option<i64>) -> Result<Transform, TfError> {
+    fn at(&self, when: Option<i64>) -> Result<Transform, Miss> {
         if let Some((_, transform)) = self.fixed {
             return Ok(transform);
         }
         let (Some(first), Some(last)) = (self.samples.front(), self.samples.back()) else {
-            return Err(TfError::UnknownFrame(self.name.clone()));
+            return Err(Miss::Nothing);
         };
         let Some(when) = when else { return Ok(last.transform) };
         if when < first.stamp || when > last.stamp {
-            return Err(TfError::Extrapolation {
-                frame: self.name.clone(),
-                asked_ns: when,
-                known_ns: (first.stamp, last.stamp),
-            });
+            return Err(Miss::Outside { asked: when, known: (first.stamp, last.stamp) });
         }
         // The first transform at or after the instant, and the one before it.
         let index = self.samples.partition_point(|s| s.stamp < when);
@@ -595,57 +606,83 @@ impl TfTree {
         self.frames[id].parent().map(|parent| self.frames[parent].name.as_str())
     }
 
-    // The frames from `frame` up to the root of its tree.
-    fn chain(&self, frame: usize) -> Vec<usize> {
-        let mut chain = vec![frame];
-        while let Some(parent) = self.frames[chain[chain.len() - 1]].parent() {
-            if chain.len() >= MAX_CHAIN || chain.contains(&parent) {
+    // The frames from `frame` on, each the parent of the one before. Without end if they
+    // hang from each other in a ring.
+    fn up(&self, frame: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(frame), |f| self.frames[*f].parent())
+    }
+
+    fn along(&self, path: Path) -> impl Iterator<Item = usize> + '_ {
+        self.up(path.from).take(path.count)
+    }
+
+    // From `frame` up to the root of its tree, each frame once.
+    fn chain(&self, frame: usize) -> Path {
+        let mut chain = Path { from: frame, count: 1 };
+        for parent in self.up(frame).skip(1) {
+            if chain.count >= MAX_CHAIN || self.along(chain).any(|f| f == parent) {
                 break;
             }
-            chain.push(parent);
+            chain.count += 1;
         }
         chain
     }
 
     // The frames to go through from `source` and from `target` up to the first one they
     // share, that one left out.
-    fn paths(&self, target: &str, source: &str) -> Result<(Vec<usize>, Vec<usize>), TfError> {
+    fn paths(&self, target: &str, source: &str) -> Result<[Path; 2], TfError> {
         let id = |name: &str| self.ids.get(clean(name)).copied().ok_or_else(|| TfError::UnknownFrame(name.to_string()));
         let (target_id, source_id) = (id(target)?, id(source)?);
         let (up_source, up_target) = (self.chain(source_id), self.chain(target_id));
-        let Some(common) = up_source.iter().position(|frame| up_target.contains(frame)) else {
+        let shared = self
+            .along(up_source)
+            .enumerate()
+            .find_map(|(i, frame)| self.along(up_target).position(|f| f == frame).map(|j| (i, j)));
+        let Some((i, j)) = shared else {
             return Err(TfError::NotConnected { target: target.to_string(), source: source.to_string() });
         };
-        let shared = up_target.iter().position(|frame| *frame == up_source[common]).unwrap_or(0);
-        Ok((up_source[..common].to_vec(), up_target[..shared].to_vec()))
+        Ok([Path { count: i, ..up_source }, Path { count: j, ..up_target }])
+    }
+
+    fn every<'a>(&'a self, paths: &[Path; 2]) -> impl Iterator<Item = &'a Frame> + 'a {
+        self.along(paths[0]).chain(self.along(paths[1])).map(|f| &self.frames[f])
     }
 
     // The latest instant every moving frame of the two paths has something about; `None`
     // if none of them moves.
-    fn latest_common(&self, paths: &(Vec<usize>, Vec<usize>)) -> Option<i64> {
-        paths.0.iter().chain(&paths.1).filter_map(|frame| self.frames[*frame].samples.back().map(|s| s.stamp)).min()
+    fn latest_common(&self, paths: &[Path; 2]) -> Option<i64> {
+        self.every(paths).filter_map(|frame| frame.samples.back().map(|s| s.stamp)).min()
     }
 
     // How far ahead of the latest transform a lookup through these frames is answered.
-    fn horizon(&self, paths: &(Vec<usize>, Vec<usize>)) -> i64 {
+    fn horizon(&self, paths: &[Path; 2]) -> i64 {
         if self.future_ns == 0 {
             return 0;
         }
-        let slowest = paths.0.iter().chain(&paths.1).filter_map(|frame| self.frames[*frame].interval()).max();
+        let slowest = self.every(paths).filter_map(Frame::interval).max();
         let by_interval = slowest.map_or(0, |interval| (interval as f64 * TF_FUTURE_INTERVALS) as i64);
         self.future_ns.max(by_interval)
     }
 
-    fn evaluate(&self, paths: &(Vec<usize>, Vec<usize>), when: Option<i64>) -> Result<Transform, TfError> {
+    fn evaluate(&self, paths: &[Path; 2], when: Option<i64>) -> Result<Transform, (usize, Miss)> {
         // From a frame up to the shared one: each transform takes data to the parent.
-        let up = |path: &[usize]| -> Result<Transform, TfError> {
+        let up = |path: Path| -> Result<Transform, (usize, Miss)> {
             let mut total = Transform::IDENTITY;
-            for frame in path {
-                total = self.frames[*frame].at(when)?.then(&total);
+            for frame in self.along(path) {
+                total = self.frames[frame].at(when).map_err(|miss| (frame, miss))?.then(&total);
             }
             Ok(total)
         };
-        Ok(up(&paths.1)?.inverse().then(&up(&paths.0)?))
+        Ok(up(paths[1])?.inverse().then(&up(paths[0])?))
+    }
+
+    // What a lookup that gives up says.
+    fn why(&self, (frame, miss): (usize, Miss)) -> TfError {
+        let frame = self.frames[frame].name.clone();
+        match miss {
+            Miss::Nothing => TfError::UnknownFrame(frame),
+            Miss::Outside { asked, known } => TfError::Extrapolation { frame, asked_ns: asked, known_ns: known },
+        }
     }
 
     /// The latest transform there is between two frames: what takes data in `source` to
@@ -654,7 +691,7 @@ impl TfTree {
         let paths = self.paths(target, source)?;
         let when = self.latest_common(&paths);
         Ok(StampedTransform {
-            transform: self.evaluate(&paths, when)?,
+            transform: self.evaluate(&paths, when).map_err(|e| self.why(e))?,
             stamp: Time::from_nanoseconds(when.unwrap_or(0)),
             extrapolated: false,
         })
@@ -669,14 +706,15 @@ impl TfTree {
         let paths = self.paths(target, source)?;
         let Some(latest) = self.latest_common(&paths) else {
             // Frames that never move with respect to each other: the same at any instant.
-            return Ok(StampedTransform { transform: self.evaluate(&paths, None)?, stamp: when, extrapolated: false });
+            let transform = self.evaluate(&paths, None).map_err(|e| self.why(e))?;
+            return Ok(StampedTransform { transform, stamp: when, extrapolated: false });
         };
         match self.evaluate(&paths, Some(when_ns)) {
             Ok(transform) => Ok(StampedTransform { transform, stamp: when, extrapolated: false }),
-            Err(error @ TfError::Extrapolation { .. }) => {
+            Err(error @ (_, Miss::Outside { .. })) => {
                 let ahead = when_ns.saturating_sub(latest);
                 if ahead <= 0 || ahead > self.horizon(&paths) {
-                    return Err(error);
+                    return Err(self.why(error));
                 }
                 // The speed of the whole chain over the last stretch, kept for a while
                 // longer: T(latest + a w) = T(latest) (T(latest - w)^-1 T(latest))^a.
@@ -684,19 +722,19 @@ impl TfTree {
                     (self.evaluate(&paths, Some(latest)), self.evaluate(&paths, Some(latest - self.window_ns)))
                 else {
                     // Not enough past to know the speed.
-                    return Err(error);
+                    return Err(self.why(error));
                 };
                 // A frame told by another writer in that stretch jumped: no speed, the latest
                 // is held (D-122).
                 let since = latest - self.window_ns;
-                if !paths.0.iter().chain(&paths.1).all(|f| self.frames[*f].one_writer_since(since)) {
+                if !self.every(&paths).all(|frame| frame.one_writer_since(since)) {
                     return Ok(StampedTransform { transform: last, stamp: when, extrapolated: true });
                 }
                 let step = before.inverse().then(&last);
                 let transform = last.then(&step.power(ahead as f64 / self.window_ns as f64));
                 Ok(StampedTransform { transform, stamp: when, extrapolated: true })
             }
-            Err(error) => Err(error),
+            Err(error) => Err(self.why(error)),
         }
     }
 
@@ -734,16 +772,22 @@ pub struct FrameTransform {
 
 /// Writes a `tf2_msgs/msg/TFMessage`.
 pub fn encode_tf_message(transforms: &[FrameTransform], out: &mut Vec<u8>) -> Result<(), MessageError> {
+    encode_all(transforms.iter().map(|t| (t.parent.as_str(), t.child.as_str(), t.stamp, t.transform)), out)
+}
+
+fn encode_all<'a>(
+    transforms: impl ExactSizeIterator<Item = (&'a str, &'a str, Time, Transform)>,
+    out: &mut Vec<u8>,
+) -> Result<(), MessageError> {
     let mut w = Writer::new(out);
     w.len(transforms.len())?;
-    for t in transforms {
-        let stamp_ns = t.stamp.nanoseconds();
-        let (sec, nanosec) = crate::time::ns_to_msg(stamp_ns);
+    for (parent, child, stamp, transform) in transforms {
+        let (sec, nanosec) = crate::time::ns_to_msg(stamp.nanoseconds());
         w.i32(sec);
         w.u32(nanosec);
-        w.string(&t.parent)?;
-        w.string(&t.child)?;
-        t.transform.translation.iter().chain(&t.transform.rotation).for_each(|v| w.f64(*v));
+        w.string(parent)?;
+        w.string(child)?;
+        transform.translation.iter().chain(&transform.rotation).for_each(|v| w.f64(*v));
     }
     Ok(())
 }
@@ -875,20 +919,23 @@ pub struct TfBroadcaster {
 }
 
 impl TfBroadcaster {
-    fn encoded(&mut self, transforms: &[FrameTransform]) -> Result<(), Error> {
+    fn tell<'a>(
+        &mut self,
+        transforms: impl ExactSizeIterator<Item = (&'a str, &'a str, Time, Transform)>,
+    ) -> Result<(), Error> {
         self.buffer.clear();
-        encode_tf_message(transforms, &mut self.buffer).map_err(|e| Error::Message { topic: "/tf".into(), reason: e.0 })
+        encode_all(transforms, &mut self.buffer).map_err(|e| Error::Message { topic: "/tf".into(), reason: e.0 })?;
+        self.moving.set(&self.buffer).map(|_| ())
     }
 
     /// Tells where `child` is with respect to `parent` at an instant.
     pub fn send(&mut self, parent: &str, child: &str, stamp: Time, transform: Transform) -> Result<(), Error> {
-        self.send_all(&[FrameTransform { parent: parent.into(), child: child.into(), stamp, transform }])
+        self.tell(std::iter::once((parent, child, stamp, transform)))
     }
 
     /// Tells several transforms at once, in one message.
     pub fn send_all(&mut self, transforms: &[FrameTransform]) -> Result<(), Error> {
-        self.encoded(transforms)?;
-        self.moving.set(&self.buffer).map(|_| ())
+        self.tell(transforms.iter().map(|t| (t.parent.as_str(), t.child.as_str(), t.stamp, t.transform)))
     }
 
     /// Tells where `child` is with respect to `parent`, for good: a transform that
@@ -1316,6 +1363,21 @@ mod tests {
         }
         assert!(chain.at("odom", "base", Time::from_nanoseconds(5_100 * MS)).is_ok());
         assert!(chain.at("odom", "base", Time::from_nanoseconds(5_100 * MS + 1)).is_err());
+    }
+
+    // Frames that hang from each other (two programs that do not agree) end every lookup.
+    #[test]
+    fn frames_in_a_ring_are_walked_once() {
+        let mut tree = TfTree::new();
+        let one = Transform::from_translation(1.0, 0.0, 0.0);
+        for (parent, child) in [("a", "b"), ("b", "c"), ("c", "a"), ("c", "tool"), ("other", "alone")] {
+            assert!(tree.set(parent, child, Time::from_nanoseconds(MS), one, false));
+        }
+        // They meet at `c`, the parent of both.
+        let found = tree.latest("a", "tool").unwrap();
+        assert!(same(&found.transform, &Transform::IDENTITY), "{found:?}");
+        assert!(same(&tree.latest("a", "a").unwrap().transform, &Transform::IDENTITY));
+        assert!(matches!(tree.latest("a", "alone"), Err(TfError::NotConnected { .. })));
     }
 
     #[test]

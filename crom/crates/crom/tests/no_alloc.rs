@@ -399,3 +399,43 @@ fn waiting_for_data_does_not_allocate() {
     drop((input, c));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Transforms that arrive, lookups between them, on them and ahead of them, and transforms
+// told: a chain of four frames and a branch, once the buffers are full.
+#[test]
+fn transforms_do_not_allocate_once_warm() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-tf", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut source = MemorySource::new();
+    source
+        .insert("tf2_msgs/msg/TFMessage", "geometry_msgs/TransformStamped[] transforms")
+        .insert(
+            "geometry_msgs/msg/TransformStamped",
+            "std_msgs/Header header\nstring child_frame_id\nTransform transform",
+        )
+        .insert("geometry_msgs/msg/Transform", "Vector3 translation\nQuaternion rotation")
+        .insert("geometry_msgs/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z")
+        .insert("geometry_msgs/msg/Quaternion", "float64 x 0\nfloat64 y 0\nfloat64 z 0\nfloat64 w 1")
+        .insert("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id")
+        .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec");
+    let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
+    let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
+    let mut out = c.tf_broadcaster().unwrap();
+    let mut tf = c.tf().unwrap();
+    tf.tree_mut().set_cache(Duration::from_millis(200));
+    let pose = |x: f64| crom::Transform::from_xy_yaw(x, 0.0, 0.1);
+    out.send_static("base_link", "a_laser_with_a_long_name", pose(0.2)).unwrap();
+    let mut step = |n: i64| {
+        let at = |ms: i64| crom::Time::from_nanoseconds(1_000_000_000 + ms * 1_000_000);
+        out.send("map", "odom", at(n * 10), pose(1.0)).unwrap();
+        out.send("odom", "base_link", at(n * 10), pose(n as f64 * 0.01)).unwrap();
+        tf.update().unwrap();
+        assert!(n < 10 || !tf.at("map", "a_laser_with_a_long_name", at(n * 10 - 5)).unwrap().extrapolated);
+        assert!(n < 10 || tf.at("/map", "a_laser_with_a_long_name", at(n * 10 + 20)).unwrap().extrapolated);
+        assert!(n < 10 || tf.latest("base_link", "map").is_ok());
+        assert!(n < 10 || tf.tree().at_through("base_link", at(n * 10), "base_link", at(n * 10 - 30), "map").is_ok());
+    };
+    (0..100).for_each(&mut step);
+    assert_eq!(allocations_in(|| (100..300).for_each(&mut step)), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
