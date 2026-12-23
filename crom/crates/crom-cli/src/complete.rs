@@ -534,8 +534,8 @@ mod tests {
 
     #[test]
     fn flags_once_each_and_only_those_of_the_command() {
-        assert_eq!(w("graph "), s(&["--all", "--dot", "--json", "--once", "--table"]));
-        assert_eq!(w("graph --once "), s(&["--all", "--dot", "--json", "--table"]));
+        assert_eq!(w("graph "), s(&["--all", "--dot", "--json", "--once", "--period", "--table"]));
+        assert_eq!(w("graph --once "), s(&["--all", "--dot", "--json", "--period", "--table"]));
         assert_eq!(w("top --"), s(&["--json", "--once", "--period"]));
         assert_eq!(w("ps -"), s(&["--json"]));
         assert_eq!(w("daemon stop -"), s(&["--timeout"]));

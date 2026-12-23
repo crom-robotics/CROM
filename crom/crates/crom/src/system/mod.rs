@@ -21,6 +21,7 @@
 
 pub mod answers;
 pub mod json;
+pub mod map;
 pub mod monitor;
 pub mod shape;
 
@@ -98,7 +99,7 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
     let argument = argument.unwrap_or_default();
     Ok(match what {
         "ps" => monitor::ps_json(&View::take_all(domain)?),
-        "graph" => shape::say(&shape::GRAPH, &answers::graph(&View::take_all(domain)?)),
+        "graph" => shape::say(&shape::GRAPH, &answers::graph(None, &View::take_all(domain)?, false)),
         "topic list" => answers::TopicList::take(domain, true)?.said(),
         "topic info" => answers::TopicInfo::take(domain, argument)?.said(),
         "node list" => answers::NodeList::take(domain)?.said(),
@@ -128,6 +129,15 @@ impl Watch {
     pub fn look(&mut self) -> Result<String, String> {
         let now = View::take_all(&self.domain)?;
         let said = monitor::top_json(Some(&self.before), &now);
+        self.before = now;
+        Ok(said)
+    }
+
+    /// The map since the last look, as `crom graph --json` says it: with the rates between
+    /// the two (D-149); `all` keeps the topics and services every node has.
+    pub fn graph(&mut self, all: bool) -> Result<String, String> {
+        let now = View::take_all(&self.domain)?;
+        let said = shape::say(&shape::GRAPH, &answers::graph(Some(&self.before), &now, all));
         self.before = now;
         Ok(said)
     }

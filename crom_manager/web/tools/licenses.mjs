@@ -13,8 +13,14 @@ const visit = (name) => {
   const dir = join(root, 'node_modules', name);
   const pkg = read(join(dir, 'package.json'));
   const file = readdirSync(dir).find((f) => /^(licen[cs]e|copying)(\.|$)/i.test(f));
-  if (!file) throw new Error(`${name}: no licence file`);
-  found.set(name, { version: pkg.version, license: pkg.license, text: readFileSync(join(dir, file), 'utf8').trim() });
+  // A package without its licence file: what its package.json declares, and where its source
+  // and licence are; never a text made up. Without even a declared licence, the build stops.
+  if (!file && !pkg.license) throw new Error(`${name}: no licence file and no licence declared`);
+  const repo = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url ?? 'not given';
+  const text = file
+    ? readFileSync(join(dir, file), 'utf8').trim()
+    : `The package carries no licence file. Its package.json declares ${pkg.license}; its source: ${repo}`;
+  found.set(name, { version: pkg.version, license: pkg.license, text });
   for (const dep of Object.keys(pkg.dependencies ?? {})) visit(dep);
 };
 for (const name of Object.keys(read(join(root, 'package.json')).dependencies ?? {})) visit(name);

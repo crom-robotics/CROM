@@ -506,8 +506,11 @@ fn texts(items: impl IntoIterator<Item = String>) -> Value {
     Value::List(items.into_iter().map(Value::Str).collect())
 }
 
-/// `crom graph --json`: the connections, as the table says them.
-pub fn graph(view: &View) -> Value {
+/// `crom graph --json`: the connections, as the table says them, and the map, as `crom
+/// graph` draws it (D-149): its boxes and links, each with how it is doing. Rates need two
+/// looks: without `before` they are `null` (not known), never zero.
+pub fn graph(before: Option<&View>, view: &View, all: bool) -> Value {
+    use crate::system::map::{BoxKind, Health, LinkKind};
     let list = crate::system::monitor::connections(view)
         .into_iter()
         .map(|(from, topic, to, via)| {
@@ -519,7 +522,68 @@ pub fn graph(view: &View) -> Value {
             ])
         })
         .collect();
-    Value::answer(vec![("daemon", Value::Bool(view.outside.is_some())), ("connections", Value::List(list))])
+    let map = crate::system::map::model(before, view, all);
+    let health = |h: Health| {
+        Value::Str(
+            match h {
+                Health::Ok => "ok",
+                Health::Idle => "idle",
+                Health::Outside => "outside",
+                Health::Warn => "warn",
+                Health::Bad => "bad",
+            }
+            .to_string(),
+        )
+    };
+    let rate = |r: f64| if before.is_some() { Value::Num(r) } else { Value::Null };
+    let boxes = map
+        .boxes
+        .iter()
+        .map(|b| {
+            let kind = match b.kind {
+                BoxKind::Component => "component",
+                BoxKind::Ros2 => "ros2",
+                BoxKind::OtherCrom => "crom",
+                BoxKind::Nobody => "nobody",
+            };
+            Value::obj(vec![
+                ("id", Value::Str(b.id.clone())),
+                ("kind", Value::Str(kind.to_string())),
+                ("lines", texts(b.lines.iter().cloned())),
+                ("health", health(b.health)),
+                ("detail", texts(b.detail.iter().cloned())),
+            ])
+        })
+        .collect();
+    let links = map
+        .links
+        .iter()
+        .map(|l| {
+            let kind = match l.kind {
+                LinkKind::Topic => "topic",
+                LinkKind::Service => "service",
+                LinkKind::Action => "action",
+            };
+            Value::obj(vec![
+                ("kind", Value::Str(kind.to_string())),
+                ("name", Value::Str(l.name.clone())),
+                ("from", Value::Str(l.from.clone())),
+                ("to", Value::Str(l.to.clone())),
+                ("health", health(l.health)),
+                ("rate", rate(l.rate)),
+                ("back_rate", rate(l.back_rate)),
+                ("detail", texts(l.detail.iter().cloned())),
+            ])
+        })
+        .collect();
+    Value::answer(vec![
+        ("daemon", Value::Bool(view.outside.is_some())),
+        ("connections", Value::List(list)),
+        ("boxes", Value::List(boxes)),
+        ("links", Value::List(links)),
+        ("unreached", Value::maybe(map.unreached.as_deref())),
+        ("silent", view.silent_json()),
+    ])
 }
 
 /// `crom lifecycle get <component> --json`.

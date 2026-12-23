@@ -19,7 +19,7 @@ import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { listen, Manager, MOST_CLIENTS, staticFile, version } from '../server/src/server';
 import { readState } from '../server/src/state';
-import { events, FakeRunner, openEvents, PS, request, scratch, sleep, TOP, until } from './helpers';
+import { events, FakeRunner, GRAPH, openEvents, PS, request, scratch, sleep, TOP, until } from './helpers';
 
 const s = scratch('server');
 after(s.done);
@@ -269,24 +269,31 @@ test('the system is looked at only while a page listens; a new page gets what is
   try {
     const c = await login(m);
     const idle = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
-    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null });
+    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null, graph: null });
     assert.equal(r.psCalls, 0, 'nothing looked at for nobody');
     const page = await openEvents(m.port, c);
     await until('a look of ps', () => page.text().includes('"command":"ps"'));
     assert.equal(m.watching, true);
     r.top.line(TOP);
     await until('a look of top', () => page.text().includes('"command":"top"'));
+    r.graph.line(GRAPH);
+    await until('a look of graph', () => page.text().includes('"command":"graph"'));
     const now = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(now.watching, true);
     assert.equal(now.ps.answer.daemon, true);
     assert.deepEqual(now.top.answer.topics, []);
+    assert.deepEqual(now.graph.answer.boxes, []);
     // A second page: the looks already taken, right after who the server is.
-    const second = await events(m.port, c, '"command":"top"');
-    assert.match(second.text, /event: manager\n[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"ps"[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"top"/);
+    const second = await events(m.port, c, '"command":"graph"');
+    assert.match(
+      second.text,
+      /event: manager\n[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"ps"[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"top"[^\n]*\n\nevent: sample\ndata: \{"version":1,"command":"graph"/,
+    );
     page.close();
     await until('nobody left', () => m.clientCount === 0);
     assert.equal(m.watching, false);
     assert.equal(r.top.stopped, true);
+    assert.equal(r.graph.stopped, true);
     const after = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(after.watching, false);
     assert.ok(after.ps, 'the last looks are kept, with their time');

@@ -205,10 +205,17 @@ pub static ROOT: Cmd = group(
         leaf(
             "graph",
             &[],
-            &[flag(&["--once"]), flag(&["--table"]), flag(&["--dot"]), flag(&["--all"]), JSON],
+            &[
+                flag(&["--once"]),
+                flag(&["--table"]),
+                flag(&["--dot"]),
+                flag(&["--all"]),
+                JSON,
+                valued(&["--period"], N, Value::Time(Duration::from_millis(10), HOUR)),
+            ],
             &[(
-                "graph [--once | --table | --dot] [--all] [--json]",
-                "the system as a live map: boxes coloured by health,\n─ topics, ═ services, ≡ actions, and what flows on them",
+                "graph [--once | --table | --dot] [--all] [--json [--period T]]",
+                "the system as a live map: boxes coloured by health,\n─ topics, ═ services, ≡ actions, and what flows on them;\n--json: the map as boxes and links; --period: one every T",
             )],
         ),
         leaf("why", &[arg("topic", Kind::Topic)], &[], &[("why <topic>", "what is going on with a topic")]),

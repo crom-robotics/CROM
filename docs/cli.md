@@ -3,7 +3,7 @@
 ```
 crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
-crom graph [--once|--table|--dot] [--all]  the live map: who is connected to whom
+crom graph [--once|--table|--dot] [--all] [--json [--period S]]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
 crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
@@ -234,6 +234,25 @@ FROM            TOPIC     TO                VIA
 the same topic name; `cromd` goes through the gateway. A writer nobody reads, or a reader
 nothing feeds, shows `(nobody)` on the other side. `--dot` prints Graphviz. When the output
 is not a terminal, `crom graph` prints the table.
+
+`--json` says the connections of the table and the map itself, as the core judges it, the
+same one the terminal draws and Crom Manager shows:
+
+- `boxes`: `id`, `kind` (`component`, `ros2`, `crom` for a component of another machine,
+  `nobody`), `lines` (what the box says: its name, then how it runs), `health` and `detail`
+  (what the pane below the picture says);
+- `links`: `kind` (`topic`, `service`, `action`), `name`, `from`, `to`, `health`, `rate`
+  and `back_rate` (messages per second each way: requests and answers, goals and their
+  news) and `detail`;
+- `health` is one of `ok`, `idle` (nothing moves), `outside` (seen, not measured), `warn`
+  and `bad`, the colours above;
+- `unreached`: why nothing outside this machine is seen although `cromd` runs, or `null`;
+  `silent`: the machines that told nothing.
+
+Rates need two looks: `crom graph --json` takes two, half a second apart, as `--once` does.
+`--period S` gives one answer every `S` (one line each, as `crom top --json`) until stopped.
+The answer of the core without a command (`crom::system::answer`, `crom_system_view`) takes
+one look: its rates are `null`, not known, never zero.
 
 ## `crom why <topic>`
 

@@ -15,7 +15,7 @@
 // What the tests show the pages: answers as crom gives them, and a browser's pieces.
 
 import { vi } from 'vitest';
-import type { CycleStatus, ManagerInfo, PsAnswer, PsNode, Sample, TopAnswer, TopTopic } from '../live';
+import type { CycleStatus, GraphAnswer, ManagerInfo, MapBox, MapLink, PsAnswer, PsNode, Sample, TopAnswer, TopTopic } from '../live';
 
 export const INFO: ManagerInfo = { version: 1, manager: '0.0.1', instance: 'a'.repeat(32), pid: 42, started_ms: Date.UTC(2026, 11, 23, 10), node: 'v18.19.1', domain: '0' };
 
@@ -62,7 +62,34 @@ export const TOP: TopAnswer = {
   silent: [],
 };
 
-export const sample = (command: 'ps' | 'top', answer: PsAnswer | TopAnswer | null, error: string | null = null, taken_ms = Date.UTC(2026, 11, 23, 10, 0, 5)): Sample =>
+export const box = (id: string, over: Partial<MapBox> = {}): MapBox => ({ id, kind: 'component', lines: [id, 'running 10 Hz'], health: 'ok', detail: [`${id}: CROM component, pid 7`], ...over });
+
+export const link = (name: string, from: string, to: string, over: Partial<MapLink> = {}): MapLink => ({
+  kind: 'topic', name, from, to, health: 'ok', rate: 10, back_rate: 0, detail: [`${name} [std_msgs/msg/String]: ${from} -> ${to} via shm`], ...over,
+});
+
+export const GRAPH: GraphAnswer = {
+  version: 1,
+  daemon: true,
+  connections: [],
+  boxes: [
+    box('/talker'),
+    box('/listener', { health: 'warn', lines: ['/listener', 'held 10 Hz'] }),
+    box('/rviz', { kind: 'ros2', health: 'outside', lines: ['/rviz', 'ROS 2'] }),
+    box('/nobody serves', { kind: 'nobody', health: 'bad', lines: ['nobody', 'serves'], detail: ['nobody serves /map'] }),
+  ],
+  links: [
+    link('/chatter', '/talker', '/listener'),
+    link('/chatter', '/talker', '/rviz', { rate: 0, health: 'idle' }),
+    link('/map', '/listener', '/nobody serves', { kind: 'service', health: 'bad', rate: 0, back_rate: 0 }),
+    link('/goto', '/rviz', '/talker', { kind: 'action', rate: 1, back_rate: 5 }),
+    link('/ghost', '/talker', '/gone'),
+  ],
+  unreached: null,
+  silent: [],
+};
+
+export const sample = (command: 'ps' | 'top' | 'graph', answer: PsAnswer | TopAnswer | GraphAnswer | null, error: string | null = null, taken_ms = Date.UTC(2026, 11, 23, 10, 0, 5)): Sample =>
   ({ version: 1, command, taken_ms, answer, error });
 
 /** A browser's EventSource, driven by the test. */

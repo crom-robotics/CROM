@@ -14,9 +14,9 @@
 
 // What the server and its pages say to each other (version 1): only types, shared by both.
 
-import type { PsAnswer, TopAnswer } from '@crom/types';
+import type { GraphAnswer, PsAnswer, TopAnswer } from '@crom/types';
 
-export type { PsAnswer, PsNode, CycleStatus, SilentMachine, TopAnswer, TopTopic } from '@crom/types';
+export type { CycleStatus, GraphAnswer, MapBox, MapLink, PsAnswer, PsNode, SilentMachine, TopAnswer, TopTopic } from '@crom/types';
 
 /** GET /api/v1/manager, and the first event of /api/v1/events. */
 export interface ManagerInfo {
@@ -30,7 +30,10 @@ export interface ManagerInfo {
 }
 
 /** The commands the system is looked at with. */
-export type Command = 'ps' | 'top';
+export type Command = 'ps' | 'top' | 'graph';
+
+/** What a command answers. */
+export type Answer = PsAnswer | TopAnswer | GraphAnswer;
 
 /** One look of a command (event `sample`): its answer, or why there is none. */
 export interface Sample {
@@ -38,7 +41,7 @@ export interface Sample {
   command: Command;
   /** Wall-clock time of the answer, in ms. */
   taken_ms: number;
-  answer: PsAnswer | TopAnswer | null;
+  answer: Answer | null;
   error: string | null;
 }
 
@@ -48,6 +51,7 @@ export interface SystemAnswer {
   watching: boolean;
   ps: Sample | null;
   top: Sample | null;
+  graph: Sample | null;
 }
 
 /** Every refusal or failure of the API, with its HTTP status. */

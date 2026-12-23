@@ -215,6 +215,39 @@ pub const GRAPH: Shape = Shape::Named(
                 ("via", Shape::Str),
             ])),
         ),
+        ("boxes", Shape::List(&MAP_BOX)),
+        ("links", Shape::List(&MAP_LINK)),
+        ("unreached", Shape::Opt(&Shape::Str)),
+        ("silent", Shape::List(&SILENT)),
+    ]),
+);
+
+const HEALTH: Shape = Shape::Word(&["ok", "idle", "outside", "warn", "bad"]);
+
+/// A box of the map: a component, a node, or the missing end of a connection.
+const MAP_BOX: Shape = Shape::Named(
+    "MapBox",
+    &Shape::Obj(&[
+        ("id", Shape::Str),
+        ("kind", Shape::Word(&["component", "ros2", "crom", "nobody"])),
+        ("lines", Shape::List(&Shape::Str)),
+        ("health", HEALTH),
+        ("detail", Shape::List(&Shape::Str)),
+    ]),
+);
+
+/// A link of the map, from writer to reader or from client to server.
+const MAP_LINK: Shape = Shape::Named(
+    "MapLink",
+    &Shape::Obj(&[
+        ("kind", Shape::Word(&["topic", "service", "action"])),
+        ("name", Shape::Str),
+        ("from", Shape::Str),
+        ("to", Shape::Str),
+        ("health", HEALTH),
+        ("rate", Shape::Opt(&Shape::Num)),
+        ("back_rate", Shape::Opt(&Shape::Num)),
+        ("detail", Shape::List(&Shape::Str)),
     ]),
 );
 

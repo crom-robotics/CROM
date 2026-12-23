@@ -1,0 +1,193 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The map of a system as `crom graph --json` says it (D-149): boxes and links with their
+//! health, judged once in the core; rates only when there were two looks.
+
+use crom::system::json::{parse, Value};
+use crom::system::map::{model, BoxKind, Health, LinkKind};
+use crom::system::{answer, View, Watch};
+use crom::testing::msg::StdString;
+use crom::{Component, Domain, Schedule};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-map-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(9, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component {
+        Component::builder(name).domain(self.domain()).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(r) = f() {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// A talker at 100 Hz on /chatter, read by a listener that also waits for /orphan, which
+// nobody writes.
+struct System {
+    t: TestDomain,
+    stop: Arc<AtomicBool>,
+    talker: Option<std::thread::JoinHandle<()>>,
+    _listener: Component,
+    _inputs: (crom::In<StdString>, crom::In<StdString>),
+}
+
+impl System {
+    fn new() -> System {
+        let t = TestDomain::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut c = t.component("talker");
+        let mut out = c.connect_out::<StdString>("/chatter").unwrap();
+        let stopping = stop.clone();
+        let talker = std::thread::spawn(move || {
+            let _ = c.run(Schedule::hz(100.0).handle_signals(false), &mut out, |ctx, out| {
+                out.set(&StdString::new(format!("hello {}", ctx.number())))?;
+                if stopping.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            });
+        });
+        let mut listener = t.component("listener");
+        let chatter = listener.connect_in::<StdString>("/chatter").unwrap();
+        let orphan = listener.connect_in::<StdString>("/orphan").unwrap();
+        let domain = t.domain();
+        eventually("the talker's cycle", || {
+            View::take_all(&domain).ok().filter(|v| v.cycles.iter().any(|c| c.name.starts_with("/talker")))
+        });
+        System { t, stop, talker: Some(talker), _listener: listener, _inputs: (chatter, orphan) }
+    }
+}
+
+impl Drop for System {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.talker.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn find<'a>(list: &'a Value, field: &str, value: &str) -> &'a Value {
+    list.as_list()
+        .unwrap()
+        .iter()
+        .find(|x| x.get(field).and_then(Value::as_str) == Some(value))
+        .unwrap_or_else(|| panic!("no {field} = {value} in {}", list.line()))
+}
+
+fn text<'a>(v: &'a Value, field: &str) -> &'a str {
+    v.get(field).and_then(Value::as_str).unwrap_or_else(|| panic!("no text {field} in {}", v.line()))
+}
+
+#[test]
+fn the_map_says_boxes_and_links_with_their_health_and_no_rate_from_one_look() {
+    let s = System::new();
+    let v = parse(&answer(&s.t.domain(), "graph", None).unwrap()).unwrap();
+    assert_eq!(v.get("version"), Some(&Value::Int(1)));
+    assert_eq!(v.get("daemon"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("unreached"), Some(&Value::Null));
+    assert_eq!(v.get("silent").and_then(Value::as_list).map(<[Value]>::len), Some(0));
+    // The connections, as before: kept.
+    assert!(v.get("connections").and_then(Value::as_list).is_some_and(|c| !c.is_empty()));
+
+    let boxes = v.get("boxes").unwrap();
+    let talker = find(boxes, "id", "/talker");
+    assert_eq!(text(talker, "kind"), "component");
+    assert_eq!(text(talker, "health"), "ok");
+    let lines = talker.get("lines").unwrap().as_list().unwrap();
+    assert_eq!(lines[0].as_str(), Some("/talker"));
+    assert!(lines[1].as_str().unwrap().starts_with("running 100 Hz"), "{}", talker.line());
+    assert_eq!(text(find(boxes, "id", "/listener"), "health"), "ok");
+    let nobody = find(boxes, "kind", "nobody");
+    assert_eq!(text(nobody, "health"), "idle");
+
+    let links = v.get("links").unwrap();
+    let chatter = find(links, "name", "/chatter");
+    assert_eq!((text(chatter, "kind"), text(chatter, "from"), text(chatter, "to")), ("topic", "/talker", "/listener"));
+    assert_eq!(text(chatter, "health"), "ok");
+    assert_eq!(chatter.get("rate"), Some(&Value::Null), "one look: not known, never zero");
+    assert_eq!(chatter.get("back_rate"), Some(&Value::Null));
+    let orphan = find(links, "name", "/orphan");
+    assert_eq!(text(orphan, "from"), text(nobody, "id"));
+    assert_eq!(text(orphan, "health"), "idle");
+    assert!(orphan.get("detail").unwrap().as_list().unwrap().iter().any(|l| l.as_str() == Some("  nobody writes it")));
+}
+
+#[test]
+fn two_looks_give_the_rates_between_them() {
+    let s = System::new();
+    let mut watch = Watch::new(&s.t.domain()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let v = parse(&watch.graph(false).unwrap()).unwrap();
+    let chatter = find(v.get("links").unwrap(), "name", "/chatter");
+    let rate = chatter.get("rate").and_then(Value::as_f64).unwrap();
+    assert!((60.0..140.0).contains(&rate), "{rate}");
+    assert_eq!(chatter.get("back_rate").and_then(Value::as_f64), Some(0.0), "a topic has nothing back");
+    // The next look compares with this one.
+    std::thread::sleep(Duration::from_millis(300));
+    let again = parse(&watch.graph(true).unwrap()).unwrap();
+    let rate = find(again.get("links").unwrap(), "name", "/chatter").get("rate").and_then(Value::as_f64).unwrap();
+    assert!((60.0..140.0).contains(&rate), "{rate}");
+}
+
+#[test]
+fn the_map_is_the_one_the_terminal_draws() {
+    let s = System::new();
+    let domain = s.t.domain();
+    let before = View::take_all(&domain).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let now = View::take_all(&domain).unwrap();
+    let map = model(Some(&before), &now, false);
+    let talker = map.boxes.iter().find(|b| b.id == "/talker").unwrap();
+    assert_eq!((talker.kind, talker.health), (BoxKind::Component, Health::Ok));
+    let chatter = map.links.iter().find(|l| l.name == "/chatter").unwrap();
+    assert_eq!((chatter.kind, chatter.health), (LinkKind::Topic, Health::Ok));
+    assert!(chatter.rate > 0.0);
+    assert!(Health::Bad > Health::Warn && Health::Warn > Health::Outside && Health::Idle > Health::Ok, "worst last");
+}

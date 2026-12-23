@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import { Components } from './Components';
+import { Graph } from './graph/Graph';
 import type { Connection, Live } from './live';
 import { useLive } from './live';
 import { Overview } from './Overview';
@@ -79,6 +80,7 @@ export function App() {
           </p>
         )}
         {view === 'overview' && <Overview live={shown} connection={live.connection} />}
+        {view === 'graph' && <Graph sample={shown.graph} theme={theme} />}
         {view === 'components' && <Components sample={shown.ps} />}
         {view === 'topics' && <Topics sample={shown.top} />}
       </main>

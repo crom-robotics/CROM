@@ -125,7 +125,22 @@ fn run() -> Result<(), String> {
             Command::NodeList => crom::system::answer(&domain, "node list", None)?,
             Command::ServiceList { .. } => crom::system::answer(&domain, "service list", None)?,
             Command::ActionList { .. } => crom::system::answer(&domain, "action list", None)?,
-            Command::Graph { .. } => crom::system::answer(&domain, "graph", None)?,
+            Command::Graph { all, period, .. } => {
+                // Rates need two looks (D-149): half a second apart, as --once, or one answer
+                // every period, as top.
+                let mut watch = crom::system::Watch::new(&domain)?;
+                match period {
+                    None => {
+                        std::thread::sleep(Duration::from_millis(500));
+                        watch.graph(*all)?
+                    }
+                    Some(period) => loop {
+                        std::thread::sleep(*period);
+                        print!("{}", watch.graph(*all)?);
+                        let _ = std::io::stdout().flush();
+                    },
+                }
+            }
             Command::Clock => crom::system::answer(&domain, "clock", None)?,
             Command::LifecycleList => crom::system::answer(&domain, "lifecycle list", None)?,
             Command::LifecycleGet { node } => crom::system::answer(&domain, "lifecycle get", Some(node))?,
@@ -229,7 +244,7 @@ fn run() -> Result<(), String> {
                 before = now;
             }
         }
-        Command::Graph { mode, all } => {
+        Command::Graph { mode, all, .. } => {
             use std::io::IsTerminal;
             let terminal = std::io::stdout().is_terminal();
             match mode {

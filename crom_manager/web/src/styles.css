@@ -450,6 +450,226 @@ button.link:focus-visible {
   background: var(--accent-soft);
 }
 
+/* The graph: boxes and links coloured by the core's health, always with words beside. */
+.graph-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.graph-view .split {
+  flex: 1;
+  min-height: 420px;
+}
+
+.canvas {
+  flex: 1;
+  height: 100%;
+  min-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.react-flow {
+  --xy-background-color: var(--panel);
+  --xy-minimap-background-color: var(--side);
+  --xy-controls-button-background-color: var(--panel);
+  --xy-controls-button-color: var(--text);
+  --xy-controls-button-border-color: var(--border);
+  --xy-edge-label-background-color: var(--panel);
+  --xy-edge-label-color: var(--weak);
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.3rem 0.6rem;
+  border: 2px solid var(--weak);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.box-name {
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.box-line {
+  color: var(--weak);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.box-kind {
+  margin-right: 0.35rem;
+  font-weight: 600;
+}
+
+.box.ok {
+  border-color: var(--ok);
+}
+
+.box.warn {
+  border-color: var(--warn);
+}
+
+.box.bad {
+  border-color: var(--bad);
+  border-width: 3px;
+}
+
+.box.idle {
+  border-color: var(--border);
+}
+
+.box.outside,
+.box.crom {
+  border-style: dashed;
+}
+
+.box.nobody {
+  border-style: dotted;
+  background: transparent;
+}
+
+.react-flow__node.selected .box {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.dim {
+  opacity: 0.25;
+}
+
+.react-flow__edge.link .react-flow__edge-path {
+  stroke: var(--weak);
+  stroke-width: 1.6;
+}
+
+.react-flow__edge.link.ok .react-flow__edge-path {
+  stroke: var(--ok);
+}
+
+.react-flow__edge.link.warn .react-flow__edge-path {
+  stroke: var(--warn);
+}
+
+.react-flow__edge.link.bad .react-flow__edge-path {
+  stroke: var(--bad);
+  stroke-width: 2.4;
+}
+
+.react-flow__edge.link.service .react-flow__edge-path {
+  stroke-dasharray: 7 4;
+}
+
+.react-flow__edge.link.action .react-flow__edge-path {
+  stroke-width: 3;
+  stroke-dasharray: 2 3;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke-width: 3.5;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.9rem;
+  font-size: 0.85em;
+}
+
+.health {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.health::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 2px solid var(--weak);
+}
+
+.health.ok::before {
+  border-color: var(--ok);
+}
+
+.health.warn::before {
+  border-color: var(--warn);
+}
+
+.health.bad::before {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+
+.health.idle::before {
+  border-color: var(--border);
+}
+
+.health.outside::before {
+  border-style: dashed;
+}
+
+.legend-line::before {
+  content: '';
+  display: inline-block;
+  width: 26px;
+  margin-right: 0.3rem;
+  vertical-align: middle;
+  border-top: 2px solid var(--weak);
+}
+
+.legend-line.service::before {
+  border-top-style: dashed;
+}
+
+.legend-line.action::before {
+  border-top: 3px dotted var(--weak);
+}
+
+.graph-inspector {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.inspector-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.inspector-head h2 {
+  flex: 1;
+}
+
+.close {
+  border: none;
+  background: none;
+  color: var(--weak);
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+pre.detail {
+  margin: 0;
+  white-space: pre-wrap;
+  font: 12px/1.5 ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
 @media (max-width: 1000px) {
   .columns,
   .split {

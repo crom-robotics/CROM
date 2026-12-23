@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { cromRunner, MOST_BYTES, parse, Runner, Sample, Watcher } from '../server/src/watch';
-import { FakeRunner, PS, scratch, sleep, TOP } from './helpers';
+import { FakeRunner, GRAPH, PS, scratch, sleep, TOP } from './helpers';
 
 const s = scratch('watch');
 after(s.done);
@@ -33,6 +33,12 @@ test('parse: version 1 with its lists, and why anything else is not', () => {
   assert.equal(parse('ps', '{"version":1,"nodes":[]}').error, "crom ps gave an answer without 'silent'");
   assert.equal(parse('top', '{"version":1,"topics":{},"machines":[],"silent":[]}').error, "crom top gave an answer without 'topics'");
   assert.equal(parse('top', PS).answer, null);
+  assert.equal(parse('graph', GRAPH).error, null);
+  assert.equal(
+    parse('graph', '{"version":1,"daemon":true,"connections":[]}').error,
+    "crom graph gave an answer without 'boxes': this crom is older than the map (D-149)",
+  );
+  assert.equal(parse('graph', '{"version":1}').error, "crom graph gave an answer without 'connections'");
 });
 
 test('ps: at once, then every period, never two at a time', async () => {
@@ -71,23 +77,40 @@ test('ps: a failed look is a sample with its reason, and the next one is still t
   assert.equal(w.last('ps')?.error, null, 'the last look is kept after stopping');
 });
 
-test('top: one stream with the period; each line a sample, a bad one its reason', () => {
+test('top and graph: one stream each with the period; each line a sample, a bad one its reason', () => {
   const r = new FakeRunner();
   const got: Sample[] = [];
   const w = new Watcher(r, (x) => got.push(x), { periodMs: 500 });
   w.start();
   w.start();
-  assert.equal(r.streams.length, 1, 'started once');
+  assert.equal(r.streams.length, 2, 'started once');
   assert.deepEqual(r.top.args, ['top', '--json', '--period', '0.5']);
+  assert.deepEqual(r.graph.args, ['graph', '--json', '--period', '0.5']);
   r.top.line(TOP);
   r.top.line('{"version":3}');
+  r.graph.line(GRAPH);
   const top = got.filter((x) => x.command === 'top');
   assert.equal(top[0]?.error, null);
   assert.match(top[1]?.error as string, /version 3/);
+  assert.equal(w.last('graph')?.error, null);
   assert.equal(w.watching, true);
   w.stop();
   assert.equal(r.top.stopped, true);
+  assert.equal(r.graph.stopped, true);
   assert.equal(w.watching, false);
+});
+
+test('each stream is started again on its own: an end of top leaves graph running', async () => {
+  const r = new FakeRunner();
+  const w = new Watcher(r, () => undefined, { periodMs: 10 });
+  w.start();
+  const graph = r.graph;
+  r.top.ended('gone');
+  while (r.streams.length === 2) await sleep(2);
+  assert.equal(r.of('top') !== r.streams[0], true, 'top started again');
+  assert.equal(r.graph, graph, 'graph untouched');
+  assert.equal(graph.stopped, false);
+  w.stop();
 });
 
 test('top: started again when it ends, waiting longer each time up to the most; a good line resets it', async () => {
@@ -129,7 +152,7 @@ test('stop: nothing more is said, nothing started again, a look in flight is dro
   release();
   await sleep(40);
   assert.deepEqual(got.map((x) => x.error), ['gone']);
-  assert.equal(r.streams.length, 1, 'not started again after stop');
+  assert.equal(r.streams.length, 2, 'not started again after stop');
   r.top.ended('late');
   assert.equal(got.length, 1, 'an end after stop is not a sample');
   assert.equal(w.last('ps'), null);

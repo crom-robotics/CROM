@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// What the system looks like, as `crom ps --json` and `crom top --json` say it (D-120: the
-// answers of the commands are the contract), only while a page looks.
+// What the system looks like, as `crom ps --json`, `crom top --json` and `crom graph --json`
+// say it (D-120: the answers of the commands are the contract), only while a page looks.
 
 import * as child from 'node:child_process';
-import type { Command, PsAnswer, Sample, TopAnswer } from './protocol';
+import type { Answer, Command, Sample } from './protocol';
 
 export type { Command, Sample } from './protocol';
 
@@ -95,8 +95,15 @@ export function cromRunner(env: Record<string, string | undefined> = process.env
   };
 }
 
+// The lists each answer must have.
+const LISTS: Record<Command, string[]> = {
+  ps: ['nodes', 'silent'],
+  top: ['topics', 'machines', 'silent'],
+  graph: ['connections', 'boxes', 'links', 'silent'],
+};
+
 /** The answer in a line of `crom <command> --json`, or why it is not one this console reads. */
-export function parse(command: Command, text: string): { answer: PsAnswer | TopAnswer | null; error: string | null } {
+export function parse(command: Command, text: string): { answer: Answer | null; error: string | null } {
   let v: unknown;
   try {
     v = JSON.parse(text);
@@ -108,10 +115,14 @@ export function parse(command: Command, text: string): { answer: PsAnswer | TopA
     return { answer: null, error: `crom ${command} gave something that is not an answer` };
   }
   if (o['version'] !== 1) return { answer: null, error: `crom ${command} answers in version ${o['version']}; this console reads version 1` };
-  const lists = command === 'ps' ? ['nodes', 'silent'] : ['topics', 'machines', 'silent'];
+  const lists = LISTS[command];
   const missing = lists.find((k) => !Array.isArray(o[k]));
-  if (missing) return { answer: null, error: `crom ${command} gave an answer without '${missing}'` };
-  return { answer: o as unknown as PsAnswer | TopAnswer, error: null };
+  if (missing) {
+    // An older crom: its graph had only the connections, not the map.
+    const older = command === 'graph' && Array.isArray(o['connections']) ? ': this crom is older than the map (D-149)' : '';
+    return { answer: null, error: `crom ${command} gave an answer without '${missing}'${older}` };
+  }
+  return { answer: o as unknown as Answer, error: null };
 }
 
 export interface WatchOptions {
@@ -123,17 +134,21 @@ export interface WatchOptions {
   mostBackoffMs?: number;
 }
 
+/** The commands that report every period by themselves, kept running while looking. */
+export const STREAMS: Command[] = ['top', 'graph'];
+
 /**
  * Looks at the system while started: `ps` every period (one at a time, never piling up), and
- * one `top` that reports every period, started again (waiting longer each time) if it ends.
+ * one `top` and one `graph` that report every period, each started again (waiting longer each
+ * time) if it ends.
  */
 export class Watcher {
   private readonly latest = new Map<Command, Sample>();
   private running = false;
   private psTimer: { unref(): void } | null = null;
-  private topTimer: { unref(): void } | null = null;
-  private top: { stop(): void } | null = null;
-  private failures = 0;
+  private readonly streams = new Map<Command, { stop(): void }>();
+  private readonly restarts = new Map<Command, { unref(): void }>();
+  private readonly failures = new Map<Command, number>();
   private readonly periodMs: number;
   private readonly timeoutMs: number;
   private readonly mostBackoffMs: number;
@@ -160,28 +175,29 @@ export class Watcher {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.failures = 0;
+    this.failures.clear();
     void this.lookPs();
-    this.startTop();
+    for (const command of STREAMS) this.startStream(command);
   }
 
   stop(): void {
     this.running = false;
     if (this.psTimer) clearTimeout(this.psTimer);
-    if (this.topTimer) clearTimeout(this.topTimer);
-    this.psTimer = this.topTimer = null;
-    this.top?.stop();
-    this.top = null;
+    this.psTimer = null;
+    for (const t of this.restarts.values()) clearTimeout(t);
+    this.restarts.clear();
+    for (const s of this.streams.values()) s.stop();
+    this.streams.clear();
   }
 
-  private emit(command: Command, answer: PsAnswer | TopAnswer | null, error: string | null) {
+  private emit(command: Command, answer: Answer | null, error: string | null) {
     const s: Sample = { version: 1, command, taken_ms: Date.now(), answer, error };
     this.latest.set(command, s);
     this.sampled(s);
   }
 
   private async lookPs(): Promise<void> {
-    let got: { answer: PsAnswer | TopAnswer | null; error: string | null };
+    let got: { answer: Answer | null; error: string | null };
     try {
       got = parse('ps', await this.runner.once(['ps', '--json'], this.timeoutMs));
     } catch (e) {
@@ -192,25 +208,31 @@ export class Watcher {
     this.psTimer = setTimeout(() => void this.lookPs(), this.periodMs);
   }
 
-  private startTop(): void {
+  private startStream(command: Command): void {
     const period = String(this.periodMs / 1000);
-    this.top = this.runner.stream(
-      ['top', '--json', '--period', period],
+    const stream = this.runner.stream(
+      [command, '--json', '--period', period],
       (text) => {
-        const got = parse('top', text);
-        if (got.answer) this.failures = 0;
-        this.emit('top', got.answer, got.error);
+        const got = parse(command, text);
+        if (got.answer) this.failures.set(command, 0);
+        this.emit(command, got.answer, got.error);
       },
       (why) => {
         if (!this.running) return;
-        this.top = null;
-        this.emit('top', null, why);
-        const wait = Math.min(this.mostBackoffMs, this.periodMs * 2 ** this.failures++);
-        this.topTimer = setTimeout(() => {
-          this.topTimer = null;
-          if (this.running) this.startTop();
-        }, wait);
+        this.streams.delete(command);
+        this.emit(command, null, why);
+        const failures = this.failures.get(command) ?? 0;
+        this.failures.set(command, failures + 1);
+        const wait = Math.min(this.mostBackoffMs, this.periodMs * 2 ** failures);
+        this.restarts.set(
+          command,
+          setTimeout(() => {
+            this.restarts.delete(command);
+            if (this.running) this.startStream(command);
+          }, wait),
+        );
       },
     );
+    this.streams.set(command, stream);
   }
 }

@@ -77,6 +77,7 @@ export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 export const PS = '{"version":1,"daemon":true,"nodes":[],"silent":[]}';
 export const TOP = '{"version":1,"daemon":true,"topics":[],"machines":[],"silent":[]}';
+export const GRAPH = '{"version":1,"daemon":true,"connections":[],"boxes":[],"links":[],"unreached":null,"silent":[]}';
 
 /** A runner the test drives: what `ps` answers, and the `top` streams it started. */
 export class FakeRunner implements Runner {
@@ -101,8 +102,15 @@ export class FakeRunner implements Runner {
     this.streams.push(st);
     return { stop: () => void (st.stopped = true) };
   }
+  /** The last stream started of a command. */
+  of(command: string) {
+    return this.streams.filter((x) => x.args[0] === command).pop() as FakeRunner['streams'][number];
+  }
   get top() {
-    return this.streams[this.streams.length - 1] as FakeRunner['streams'][number];
+    return this.of('top');
+  }
+  get graph() {
+    return this.of('graph');
   }
 }
 

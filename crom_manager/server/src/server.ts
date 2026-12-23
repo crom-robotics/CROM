@@ -184,7 +184,8 @@ export class Manager {
 
   /** What the system looked like last, and whether it is being looked at. */
   system(): SystemAnswer {
-    return { version: 1, watching: this.watcher.watching, ps: this.watcher.last('ps'), top: this.watcher.last('top') };
+    const w = this.watcher;
+    return { version: 1, watching: w.watching, ps: w.last('ps'), top: w.last('top'), graph: w.last('graph') };
   }
 
   get watching(): boolean {
@@ -287,7 +288,7 @@ export class Manager {
     res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`retry: 2000\nevent: manager\ndata: ${JSON.stringify(this.info())}\n\n`);
     // What is known already, at once; then each new look.
-    for (const command of ['ps', 'top'] as const) {
+    for (const command of ['ps', 'top', 'graph'] as const) {
       const last = this.watcher.last(command);
       if (last) res.write(`event: sample\ndata: ${JSON.stringify(last)}\n\n`);
     }

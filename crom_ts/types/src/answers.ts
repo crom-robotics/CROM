@@ -14,7 +14,11 @@ export interface TopAnswer { version: 1; daemon: boolean; topics: TopTopic[]; ma
 
 export interface TopTopic { topic: string; type: string; writers: number; outside_writers: number; readers: number; outside_readers: number; hz: number | null; age_s: number | null; size: number | null; memory: number; lag: number | null; }
 
-export interface GraphAnswer { version: 1; daemon: boolean; connections: { from: string; topic: string; to: string; via: string; }[]; }
+export interface GraphAnswer { version: 1; daemon: boolean; connections: { from: string; topic: string; to: string; via: string; }[]; boxes: MapBox[]; links: MapLink[]; unreached: string | null; silent: SilentMachine[]; }
+
+export interface MapBox { id: string; kind: 'component' | 'ros2' | 'crom' | 'nobody'; lines: string[]; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; detail: string[]; }
+
+export interface MapLink { kind: 'topic' | 'service' | 'action'; name: string; from: string; to: string; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; rate: number | null; back_rate: number | null; detail: string[]; }
 
 export interface ClockAnswer { version: 1; source: string; now_ns: number; pace: number; resets: number; daemon: string | null; common: string | null; outside: string[]; }
 

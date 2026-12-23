@@ -109,10 +109,27 @@ fn command_line() {
         parse(&args(&["top", "--json", "--period", "0.25", "--once"])),
         Ok(Command::Top { once: true, period: Duration::from_millis(250), json: true })
     );
-    assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { mode: GraphMode::Live, all: false }));
-    assert_eq!(parse(&args(&["graph", "--dot"])), Ok(Command::Graph { mode: GraphMode::Dot, all: false }));
-    assert_eq!(parse(&args(&["graph", "--once", "--all"])), Ok(Command::Graph { mode: GraphMode::Once, all: true }));
-    assert_eq!(parse(&args(&["graph", "--table"])), Ok(Command::Graph { mode: GraphMode::Table, all: false }));
+    assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { mode: GraphMode::Live, all: false, period: None }));
+    assert_eq!(
+        parse(&args(&["graph", "--dot"])),
+        Ok(Command::Graph { mode: GraphMode::Dot, all: false, period: None })
+    );
+    assert_eq!(
+        parse(&args(&["graph", "--once", "--all"])),
+        Ok(Command::Graph { mode: GraphMode::Once, all: true, period: None })
+    );
+    assert_eq!(
+        parse(&args(&["graph", "--table"])),
+        Ok(Command::Graph { mode: GraphMode::Table, all: false, period: None })
+    );
+    assert_eq!(
+        parse(&args(&["graph", "--json", "--period", "500ms", "--all"])),
+        Ok(Command::Graph { mode: GraphMode::Live, all: true, period: Some(Duration::from_millis(500)) })
+    );
+    assert_eq!(
+        parse(&args(&["graph", "--period", "1"])),
+        Err("graph: --period goes with --json (the live map refreshes by itself)".to_string())
+    );
     assert!(parse(&args(&["graph", "--once", "--dot"])).is_err(), "one way at a time");
     assert!(parse(&args(&["graph", "--colour"])).is_err());
     assert_eq!(parse(&args(&["why", "/scan"])), Ok(Command::Why { topic: "/scan".into() }));

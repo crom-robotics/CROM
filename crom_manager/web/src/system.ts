@@ -15,7 +15,7 @@
 // What the answers of crom say, put in words for the pages. Only what they say: no health
 // is worked out here (that is the core's, as crom graph has it, and comes with the graph).
 
-import type { PsAnswer, PsNode, Sample, TopAnswer } from './live';
+import type { GraphAnswer, PsAnswer, PsNode, Sample, TopAnswer } from './live';
 
 /** Where a component or node is: this machine, a node of ROS 2, or CROM on another machine. */
 export type Place = 'local' | 'ros2' | 'machine';
@@ -40,6 +40,7 @@ export function stateTone(state: string): 'ok' | 'warn' | 'bad' | 'idle' {
 
 export const psOf = (s: Sample | null): PsAnswer | null => (s?.answer && 'nodes' in s.answer ? s.answer : null);
 export const topOf = (s: Sample | null): TopAnswer | null => (s?.answer && 'topics' in s.answer ? s.answer : null);
+export const graphOf = (s: Sample | null): GraphAnswer | null => (s?.answer && 'boxes' in s.answer ? s.answer : null);
 
 export interface Counts {
   local: number;

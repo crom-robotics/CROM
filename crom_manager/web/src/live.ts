@@ -17,7 +17,7 @@
 import { useEffect, useState } from 'react';
 import type { ManagerInfo, Sample } from '../../server/src/protocol';
 
-export type { CycleStatus, ManagerInfo, PsAnswer, PsNode, Sample, SilentMachine, TopAnswer, TopTopic } from '../../server/src/protocol';
+export type { CycleStatus, GraphAnswer, ManagerInfo, MapBox, MapLink, PsAnswer, PsNode, Sample, SilentMachine, TopAnswer, TopTopic } from '../../server/src/protocol';
 
 /** connecting: not yet; live: events arrive; lost: the server is gone or stopped answering. */
 export type Connection = 'connecting' | 'live' | 'lost';
@@ -34,7 +34,7 @@ export function parseInfo(text: string): ManagerInfo | null {
 export function parseSample(text: string): Sample | null {
   try {
     const v = JSON.parse(text) as Partial<Sample>;
-    const known = v.version === 1 && (v.command === 'ps' || v.command === 'top') && typeof v.taken_ms === 'number';
+    const known = v.version === 1 && (v.command === 'ps' || v.command === 'top' || v.command === 'graph') && typeof v.taken_ms === 'number';
     return known && (v.answer !== undefined || v.error !== undefined) ? (v as Sample) : null;
   } catch {
     return null;
@@ -47,11 +47,12 @@ export interface Live {
   info: ManagerInfo | null;
   ps: Sample | null;
   top: Sample | null;
+  graph: Sample | null;
 }
 
 /** The connection to the server and what it last said. */
 export function useLive(url = '/api/v1/events'): Live {
-  const [live, setLive] = useState<Live>({ connection: 'connecting', info: null, ps: null, top: null });
+  const [live, setLive] = useState<Live>({ connection: 'connecting', info: null, ps: null, top: null, graph: null });
   useEffect(() => {
     const source = new EventSource(url);
     source.addEventListener('manager', (e) => {

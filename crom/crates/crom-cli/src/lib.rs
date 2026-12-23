@@ -382,12 +382,14 @@ pub enum Command {
         /// Machine-readable output.
         json: bool,
     },
-    /// `graph [--once | --table | --dot] [--all]`
+    /// `graph [--once | --table | --dot] [--all] [--json [--period T]]`
     Graph {
         /// How it is shown.
         mode: GraphMode,
         /// With the topics every component has (`/rosout`, `/parameter_events`...).
         all: bool,
+        /// With `--json`: one answer every period, until stopped.
+        period: Option<Duration>,
     },
     /// `check [--file F] [--live] [--timeout S] [<description>...]`
     Check(check::Request),
@@ -620,7 +622,11 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
             if chosen.len() > 1 {
                 return Err("graph: --once, --table and --dot go one at a time".to_string());
             }
-            Command::Graph { mode: chosen.first().copied().unwrap_or(GraphMode::Live), all: p.has("--all") }
+            let period = p.time("--period");
+            if period.is_some() && !p.has("--json") {
+                return Err("graph: --period goes with --json (the live map refreshes by itself)".to_string());
+            }
+            Command::Graph { mode: chosen.first().copied().unwrap_or(GraphMode::Live), all: p.has("--all"), period }
         }
         ["why"] => Command::Why { topic: first() },
         ["seal"] => Command::Seal(seal::from(p)?),

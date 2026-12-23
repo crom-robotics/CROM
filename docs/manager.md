@@ -3,9 +3,9 @@
 Crom Manager is the console of CROM in a browser. It is off until you start it, runs on your
 own computer, and is reached only from it.
 
-Today it shows the system of this machine's CROM domain as `crom ps` and `crom top` see it:
-an overview, the components and the topics. The graph, rewiring, life cycles, parameters,
-timings and deployments come in the next versions.
+Today it shows the system of this machine's CROM domain as `crom ps`, `crom top` and
+`crom graph` see it: an overview, the graph, the components and the topics. Rewiring, life
+cycles, parameters, timings and deployments come in the next versions.
 
 ## Start, look, stop
 
@@ -49,8 +49,8 @@ and clean up. What the server writes goes to `manager.log`, next to that file.
 ## What it shows
 
 The system is looked at only while a page is open. The console runs `crom ps --json` every
-second, and one `crom top --json` that reports every second. It shows what they say, and
-nothing worked out on top of it. Each view says when its look was taken, or why there is
+second, and one `crom top --json` and one `crom graph --json` that report every second. It
+shows what they say, and nothing worked out on top of it. Each view says when its look was taken, or why there is
 none (for example, `crom` was not found). A value that is not known is shown as a dash,
 never as zero. **Pause** freezes what is shown, while the connection goes on underneath;
 **Resume** follows the system again.
@@ -58,14 +58,19 @@ never as zero. **Pause** freezes what is shown, while the connection goes on und
 | View | What it shows |
 |---|---|
 | **Overview** | How many CROM components run here, ROS 2 nodes, components on other machines, topics, topics with data flowing. **Needs a look**: components that are dead, stalled or held, with their cause; silent machines; topics that are read but that nobody writes; `cromd` not running; a look that failed. The CROM components by state, and the shared memory of the topics. |
+| **Graph** | The map `crom graph` draws in the terminal, in the browser: a box for each CROM component, ROS 2 node and component of another machine, and a line for each topic (solid), service (dashed) and action (dotted), from who writes to who reads, moving while data flows. The colour of each is the health the core judges, the same as the terminal's, and the legend says it in words. Click a box or a line to read what the core says of it. Zoom, pan, a minimap, a search that dims the rest; a box moved by hand stays where it is left until boxes come or go. |
 | **Components** | Every component and node with where it runs, its state, rate, last step, deadline, and late, held and skipped cycles. Filter by name or state, and by place. Click one to see all its figures, with their units: life cycle, real-time priority, longest step and start delay (observed: not a proven worst case), lock waits, allocations in steps, cause. |
 | **Topics** | Every topic on this machine with writers and readers (here + outside), rate, age, size, shared memory and the lag of its slowest reader; the topics of other machines below. Filter by name or type. |
 
 The colour of a state always comes with its word: `dead` and `stalled` in red, `held`,
 `unconfigured` and `inactive` in amber, `finalized` in grey, the rest in green.
 
-The cost, measured on a PC while a page is open: about 1.3 % of one CPU and 62 MB of
-memory. With no page open, it does nothing.
+The cost, measured on a PC with a small system while a page is open: about 1 % of one CPU
+and 62 MB of memory for the console, and 4 MB for each of `crom top` and `crom graph`, whose
+CPU did not show. With no page open, it does nothing.
+
+A `crom` older than the map (without `boxes` in `crom graph --json`) is said so in the Graph
+view; the other views work with it.
 
 ## Light and dark
 
@@ -77,8 +82,8 @@ light and dark, and the browser remembers the choice.
 | Request | Answer |
 |---|---|
 | `GET /api/v1/manager` | `{"version": 1, "manager", "instance", "pid", "started_ms", "node", "domain"}`: the server itself (never its token) |
-| `GET /api/v1/system` | `{"version": 1, "watching", "ps", "top"}`: the last look of each command (or `null`), and whether the system is being looked at |
-| `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top", "taken_ms", "answer", "error"}`, where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
+| `GET /api/v1/system` | `{"version": 1, "watching", "ps", "top", "graph"}`: the last look of each command (or `null`), and whether the system is being looked at |
+| `GET /api/v1/events` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph", "taken_ms", "answer", "error"}`, where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 Errors are `{"version": 1, "error": "<why>"}`, with the HTTP status.
 

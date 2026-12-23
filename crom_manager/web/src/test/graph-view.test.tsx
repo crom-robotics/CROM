@@ -1,0 +1,162 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The Graph view, with React Flow in its place: jsdom measures nothing, so the canvas is
+// replaced by one that draws each node with our own component and each edge as a button.
+
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { ComponentType, ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Graph } from '../graph/Graph';
+import { GRAPH, sample } from './fixtures';
+
+type Props = {
+  nodes: { id: string; type: string; data: unknown; position: { x: number; y: number } }[];
+  edges: { id: string; label: string; className: string }[];
+  nodeTypes: Record<string, ComponentType<{ id: string; data: unknown }>>;
+  forceColorMode: string;
+  onNodeClick: (e: unknown, n: unknown) => void;
+  onEdgeClick: (e: unknown, n: unknown) => void;
+  onPaneClick: () => void;
+  onNodeDragStop: (e: unknown, n: unknown) => void;
+  children: ReactNode;
+};
+
+const seen: { props: Props | null } = { props: null };
+
+vi.mock('@xyflow/react', () => ({
+  ReactFlowProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  ReactFlow: (props: Props) => {
+    seen.props = props;
+    return (
+      <div data-testid="flow">
+        {props.nodes.map((n) => {
+          const Box = props.nodeTypes[n.type]!;
+          return (
+            <div key={n.id} data-testid={`node ${n.id}`} onClick={(e) => props.onNodeClick(e, n)}>
+              <Box id={n.id} data={n.data} />
+              <button type="button" onClick={(e) => props.onNodeDragStop(e, { ...n, position: { x: 1, y: 2 } })}>
+                drag {n.id}
+              </button>
+            </div>
+          );
+        })}
+        {props.edges.map((e) => (
+          <button key={e.id} type="button" className={e.className} onClick={(ev) => props.onEdgeClick(ev, e)}>
+            {e.label}
+          </button>
+        ))}
+        <button type="button" onClick={props.onPaneClick}>
+          pane
+        </button>
+        {props.children}
+      </div>
+    );
+  },
+  Background: () => null,
+  MiniMap: () => null,
+  Controls: () => null,
+  Handle: () => null,
+  Position: { Left: 'left', Right: 'right' },
+  MarkerType: { ArrowClosed: 'arrowclosed' },
+}));
+
+afterEach(() => {
+  cleanup();
+  seen.props = null;
+});
+
+const inspector = () => screen.getByRole('complementary');
+
+describe('Graph', () => {
+  it('waits for crom graph, and says why there is no map', () => {
+    const { rerender } = render(<Graph sample={null} theme="light" />);
+    expect(screen.getByText('Not known yet.')).toBeTruthy();
+    expect(screen.getByText('crom graph: not looked at yet')).toBeTruthy();
+    rerender(<Graph sample={sample('graph', null, "crom graph gave an answer without 'boxes': this crom is older than the map (D-149)")} theme="light" />);
+    expect(screen.getByText(/this crom is older than the map/).className).toBe('source bad');
+    rerender(<Graph sample={sample('graph', { ...GRAPH, boxes: [], links: [] })} theme="light" />);
+    expect(screen.getByText('Nothing to draw: no component, and nothing connected.')).toBeTruthy();
+  });
+
+  it('draws every box with its health in colour and in words, in the theme of the page', () => {
+    render(<Graph sample={sample('graph', GRAPH)} theme="dark" />);
+    expect(seen.props?.forceColorMode).toBe('dark');
+    const talker = screen.getByTestId('node /talker').firstElementChild as HTMLElement;
+    expect(talker.className).toBe('box component ok');
+    expect(talker.title).toBe('/talker: fine');
+    expect(talker.textContent).toBe('/talkerCROMrunning 10 Hz');
+    expect(talker.style.width).toBe('150px');
+    expect((screen.getByTestId('node /rviz').firstElementChild as HTMLElement).className).toBe('box ros2 outside');
+    expect(screen.getByTestId('node /rviz').textContent).toContain('ROS 2');
+    const nobody = screen.getByTestId('node /nobody serves').firstElementChild as HTMLElement;
+    expect(nobody.className).toBe('box nobody bad');
+    expect(nobody.textContent).toBe('nobodyserves');
+    expect(screen.getByRole('button', { name: '/chatter · 10 Hz' }).className).toBe('link topic ok');
+    const legend = screen.getByLabelText('Legend');
+    expect(within(legend).getByText('wrong').className).toBe('health bad');
+    expect(within(legend).getByText('service').className).toBe('legend-line service');
+  });
+
+  it('a box or a link in detail, as the core says it; closed, or by clicking elsewhere', () => {
+    render(<Graph sample={sample('graph', GRAPH)} theme="light" />);
+    fireEvent.click(screen.getByTestId('node /listener'));
+    expect(inspector().getAttribute('aria-label')).toBe('Details of /listener');
+    expect(within(inspector()).getByText('to look at').className).toBe('health warn');
+    expect(within(inspector()).getByText('CROM')).toBeTruthy();
+    expect(inspector().querySelector('pre')?.textContent).toBe('/listener: CROM component, pid 7');
+    fireEvent.click(screen.getByRole('button', { name: '/goto · 1 Hz (5 Hz back)' }));
+    expect(inspector().getAttribute('aria-label')).toBe('Details of /goto');
+    expect(within(inspector()).getByText('action')).toBeTruthy();
+    expect(within(inspector()).getByText('Rate: 1 Hz, back: 5 Hz')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '/chatter · 10 Hz' }));
+    expect(within(inspector()).getByText('Rate: 10 Hz')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close the details' }));
+    expect(screen.queryByRole('complementary')).toBeNull();
+    fireEvent.click(screen.getByTestId('node /nobody serves'));
+    expect(within(inspector()).getByText('wrong')).toBeTruthy();
+    expect(within(inspector()).queryByText('CROM')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'pane' }));
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('a rate not known says so; a box chosen that goes away closes its details', () => {
+    const once = { ...GRAPH, links: GRAPH.links.map((l) => ({ ...l, rate: null, back_rate: null })) };
+    const { rerender } = render(<Graph sample={sample('graph', once)} theme="light" />);
+    fireEvent.click(screen.getByRole('button', { name: '/map' }));
+    expect(within(inspector()).getByText('Rate: not known (one look)')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('node /rviz'));
+    rerender(<Graph sample={sample('graph', { ...GRAPH, boxes: GRAPH.boxes.filter((b) => b.id !== '/rviz') })} theme="light" />);
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('a box moved by hand stays where it was left, while nothing comes or goes', () => {
+    const { rerender } = render(<Graph sample={sample('graph', GRAPH)} theme="light" />);
+    const before = seen.props!.nodes.find((n) => n.id === '/talker')!.position;
+    fireEvent.click(screen.getByRole('button', { name: 'drag /talker' }));
+    expect(seen.props!.nodes.find((n) => n.id === '/talker')!.position).toEqual({ x: 1, y: 2 });
+    rerender(<Graph sample={sample('graph', { ...GRAPH, links: GRAPH.links.map((l) => ({ ...l, rate: 3 })) })} theme="light" />);
+    expect(seen.props!.nodes.find((n) => n.id === '/talker')!.position).toEqual({ x: 1, y: 2 });
+    expect(before).not.toEqual({ x: 1, y: 2 });
+  });
+
+  it('looks for a name; what cromd cannot see is said', () => {
+    render(<Graph sample={sample('graph', { ...GRAPH, daemon: false, unreached: 'cromd does not reach the router (tcp/10.0.0.1:7447)' })} theme="light" />);
+    fireEvent.change(screen.getByLabelText('Look for a name'), { target: { value: 'talker' } });
+    expect((screen.getByTestId('node /rviz').firstElementChild as HTMLElement).className).toBe('box ros2 outside dim');
+    expect((screen.getByTestId('node /talker').firstElementChild as HTMLElement).className).toBe('box component ok');
+    expect(screen.getByText(/cromd is not running: only this machine is seen/)).toBeTruthy();
+    expect(screen.getByText(/does not reach the router/)).toBeTruthy();
+  });
+});

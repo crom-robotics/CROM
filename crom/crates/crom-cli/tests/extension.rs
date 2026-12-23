@@ -158,6 +158,37 @@ fn what_looks_at_the_system_says_it_as_json_too() {
     let v = json(&run(&["graph", "--json"]));
     assert!(v.get("connections").unwrap().as_list().is_some());
     assert_eq!(v.get("daemon"), Some(&Value::Bool(false)));
+    // The map too (D-149): the talker's box, judged in the core; nothing reads /numbers, so
+    // it is no link.
+    let boxes = v.get("boxes").unwrap().as_list().unwrap();
+    let talker = boxes.iter().find(|b| b.get("id").unwrap().as_str() == Some("/talker")).unwrap();
+    assert_eq!(talker.get("kind").unwrap().as_str(), Some("component"));
+    assert_eq!(talker.get("health").unwrap().as_str(), Some("ok"));
+    assert_eq!(v.get("links").unwrap().as_list().unwrap().len(), 0);
+    assert_eq!(v.get("unreached"), Some(&Value::Null));
+    let all = json(&run(&["graph", "--json", "--all"]));
+    assert!(all.get("boxes").unwrap().as_list().unwrap().len() >= boxes.len());
+    // --period: one answer every period, until stopped.
+    let mut stream = Command::new(env!("CARGO_BIN_EXE_crom"))
+        .args(["graph", "--json", "--period", "100ms"])
+        .env("PATH", format!("{}:{}", nowhere.display(), std::env::var("PATH").unwrap_or_default()))
+        .env("CROM_SHM_DIR", &shm)
+        .env("ROS_DOMAIN_ID", "6")
+        .env("CROM_AUTOSTART", "0")
+        .env_remove("AMENT_PREFIX_PATH")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stream.stdout.take().unwrap()));
+    for _ in 0..3 {
+        let v = parse(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(v.get("version"), Some(&Value::Int(1)));
+        assert!(v.get("boxes").unwrap().as_list().is_some());
+    }
+    stream.kill().unwrap();
+    let _ = stream.wait();
+    let out = run(&["graph", "--period", "1"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--period goes with --json"));
     // lifecycle list: nobody runs cycles here.
     let v = json(&run(&["lifecycle", "list", "--json"]));
     assert_eq!(v.get("components").unwrap().as_list().unwrap().len(), 0);

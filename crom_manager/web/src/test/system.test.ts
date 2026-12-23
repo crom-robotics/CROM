@@ -85,7 +85,8 @@ describe('what crom says, in words', () => {
     expect(viewOf('#components')).toBe('components');
     expect(viewOf('topics')).toBe('topics');
     expect(viewOf('')).toBe('overview');
-    expect(viewOf('#graph')).toBe('overview');
+    expect(viewOf('#graph')).toBe('graph');
+    expect(viewOf('#trace')).toBe('overview');
   });
 });
 
@@ -100,7 +101,8 @@ describe('events', () => {
   it('takes only a look of version 1 of a known command', () => {
     expect(parseSample(JSON.stringify(sample('ps', PS)))).toEqual(sample('ps', PS));
     expect(parseSample(JSON.stringify(sample('top', null, 'gone')))).toEqual(sample('top', null, 'gone'));
-    expect(parseSample('{"version":1,"command":"graph","taken_ms":1,"answer":null}')).toBeNull();
+    expect(parseSample('{"version":1,"command":"graph","taken_ms":1,"answer":null,"error":"x"}')?.command).toBe('graph');
+    expect(parseSample('{"version":1,"command":"trace","taken_ms":1,"answer":null}')).toBeNull();
     expect(parseSample('{"version":2,"command":"ps","taken_ms":1,"answer":null}')).toBeNull();
     expect(parseSample('{"version":1,"command":"ps","answer":null}')).toBeNull();
     expect(parseSample('{"version":1,"command":"ps","taken_ms":1}')).toBeNull();

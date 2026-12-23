@@ -16,7 +16,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { KEY } from '../theme';
-import { FakeSource, INFO, media, PS, sample, TOP } from './fixtures';
+import { FakeSource, GRAPH, INFO, media, PS, sample, TOP } from './fixtures';
 
 beforeEach(() => {
   localStorage.clear();
@@ -134,5 +134,26 @@ describe('App', () => {
     localStorage.setItem(KEY, 'dark');
     render(<App />);
     expect(document.documentElement.dataset['theme']).toBe('dark');
+  });
+});
+
+describe('App, with React Flow itself', () => {
+  it('the graph section draws the map in the browser\'s React Flow', () => {
+    media(false);
+    // What jsdom does not have and React Flow asks for.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    window.location.hash = '#graph';
+    render(<App />);
+    act(() => (FakeSource.last as FakeSource).emit('sample', sample('graph', GRAPH)));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Graph');
+    expect(document.querySelector('.react-flow')).toBeTruthy();
+    expect(document.querySelector('.react-flow')?.classList.contains('light')).toBe(true);
   });
 });

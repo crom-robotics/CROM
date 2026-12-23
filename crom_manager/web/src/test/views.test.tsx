@@ -22,8 +22,8 @@ import { INFO, node, PS, sample, TOP } from './fixtures';
 
 afterEach(cleanup);
 
-const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null };
-const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP) };
+const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null, graph: null };
+const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP), graph: null };
 const rows = () => [...document.querySelectorAll('tbody tr')] as HTMLTableRowElement[];
 
 describe('Overview', () => {
