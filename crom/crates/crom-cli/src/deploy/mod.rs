@@ -17,6 +17,7 @@
 
 pub mod doctor;
 pub mod environment;
+pub mod far;
 pub mod flow;
 pub mod init;
 pub mod packages;
@@ -518,7 +519,7 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             Ok(())
         }
         Request::Deploy { file, target, dry_run: false, check, json } => {
-            let mut progress = said::Progress::new(out, *json);
+            let mut progress = said::Progress::new(out, *json).on_terminal(terminal_columns());
             let done = deploy_to(file, target.as_deref(), *check, &mut progress);
             if let Err(why) = &done {
                 progress.failed(why);
@@ -526,6 +527,15 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             done
         }
     }
+}
+
+// The columns of the terminal the standard output is, if it can write over a line.
+fn terminal_columns() -> Option<usize> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() || std::env::var_os("TERM").map_or(true, |t| t == "dumb") {
+        return None;
+    }
+    crom_shm::terminal::size().map(|(columns, _)| columns)
 }
 
 // `crom deploy`: checked, then sent and started, said to `progress` as it goes.

@@ -417,7 +417,7 @@ fn bash(script: &str) -> std::process::Output {
 }
 
 fn look(root: &std::path::Path, name: &str) -> remote::JobState {
-    let out = bash(&remote::job_look_script(&root.display().to_string(), name));
+    let out = bash(&remote::job_look_script(&root.display().to_string(), name, "echo \"far of $(basename $job)\""));
     remote::parse_job(&String::from_utf8_lossy(&out.stdout)).expect("a look that reads")
 }
 
@@ -441,7 +441,8 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     // It goes on after the session that started it ended.
     let started = bash(&remote::job_start_script(&r, "unpack", "sleep 1\necho unpacked\n"));
     assert!(String::from_utf8_lossy(&started.stdout).contains("started=yes"));
-    assert_eq!(look(&root, "unpack"), remote::JobState::Running);
+    // Until it is there it is only starting; then, with how far it is.
+    until_state(&root, "unpack", |s| *s == remote::JobState::Running("far of unpack\n".into()));
     until_pid(&root.join("jobs/unpack/pid"));
     // While it runs, a deploy is told so and touches nothing.
     std::fs::create_dir_all(root.join("tmp/.tmpKEEP")).unwrap();
@@ -467,7 +468,7 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     assert_eq!(failed, remote::JobState::Ended(3, "broken\n".into()));
     // One killed half way (the machine went down) is lost, not running for ever.
     bash(&remote::job_start_script(&r, "slow", "sleep 30\n"));
-    until_state(&root, "slow", |s| *s == remote::JobState::Running);
+    until_state(&root, "slow", |s| matches!(s, remote::JobState::Running(_)));
     let pid = until_pid(&root.join("jobs/slow/pid"));
     bash(&format!("pkill -KILL -P {pid}; kill -KILL {pid}"));
     assert_eq!(until_state(&root, "slow", |s| *s == remote::JobState::Lost), remote::JobState::Lost);

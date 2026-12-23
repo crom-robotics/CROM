@@ -125,8 +125,47 @@ impl Output {
     }
 }
 
+/// What a command said since the last look at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard<'a> {
+    /// The whole lines that came on its standard output.
+    pub lines: &'a str,
+    /// Whether it said anything at all, on either output.
+    pub any: bool,
+}
+
+/// How often a command that runs is looked at, for whoever follows it.
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
 /// Runs `command` with `input` on its standard input, killed after `limit`.
-pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output, String> {
+pub fn run(command: Command, input: &str, limit: Duration) -> Result<Output, String> {
+    run_followed(command, input, limit, &mut |_| {})
+}
+
+// What a pipe gave so far, for its reader and whoever looks meanwhile.
+type Said = std::sync::Mutex<Vec<u8>>;
+
+fn drain(pipe: Option<impl Read>, said: &Said) {
+    let mut chunk = [0u8; 8192];
+    let Some(mut pipe) = pipe else { return };
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => said.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// [`run`], telling `on` what it says while it runs, a few times a second (also when it
+/// says nothing: who follows it knows it still runs).
+pub fn run_followed(
+    mut command: Command,
+    input: &str,
+    limit: Duration,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<Output, String> {
     let name = format!("{:?}", command.get_program());
     let mut child = command
         .stdin(Stdio::piped())
@@ -138,22 +177,29 @@ pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output,
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let deadline = Instant::now() + limit;
     // The pipes are fed and drained by threads of this call, joined before it returns.
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        let mut buffer = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut buffer);
-        }
-        String::from_utf8_lossy(&buffer).into_owned()
+    let (out, err) = (Said::default(), Said::default());
+    let (mut told, mut seen, mut next) = (0, 0, Instant::now() + FOLLOW_EVERY);
+    let mut follow = || {
+        let errors = err.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let (lines, all) = {
+            let said = out.lock().unwrap_or_else(|e| e.into_inner());
+            let end = said[told..].iter().rposition(|b| *b == b'\n').map_or(told, |i| told + i + 1);
+            let lines = String::from_utf8_lossy(&said[told..end]).into_owned();
+            told = end;
+            (lines, said.len() + errors)
+        };
+        on(Heard { lines: &lines, any: all > seen });
+        seen = all;
     };
-    let (status, timed_out, stdout, stderr) = std::thread::scope(|scope| {
+    let (status, timed_out) = std::thread::scope(|scope| {
         scope.spawn(|| {
             if let Some(s) = stdin.as_mut() {
                 let _ = s.write_all(input.as_bytes());
             }
             drop(stdin.take());
         });
-        let out = scope.spawn(|| read(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>)));
-        let err = scope.spawn(|| read(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>)));
+        scope.spawn(|| drain(stdout, &out));
+        scope.spawn(|| drain(stderr, &err));
         let mut timed_out = false;
         let status = loop {
             match child.try_wait() {
@@ -163,16 +209,24 @@ pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output,
                     timed_out = true;
                     break Ok(child.wait().ok());
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => {
+                    if Instant::now() >= next {
+                        follow();
+                        next = Instant::now() + FOLLOW_EVERY;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 Err(e) => {
                     let _ = child.kill();
                     break Err(format!("waiting for {name}: {e}"));
                 }
             }
         };
-        (status, timed_out, out.join().unwrap_or_default(), err.join().unwrap_or_default())
+        (status, timed_out)
     });
     let status = status?;
+    let text = |said: Said| String::from_utf8_lossy(&said.into_inner().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let (stdout, stderr) = (text(out), text(err));
     Ok(Output { code: if timed_out { None } else { status.and_then(|s| s.code()) }, stdout, stderr, timed_out })
 }
 
@@ -208,13 +262,15 @@ pub const JOB_ALIVE: &str =
     "sh -c 's=$(sed -n \"s/.*) \\(.\\).*/\\1/p\" /proc/$0/stat 2>/dev/null); [ -n \"$s\" ] && [ \"$s\" != Z ]'";
 
 /// The script that says how job `name` goes: `exit=<code>` and its output once it ended,
-/// `running`, or `lost` (gone without saying: the machine started again).
-pub fn job_look_script(root: &str, name: &str) -> String {
+/// `running` and what `far` (a script, `$root` set) says of how far it is, or `lost` (gone
+/// without saying: the machine started again).
+pub fn job_look_script(root: &str, name: &str, far: &str) -> String {
     format!(
         r#"root={root}
 job="$root/jobs/{name}"
 if [ -e "$job/exit" ]; then echo "exit=$(cat "$job/exit")"; cat "$job/out" 2>/dev/null
 elif [ -e "$job/pid" ] && {JOB_ALIVE} "$(cat "$job/pid")"; then echo running
+{far}
 elif [ -e "$job/pid" ]; then echo lost
 else echo starting
 fi
@@ -225,8 +281,8 @@ fi
 /// What a look at a job said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobState {
-    /// It goes on.
-    Running,
+    /// It goes on; what was said of how far it is.
+    Running(String),
     /// It ended: its exit code and what it wrote.
     Ended(i32, String),
     /// Gone without an exit code: the machine started again, or it was killed.
@@ -236,13 +292,13 @@ pub enum JobState {
 /// Reads what [`job_look_script`] said; `None` if it said nothing that reads.
 pub fn parse_job(said: &str) -> Option<JobState> {
     let first = said.lines().next()?.trim();
+    let rest = said.split_once('\n').map_or("", |(_, r)| r).to_string();
     match first {
-        "running" | "starting" => Some(JobState::Running),
+        "running" | "starting" => Some(JobState::Running(rest)),
         "lost" => Some(JobState::Lost),
         _ => {
             let code = first.strip_prefix("exit=")?.trim().parse().ok()?;
-            let rest = said.split_once('\n').map_or("", |(_, r)| r);
-            Some(JobState::Ended(code, rest.to_string()))
+            Some(JobState::Ended(code, rest))
         }
     }
 }
@@ -250,8 +306,15 @@ pub fn parse_job(said: &str) -> Option<JobState> {
 /// Runs a long `script` on the machine (unpacking, building) apart from the ssh session:
 /// a link that drops, or a machine too busy to answer for a while, does not end it; it is
 /// asked how it goes every [`LOOK_EVERY`] until it ends or `limit` passes. Its output comes
-/// back as the standard output.
-pub fn long_script(target: &Target, root: &str, name: &str, text: &str, limit: Duration) -> Result<Output, String> {
+/// back as the standard output. What `far` prints there at each look goes to `on`.
+pub fn long_script(
+    target: &Target,
+    root: &str,
+    (name, text): (&str, &str),
+    limit: Duration,
+    far: &str,
+    on: &mut dyn FnMut(&str),
+) -> Result<Output, String> {
     let started = script_once(target, &job_start_script(root, name, text))?;
     if !started.ok() || !started.stdout.contains("started=yes") {
         return Err(format!("cannot start {name} on the machine: {}", started.stderr.trim()));
@@ -260,7 +323,7 @@ pub fn long_script(target: &Target, root: &str, name: &str, text: &str, limit: D
     let mut unanswered = 0u32;
     loop {
         std::thread::sleep(LOOK_EVERY);
-        let said = script(target, &job_look_script(root, name), Duration::from_secs(30));
+        let said = script(target, &job_look_script(root, name, far), Duration::from_secs(30));
         match said.ok().filter(Output::ok).and_then(|o| parse_job(&o.stdout)) {
             Some(JobState::Ended(code, out)) => {
                 return Ok(Output { code: Some(code), stdout: out, stderr: String::new(), timed_out: false })
@@ -268,7 +331,10 @@ pub fn long_script(target: &Target, root: &str, name: &str, text: &str, limit: D
             Some(JobState::Lost) => {
                 return Err(format!("{name} ended on the machine without saying how: did it start again?"))
             }
-            Some(JobState::Running) => unanswered = 0,
+            Some(JobState::Running(far)) => {
+                unanswered = 0;
+                on(&far);
+            }
             None => unanswered += 1,
         }
         if std::time::Instant::now() >= deadline {
@@ -320,7 +386,17 @@ pub fn router_endpoint(host: &str, secured: bool) -> String {
 
 /// Runs a bash script on the machine.
 pub fn script(target: &Target, script: &str, limit: Duration) -> Result<Output, String> {
+    script_followed(target, script, limit, &mut |_| {})
+}
+
+/// [`script`], telling `on` what it says while it runs.
+pub fn script_followed(
+    target: &Target,
+    script: &str,
+    limit: Duration,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<Output, String> {
     let mut command = Command::new("ssh");
     command.args(target.ssh_options()).arg(&target.destination).arg("bash -s");
-    run(command, &format!("{USER_SYSTEMD}{script}"), limit)
+    run_followed(command, &format!("{USER_SYSTEMD}{script}"), limit, on)
 }

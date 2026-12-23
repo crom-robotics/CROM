@@ -776,19 +776,23 @@ pub const DEPLOY_STATUS: Shape = Shape::Named(
 );
 
 /// `crom deploy --json` and `crom deploy rollback --json`: one of these per line, as it
-/// goes: the start, each step begun and ended, a line it said, and how it ended.
+/// goes: the start, each step begun and ended, how far a long one is (at most once a second:
+/// `done` of `total` in `unit`, and the seconds nothing moved), a line it said, and how it ended.
 pub const DEPLOY_EVENT: Shape = Shape::Named(
     "DeployEventAnswer",
     &Shape::Obj(&[
         VERSION,
-        ("event", Shape::Word(&["start", "step", "stepped", "line", "done", "failed"])),
+        ("event", Shape::Word(&["start", "step", "progress", "stepped", "line", "done", "failed"])),
         ("system", Shape::Absent(&Shape::Str)),
         ("machine", Shape::Absent(&Shape::Str)),
         ("n", Shape::Absent(&Shape::Int)),
+        ("done", Shape::Absent(&Shape::Int)),
         ("total", Shape::Absent(&Shape::Int)),
+        ("unit", Shape::Absent(&Shape::Word(&["packages", "bytes", "processes"]))),
         ("what", Shape::Absent(&Shape::Str)),
         ("said", Shape::Absent(&Shape::Str)),
         ("seconds", Shape::Absent(&Shape::Num)),
+        ("quiet_s", Shape::Absent(&Shape::Int)),
         ("text", Shape::Absent(&Shape::Str)),
         ("release", Shape::Absent(&Shape::Int)),
         ("why", Shape::Absent(&Shape::Str)),

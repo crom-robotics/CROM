@@ -17,11 +17,13 @@
 
 use super::doctor::{self, shell_root, Level};
 use super::environment;
+use super::far::{Far, Tell, Unit};
 use super::release::{self, Before};
-use super::remote::{self, Target};
+use super::remote::{self, Heard, Target};
 use super::said::{Progress, Status};
 use super::start::{self, Came};
 use super::system::{Machine, System};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -53,11 +55,25 @@ impl Steps<'_, '_> {
     fn line(&mut self, text: &str) {
         self.out.line(text);
     }
+
+    fn far(&mut self, far: Far<'_>) {
+        self.out.far(self.n, far);
+    }
 }
 
 // Runs a script on the machine; a failure says its last lines.
 fn on_machine(target: &Target, script: &str, limit: Duration, what: &str) -> Result<String, String> {
-    let out = remote::script(target, script, limit)?;
+    on_machine_followed(target, script, limit, what, &mut |_| {})
+}
+
+fn on_machine_followed(
+    target: &Target,
+    script: &str,
+    limit: Duration,
+    what: &str,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<String, String> {
+    let out = remote::script_followed(target, script, limit, on)?;
     if out.timed_out {
         return Err(format!("{what}: no answer after {} s", limit.as_secs()));
     }
@@ -69,15 +85,37 @@ fn on_machine(target: &Target, script: &str, limit: Duration, what: &str) -> Res
     Ok(out.stdout)
 }
 
+// Waits for the release that was started, telling how many of its processes run.
+fn wait_up(target: &Target, system: &System, machine: &Machine, tell: Tell<'_>) -> Result<Came, String> {
+    // cromd too.
+    let units = machine.processes.len() as u64 + 1;
+    let (mut done, mut what) = (0, String::new());
+    let waited = on_machine_followed(
+        target,
+        &start::wait_script(system, machine),
+        Duration::from_secs(u64::from(system.start_timeout) + 60),
+        "waiting for the system",
+        &mut |heard| {
+            let last = heard.lines.lines().rev().find_map(|l| start::parse_up(l, system.leader.as_deref(), units));
+            if let Some(last) = last {
+                (done, what) = last;
+            }
+            tell(Far { done, total: Some(units), unit: Unit::Processes, what: &what, heard: heard.any });
+        },
+    )?;
+    Ok(start::parse_wait(&waited))
+}
+
 // A long step, apart from the ssh session (see `remote::long_script`); its output, or why not.
 fn long_on_machine(
     target: &Target,
     machine: &Machine,
-    name: &str,
-    script: &str,
+    (name, script): (&str, &str),
     limit: Duration,
+    far: &str,
+    on: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    let out = remote::long_script(target, &shell_root(machine), name, script, limit)?;
+    let out = remote::long_script(target, &shell_root(machine), (name, script), limit, far, on)?;
     if !out.ok() {
         let mut tail: Vec<&str> = out.stdout.lines().rev().take(20).collect();
         tail.reverse();
@@ -89,6 +127,12 @@ fn long_on_machine(
 // `1 package`, `2 packages`.
 fn packages(n: usize) -> String {
     format!("{n} package{}", if n == 1 { "" } else { "s" })
+}
+
+// The file of a line of rsync (`sent <bytes> <file>`); none for a directory.
+fn sent_file(line: &str) -> Option<&str> {
+    let (_, file) = line.strip_prefix("sent ")?.split_once(' ')?;
+    (!file.ends_with('/')).then_some(file)
 }
 
 /// Lets the machine take another deploy, whatever happened to this one.
@@ -128,15 +172,20 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
     }
 
     let here = system.build_on == "here";
+    let gathering = format!("gathering environment '{}' for {}", system.environment, machine.platform);
     let (lock, environment) = if here {
         steps.begin(&format!("building the packages here for {}", machine.platform));
         let stage = workspace.join("build/crom_deploy/packages");
-        let (packages, changed) = super::packages::build_here(&system.build, workspace, &machine.platform, &stage)?;
+        let (packages, changed) =
+            super::packages::build_here(&system.build, workspace, &machine.platform, &stage, &mut |far| {
+                steps.far(far)
+            })?;
         if packages.is_empty() {
             steps.end("nothing to build in src/");
         } else {
             steps.end(&format!("{} conda packages, {changed} built again", packages.len()));
         }
+        steps.begin(&gathering);
         (release::solve_with(system, machine, workspace, &stage, &packages, changed > 0)?, "default")
     } else {
         let lock = std::fs::read_to_string(workspace.join("pixi.lock")).map_err(|_| {
@@ -145,12 +194,13 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
                 workspace.display()
             )
         })?;
+        steps.begin(&gathering);
         (lock, system.environment.as_str())
     };
-    steps.begin(&format!("gathering environment '{}' for {}", system.environment, machine.platform));
     let env = environment::of_lock(&lock, environment, &machine.platform)?;
     let id = release::environment_id(env.lock.as_bytes(), &system.environment, &machine.platform);
-    let fetched = environment::gather(&env.archives, &workspace.join("build/crom_deploy/channel"))?;
+    let channel = workspace.join("build/crom_deploy/channel");
+    let fetched = environment::gather(&env.archives, &channel, &mut |far| steps.far(far))?;
     steps.end(&format!("{}, {fetched} fetched", packages(env.archives.len())));
 
     let me = release::deployer();
@@ -210,26 +260,44 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
         let (lock_sha, sums_sha) = environment::stage(&env, &machine.platform, &staged)?;
         let cache = workspace.join("build/crom_deploy/channel");
         let files = format!("--files-from={}", staged.join("files").display());
-        let options = ["-z".to_string(), "--partial".to_string(), files, "--out-format=sent %n".to_string()];
-        let out = release::rsync(
+        // `%b` makes it say each file once it is sent, not when it begins.
+        let said = ["--outbuf=L", "--out-format=sent %b %n"].map(str::to_string);
+        let options: Vec<String> = ["-z".to_string(), "--partial".to_string(), files].into_iter().chain(said).collect();
+        let sizes: HashMap<String, u64> = env.archives.iter().map(|a| (a.path(), a.size.unwrap_or(0))).collect();
+        let total = Some(env.new_bytes(&before.known));
+        let (mut done, mut what) = (0, String::new());
+        let out = release::rsync_followed(
             &target,
             &[format!("{}/", cache.display())],
             &format!("{root}/channel/"),
             &options,
             Duration::from_secs(7200),
+            &mut |heard| {
+                for file in heard.lines.lines().filter_map(sent_file) {
+                    done += sizes.get(file).copied().unwrap_or(0);
+                    what = file.rsplit('/').next().unwrap_or(file).to_string();
+                }
+                steps.far(Far { done, total, unit: Unit::Bytes, what: &what, heard: heard.any });
+            },
         )?;
-        let sent = out.stdout.lines().filter(|l| l.starts_with("sent ") && !l.ends_with('/')).count();
+        let sent = out.stdout.lines().filter_map(sent_file).count();
         let mut files = Vec::new();
         for name in ["pixi.lock", "pixi.toml", "SHA256SUMS"] {
             files.push(staged.join(name).to_string_lossy().to_string());
         }
         release::rsync(&target, &files, &format!("{root}/packs/{id}/"), &[], Duration::from_secs(300))?;
+        let count = env.archives.len() as u64;
         let answer = remote::long_script(
             &target,
             &shell_root(machine),
-            "install",
-            &environment::install_script(machine, &id, &lock_sha, &sums_sha, !here),
+            ("install", &environment::install_script(machine, &id, &lock_sha, &sums_sha, !here)),
             Duration::from_secs(3600),
+            &environment::installed_script(&id),
+            &mut |said| {
+                let done = said.trim().parse().unwrap_or(0);
+                let what = if done == 0 { "checking what came" } else { "installing" };
+                steps.far(Far { done, total: Some(count), unit: Unit::Packages, what, heard: false });
+            },
         )?;
         if let Some(tool) = answer.stdout.lines().find_map(|l| l.strip_prefix("missing=")) {
             return Err(format!(
@@ -264,7 +332,20 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
         (format!("building release {n} on the machine"), release::build_script(system, machine, n, &id))
     };
     steps.begin(&what);
-    let built = long_on_machine(&target, machine, "build", &script, Duration::from_secs(4 * 3600))?;
+    let built = long_on_machine(
+        &target,
+        machine,
+        ("build", &script),
+        Duration::from_secs(4 * 3600),
+        &release::built_script(n),
+        &mut |said| {
+            let mut lines = said.lines();
+            if let Some(done) = lines.next().and_then(|l| l.trim().parse().ok()) {
+                let what = lines.next().unwrap_or("").trim();
+                steps.far(Far { done, total: None, unit: Unit::Packages, what, heard: false });
+            }
+        },
+    )?;
     if !built.lines().any(|l| l == "built=yes") {
         steps.end("FAILED");
         let failed = format!("r={}/releases; mv \"$r/{n}\" \"$r/{n}-failed-$(date +%s)\"\n", shell_root(machine));
@@ -336,13 +417,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
 
     steps.begin(&format!("starting release {n}"));
     on_machine(&target, &start::switch_script(system, machine, n), Duration::from_secs(120), "starting")?;
-    let waited = on_machine(
-        &target,
-        &start::wait_script(system, machine),
-        Duration::from_secs(u64::from(system.start_timeout) + 60),
-        "waiting for the system",
-    )?;
-    let came = start::parse_wait(&waited);
+    let came = wait_up(&target, system, machine, &mut |far| steps.far(far))?;
     if came == Came::Up {
         let how = match &system.leader {
             Some(l) => format!("up: {l} is Active and every process ran for {} s", start::STEADY_SECONDS),
@@ -432,13 +507,7 @@ pub fn control(system: &System, machine: &Machine, verb: &str) -> Result<String,
         return Err(format!("{verb} failed on {}:\n  {}", machine.name, said.trim_end().replace('\n', "\n  ")));
     }
     if verb == "start" {
-        let waited = on_machine(
-            &target,
-            &start::wait_script(system, machine),
-            Duration::from_secs(u64::from(system.start_timeout) + 60),
-            "waiting for the system",
-        )?;
-        match start::parse_wait(&waited) {
+        match wait_up(&target, system, machine, &mut |_| {})? {
             Came::Up => {}
             Came::Failed(unit) | Came::Stopped(unit) => {
                 return Err(format!("{} started, but {unit} does not run: crom deploy logs", system.name))
@@ -491,13 +560,7 @@ pub fn rollback(system: &System, machine: &Machine, out: &mut Progress<'_>) -> R
     let going = format!("going back from release {current} to release {previous} on {}", machine.name);
     out.start(&going, &system.name, &machine.name, None);
     on_machine(&target, &start::switch_script(system, machine, previous), Duration::from_secs(120), "going back")?;
-    let waited = on_machine(
-        &target,
-        &start::wait_script(system, machine),
-        Duration::from_secs(u64::from(system.start_timeout) + 60),
-        "waiting for the system",
-    )?;
-    match start::parse_wait(&waited) {
+    match wait_up(&target, system, machine, &mut |_| {})? {
         Came::Up => Ok(previous),
         Came::Failed(unit) | Came::Stopped(unit) => {
             Err(format!("release {previous} runs, but {unit} does not: crom deploy logs"))

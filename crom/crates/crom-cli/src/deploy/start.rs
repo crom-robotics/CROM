@@ -92,17 +92,19 @@ end=$((SECONDS + {timeout}))
 while [ $SECONDS -lt $end ]; do
   ready=yes
   stopped=""
+  up=0
   for unit in $units; do
     restarts=$(systemctl --user show -p NRestarts --value $unit 2>/dev/null)
     active=$(systemctl --user is-active $unit)
     if [ "$active" = failed ] || [ "${{restarts:-0}}" -gt 0 ]; then echo "failed=$unit"; exit 0; fi
-    if [ "$active" != active ]; then ready=no; stopped=${{stopped:-$unit}}; fi
+    if [ "$active" != active ]; then ready=no; stopped=${{stopped:-$unit}}; else up=$((up + 1)); fi
   done
 {leader_check}
 {seal_check}
   # Up is not enough: a process that dies a moment after starting makes the release bad.
   if [ $ready = yes ]; then steady=$((steady + 1)); else steady=0; fi
   if [ $steady -ge {STEADY_SECONDS} ]; then echo good=yes; exit 0; fi
+  echo "up=$up state=${{state:--}} steady=$steady"
   sleep 1
 done
 echo timeout=yes
@@ -129,6 +131,23 @@ pub enum Came {
     Late(String),
     /// A closed system: not everything sealed for the machine ran; what its seal said.
     Incomplete(String),
+}
+
+/// What the wait script says on the way: the processes that run, and what it waits for.
+pub fn parse_up(line: &str, leader: Option<&str>, units: u64) -> Option<(u64, String)> {
+    let mut words = line.strip_prefix("up=")?.split(' ');
+    let up = words.next()?.parse().ok()?;
+    let state = words.next()?.strip_prefix("state=")?;
+    let steady: u32 = words.next()?.strip_prefix("steady=")?.parse().ok()?;
+    let what = match leader {
+        _ if steady > 0 => format!("steady for {steady} of {STEADY_SECONDS} s"),
+        Some(l) if up == units => {
+            let state = if state == "-" { "not running cycles" } else { state };
+            format!("waiting for {l} ({state})")
+        }
+        _ => String::new(),
+    };
+    Some((up, what))
 }
 
 /// What the wait script said.

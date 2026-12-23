@@ -170,41 +170,41 @@ fn packages_are_gathered_once_and_checked_against_the_lock() {
     let cache = d.0.join("cache");
     let lock = channel(&source, FILES);
     let env = environment::of_lock(&lock, "robot", "linux-64").unwrap();
-    assert_eq!(environment::gather(&env.archives, &cache).unwrap(), 2);
+    assert_eq!(environment::gather(&env.archives, &cache, &mut |_| {}).unwrap(), 2);
     assert_eq!(std::fs::read_to_string(cache.join("linux-64/a-1.0-h0.conda")).unwrap(), "package a");
     assert_eq!(std::fs::read_to_string(cache.join(".sums")).unwrap(), env.sums());
     // Again: nothing brought.
-    assert_eq!(environment::gather(&env.archives, &cache).unwrap(), 0);
+    assert_eq!(environment::gather(&env.archives, &cache, &mut |_| {}).unwrap(), 0);
     // A package built again with the same name: the lock has its new SHA-256, it comes again
     // and its line in the sums is the new one, only.
     let rebuilt = channel(&source, &[FILES[0], ("noarch", "b-2.0-py_0.tar.bz2", "package b, again")]);
     let env2 = environment::of_lock(&rebuilt, "robot", "linux-64").unwrap();
-    assert_eq!(environment::gather(&env2.archives, &cache).unwrap(), 1);
+    assert_eq!(environment::gather(&env2.archives, &cache, &mut |_| {}).unwrap(), 1);
     assert_eq!(std::fs::read_to_string(cache.join("noarch/b-2.0-py_0.tar.bz2")).unwrap(), "package b, again");
     let sums = std::fs::read_to_string(cache.join(".sums")).unwrap();
     assert_eq!(sums.lines().count(), 2, "{sums}");
     assert!(sums.contains(&env2.archives[1].sum()) && !sums.contains(&env.archives[1].sum()), "{sums}");
     // A file in the cache that lost its tail is brought again.
     std::fs::write(cache.join("linux-64/a-1.0-h0.conda"), "pack").unwrap();
-    assert_eq!(environment::gather(&env2.archives, &cache).unwrap(), 1);
+    assert_eq!(environment::gather(&env2.archives, &cache, &mut |_| {}).unwrap(), 1);
     assert_eq!(std::fs::read_to_string(cache.join("linux-64/a-1.0-h0.conda")).unwrap(), "package a");
     // What came is not what the lock says: refused, and nothing of it kept.
     std::fs::write(source.join("noarch/b-2.0-py_0.tar.bz2"), "package B, again").unwrap();
     let fresh = d.0.join("fresh");
-    let e = environment::gather(&env2.archives, &fresh).unwrap_err();
+    let e = environment::gather(&env2.archives, &fresh, &mut |_| {}).unwrap_err();
     assert!(e.contains("b-2.0-py_0.tar.bz2: what came is not what pixi.lock says (its SHA-256): not used"), "{e}");
     assert!(
         !fresh.join("noarch/b-2.0-py_0.tar.bz2").exists() && !fresh.join("noarch/b-2.0-py_0.tar.bz2.partial").exists()
     );
     // A file that is not there.
     std::fs::remove_file(source.join("noarch/b-2.0-py_0.tar.bz2")).unwrap();
-    let e = environment::gather(&env2.archives, &d.0.join("fresh2")).unwrap_err();
+    let e = environment::gather(&env2.archives, &d.0.join("fresh2"), &mut |_| {}).unwrap_err();
     assert!(e.contains("cannot copy"), "{e}");
     // A file named with escapes in its URL.
     let spaced = d.0.join("with space");
     let lock = channel(&spaced, &FILES[..1]).replace("with space", "with%20space");
     let env3 = environment::of_lock(&lock, "robot", "linux-64").unwrap();
-    assert_eq!(environment::gather(&env3.archives, &d.0.join("cache3")).unwrap(), 1);
+    assert_eq!(environment::gather(&env3.archives, &d.0.join("cache3"), &mut |_| {}).unwrap(), 1);
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn packages_of_a_channel_here_come_as_paths() {
     );
     assert!(!env.lock.contains(&d.0.display().to_string()), "nothing of here: {}", env.lock);
     let cache = d.0.join("cache");
-    assert_eq!(environment::gather(&env.archives, &cache).unwrap(), 2);
+    assert_eq!(environment::gather(&env.archives, &cache, &mut |_| {}).unwrap(), 2);
     assert_eq!(std::fs::read_to_string(cache.join("linux-64/a-1.0-h0.conda")).unwrap(), "package a");
     // A directory of sources, by its path, is still refused.
     let sources = lock.replace("/linux-64/a-1.0-h0.conda", "/src/a");
@@ -333,7 +333,7 @@ impl Robot {
         let staged = self.dir.0.join("staged").join(id);
         let hashes = environment::stage(env, "linux-64", &staged).unwrap();
         let cache = self.dir.0.join("cache");
-        environment::gather(&env.archives, &cache).unwrap();
+        environment::gather(&env.archives, &cache, &mut |_| {}).unwrap();
         for a in &env.archives {
             let to = self.root().join("channel").join(a.path());
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();

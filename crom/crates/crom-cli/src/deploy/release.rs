@@ -283,8 +283,13 @@ grep -rIlZ -F "$work_install" "$release/install" 2>/dev/null | xargs -0 -r sed -
 }
 
 // Runs a local tool, saying what failed.
-fn local(command: Command, limit: Duration, what: &str) -> Result<Output, String> {
-    let out = remote::run(command, "", limit)?;
+fn local(
+    command: Command,
+    limit: Duration,
+    what: &str,
+    on: &mut dyn FnMut(remote::Heard<'_>),
+) -> Result<Output, String> {
+    let out = remote::run_followed(command, "", limit, on)?;
     if out.timed_out {
         return Err(format!("{what}: no end after {} s", limit.as_secs()));
     }
@@ -298,9 +303,21 @@ fn local(command: Command, limit: Duration, what: &str) -> Result<Output, String
 
 /// Sends a file or a directory with rsync.
 pub fn rsync(target: &Target, from: &[String], to: &str, extra: &[String], limit: Duration) -> Result<Output, String> {
+    rsync_followed(target, from, to, extra, limit, &mut |_| {})
+}
+
+/// [`rsync`], telling `on` what it says while it runs.
+pub fn rsync_followed(
+    target: &Target,
+    from: &[String],
+    to: &str,
+    extra: &[String],
+    limit: Duration,
+    on: &mut dyn FnMut(remote::Heard<'_>),
+) -> Result<Output, String> {
     let mut command = Command::new("rsync");
     command.arg("-a").arg("-e").arg(target.rsync_shell()).args(extra).args(from).arg(rsync_destination(target, to));
-    local(command, limit, "rsync").map_err(|e| {
+    local(command, limit, "rsync", on).map_err(|e| {
         if e.contains("cannot run") {
             "rsync is not installed here: sudo apt install rsync".to_string()
         } else {
@@ -317,6 +334,16 @@ pub fn source_options() -> Vec<String> {
     out.push("--filter=:- .cromignore".to_string());
     out.extend(EXCLUDED.iter().map(|e| format!("--exclude={e}")));
     out
+}
+
+/// What says how far a build on the machine is (see `remote::long_script`): the packages
+/// built, and the one it began last.
+pub fn built_script(n: u32) -> String {
+    format!(
+        "log=\"$root/releases/{n}/build.log\"\n\
+         grep -c '^Finished <<<' \"$log\" 2>/dev/null\n\
+         sed -n 's/^Starting >>> //p' \"$log\" 2>/dev/null | tail -n 1"
+    )
 }
 
 /// The script that makes the configurations of a secured release on its machine, with the
@@ -387,7 +414,7 @@ pub fn solve_with(
     }
     let mut lock = Command::new("pixi");
     lock.arg("lock").arg("--manifest-path").arg(&path);
-    local(lock, Duration::from_secs(1200), "solving the environment of the robot").map_err(|e| {
+    local(lock, Duration::from_secs(1200), "solving the environment of the robot", &mut |_| {}).map_err(|e| {
         format!(
             "{e}\nwhat the packages built here need where they run does not fit with environment '{}'",
             system.environment

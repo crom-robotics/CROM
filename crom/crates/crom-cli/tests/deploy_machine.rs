@@ -64,7 +64,8 @@ machines:
 const PIXI_TOML: &str = "[workspace]\nchannels = [\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]\n";
 
 // pixi: builds a package into a .conda named as conda names it, lists what the user asked
-// for, solves (a lock of the packages of the fixture and of the channel of the manifest),
+// for, solves (a lock of the packages of the fixture and of the channel of the manifest, by
+// their paths, as pixi writes those of this computer),
 // indexes nothing, and installs as the machine does (an environment with a colcon that
 // fails while .build_fails is in the home there, a cmake and a crom); what it is asked,
 // written down.
@@ -75,15 +76,16 @@ case "$1" in
   build)
     path=""; out=""
     while [ $# -gt 0 ]; do case "$1" in --path) path=$2; shift 2 ;; --output-dir) out=$2; shift 2 ;; *) shift ;; esac; done
+    [ -f "$FAKE_HOME/.slow" ] && { echo "compiling"; sleep 1.7; }
     name=$(basename "$path"); echo "$name" > "$out/ros-jazzy-${name//_/-}-1.0.0-h0_0.conda" ;;
   list) echo '[{"name":"ros-jazzy-ros-base","version":"0.11.0","kind":"conda"},{"name":"pip","version":"24","kind":"pypi"}]' ;;
   lock) m=""; while [ $# -gt 0 ]; do case "$1" in --manifest-path) m=$2; shift 2 ;; *) shift ;; esac; done
     ch=$(sed -n 's|^channels = \["file://\([^"]*\)".*|\1|p' "$m")
     files=$(ls "$FAKE_HOME"/../fixture/linux-64/*.conda; [ -n "$ch" ] && find "$ch" -name '*.conda' | sort)
     { echo "version: 7"; echo "environments:"; echo "  default:"; echo "    packages:"; echo "      linux-64:"
-      for f in $files; do echo "      - conda: file://$f"; done
+      for f in $files; do echo "      - conda: $f"; done
       echo "packages:"
-      for f in $files; do echo "- conda: file://$f"; echo "  sha256: $(sha256sum "$f" | cut -d' ' -f1)"; done
+      for f in $files; do echo "- conda: $f"; echo "  sha256: $(sha256sum "$f" | cut -d' ' -f1)"; done
     } > "$(dirname "$m")/pixi.lock" ;;
   install) m=""; while [ $# -gt 0 ]; do case "$1" in --manifest-path) m=$2; shift 2 ;; *) shift ;; esac; done
     dir="$(dirname "$m")/.pixi/envs/default"
@@ -639,4 +641,50 @@ fn what_a_console_reads_of_a_deploy_is_said_as_json() {
     assert_eq!(events[1].get("what").and_then(Value::as_str), Some("checking the machine"));
     assert_eq!(events[2].get("said").and_then(Value::as_str), Some("not ready"));
     assert_eq!(words.last(), Some(&"failed"));
+}
+
+// How far a long step is, while it goes: the packages built, the processes that run.
+#[test]
+fn a_long_step_says_how_far_it_is() {
+    use crom_cli::json::{parse, Value};
+    let m = Machine::with(SYSTEM_HERE);
+    if !ready(&m) {
+        return;
+    }
+    std::fs::write(m.home().join(".slow"), "").unwrap();
+    let said = m.says("deploy --no-check --json", &[]);
+    let events: Vec<Value> = said.lines().filter(|l| l.starts_with('{')).map(|l| parse(l).unwrap()).collect();
+    let word = |e: &Value, k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let int = |e: &Value, k: &str| match e.get(k) {
+        Some(Value::Int(n)) => *n,
+        other => panic!("{k}: {other:?} in {}", e.line()),
+    };
+    let progress: Vec<&Value> = events.iter().filter(|e| word(e, "event") == "progress").collect();
+    let built: Vec<_> = progress
+        .iter()
+        .filter(|e| int(e, "n") == 2)
+        .map(|e| (int(e, "done"), int(e, "total"), word(e, "unit"), word(e, "what")))
+        .collect();
+    let at = |n: i64, what: &str| (n, 2, "packages".to_string(), what.to_string());
+    assert!(built.contains(&at(0, "kobuki_msgs")) && built.contains(&at(1, "kobuki_driver")), "{said}");
+    // cromd and the driver, then the seconds they must keep running.
+    let up: Vec<&&Value> = progress.iter().filter(|e| int(e, "n") == 8).collect();
+    assert!(!up.is_empty(), "{said}");
+    for e in &up {
+        assert_eq!((int(e, "done"), int(e, "total"), word(e, "unit").as_str()), (2, 2, "processes"), "{said}");
+        assert!(word(e, "what").starts_with("steady for ") && word(e, "what").ends_with(" of 5 s"), "{said}");
+    }
+    // Always inside its step.
+    let mut step = None;
+    for e in &events {
+        match word(e, "event").as_str() {
+            "step" => step = Some(int(e, "n")),
+            "stepped" => step = None,
+            "progress" => assert_eq!(Some(int(e, "n")), step, "{said}"),
+            _ => {}
+        }
+    }
+    // For a person, in a file: a deploy this short says no more than it did.
+    let text = m.says("deploy --no-check", &["building the packages here for linux-64 ... 2 conda packages"]);
+    assert!(!text.contains('\r') && !text.contains(" of 2 packages"), "{text}");
 }

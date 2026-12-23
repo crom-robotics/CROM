@@ -368,6 +368,18 @@ deploying here_demo to armbot (crom@localhost:2224)
 release 4 of here_demo is on armbot
 ```
 
+While a long step runs, its line says how far it is, measured: the packages built or
+installed, the megabytes brought or sent, the processes that run.
+
+```
+  [2/8] building the packages here for linux-aarch64 ... 6 of 33 packages, crom_std_msgs (18 %, 1 min 40 s)
+```
+
+The percentage counts packages, and some take much longer than others: it says how much is
+done, not how long is left. `nothing new for 45 s` at the end of the line is how long
+nothing has moved and the tool underneath has said nothing; a big package compiles quietly
+for a while. When the output is not a terminal, it is a line every half a minute.
+
 The sources are still sent (parameters and maps are read from them). `pixi` is needed
 here; for a robot of another platform, the `pixi` of its release (of the version here) is
 fetched once, checked against its SHA-256, and sent with the first environment.
@@ -599,8 +611,13 @@ With `--json`, a program (Crom Manager, a script) reads what they say: `check` t
 and its machines (`DeployTargetsAnswer`), `doctor` each check and whether the machine is
 ready (`DoctorAnswer`), `status` the release that runs, its units and the releases kept
 (`DeployStatusAnswer`); `deploy` and `rollback` say what they do as it goes, one event a line
-(`DeployEventAnswer`: `start`, each `step` and how it ended, `stepped`, a `line` it said,
-and last `done` with the release, or `failed` with why). The shapes are in `formats.md`,
+(`DeployEventAnswer`: `start`, each `step` and how it ended, `stepped`, how far a long one
+is, `progress`, a `line` it said, and last `done` with the release, or `failed` with why).
+A `progress` comes at most once a second while something moves, and every five seconds while
+nothing does: `done` of `total` (left out when it is not known) in `unit` (`packages`,
+`bytes` or `processes`), `what` it is at, the `seconds` of the step and `quiet_s`, how long
+nothing has moved. A step may count one thing and then another: sending the environment
+counts bytes, then the packages installed. The shapes are in `formats.md`,
 and `@crom/types` has them.
 
 `stop` and `start` act now (`start` waits for the system to come up, as a deploy does);

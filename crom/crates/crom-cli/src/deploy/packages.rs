@@ -18,6 +18,8 @@
 //! The manifests are written apart from the sources (in the build directory of the
 //! workspace), each pointing to its package: nothing is added to the code of the user.
 
+use super::far::{Far, Tell, Unit};
+use super::remote::Heard;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -387,9 +389,20 @@ pub fn conda_names(distro: &str, package: &str) -> [String; 2] {
 }
 
 // Runs a tool here, its output kept in `log`; a failure says the lines that matter.
-fn tool(command: &mut std::process::Command, log: &Path, limit: std::time::Duration, what: &str) -> Result<(), String> {
-    let out = super::remote::run(std::mem::replace(command, std::process::Command::new("true")), "", limit)
-        .map_err(|e| if e.contains("cannot run") { format!("{what}: {e} (pixi is needed here)") } else { e })?;
+fn tool(
+    command: std::process::Command,
+    log: &Path,
+    limit: std::time::Duration,
+    what: &str,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<(), String> {
+    let out = super::remote::run_followed(command, "", limit, on).map_err(|e| {
+        if e.contains("cannot run") {
+            format!("{what}: {e} (pixi is needed here)")
+        } else {
+            e
+        }
+    })?;
     let text = format!("{}{}", out.stdout, out.stderr);
     let _ = std::fs::write(log, &text);
     if out.ok() {
@@ -419,12 +432,13 @@ fn tool(command: &mut std::process::Command, log: &Path, limit: std::time::Durat
 
 /// Builds the packages of `workspace` that `system` asks for (and those of the workspace they
 /// need) as conda packages for `platform`, in `stage`; returns the package files. What did
-/// not change is not built again.
+/// not change is not built again. `tell` is told how far it is, by packages.
 pub fn build_here(
     system_build: &[String],
     workspace: &Path,
     platform: &str,
     stage: &Path,
+    tell: Tell<'_>,
 ) -> Result<(Vec<PathBuf>, usize), String> {
     let user_manifest = std::fs::read_to_string(workspace.join("pixi.toml"))
         .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
@@ -489,7 +503,11 @@ pub fn build_here(
     std::fs::create_dir_all(channel.join("noarch")).map_err(|e| format!("cannot create the channel: {e}"))?;
     let logs = stage.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
-    for p in &order {
+    let mut at = |done: usize, what: &str, heard: Heard<'_>| {
+        let total = Some(order.len() as u64);
+        tell(Far { done: done as u64, total, unit: Unit::Packages, what, heard: heard.any });
+    };
+    for (i, p) in order.iter().enumerate() {
         let mut command = std::process::Command::new("pixi");
         command
             .current_dir(stage)
@@ -506,12 +524,16 @@ pub fn build_here(
             .env("PYTHONNOUSERSITE", "1")
             .env_remove("PYTHONPATH");
         let log = logs.join(format!("{}-{platform}.log", p.name));
-        tool(&mut command, &log, std::time::Duration::from_secs(4 * 3600), &format!("building {}", p.name))?;
+        tool(command, &log, std::time::Duration::from_secs(4 * 3600), &format!("building {}", p.name), &mut |heard| {
+            at(i, &p.name, heard)
+        })?;
         let _ = std::fs::write(hashes.join(&p.name), &now[&p.name]);
     }
     let mut index = std::process::Command::new("pixi");
     index.args(["exec", "rattler-index", "fs"]).arg(&channel);
-    tool(&mut index, &logs.join("index.log"), std::time::Duration::from_secs(600), "indexing the packages")?;
+    tool(index, &logs.join("index.log"), std::time::Duration::from_secs(600), "indexing the packages", &mut |heard| {
+        at(order.len(), "indexing", heard)
+    })?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(&out)
         .map_err(|e| format!("cannot read {}: {e}", out.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))

@@ -96,7 +96,7 @@ export interface DoctorAnswer { version: 1; machine: string; ssh: string; ready:
 
 export interface DeployStatusAnswer { version: 1; system: string; machine: string; ssh: string; root: string; release: number | null; from: string | null; workspace: string | null; made: string | null; environment: string | null; signature: 'none' | 'valid' | 'invalid' | null; fingerprint: string | null; active: string | null; boot: string | null; units: { unit: string; state: string; restarts: number | null; since: string | null; }[]; releases: { number: number; good: boolean; bad: boolean; current: boolean; }[]; space: string | null; }
 
-export interface DeployEventAnswer { version: 1; event: 'start' | 'step' | 'stepped' | 'line' | 'done' | 'failed'; system?: string; machine?: string; n?: number; total?: number; what?: string; said?: string; seconds?: number; text?: string; release?: number; why?: string; }
+export interface DeployEventAnswer { version: 1; event: 'start' | 'step' | 'progress' | 'stepped' | 'line' | 'done' | 'failed'; system?: string; machine?: string; n?: number; done?: number; total?: number; unit?: 'packages' | 'bytes' | 'processes'; what?: string; said?: string; seconds?: number; quiet_s?: number; text?: string; release?: number; why?: string; }
 
 export interface TfFramesAnswer { version: 1; frames: { frame: string; parent: string | null; static: boolean; hz: number | null; age_s: number | null; }[]; }
 

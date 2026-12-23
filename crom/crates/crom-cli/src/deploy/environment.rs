@@ -27,6 +27,8 @@
 //! ```
 
 use super::doctor::shell_root;
+use super::far::{Far, Tell, Unit};
+use super::remote::Heard;
 use super::system::Machine;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -208,7 +210,8 @@ fn archive(url: &str, entry: &crate::pixi_lock::Entry) -> Result<Archive, String
 
 /// Brings the files of `archives` to `cache` (`<subdir>/<file>`), each checked against its
 /// SHA-256; what was checked before (`.sums`) is not brought again. How many were brought.
-pub fn gather(archives: &[Archive], cache: &Path) -> Result<usize, String> {
+/// `tell` is told how far it is, by bytes.
+pub fn gather(archives: &[Archive], cache: &Path, tell: Tell<'_>) -> Result<usize, String> {
     std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let sums = cache.join(".sums");
     let mut known: Vec<String> = std::fs::read_to_string(&sums).unwrap_or_default().lines().map(String::from).collect();
@@ -232,7 +235,14 @@ pub fn gather(archives: &[Archive], cache: &Path) -> Result<usize, String> {
             None => downloads.push(a),
         }
     }
-    download(&downloads, &partial, cache)?;
+    // Known when the lock gives the size of all of them.
+    let total = missing.iter().map(|a| a.size).sum::<Option<u64>>();
+    let mut far = |what: &str, heard: bool| {
+        let done = missing.iter().filter_map(|a| std::fs::metadata(partial(a)).ok()).map(|m| m.len()).sum();
+        tell(Far { done, total, unit: Unit::Bytes, what, heard });
+    };
+    download(&downloads, &partial, cache, &mut |heard| far("downloading", heard.any))?;
+    far("checking", true);
     for a in &missing {
         let file = partial(a);
         let sha = crom::release::hash_file(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -272,7 +282,12 @@ fn unescape(path: &str) -> String {
 }
 
 // Downloads with curl, several at once.
-fn download(archives: &[&Archive], partial: &dyn Fn(&Archive) -> PathBuf, cache: &Path) -> Result<(), String> {
+fn download(
+    archives: &[&Archive],
+    partial: &dyn Fn(&Archive) -> PathBuf,
+    cache: &Path,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<(), String> {
     if archives.is_empty() {
         return Ok(());
     }
@@ -291,7 +306,7 @@ fn download(archives: &[&Archive], partial: &dyn Fn(&Archive) -> PathBuf, cache:
     curl.args(["--fail", "--silent", "--show-error", "--location", "--retry", "2", "--max-time", "1800"])
         .args(["--parallel", "--parallel-max", "8", "--config"])
         .arg(&list);
-    let out = super::remote::run(curl, "", Duration::from_secs(3 * 3600)).map_err(|e| {
+    let out = super::remote::run_followed(curl, "", Duration::from_secs(3 * 3600), on).map_err(|e| {
         if e.contains("cannot run") {
             "curl is not installed here: sudo apt install curl".to_string()
         } else {
@@ -422,6 +437,12 @@ if [ -d "$root/pkgs/pkgs" ]; then
 fi
 rm -f "$root/tmp/keep" "$root/tmp/names"
 "#;
+
+/// What says how far the installation of environment `id` is (see `remote::long_script`):
+/// the packages in it.
+pub fn installed_script(id: &str) -> String {
+    format!("ls \"$root/envs/{id}/.pixi/envs/default/conda-meta\" 2>/dev/null | grep -c '\\.json$'")
+}
 
 /// The script that installs environment `id` from what was sent to `packs/<id>/` and the
 /// channel: the files that came new checked against the list sent (whose SHA-256, as the

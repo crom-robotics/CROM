@@ -442,6 +442,59 @@ fn a_command_gets_its_input_and_never_waits_forever() {
 }
 
 #[test]
+fn a_command_is_followed_while_it_runs() {
+    let mut talks = std::process::Command::new("bash");
+    talks.arg("-c").arg("echo one; printf 'half '; sleep 1.2; echo line; echo oops >&2; sleep 1.2; printf last");
+    let mut heard: Vec<(String, bool)> = Vec::new();
+    let out = remote::run_followed(talks, "", Duration::from_secs(20), &mut |h| heard.push((h.lines.into(), h.any)));
+    let out = out.unwrap();
+    // Told whole lines, once each, and also that nothing came.
+    let lines: String = heard.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(lines, "one\nhalf line\n", "{heard:?}");
+    assert_eq!(heard[0], ("one\n".to_string(), true));
+    assert!(heard.iter().any(|(l, any)| l.is_empty() && !any), "it still runs, quiet: {heard:?}");
+    // And everything at the end.
+    assert_eq!((out.stdout.as_str(), out.stderr.as_str()), ("one\nhalf line\nlast", "oops\n"));
+}
+
+#[test]
+fn how_far_a_long_step_of_the_machine_is_is_read_from_what_it_leaves() {
+    let root = std::env::temp_dir().join(format!("crom-deploy-far-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let on = |script: &str| {
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-s");
+        remote::run(bash, &format!("root={}\n{script}\n", root.display()), Duration::from_secs(10)).unwrap().stdout
+    };
+    // Nothing yet: no package, and nothing that reads as a build.
+    assert_eq!(on(&crom_cli::deploy::environment::installed_script("e1")).trim(), "0");
+    assert_eq!(on(&release::built_script(3)).trim(), "");
+    let meta = root.join("envs/e1/.pixi/envs/default/conda-meta");
+    std::fs::create_dir_all(&meta).unwrap();
+    for f in ["a-1-0.json", "b-2-0.json", "history"] {
+        std::fs::write(meta.join(f), "").unwrap();
+    }
+    assert_eq!(on(&crom_cli::deploy::environment::installed_script("e1")).trim(), "2");
+    std::fs::create_dir_all(root.join("releases/3")).unwrap();
+    let log = "Starting >>> crom\nFinished <<< crom [1min 2s]\nStarting >>> crom_cpp\n[Processing: crom_cpp]\n";
+    std::fs::write(root.join("releases/3/build.log"), log).unwrap();
+    assert_eq!(on(&release::built_script(3)), "1\ncrom_cpp\n");
+    let _ = std::fs::remove_dir_all(&root);
+    // What the wait says on the way.
+    let up = |line: &str, leader| start::parse_up(line, leader, 3);
+    assert_eq!(up("up=2 state=- steady=0", Some("/s")), Some((2, String::new())));
+    assert_eq!(up("up=3 state=- steady=0", Some("/s")), Some((3, "waiting for /s (not running cycles)".into())));
+    assert_eq!(up("up=3 state=inactive steady=0", Some("/s")), Some((3, "waiting for /s (inactive)".into())));
+    assert_eq!(up("up=3 state=active steady=2", Some("/s")), Some((3, "steady for 2 of 5 s".into())));
+    assert_eq!(up("up=3 state=- steady=0", None), Some((3, String::new())));
+    for bad in ["good=yes", "up=", "up=x state=- steady=0", "up=1 state=-", "up=1 state=- steady=x", ""] {
+        assert_eq!(up(bad, None), None, "{bad}");
+    }
+    // And how it ended is read past it.
+    assert_eq!(start::parse_wait("up=1 state=- steady=0\nup=3 state=active steady=4\ngood=yes\n"), start::Came::Up);
+}
+
+#[test]
 fn the_probe_answers_on_this_machine() {
     // The probe, run by bash here as ssh would run it there: every answer is there.
     let s = System::parse(KOBUKI).unwrap();

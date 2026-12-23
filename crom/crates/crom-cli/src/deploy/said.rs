@@ -17,11 +17,13 @@
 //! Manager) runs the command and reads these; the text for a person comes from the same data.
 
 use super::doctor::{Check, Level};
+use super::far::{self, Far, Track};
 use super::system::{Machine, System};
 use crate::json::Value;
 use crate::shape;
 use std::io::Write;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 fn text(s: &str) -> Value {
     Value::Str(s.to_string())
@@ -262,12 +264,25 @@ impl Status {
 pub struct Progress<'a> {
     out: &'a mut dyn Write,
     json: bool,
+    // The columns of the terminal it is, whose last line is written over.
+    columns: Option<usize>,
+    // The step under way: how it was announced, how far it is, and whether something was
+    // written below it.
+    step: String,
+    track: Option<Track>,
+    below: bool,
 }
 
 impl<'a> Progress<'a> {
     /// To `out`: as text, or as JSON events.
     pub fn new(out: &'a mut dyn Write, json: bool) -> Progress<'a> {
-        Progress { out, json }
+        Progress { out, json, columns: None, step: String::new(), track: None, below: false }
+    }
+
+    /// `out` is a terminal of so many columns: how far a step is stays on its line.
+    pub fn on_terminal(mut self, columns: Option<usize>) -> Progress<'a> {
+        self.columns = columns.filter(|_| !self.json);
+        self
     }
 
     /// Whether it says JSON.
@@ -297,6 +312,9 @@ impl<'a> Progress<'a> {
 
     /// Step `n` of `total` begins.
     pub fn step(&mut self, n: usize, total: usize, what: &str) {
+        self.track = Some(Track::new(Instant::now()));
+        self.below = false;
+        self.step = format!("  [{n}/{total}] {what} ... ");
         if self.json {
             self.event(vec![
                 ("event", text("step")),
@@ -305,13 +323,60 @@ impl<'a> Progress<'a> {
                 ("what", text(what)),
             ]);
         } else {
-            let _ = write!(self.out, "  [{n}/{total}] {what} ... ");
+            let _ = write!(self.out, "{}", self.step);
             let _ = self.out.flush();
         }
     }
 
+    /// How far step `n` is: as an event at most once a second, on its line of the terminal,
+    /// or as a line now and then where there is none (a file, a log).
+    pub fn far(&mut self, n: usize, far: Far<'_>) {
+        let (changed, same) = match (self.json, self.columns) {
+            (true, _) => (1, 5),
+            (_, Some(_)) => (1, 1),
+            _ => (30, 30),
+        };
+        let Some(track) = self.track.as_mut() else { return };
+        let Some(news) = track.at(far, Instant::now(), Duration::from_secs(changed), Duration::from_secs(same)) else {
+            return;
+        };
+        if self.json {
+            let mut f = vec![
+                ("event", text("progress")),
+                ("n", Value::Int(n as i64)),
+                ("done", Value::Int(i64::try_from(far.done).unwrap_or(i64::MAX))),
+            ];
+            if let Some(t) = far.total {
+                f.push(("total", Value::Int(i64::try_from(t).unwrap_or(i64::MAX))));
+            }
+            f.push(("unit", text(far.unit.word())));
+            if !far.what.is_empty() {
+                f.push(("what", text(far.what)));
+            }
+            f.push(("seconds", Value::Num(news.elapsed.as_secs() as f64)));
+            f.push(("quiet_s", Value::Int(news.quiet.as_secs() as i64)));
+            self.event(f);
+            return;
+        }
+        let said = far::text(far, &news);
+        let _ = match self.columns {
+            // Cut to the line: one that wraps could not be written over.
+            Some(columns) => {
+                let line: String = format!("{}{said}", self.step).chars().take(columns.saturating_sub(1)).collect();
+                write!(self.out, "\r\x1b[K{line}")
+            }
+            None => {
+                let start = if self.below { "" } else { "\n" };
+                self.below = true;
+                writeln!(self.out, "{start}        {said}")
+            }
+        };
+        let _ = self.out.flush();
+    }
+
     /// Step `n` ended, saying `how`, after `seconds`.
     pub fn stepped(&mut self, n: usize, how: &str, seconds: f64) {
+        self.track = None;
         if self.json {
             self.event(vec![
                 ("event", text("stepped")),
@@ -320,7 +385,12 @@ impl<'a> Progress<'a> {
                 ("seconds", Value::Num(seconds)),
             ]);
         } else {
-            let _ = writeln!(self.out, "{how} ({seconds:.1} s)");
+            let start = match self.columns {
+                Some(_) => format!("\r\x1b[K{}", self.step),
+                None if self.below => "        ".to_string(),
+                None => String::new(),
+            };
+            let _ = writeln!(self.out, "{start}{how} ({seconds:.1} s)");
         }
     }
 
@@ -347,6 +417,9 @@ impl<'a> Progress<'a> {
     pub fn failed(&mut self, why: &str) {
         if self.json {
             self.event(vec![("event", text("failed")), ("why", text(why))]);
+        } else if self.track.take().is_some() && !self.below {
+            // The step it was at stays on a line of its own, before the error.
+            let _ = writeln!(self.out);
         }
     }
 }
@@ -405,6 +478,58 @@ mod tests {
         assert!(bad.contains("signature: NOT VALID: release 4 is not what was signed"));
     }
 
+    fn at(done: u64, what: &str) -> Far<'_> {
+        Far { done, total: Some(4), unit: far::Unit::Packages, what, heard: true }
+    }
+
+    // What `p` writes of a step that began `ago` and is at `f`.
+    fn told(json: bool, columns: Option<usize>, ago: u64, f: Far<'_>, end: bool) -> String {
+        let mut out = Vec::new();
+        let mut p = Progress::new(&mut out, json).on_terminal(columns);
+        p.step(2, 8, "building");
+        p.track = Some(Track::new(Instant::now() - Duration::from_secs(ago)));
+        p.far(2, f);
+        p.far(2, f);
+        if end {
+            p.stepped(2, "built", 40.0);
+        } else {
+            p.failed("why");
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn how_far_a_step_is_goes_where_it_is_read() {
+        // A program: one event, not one for each time it is told.
+        let json = told(true, Some(80), 40, at(1, "crom_idl"), true);
+        let progress: Vec<&str> = json.lines().filter(|l| l.contains("progress")).collect();
+        assert_eq!(
+            progress,
+            [
+                r#"{"version":1,"event":"progress","n":2,"done":1,"total":4,"unit":"packages","what":"crom_idl","seconds":40,"quiet_s":0}"#
+            ]
+        );
+        let bare = told(true, None, 40, Far { total: None, ..at(1, "") }, true);
+        assert!(bare.contains(r#""done":1,"unit":"packages","seconds":40"#), "{bare}");
+        // A terminal: its line, written over, and cut to its columns.
+        assert_eq!(
+            told(false, Some(80), 40, at(1, "crom_idl"), true),
+            "  [2/8] building ... \r\x1b[K  [2/8] building ... 1 of 4 packages, crom_idl (25 %, 40 s)\
+             \r\x1b[K  [2/8] building ... built (40.0 s)\n"
+        );
+        assert!(told(false, Some(20), 40, at(1, "x"), true).contains("\r\x1b[K  [2/8] building ..\r"));
+        // A file: a line now and then, and none in a step that is short.
+        assert_eq!(
+            told(false, None, 40, at(1, "crom_idl"), true),
+            "  [2/8] building ... \n        1 of 4 packages, crom_idl (25 %, 40 s)\n        built (40.0 s)\n"
+        );
+        assert_eq!(told(false, None, 5, at(1, "crom_idl"), true), "  [2/8] building ... built (40.0 s)\n");
+        // It fails: the error starts on a line of its own.
+        assert_eq!(told(false, None, 5, at(1, "crom_idl"), false), "  [2/8] building ... \n");
+        assert!(told(false, None, 40, at(1, "crom_idl"), false).ends_with("(25 %, 40 s)\n"));
+        assert!(told(false, Some(80), 40, at(1, "crom_idl"), false).ends_with("(25 %, 40 s)\n"));
+    }
+
     #[test]
     fn progress_as_text_or_as_one_event_a_line() {
         let mut out = Vec::new();
@@ -412,7 +537,9 @@ mod tests {
             let mut p = Progress::new(&mut out, false);
             p.start("deploying s to m (x)", "s", "m", Some(2));
             p.step(1, 2, "checking");
+            p.far(1, at(0, "soon"));
             p.stepped(1, "ready", 0.25);
+            p.far(1, at(1, "no step under way: nothing"));
             p.line("        warn low space");
             p.failed("ignored as text");
             p.done(3, "release 3 of s is on m\n");
