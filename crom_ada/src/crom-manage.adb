@@ -175,14 +175,25 @@ package body Crom.Manage is
       end if;
    end Finalize;
 
-   procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0) is
+   --  The manager asking as Component (Null_Address: of the environment).
+   procedure Made (M : in out Manager; Component : System.Address; Timeout : Duration) is
       Handle : aliased System.Address := System.Null_Address;
    begin
-      Check (Integer (Crom.C.Manager_Create (Handle_Of (C), Crom.C.To_Ns (Timeout), Handle'Access)));
+      Check (Integer (Crom.C.Manager_Create (Component, Crom.C.To_Ns (Timeout), Handle'Access)));
       if M.Handle /= System.Null_Address then
          Crom.C.Manager_Destroy (M.Handle);
       end if;
       M.Handle := Handle;
+   end Made;
+
+   procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0) is
+   begin
+      Made (M, Handle_Of (C), Timeout);
+   end Create;
+
+   procedure Create (M : in out Manager; Timeout : Duration := 5.0) is
+   begin
+      Made (M, System.Null_Address, Timeout);
    end Create;
 
    function Code (T : Crom.Transition) return Interfaces.Integer_32 is

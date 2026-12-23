@@ -16,7 +16,7 @@
 //! asked of its daemon, and their history.
 
 use crate::views::Answer as _;
-use crom::modes::{ModeEvent, ModeStatus, Phase, Table};
+use crom::modes::{ModeStatus, Table};
 use crom::Domain;
 use crom::DomainTable as _;
 use std::time::Duration;
@@ -89,72 +89,12 @@ fn daemon_runs(domain: &Domain) -> bool {
     crom::daemon::held(domain)
 }
 
-/// `crom mode` and `crom mode log`: the modes of each machine that has them (this one, or
-/// through the daemons), what its daemon says, and its changes when asked for.
-pub struct ModesAnswer {
-    /// The machines and their modes.
-    pub looks: Vec<crom::modes::Look>,
-    /// They are this machine's.
-    pub local: bool,
-    /// A daemon serves this domain.
-    pub daemon: bool,
-    /// The changes are asked for.
-    pub log: bool,
-}
+pub use crom::system::journal::{mode_event_line as event_line, modes_text as show, ModesAnswer};
 
 /// The modes of `machine`, or of this machine if it has them and none is named, or of every
 /// machine that has; with the last 20 changes (all with `Some(true)`) when `log` is said.
 pub fn answer(domain: &Domain, machine: Option<&str>, log: Option<bool>) -> Result<ModesAnswer, String> {
-    let host = crom::remote::machine_label(None);
-    let here = if machine.is_none() { crom::modes::Look::here(domain, &host, log.is_some()) } else { None };
-    let local = here.is_some();
-    let mut looks = match (here, machine) {
-        (Some(look), _) => vec![look],
-        (None, Some(_)) => crom::remote::modes(domain, machine, log.is_some())?,
-        // None here: what other machines have, if they can be asked.
-        (None, None) => crom::remote::modes(domain, None, log.is_some())
-            .map_err(|why| format!("no modes in this domain here (crom mode load); nor elsewhere: {why}"))?,
-    };
-    if looks.is_empty() {
-        return Err(match machine {
-            Some(m) => format!("{m} has no modes"),
-            None => "no modes in this domain, here or on another machine (crom mode load)".into(),
-        });
-    }
-    if log == Some(false) {
-        for l in &mut looks {
-            let skip = l.log.len().saturating_sub(20);
-            l.log.drain(..skip);
-        }
-    }
-    Ok(ModesAnswer { looks, local, daemon: daemon_runs(domain), log: log.is_some() })
-}
-
-impl crate::views::Answer for ModesAnswer {
-    fn shape(&self) -> &'static crate::shape::Shape {
-        &crate::shape::MODE
-    }
-
-    fn text(&self) -> String {
-        let mut out = String::new();
-        for l in &self.looks {
-            if !self.local {
-                out.push_str(&format!("{}:\n", l.host));
-            }
-            if !self.log {
-                out.push_str(&show(&l.table, l.status.as_ref(), self.daemon || !self.local));
-            } else if l.log.is_empty() && self.local {
-                out.push_str("no changes of mode yet\n");
-            } else {
-                out.extend(l.log.iter().map(event_line));
-            }
-        }
-        out
-    }
-
-    fn json(&self) -> crate::json::Value {
-        crate::views::modes_json(&self.looks, self.log)
-    }
+    ModesAnswer::take(domain, machine, log)
 }
 
 /// `crom mode`, of `domain`. What it says, or why not; a change that failed is an error.
@@ -266,70 +206,6 @@ pub fn ps_line(domain: &Domain) -> Option<String> {
         return Some("mode: none yet (no cromd keeps the modes)\n".to_string());
     }
     Some(text)
-}
-
-/// The modes, the one it is in, and how the last change went.
-pub fn show(table: &Table, status: Option<&ModeStatus>, daemon: bool) -> String {
-    let mut out = String::new();
-    if let Some(s) = status {
-        let line = match (s.phase, &s.reached) {
-            (Phase::Reached, _) => format!("mode: {} ({})\n", s.asked, s.cause),
-            (Phase::Changing, Some(r)) => format!("mode: {r}, changing to {} ({})\n", s.asked, s.cause),
-            (Phase::Changing, None) => format!("mode: changing to {} ({})\n", s.asked, s.cause),
-            (Phase::Failed, r) => {
-                format!("mode: {} failed ({}); in {}\n", s.asked, s.cause, r.as_deref().unwrap_or("no mode"))
-            }
-        };
-        out.push_str(&line);
-        for m in &s.missing {
-            out.push_str(&format!("  {m}\n"));
-        }
-    } else if daemon {
-        out.push_str("mode: none yet (cromd has not taken the modes)\n");
-    }
-    let current = status.and_then(|s| s.reached.as_deref());
-    for (i, m) in table.modes.iter().enumerate() {
-        let mark = if current == Some(m.name.as_str()) { "*" } else { " " };
-        let mut tags = Vec::new();
-        if m.name == table.initial {
-            tags.push("initial");
-        }
-        if m.name == table.safe {
-            tags.push("safe");
-        }
-        let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
-        out.push_str(&format!("{mark} {}. {}{tags}: {}\n", i + 1, m.name, m.active.join(", ")));
-        for (c, p, v) in &m.parameters {
-            out.push_str(&format!("      {c} {p}={v}\n"));
-        }
-        if let Some(fallback) = &m.fallback {
-            out.push_str(&format!("      failing, to {fallback}\n"));
-        }
-    }
-    for rule in &table.rules {
-        out.push_str(&format!("  when {} -> {}\n", rule.describe(), rule.go));
-    }
-    if !table.settle.is_zero() {
-        out.push_str(&format!("  rules wait {} after a change\n", crom::describe::duration_text(table.settle)));
-    }
-    out
-}
-
-/// One change of the history in words.
-pub fn event_line(e: &ModeEvent) -> String {
-    let took = e.took.as_secs_f64() * 1e3;
-    let mut line = format!(
-        "{}  {} -> {}  {}  {} in {took:.0} ms\n",
-        crom_core::time::date_text(e.wall_ns),
-        e.from.as_deref().unwrap_or("(none)"),
-        e.to,
-        e.cause,
-        e.phase.word()
-    );
-    for d in &e.detail {
-        line.push_str(&format!("    {d}\n"));
-    }
-    line
 }
 
 // What comes after the changes already shown, as it comes, until interrupted; by the

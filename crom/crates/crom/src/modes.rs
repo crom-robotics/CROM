@@ -739,6 +739,13 @@ impl Modes {
         Ok(Modes { shared: Holder::new(&shared), machine: None })
     }
 
+    /// For a tool that is not a component (a console, a script; D-149): the modes of
+    /// `domain`, asked in the name of this program's actor ([`crate::audit::actor`]), or of
+    /// this process if it has none.
+    pub fn of_domain(domain: &Domain) -> Result<Modes, crate::Error> {
+        Modes::new(domain.clone(), crate::audit::actor().unwrap_or_else(crate::audit::this_process))
+    }
+
     /// The same, for the modes of `machine`.
     pub fn on(&self, machine: &str) -> Modes {
         Modes { shared: Holder::new(&self.shared.0), machine: Some(machine.to_string()) }

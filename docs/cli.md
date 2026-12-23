@@ -653,7 +653,7 @@ so are its topics of `topic list`: `action list` shows the action.
 crom param list [<node>]
 crom param get <node> <name>
 crom param set <node> <name> <value>
-crom param describe <node> <name>...
+crom param describe <node> [<name>...] [--json]
 ```
 
 The parameters of the components of this machine, and of the nodes outside while `cromd`
@@ -664,6 +664,9 @@ declared (another type, out of its range, a parameter that is read only). `--tim
 (5 by default) is how long to wait for a node that does not answer. A component answers
 between its cycles; one whose cycles are all stages of loops, with no main cycle of its own, is
 answered for by the component that leads its life cycle, never from a real-time loop.
+`describe` without names describes every parameter; with `--json`, every one with its value,
+type, description, read only and range (`ParamDescribeAnswer`), as a tool gets it through a
+manager (`system_view("param describe", node)`).
 
 ## `crom bag`
 

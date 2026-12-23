@@ -43,6 +43,8 @@ component**: what it reads does not make it appear in `crom ps`.
 |---|---|---|---|---|---|
 | see what `crom <cmd> --json` says | `crom::system::answer` | `crom::system_view` | `crom.system_view` | `systemView` | `Crom.Manage.System_View` |
 | follow it (`crom top`) | `crom::system::Watch` | `crom::system_watch` | `crom.system_watch` | `systemWatch` | `Crom.Manage.System_Watch` |
+| change components (`crom lifecycle set`, `param set`), describe their parameters | `crom::manage::Manager` | `crom::system_manager` | `crom.system_manager` | `systemManager` | `Crom.Manage.Create (Manager)` |
+| change the mode (`crom mode set`) | `crom::modes::Modes::of_domain` | `crom::system_modes` | `crom.system_modes` | `systemModes` | `Crom.Modes.Create (Modes)` |
 | rewire components (`crom remap`) | `crom::remote` | `crom::remote` | `crom.remote` | `remote` | `Crom.Remote` |
 | the clock (`crom clock pin`) | `crom::clock` | `crom::clock` | `crom.clock` | `clock` | `Crom.Clock` |
 | installed types and their text | `crom::types` | `crom::type_definition` | `crom.type_definition` | `typeDefinition` | `Crom.Generic_Topics` |

@@ -732,7 +732,7 @@ graph = the_map.graph()                              # `crom graph --json`, with
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.
 
-A tool that looks without being a component uses the functions of the module: `crom.system_view('topic list')` and `crom.system_watch()`, of the domain of the environment (see [Extending crom](extending.md)).
+A tool that looks without being a component uses the functions of the module: `crom.system_view('topic list')` and `crom.system_watch()`, of the domain of the environment; one that also changes things, `crom.system_manager()` (transitions, parameters, `system_view('param describe', node)`) and `crom.system_modes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)).
 
 ## Other components, seen and asked
 

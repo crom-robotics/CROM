@@ -376,3 +376,60 @@ fn a_view_of_the_system_is_asked_in_a_step_and_looked_at_in_a_later_one() {
         other => panic!("{other:?}"),
     }
 }
+
+// D-149: every parameter of a node with its value and what it says of it, asked by a
+// manager (it needs a component to ask with); alone, refused with the way to ask.
+#[test]
+fn the_parameters_of_a_node_are_described_with_their_values_through_a_manager() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let mut motor = t.component("motor");
+    let running = std::thread::spawn(move || {
+        let limits = crom::ParamOptions::new().range(0.0, 2.0).description("how fast at most");
+        let _speed = motor.param_with("max_speed", 1.5, limits).unwrap();
+        let _name = motor.param("label", "left".to_string()).unwrap();
+        let _ = motor.run(Schedule::hz(100.0).handle_signals(false), (), move |ctx, ()| {
+            if stopping.load(Ordering::SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        });
+    });
+    eventually("the motor", || component(&domain, "/motor").ok().filter(|v| v.state == Some(State::Active)));
+    let alone = crom::system::answer(&domain, "param describe", Some("/motor")).unwrap_err();
+    assert!(alone.contains("through a Manager"), "{alone}");
+    assert!(crom::system::asks_component("param describe") && !crom::system::asks_component("ps"));
+    let manager = crom::manage::Manager::new(&domain, Duration::from_secs(3)).unwrap();
+    let asked = manager.system_view("param describe", Some("motor")).unwrap();
+    let json = match asked.wait(Duration::from_secs(10)).unwrap() {
+        AskedOutcome::Told(json) => json,
+        other => panic!("{other:?}"),
+    };
+    let v = crom::system::json::parse(&json).unwrap();
+    assert_eq!(v.get("node").and_then(|n| n.as_str()), Some("/motor"));
+    let params = v.get("parameters").and_then(|p| p.as_list()).unwrap();
+    let speed = params.iter().find(|p| p.get("name").and_then(|n| n.as_str()) == Some("max_speed")).unwrap();
+    assert_eq!(speed.get("type").and_then(|n| n.as_str()), Some("double"), "{json}");
+    assert_eq!(speed.get("value").and_then(|n| n.as_str()), Some("1.5"), "{json}");
+    assert_eq!(speed.get("description").and_then(|n| n.as_str()), Some("how fast at most"), "{json}");
+    assert_eq!(speed.get("read_only"), Some(&crom::system::json::Value::Bool(false)));
+    let range: Vec<f64> =
+        speed.get("range").and_then(|r| r.as_list()).unwrap().iter().filter_map(|x| x.as_f64()).collect();
+    assert_eq!(range, vec![0.0, 2.0]);
+    let label = params.iter().find(|p| p.get("name").and_then(|n| n.as_str()) == Some("label")).unwrap();
+    assert_eq!(
+        (label.get("type").and_then(|n| n.as_str()), label.get("value").and_then(|n| n.as_str())),
+        (Some("string"), Some("left"))
+    );
+    assert_eq!(label.get("range"), Some(&crom::system::json::Value::Null));
+    // Nobody there: said, not taken for an empty list.
+    let nobody = manager.system_view("param describe", Some("/nobody")).unwrap();
+    match nobody.wait(Duration::from_secs(10)).unwrap() {
+        AskedOutcome::NotDone { how: ModeHow::Failed, why } => assert!(why.contains("/nobody"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    stop.store(true, Ordering::SeqCst);
+    running.join().unwrap();
+}

@@ -56,6 +56,10 @@ export interface ParamListAnswer { version: 1; nodes: { node: string; parameters
 
 export interface ParamGetAnswer { version: 1; node: string; name: string; type: string; value: string; }
 
+export interface ParamDescribeAnswer { version: 1; node: string; parameters: ParamDescribed[]; }
+
+export interface ParamDescribed { name: string; type: string; value: string | null; description: string; read_only: boolean; range: number[] | null; }
+
 export interface ModeAnswer { version: 1; machines: { machine: string; table: ModeTable; status: ModeStatus | null; log?: ModeEvent[]; }[]; }
 
 export interface ModeTable { modes: { name: string; active: string[]; parameters: { component: string; name: string; value: string; }[]; fallback: string; }[]; initial: string; safe: string; within_ms: number; settle_ms: number; rules: { when: string; go: string; }[]; }

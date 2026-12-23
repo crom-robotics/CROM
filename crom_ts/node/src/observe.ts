@@ -31,6 +31,12 @@ import {
   type NodeListAnswer,
   type ServiceListAnswer,
   type ActionListAnswer,
+  type AuditAnswer,
+  type BlackboxAnswer,
+  type BlackboxIncidentsAnswer,
+  type BlackboxShowAnswer,
+  type ModeAnswer,
+  type ParamDescribeAnswer,
 } from '@crom/types';
 import { check, decodeList, koffi, lib, sized, taken, text, toldError } from './lib.ts';
 import { ask } from './pool.ts';
@@ -404,6 +410,24 @@ export interface SystemAnswers {
   clock: ClockAnswer;
   'lifecycle list': LifecycleListAnswer;
   'lifecycle get': LifecycleGetAnswer;
+  mode: ModeAnswer;
+  'mode log': ModeAnswer;
+  /** `argument`: how far back (`30s`, `5min`); all if none. */
+  audit: AuditAnswer;
+  /** `argument`: how far back; 30 s if none. */
+  blackbox: BlackboxAnswer;
+  'blackbox incidents': BlackboxIncidentsAnswer;
+  /** `argument`: an incident, by its name in `blackbox incidents`. */
+  'blackbox show': BlackboxShowAnswer;
+  /** `argument`: the node. It asks the node: only through `Manager.systemView`. */
+  'param describe': ParamDescribeAnswer;
+}
+
+/** Asks other components of the domain of the environment (ROS_DOMAIN_ID, CROM_SHM_DIR)
+ * without waiting, each to answer within `timeout` seconds, without being a component: for a
+ * tool, a console (D-149). What it changes is audited for its actor (CROM_ACTOR). */
+export function systemManager(timeout = 5): Manager {
+  return new Manager(null, timeout);
 }
 
 /** What `crom <what> --json` says of the domain of the environment (ROS_DOMAIN_ID,

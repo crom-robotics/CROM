@@ -15,7 +15,7 @@
 //! The modes of the system for the other languages (D-105): what `crom::modes::Modes` and
 //! `crom::modes::ModeRequest` do, adapted. Every rule is in the core.
 
-use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Out};
+use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, text, Out};
 use crom::modes::{ModeHow, ModeOutcome, ModeRequest, Modes, Phase};
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -139,12 +139,15 @@ pub unsafe extern "C" fn crom_modes_create(
     modes: *mut *mut crom_modes_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
-        // or null, and a writable `modes`.
+        // SAFETY: the header's contract: null or a handle made by this library, a
+        // NUL-terminated text or null, and a writable `modes`.
         let (mut modes, component, machine) =
-            unsafe { (out(modes, "modes")?, shared(component, "component")?, maybe_text(machine, "machine")?) };
+            unsafe { (out(modes, "modes")?, component.as_ref(), maybe_text(machine, "machine")?) };
         modes.put(std::ptr::null_mut());
-        let made = component.locked().modes()?;
+        let made = match component {
+            Some(c) => c.locked().modes()?,
+            None => crom::modes::Modes::of_domain(&crate::observe::domain_of(None)?)?,
+        };
         let inner = match machine {
             Some(m) => made.on(m),
             None => made,

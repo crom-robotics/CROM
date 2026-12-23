@@ -20,6 +20,7 @@
 //! versioned shapes of [`shape`].
 
 pub mod answers;
+pub mod journal;
 pub mod json;
 pub mod map;
 pub mod monitor;
@@ -64,53 +65,128 @@ pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
     by
 }
 
-/// The answers [`answer`] gives, and whether each takes an argument: the topic of `topic
-/// info`, the component of `lifecycle get`.
-pub const ANSWERS: [(&str, bool); 11] = [
-    ("ps", false),
-    ("graph", false),
-    ("remap", false),
-    ("topic list", false),
-    ("topic info", true),
-    ("node list", false),
-    ("service list", false),
-    ("action list", false),
-    ("clock", false),
-    ("lifecycle list", false),
-    ("lifecycle get", true),
+/// What an answer takes after its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// Nothing.
+    Nothing,
+    /// One argument, always: the topic of `topic info`, a component, an incident.
+    One,
+    /// A time back, or nothing: `audit` (all), `blackbox` (30 s).
+    Since,
+}
+
+/// The answers [`answer`] gives and what each takes: `topic info` its topic, `lifecycle get`
+/// and `param describe` the component, `blackbox show` the incident (a name of `blackbox
+/// incidents`), `audit` and `blackbox` how far back (`30s`, `5min`). `param describe` asks
+/// the component itself: only through a [`crate::manage::Manager`] (D-149).
+pub const ANSWERS: [(&str, Takes); 18] = [
+    ("ps", Takes::Nothing),
+    ("graph", Takes::Nothing),
+    ("remap", Takes::Nothing),
+    ("topic list", Takes::Nothing),
+    ("topic info", Takes::One),
+    ("node list", Takes::Nothing),
+    ("service list", Takes::Nothing),
+    ("action list", Takes::Nothing),
+    ("clock", Takes::Nothing),
+    ("lifecycle list", Takes::Nothing),
+    ("lifecycle get", Takes::One),
+    ("mode", Takes::Nothing),
+    ("mode log", Takes::Nothing),
+    ("audit", Takes::Since),
+    ("blackbox", Takes::Since),
+    ("blackbox incidents", Takes::Nothing),
+    ("blackbox show", Takes::One),
+    ("param describe", Takes::One),
 ];
+
+// Those that ask a component, and so need one to ask with.
+const ASKING: [&str; 1] = ["param describe"];
+
+/// Whether the answer `what` asks a component (see [`answer_asking`]).
+pub fn asks_component(what: &str) -> bool {
+    ASKING.contains(&what)
+}
 
 /// Whether `what` names an answer and `argument` is what it takes; why not, if not.
 pub fn asks_well(what: &str, argument: Option<&str>) -> Result<(), String> {
     let names = || ANSWERS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
     match ANSWERS.iter().find(|(n, _)| *n == what) {
         None => Err(format!("no answer called '{what}': {} (top: Watch)", names())),
-        Some((_, true)) if argument.is_none() => Err(format!("'{what}' needs an argument")),
-        Some((_, false)) if argument.is_some() => Err(format!("'{what}' takes no argument")),
+        Some((_, Takes::One)) if argument.is_none() => Err(format!("'{what}' needs an argument")),
+        Some((_, Takes::Nothing)) if argument.is_some() => Err(format!("'{what}' takes no argument")),
+        Some((_, Takes::Since)) => argument.map_or(Ok(()), |a| since(what, a).map(|_| ())),
         Some(_) => Ok(()),
     }
 }
 
+// How far back `argument` says, for `what`.
+fn since(what: &str, argument: &str) -> Result<std::time::Duration, String> {
+    crom_core::units::duration(argument, crom_core::units::Bare::Seconds).map_err(|e| format!("'{what}': {e}"))
+}
+
 /// What `crom <what> --json` says of `domain`, as the same JSON text, with its version and
 /// shape (see [`ANSWERS`]). The other machines of the domain are asked, as the commands do.
-/// `top` compares two pictures: see [`Watch`].
+/// `top` compares two pictures: see [`Watch`]. One that asks a component (`param
+/// describe`) is refused: [`answer_asking`] gives it.
 pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<String, String> {
     use answers::Answer as _;
     asks_well(what, argument)?;
-    let argument = argument.unwrap_or_default();
+    if ASKING.contains(&what) {
+        return Err(format!("'{what}' asks the component: through a Manager (system_view), not alone"));
+    }
+    let given = argument.unwrap_or_default();
+    let back =
+        |default: Option<std::time::Duration>| argument.map(|a| since(what, a)).transpose().map(|t| t.or(default));
     Ok(match what {
         "ps" => monitor::ps_json(&View::take_all(domain)?),
         "graph" => shape::say(&shape::GRAPH, &answers::graph(None, &View::take_all(domain)?, false)),
         "remap" => shape::say(&shape::REMAP_PORTS, &answers::remap_ports(&crate::remote::ports(domain))),
         "topic list" => answers::TopicList::take(domain, true)?.said(),
-        "topic info" => answers::TopicInfo::take(domain, argument)?.said(),
+        "topic info" => answers::TopicInfo::take(domain, given)?.said(),
         "node list" => answers::NodeList::take(domain)?.said(),
         "service list" => answers::ServedList::services(domain, true)?.said(),
         "action list" => answers::ServedList::actions(domain, true)?.said(),
         "clock" => answers::ClockAnswer::take(domain)?.said(),
         "lifecycle list" => answers::LifecycleList::of(&View::take_all(domain)?).said(),
-        _ => shape::say(&shape::LIFECYCLE_GET, &answers::lifecycle_get(&View::take_all(domain)?, argument)?),
+        "lifecycle get" => shape::say(&shape::LIFECYCLE_GET, &answers::lifecycle_get(&View::take_all(domain)?, given)?),
+        "mode" => journal::ModesAnswer::take(domain, None, None)?.said(),
+        "mode log" => journal::ModesAnswer::take(domain, None, Some(false))?.said(),
+        "audit" => journal::AuditAnswer::take(domain, None, back(None)?)?.said(),
+        "blackbox" => {
+            journal::BoxAnswer::events(domain, back(Some(std::time::Duration::from_secs(30)))?.unwrap_or_default())
+                .said()
+        }
+        "blackbox incidents" => journal::BoxAnswer::incidents(domain).said(),
+        _ => journal::BoxAnswer::incident(domain, given)?.said(),
     })
+}
+
+/// [`answer`], and also those that ask a component, as `component`, waiting at most
+/// `timeout` for it to answer.
+pub fn answer_asking<S: crate::types::Source>(
+    component: &mut crate::Component<S>,
+    what: &str,
+    argument: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    if !ASKING.contains(&what) {
+        return answer(component.domain(), what, argument);
+    }
+    asks_well(what, argument)?;
+    let node = crate::names::resolve("/", "crom", argument.unwrap_or_default()).map_err(|e| e.to_string())?;
+    let names = crate::manage::list_parameters(component, &node, timeout)?;
+    let named: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (described, values) = if named.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            crate::manage::describe_parameters(component, &node, &named, timeout)?,
+            crate::manage::get_parameters(component, &node, &named, timeout)?,
+        )
+    };
+    Ok(shape::say(&shape::PARAM_DESCRIBE, &answers::param_describe(&node, &names, &described, &values)))
 }
 
 /// `crom top --json`: what changed in `domain` between two looks.

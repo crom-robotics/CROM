@@ -173,7 +173,7 @@ fn the_parameters_of_running_components_are_listed_read_changed_and_described() 
     assert_eq!(got.get("value").unwrap().as_str(), Some("4"));
     assert!(param::run_json(&mut tool, &view, &set("/robot", "label", "x"), LONG)
         .unwrap_err()
-        .contains("list and get"));
+        .contains("list, get and describe"));
     // A node may be named without its slash.
     assert_eq!(t.crom(&mut tool, ParamAction::List { node: Some("arm".into()) }, LONG).unwrap(), "joints\n");
     assert_eq!(t.crom(&mut tool, get("/robot", "max_speed"), LONG).unwrap(), "1.0\n");
@@ -211,6 +211,27 @@ fn the_parameters_of_running_components_are_listed_read_changed_and_described() 
         "max_speed: double, 0 to 2\n  How fast, in m/s\nwheels: integer, read only\nlabel: string\n\
          nothing: not a parameter of /robot\n"
     );
+    // None named: every one. As JSON, every one with its value (what the core says, D-149).
+    let all = |names: &[&str]| ParamAction::Describe {
+        node: "robot".into(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+    };
+    let text = t.crom(&mut tool, all(&[]), LONG).unwrap();
+    assert!(text.starts_with("controller.gains: double_array\nlabel: string\nmax_speed: double, 0 to 2\n"), "{text}");
+    let view = View::take(&t.domain()).unwrap();
+    let json = crom_cli::json::parse(&param::run_json(&mut tool, &view, &all(&[]), LONG).unwrap()).unwrap();
+    assert_eq!(json.get("node").unwrap().as_str(), Some("/robot"));
+    let params = json.get("parameters").unwrap().as_list().unwrap();
+    let wheels = params.iter().find(|p| p.get("name").unwrap().as_str() == Some("wheels")).unwrap();
+    assert_eq!(wheels.get("value").unwrap().as_str(), Some("4"));
+    assert_eq!(wheels.get("read_only"), Some(&crom_cli::json::Value::Bool(true)));
+    let speed = params.iter().find(|p| p.get("name").unwrap().as_str() == Some("max_speed")).unwrap();
+    assert_eq!(
+        (speed.get("value").unwrap().as_str(), speed.get("description").unwrap().as_str()),
+        (Some("2.0"), Some("How fast, in m/s"))
+    );
+    let named = param::run_json(&mut tool, &view, &all(&["wheels"]), LONG).unwrap_err();
+    assert!(named.contains("says every parameter"), "{named}");
 
     // A node that is not there, or that has no parameters: said, after the time given.
     let started = std::time::Instant::now();
@@ -253,12 +274,15 @@ fn the_command_line_of_crom_param() {
             timeout: five
         })
     );
+    assert_eq!(
+        parsed("param describe /robot"),
+        Ok(Command::Param { action: ParamAction::Describe { node: "/robot".into(), names: vec![] }, timeout: five })
+    );
     for bad in [
         "param",
         "param get /robot",
         "param get /robot a b",
         "param set /robot a",
-        "param describe /robot",
         "param list a b",
         "param fly /robot",
         "param list --timeout",

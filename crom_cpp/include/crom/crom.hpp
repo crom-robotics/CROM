@@ -2909,6 +2909,7 @@ public:
 
 private:
   friend class Component;
+  friend Manager system_manager(std::chrono::nanoseconds timeout);
   explicit Manager(crom_manager_t * handle)
   : handle_(handle, &crom_manager_destroy) {}
   std::unique_ptr<crom_manager_t, decltype(&crom_manager_destroy)> handle_;
@@ -2975,6 +2976,7 @@ public:
 
 private:
   friend class Component;
+  friend Modes system_modes(const std::optional<std::string> & machine);
   explicit Modes(crom_modes_t * handle)
   : handle_(handle, &crom_modes_destroy) {}
 
@@ -3003,6 +3005,25 @@ private:
 
   std::unique_ptr<crom_modes_t, decltype(&crom_modes_destroy)> handle_;
 };
+
+/// Asks other components of the domain of the environment without waiting, each to answer
+/// within `timeout`, without being a component: for a tool, a console (D-149); what it
+/// changes is audited for its actor (CROM_ACTOR). The same as Component::manager.
+inline Manager system_manager(std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+{
+  crom_manager_t * handle = nullptr;
+  detail::check(crom_manager_create(nullptr, detail::to_ns(timeout), &handle));
+  return Manager(handle);
+}
+
+/// The modes of the domain of the environment, without being a component (D-149); a change
+/// is asked in the name of the actor (CROM_ACTOR). The same as Component::modes.
+inline Modes system_modes(const std::optional<std::string> & machine = std::nullopt)
+{
+  crom_modes_t * handle = nullptr;
+  detail::check(crom_modes_create(nullptr, machine ? machine->c_str() : nullptr, &handle));
+  return Modes(handle);
+}
 
 /// says so.
 class Tf
@@ -3521,7 +3542,9 @@ public:
   /// What `crom <what> --json` says of its domain, as the same JSON text (D-125): "ps",
   /// "graph", "topic list", "topic info" (of the topic `argument`), "clock",
   /// "lifecycle list", "lifecycle get" (of the component `argument`), "node list",
-  /// "service list", "action list" (with `origin`: crom or ros2). The other machines of
+  /// "service list", "action list" (with `origin`: crom or ros2), "mode", "mode log", "audit"
+  /// and "blackbox" (how far back in `argument`), "blackbox incidents", "blackbox show" (an
+  /// incident). "param describe" asks the node: Manager::system_view. The other machines of
   /// the domain are asked: outside a step.
   std::string system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt) const
   {

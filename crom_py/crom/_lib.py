@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 5
+ABI_MAJOR, ABI_MINOR = 1, 6
 
 
 class Status(enum.IntEnum):

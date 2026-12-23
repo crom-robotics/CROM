@@ -3811,6 +3811,21 @@ TEST(Api, a_tool_sees_the_domain_without_being_a_component)
   EXPECT_EQ(status_of([] {crom::system_view("nonsense");}), crom::Status::Argument);
   auto watch = crom::system_watch();
   EXPECT_FALSE(watch.look().empty());
+  // A manager and the modes, without being a component (D-149, ABI 1.6): what it changes is
+  // audited for its actor.
+  setenv("CROM_ACTOR", "crom-manager:cpp", 1);
+  auto manager = crom::system_manager(3s);
+  const auto ps = manager.system_view("ps").wait(5s);
+  EXPECT_TRUE(ps.done) << ps.why;
+  EXPECT_NE(ps.told.find("\"/talker\""), std::string::npos) << ps.told;
+  const auto refused = manager.transition("/nobody", crom::Transition::Activate).wait(5s);
+  EXPECT_FALSE(refused.done);
+  const std::string audit = crom::system_view("audit", "1h");
+  EXPECT_NE(audit.find("\"actor\":\"crom-manager:cpp\""), std::string::npos) << audit;
+  EXPECT_THROW(crom::system_view("param describe", "/talker"), crom::Error);
+  auto modes = crom::system_modes();
+  EXPECT_THROW(modes.status(), crom::Error);
+  unsetenv("CROM_ACTOR");
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
 }

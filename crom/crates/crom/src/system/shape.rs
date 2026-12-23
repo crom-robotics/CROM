@@ -452,6 +452,29 @@ pub const PARAM_GET: Shape = Shape::Named(
     &Shape::Obj(&[VERSION, ("node", Shape::Str), ("name", Shape::Str), ("type", Shape::Str), ("value", Shape::Str)]),
 );
 
+/// `crom param describe <node> --json`: each parameter of a node with what it says of it.
+pub const PARAM_DESCRIBE: Shape = Shape::Named(
+    "ParamDescribeAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("node", Shape::Str),
+        (
+            "parameters",
+            Shape::List(&Shape::Named(
+                "ParamDescribed",
+                &Shape::Obj(&[
+                    ("name", Shape::Str),
+                    ("type", Shape::Str),
+                    ("value", Shape::Opt(&Shape::Str)),
+                    ("description", Shape::Str),
+                    ("read_only", Shape::Bool),
+                    ("range", Shape::Opt(&Shape::List(&Shape::Num))),
+                ]),
+            )),
+        ),
+    ]),
+);
+
 const MODE_TABLE: Shape = Shape::Named(
     "ModeTable",
     &Shape::Obj(&[
@@ -667,6 +690,7 @@ pub const ANSWERS: &[&Shape] = &[
     &LIFECYCLE_GET,
     &PARAM_LIST,
     &PARAM_GET,
+    &PARAM_DESCRIBE,
     &MODE,
     &BLACKBOX,
     &BLACKBOX_INCIDENTS,

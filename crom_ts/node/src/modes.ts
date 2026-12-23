@@ -183,6 +183,12 @@ export class ModeRequest {
   }
 }
 
+/** The modes of the domain of the environment, without being a component: for a tool, a
+ * console (D-149); a change is asked in the name of its actor (CROM_ACTOR). */
+export function systemModes(machine?: string): Modes {
+  return new Modes(null, machine);
+}
+
 /** The modes of the system, for a component: made before it runs (it has a thread of its
  * own that sends what is asked). */
 export class Modes {

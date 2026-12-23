@@ -92,8 +92,10 @@ package Crom.Manage is
    --  What `crom <What> --json` says of the domain of C, as the same JSON text (D-125):
    --  "ps", "graph", "topic list", "topic info" (of the topic Argument), "clock",
    --  "lifecycle list", "lifecycle get" (of the component Argument), "node list", "service list",
-   --  "action list" (with where each comes from: crom or ros2). The other machines of
-   --  the domain are asked: outside a step. Argument_Error for a What it does not know or a
+   --  "action list" (with where each comes from: crom or ros2), "mode", "mode log", "audit"
+   --  and "blackbox" (how far back in Argument), "blackbox incidents", "blackbox show" (an
+   --  incident). "param describe" asks the node: a Manager's System_View. The other machines
+   --  of the domain are asked: outside a step. Argument_Error for a What it does not know or a
    --  wrong Argument.
    function System_View (C : Component'Class; What : String; Argument : String := "") return String;
 
@@ -132,6 +134,9 @@ package Crom.Manage is
    type Asked is tagged limited private;
 
    procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0);
+   --  Of the domain of the environment, without being a component (a tool, a console;
+   --  D-149): what it changes is audited for its actor (CROM_ACTOR).
+   procedure Create (M : in out Manager; Timeout : Duration := 5.0);
 
    --  Takes Node through T, never waiting: A follows it.
    procedure Transition (M : Manager; Node : String; T : Crom.Transition; A : in out Asked'Class);

@@ -773,3 +773,39 @@ pub fn modes_json(looks: &[crate::modes::Look], log: bool) -> Value {
         .collect();
     Value::answer(vec![("machines", Value::List(list))])
 }
+
+/// `crom param describe <node> --json`: each parameter in `names` with what `node` says of it
+/// (`described`) and its value (`values`, in the same order; a missing one is `null`).
+pub fn param_describe(
+    node: &str,
+    names: &[String],
+    described: &[crate::param::wire::Described],
+    values: &[Option<crate::ParamValue>],
+) -> Value {
+    let list = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let d = described.iter().find(|d| &d.name == name);
+            let value = values.get(i).cloned().flatten();
+            let kind = match (&value, d) {
+                (Some(v), _) => v.type_name(),
+                (None, Some(d)) => crate::param::type_name(d.type_code),
+                (None, None) => crate::param::type_name(0),
+            };
+            Value::obj(vec![
+                ("name", Value::Str(name.clone())),
+                ("type", Value::Str(kind.into())),
+                ("value", value.map_or(Value::Null, |v| Value::Str(v.to_text()))),
+                ("description", Value::Str(d.map(|d| d.description.clone()).unwrap_or_default())),
+                ("read_only", Value::Bool(d.is_some_and(|d| d.read_only))),
+                (
+                    "range",
+                    d.and_then(|d| d.range)
+                        .map_or(Value::Null, |(lo, hi)| Value::List(vec![Value::Num(lo), Value::Num(hi)])),
+                ),
+            ])
+        })
+        .collect();
+    Value::answer(vec![("node", Value::Str(node.to_string())), ("parameters", Value::List(list))])
+}

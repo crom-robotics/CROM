@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 5;
+   ABI_Minor : constant := 6;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);

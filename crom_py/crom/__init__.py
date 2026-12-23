@@ -67,7 +67,7 @@ __all__ = [
     'Transform', 'Trigger',
     'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
     'service_timeout', 'shutdown',
-    'system_view', 'system_watch', 'type_definition', 'why',
+    'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -2117,11 +2117,7 @@ class Component(_Handle):
         them. Made before the component runs: it has a thread of its own, which sends
         what is asked inside a step (D-105).
         """
-        from . import modes as _modes
-        pointer = ctypes.c_void_p()
-        name = None if machine is None else _lib.text(machine, 'machine')
-        _lib.check(_lib.lib.crom_modes_create(self._get(), name, ctypes.byref(pointer)))
-        return _modes.Modes(pointer)
+        return _system_modes(self._get(), machine)
 
     def observe(self, node):
         """The live component ``node`` of its domain: its life cycle and its cycles, a
@@ -2140,8 +2136,11 @@ class Component(_Handle):
         """What ``crom <what> --json`` says of its domain, read (D-125): ``'ps'``, ``'graph'``,
         ``'topic list'``, ``'topic info'`` (of the topic ``argument``), ``'clock'``,
         ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``), ``'node list'``,
-        ``'service list'``, ``'action list'`` (with where each comes from: crom or ros2). The other
-        machines of the domain are asked: outside a step."""
+        ``'service list'``, ``'action list'`` (with where each comes from: crom or ros2), ``'mode'``,
+        ``'mode log'``, ``'audit'`` and ``'blackbox'`` (how far back in ``argument``), ``'blackbox
+        incidents'``, ``'blackbox show'`` (an incident). ``'param describe'`` asks the node:
+        :meth:`crom.manage.Manager.system_view`. The other machines of the domain are asked:
+        outside a step."""
         return _system_view(self._get(), what, argument)
 
     def system_watch(self):
@@ -2151,10 +2150,7 @@ class Component(_Handle):
     def manager(self, timeout=5.0):
         """Asks other components without waiting, each to answer within ``timeout`` seconds:
         a :class:`crom.manage.Manager`. Made before the component runs (a thread of its own)."""
-        from . import manage as _manage
-        pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_manager_create(self._get(), _lib.ns(timeout, 'timeout'), ctypes.byref(pointer)))
-        return _manage.Manager(pointer)
+        return _system_manager(self._get(), timeout)
 
     def tf_broadcaster(self):
         """Return what tells where frames are: a :class:`TfBroadcaster`."""
@@ -2653,6 +2649,35 @@ def system_view(what, argument=None):
     ``CROM_SHM_DIR``), without being a component: for a tool, as ``crom`` itself (D-125).
     The same as :meth:`Component.system_view`."""
     return _system_view(None, what, argument)
+
+
+def system_manager(timeout=5.0):
+    """Asks other components of the domain of the environment without waiting, each to
+    answer within ``timeout`` seconds, without being a component: for a tool, a console
+    (D-149); what it changes is audited for its actor (``CROM_ACTOR``). The same as
+    :meth:`Component.manager`."""
+    return _system_manager(None, timeout)
+
+
+def system_modes(machine=None):
+    """The modes of the domain of the environment, without being a component (D-149); a change
+    is asked in the name of the actor (``CROM_ACTOR``). The same as :meth:`Component.modes`."""
+    return _system_modes(None, machine)
+
+
+def _system_manager(component, timeout):
+    from . import manage as _manage
+    pointer = ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_manager_create(component, _lib.ns(timeout, 'timeout'), ctypes.byref(pointer)))
+    return _manage.Manager(pointer)
+
+
+def _system_modes(component, machine):
+    from . import modes as _modes
+    pointer = ctypes.c_void_p()
+    name = None if machine is None else _lib.text(machine, 'machine')
+    _lib.check(_lib.lib.crom_modes_create(component, name, ctypes.byref(pointer)))
+    return _modes.Modes(pointer)
 
 
 def system_watch():

@@ -227,8 +227,7 @@ fn misuse_is_an_error_code_never_a_crash() {
     let component = t.component("careless");
     let mut modes = null_mut();
     unsafe {
-        // Null handles and outputs.
-        assert_eq!(crom_modes_create(null_mut(), null(), &mut modes), CROM_ERR_ARGUMENT);
+        // Null outputs and handles (a null component is the environment's domain: tool.rs).
         assert_eq!(crom_modes_create(component, null(), null_mut()), CROM_ERR_ARGUMENT);
         let bad = [0xffu8, 0];
         assert_eq!(crom_modes_create(component, bad.as_ptr().cast(), &mut modes), CROM_ERR_ARGUMENT);

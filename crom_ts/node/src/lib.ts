@@ -22,7 +22,7 @@ import { CromError, Status } from '@crom/types';
 /** The version of the C interface this package was written for (Aud-23): it runs with a
  * library of the same major version and this minor or a later one. */
 export const ABI_MAJOR = 1;
-export const ABI_MINOR = 5;
+export const ABI_MINOR = 6;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');

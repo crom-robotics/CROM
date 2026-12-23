@@ -279,11 +279,12 @@ pub unsafe extern "C" fn crom_manager_create(
     manager: *mut *mut crom_manager_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and a writable `manager`.
-        let (mut manager, component) = unsafe { (out(manager, "manager")?, shared(component, "component")?) };
+        // SAFETY: the header's contract: null or a handle made by this library, and a
+        // writable `manager`.
+        let (mut manager, component) = unsafe { (out(manager, "manager")?, component.as_ref()) };
         manager.put(std::ptr::null_mut());
         let timeout = crate::timeout(timeout_ns, "timeout")?;
-        let inner = Manager::new(component.locked().domain(), timeout)?;
+        let inner = Manager::new(&domain_of(component)?, timeout)?;
         manager.put(Box::into_raw(Box::new(crom_manager_t { inner })));
         Ok(())
     })
@@ -460,7 +461,7 @@ fn system_failure(e: String) -> Fail {
 
 // The domain of `component`, or without one, that of the environment (a tool that looks
 // without being a component, D-125 Ext-8).
-fn domain_of(component: Option<&crom_component_t>) -> Result<crom::Domain, Fail> {
+pub(crate) fn domain_of(component: Option<&crom_component_t>) -> Result<crom::Domain, Fail> {
     match component {
         Some(c) => Ok(c.locked().domain().clone()),
         None => crom::Domain::from_env().map_err(|e| Fail::from(crom::Error::from(e))),

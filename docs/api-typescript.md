@@ -437,7 +437,7 @@ const graph = map.graph();                                   // GraphAnswer, wit
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.
 
-A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()` and `graph(all)` are Promises.
+A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment; one that also changes things, `systemManager()` (transitions, parameters, `systemView('param describe', node)`) and `systemModes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()` and `graph(all)` are Promises.
 
 ## Other components, seen and asked
 

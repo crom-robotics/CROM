@@ -74,6 +74,9 @@ package Crom.Modes is
    --  The modes for Node: of Machine if not "", otherwise of this machine, or of the
    --  only one that has them.
    procedure Create (M : in out Modes; Node : Crom.Component'Class; Machine : String := "");
+   --  Of the domain of the environment, without being a component (a tool, a console;
+   --  D-149): a change is asked in the name of the actor (CROM_ACTOR).
+   procedure Create (M : in out Modes; Machine : String := "");
 
    --  The modes, from the most capable to the safest.
    function Names (M : Modes) return Text_Vectors.Vector;

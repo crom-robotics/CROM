@@ -123,6 +123,13 @@ another machine, whose own record says who. It is always on, in a ring of fixed 
 memory of the domain (some thousands of entries, the newest kept), and never in the path of
 the data. `crom audit` reads it ([CLI](cli.md#crom-audit)).
 
+A tool needs not be a component to manage a system: `system_manager` (transitions, parameters,
+every parameter of a node described with its value) and `system_modes` act on the domain of
+the environment in every language, and what they change is written for their actor. What the
+domain kept (this trail, the modes and their changes, the black box and its incidents) is read
+as any other answer of the core (`system_view("audit")`, `"mode log"`, `"blackbox incidents"`):
+Crom Manager shows it in a browser.
+
 ## The daemon takes care of itself
 
 `cromd` is started by the first component of a domain and leaves when the domain has been

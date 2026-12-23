@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status, systemView, systemWatch, type AskedOutcome, type AskedRequest, type SystemAnswers } from '@crom/node';
+import { Component, CromError, Status, systemManager, systemModes, systemView, systemWatch, type AskedOutcome, type AskedRequest, type SystemAnswers } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-observe-${process.pid}`;
 // Gone when the process ends: what closes after the tests does not make it again.
@@ -218,4 +218,41 @@ test('a view of the system is asked in a step and looked at in a later one, read
   manager.close();
   assert.throws(() => manager.systemView('ps'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
   watcher.close();
+});
+
+test('a tool that is not a component manages the domain and reads what it kept (D-149)', async () => {
+  process.env['CROM_ACTOR'] = 'crom-manager:ts';
+  const pilot = new Component('ts_tool_pilot');
+  pilot.param('max_speed', 1.5, { range: [0, 2], description: 'how fast at most' });
+  let stop = false;
+  const running = pilot.run({ hz: 50 }, (cycle) => {
+    if (stop) cycle.stop();
+  });
+  const manager = systemManager(3);
+  try {
+    // Every parameter, with its value and what the node says of it.
+    const described = await manager.systemView('param describe', 'ts_tool_pilot').wait(10);
+    assert.equal(described.done, true, JSON.stringify(described));
+    const speed = described.told?.parameters.find((p) => p.name === 'max_speed');
+    assert.deepEqual(speed, { name: 'max_speed', type: 'double', value: '1.5', description: 'how fast at most', read_only: false, range: [0, 2] });
+    // A change, audited for the actor of the tool.
+    assert.deepEqual(await manager.setParameters('/ts_tool_pilot', { max_speed: 0.5 }).wait(5), { done: true });
+    const audit = systemView('audit', '1h');
+    // (The pilot, in this same process, notes what it was given too.)
+    const actors = audit.entries.filter((e) => e.op === 'parameter' && e.target === '/ts_tool_pilot').map((e) => e.actor);
+    assert(actors.includes('crom-manager:ts'), JSON.stringify(audit));
+    // Alone, a view that asks the node says how to ask it.
+    assert.throws(() => systemView('param describe', '/ts_tool_pilot'), (e: unknown) => e instanceof CromError && /through a Manager/.test(e.message));
+    assert.equal(systemView('blackbox incidents').version, 1);
+  } finally {
+    manager.close();
+    stop = true;
+    await running;
+    pilot.close();
+    delete process.env['CROM_ACTOR'];
+  }
+  // The modes of the domain, with no component: none here, said.
+  const modes = systemModes();
+  assert.throws(() => modes.status(), (e: unknown) => e instanceof CromError);
+  modes.close();
 });

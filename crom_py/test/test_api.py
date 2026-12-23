@@ -3066,3 +3066,39 @@ def test_a_view_of_the_system_is_asked_in_a_step_and_looked_at_in_a_later_one(do
     assert status_of(manager.system_view, 'topic info') == crom.Status.ARGUMENT
     refused = manager.system_view('lifecycle get', '/nobody').wait(5.0)
     assert not refused.done and '/nobody' in refused.why and refused.told is None
+
+
+def test_a_tool_manages_the_domain_and_reads_what_it_kept(domain, monkeypatch):
+    # D-149: a manager and the modes of the environment's domain, without being a component.
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    monkeypatch.setenv('CROM_ACTOR', 'crom-manager:py')
+    pilot = domain.component('tool_pilot')
+    pilot.param('max_speed', 1.5, description='how fast at most', range=(0.0, 2.0))
+    stop = threading.Event()
+
+    def step(cycle):
+        if stop.is_set():
+            cycle.stop()
+
+    runner = threading.Thread(target=lambda: pilot.run(step, hz=50, handle_signals=False))
+    runner.start()
+    try:
+        manager = crom.system_manager(timeout=3.0)
+        described = manager.system_view('param describe', 'tool_pilot').wait(10.0)
+        assert described.done, described
+        speed = [p for p in described.told['parameters'] if p['name'] == 'max_speed']
+        assert speed == [{'name': 'max_speed', 'type': 'double', 'value': '1.5', 'description': 'how fast at most',
+                          'read_only': False, 'range': [0.0, 2.0]}]
+        assert manager.set_parameters('/tool_pilot', {'max_speed': 0.5}).wait(5.0) == crom.manage.AskedOutcome(True)
+        entries = crom.system_view('audit', '1h')['entries']
+        # (The pilot, in this same process, notes what it was given too.)
+        assert 'crom-manager:py' in [e['actor'] for e in entries if e['target'] == '/tool_pilot'], entries
+        with pytest.raises(crom.Error, match='through a Manager'):
+            crom.system_view('param describe', '/tool_pilot')
+    finally:
+        stop.set()
+        runner.join()
+    modes = crom.system_modes()
+    with pytest.raises(crom.Error):
+        modes.status()

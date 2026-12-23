@@ -2087,6 +2087,12 @@ procedure Test_Api is
       Dir           : constant String := New_Domain;
       Node          : Crom.Component;
       Before, After : Interfaces.Unsigned_32;
+      Tool          : Crom.Manage.Manager;
+      Asked         : Crom.Manage.Asked;
+      Answer        : Crom.Manage.Asked_Outcome;
+      Modes         : Crom.Modes.Modes;
+      Status        : Crom.Modes.Status;
+      Has           : Boolean;
    begin
       Ada.Environment_Variables.Set ("CROM_SHM_DIR", Dir);
       Ada.Environment_Variables.Set ("ROS_DOMAIN_ID", "13");
@@ -2108,6 +2114,22 @@ procedure Test_Api is
       Check (After > Before, "the epoch goes on");
       --  A tool sees the domain without being a component (D-125).
       Check (Ada.Strings.Fixed.Index (Crom.Manage.System_View ("topic list"), """version"":1") > 0, "a view");
+      --  And manages it (D-149, ABI 1.6): what it changes is audited for its actor.
+      Ada.Environment_Variables.Set ("CROM_ACTOR", "crom-manager:ada");
+      Tool.Create (Timeout => 3.0);
+      Tool.Transition ("/nobody", Crom.Activate, Asked);
+      Answer := Asked.Wait (5.0);
+      Check (Answer.Ended and then not Answer.Done, "nobody to activate");
+      Check (Ada.Strings.Fixed.Index (Crom.Manage.System_View ("audit", "1h"), """actor"":""crom-manager:ada""") > 0,
+             "audited for the actor");
+      Modes.Create;
+      begin
+         Modes.Get_Status (Status, Has);
+         Check (False, "no modes here");
+      exception
+         when Crom.Mode_Error => null;
+      end;
+      Ada.Environment_Variables.Clear ("CROM_ACTOR");
       Ada.Environment_Variables.Clear ("CROM_SHM_DIR");
       Ada.Environment_Variables.Clear ("ROS_DOMAIN_ID");
    end The_Clock_From_Outside;

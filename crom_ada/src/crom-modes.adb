@@ -53,7 +53,8 @@ package body Crom.Modes is
    function Phase_Of (Code : Integer_32) return Phase is
      (case Code is when 1 => Reached, when 2 => Failed, when others => Changing);
 
-   procedure Create (M : in out Modes; Node : Crom.Component'Class; Machine : String := "") is
+   --  The modes asked as Component (Null_Address: of the environment).
+   procedure Made (M : in out Modes; Component : System.Address; Machine : String) is
       Handle : aliased System.Address := System.Null_Address;
       Name   : Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
    begin
@@ -61,7 +62,7 @@ package body Crom.Modes is
          Name := Interfaces.C.Strings.New_String (Machine);
       end if;
       declare
-         Status : constant Integer := Integer (Crom.C.Modes_Create (Handle_Of (Node), Name, Handle'Access));
+         Status : constant Integer := Integer (Crom.C.Modes_Create (Component, Name, Handle'Access));
       begin
          Interfaces.C.Strings.Free (Name);
          Check (Status);
@@ -70,6 +71,16 @@ package body Crom.Modes is
          Crom.C.Modes_Destroy (M.Handle);
       end if;
       M.Handle := Handle;
+   end Made;
+
+   procedure Create (M : in out Modes; Node : Crom.Component'Class; Machine : String := "") is
+   begin
+      Made (M, Handle_Of (Node), Machine);
+   end Create;
+
+   procedure Create (M : in out Modes; Machine : String := "") is
+   begin
+      Made (M, System.Null_Address, Machine);
    end Create;
 
    --  The names and what the daemon says, copied from the core's answer, which is freed.

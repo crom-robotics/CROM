@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 5u
+#define CROM_ABI_MINOR 6u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -481,7 +481,8 @@ typedef struct crom_mode_event_t
 } crom_mode_event_t;
 
 /* The modes for `component`: of `machine` if not NULL, otherwise of this machine, or of the
- * only one that has them. */
+ * only one that has them. A NULL `component` (1.6): the domain of the environment, asked in
+ * the name of the program's actor (CROM_ACTOR), as a tool that is not a component. */
 crom_status_t crom_modes_create(crom_component_t * component, const char * machine, crom_modes_t ** modes);
 void crom_modes_destroy(crom_modes_t * modes);
 
@@ -1453,8 +1454,9 @@ crom_status_t crom_topic_watch_create(const crom_component_t * component, const 
 crom_status_t crom_topic_watch_look(crom_topic_watch_t * watch, crom_topic_view_t * view);
 void crom_topic_watch_destroy(crom_topic_watch_t * watch);
 
-/* Asks other components of the domain of `component` without waiting, each to answer
- * within `timeout_ns`; it has a thread of its own (made outside a step). A transition (a
+/* Asks other components of the domain of `component` (NULL, 1.6: of the environment)
+ * without waiting, each to answer within `timeout_ns`; it has a thread of its own (made
+ * outside a step). A transition (a
  * crom_transition_t) or parameters, judged by the component as when given any other way:
  * the request, to follow; asking and looking at it never wait, also inside a step. */
 #define CROM_ASKED_PENDING 0

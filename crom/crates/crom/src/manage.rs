@@ -280,15 +280,23 @@ pub fn get_parameter<S: Source>(
     name: &str,
     timeout: Duration,
 ) -> Result<ParamValue, String> {
+    let value = get_parameters(component, node, &[name], timeout)?.into_iter().next().flatten();
+    value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))
+}
+
+/// The values of parameters `names` of `node` in one request, in their order (`None` for one
+/// it has not), as `component`; waits at most `timeout`.
+pub fn get_parameters<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    names: &[&str],
+    timeout: Duration,
+) -> Result<Vec<Option<ParamValue>>, String> {
     let unreadable = |e: crate::MessageError| format!("{node}: an answer that cannot be read: {}", e.0);
-    let request = names_request(&[name]).map_err(unreadable)?;
+    let request = names_request(names).map_err(unreadable)?;
     let answer = parameter_service(component, node, "get_parameters", "GetParameters", &request, timeout)?;
     let mut r = Reader::new(&answer).map_err(unreadable)?;
-    let value = match r.count(1).map_err(unreadable)? {
-        0 => None,
-        _ => wire::read_value(&mut r).map_err(unreadable)?,
-    };
-    value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))
+    (0..r.count(1).map_err(unreadable)?).map(|_| wire::read_value(&mut r).map_err(unreadable)).collect()
 }
 
 /// What `node` says of its parameters `names` (type, limits, read only, what it is for), as
@@ -407,37 +415,37 @@ impl Office {
             };
             let (key, job) = job;
             let answer = match job {
-                Job::View(what, argument) => match crate::system::answer(&self.domain, &what, argument.as_deref()) {
-                    Ok(json) => AskedOutcome::Told(json),
-                    Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why: why.to_string() },
-                },
+                Job::View(what, argument) => {
+                    let told = match crate::system::asks_component(&what) {
+                        false => crate::system::answer(&self.domain, &what, argument.as_deref()),
+                        true => match self.asker(&mut asker) {
+                            Some(c) => crate::system::answer_asking(c, &what, argument.as_deref(), self.timeout),
+                            None => Err("no component to ask with".into()),
+                        },
+                    };
+                    match told {
+                        Ok(json) => AskedOutcome::Told(json),
+                        Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why },
+                    }
+                }
                 Job::Transition(node, t) => match transition(&self.domain, &node, t, self.timeout) {
                     Ok(_) => AskedOutcome::Done,
                     Err(e) => AskedOutcome::NotDone { how: how_of(&e), why: e.to_string() },
                 },
-                Job::Parameters(node, values) => {
-                    if asker.is_none() {
-                        asker = Component::builder(&format!("crom_cli_manage_{}", std::process::id()))
-                            .domain(self.domain.clone())
-                            .autostart(false)
-                            .build()
-                            .ok();
-                    }
-                    match asker.as_mut() {
-                        None => AskedOutcome::NotDone {
-                            how: crate::modes::ModeHow::Failed,
-                            why: "no component to ask parameters with".into(),
-                        },
-                        Some(c) => {
-                            let values: Vec<(&str, ParamValue)> =
-                                values.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
-                            match set_parameters(c, &node, &values, self.timeout) {
-                                Ok(()) => AskedOutcome::Done,
-                                Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why },
-                            }
+                Job::Parameters(node, values) => match self.asker(&mut asker) {
+                    None => AskedOutcome::NotDone {
+                        how: crate::modes::ModeHow::Failed,
+                        why: "no component to ask parameters with".into(),
+                    },
+                    Some(c) => {
+                        let values: Vec<(&str, ParamValue)> =
+                            values.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+                        match set_parameters(c, &node, &values, self.timeout) {
+                            Ok(()) => AskedOutcome::Done,
+                            Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why },
                         }
                     }
-                }
+                },
             };
             let mut desk = self.desk();
             if !desk.dropped.remove(&key) {
@@ -446,6 +454,20 @@ impl Office {
             drop(desk);
             self.woken.notify_all();
         }
+    }
+}
+
+impl Office {
+    // The component that asks, made the first time it is needed.
+    fn asker<'a>(&self, asker: &'a mut Option<Component>) -> Option<&'a mut Component> {
+        if asker.is_none() {
+            *asker = Component::builder(&format!("crom_cli_manage_{}", std::process::id()))
+                .domain(self.domain.clone())
+                .autostart(false)
+                .build()
+                .ok();
+        }
+        asker.as_mut()
     }
 }
 

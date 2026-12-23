@@ -433,9 +433,12 @@ pub static ROOT: Cmd = group(
                 ),
                 many(
                     "describe",
-                    &[arg("node", Kind::ParamNode), arg("name", Kind::Param)],
-                    PARAM_FLAGS,
-                    &[("param describe <node> <name>... [--timeout T]", "type, limits and what it is for")],
+                    &[arg("node", Kind::ParamNode), opt("name", Kind::Param)],
+                    PARAM_READ_FLAGS,
+                    &[(
+                        "param describe <node> [<name>...] [--timeout T] [--json]",
+                        "type, limits, what it is for; --json: every one, with its value",
+                    )],
                 ),
             ],
         ),

@@ -211,9 +211,14 @@ pub fn run_json<S: Source>(
     action: &ParamAction,
     timeout: Duration,
 ) -> Result<String, String> {
-    match answer(component, view, action, timeout)? {
-        Some(a) => Ok(a.said()),
-        None => Err("--json is for crom param list and get".into()),
+    match (answer(component, view, action, timeout)?, action) {
+        (Some(a), _) => Ok(a.said()),
+        // Every parameter with its value, as the core says it (D-149).
+        (None, ParamAction::Describe { node, names }) if names.is_empty() => {
+            crom::system::answer_asking(component, "param describe", Some(node), timeout)
+        }
+        (None, ParamAction::Describe { .. }) => Err("param describe --json says every parameter: name none".into()),
+        _ => Err("--json is for crom param list, get and describe".into()),
     }
 }
 
@@ -240,7 +245,13 @@ pub fn run<S: Source>(
         }
         ParamAction::Describe { node, names } => {
             let node = resolve(node)?;
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            // None named: every one it has.
+            let all =
+                if names.is_empty() { crom::manage::list_parameters(component, &node, timeout)? } else { Vec::new() };
+            let names: Vec<&str> = names.iter().chain(&all).map(String::as_str).collect();
+            if names.is_empty() {
+                return Ok(format!("{node} has no parameters\n"));
+            }
             for d in crom::manage::describe_parameters(component, &node, &names, timeout)? {
                 if d.type_code == 0 {
                     let _ = writeln!(out, "{}: not a parameter of {node}", d.name);
