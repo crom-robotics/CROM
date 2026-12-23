@@ -6972,7 +6972,12 @@ crom::run(main_loop);                   // loops of the process (D-124)
    [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
    call them; each one only hands the existing overload a closure, so there is no second
    path. The step of an activity may be a method too: `count_.step(this, &Node::count)`
-   (with ports first, if any).
+   (with ports first, if any), and so may the step of a stage, when one component has
+   several steps in several loops: `rt.add(controller, &Controller::cycle_rt)`, or a method
+   of another object for that component, `rt.add(sensors, *this, &System::sense_rt)` (the
+   stage stays the component's in `crom ps`; inputs go after the component). The compiler
+   checks that the method is of the class of the component, or of the object; what it
+   returns is not used.
 2. **A class without a step.** `add()` knows the class, and does not compile one that does not
    override `step()`. `run()` cannot know it: the base `step()` throws `component 'x' has no
    step`, which ends the run at its first cycle.

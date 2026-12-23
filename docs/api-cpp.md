@@ -451,7 +451,11 @@ crom::run(main_loop);                         // loops of the process, no compon
 no step`. A class always takes part in its transitions, and offers the services of a ROS 2
 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not start
 active; in a loop or sequence, when it overrides `on_transition()`. The step of an activity
-can be a method: `count_.step(this, &MyNode::count)`. `std::cout << report` prints a report
+can be a method: `count_.step(this, &MyNode::count)`. So can the step of a stage, which
+suits a component with several steps in several loops: `rt.add(controller,
+&Controller::cycle_rt)`, `main.add(node, crom::Inputs(abort), &Node::follow_goals)`, or a
+method of another object for that component, `rt.add(sensors, *this, &System::sense_rt)`
+(the stage is still the component's). `std::cout << report` prints a report
 in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and `inheritance_activities_cpp`
 in `crom_examples` are complete programs.
 

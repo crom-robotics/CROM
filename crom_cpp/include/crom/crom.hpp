@@ -4000,6 +4000,9 @@ namespace detail
 // &C::f names Component's own when it does not.
 template<typename C>
 constexpr bool overrides_step = !std::is_same_v<decltype(&C::step), void (Component::*)(Cycle &)>;
+// A step or code for transitions given as a callable, not as a method (D-157).
+template<typename F>
+constexpr bool callable_not_method = !std::is_member_function_pointer_v<std::decay_t<F>>;
 template<typename C>
 constexpr bool overrides_on_transition =
   !std::is_same_v<decltype(&C::on_transition), bool (Component::*)(Transition)>;
@@ -4209,7 +4212,7 @@ private:
   /// Component::run(). A step that calls Cycle::stop() ends the run of the sequence once
   /// its cycle is finished by everyone. What it returns says more about the component:
   /// `sequence.add(...).hz(30.0)`.
-  template<typename Step>
+  template<typename Step, typename = std::enable_if_t<detail::callable_not_method<Step>>>
   Stage & add(Component & component, const Inputs & inputs, Step && step)
   {
     Stage & stage = stages_.emplace_back();
@@ -4224,7 +4227,8 @@ private:
   /// cycle, as in Component::run(): `on_transition(crom::Transition)` returns whether it
   /// accepts. In a cycle of the sequence a component is first taken through the
   /// transitions asked of it, and then its step runs, if it is active.
-  template<typename Step, typename OnTransition>
+  template<typename Step, typename OnTransition,
+    typename = std::enable_if_t<detail::callable_not_method<Step> && detail::callable_not_method<OnTransition>>>
   Stage & add(Component & component, const Inputs & inputs, Step && step, OnTransition && on_transition)
   {
     Stage & stage = add(component, inputs, std::forward<Step>(step));
@@ -4234,10 +4238,46 @@ private:
 
   /// add() for a component that reads no inputs (D-136).
   template<typename Step,
-    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>>>
   Stage & add(Component & component, Step && step)
   {
     return add(component, Inputs(), std::forward<Step>(step));
+  }
+
+  /// A method of the component as its step (D-157): `rt.add(controller, &Controller::cycle_rt)`.
+  /// What the method returns is not used.
+  template<typename C, typename M, typename R,
+    typename = std::enable_if_t<std::is_base_of_v<Component, C>&& std::is_base_of_v<M, C>>>
+  Stage & add(C & component, const Inputs & inputs, R (M::* method)(Cycle &))
+  {
+    return add(component, inputs, component, method);
+  }
+
+  /// add() of a method of the component that reads no inputs.
+  template<typename C, typename M, typename R,
+    typename = std::enable_if_t<std::is_base_of_v<Component, C>&& std::is_base_of_v<M, C>>>
+  Stage & add(C & component, R (M::* method)(Cycle &))
+  {
+    return add(component, Inputs(), component, method);
+  }
+
+  /// A method of `object` as the step of `component` (D-157): the stage is the component's
+  /// (`crom ps`, its life cycle, its rate), the code is the object's, which must outlive the
+  /// run. `rt.add(sensors, *this, &System::sense_rt)`. What the method returns is not used.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Stage & add(Component & component, const Inputs & inputs, O & object, R (M::* method)(Cycle &))
+  {
+    if (method == nullptr) {
+      throw Error(Status::Argument, "a stage of '" + component.name() + "': its method is null");
+    }
+    return add(component, inputs, [&object, method](Cycle & cycle) {(object.*method)(cycle);});
+  }
+
+  /// add() of a method of another object, for a component that reads no inputs.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Stage & add(Component & component, O & object, R (M::* method)(Cycle &))
+  {
+    return add(component, Inputs(), object, method);
   }
 
   /// Adds a component written as a class (D-157): its step() runs in each cycle, and its
@@ -4264,7 +4304,8 @@ private:
 
   /// add() with code for the transitions, for a component that reads no inputs.
   template<typename Step, typename OnTransition,
-    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>&&
+    detail::callable_not_method<OnTransition>>>
   Stage & add(Component & component, Step && step, OnTransition && on_transition)
   {
     return add(component, Inputs(), std::forward<Step>(step), std::forward<OnTransition>(on_transition));
@@ -4505,14 +4546,15 @@ public:
   : name_(std::move(name)), schedule_(schedule) {}
 
   /// Adds a component at the end of the loop, as Sequence::add() does.
-  template<typename Step>
+  template<typename Step, typename = std::enable_if_t<detail::callable_not_method<Step>>>
   Sequence::Stage & add(Component & component, const Inputs & ports, Step && step)
   {
     return stages_.add(component, ports, std::forward<Step>(step));
   }
 
   /// Like add(), with code for the transitions, as Sequence::add() does.
-  template<typename Step, typename OnTransition>
+  template<typename Step, typename OnTransition,
+    typename = std::enable_if_t<detail::callable_not_method<Step>&& detail::callable_not_method<OnTransition>>>
   Sequence::Stage & add(Component & component, const Inputs & ports, Step && step, OnTransition && on_transition)
   {
     return stages_.add(component, ports, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
@@ -4520,10 +4562,40 @@ public:
 
   /// add() for a component that reads no inputs, as Sequence::add() does.
   template<typename Step,
-    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>>>
   Sequence::Stage & add(Component & component, Step && step)
   {
     return stages_.add(component, std::forward<Step>(step));
+  }
+
+  /// A method of the component as its step (D-157), as Sequence::add() does:
+  /// `rt.add(controller, &Controller::cycle_rt)`, or with its inputs before the method.
+  template<typename C, typename M, typename R,
+    typename = std::enable_if_t<std::is_base_of_v<Component, C>&& std::is_base_of_v<M, C>>>
+  Sequence::Stage & add(C & component, const Inputs & ports, R (M::* method)(Cycle &))
+  {
+    return stages_.add(component, ports, method);
+  }
+
+  template<typename C, typename M, typename R,
+    typename = std::enable_if_t<std::is_base_of_v<Component, C>&& std::is_base_of_v<M, C>>>
+  Sequence::Stage & add(C & component, R (M::* method)(Cycle &))
+  {
+    return stages_.add(component, method);
+  }
+
+  /// A method of `object` as the step of `component` (D-157), as Sequence::add() does:
+  /// `rt.add(sensors, *this, &System::sense_rt)`, or with its inputs after the component.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Sequence::Stage & add(Component & component, const Inputs & ports, O & object, R (M::* method)(Cycle &))
+  {
+    return stages_.add(component, ports, object, method);
+  }
+
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Sequence::Stage & add(Component & component, O & object, R (M::* method)(Cycle &))
+  {
+    return stages_.add(component, object, method);
   }
 
   /// Adds a component written as a class (D-157), as Sequence::add(component, inputs) does.
@@ -4542,7 +4614,8 @@ public:
 
   /// add() with code for the transitions, for a component that reads no inputs.
   template<typename Step, typename OnTransition,
-    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>&&
+    detail::callable_not_method<OnTransition>>>
   Sequence::Stage & add(Component & component, Step && step, OnTransition && on_transition)
   {
     return stages_.add(component, std::forward<Step>(step), std::forward<OnTransition>(on_transition));

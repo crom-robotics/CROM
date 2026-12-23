@@ -4144,3 +4144,70 @@ TEST(Inheritance, the_step_of_an_activity_is_a_method)
   auto other = twofold.activity("other", every(1ms));
   EXPECT_EQ(status_of([&] {other.step<Twofold>(nullptr, nullptr);}), crom::Status::Argument);
 }
+
+namespace
+{
+
+// Stages whose steps are methods (D-157): of the component, or of another object.
+class Driver : public crom::Component
+{
+public:
+  explicit Driver(const Domain & domain)
+  : crom::Component("driver", "/", 6, domain.dir()) {}
+
+  void drive(crom::Cycle & cycle)
+  {
+    ++driven;
+    if (cycle.number() >= 6) {
+      cycle.stop();
+    }
+  }
+
+  bool publish(crom::Cycle &) {++published; return true;}
+
+  std::atomic<int> driven{0};
+  std::atomic<int> published{0};
+};
+
+struct Orchestra
+{
+  void sense(crom::Cycle &) {++sensed;}
+  int read(crom::Cycle &) {return ++read_with_inputs;}
+  std::atomic<int> sensed{0};
+  int read_with_inputs{0};
+};
+
+}  // namespace
+
+TEST(Inheritance, a_stage_runs_a_method_of_its_component_or_of_another_object)
+{
+  Domain domain;
+  Driver driver(domain);
+  auto sensors = domain.component("sensors");
+  auto input = sensors.connect_in<String>("/method_stage");
+  Orchestra orchestra;
+  crom::Loop rt("rt", every(1ms));
+  rt.add(sensors, orchestra, &Orchestra::sense);
+  rt.add(sensors, crom::Inputs(input), orchestra, &Orchestra::read).cycle("inputs");
+  rt.add(driver, &Driver::drive).cycle("drive");
+  rt.add(driver, crom::Inputs(), &Driver::publish).cycle("publish");
+  const auto reports = crom::run(driver, {}, {&rt});
+  ASSERT_EQ(reports.loops.size(), 1u);
+  ASSERT_EQ(reports.loops[0].stages.size(), 4u);
+  EXPECT_EQ(driver.driven, 6);
+  EXPECT_EQ(orchestra.sensed, 6);
+  EXPECT_EQ(orchestra.read_with_inputs, 6);
+  EXPECT_EQ(driver.published, 6);
+  // A sequence takes them as well; a null method is said.
+  crom::Sequence sequence;
+  sequence.add(sensors, orchestra, &Orchestra::sense);
+  EXPECT_EQ(
+    status_of([&] {sequence.add(sensors, orchestra, static_cast<void (Orchestra::*)(crom::Cycle &)>(nullptr));}),
+    crom::Status::Argument);
+  // Closures still go where they went.
+  int closures = 0;
+  crom::Sequence plain;
+  plain.add(sensors, [&](crom::Cycle & cycle) {if (++closures == 3) {cycle.stop();}});
+  plain.run(every(1ms));
+  EXPECT_EQ(closures, 3);
+}
