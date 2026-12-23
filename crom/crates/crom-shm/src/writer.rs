@@ -26,8 +26,8 @@ use crate::futex;
 use crate::history::{history_path, HistoryWriter};
 use crate::integrity::Check;
 use crate::layout::{
-    entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC, HAZ_SIZE,
-    HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
+    entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, ENTRY_WATCHING,
+    HAZ_MAGIC, HAZ_SIZE, HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
@@ -345,8 +345,9 @@ impl Writer {
         self.wakes
     }
 
-    /// How many readers have this slot open right now. Words in shared memory: no
-    /// system call. One whose process died counts until its place is reclaimed.
+    /// How many readers have this slot open right now (watchers are not readers, D-156).
+    /// Words in shared memory: no system call. One whose process died counts until its
+    /// place is reclaimed.
     #[must_use]
     pub fn readers(&self) -> usize {
         (0..self.registry.max_readers())
@@ -372,7 +373,8 @@ impl Writer {
         for index in 0..self.registry.max_readers() {
             let word = self.registry.entry(index).word.load(SeqCst);
             let view = &mut self.readers[index as usize];
-            if entry_state(word) != ENTRY_ACTIVE {
+            // A watcher is woken as a reader is (D-156).
+            if !matches!(entry_state(word), ENTRY_ACTIVE | ENTRY_WATCHING) {
                 *view = None;
                 continue;
             }

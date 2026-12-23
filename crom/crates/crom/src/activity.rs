@@ -243,6 +243,14 @@ impl<'a> Loop<'a> {
         trigger
     }
 
+    /// A trigger of this loop raised by the core when new data comes on `topics`, as
+    /// [`Sequence::trigger_on`]: the loop wakes up for the stages that listen to it (D-156).
+    pub fn trigger_on(&mut self, name: &str, topics: &[&str]) -> Result<crate::DataTrigger, crate::Error> {
+        let trigger = crate::trigger::on_topics(name, topics)?;
+        self.triggers.push(trigger.clone());
+        Ok(crate::DataTrigger::new(trigger))
+    }
+
     /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
     pub fn owner(&self) -> &Arc<Owner> {
         &self.owner

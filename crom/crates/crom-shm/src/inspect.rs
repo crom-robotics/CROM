@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use crate::error::{Error, Result};
 use crate::layout::{
     entry_id, entry_pid, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE,
-    HEADER_SIZE, TYPE_HASH_LEN, VERSION,
+    ENTRY_WATCHING, HEADER_SIZE, TYPE_HASH_LEN, VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
@@ -81,6 +81,8 @@ pub struct SlotInfo {
     pub segment_bytes: usize,
     /// Its registered readers.
     pub readers: Vec<ReaderInfo>,
+    /// Watchers of the slot (D-156): woken by its publications, they read nothing.
+    pub watchers: usize,
 }
 
 /// The clock `SlotInfo::write_time` is measured with.
@@ -117,6 +119,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
             len: 0,
             segment_bytes: 0,
             readers: Vec::new(),
+            watchers: 0,
         });
     }
     let file = File::open(paths.data())?;
@@ -164,6 +167,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
     }
 
     let mut readers = Vec::new();
+    let mut watchers = 0;
     let mut max_readers = 0;
     // The registry goes away with an orderly close: a closed slot has no readers to show.
     if let Ok(registry) = Registry::open(&paths.registry(header.nonce), header.nonce) {
@@ -171,6 +175,11 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         for index in 0..max_readers {
             let entry = registry.entry(index);
             let word = entry.word.load(SeqCst);
+            // Watchers take no sample (D-156): counted, not listed as readers.
+            if entry_state(word) == ENTRY_WATCHING {
+                watchers += 1;
+                continue;
+            }
             if entry_state(word) != ENTRY_ACTIVE {
                 continue;
             }
@@ -205,5 +214,6 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         len: usize::try_from(newest.len).unwrap_or(usize::MAX).min(capacity),
         segment_bytes: geometry.total,
         readers,
+        watchers,
     })
 }

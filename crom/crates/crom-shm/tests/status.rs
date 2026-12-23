@@ -586,3 +586,43 @@ fn pages_followed_come_and_go_and_say_what_a_scan_says() {
     assert!(pages.look().is_empty());
     assert!(format!("{pages:?}").contains("StatusPages"));
 }
+
+// D-154: a directory that has not changed for a while is not listed again, but a page that
+// was not complete is looked for until it is; files that are not pages, and pages whose
+// header is not one, are left out.
+#[test]
+fn pages_of_a_quiet_directory_are_listed_only_when_needed() {
+    let dir = TestDir::new("quiet");
+    let sub = dir.path().join("status");
+    let first = StatusWriter::create(&sub, "/first").unwrap();
+    std::fs::write(sub.join("notes.txt"), b"not a page").unwrap();
+    // A page whose header was spoiled: mapped, but not one.
+    let spoiled = StatusWriter::create(&sub, "/spoiled").unwrap();
+    let bytes = std::fs::read(spoiled.path()).unwrap();
+    std::fs::write(spoiled.path(), vec![0u8; bytes.len()]).unwrap();
+    // Broken for a while: left, not looked for at every look.
+    std::fs::File::open(spoiled.path())
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    // A page being made: too short yet.
+    std::fs::write(sub.join("999998-0.status"), b"short").unwrap();
+    // The directory changed long ago, as far as its time says.
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+    let age = |path: &std::path::Path| std::fs::File::open(path).unwrap().set_modified(long_ago).unwrap();
+    age(&sub);
+    let mut pages = StatusPages::new(&sub);
+    let names: Vec<String> = pages.look().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["/first"]);
+    // The short page becomes a whole one without the time of the directory moving: found.
+    std::fs::remove_file(sub.join("999998-0.status")).unwrap();
+    let second = StatusWriter::create(&sub, "/second").unwrap();
+    age(&sub);
+    let names: Vec<String> = pages.look().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["/first", "/second"]);
+    // Nothing pending and nothing changed: what is known is read again, not listed.
+    let names: Vec<String> = pages.look().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["/first", "/second"]);
+    drop((first, second, spoiled));
+    std::fs::remove_dir_all(&sub).unwrap();
+}

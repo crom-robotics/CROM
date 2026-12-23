@@ -28,6 +28,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 5 | 0.0.1 | slot 6: how long each message of its writer is good for (`valid_for`) |
 | 6 | 0.0.1 | status 7: the processor the cycles are tied to, so that cromd sends what they write from it |
 | 7 | 0.0.1 | status 8: what real-time steps allocated, and whether the process watches it |
+| 8 | 0.0.1 | slot 7: a watcher in the table of readers (`ENTRY_WATCHING`), woken by the writer as a reader is, which reads nothing (D-156) |
 
 ## On disk: every version reads what came before
 

@@ -261,6 +261,8 @@ impl Picture {
                         len: num(rest[8]).map_err(bad)?,
                         segment_bytes: num(rest[9]).map_err(bad)?,
                         readers,
+                        // The watchers of another machine's slots are not told (D-156).
+                        watchers: 0,
                     };
                     let slot = PictureSlot { topic: unesc(topic), writer: unesc(writer), info };
                     if *kind == "slot" {

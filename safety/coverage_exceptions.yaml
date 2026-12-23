@@ -767,3 +767,9 @@ CE-121:
   never: "false"
   kind: defensive
   reason: "The stage of a component has a trace: it is made with its cycle, which fails without it."
+CE-122:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "let Some(domain) = domain else {"
+  never: "false"
+  kind: defensive
+  reason: "Every stage of a sequence is the cycles of a component, which has a domain: a sequence with a trigger by data always has one. Said as an error, not assumed, if that ever changes."

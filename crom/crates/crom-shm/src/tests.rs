@@ -196,7 +196,7 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, ann), 48);
     assert_eq!(off!(HazHeader, retries), 56);
     assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
-    assert_eq!(VERSION, 6);
+    assert_eq!(VERSION, 7);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
@@ -716,8 +716,8 @@ fn corrupt_registry_is_rejected() {
     };
     assert!(matches!(attempt(&|p| patch(p, 0, b"XXXXXXXX")), Error::BadMagic));
     assert!(matches!(
-        attempt(&|p| patch(p, off!(RegHeader, version), &7u32.to_le_bytes())),
-        Error::BadVersion { found: 7 }
+        attempt(&|p| patch(p, off!(RegHeader, version), &99u32.to_le_bytes())),
+        Error::BadVersion { found: 99 }
     ));
     assert!(matches!(attempt(&|p| patch(p, off!(RegHeader, nonce), &[1; 8])), Error::Corrupt(_)));
     assert!(matches!(attempt(&|p| patch(p, off!(RegHeader, max_readers), &u32::MAX.to_le_bytes())), Error::Corrupt(_)));
@@ -1608,8 +1608,8 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_7 = [
-        ("slot", 6),
+    let at_format_8 = [
+        ("slot", 7),
         ("history", 2),
         ("status", 8),
         ("control", 2),
@@ -1623,7 +1623,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (7, at_format_7),
+        (8, at_format_8),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

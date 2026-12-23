@@ -192,7 +192,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 7;
+pub const STORE_FORMAT: u32 = 8;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
@@ -236,7 +236,7 @@ pub use lock::FileLock;
 pub use pilock::PiLock;
 pub use proc::{pid_runs, random_bytes, Identity};
 #[cfg(not(loom))]
-pub use reader::{Held, Reader, Sample};
+pub use reader::{Held, Reader, Sample, Watcher};
 #[cfg(not(loom))]
 pub use registry::reclaim_dead_readers;
 #[cfg(not(loom))]

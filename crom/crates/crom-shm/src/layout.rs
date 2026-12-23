@@ -38,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 7;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -249,6 +249,9 @@ pub(crate) const ENTRY_FREE: u64 = 0;
 pub(crate) const ENTRY_CLAIMING: u64 = 1;
 /// Reader is registered; its hazard segment exists.
 pub(crate) const ENTRY_ACTIVE: u64 = 2;
+/// A watcher is registered (D-156): woken as a reader is, it never takes a sample and is not
+/// counted as a reader.
+pub(crate) const ENTRY_WATCHING: u64 = 3;
 
 const STATE_BITS: u32 = 2;
 const PID_BITS: u32 = 22;

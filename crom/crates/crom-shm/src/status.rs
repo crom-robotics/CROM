@@ -678,6 +678,17 @@ fn info_of(map: &Map, alive: &mut dyn FnMut(u32, u64) -> bool) -> Option<StatusI
     Some(StatusInfo { name, pid, alive, status, cause, role, stuck })
 }
 
+// Whether a time of a file is less than a second ago (or in the future): the grain of the
+// times of a file system is the tick of the kernel, coarser than two changes.
+fn changed_within_a_second(time: std::time::SystemTime) -> bool {
+    time.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1))
+}
+
+// Whether the file at `path` changed within a second; one that cannot be looked at did not.
+fn recently_changed(path: &Path) -> bool {
+    std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(changed_within_a_second)
+}
+
 /// The status pages of a directory, followed look after look (D-154): each page stays
 /// mapped, and the directory is listed again only when it changed (a page came or went), so
 /// a look costs a few loads per page and no system call for those already known.
@@ -708,7 +719,7 @@ impl StatusPages {
         let changed = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
         // The time of a directory has the coarse grain of the kernel's clock: two changes in
         // one tick leave it as it was. Changed within a second, it is listed again anyway.
-        let recent = changed.is_some_and(|t| t.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1)));
+        let recent = changed.is_some_and(changed_within_a_second);
         // A page that was not complete when listed is looked for again.
         if changed.is_none() || changed != self.listed || self.pending || recent {
             self.list();
@@ -738,8 +749,9 @@ impl StatusPages {
                 None => {
                     match map_status(&path) {
                         Ok(Some(map)) if header(&map).is_some() => kept.push((path, map)),
-                        // Being made, or gone: looked for again next time.
-                        _ => self.pending = true,
+                        // Being made (it changed within a second): looked for again next time.
+                        // One that stays broken is left, not listed again at every look.
+                        _ => self.pending |= recently_changed(&path),
                     }
                 }
             }

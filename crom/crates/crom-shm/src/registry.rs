@@ -26,7 +26,8 @@ use std::sync::atomic::Ordering::SeqCst;
 use crate::error::{Error, Result};
 use crate::layout::{
     entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader, DATA_MAGIC,
-    ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, HEADER_SIZE, MAX_ID, MAX_PID, REG_HEADER_SIZE, REG_MAGIC, VERSION,
+    ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, ENTRY_WATCHING, HEADER_SIZE, MAX_ID, MAX_PID, REG_HEADER_SIZE, REG_MAGIC,
+    VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
@@ -174,7 +175,7 @@ pub fn reclaim_dead_readers(base: &Path, name: &str) -> Result<usize> {
             ENTRY_FREE => continue,
             // The start time may not be written yet: the pid alone decides.
             ENTRY_CLAIMING => proc::start_time(entry_pid(word)).is_some(),
-            ENTRY_ACTIVE => proc::is_alive(entry_pid(word), entry.start.load(SeqCst)),
+            ENTRY_ACTIVE | ENTRY_WATCHING => proc::is_alive(entry_pid(word), entry.start.load(SeqCst)),
             _ => false,
         };
         if !alive && registry.free(index, word) {

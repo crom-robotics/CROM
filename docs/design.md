@@ -2772,9 +2772,9 @@ rt.add(sensors, crom::Inputs(scan, imu), step).cycle(kRealTimeCycle).on_new_data
 In the step, which topics brought data:
 
 ```cpp
-if (data.fired(cycle)) {            // this run is for data (not, or not only, the clock)
-  if (data.has_new(cycle, 0)) {...} // the first topic of the list
-  if (data.has_new(cycle, "/imu")) {...}
+if (data.fired()) {                 // there is data this stage has not had (a run for data)
+  if (data.has_new(0)) {...}        // the first topic of the list
+  if (data.has_new("/imu")) {...}
 }
 if (scan.updated()) {...}           // per port, as always: free inside a step (6.5)
 ```
@@ -2786,37 +2786,50 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
    it: the compiler says so). Its name goes to the description, `crom check` and the trace as
    the other triggers do.
 2. **It watches without reading.** For each of its topics it follows the slots of their
-   writers on this machine (and the gateway's, for data from elsewhere): only their sequence
-   word, mapped. It is not a reader: it takes no sample, holds no buffer, counts in no lag, and
-   `crom ps` does not show it reading. Writers that come and go are followed through the
+   writers on this machine (and the gateway's, for data from elsewhere) with a **watcher**
+   (`crom_shm::Watcher`): an entry of the slot's table of readers in a state of its own
+   (`ENTRY_WATCHING`), so that the writer wakes it when it publishes exactly as it wakes a
+   reader that waits (nothing changes on the path of the writer), but it takes no sample, pins
+   no buffer, and is not a reader: not counted by `readers()`, not listed by `crom ps` or
+   `topic info`, no lag (`inspect` counts it apart, `watchers`). It takes a place of the slot's
+   readers (`max_readers`). The slot format goes to 7 and the store to 8: an older process
+   would take the new state for a dead reader and free it. A counter of watchers in the slot
+   header was rejected: sealed slots (D-113) let nobody but their writer map them for writing. Writers that come and go are followed through the
    domain directory, read once per change and never in a real-time step (D-152): a writer
    that comes later is watched from the next listing between cycles (`IDLE_AT_LEAST`, D-155),
    and until then its first samples are seen at the cycles of the loop, as without the
    trigger. Nothing of D-155 changes for this.
-3. **Raised at the beginning of a cycle.** The sequence compares the sequence word of each
-   slot with what each listening stage saw when it last ran: a topic is new for a stage if a
-   sample came since **that stage's** last run (not the loop's), so a stage held back by
-   `at_most` loses no notice. `fired(cycle)` and `has_new(cycle, topic)` say it to the step
-   (bits the core has already, at most 64 topics per trigger).
+3. **Raised at the beginning of a cycle.** The sequence compares the newest sequence number of
+   each slot with what each listening stage had of it when it last ran: a topic is new for a
+   stage if a sample came since **that stage's** last run (not the loop's), so a stage held
+   back by `at_most` loses no notice. `fired()` and `has_new(topic)` say it in the step (bits
+   the core has already, at most 64 topics per trigger).
 4. **It wakes the loop.** Between cycles the loop sleeps until its next instant **or** until
    a watched word changes (one `futex_waitv` with that absolute deadline: no CPU while
    waiting). A cycle woken by data is a *data cycle*: only the stages that listen to the
    trigger run, and those that listen to triggers they raise; the stages that run by the
    clock (also those of every cycle) wait for their instant. The clock of the loop keeps its
    phase: a data cycle moves no clock cycle.
-5. **At most.** A stage on a trigger by data runs at most at its `at_most`; without one, at
-   most at the rate of its loop, so that data can make it run sooner but never more often than
-   the loop would. A notice that comes sooner waits (rule 3 of 8.21), and several are one.
-6. **What `crom check` counts.** Each stage at most `max(own rate, at_most)`, as now. The
+5. **At most.** For a stage on data, `at_most` bounds its runs **for data**, which come besides
+   those of its clock (also for a stage that runs in every cycle of its loop: that is where the
+   time is gained); without one, at most as many runs for data as its loop has cycles. A notice
+   that comes sooner waits for a later cycle (rule 3 of 8.21), and several are one. So `at_most`
+   may be more often than the loop, which 8.21 refuses for other triggers.
+6. **What `crom check` counts.** A stage on data at its own rate plus its `at_most`. The
    cycles of the loop by the clock may wait for a data cycle in progress: the longest data
    cycle is added to their response time, and to the deadline check of the loop.
 7. **More words than the kernel waits on** (128): the loop does not wake early for the rest;
-   they are seen at the next cycle, and `crom check` warns.
-8. **One mechanism with `on <topic>` of the schedule (D-49 (2), 8.10).** A cycle run on the data of an
-   input is a trigger by data of one topic on a simple cycle; the code of D-49 waits through it.
+   they are seen at the next cycle. A slot that cannot be watched (no place among its
+   readers) is said once, and its data is seen at the cycles of the loop.
+8. **With `on <topic>` of the schedule (D-49 (2), 8.10).** That is a simple cycle (not a
+   sequence) run on the data of one of its own inputs: it waits on that input, which it reads.
+   It stays as it is; a trigger by data is for the stages of sequences and loops. Time driven
+   by a simulator or a recording does not wake a loop for data: its cycles are that time's.
 9. **Seen while running.** The trace marks each run for data (`data`, with the topics), `crom
    ps` counts the data cycles of a loop, `--crom-describe` says the topics of each trigger.
-10. **Languages.** Rust; C (ABI 1.8): `crom_loop_trigger_on` (name and topics), in
+10. **Languages.** Rust: `Sequence::trigger_on` and `Loop::trigger_on` give a `DataTrigger`
+    (`fired`, `has_new`), `StageSetup::on` takes either kind and `on_new_data`. C (ABI 1.9):
+    `crom_loop_trigger_on` (name and topics), in
     `crom_stage_t` a flag for the inputs of the stage (a field at the end, sized), and
     `crom_trigger_fired`, `crom_trigger_has_new`; C++, Python and Ada over it. TypeScript has
     no loops of threads (8.21), so no triggers by data either.
@@ -2845,7 +2858,11 @@ by data, `has_new` of a topic not in it, more than 64 topics; in every language;
 a publication to the step, before and after (EasyNav's sensors on the iCreate3). The core keeps
 its 0 branches not covered (`tools/coverage_core.sh`).
 
-**Status.** Designed (2026-12-23), for fmrico.
+**Status.** Rust core done (2026-12-23): `crom_shm::Watcher`, `crom::data_watch`, data cycles
+in `Cycle`, the checks; tests of the core (`data_triggers`: a publication seen within 30 ms in
+a loop of 10 Hz whose clock keeps its place, two topics, at_most, `on_new_data` with a writer
+that comes later, what is refused) and of the watcher. Next: C 1.9 and the languages, the
+`on_data` example, EasyNav's sensors.
 
 ## 9. The life cycle
 

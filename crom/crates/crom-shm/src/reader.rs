@@ -25,8 +25,8 @@ use crate::error::{Error, Result};
 use crate::futex;
 use crate::integrity::Check;
 use crate::layout::{
-    entry_id, entry_pid, entry_word, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC,
-    HAZ_SIZE, HEADER_SIZE, MAX_NAME_LEN, TYPE_HASH_LEN, VERSION,
+    entry_id, entry_pid, entry_word, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE,
+    ENTRY_WATCHING, HAZ_MAGIC, HAZ_SIZE, HEADER_SIZE, MAX_NAME_LEN, TYPE_HASH_LEN, VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
@@ -152,7 +152,8 @@ impl std::fmt::Debug for Reader {
 }
 
 /// Checks a mapped data segment and returns its geometry.
-fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Geometry> {
+// `type_hash`: the type it must carry; `None` for a watcher, which reads none (D-156).
+fn validate(map: &Map, name: &str, type_hash: Option<&[u8; TYPE_HASH_LEN]>) -> Result<Geometry> {
     let header = map.view::<DataHeader>(0);
     if header.magic != DATA_MAGIC {
         return Err(Error::BadMagic);
@@ -170,7 +171,7 @@ fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Ge
     if &header.name[..name_len] != name.as_bytes() {
         return Err(Error::NameMismatch);
     }
-    if &header.type_hash != type_hash {
+    if type_hash.is_some_and(|hash| &header.type_hash != hash) {
         return Err(Error::TypeMismatch);
     }
     let capacity = usize::try_from(header.capacity).map_err(|_| Error::Corrupt("capacity out of range"))?;
@@ -198,6 +199,11 @@ impl AsRef<Reader> for Reader {
 impl Reader {
     /// Connects to the slot `name` under `base`, checking its type.
     pub fn connect(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
+        Self::attach(base, name, Some(type_hash), ENTRY_ACTIVE)
+    }
+
+    // A reader (`ENTRY_ACTIVE`, of `type_hash`) or a watcher (`ENTRY_WATCHING`, of any type).
+    fn attach(base: &Path, name: &str, type_hash: Option<&[u8; TYPE_HASH_LEN]>, state: u64) -> Result<Self> {
         let paths = Paths::new(base, name)?;
         // Sealed memory, where the system seals (D-113): nobody but its writer writes it.
         let (file, sealed_by) = crate::sealed::open(&paths.data(), name)?;
@@ -231,7 +237,7 @@ impl Reader {
         let entry = registry.entry(index);
         entry.start.store(proc::start_time(pid).unwrap_or(0), SeqCst);
         // Registration is complete (and announced) before the first pin.
-        let word = entry_word(id, entry_pid(claiming), ENTRY_ACTIVE);
+        let word = entry_word(id, entry_pid(claiming), state);
         entry.word.store(word, SeqCst);
         registry.bump();
         let lifeline = crate::lifeline::Lifeline::open(base, writer_pid, writer_start);
@@ -643,5 +649,59 @@ impl Drop for Reader {
         // Fails only if the entry was reclaimed; nothing else to undo then.
         self.registry.free(self.index, self.word);
         let _ = std::fs::remove_file(self.paths.hazard(self.nonce, entry_id(self.word)));
+    }
+}
+
+/// A watcher of a slot (D-156): registered with its writer as a reader is, so that the
+/// writer wakes it when it publishes, but it takes no sample, pins no buffer, and is not
+/// counted as a reader (`crom ps`, lag, [`crate::Writer::readers`]). What it knows of the
+/// slot is the sequence number of its newest sample. It takes a place of the slot's readers.
+pub struct Watcher(Reader);
+
+impl std::fmt::Debug for Watcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watcher").field("latest", &self.latest()).finish()
+    }
+}
+
+impl AsRef<Reader> for Watcher {
+    fn as_ref(&self) -> &Reader {
+        &self.0
+    }
+}
+
+impl Watcher {
+    /// Watches the slot `name` under `base`, whatever its type.
+    pub fn open(base: &Path, name: &str) -> Result<Self> {
+        Reader::attach(base, name, None, ENTRY_WATCHING).map(Watcher)
+    }
+
+    /// The sequence number of the newest sample of the slot (0 if none).
+    #[must_use]
+    pub fn latest(&self) -> u64 {
+        self.0.latest_seq()
+    }
+
+    /// Whether its writer closed the slot.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.0.header().closed.load(SeqCst) != 0
+    }
+
+    /// Sleeps until one of `watchers` has a sample newer than its number in `seen` (the same
+    /// order), `epoch` moves or `stop` is asked, for at most `timeout`: as
+    /// [`Reader::wait_any_or`], in the kernel on every slot at once, with nothing reserved.
+    /// Returns whether one has something new.
+    pub fn wait_any(
+        watchers: &mut [Watcher],
+        seen: &[u64],
+        epoch: Option<(&Epoch, u32)>,
+        stop: Option<&crate::topic::Stop>,
+        timeout: Duration,
+    ) -> Result<bool> {
+        for (watcher, seq) in watchers.iter_mut().zip(seen) {
+            watcher.0.last_seq = *seq;
+        }
+        Reader::wait_any_or(watchers, epoch, stop, timeout)
     }
 }

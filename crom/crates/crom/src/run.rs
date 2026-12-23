@@ -1079,6 +1079,16 @@ pub struct Cycle {
     // trace, once found.
     triggered: bool,
     trigger_marks: Option<(u32, u32)>,
+    // Triggers by data (D-156). A stage: it also runs on the data of its inputs. The cycle of
+    // a sequence: what its triggers by data watch, which wakes it between its cycles; whether
+    // the cycle in progress was woken by data (it runs only the stages that listen, and its
+    // next instant stays where it was), when it began, and how many there were.
+    on_inputs: bool,
+    last_data_turn: Option<i64>,
+    data: Option<std::sync::Arc<std::sync::Mutex<crate::data_watch::DataWatch>>>,
+    by_data: bool,
+    data_started: Instant,
+    data_cycles: u64,
     // The rates this stage asks for each time its group becomes active, if it does (D-147).
     rates: Option<Rates>,
     // The period of the sequence it is a stage of, and its cycle in progress.
@@ -1288,6 +1298,12 @@ impl Cycle {
             pending: false,
             last_turn: None,
             triggered: false,
+            on_inputs: false,
+            last_data_turn: None,
+            data: None,
+            by_data: false,
+            data_started: Instant::now(),
+            data_cycles: 0,
             trigger_marks: None,
             decided: None,
             label: String::new(),
@@ -1806,6 +1822,7 @@ impl Cycle {
                     self.pace = None;
                     self.pending = false;
                     self.last_turn = None;
+                    self.last_data_turn = None;
                     return Ok(Begin::Rest);
                 }
                 // Nothing runs; requests are looked at often, and the schedule starts
@@ -1918,6 +1935,27 @@ impl Cycle {
             // The wait for the relay was the sleep. Until the instant it is due, an absolute
             // time: being preempted before sleeping adds nothing to the wake-up (Aud-2).
             if relay.is_none() {
+                // Data on a topic of a trigger by data wakes it: a cycle for the stages that
+                // listen, its next instant where it was (D-156).
+                if let Some(data) = self.data.clone() {
+                    let until = Instant::now() + left.min(SLEEP_SLICE);
+                    if data.lock().unwrap_or_else(|e| e.into_inner()).wait(until) {
+                        self.by_data = true;
+                        self.data_started = Instant::now();
+                        match self.enter_step() {
+                            Entry::Entered => break,
+                            Entry::Barrier => {
+                                self.by_data = false;
+                                return Ok(self.held_out());
+                            }
+                            Entry::Inactive => {
+                                self.by_data = false;
+                                continue;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let (base, base_mono) = self.clock_base;
                 let due = base_mono + self.scheduled.saturating_duration_since(base);
                 let slice = crom_shm::rt::monotonic_now() + SLEEP_SLICE;
@@ -2456,7 +2494,9 @@ impl Cycle {
             });
         }
         self.driven = true;
-        self.scheduled = whole.scheduled;
+        // A cycle woken by data begins when it woke, not at the next instant of the clock.
+        self.by_data = whole.by_data;
+        self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled };
         // It has to be done when the cycle of the sequence is, unless it says otherwise.
         if self.schedule.deadline.is_none() {
             self.deadline = whole.deadline;
@@ -2476,6 +2516,10 @@ impl Cycle {
     // The instant the cycle in progress was scheduled for, and which time it is counted
     // in: the one of the system (0) or the one a source of time drives (its epoch).
     fn nominal(&self) -> (i64, u64) {
+        if self.by_data {
+            // Woken by data: the instant it woke, on the time of the system (D-156).
+            return (i64::try_from(self.mono_ns(self.data_started)).unwrap_or(i64::MAX), 0);
+        }
         match self.logical {
             Some((instant, epoch)) => (instant, u64::from(epoch) + 1),
             None => (i64::try_from(self.mono_ns(self.scheduled)).unwrap_or(i64::MAX), 0),
@@ -2493,7 +2537,15 @@ impl Cycle {
         if self.rates_owed() {
             return false;
         }
-        let Some(at) = self.within else { return true };
+        // A cycle woken by data runs only the stages that listen to a trigger raised (D-156).
+        if self.by_data && self.on.is_empty() {
+            return false;
+        }
+        let Some(at) = self.within.or_else(|| self.by_data.then_some(self.sequence.map_or((0, 0), |(_, n)| n))) else {
+            // In every cycle of the clock: a notice that waited is taken by this run.
+            self.pending = false;
+            return true;
+        };
         if let Some((_, runs, triggered)) = self.decided.filter(|(decided_at, ..)| *decided_at == at) {
             self.triggered = triggered;
             return runs;
@@ -2512,16 +2564,19 @@ impl Cycle {
         }
         let waited = std::mem::take(&mut self.pending);
         let asked = waited || self.on.iter().any(crate::Trigger::raised);
-        // By the clock first: its instants are where they were.
-        if self.due((nominal, time)) {
+        // By the clock first: its instants are where they were. Not in a cycle woken by data.
+        if !self.by_data && self.due((nominal, time)) {
             self.last_turn = Some(nominal);
             return true;
         }
         if !asked {
             return false;
         }
-        // Its last turn was in this same time: when time is reset, the clock comes first.
-        if let (Some(gap), Some(last)) = (self.least_gap, self.last_turn) {
+        // Its last turn was in this same time: when time is reset, the clock comes first. In a
+        // cycle woken by data, at_most counts the turns for data only: they come besides
+        // those of the clock (D-156).
+        let last = if self.by_data { self.last_data_turn } else { self.last_turn };
+        if let (Some(gap), Some(last)) = (self.least_gap, last) {
             if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
                 if !waited {
@@ -2533,6 +2588,9 @@ impl Cycle {
         let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
         self.pace = Some((nominal.saturating_add(period), time));
         self.last_turn = Some(nominal);
+        if self.by_data {
+            self.last_data_turn = Some(nominal);
+        }
         self.triggered = true;
         self.mark_trigger(true);
         true
@@ -2624,7 +2682,8 @@ impl Cycle {
             let reason = format!("a stage cannot run more often than its sequence ({period:?} against {sequence:?})");
             return Err(Error::Cycle { name: self.label.clone(), reason });
         }
-        if let Some(gap) = self.least_gap {
+        // Of a stage on data, at_most counts the runs for data, besides those of the clock.
+        if let Some(gap) = self.least_gap.filter(|_| !self.on.iter().any(crate::Trigger::is_data)) {
             check_gap(gap, self.schedule.period, sequence)
                 .map_err(|reason| Error::Cycle { name: self.label.clone(), reason })?;
         }
@@ -2903,7 +2962,8 @@ impl Cycle {
     // Accounts for the cycle that just finished and schedules the next one.
     fn advance(&mut self, state: u64) {
         let finished = Instant::now();
-        let took = finished.saturating_duration_since(self.scheduled);
+        let by_data = std::mem::take(&mut self.by_data);
+        let took = finished.saturating_duration_since(if by_data { self.data_started } else { self.scheduled });
         let missed = took > self.deadline;
         if missed {
             self.report.deadline_misses += 1;
@@ -2913,7 +2973,9 @@ impl Cycle {
         if !self.driven && self.logical.is_none() && state == CYCLE_RUNNING {
             self.watch_deadline(missed, took, finished);
         }
-        if self.over.is_none() && self.schedule.max_cycles.is_some_and(|max| self.number >= max) {
+        if self.over.is_none()
+            && self.schedule.max_cycles.is_some_and(|max| self.number.saturating_sub(self.data_cycles) >= max)
+        {
             self.finish(Stop::MaxCycles);
         }
         if self.driven {
@@ -2938,6 +3000,12 @@ impl Cycle {
                 next = next.saturating_add(passed.saturating_mul(step));
             }
             self.logical = Some((next, epoch));
+            self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
+            return;
+        }
+        if by_data {
+            // Its next instant by the clock stays where it was (D-156).
+            self.data_cycles += 1;
             self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
             return;
         }
@@ -2975,6 +3043,7 @@ pub(crate) trait Stage {
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error>;
     fn report(&self) -> RunReport;
     fn cycle(&self) -> &Cycle;
+    fn cycle_mut(&mut self) -> &mut Cycle;
     // Its ports, for what the sequence does for them while it waits.
     fn each_port(&mut self, f: &mut dyn FnMut(&mut dyn Port));
 }
@@ -3069,6 +3138,10 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
         &self.cycle
     }
 
+    fn cycle_mut(&mut self) -> &mut Cycle {
+        &mut self.cycle
+    }
+
     fn each_port(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
         self.ports.each(f);
     }
@@ -3088,6 +3161,8 @@ pub struct StageSetup {
     start: Option<State>,
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
+    // It also runs on the data of its own inputs (D-156).
+    on_new_data: bool,
     at_most: Option<Result<Duration, f64>>,
     own_from: Option<RateFn>,
     most_from: Option<RateFn>,
@@ -3177,8 +3252,17 @@ impl StageSetup {
     /// raised `trigger`, besides those of its own rate ([`StageSetup::hz`]). A cycle run
     /// for a trigger puts the next one by the clock a whole period away. Several triggers
     /// can be given.
-    pub fn on(&mut self, trigger: &crate::Trigger) -> &mut Self {
-        self.on.push(trigger.clone());
+    pub fn on(&mut self, trigger: impl AsRef<crate::Trigger>) -> &mut Self {
+        self.on.push(trigger.as_ref().clone());
+        self
+    }
+
+    /// The component also runs as soon as one of its own inputs has new data, also between
+    /// the cycles of its sequence: a trigger by data on the topics of its inputs, called
+    /// `<stage>:inputs` (D-156). As with [`StageSetup::on`], at most at [`StageSetup::at_most`];
+    /// without one, at most at the rate of its sequence.
+    pub fn on_new_data(&mut self) -> &mut Self {
+        self.on_new_data = true;
         self
     }
 
@@ -3290,6 +3374,7 @@ where
             }
         }
         cycle.rates_from(setup.own_from.take(), setup.most_from.take());
+        cycle.on_inputs = setup.on_new_data;
         Ok(Box::new(StageOf { cycle, ports, on_event }))
     }
 }
@@ -3308,6 +3393,16 @@ impl<'a> Sequence<'a> {
         let trigger = crate::Trigger::new(name);
         self.triggers.push(trigger.clone());
         trigger
+    }
+
+    /// A trigger of this sequence that the core raises when new data comes on `topics` (full
+    /// names, at most 64): the stages that listen to it ([`StageSetup::on`]) run as soon as
+    /// there is some, also between the cycles of the sequence (D-156). See
+    /// [`crate::DataTrigger`].
+    pub fn trigger_on(&mut self, name: &str, topics: &[&str]) -> Result<crate::DataTrigger, Error> {
+        let trigger = crate::trigger::on_topics(name, topics)?;
+        self.triggers.push(trigger.clone());
+        Ok(crate::DataTrigger::new(trigger))
     }
 
     /// Adds a component at the end of the sequence, with its ports and its step, as in
@@ -3425,12 +3520,57 @@ impl<'a> Sequence<'a> {
             let name = crom_core::names::Activity::name(&name, setup.cycle.as_deref());
             stages.push((name, make(schedule, &mut setup)?));
         }
-        check_triggers(&self.triggers, &stages, schedule.period)?;
-        let triggers = self.triggers;
+        let mut triggers = self.triggers;
+        // A stage on the data of its own inputs: a trigger by data on their topics (D-156).
+        for (name, stage) in &mut stages {
+            if !stage.cycle().on_inputs {
+                continue;
+            }
+            let mut topics: Vec<String> = Vec::new();
+            stage.each_port(&mut |port| {
+                if port.port_kind() == "input" && !topics.iter().any(|t| t == port.port_topic()) {
+                    topics.push(port.port_topic().to_string());
+                }
+            });
+            if topics.is_empty() {
+                return Err(Error::Cycle {
+                    name: name.clone(),
+                    reason: "on_new_data, but the stage was given no input".to_string(),
+                });
+            }
+            let named: Vec<&str> = topics.iter().map(String::as_str).collect();
+            let trigger = crate::trigger::on_topics(&format!("{name}:inputs"), &named)?;
+            stage.cycle_mut().on(&trigger);
+            triggers.push(trigger);
+        }
+        check_triggers(&triggers, &stages, schedule.period)?;
+        // On data without at_most: at most as many runs for data as the sequence has cycles.
+        for (_, stage) in &mut stages {
+            let cycle = stage.cycle_mut();
+            let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
+            if cycle.on.iter().any(crate::Trigger::is_data) && cycle.least_gap.is_none() && !most_asked {
+                cycle.least_gap = Some(schedule.period);
+            }
+        }
+        let data = if triggers.iter().any(crate::Trigger::is_data) {
+            let domain = stages.iter().find_map(|(_, stage)| stage.cycle().domain().cloned());
+            let Some(domain) = domain else {
+                return Err(Error::Cycle {
+                    name: "sequence".to_string(),
+                    reason: "a trigger by data needs a stage of a component, which says the domain".to_string(),
+                });
+            };
+            let listeners = stages.iter().enumerate().map(|(i, (_, stage))| (i, stage.cycle().on.clone())).collect();
+            crate::data_watch::DataWatch::new(&domain, &triggers, listeners)?
+                .map(|watch| std::sync::Arc::new(std::sync::Mutex::new(watch)))
+        } else {
+            None
+        };
         let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;
         if let Some(together) = together {
             whole.end_with(together);
         }
+        whole.data = data.clone();
         // What it says is of the loop, or of a sequence known by its first stage.
         let first = stages.first().map_or("", |(name, _)| crom_core::names::Activity::component_of(name));
         whole.label = match looped {
@@ -3471,10 +3611,23 @@ impl<'a> Sequence<'a> {
                     for trigger in &triggers {
                         trigger.lower();
                     }
-                    let mut stop = false;
-                    for (_, stage) in &mut stages {
-                        stop |= stage.run_once(&whole)?;
+                    let mut watch = data.as_ref().map(|d| d.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(watch) = watch.as_mut() {
+                        watch.begin_cycle();
                     }
+                    let mut stop = false;
+                    for (index, (_, stage)) in stages.iter_mut().enumerate() {
+                        // What is new for it on its triggers by data, as it decides (D-156).
+                        if let Some(watch) = watch.as_ref() {
+                            watch.arm(index);
+                        }
+                        let before = stage.cycle().number;
+                        stop |= stage.run_once(&whole)?;
+                        if let Some(watch) = watch.as_mut() {
+                            watch.ran(index, stage.cycle().number != before);
+                        }
+                    }
+                    drop(watch);
                     whole.end(&mut ());
                     if stop {
                         whole.stop();
@@ -3695,8 +3848,18 @@ fn check_triggers(
                 return wrong(name, format!("the trigger '{}' is not of this sequence", trigger.name()));
             }
         }
+        if let Some(data) = cycle.raises.iter().find(|t| t.is_data()) {
+            return wrong(
+                name,
+                format!(
+                    "the trigger '{}' is raised by the core when its topics have new data, not by a step",
+                    data.name()
+                ),
+            );
+        }
+        let on_data = cycle.on.iter().any(crate::Trigger::is_data);
         for trigger in &cycle.on {
-            if !raised_so_far.iter().any(|t| t.same(trigger)) {
+            if !trigger.is_data() && !raised_so_far.iter().any(|t| t.same(trigger)) {
                 return wrong(
                     name,
                     format!("it runs on the trigger '{}', which no stage before it raises", trigger.name()),
@@ -3711,7 +3874,8 @@ fn check_triggers(
                 return wrong(name, "at_most without a trigger to run on".to_string());
             }
             // One of the two asked with a function: judged when they are, once both are known.
-            if cycle.rates.is_none() {
+            // On data, at_most counts the runs for data, besides those of the clock (D-156).
+            if cycle.rates.is_none() && !on_data {
                 if let Err(reason) = check_gap(gap, cycle.schedule.period, period) {
                     return wrong(name, reason);
                 }
@@ -3722,7 +3886,7 @@ fn check_triggers(
         raised_so_far.extend(cycle.raises.iter());
     }
     for trigger in triggers {
-        if !raised_so_far.iter().any(|t| t.same(trigger)) {
+        if !trigger.is_data() && !raised_so_far.iter().any(|t| t.same(trigger)) {
             return wrong(trigger.name(), "a trigger no stage raises".to_string());
         }
         if !listened.iter().any(|t| t.same(trigger)) {
