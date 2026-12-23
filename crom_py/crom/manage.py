@@ -110,11 +110,13 @@ class TopicView:
 @dataclasses.dataclass(frozen=True)
 class AskedOutcome:
     """How a request to another component went: done, or not, with how (``'failed'``,
-    ``'withdrawn'``: it will never be made, ``'in_progress'``) and why."""
+    ``'withdrawn'``: it will never be made, ``'in_progress'``) and why; and what was asked
+    to be told (:meth:`Manager.system_view`)."""
 
     done: bool
     how: str = ''
     why: str = ''
+    told: object = None
 
 
 def _text(value):
@@ -207,6 +209,15 @@ class Manager:
                                                     ctypes.byref(pointer)))
         return AskedRequest(pointer)
 
+    def system_view(self, what, argument=None):
+        """Ask what :func:`crom.system_view` gives, never waiting: an :class:`AskedRequest`
+        whose outcome has it in ``told``. A step asks in one cycle and looks in another."""
+        pointer = ctypes.c_void_p()
+        c_argument = None if argument is None else _lib.text(argument, 'argument')
+        _lib.check(_lib.lib.crom_manager_system_view(self._pointer, _lib.text(what, 'what'), c_argument,
+                                                     ctypes.byref(pointer)))
+        return AskedRequest(pointer)
+
     def set_parameters(self, node, values):
         """Give ``node`` the parameters ``values`` (a dict) in one request, never waiting:
         judged by it as when given any other way. An :class:`AskedRequest`."""
@@ -245,9 +256,9 @@ class AskedRequest:
         try:
             if phase.value == PENDING:
                 return None
-            if phase.value == DONE:
-                return AskedOutcome(True)
             text = ctypes.string_at(why.value).decode('utf-8') if why.value else ''
+            if phase.value == DONE:
+                return AskedOutcome(True, told=json.loads(text) if text else None)
             return AskedOutcome(False, _HOWS.get(how.value, 'failed'), text)
         finally:
             if why.value:

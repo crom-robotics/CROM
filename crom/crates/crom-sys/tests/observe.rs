@@ -185,6 +185,19 @@ fn other_components_and_topics_are_seen_and_asked_from_c() {
         unsafe { crom_manager_set_parameters(manager, node.as_ptr(), null(), null(), 0, &mut asked) },
         CROM_ERR_ARGUMENT
     );
+    // A view of the system, asked the same way: its text once done (D-151).
+    let (nodes, nothing) = (c("node list"), c("nothing"));
+    assert_eq!(unsafe { crom_manager_system_view(manager, nodes.as_ptr(), null(), &mut asked) }, CROM_OK);
+    let (phase, how, json) = waited(asked);
+    assert_eq!((phase, how), (CROM_ASKED_DONE, 0));
+    assert!(json.contains("/pilot"), "{json}");
+    unsafe { crom_asked_destroy(asked) };
+    for (m, what) in [(manager as *const _, nothing.as_ptr()), (manager as *const _, null()), (null(), nodes.as_ptr())]
+    {
+        assert_eq!(unsafe { crom_manager_system_view(m, what, null(), &mut asked) }, CROM_ERR_ARGUMENT);
+        assert!(asked.is_null() || what.is_null() || m.is_null());
+    }
+    assert_eq!(unsafe { crom_manager_system_view(manager, nodes.as_ptr(), null(), null_mut()) }, CROM_ERR_ARGUMENT);
     let mut other = null_mut();
     assert_eq!(unsafe { crom_manager_create(me, 0, &mut other) }, CROM_ERR_ARGUMENT);
     unsafe { crom_manager_transition(manager, node.as_ptr(), 3, &mut asked) };

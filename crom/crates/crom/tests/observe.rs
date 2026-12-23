@@ -332,3 +332,47 @@ fn a_change_whose_daemon_does_not_answer_or_goes_is_told_so() {
         other => panic!("{other:?}"),
     }
 }
+
+// D-151: a step that watches the system asks in one cycle and looks in another.
+#[test]
+fn a_view_of_the_system_is_asked_in_a_step_and_looked_at_in_a_later_one() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    let mut me = t.component("watcher");
+    let manager = crom::manage::Manager::new(&domain, Duration::from_secs(3)).unwrap();
+    // What makes no sense is refused at once.
+    for (what, argument) in [("nothing", None), ("graph", Some("/x")), ("topic info", None)] {
+        assert!(matches!(manager.system_view(what, argument), Err(crom::Error::Argument(_))), "{what}");
+    }
+    let (mut asked, mut told, mut cycles) = (None, Vec::new(), 0u32);
+    me.run(Schedule::hz(200.0).handle_signals(false).max_cycles(2000), (), |ctx, _| {
+        cycles += 1;
+        match &asked {
+            None => asked = Some(manager.system_view("ps", None)?),
+            Some(request) => {
+                if let Some(outcome) = crom::manage::Asked::outcome(request) {
+                    told.push(outcome);
+                    asked = None;
+                }
+            }
+        }
+        if told.len() == 3 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(told.len(), 3, "in {cycles} cycles");
+    for outcome in told {
+        match outcome {
+            AskedOutcome::Told(json) => assert!(json.contains("/watcher"), "{json}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // One that fails says why.
+    let failed = manager.system_view("lifecycle get", Some("/nobody")).unwrap();
+    match failed.wait(Duration::from_secs(5)).unwrap() {
+        AskedOutcome::NotDone { how: ModeHow::Failed, why } => assert!(why.contains("/nobody"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}

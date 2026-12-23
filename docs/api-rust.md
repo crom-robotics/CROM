@@ -1005,6 +1005,9 @@ component runs) asks without waiting: `transition("/pilot", Transition::Deactiva
 `outcome()` is `None` while it is made and then `Answer::Done` or `Answer::NotDone { how,
 why }` (`Failed`, `Withdrawn`: a transition not taken in time, which will never be made, or
 `InProgress`); `wait(timeout)` outside a step. `crom top` measures topics with the same.
+`system_view(what)` of the manager asks what `crom <what> --json` says (`"graph"`, `"node list"`,
+`"topic info"` with its topic...) without waiting either (D-151): a step that watches the system
+asks in one cycle and looks at its outcome, `AskedOutcome::Told`, in a later one.
 
 ## Who did what: `crom::audit`
 

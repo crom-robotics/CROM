@@ -308,6 +308,7 @@ def _declare(lib):
         'crom_manager_create': (c.c_int, [void_p, c.c_int64, out_ptr]),
         'crom_manager_destroy': (None, [void_p]),
         'crom_manager_transition': (c.c_int, [void_p, char_p, c.c_int32, out_ptr]),
+        'crom_manager_system_view': (c.c_int, [void_p, char_p, char_p, out_ptr]),
         'crom_manager_set_parameters': (c.c_int, [void_p, char_p, void_p, void_p, size_t, out_ptr]),
         'crom_asked_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p]),
         'crom_asked_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p, void_p]),

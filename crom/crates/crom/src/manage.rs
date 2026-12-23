@@ -350,6 +350,8 @@ fn set_parameters_asked<S: Source>(
 pub enum AskedOutcome {
     /// Done: the transition made, the parameters taken.
     Done,
+    /// What was asked to be told: a view of the system, as JSON ([`Manager::system_view`]).
+    Told(String),
     /// Not done: what kind of reason (refused or failed; withdrawn, it will never be made;
     /// or still in progress when time ran out, D-108) and why.
     NotDone {
@@ -363,6 +365,7 @@ pub enum AskedOutcome {
 enum Job {
     Transition(String, Transition),
     Parameters(String, Vec<(String, ParamValue)>),
+    View(String, Option<String>),
 }
 
 #[derive(Default)]
@@ -404,6 +407,10 @@ impl Office {
             };
             let (key, job) = job;
             let answer = match job {
+                Job::View(what, argument) => match crate::system::answer(&self.domain, &what, argument.as_deref()) {
+                    Ok(json) => AskedOutcome::Told(json),
+                    Err(why) => AskedOutcome::NotDone { how: crate::modes::ModeHow::Failed, why: why.to_string() },
+                },
                 Job::Transition(node, t) => match transition(&self.domain, &node, t, self.timeout) {
                     Ok(_) => AskedOutcome::Done,
                     Err(e) => AskedOutcome::NotDone { how: how_of(&e), why: e.to_string() },
@@ -450,7 +457,8 @@ fn how_of(e: &Refused) -> crate::modes::ModeHow {
     }
 }
 
-/// Asks things of other components without waiting (D-123): a transition, parameters. A
+/// Asks things of other components without waiting (D-123): a transition, parameters; or
+/// what the system looks like (D-151). A
 /// thread of its own makes each request, one after another; whoever asked looks at how it
 /// went with [`Asked::outcome`], also inside a step. Made outside a step.
 pub struct Manager {
@@ -495,6 +503,15 @@ impl Manager {
     /// as when given any other way.
     pub fn set_parameters(&self, node: &str, values: &[(&str, ParamValue)]) -> Asked {
         self.ask(Job::Parameters(node.to_string(), values.iter().map(|(n, v)| (n.to_string(), v.clone())).collect()))
+    }
+
+    /// Asks what `crom <what> --json` says of the domain ([`crate::system::answer`]), without
+    /// waiting: its outcome is [`AskedOutcome::Told`] with that text, a moment later. So a
+    /// step that watches the system (which nodes are there, who writes what) asks in one
+    /// cycle and looks in another (D-151). A question that is not one is refused at once.
+    pub fn system_view(&self, what: &str, argument: Option<&str>) -> Result<Asked, crate::Error> {
+        crate::system::asks_well(what, argument).map_err(crate::Error::Argument)?;
+        Ok(self.ask(Job::View(what.to_string(), argument.map(str::to_string))))
     }
 }
 

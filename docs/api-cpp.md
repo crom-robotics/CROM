@@ -933,6 +933,9 @@ asks without waiting: `transition("/pilot", crom::Transition::Deactivate)` or
 `set_parameters("/pilot", {{"max_speed", 0.3}})` give a `crom::AskedRequest`, whose
 `outcome()` is empty while it is made and then a `crom::AskedOutcome` (`done`, or `how` and
 `why`); `wait(timeout)` outside a step.
+`system_view(what)` of the manager asks what `crom <what> --json` says (`"graph"`, `"node list"`,
+`"topic info"` with its topic...) without waiting either (D-151): a step that watches the system
+asks in one cycle and looks at the outcome's text in a later one.
 
 ## Threads and lifetime
 

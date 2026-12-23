@@ -357,12 +357,35 @@ pub unsafe extern "C" fn crom_manager_set_parameters(
     })
 }
 
+/// Asks what `crom <what> --json` says of the domain, never waiting: also inside a step
+/// (D-151). The request, to follow: done, its `why` is that text.
+#[no_mangle]
+pub unsafe extern "C" fn crom_manager_system_view(
+    manager: *const crom_manager_t,
+    what: *const c_char,
+    argument: *const c_char,
+    asked: *mut *mut crom_asked_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text,
+        // another or null, and a writable `asked`.
+        let (mut asked, manager, what, argument) = unsafe {
+            (out(asked, "asked")?, shared(manager, "manager")?, text(what, "what")?, maybe_text(argument, "argument")?)
+        };
+        asked.put(std::ptr::null_mut());
+        let inner = manager.inner.system_view(what, argument)?;
+        asked.put(Box::into_raw(Box::new(crom_asked_t { inner })));
+        Ok(())
+    })
+}
+
 // How a request went, as the outputs of the interface say it.
 fn said(answer: Option<AskedOutcome>, phase: &mut Out<i32>, how: Option<&mut Out<i32>>, why: &mut Out<*mut c_char>) {
     why.put(std::ptr::null_mut());
     let (p, h, w) = match answer {
         None => (CROM_ASKED_PENDING, 0, None),
         Some(AskedOutcome::Done) => (CROM_ASKED_DONE, 0, None),
+        Some(AskedOutcome::Told(json)) => (CROM_ASKED_DONE, 0, Some(json)),
         Some(AskedOutcome::NotDone { how, why }) => (CROM_ASKED_NOT_DONE, crate::modes::how_code(how), Some(why)),
     };
     phase.put(p);

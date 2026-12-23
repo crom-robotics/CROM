@@ -2813,6 +2813,7 @@ struct AskedOutcome
   bool done = false;
   ModeHow how = ModeHow::None;   ///< Failed, Withdrawn (it will never be made) or InProgress
   std::string why;
+  std::string told;  ///< What was asked to be told: the JSON of Manager::system_view()
 };
 
 /// A request to another component, to follow: outcome() never waits, also inside a step.
@@ -2851,13 +2852,15 @@ private:
     if (phase == CROM_ASKED_PENDING) {
       return std::nullopt;
     }
-    return AskedOutcome{phase == CROM_ASKED_DONE, static_cast<ModeHow>(how), text};
+    const bool done = phase == CROM_ASKED_DONE;
+    return AskedOutcome{done, static_cast<ModeHow>(how), done ? "" : text, done ? text : ""};
   }
 
   std::unique_ptr<crom_asked_t, decltype(&crom_asked_destroy)> handle_;
 };
 
-/// Asks other components without waiting: a transition, parameters (D-123). Made with
+/// Asks other components without waiting: a transition, parameters (D-123); or what the
+/// system looks like (D-151). Made with
 /// Component::manager() before the component runs: it has a thread of its own.
 class Manager
 {
@@ -2867,6 +2870,19 @@ public:
   {
     crom_asked_t * asked = nullptr;
     detail::check(crom_manager_transition(handle_.get(), node.c_str(), static_cast<std::int32_t>(transition), &asked));
+    return AskedRequest(asked);
+  }
+
+  /// What `crom <what> --json` says of the domain (as Component::system_view()), without
+  /// waiting: so a step that watches the system asks in one cycle and looks in another.
+  ///
+  ///     if (!asked) {asked = manager.system_view("graph");}
+  ///     else if (auto view = asked->outcome()) {look_at(view->told); asked.reset();}
+  AskedRequest system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt)
+  {
+    crom_asked_t * asked = nullptr;
+    detail::check(
+      crom_manager_system_view(handle_.get(), what.c_str(), argument ? argument->c_str() : nullptr, &asked));
     return AskedRequest(asked);
   }
 

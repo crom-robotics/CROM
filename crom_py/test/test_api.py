@@ -3046,3 +3046,23 @@ def test_the_template_of_an_extension_passes_its_own_test():
         [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', str(template / 'test')],
         capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_view_of_the_system_is_asked_in_a_step_and_looked_at_in_a_later_one(domain):
+    watcher = domain.component('watcher')
+    manager = watcher.manager(timeout=3.0)
+    asked, told = [], []
+
+    def step(cycle):
+        if not asked:
+            asked.append(manager.system_view('ps'))
+        elif (view := asked[0].outcome()) is not None:
+            told.append(view)
+            cycle.stop()
+
+    watcher.run(step, hz=200.0, max_cycles=2000, handle_signals=False)
+    assert told and told[0].done and '/watcher' in str(told[0].told), told
+    assert status_of(manager.system_view, 'nothing') == crom.Status.ARGUMENT
+    assert status_of(manager.system_view, 'topic info') == crom.Status.ARGUMENT
+    refused = manager.system_view('lifecycle get', '/nobody').wait(5.0)
+    assert not refused.done and '/nobody' in refused.why and refused.told is None

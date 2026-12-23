@@ -3012,6 +3012,32 @@ TEST(Quiet, a_step_sees_what_its_loop_counts_so_far)
   EXPECT_GE(lost[2], 2u);
 }
 
+TEST(Observe, a_view_of_the_system_is_asked_in_a_step_and_looked_at_in_a_later_one)
+{
+  Domain domain;
+  auto watcher = domain.component("watcher");
+  auto manager = watcher.manager(3s);
+  std::optional<crom::AskedRequest> asked;
+  std::optional<crom::AskedOutcome> view;
+  watcher.run(
+    every(5ms).max_cycles(2000), {}, [&](crom::Cycle & cycle) {
+      if (!asked) {
+        asked = manager.system_view("ps");
+      } else if ((view = asked->outcome())) {
+        cycle.stop();
+      }
+    });
+  ASSERT_TRUE(view);
+  EXPECT_TRUE(view->done);
+  EXPECT_NE(view->told.find("/watcher"), std::string::npos) << view->told;
+  EXPECT_TRUE(view->why.empty());
+  EXPECT_EQ(status_of([&] {manager.system_view("nothing");}), crom::Status::Argument);
+  const auto refused = manager.system_view("lifecycle get", "/nobody").wait(5s);
+  EXPECT_FALSE(refused.done);
+  EXPECT_NE(refused.why.find("/nobody"), std::string::npos) << refused.why;
+  EXPECT_TRUE(refused.told.empty());
+}
+
 TEST(Quiet, a_rate_that_throws_or_cannot_be_ends_the_run)
 {
   Domain domain;

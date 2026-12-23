@@ -1469,6 +1469,11 @@ crom_status_t crom_manager_transition(
 crom_status_t crom_manager_set_parameters(
   const crom_manager_t * manager, const char * node, const char * const * names,
   const crom_param_value_t * values, size_t count, crom_asked_t ** asked);
+/* (1.5) Asks what crom_system_view() gives (`what`, and its `argument` or NULL), without
+ * waiting: a step that watches the system asks in one cycle and looks in another (D-151).
+ * Once DONE, `why` is the JSON text. */
+crom_status_t crom_manager_system_view(
+  const crom_manager_t * manager, const char * what, const char * argument, crom_asked_t ** asked);
 /* `phase` CROM_ASKED_PENDING, DONE, or NOT_DONE with `how` (CROM_MODE_HOW_*; may be NULL)
  * and `why`, to free with crom_string_free(). Waiting: outside a step; CROM_ERR_UNANSWERED
  * if no answer came in time. */
