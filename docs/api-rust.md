@@ -460,6 +460,25 @@ nobody listens to, an `at_most` below its rate or above the sequence's. A stage 
 already runs in every cycle may listen too: nothing changes for it. A [`Loop`] has triggers the same way (`loop.trigger("news")`). In `crom trace`
 a cycle run for a trigger is marked `triggered`, and a trigger that waited, `deferred`.
 
+A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work
+to be done a moment later by the thread that drives the life cycle, with no step in progress
+in any cycle of the component or of its group, and never waits: it can be asked in a step.
+Inside, the transitions of the group are made by hand and parameters set; what is asked from
+outside meanwhile (`crom lifecycle set`) waits for it, and nothing is lost. An error of the
+work ends the run. A rate that is part of the configuration is given as a function:
+`hz_from(f)` and `at_most_from(f)` are asked each time the component becomes active, before its first
+step, and one that cannot be ends the run. The rate of a loop itself does not change while it
+runs. A step sees what its loop has counted so far in `ctx.deadline_misses()` and `ctx.skipped()`.
+
+```rust
+rt.add(&planner, ports, plan)?.hz_from(move || *rate.lock().unwrap().get());
+robot.when_quiet(move || {
+    system.transition(Transition::Deactivate)?;
+    change_what_it_was_configured_with()?;
+    system.transition(Transition::Activate).map(|_| ())
+});
+```
+
 A component can have other cycles besides its main ones, each with a name, its rate and its
 thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
 its main cycles take it through it, and the others follow (their step runs while the

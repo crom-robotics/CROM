@@ -705,6 +705,11 @@ impl Schedule {
         self.period
     }
 
+    // The same, with another period.
+    pub(crate) fn rated(self, period: Duration) -> Schedule {
+        Schedule { period, ..self }
+    }
+
     /// The schedule of a stage of a sequence that runs on this one: its own period (no
     /// shorter than this one's), deadline and starting state, or this one's. A stage
     /// follows its sequence: it neither waits, nor ends, nor asks for real time. What makes
@@ -767,6 +772,8 @@ fn span_of<'a>(trace: Option<&'a TraceWriter>, name: &str) -> SpanGuard<'a> {
 #[derive(Debug)]
 pub struct Ctx<'a> {
     tick: Tick,
+    // Cycles that ended late, and that never started, of the loop if it is a stage.
+    counts: (u64, u64),
     period: Duration,
     stop: Cell<bool>,
     trace: Option<&'a TraceWriter>,
@@ -816,6 +823,18 @@ impl Ctx<'_> {
     /// How long after its scheduled time this cycle started.
     pub fn late(&self) -> Duration {
         self.tick.late
+    }
+
+    /// How many cycles ended after their deadline since the run started, before this one:
+    /// of the loop or sequence, for the step of one of its stages (D-147).
+    pub fn deadline_misses(&self) -> u64 {
+        self.counts.0
+    }
+
+    /// How many cycles never started because the ones before took too long, since the run
+    /// started: of the loop or sequence, for the step of one of its stages.
+    pub fn skipped(&self) -> u64 {
+        self.counts.1
     }
 
     /// Whether the time of the domain started again since the step before (D-101): see
@@ -1050,6 +1069,10 @@ pub struct Cycle {
     // trace, once found.
     triggered: bool,
     trigger_marks: Option<(u32, u32)>,
+    // The rates this stage asks for each time its group becomes active, if it does (D-147).
+    rates: Option<Rates>,
+    // The period of the sequence it is a stage of, and its cycle in progress.
+    sequence: Option<(Duration, (i64, u64))>,
     // What was decided for a cycle of the sequence (which, whether it runs, for a trigger):
     // beginning a cycle may look twice, and the answer is one.
     decided: Option<((i64, u64), bool, bool)>,
@@ -1123,6 +1146,9 @@ impl Drop for Cycle {
         self.release();
         if let Some(life) = &self.life {
             life.cycle_ended();
+            if !self.follows {
+                life.drop_work();
+            }
         }
         if let Some((names, name)) = self.held_name.take() {
             names.lock().unwrap_or_else(|e| e.into_inner()).remove(&name);
@@ -1248,6 +1274,8 @@ impl Cycle {
             raises: Vec::new(),
             on: Vec::new(),
             least_gap: None,
+            rates: None,
+            sequence: None,
             pending: false,
             last_turn: None,
             triggered: false,
@@ -1750,6 +1778,11 @@ impl Cycle {
                 }
             } else if let Some(transition) = self.next_transition() {
                 return Ok(Begin::Transition(transition));
+            } else {
+                self.quiet_work();
+                if let Some(failed) = self.failed.take() {
+                    return Err(failed);
+                }
             }
             self.serve_parameters();
             if self.state == State::Finalized {
@@ -1783,6 +1816,7 @@ impl Cycle {
             }
             // A stage with a rate of its own only runs in the cycles of its sequence
             // that are its own.
+            self.ask_rates()?;
             if self.driven && !self.turn() {
                 return Ok(Begin::Rest);
             }
@@ -1990,6 +2024,56 @@ impl Cycle {
         }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
+    }
+
+    // Does what was left for a moment with no step of the group in progress (D-147), and
+    // tells the transitions it made as if they had been asked of these cycles.
+    fn quiet_work(&mut self) {
+        let Some(life) = self.life.clone() else { return };
+        // Shut down meanwhile: nothing is done over it. What is left goes with these cycles.
+        if self.state == State::Finalized {
+            return;
+        }
+        while let Some(work) = life.take_work() {
+            self.hold();
+            let (result, made) = life.do_work(work);
+            for (transition, before, after) in made {
+                self.made(transition, before, after);
+            }
+            if let Err(reason) = result {
+                let reason = format!("its work between cycles failed: {reason}");
+                self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
+                self.fail(reason);
+            }
+            self.publish(CYCLE_RUNNING);
+            self.release();
+            if self.failed.is_some() || self.state == State::Finalized {
+                return;
+            }
+        }
+    }
+
+    // The component went from `before` to `after`: told, and the cycles go on from there.
+    fn made(&mut self, transition: Transition, before: State, after: State) {
+        if let Some(lifecycle) = &mut self.lifecycle {
+            let now = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds());
+            lifecycle.event(transition, before, after, now);
+        }
+        let made = line(format_args!("{}: {} -> {}", transition.name(), before.name(), after.name()));
+        self.teller.keep(Kind::Lifecycle, crate::log::Level::Info, &self.label, made.as_str());
+        self.state = after;
+        self.health_changed();
+        // Working again: what took it out is over, and the misses before do not count.
+        if after == State::Active {
+            self.misses = 0;
+            self.stale_run = 0;
+            if let Some(status) = &self.status {
+                status.set_cause("");
+            }
+        }
+        // Starting to work: the schedule starts now, with nothing owed.
+        self.scheduled = self.fresh_start();
+        self.pace = None;
     }
 
     // The next transition to make, if any. One the caller has to answer is returned;
@@ -2243,32 +2327,10 @@ impl Cycle {
             errored = !accepted;
         }
         if accepted {
-            if let Some(lifecycle) = &mut self.lifecycle {
-                lifecycle.event(
-                    transition,
-                    self.state,
-                    target,
-                    self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanoseconds()),
-                );
-            }
-            let made = line(format_args!("{}: {} -> {}", transition.name(), self.state.name(), target.name()));
-            self.teller.keep(Kind::Lifecycle, crate::log::Level::Info, &self.label, made.as_str());
-            self.state = target;
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
             }
-            self.health_changed();
-            // Working again: what took it out is over, and the misses before do not count.
-            if target == State::Active {
-                self.misses = 0;
-                self.stale_run = 0;
-                if let Some(status) = &self.status {
-                    status.set_cause("");
-                }
-            }
-            // Starting to work: the schedule starts now, with nothing owed.
-            self.scheduled = self.fresh_start();
-            self.pace = None;
+            self.made(transition, self.state, target);
         } else if !errored {
             let refused = line(format_args!("{} refused: stays {}", transition.name(), self.state.name()));
             self.teller.keep(Kind::Lifecycle, crate::log::Level::Warn, &self.label, refused.as_str());
@@ -2384,6 +2446,7 @@ impl Cycle {
             self.deadline = whole.deadline;
         }
         // A rate of its own is kept on the time the cycles of the sequence are counted in.
+        self.sequence = Some((whole.schedule.period, whole.nominal()));
         self.within = (self.schedule.period != whole.schedule.period).then(|| whole.nominal());
         self.begin(ports)
     }
@@ -2404,6 +2467,10 @@ impl Cycle {
     fn turn(&mut self) -> bool {
         // Decided once for each cycle of the sequence: work between cycles makes the
         // beginning of a cycle look again, and a second look must not take another turn.
+        // Active again since its rates were asked: they are asked in the next cycle.
+        if self.rates_owed() {
+            return false;
+        }
         let Some(at) = self.within else { return true };
         if let Some((_, runs, triggered)) = self.decided.filter(|(decided_at, ..)| *decided_at == at) {
             self.triggered = triggered;
@@ -2475,6 +2542,78 @@ impl Cycle {
         if !self.on.iter().any(|t| t.same(trigger)) {
             self.on.push(trigger.clone());
         }
+    }
+
+    /// Its rate and the most often it runs, asked each time its group becomes active. See
+    /// [`StageSetup::hz_from`] and [`StageSetup::at_most_from`].
+    #[doc(hidden)]
+    pub fn rates_from(&mut self, own: Option<RateFn>, most: Option<RateFn>) {
+        if own.is_none() && most.is_none() {
+            return;
+        }
+        let mut rates = Rates { own, most, asked_in: 0 };
+        // Describing itself, a program says the rates it would have now, if it has them.
+        if crate::describe::requested() {
+            if let Some(Ok(period)) = rates.own.as_mut().map(|f| period_of_hz((f.0)())) {
+                self.schedule.period = period;
+                crate::describe::rate(self.described, period);
+            }
+            self.least_gap = rates.most.as_mut().and_then(|f| period_of_hz((f.0)()).ok()).or(self.least_gap);
+        }
+        self.rates = Some(rates);
+    }
+
+    // Whether the group became active and the rates were not asked since.
+    fn rates_owed(&self) -> bool {
+        let activations = self.life.as_ref().map_or(0, |life| life.activations());
+        self.rates.as_ref().is_some_and(|rates| rates.asked_in != activations)
+    }
+
+    // Asks for its rates again if the group became active since the last time: what they
+    // depend on only changes with the group down (D-147). Counted in as a step meanwhile, so
+    // that nothing of the configuration changes under the functions; if no step may start
+    // now, it is asked in a later cycle, and the stage does not run until then.
+    fn ask_rates(&mut self) -> Result<(), Error> {
+        let Some((sequence, nominal)) = self.sequence else { return Ok(()) };
+        if !self.rates_owed() || self.enter_step() != Entry::Entered {
+            return Ok(());
+        }
+        let label = self.label.clone();
+        let asked = |f: &mut RateFn, what: &str| {
+            let hz = (f.0)();
+            let reason = format!("{hz} is not a rate for {what}");
+            period_of_hz(hz).map_err(|_| Error::Cycle { name: label.clone(), reason })
+        };
+        // Counted in as a step: activated again, it would wait for this to end.
+        let activations = self.life.as_ref().map_or(0, |life| life.activations());
+        let Some(rates) = self.rates.as_mut() else { return Ok(()) };
+        rates.asked_in = activations;
+        let own = rates.own.as_mut().map(|f| asked(f, "a stage")).transpose();
+        let most = rates.most.as_mut().map(|f| asked(f, "at_most")).transpose();
+        self.leave_step();
+        if let Some(period) = own? {
+            self.schedule.period = period;
+        }
+        if let Some(gap) = most? {
+            self.least_gap = Some(gap);
+        }
+        if self.schedule.period < sequence {
+            let period = self.schedule.period;
+            let reason = format!("a stage cannot run more often than its sequence ({period:?} against {sequence:?})");
+            return Err(Error::Cycle { name: self.label.clone(), reason });
+        }
+        if let Some(gap) = self.least_gap {
+            check_gap(gap, self.schedule.period, sequence)
+                .map_err(|reason| Error::Cycle { name: self.label.clone(), reason })?;
+        }
+        // Its instants start again with the new rate, with nothing owed.
+        self.within = (self.schedule.period != sequence).then_some(nominal);
+        self.decided = None;
+        self.pace = None;
+        self.pending = false;
+        self.last_turn = None;
+        self.publish(self.published.get());
+        Ok(())
     }
 
     /// The least time between two cycles of this stage. See [`StageSetup::at_most`].
@@ -2876,6 +3015,7 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                 Begin::Step(tick) => {
                     let ctx = Ctx {
                         tick,
+                        counts: whole.counts(),
                         period: self.cycle.period(),
                         stop: Cell::new(false),
                         trace: self.cycle.trace.as_ref(),
@@ -2928,6 +3068,33 @@ pub struct StageSetup {
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
     at_most: Option<Result<Duration, f64>>,
+    own_from: Option<RateFn>,
+    most_from: Option<RateFn>,
+}
+
+/// A rate asked with a function, in cycles per second (D-147).
+#[doc(hidden)]
+pub struct RateFn(Box<dyn FnMut() -> f64 + Send>);
+
+impl RateFn {
+    #[doc(hidden)]
+    pub fn new(rate: impl FnMut() -> f64 + Send + 'static) -> Self {
+        RateFn(Box::new(rate))
+    }
+}
+
+impl std::fmt::Debug for RateFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RateFn")
+    }
+}
+
+// The rates a stage asks for, and in which activation of its group it last did.
+#[derive(Debug)]
+struct Rates {
+    own: Option<RateFn>,
+    most: Option<RateFn>,
+    asked_in: u64,
 }
 
 impl StageSetup {
@@ -2943,12 +3110,25 @@ impl StageSetup {
     /// It cannot be more often than the sequence; [`Sequence::run`] says so.
     pub fn hz(&mut self, hz: f64) -> &mut Self {
         self.period = Some(period_of_hz(hz).map_err(|_| hz));
+        self.own_from = None;
+        self
+    }
+
+    /// Like [`StageSetup::hz`], with a rate that is asked each time the component becomes
+    /// active: one that is part of its configuration, and changes when it is configured
+    /// again without ending the run (D-147). `rate` is called with no transition in progress
+    /// and before the first step of that activation; what it gives has to be a rate the
+    /// sequence can follow, or the run ends with an error. In between it costs nothing.
+    pub fn hz_from(&mut self, rate: impl FnMut() -> f64 + Send + 'static) -> &mut Self {
+        self.own_from = Some(RateFn::new(rate));
+        self.period = None;
         self
     }
 
     /// Like [`StageSetup::hz`], by the time between two of its cycles.
     pub fn every(&mut self, period: Duration) -> &mut Self {
         self.period = Some(period_of(period).map_err(|_| period.as_secs_f64()));
+        self.own_from = None;
         self
     }
 
@@ -2987,14 +3167,22 @@ impl StageSetup {
     /// rate nor more often than the sequence; [`Sequence::run`] says so.
     pub fn at_most(&mut self, hz: f64) -> &mut Self {
         self.at_most = Some(period_of_hz(hz).map_err(|_| hz));
+        self.most_from = None;
+        self
+    }
+
+    /// Like [`StageSetup::at_most`], asked as [`StageSetup::hz_from`] is.
+    pub fn at_most_from(&mut self, rate: impl FnMut() -> f64 + Send + 'static) -> &mut Self {
+        self.most_from = Some(RateFn::new(rate));
+        self.at_most = None;
         self
     }
 }
 
-type MakeStage<'a> = Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
+type MakeStage<'a> = Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
 // The same for a loop, which goes to a thread of its own.
 pub(crate) type MakeSendStage<'a> =
-    Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + Send + 'a>, Error> + Send + 'a>;
+    Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + Send + 'a>, Error> + Send + 'a>;
 
 /// Several components of one process that run one after the other, in a fixed order,
 /// in every cycle.
@@ -3046,7 +3234,7 @@ pub(crate) fn stage_maker<'a, S, P, F>(
     ports: P,
     managed: bool,
     on_event: F,
-) -> impl FnOnce(Schedule, &StageSetup) -> Result<Box<StageOf<P, F>>, Error> + 'a
+) -> impl FnOnce(Schedule, &mut StageSetup) -> Result<Box<StageOf<P, F>>, Error> + 'a
 where
     S: Source,
     P: Ports + 'a,
@@ -3080,6 +3268,7 @@ where
                 return Err(Error::Cycle { name: label.clone(), reason: format!("{asked} is not a rate for at_most") })
             }
         }
+        cycle.rates_from(setup.own_from.take(), setup.most_from.take());
         Ok(Box::new(StageOf { cycle, ports, on_event }))
     }
 }
@@ -3211,9 +3400,9 @@ impl<'a> Sequence<'a> {
         looped: Option<&Looped<'_>>,
     ) -> Result<SequenceReport, Error> {
         let mut stages = Vec::with_capacity(self.stages.len());
-        for (name, setup, make) in self.stages {
+        for (name, mut setup, make) in self.stages {
             let name = crom_core::names::Activity::name(&name, setup.cycle.as_deref());
-            stages.push((name, make(schedule, &setup)?));
+            stages.push((name, make(schedule, &mut setup)?));
         }
         check_triggers(&self.triggers, &stages, schedule.period)?;
         let triggers = self.triggers;
@@ -3359,8 +3548,13 @@ impl<S: Source> Component<S> {
         loop {
             match cycle.begin(&mut ports)? {
                 Begin::Step(tick) => {
-                    let ctx =
-                        Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
+                    let ctx = Ctx {
+                        tick,
+                        counts: cycle.counts(),
+                        period: schedule.period,
+                        stop: Cell::new(false),
+                        trace: cycle.trace.as_ref(),
+                    };
                     let result = on_event(Event::Step(&ctx), &mut ports);
                     let stop = ctx.stop.get();
                     cycle.end(&mut ports);
@@ -3420,7 +3614,8 @@ impl Cycle {
         loop {
             match self.begin(ports)? {
                 Begin::Step(tick) => {
-                    let ctx = Ctx { tick, period, stop: Cell::new(false), trace: self.trace.as_ref() };
+                    let ctx =
+                        Ctx { tick, counts: self.counts(), period, stop: Cell::new(false), trace: self.trace.as_ref() };
                     let result = step(&ctx, ports);
                     let stop = ctx.stop.get();
                     self.end(ports);
@@ -3440,6 +3635,11 @@ impl Cycle {
         self.together = Some(together.clone());
     }
 
+    // Its cycles that ended late and those that never started.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (self.report.deadline_misses, self.report.skipped)
+    }
+
     // What these cycles are called in what is said about them.
     pub(crate) fn label(&self) -> &str {
         &self.label
@@ -3449,6 +3649,17 @@ impl Cycle {
     pub(crate) fn domain(&self) -> Option<&crom_core::domain::Domain> {
         self.audit.as_ref()
     }
+}
+
+// Whether a stage of `period` in a sequence of `sequence` can run at most every `gap`.
+fn check_gap(gap: Duration, period: Duration, sequence: Duration) -> Result<(), String> {
+    if gap > period {
+        return Err(format!("at_most is less often than its own rate ({gap:?} against {period:?})"));
+    }
+    if gap < sequence {
+        return Err(format!("at_most is more often than its sequence ({gap:?} against {sequence:?})"));
+    }
+    Ok(())
 }
 
 // What cannot work with the triggers of a sequence is said before anything runs (D-144).
@@ -3483,15 +3694,14 @@ fn check_triggers(
             if cycle.on.is_empty() {
                 return wrong(name, "at_most without a trigger to run on".to_string());
             }
-            if gap > cycle.schedule.period {
-                return wrong(
-                    name,
-                    format!("at_most is less often than its own rate ({gap:?} against {:?})", cycle.schedule.period),
-                );
+            // One of the two asked with a function: judged when they are, once both are known.
+            if cycle.rates.is_none() {
+                if let Err(reason) = check_gap(gap, cycle.schedule.period, period) {
+                    return wrong(name, reason);
+                }
             }
-            if gap < period {
-                return wrong(name, format!("at_most is more often than its sequence ({gap:?} against {period:?})"));
-            }
+        } else if cycle.on.is_empty() && cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some()) {
+            return wrong(name, "at_most without a trigger to run on".to_string());
         }
         raised_so_far.extend(cycle.raises.iter());
     }

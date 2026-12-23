@@ -305,7 +305,8 @@ impl<'a> Loop<'a> {
     {
         self.adopt(&mut ports)?;
         let stage = crate::run::StageOf::new(cycle, ports, on_event);
-        let make: MakeSendStage<'a> = Box::new(move |_, _| Ok(Box::new(stage) as Box<dyn Stage + Send + 'a>));
+        let make: MakeSendStage<'a> =
+            Box::new(move |_: Schedule, _: &mut StageSetup| Ok(Box::new(stage) as Box<dyn Stage + Send + 'a>));
         self.stages.push((name.to_string(), StageSetup::default(), make));
         Ok(())
     }

@@ -2230,6 +2230,13 @@ public:
   /// How long after its scheduled time this cycle started.
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
 
+  /// How many cycles ended after their deadline since the run started, before this one: of
+  /// the loop or sequence, for the step of one of its stages.
+  std::uint64_t deadline_misses() const {return tick_.deadline_misses;}
+  /// How many cycles never started because the ones before took too long, since the run
+  /// started: of the loop or sequence, for the step of one of its stages.
+  std::uint64_t skipped() const {return tick_.skipped;}
+
   /// Makes this cycle the last one.
   void stop()
   {
@@ -3216,7 +3223,8 @@ public:
   /// as the code of this component and that of its followers, as its main cycles would
   /// (see follow()): for programs without cycles, and for tests. Whether it was made: not
   /// if it does not start from the state the group is in, nor if it is refused going up.
-  /// An error if this component follows another, or while cycles of its group exist.
+  /// An error if this component follows another, or while cycles of its group exist, but
+  /// inside when_quiet().
   template<typename OnTransition>
   bool transition(Transition transition, OnTransition && on_transition)
   {
@@ -3238,6 +3246,44 @@ public:
       crom_component_transition(
         handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made));
     return made;
+  }
+
+  /// Leaves `work` to be done between cycles, with no step in progress in any cycle of the
+  /// component or of its group (D-147). Never waits: it can be asked in a step. The thread
+  /// that drives the life cycle does it a moment later, in the order it was asked.
+  ///
+  /// Inside, transition() makes the transitions of the group and parameters can be set, so
+  /// a program configures itself again without ending its run. What is asked from outside
+  /// meanwhile (`crom lifecycle set`) waits for it, and nothing is lost. An exception of
+  /// `work` ends the run, which says it. Work still waiting when the run ends is dropped.
+  ///
+  ///     component.when_quiet([&] {
+  ///       component.transition(crom::Transition::Deactivate);
+  ///       max_speed.set(0.5);
+  ///       component.transition(crom::Transition::Activate);
+  ///     });
+  void when_quiet(std::function<void()> work)
+  {
+    auto kept = std::make_unique<std::function<void()>>(std::move(work));
+    if (!*kept) {
+      throw Error(Status::Argument, "work with no code");
+    }
+    detail::check(
+      crom_component_when_quiet(
+        handle_.get(),
+        [](void * context) noexcept -> crom_status_t {
+          try {
+            (*static_cast<std::function<void()> *>(context))();
+            return CROM_OK;
+          } catch (...) {
+            detail::fail_transition();
+            return CROM_ERR_INTERNAL;
+          }
+        },
+        [](void * context) noexcept {delete static_cast<std::function<void()> *>(context);},
+        kept.get()));
+    // It is the core's now: it frees it when it is done, or dropped.
+    kept.release();
   }
 
   /// Name of the component, as it is once its arguments are applied.
@@ -3903,10 +3949,26 @@ public:
     /// It cannot be more often than the sequence: run() says so.
     Stage & hz(double hz) {return every(Schedule::hz(hz).period());}
 
+    /// Like hz(), with a rate that is asked each time the component becomes active: one
+    /// that is part of its configuration, and changes when it is configured again without
+    /// ending the run (D-147, Component::when_quiet()). It is called with no transition in
+    /// progress and before the first step of that activation; one that cannot be ends the
+    /// run. In between it costs nothing.
+    ///
+    ///     loop.add(planner, step).hz([&] {return planner.frequency();});
+    template<typename Rate, typename = std::enable_if_t<std::is_invocable_r_v<double, Rate &>>>
+    Stage & hz(Rate && rate)
+    {
+      rate_ = std::forward<Rate>(rate);
+      period_.reset();
+      return *this;
+    }
+
     /// Like hz(), by the time between two of its cycles.
     Stage & every(std::chrono::nanoseconds period)
     {
       period_ = Schedule::every(period).period();
+      rate_ = nullptr;
       return *this;
     }
 
@@ -3952,6 +4014,16 @@ public:
     Stage & at_most(double hz)
     {
       at_most_ = Schedule::hz(hz).period();
+      at_most_rate_ = nullptr;
+      return *this;
+    }
+
+    /// Like at_most(), asked each time the component becomes active, as hz() is.
+    template<typename Rate, typename = std::enable_if_t<std::is_invocable_r_v<double, Rate &>>>
+    Stage & at_most(Rate && rate)
+    {
+      at_most_rate_ = std::forward<Rate>(rate);
+      at_most_.reset();
       return *this;
     }
 
@@ -3960,6 +4032,8 @@ private:
     std::vector<Trigger> raises_;
     std::vector<Trigger> on_;
     std::optional<std::chrono::nanoseconds> at_most_;
+    std::function<double()> rate_;
+    std::function<double()> at_most_rate_;
     crom_component_t * component_{nullptr};
     std::vector<crom_in_t *> inputs_;
     std::vector<crom_port_t> ports_;
@@ -4083,6 +4157,31 @@ struct StageCode
   Runner * runner{nullptr};
   std::function<void(Cycle &)> step;
   std::function<bool(Transition)> on_transition;
+  std::function<double()> rate;
+  std::function<double()> at_most_rate;
+
+  static double rate_fn(void * user) noexcept
+  {
+    auto * code = static_cast<StageCode *>(user);
+    return code->ask(code->rate);
+  }
+
+  static double at_most_rate_fn(void * user) noexcept
+  {
+    auto * code = static_cast<StageCode *>(user);
+    return code->ask(code->at_most_rate);
+  }
+
+  // What throws is no rate: the run ends, and the exception leaves run().
+  double ask(const std::function<double()> & asked) noexcept
+  {
+    try {
+      return asked();
+    } catch (...) {
+      runner->keep(std::current_exception());
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+  }
 
   static crom_status_t step_fn(void * user, crom_step_t * step, const crom_tick_t * tick) noexcept
   {
@@ -4164,6 +4263,8 @@ inline crom_loop_t * Sequence::make_loop(
     code.runner = &runner;
     code.step = stage.step_;
     code.on_transition = stage.on_transition_;
+    code.rate = stage.rate_;
+    code.at_most_rate = stage.at_most_rate_;
     crom_stage_t c = CROM_STAGE_INIT;
     c.component = stage.component_;
     c.cycle = stage.cycle_ ? stage.cycle_->c_str() : nullptr;
@@ -4182,6 +4283,8 @@ inline crom_loop_t * Sequence::make_loop(
     c.on = on.data();
     c.on_count = on.size();
     c.at_most_every_ns = stage.at_most_ ? stage.at_most_->count() : 0;
+    c.rate = stage.rate_ ? &detail::StageCode::rate_fn : nullptr;
+    c.at_most_rate = stage.at_most_rate_ ? &detail::StageCode::at_most_rate_fn : nullptr;
     detail::check(crom_loop_add(looped.get(), &c));
   }
   return looped.release();

@@ -2906,6 +2906,120 @@ TEST(Triggers, what_cannot_work_is_said_before_anything_runs)
   EXPECT_THROW(sequence.add(a, [](crom::Cycle &) {}).at_most(0.0), crom::Error);
 }
 
+TEST(Quiet, a_component_configures_itself_again_with_new_rates_and_its_loops_go_on)
+{
+  Domain domain;
+  auto system = domain.component("system");
+  auto planner = domain.component("planner");
+  std::vector<crom::Transition> planned;
+  planner.follow(system, [&](crom::Transition t) {planned.push_back(t); return true;});
+  auto rate = system.param("rate", 20.0);
+  std::atomic<int> asked{0}, slow{0}, fast{0};
+  std::atomic<bool> changed{false};
+  crom::Loop rt("rt", every(2ms));
+  rt.add(
+    system, [&](crom::Cycle & cycle) {
+      if (cycle.number() == 100) {
+        system.when_quiet(
+          [&] {
+            EXPECT_TRUE(system.transition(crom::Transition::Deactivate));
+            EXPECT_TRUE(system.transition(crom::Transition::Cleanup));
+            rate.set(100.0);
+            EXPECT_TRUE(system.transition(crom::Transition::Configure));
+            EXPECT_TRUE(system.transition(crom::Transition::Activate));
+            changed = true;
+          });
+      }
+      if (cycle.number() == 200) {cycle.stop();}
+    }).cycle("rt");
+  rt.add(planner, [&](crom::Cycle &) {++(changed ? fast : slow);})
+  .hz([&] {++asked; return rate.get();});
+  crom::run(system, {}, {&rt});
+  // 200 ms at 20 Hz, and 200 ms at 100 Hz; asked once each time it was active.
+  EXPECT_GE(slow, 3);
+  EXPECT_LE(slow, 6);
+  EXPECT_GE(fast, 14);
+  EXPECT_LE(fast, 22);
+  EXPECT_EQ(asked, 2);
+  using T = crom::Transition;
+  ASSERT_GE(planned.size(), 4u);
+  const std::vector<T> wanted{T::Deactivate, T::Cleanup, T::Configure, T::Activate};
+  EXPECT_NE(std::search(planned.begin(), planned.end(), wanted.begin(), wanted.end()), planned.end());
+  EXPECT_EQ(status_of([&] {system.when_quiet(nullptr);}), crom::Status::Argument);
+}
+
+TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto kept = std::make_shared<int>(0);
+  crom::Loop rt("rt", every(2ms));
+  rt.add(
+    node, [&, times = 0](crom::Cycle &) mutable {
+      if (++times == 3) {
+        node.when_quiet([] {throw std::runtime_error("the device is gone");});
+        node.when_quiet([kept] {++*kept;});
+      }
+    }).cycle("rt");
+  try {
+    crom::run(node, {}, {&rt});
+    FAIL() << "the run did not end";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("the device is gone"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(*kept, 0);
+  rt = crom::Loop("rt", every(2ms));
+  EXPECT_EQ(kept.use_count(), 1) << "work nobody did was not freed";
+}
+
+TEST(Quiet, a_step_sees_what_its_loop_counts_so_far)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  std::vector<std::uint64_t> late, lost;
+  crom::Sequence sequence;
+  sequence.add(
+    a, [&](crom::Cycle & cycle) {
+      late.push_back(cycle.deadline_misses());
+      lost.push_back(cycle.skipped());
+      if (cycle.number() == 2) {std::this_thread::sleep_for(65ms);}
+    });
+  sequence.run(every(20ms).max_cycles(4));
+  EXPECT_EQ(late, (std::vector<std::uint64_t>{0, 0, 1, 1}));
+  EXPECT_EQ(lost[1], 0u);
+  EXPECT_GE(lost[2], 2u);
+}
+
+TEST(Quiet, a_rate_that_throws_or_cannot_be_ends_the_run)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  crom::Sequence throwing;
+  throwing.add(a, [](crom::Cycle &) {}).hz([]() -> double {throw std::runtime_error("no plugin");});
+  EXPECT_THROW(throwing.run(every(2ms).max_cycles(10)), std::runtime_error);
+  auto b = domain.component("b");
+  crom::Sequence wrong;
+  int steps = 0;
+  wrong.add(b, [&](crom::Cycle &) {++steps;}).hz([] {return 0.0;});
+  EXPECT_EQ(status_of([&] {wrong.run(every(2ms).max_cycles(10));}), crom::Status::Argument);
+  EXPECT_EQ(steps, 0);
+}
+
+TEST(Quiet, the_most_often_can_be_asked_too)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  int ran = 0;
+  crom::Sequence sequence;
+  auto news = sequence.trigger("news");
+  sequence.add(a, [&](crom::Cycle &) {news.raise();}).raises(news);
+  sequence.add(b, [&](crom::Cycle &) {++ran;}).hz(0.01).on(news).at_most([] {return 50.0;});
+  sequence.run(every(2ms).max_cycles(100));
+  EXPECT_GE(ran, 9);
+  EXPECT_LE(ran, 11);
+}
+
 TEST(Triggers, a_loop_of_a_run_has_them_and_a_sequence_can_run_again)
 {
   Domain domain;

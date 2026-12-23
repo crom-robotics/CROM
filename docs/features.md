@@ -687,6 +687,13 @@ transitions: going up the leader goes first and the others in their order, all o
 going down, in reverse order, once no step of the group is in progress, and whoever refuses
 the group goes down. In every language.
 
+A program configures itself again without ending its run: it asks for work to be done with no
+step of the group in progress (`when_quiet`), and in it goes down, changes its parameters and
+comes up, while its loops and threads stay as they were. A rate that is part of the
+configuration is given as a function and asked again each time the component becomes active.
+What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++ and Python (the
+example `reconfigure`).
+
 A component can have a fast loop and a slow one: other cycles besides its main ones, each
 with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
 follow the one life cycle of the component.

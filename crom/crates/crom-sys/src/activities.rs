@@ -62,6 +62,8 @@ pub struct crom_step_t {
 /// The code of a step: `CROM_OK`, or a status that ends the run with an error.
 pub type crom_step_fn =
     unsafe extern "C" fn(user: *mut c_void, step: *mut crom_step_t, tick: *const crom_tick_t) -> crom_status_t;
+/// A rate in cycles per second, asked each time the component becomes active (1.4, D-147).
+pub type crom_rate_fn = unsafe extern "C" fn(user: *mut c_void) -> f64;
 /// The code of a transition: whether it accepts it (a `crom_transition_t`).
 pub type crom_transition_fn = unsafe extern "C" fn(user: *mut c_void, transition: i32) -> bool;
 
@@ -101,6 +103,11 @@ pub struct crom_stage_t {
     pub on_count: usize,
     /// The least time between two of its cycles, with triggers (1.2); 0: none.
     pub at_most_every_ns: i64,
+    /// Its rate, asked with `user` (1.4), instead of `period_ns`; NULL: none.
+    pub rate: Option<crom_rate_fn>,
+    /// The most often it runs, asked with `user` (1.4), instead of `at_most_every_ns`; NULL:
+    /// none.
+    pub at_most_rate: Option<crom_rate_fn>,
 }
 
 /// A loop: components one after the other, in a thread of its own.
@@ -189,6 +196,8 @@ impl Code {
             late_ns: crom::Duration::from(ctx.late()).nanoseconds(),
             time_reset: i32::from(ctx.time_reset()),
             mode_changed: i32::from(ctx.mode_changed()),
+            deadline_misses: ctx.deadline_misses(),
+            skipped: ctx.skipped(),
         };
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };
         // SAFETY: the caller's code, given what it asked for; `step` lives for the call.
@@ -211,6 +220,28 @@ impl Code {
                 _ => Ok(()),
             },
         }
+    }
+}
+
+// A rate asked with the code of the caller.
+struct AskedRate {
+    code: crom_rate_fn,
+    user: *mut c_void,
+}
+
+// SAFETY: as the code of a stage (`Code`): the caller lets it be called from the thread of
+// the loop (the header says so).
+unsafe impl Send for AskedRate {}
+
+impl AskedRate {
+    fn rate(code: Option<crom_rate_fn>, user: *mut c_void) -> Option<crom::RateFn> {
+        let asked = AskedRate { code: code?, user };
+        Some(crom::RateFn::new(move || asked.ask()))
+    }
+
+    fn ask(&self) -> f64 {
+        // SAFETY: the caller's code, given what it asked for.
+        unsafe { (self.code)(self.user) }
     }
 }
 
@@ -265,6 +296,8 @@ pub(crate) fn stage_base() -> crom_stage_t {
         on: std::ptr::null(),
         on_count: 0,
         at_most_every_ns: 0,
+        rate: None,
+        at_most_rate: None,
     }
 }
 
@@ -379,6 +412,12 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
         if let Some(gap) = duration_of(given.at_most_every_ns, "stage: at most every")? {
             cycle.at_most_every(gap);
         }
+        if (given.rate.is_some() && given.period_ns != 0)
+            || (given.at_most_rate.is_some() && given.at_most_every_ns != 0)
+        {
+            return Err(argument("stage: a rate given twice, as a time and as a function"));
+        }
+        cycle.rates_from(AskedRate::rate(given.rate, given.user), AskedRate::rate(given.at_most_rate, given.user));
         let code = Code { step, transition: given.transition, user: given.user };
         let named = label.clone();
         inner.add_cycle(&label, cycle, RawPorts { list, tfs }, move |event, _: &mut RawPorts| {

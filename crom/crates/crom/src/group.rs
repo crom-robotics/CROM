@@ -51,6 +51,11 @@ pub(crate) struct Life {
     // The first code for a transition that failed, and why: the run of whoever drives the
     // group ends with it (`take_failure`).
     failure: Mutex<Option<String>>,
+    // How many times the group became active: the rates a stage asks for are asked again.
+    activations: AtomicU64,
+    // Work to do with no step of the group in progress (D-147), and whether there is any.
+    work: Mutex<std::collections::VecDeque<QuietWork>>,
+    has_work: std::sync::atomic::AtomicBool,
     next_id: AtomicU64,
     teller: crate::report::Teller,
 }
@@ -59,6 +64,22 @@ impl std::fmt::Debug for Life {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Life").field("state", &self.state()).field("members", &self.members().len()).finish()
     }
+}
+
+/// A transition that was made: from which state and to which.
+pub(crate) type Made = (Transition, State, State);
+
+/// Work to do with no step of a group in progress (D-147).
+pub(crate) type QuietWork = Box<dyn FnOnce() -> Result<(), crate::Error> + Send>;
+
+// The work of a group in progress in a thread, and the transitions it made.
+struct Quiet {
+    life: usize,
+    made: Vec<Made>,
+}
+
+thread_local! {
+    static QUIET: std::cell::RefCell<Option<Quiet>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Whether a step may start ([`Life::enter_step`]).
@@ -196,6 +217,9 @@ impl Life {
             followers: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
+            activations: AtomicU64::new(0),
+            work: Mutex::new(std::collections::VecDeque::new()),
+            has_work: std::sync::atomic::AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         }
     }
@@ -238,7 +262,76 @@ impl Life {
     }
 
     pub(crate) fn store(&self, state: State) {
+        if state == State::Active {
+            self.activations.fetch_add(1, Ordering::SeqCst);
+        }
         self.state.store(state as u64, Ordering::SeqCst);
+    }
+
+    pub(crate) fn activations(&self) -> u64 {
+        self.activations.load(Ordering::SeqCst)
+    }
+
+    /// Leaves work for whoever drives the group, to be done between steps. Never waits for it.
+    pub(crate) fn when_quiet(&self, work: QuietWork) {
+        let mut waiting = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.push_back(work);
+        self.has_work.store(true, Ordering::SeqCst);
+    }
+
+    /// The next work to do, if any: one atomic load when there is none.
+    pub(crate) fn take_work(&self) -> Option<QuietWork> {
+        if !self.has_work.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut waiting = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        let next = waiting.pop_front();
+        self.has_work.store(!waiting.is_empty(), Ordering::SeqCst);
+        next
+    }
+
+    /// Nobody drives the group any more: what was left to do is not kept for another run.
+    pub(crate) fn drop_work(&self) {
+        let left = std::mem::take(&mut *self.work.lock().unwrap_or_else(|e| e.into_inner()));
+        self.has_work.store(false, Ordering::SeqCst);
+        // Dropped without the lock: it is code of the program.
+        drop(left);
+    }
+
+    // What tells this group from another one in the marks of a thread.
+    fn mark(&self) -> usize {
+        std::ptr::addr_of!(*self) as usize
+    }
+
+    /// Whether this thread is doing work of this group with no step in progress.
+    pub(crate) fn in_quiet_work(&self) -> bool {
+        QUIET.with(|quiet| quiet.borrow().as_ref().is_some_and(|q| q.life == self.mark()))
+    }
+
+    /// Does `work`, with the steps of the group already held out by the caller: how it went,
+    /// and the transitions it made, for whoever drives the group to tell them.
+    pub(crate) fn do_work(&self, work: QuietWork) -> (Result<(), String>, Vec<Made>) {
+        QUIET.with(|quiet| *quiet.borrow_mut() = Some(Quiet { life: self.mark(), made: Vec::new() }));
+        // What another call left unsaid is not this one's.
+        let _ = take_failed();
+        let done = catch_unwind(AssertUnwindSafe(work));
+        // Said with `fail_transition` (the exception of another language), or as an error.
+        let result = match (done, take_failed()) {
+            (Err(panic), _) => Err(panic_text(panic.as_ref())),
+            (_, Some(reason)) => Err(reason),
+            (Ok(done), None) => done.map_err(|e| e.to_string()),
+        };
+        let made = QUIET.with(|quiet| quiet.borrow_mut().take()).map(|quiet| quiet.made).unwrap_or_default();
+        (result, made)
+    }
+
+    // A transition made by the work in progress in this thread, if there is one.
+    fn made_in_work(&self, transition: Transition, before: State, after: State) {
+        QUIET.with(|quiet| {
+            if let Some(quiet) = quiet.borrow_mut().as_mut().filter(|q| q.life == self.mark()) {
+                quiet.made.push((transition, before, after));
+            }
+        });
     }
 
     /// Whether the group has followers with code for its transitions.
@@ -414,7 +507,8 @@ pub(crate) fn transition(
     transition: Transition,
     leader: &mut dyn FnMut(Transition) -> bool,
 ) -> bool {
-    let Some(target) = transition.from(life.state()) else { return false };
+    let before = life.state();
+    let Some(target) = transition.from(before) else { return false };
     let mut lead = |t: Transition| match outcome(|| leader(t)) {
         Ok(accepted) => accepted,
         Err(reason) => {
@@ -428,6 +522,7 @@ pub(crate) fn transition(
             life.report(name, &format!("refused to {}; the group made it all the same", transition.name()));
         }
         life.store(target);
+        life.made_in_work(transition, before, target);
         return true;
     }
     if !lead(transition) {
@@ -441,5 +536,6 @@ pub(crate) fn transition(
         return false;
     }
     life.store(target);
+    life.made_in_work(transition, before, target);
     true
 }

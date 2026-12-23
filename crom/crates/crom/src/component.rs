@@ -294,7 +294,7 @@ impl Transitions {
         if self.follows {
             return Err(wrong("it follows another component: its life cycle is the leader's to change"));
         }
-        if self.life.has_cycles() {
+        if self.life.has_cycles() && !self.life.in_quiet_work() {
             return Err(wrong("cycles of its group exist: the transitions are asked of them"));
         }
         let made = group::transition(&self.life, &self.name, transition, &mut on_transition);
@@ -542,6 +542,18 @@ impl<S: Source> Component<S> {
         F: FnMut(crate::Transition) -> Result<(), Error>,
     {
         self.transitions()?.make(transition, |t| group::answer(on_transition(t)))
+    }
+
+    /// Leaves `work` to be done between cycles, with no step in progress in any cycle of the
+    /// component or of its group (D-147). Never waits: it can be asked in a step. The thread
+    /// that drives the life cycle does it a moment later, in the order it was asked.
+    ///
+    /// Inside, the transitions of the group can be made ([`Component::transition_with`]) and
+    /// parameters set, so a program can configure itself again without ending its run. What
+    /// is asked from outside meanwhile waits for it, as it waits for a transition. An error
+    /// or a panic of `work` ends the run. Work still waiting when the run ends is dropped.
+    pub fn when_quiet(&self, work: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+        self.life.when_quiet(Box::new(work));
     }
 
     /// What [`Component::transition_with`] needs, apart from the component: for bindings

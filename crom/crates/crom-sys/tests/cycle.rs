@@ -145,6 +145,8 @@ fn begin(cycle: *mut crom_cycle_t, inputs: &[*mut crom_in_t]) -> crom_tick_t {
         late_ns: -1,
         time_reset: -1,
         mode_changed: -1,
+        deadline_misses: 1,
+        skipped: 1,
     };
     let status = unsafe { crom_cycle_begin(cycle, inputs.as_ptr(), inputs.len(), &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
@@ -451,6 +453,8 @@ fn misuse_is_an_error_and_changes_nothing() {
         late_ns: 7,
         time_reset: 7,
         mode_changed: 7,
+        deadline_misses: 7,
+        skipped: 7,
     };
     let mut tick = untouched;
 
@@ -564,6 +568,8 @@ fn real_time_when_asked_for() {
             late_ns: 7,
             time_reset: 7,
             mode_changed: 7,
+            deadline_misses: 7,
+            skipped: 7,
         };
         assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_ERR_IO, "{}", last_error());
         assert!(tick.kind == 7 && !last_error().is_empty());
@@ -632,6 +638,8 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
             late_ns: 0,
             time_reset: 0,
             mode_changed: 0,
+            deadline_misses: 0,
+            skipped: 0,
         };
         // First stage: publishes the number of the cycle.
         assert_eq!(
@@ -662,6 +670,8 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
         late_ns: 7,
         time_reset: 7,
         mode_changed: 7,
+        deadline_misses: 7,
+        skipped: 7,
     };
     let calls = unsafe {
         [
@@ -695,6 +705,8 @@ fn begin_within(cycle: *mut crom_cycle_t, whole: *mut crom_cycle_t) -> crom_tick
         late_ns: -1,
         time_reset: -1,
         mode_changed: -1,
+        deadline_misses: 1,
+        skipped: 1,
     };
     let status = unsafe { crom_cycle_begin_within(cycle, whole, null(), 0, &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
@@ -716,6 +728,8 @@ fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
         late_ns: 0,
         time_reset: 0,
         mode_changed: 0,
+        deadline_misses: 0,
+        skipped: 0,
     };
     let whole = create(null_mut(), schedule(1, 0));
     assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
@@ -846,6 +860,8 @@ fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
             late_ns: 7,
             time_reset: 7,
             mode_changed: 7,
+            deadline_misses: 7,
+            skipped: 7,
         };
         let status = unsafe { crom_cycle_begin_within(hurried, whole, null(), 0, &mut none) };
         assert_eq!(status, CROM_ERR_ARGUMENT);

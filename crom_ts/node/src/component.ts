@@ -82,6 +82,8 @@ const Tick = koffi.struct('crom_tick_t', {
   late_ns: 'int64_t',
   time_reset: 'int32_t',
   mode_changed: 'int32_t',
+  deadline_misses: 'uint64_t',
+  skipped: 'uint64_t',
 });
 const Report = koffi.struct('crom_run_report_t', {
   size: 'size_t',
@@ -828,6 +830,9 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
         for (const i of given) i.stepping--;
       }
     }
+  } catch (e) {
+    // What ends the run without being of its step (an error of the library): never silent.
+    thrown = thrown ?? e;
   } finally {
     owner.runs--;
     for (const i of given) i.runs--;

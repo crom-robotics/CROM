@@ -2194,6 +2194,103 @@ def test_a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it(domain
     assert status_of(news.raise_) == crom.Status.ARGUMENT
 
 
+def test_a_component_configures_itself_again_and_its_loops_go_on(domain):
+    system, planner = domain.component('system'), domain.component('planner')
+    planned = []
+    planner.follow_with(system, planned.append)
+    rate = system.param('rate', 20.0)
+    asked, slow, fast, changed = [], [], [], []
+
+    def again():
+        for name in ('deactivate', 'cleanup'):
+            assert system.transition(name)
+        rate.set(100.0)
+        for name in ('configure', 'activate'):
+            assert system.transition(name)
+        changed.append(True)
+
+    def lead(cycle):
+        if cycle.number == 100:
+            system.when_quiet(again)
+        if cycle.number == 200:
+            cycle.stop()
+
+    def ask():
+        asked.append(rate.get())
+        return asked[-1]
+
+    rt = crom.Loop('rt', period=0.002)
+    rt.add(system, lead, cycle='rt')
+    rt.add(planner, lambda cycle: (fast if changed else slow).append(cycle.number), hz=ask)
+    crom.run(system, loops=[rt])
+    assert asked == [20.0, 100.0]
+    assert 3 <= len(slow) <= 6 and 14 <= len(fast) <= 22, (slow, fast)
+    at = planned.index('deactivate')
+    assert planned[at:at + 4] == ['deactivate', 'cleanup', 'configure', 'activate']
+    assert status_of(system.when_quiet, 7) == crom.Status.ARGUMENT
+
+
+def test_work_that_raises_ends_the_run_and_what_is_left_is_let_go(domain):
+    node = domain.component('node')
+    done = []
+
+    def gone():
+        raise RuntimeError('the device is gone')
+
+    def step(cycle):
+        if cycle.number == 3:
+            node.when_quiet(gone)
+            node.when_quiet(lambda: done.append(True))
+
+    rt = crom.Loop('rt', period=0.002)
+    rt.add(node, step, cycle='rt')
+    with pytest.raises(crom.Error, match='the device is gone'):
+        crom.run(node, loops=[rt])
+    assert not done
+    assert not crom._work_left
+
+
+def test_a_step_sees_what_its_loop_counts_so_far(domain):
+    a = domain.component('a')
+    seen = []
+
+    def step(cycle):
+        seen.append((cycle.deadline_misses, cycle.skipped))
+        if cycle.number == 2:
+            time.sleep(0.13)
+
+    sequence = crom.Sequence()
+    sequence.add(a, step)
+    sequence.run(period=0.04, max_cycles=4, handle_signals=False)
+    assert seen[:2] == [(0, 0), (0, 0)]
+    assert seen[2][0] == 1 and seen[2][1] >= 2, seen
+
+
+def test_a_rate_that_raises_or_cannot_be_ends_the_run(domain):
+    a, b, c, d = (domain.component(n) for n in 'abcd')
+
+    def no_plugin():
+        raise RuntimeError('no plugin')
+
+    sequence = crom.Sequence()
+    sequence.add(a, lambda cycle: None, hz=no_plugin)
+    with pytest.raises(RuntimeError, match='no plugin'):
+        sequence.run(period=0.002, max_cycles=10, handle_signals=False)
+    ran = []
+    sequence = crom.Sequence()
+    sequence.add(b, ran.append, hz=lambda: 0.0)
+    with pytest.raises(crom.Error, match='0 is not a rate for a stage'):
+        sequence.run(period=0.002, max_cycles=10, handle_signals=False)
+    assert not ran
+    # And the most often it runs.
+    sequence = crom.Sequence()
+    news = sequence.trigger('news')
+    sequence.add(c, lambda cycle: news.raise_(), raises=[news])
+    sequence.add(d, ran.append, hz=0.01, on=[news], at_most=lambda: 50.0)
+    sequence.run(period=0.002, max_cycles=100, handle_signals=False)
+    assert 9 <= len(ran) <= 11
+
+
 def test_triggers_that_cannot_work_are_refused(domain):
     a, b = domain.component('a'), domain.component('b')
 

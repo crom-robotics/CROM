@@ -386,6 +386,27 @@ stage runs: a trigger that comes sooner waits for the first cycle that is not. W
 work is refused when the stage is added or when the loop runs. In `crom trace`, a cycle run
 for a trigger is marked `triggered` and a trigger that waited `deferred`.
 
+A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work
+to be done a moment later by the thread that drives the life cycle, with no step in progress
+in any cycle of the component or of its group, and never waits: it can be asked in a step.
+Inside, the transitions of the group are made by hand and parameters set; what is asked from
+outside meanwhile (`crom lifecycle set`) waits for it, and nothing is lost. An error of the
+work ends the run. A rate that is part of the configuration is given as a function:
+`hz=f` and `at_most=f` are asked each time the component becomes active, before its first
+step, and one that cannot be ends the run. The rate of a loop itself does not change while it
+runs. A step sees what its loop has counted so far in `cycle.deadline_misses` and `cycle.skipped`.
+
+```python
+rt.add(planner, plan, hz=planner_rate.get)
+
+def configure_again():
+    robot.transition('deactivate')
+    planner_rate.set(20.0)
+    robot.transition('activate')
+
+robot.when_quiet(configure_again)
+```
+
 ### Activities and loops: threads CROM makes
 
 ```python

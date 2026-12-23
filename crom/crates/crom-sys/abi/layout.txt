@@ -1,4 +1,4 @@
-abi 1.3
+abi 1.4
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
@@ -83,7 +83,7 @@ crom_schedule_t.on_stuck 88 4
 crom_schedule_t.on_daemon_lost 92 4
 crom_schedule_t.daemon_lost_after_ns 96 8
 crom_schedule_t.on_alloc 104 4
-crom_tick_t 48 8
+crom_tick_t 64 8
 crom_tick_t.size 0 8
 crom_tick_t.kind 8 4
 crom_tick_t.stop 12 4
@@ -92,6 +92,8 @@ crom_tick_t.now_ns 24 8
 crom_tick_t.late_ns 32 8
 crom_tick_t.time_reset 40 4
 crom_tick_t.mode_changed 44 4
+crom_tick_t.deadline_misses 48 8
+crom_tick_t.skipped 56 8
 crom_run_report_t 88 8
 crom_run_report_t.size 0 8
 crom_run_report_t.stop 8 4
@@ -163,7 +165,7 @@ crom_topic_view_t.lag 48 8
 crom_port_t 16 8
 crom_port_t.kind 0 4
 crom_port_t.handle 8 8
-crom_stage_t 128 8
+crom_stage_t 144 8
 crom_stage_t.size 0 8
 crom_stage_t.component 8 8
 crom_stage_t.cycle 16 8
@@ -180,6 +182,8 @@ crom_stage_t.raises_count 96 8
 crom_stage_t.on 104 8
 crom_stage_t.on_count 112 8
 crom_stage_t.at_most_every_ns 120 8
+crom_stage_t.rate 128 8
+crom_stage_t.at_most_rate 136 8
 crom_guarded_stats_t 48 8
 crom_guarded_stats_t.size 0 8
 crom_guarded_stats_t.uses 8 8

@@ -274,6 +274,15 @@ pub(crate) fn triggers(index: Option<usize>, raises: Vec<String>, on: Vec<String
     }
 }
 
+/// The rate that the cycle `index`, a stage, asked for with a function (D-147).
+pub(crate) fn rate(index: Option<usize>, period: Duration) {
+    let Some(index) = index else { return };
+    let mut r = registry();
+    if let Some(c) = r.cycles.get_mut(index) {
+        c.schedule = c.schedule.rated(period);
+    }
+}
+
 /// The freshness contract of the input of `node` on `topic`.
 pub(crate) fn max_age(node: &str, topic: &str, max_age: Option<Duration>) {
     let mut r = registry();

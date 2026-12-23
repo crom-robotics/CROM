@@ -450,3 +450,15 @@ test('a group: a follower lives where the main run of its leader takes it', asyn
   follower.close();
   leader.close();
 });
+
+test('a run makes every step it reports', async () => {
+  const component = new Component('ts_failing');
+  let steps = 0;
+  const report = await component.run({ hz: 200 }, (cycle) => {
+    steps++;
+    if (steps === 5) cycle.stop();
+  });
+  assert.equal(steps, 5);
+  assert.equal(report.steps, 5);
+  component.close();
+});

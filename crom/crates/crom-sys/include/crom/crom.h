@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 3u
+#define CROM_ABI_MINOR 4u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -262,6 +262,21 @@ crom_status_t crom_component_follow_with(
 crom_status_t crom_component_transition(
   crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
   void * context, bool * made);
+
+/* Work to do with no step in progress. A status other than CROM_OK ends the run, which says
+ * why with the text given to crom_transition_fail() before returning, if any. */
+typedef crom_status_t (*crom_quiet_fn)(void * context);
+typedef void (*crom_drop_fn)(void * context);
+
+/* (1.4) Leaves `work` to be done between cycles, with no step in progress in any cycle of
+ * the component or of its group (D-147). Never waits: it can be asked in a step. The thread
+ * that drives the life cycle does it a moment later, in the order it was asked. Inside,
+ * crom_component_transition() makes the transitions of the group and parameters can be set:
+ * a program configures itself again without ending its run. What is asked from outside
+ * meanwhile waits for it. `free_context` (null: none) is called once with `context`, when
+ * the work is over or the run ends without doing it; not if this gives an error. */
+crom_status_t crom_component_when_quiet(
+  crom_component_t * component, crom_quiet_fn work, crom_drop_fn free_context, void * context);
 
 /* Where a component is in its life: a crom_state_t. What its main cycles last made of it
  * (or those of the component it follows); unconfigured before they start. */
@@ -791,6 +806,12 @@ typedef struct crom_tick_t
    * computed for the mode before (a plan, a window of measures) is of another mode. Never
    * after a change that failed back to the same mode. 0 otherwise. */
   int32_t mode_changed;
+  /* (1.4) In a step the library calls (of an activity or a stage of a loop): cycles of its
+   * loop, or its own, that ended after their deadline since the run started, before this
+   * one; and those that never started because the ones before took too long. 0 in a cycle
+   * the caller drives with crom_cycle_begin(): its report says them. */
+  uint64_t deadline_misses;
+  uint64_t skipped;
 } crom_tick_t;
 
 /* What happened during the cycles so far. */
@@ -1504,6 +1525,8 @@ typedef struct crom_port_t
 typedef crom_status_t (*crom_step_fn)(void * user, crom_step_t * step, const crom_tick_t * tick);
 /* The code of a transition (a crom_transition_t): whether it accepts it. */
 typedef bool (*crom_transition_fn)(void * user, int32_t transition);
+/* (1.4) A rate, in cycles per second. */
+typedef double (*crom_rate_fn)(void * user);
 
 /* One component of a loop, or what an activity does. */
 typedef struct crom_stage_t
@@ -1541,6 +1564,12 @@ typedef struct crom_stage_t
    * for the first cycle that is not (1.2); 0: none. No longer than its period, no shorter
    * than the loop's. */
   int64_t at_most_every_ns;
+  /* (1.4) Its rate, instead of `period_ns`, and the most often it runs, instead of
+   * `at_most_every_ns`; NULL: none. Called with `user` each time the component becomes
+   * active, with no transition in progress and before its first step, in the thread of the
+   * loop (D-147): a rate that is part of the configuration. One that cannot be ends the run. */
+  crom_rate_fn rate;
+  crom_rate_fn at_most_rate;
 } crom_stage_t;
 
 /* A loop called `name` with the rate, deadline and real time of `schedule`. */

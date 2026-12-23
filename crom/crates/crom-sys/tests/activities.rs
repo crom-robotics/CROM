@@ -143,6 +143,8 @@ fn stage(book: &Book, ports: &[crom_port_t]) -> crom_stage_t {
         on: null(),
         on_count: 0,
         at_most_every_ns: 0,
+        rate: None,
+        at_most_rate: None,
     }
 }
 
@@ -487,11 +489,12 @@ fn triggers_from_c_refuse_what_is_not_valid() {
     let looped = make();
     let mut old = stage(&book, &[]);
     old.component = b;
-    old.size = std::mem::size_of::<crom_stage_t>() - 5 * std::mem::size_of::<usize>();
+    old.size = std::ptr::addr_of!(old.raises) as usize - std::ptr::addr_of!(old) as usize;
     // What follows is not read: whatever it holds.
     old.raises_count = usize::MAX;
     old.on_count = usize::MAX;
     old.at_most_every_ns = -7;
+    old.rate = Some(no_rate);
     assert_eq!(unsafe { crom_loop_add(looped, &old) }, CROM_OK, "{}", last_error());
     assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
     assert_eq!(book.steps.load(Ordering::SeqCst), 3);
@@ -989,5 +992,116 @@ fn the_reports_of_a_run_are_written_no_further_than_their_size() {
     unsafe {
         crom_activity_destroy(a);
         crom_component_destroy(component);
+    }
+}
+
+unsafe extern "C" fn rate_250(user: *mut c_void) -> f64 {
+    unsafe { &*(user as *const Book) }.order.lock().unwrap().push("asked".into());
+    250.0
+}
+
+unsafe extern "C" fn no_rate(_: *mut c_void) -> f64 {
+    f64::NAN
+}
+
+#[test]
+fn a_rate_is_asked_from_c_once_and_not_given_twice() {
+    for (rate, works) in [(rate_250 as crom_rate_fn, true), (no_rate as crom_rate_fn, false)] {
+        let dir = TestDir::new();
+        let (component, book) = (dir.component("asker"), Book::default());
+        let (name, mut looped) = (c("rt"), null_mut());
+        let mut schedule = every_ms(4);
+        schedule.max_cycles = 20;
+        assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.component = component;
+        given.rate = Some(rate);
+        given.period_ns = 8_000_000;
+        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("given twice"), "{}", last_error());
+        given.period_ns = 0;
+        given.at_most_rate = Some(rate);
+        given.at_most_every_ns = 8_000_000;
+        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_ERR_ARGUMENT);
+        (given.at_most_rate, given.at_most_every_ns) = (None, 0);
+        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_OK, "{}", last_error());
+        let status = unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) };
+        if works {
+            assert_eq!((status, book.steps.load(Ordering::SeqCst)), (CROM_OK, 20), "{}", last_error());
+            assert_eq!(book.order.lock().unwrap().len(), 1);
+        } else {
+            assert_ne!(status, CROM_OK);
+            assert!(last_error().contains("NaN is not a rate for a stage"), "{}", last_error());
+        }
+        unsafe {
+            crom_loop_destroy(looped);
+            crom_component_destroy(component);
+        }
+    }
+}
+
+// What a work of the test was given: whose it is, what it answers, and what became of it.
+struct Given {
+    component: *mut crom_component_t,
+    answer: crom_status_t,
+    done: AtomicU32,
+    freed: AtomicU32,
+}
+
+unsafe extern "C" fn down_and_up(context: *mut c_void) -> crom_status_t {
+    let given = unsafe { &*(context as *const Given) };
+    given.done.fetch_add(1, Ordering::SeqCst);
+    for transition in [CROM_TRANSITION_DEACTIVATE, CROM_TRANSITION_ACTIVATE] {
+        let mut made = false;
+        let status = unsafe { crom_component_transition(given.component, transition, None, null_mut(), &mut made) };
+        assert_eq!((status, made), (CROM_OK, true), "{}", last_error());
+    }
+    given.answer
+}
+
+unsafe extern "C" fn count_freed(context: *mut c_void) {
+    unsafe { &*(context as *const Given) }.freed.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn work_left_from_c_is_done_between_cycles_and_freed_once() {
+    for answer in [CROM_OK, CROM_ERR_INTERNAL] {
+        let dir = TestDir::new();
+        let component = dir.component("worker");
+        let given = Given { component, answer, done: AtomicU32::new(0), freed: AtomicU32::new(0) };
+        let context = &given as *const Given as *mut c_void;
+        let leave = |work, free| unsafe { crom_component_when_quiet(component, work, free, context) };
+        // Refused: what it was given is still the caller's.
+        assert_eq!(leave(None, Some(count_freed)), CROM_ERR_ARGUMENT);
+        let nobody = unsafe { crom_component_when_quiet(null_mut(), Some(down_and_up), Some(count_freed), context) };
+        assert_eq!((nobody, given.freed.load(Ordering::SeqCst)), (CROM_ERR_ARGUMENT, 0));
+        // Two: with the first failing, the second is never done, and freed all the same.
+        assert_eq!(leave(Some(down_and_up), Some(count_freed)), CROM_OK, "{}", last_error());
+        assert_eq!(leave(Some(down_and_up), Some(count_freed)), CROM_OK);
+        let book = Book::default();
+        let (name, mut looped) = (c("rt"), null_mut());
+        let mut schedule = every_ms(2);
+        schedule.max_cycles = 30;
+        let mut stage = stage(&book, &[]);
+        let cycle = c("rt");
+        (stage.component, stage.cycle) = (component, cycle.as_ptr());
+        let status = unsafe {
+            assert_eq!(crom_loop_create(name.as_ptr(), &schedule, &mut looped), CROM_OK);
+            assert_eq!(crom_loop_add(looped, &stage), CROM_OK, "{}", last_error());
+            crom_run(component, CROM_STATE_ACTIVE, None, null_mut(), null(), 0, &looped, 1, null_mut(), 0)
+        };
+        let done = given.done.load(Ordering::SeqCst);
+        if answer == CROM_OK {
+            assert_eq!((status, done), (CROM_OK, 2), "{}", last_error());
+        } else {
+            assert_ne!(status, CROM_OK);
+            assert!(last_error().contains("its work between cycles failed"), "{}", last_error());
+            assert_eq!(done, 1);
+        }
+        assert_eq!(given.freed.load(Ordering::SeqCst), 2);
+        unsafe {
+            crom_loop_destroy(looped);
+            crom_component_destroy(component);
+        }
     }
 }

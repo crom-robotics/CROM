@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 3;
+pub const ABI_MINOR: u32 = 4;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -576,11 +576,37 @@ sized! {
     plain activities::crom_stage_t [since 1.0 before raises] => activities::stage_base(),
     plain crom_param_options_t => param_options_base(),
     // What the library writes where its caller says, no further than its size.
-    written crom_tick_t => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
+    written crom_tick_t [since 1.0 before deadline_misses] => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
     written crom_run_report_t [since 1.0 before allocations] => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
     written crom_sample_info_t => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
     written activities::crom_guarded_stats_t [since 1.0 before hold_overruns] => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
     written observe::crom_topic_view_t => observe::crom_topic_view_t { size: std::mem::size_of::<observe::crom_topic_view_t>(), ..Default::default() },
+}
+
+#[cfg(test)]
+mod sizes_of_1_0 {
+    use super::sized::Sized;
+
+    // What a program built for 1.0 gives keeps being taken: these numbers never change. A
+    // struct that grows says where 1.0 ended (`[since 1.0 before ..]`), or this fails.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_struct_that_grows_still_takes_the_size_it_had() {
+        let sizes = [
+            ("crom_options_t", super::crom_options_t::since_1_0(), 48),
+            ("crom_schedule_t", super::crom_schedule_t::since_1_0(), 104),
+            ("crom_stage_t", super::activities::crom_stage_t::since_1_0(), 88),
+            ("crom_param_options_t", super::crom_param_options_t::since_1_0(), 40),
+            ("crom_tick_t", super::crom_tick_t::since_1_0(), 48),
+            ("crom_run_report_t", super::crom_run_report_t::since_1_0(), 80),
+            ("crom_sample_info_t", super::crom_sample_info_t::since_1_0(), 32),
+            ("crom_guarded_stats_t", super::activities::crom_guarded_stats_t::since_1_0(), 40),
+            ("crom_topic_view_t", super::observe::crom_topic_view_t::since_1_0(), 56),
+        ];
+        for (name, now, in_1_0) in sizes {
+            assert!(now <= in_1_0, "{name}: a program of 1.0 gives {in_1_0} bytes and {now} are asked");
+        }
+    }
 }
 
 // Options of a parameter that say nothing.
@@ -888,6 +914,61 @@ pub unsafe extern "C" fn crom_component_transition(
         // Without holding the component: its code may use it.
         let hook = on_transition.map(|code| OnTransition { code, context });
         made.put(transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?);
+        Ok(())
+    })
+}
+
+/// Work to do with no step in progress: a status other than `CROM_OK` ends the run.
+pub type crom_quiet_fn = unsafe extern "C" fn(context: *mut c_void) -> crom_status_t;
+/// Frees what a work was given.
+pub type crom_drop_fn = unsafe extern "C" fn(context: *mut c_void);
+
+// Work of the caller, which frees what it was given however it ends: done, or never.
+struct Work {
+    code: crom_quiet_fn,
+    free: Option<crom_drop_fn>,
+    context: *mut c_void,
+}
+
+// SAFETY: the caller lets its code be called from the thread that drives the life cycle (the
+// header says so).
+unsafe impl Send for Work {}
+
+impl Work {
+    fn run(self) -> Result<(), crom::Error> {
+        // SAFETY: the caller's code, given what it asked for, once.
+        let status = unsafe { (self.code)(self.context) };
+        if status == CROM_OK {
+            Ok(())
+        } else {
+            Err(crom::Error::Argument(format!("status {status}")))
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        if let Some(free) = self.free {
+            // SAFETY: the caller's code, given what it asked for; the work is over.
+            unsafe { free(self.context) };
+        }
+    }
+}
+
+/// Leaves work to be done between cycles, with no step of the group in progress (D-147).
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_when_quiet(
+    component: *mut crom_component_t,
+    work: Option<crom_quiet_fn>,
+    free: Option<crom_drop_fn>,
+    context: *mut c_void,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let component = unsafe { shared(component, "component")? };
+        let code = work.ok_or_else(|| argument("work is null"))?;
+        let work = Work { code, free, context };
+        component.locked().when_quiet(move || work.run());
         Ok(())
     })
 }
@@ -1871,6 +1952,11 @@ pub struct crom_tick_t {
     pub time_reset: i32,
     /// 1 if the system reached another mode since the step before (D-121), else 0.
     pub mode_changed: i32,
+    /// In a step the core calls: cycles of its loop (or its own) that ended after their
+    /// deadline since the run started (1.4). 0 in a cycle of the caller's.
+    pub deadline_misses: u64,
+    /// The same, for those that never started because the ones before took too long (1.4).
+    pub skipped: u64,
 }
 
 /// What happened during the cycles so far.
@@ -2315,6 +2401,7 @@ fn tick_of(found: Begin) -> crom_tick_t {
             late_ns: nanos(t.late),
             time_reset: i32::from(t.time_reset),
             mode_changed: i32::from(t.mode_changed),
+            ..crom_tick_t::default()
         },
         Begin::Held(t) => crom_tick_t {
             kind: CROM_TICK_HELD,

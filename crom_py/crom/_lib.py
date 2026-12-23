@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 3
+ABI_MAJOR, ABI_MINOR = 1, 4
 
 
 class Status(enum.IntEnum):
@@ -142,6 +142,8 @@ class CTick(Sized):
         ('late_ns', ctypes.c_int64),
         ('time_reset', ctypes.c_int32),
         ('mode_changed', ctypes.c_int32),
+        ('deadline_misses', ctypes.c_uint64),
+        ('skipped', ctypes.c_uint64),
     ]
 
 
@@ -221,6 +223,9 @@ FILL_FN = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t, cty
 BytesFn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
 # The code of a step of a loop or an activity (D-87): crom_step_fn.
+RATE_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
+QUIET_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+DROP_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 STEP_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(CTick))
 
 # Kinds of crom_port_t.
@@ -252,6 +257,9 @@ class CStage(Sized):
         ('on', ctypes.POINTER(ctypes.c_void_p)),
         ('on_count', ctypes.c_size_t),
         ('at_most_every_ns', ctypes.c_int64),
+        # Rates asked each time the component becomes active (1.4, D-147).
+        ('rate', RATE_FN),
+        ('at_most_rate', RATE_FN),
     ]
 
 
@@ -511,6 +519,7 @@ def _declare(lib):
             void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,
             c.POINTER(void_p), size_t, c.POINTER(CRunReport), size_t]),
         'crom_step_stop': (c.c_int, [void_p]),
+        'crom_component_when_quiet': (c.c_int, [void_p, QUIET_FN, DROP_FN, void_p]),
         'crom_transition_fail': (c.c_int, [char_p]),
         'crom_ns_add': (c.c_int64, [c.c_int64, c.c_int64]),
         'crom_ns_sub': (c.c_int64, [c.c_int64, c.c_int64]),

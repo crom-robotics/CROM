@@ -33,6 +33,7 @@ import dataclasses
 import enum
 import functools
 import gc
+import itertools
 import json
 import math
 import os
@@ -1851,6 +1852,27 @@ class Client(_Handle):
         return _decode(self._service.Response, _view(data, size))
 
 
+# The work left with Component.when_quiet(), by the number the library knows it by: two
+# functions made once, so that none is ever freed while the library is inside it.
+_work_keys = itertools.count(1)
+_work_left = {}
+
+
+@_lib.QUIET_FN
+def _do_work(key):
+    try:
+        _work_left[key]()
+        return 0
+    except BaseException as error:  # noqa: B902 - it must not cross the library
+        _lib.fail_transition(error)
+        return Status.INTERNAL
+
+
+@_lib.DROP_FN
+def _drop_work(key):
+    _work_left.pop(key, None)
+
+
 class Component(_Handle):
     """A component. It appears on the ROS graph as a node with this name.
 
@@ -1927,7 +1949,7 @@ class Component(_Handle):
         followers, as its main cycles would (see follow_with()): for programs without
         cycles, and for tests. Not made if it does not start from the state the group is
         in, nor if it is refused going up. An error if this component follows another, or
-        while cycles of its group exist.
+        while cycles of its group exist, but inside :meth:`when_quiet`.
         """
         codes = {transition: code for code, transition in _TRANSITIONS.items()}
         if name not in codes:
@@ -1943,6 +1965,26 @@ class Component(_Handle):
             raise thrown[0]
         _lib.check(status)
         return made.value
+
+    def when_quiet(self, work):
+        """Leave ``work()`` to be done between cycles, with no step in progress.
+
+        In any cycle of the component or of its group. Never waits: it can be asked in a
+        step. The thread that drives the life cycle does it a moment later, in the order it
+        was asked. Inside, :meth:`transition` makes the transitions of the group and
+        parameters can be set, so a program configures itself again without ending its run.
+        What is asked from outside meanwhile waits for it. An exception ends the run, which
+        says it. Work still waiting when the run ends is dropped.
+        """
+        if not callable(work):
+            raise Error(Status.ARGUMENT, 'work must be callable')
+
+        key = next(_work_keys)
+        _work_left[key] = work
+        status = _lib.lib.crom_component_when_quiet(self._get(), _do_work, _drop_work, key)
+        if status != 0:
+            del _work_left[key]
+        _lib.check(status)
 
     def _transition_code(self, on_transition, thrown=None):
         if not callable(on_transition):
@@ -2456,6 +2498,11 @@ class Cycle:
         #: Whether the system reached another mode since the step before: what the step
         #: computed for the mode before (a plan, a window of measures) is of another mode.
         self.mode_changed = bool(tick.mode_changed)
+        #: Cycles that ended after their deadline since the run started, before this one: of
+        #: the loop or sequence, for the step of one of its stages.
+        self.deadline_misses = tick.deadline_misses
+        #: Cycles that never started because the ones before took too long, likewise.
+        self.skipped = tick.skipped
 
     # How it is stopped and traced: a cycle of its own, or a step the core calls (D-87).
     _stop_fn = staticmethod(lambda pointer: _lib.lib.crom_cycle_stop(pointer))
@@ -2914,6 +2961,12 @@ class Sequence:
         clock a whole period later. ``at_most`` (hertz) is the most often it runs then: a
         trigger that comes sooner waits for the first cycle that is not, and several that
         wait are one. See :class:`Trigger`.
+
+        ``hz`` and ``at_most`` can also be functions that give the rate: they are called
+        each time the component becomes active, with no transition in progress and before
+        its first step. So a rate that is part of its configuration changes when it is
+        configured again without ending the run (:meth:`Component.when_quiet`). One that
+        cannot be ends the run.
         """
         if not isinstance(component, Component):
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
@@ -2924,13 +2977,15 @@ class Sequence:
             if not any(trigger is mine for mine in self._triggers):
                 raise Error(
                     Status.ARGUMENT, f"the trigger '{trigger.name}' is not of this sequence")
-        if at_most is not None:
+        if at_most is not None and not callable(at_most):
             at_most = _schedule(at_most, None, None, None).period_ns
         ports, count = _ports(step, inputs)
         if hz is not None and period is not None:
             raise Error(Status.ARGUMENT, 'a stage takes either hertz or a period')
         own = None
-        if hz is not None or period is not None:
+        if callable(hz):
+            own = hz
+        elif hz is not None or period is not None:
             own = _schedule(hz, period, None, None).period_ns
         if deadline is not None:
             deadline = _positive_ns(deadline, 'the deadline')
@@ -2969,11 +3024,17 @@ class Sequence:
                 stage = _lib.CStage()
                 stage.raises, stage.raises_count = _trigger_list(raises)
                 stage.on, stage.on_count = _trigger_list(on)
-                stage.at_most_every_ns = at_most or 0
+                if callable(at_most):
+                    stage.at_most_rate = runner.rate(at_most)
+                else:
+                    stage.at_most_every_ns = at_most or 0
                 runner.keep_alive(stage.raises, stage.on)
                 stage.component = component._get()
                 stage.cycle = cycle.encode() if cycle is not None else None
-                stage.period_ns = own or 0
+                if callable(own):
+                    stage.rate = runner.rate(own)
+                else:
+                    stage.period_ns = own or 0
                 stage.deadline_ns = deadline or 0
                 stage.start_state = _STATES[start] if start is not None else 0
                 stage.ports, stage.port_count = ports, count
@@ -3041,6 +3102,18 @@ class _Runner:
                 return Status.INTERNAL
 
         made = _lib.STEP_FN(call)
+        self._alive.append(made)
+        return made
+
+    def rate(self, rate):
+        def call(_user):
+            try:
+                return float(rate())
+            except BaseException as error:  # noqa: B902 - no rate: raised after the run
+                self._keep(error)
+                return math.nan
+
+        made = _lib.RATE_FN(call)
         self._alive.append(made)
         return made
 
