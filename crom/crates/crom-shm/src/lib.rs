@@ -241,8 +241,8 @@ pub use reader::{Held, Reader, Sample};
 pub use registry::reclaim_dead_readers;
 #[cfg(not(loom))]
 pub use status::{
-    read_status, request, request_within, scan_status, wait_rung, CycleStatus, RequestError, StatusInfo, StatusWatch,
-    StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED, MAX_ROLE, MAX_STATUS_NAME,
+    read_status, request, request_within, scan_status, wait_rung, CycleStatus, RequestError, StatusInfo, StatusPages,
+    StatusWatch, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED, MAX_ROLE, MAX_STATUS_NAME,
 };
 #[cfg(not(loom))]
 pub use topic::{

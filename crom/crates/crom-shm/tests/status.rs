@@ -20,8 +20,8 @@ mod common;
 
 use common::TestDir;
 use crom_shm::{
-    read_status, request, scan_status, wait_rung, CycleStatus, RequestError, StatusWatch, StatusWriter, CYCLE_HELD,
-    MAX_STATUS_NAME,
+    read_status, request, scan_status, wait_rung, CycleStatus, RequestError, StatusPages, StatusWatch, StatusWriter,
+    CYCLE_HELD, MAX_STATUS_NAME,
 };
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -546,4 +546,43 @@ fn a_request_out_of_time_is_withdrawn_or_known_to_be_under_way() {
     let said: BTreeSet<u64> = answered.union(&under_way).copied().collect();
     assert_eq!(taken, said);
     // Every interleaving of the two is checked by verify/tests/loom_request.rs.
+}
+
+// D-154: pages followed look after look stay mapped, and come and go with their files; what a
+// look gives is what a scan gives, figures updated in place without listing again.
+#[test]
+fn pages_followed_come_and_go_and_say_what_a_scan_says() {
+    let dir = TestDir::new("pages");
+    let sub = dir.path().join("status");
+    let mut pages = StatusPages::new(&sub);
+    assert!(pages.look().is_empty(), "a directory that does not exist has none");
+    let first = StatusWriter::create(&sub, "/first").unwrap();
+    first.write(&all(1));
+    let looked = pages.look();
+    assert_eq!(looked.len(), 1);
+    assert_eq!((looked[0].name.as_str(), looked[0].status.steps), ("/first", 1));
+    // New figures are read from the page kept, the same the scan reads.
+    first.write(&all(7));
+    let looked = pages.look();
+    assert_eq!(looked[0].status, all(7));
+    assert_eq!(looked, scan_status(&sub).unwrap().into_iter().map(|(_, i)| i).collect::<Vec<_>>());
+    // Another comes, in the order they were made.
+    let second = StatusWriter::create(&sub, "/second").unwrap();
+    let names: Vec<String> = pages.look().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["/first", "/second"]);
+    // One goes with its file.
+    drop(first);
+    let names: Vec<String> = pages.look().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["/second"]);
+    // A file that is not a complete page yet is looked for again until it is one.
+    std::fs::write(sub.join("999999-0.status"), b"short").unwrap();
+    assert_eq!(pages.look().len(), 1);
+    std::fs::remove_file(sub.join("999999-0.status")).unwrap();
+    assert_eq!(pages.look().len(), 1);
+    drop(second);
+    assert!(pages.look().is_empty());
+    // The directory goes: none.
+    std::fs::remove_dir_all(&sub).unwrap();
+    assert!(pages.look().is_empty());
+    assert!(format!("{pages:?}").contains("StatusPages"));
 }

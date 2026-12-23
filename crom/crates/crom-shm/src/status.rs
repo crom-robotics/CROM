@@ -636,7 +636,13 @@ fn header(map: &Map) -> Option<(String, u32)> {
 /// consistent copy could be taken in [`READ_BUSY_FOR`] (its writer kept updating it).
 pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
     let Some(map) = map_status(path)? else { return Ok(None) };
-    let Some((name, pid)) = header(&map) else { return Ok(None) };
+    Ok(info_of(&map))
+}
+
+// What a mapped status page says now; `None` if it is not a complete one, or busy for too
+// long.
+fn info_of(map: &Map) -> Option<StatusInfo> {
+    let (name, pid) = header(map)?;
     let word32 = |offset: usize| map.word32(offset).load(SeqCst);
     let word64 = |offset: usize| map.word64(offset).load(SeqCst);
     // One consistent copy of the words, if no update touched it.
@@ -662,13 +668,81 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         std::thread::sleep(std::time::Duration::from_micros(100));
         words = copy();
     }
-    let Some(words) = words else { return Ok(None) };
+    let words = words?;
     let alive = proc::is_alive(pid, word64(OFF_START));
     let cause = read_text(&word64, TextField::CAUSE);
     let role = read_text(&word64, TextField::ROLE);
     let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
     let status = CycleStatus::from_words(words);
-    Ok(Some(StatusInfo { name, pid, alive, status, cause, role, stuck }))
+    Some(StatusInfo { name, pid, alive, status, cause, role, stuck })
+}
+
+/// The status pages of a directory, followed look after look (D-154): each page stays
+/// mapped, and the directory is listed again only when it changed (a page came or went), so
+/// a look costs a few loads per page and no system call for those already known.
+#[derive(Default)]
+pub struct StatusPages {
+    dir: PathBuf,
+    // When the directory was last listed: its modification time.
+    listed: Option<std::time::SystemTime>,
+    pages: Vec<(PathBuf, Map)>,
+    // A page was not complete when listed: the next look lists again.
+    pending: bool,
+}
+
+impl std::fmt::Debug for StatusPages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusPages").field("dir", &self.dir).field("pages", &self.pages.len()).finish()
+    }
+}
+
+impl StatusPages {
+    /// Follows the status pages of `dir`; nothing is read until the first look.
+    pub fn new(dir: &Path) -> Self {
+        StatusPages { dir: dir.to_path_buf(), listed: None, pages: Vec::new(), pending: false }
+    }
+
+    /// What every page says now, in the order they were made, as [`scan_status`] gives them.
+    pub fn look(&mut self) -> Vec<StatusInfo> {
+        let changed = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        // The time of a directory has the coarse grain of the kernel's clock: two changes in
+        // one tick leave it as it was. Changed within a second, it is listed again anyway.
+        let recent = changed.is_some_and(|t| t.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1)));
+        // A page that was not complete when listed is looked for again.
+        if changed.is_none() || changed != self.listed || self.pending || recent {
+            self.list();
+            self.listed = changed;
+        }
+        self.pages.iter().filter_map(|(_, map)| info_of(map)).collect()
+    }
+
+    fn list(&mut self) {
+        self.pending = false;
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            self.pages.clear();
+            return;
+        };
+        let mut kept: Vec<(PathBuf, Map)> = Vec::new();
+        let mut old: std::collections::BTreeMap<PathBuf, Map> = std::mem::take(&mut self.pages).into_iter().collect();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+                continue;
+            }
+            match old.remove(&path) {
+                Some(map) => kept.push((path, map)),
+                None => {
+                    match map_status(&path) {
+                        Ok(Some(map)) if header(&map).is_some() => kept.push((path, map)),
+                        // Being made, or gone: looked for again next time.
+                        _ => self.pending = true,
+                    }
+                }
+            }
+        }
+        kept.sort_by_key(|(path, _)| (made_order(path), path.clone()));
+        self.pages = kept;
+    }
 }
 
 /// Every status file of `dir` that could be read, with its path. A directory that

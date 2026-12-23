@@ -219,12 +219,14 @@ pub struct Watch {
     before: View,
     // The readings of the look before, for `usage` (D-154).
     used: Vec<usage::Reading>,
+    // What reads this machine for `usage`, made at its first look.
+    reader: Option<usage::Reader>,
 }
 
 impl Watch {
     /// Takes the first picture of `domain`.
     pub fn new(domain: &Domain) -> Result<Watch, String> {
-        Ok(Watch { domain: domain.clone(), before: View::take_all(domain)?, used: Vec::new() })
+        Ok(Watch { domain: domain.clone(), before: View::take_all(domain)?, used: Vec::new(), reader: None })
     }
 
     /// What changed since the last look (or since [`Watch::new`]), as `crom top --json`
@@ -248,16 +250,8 @@ impl Watch {
     /// What each machine, process and cycle costs, as `crom usage --json` says it (D-154):
     /// rates since the last look of `usage`, `null` on the first.
     pub fn usage(&mut self) -> Result<String, String> {
-        let seen = usage::Seen::of(&self.domain);
-        let mut here = usage::read(&seen, self.domain.shm_dir(), std::path::Path::new("/"));
-        // A daemon that runs serves the domain; it names this machine to the others.
-        let daemon = crom_core::graph::GraphSnapshot::read(self.domain.shm_dir())
-            .ok()
-            .flatten()
-            .filter(|g| crom_shm::pid_runs(g.daemon_pid));
-        if let Some(g) = daemon.as_ref().filter(|g| !g.host.is_empty()) {
-            here.machine = g.host.clone();
-        }
+        let reader = self.reader.get_or_insert_with(|| usage::Reader::new(&self.domain));
+        let (here, daemon) = reader.read();
         let mut now = vec![here];
         // The other machines, each read by its own daemon (D-154).
         let silent = if daemon.is_some() {

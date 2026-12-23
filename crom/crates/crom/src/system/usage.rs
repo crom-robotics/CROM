@@ -100,34 +100,6 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// What `domain` has on this machine, read lightly: a file per component (its control),
-    /// the status pages of the cycles and the daemon's snapshot; no slot is opened, so a look
-    /// costs the same however many topics there are.
-    pub fn of(domain: &crate::Domain) -> Seen {
-        let mut processes: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
-        for c in crom_shm::control::controls(&domain.control_dir()) {
-            processes.entry(c.pid).or_default().0.insert(c.node);
-        }
-        let cycles: Vec<StatusInfo> = crom_shm::scan_status(&domain.status_dir())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, info)| info)
-            .filter(|info| info.alive)
-            .collect();
-        for c in &cycles {
-            processes.entry(c.pid).or_default().0.insert(c.name.clone());
-        }
-        let daemon = crom_core::graph::GraphSnapshot::read(domain.shm_dir())
-            .ok()
-            .flatten()
-            .map(|g| g.daemon_pid)
-            .filter(|pid| crom_shm::pid_runs(*pid));
-        if let Some(pid) = daemon {
-            processes.entry(pid).or_default().1 = true;
-        }
-        Seen::from_sets(processes, cycles)
-    }
-
     /// The processes and cycles of `view` (a full picture, as `crom ps` takes it).
     pub fn of_view(view: &View) -> Seen {
         let mut found: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
@@ -153,9 +125,84 @@ impl Seen {
     }
 }
 
-/// Reads this machine, whose CROM processes and cycles are `seen`; `root` is `/` but for
-/// tests.
-pub fn read(seen: &Seen, shm_dir: &Path, root: &Path) -> Reading {
+/// Follows what one machine costs, look after look (D-154): the status pages stay mapped,
+/// the control files and the domain directory are read again only when they changed, and
+/// the shared memory is counted at most every [`SHM_EVERY`]. A watch and each daemon keep one.
+#[derive(Debug)]
+pub struct Reader {
+    domain: crate::Domain,
+    root: PathBuf,
+    pages: crom_shm::StatusPages,
+    // The components of each process, from the control files, with when they were listed.
+    controls: (Option<std::time::SystemTime>, Vec<(u32, String)>),
+    // The shared memory of the domain, with when it was counted.
+    shm: Option<(u64, Option<u64>)>,
+}
+
+impl Reader {
+    /// Follows this machine in `domain`.
+    pub fn new(domain: &crate::Domain) -> Reader {
+        Reader::at(domain, Path::new("/"))
+    }
+
+    /// The same, with `/proc` and `/sys` under `root`: for tests.
+    pub fn at(domain: &crate::Domain, root: &Path) -> Reader {
+        Reader {
+            domain: domain.clone(),
+            root: root.to_path_buf(),
+            pages: crom_shm::StatusPages::new(&domain.status_dir()),
+            controls: (None, Vec::new()),
+            shm: None,
+        }
+    }
+
+    /// This machine now; named as its daemon names it to the others, if one serves the
+    /// domain, and the daemon's snapshot with it.
+    pub fn read(&mut self) -> (Reading, Option<crom_core::graph::GraphSnapshot>) {
+        let control_dir = self.domain.control_dir();
+        let changed = std::fs::metadata(&control_dir).and_then(|m| m.modified()).ok();
+        // As for the status pages: a directory changed within a second is listed again.
+        let recent = changed.is_some_and(|t| t.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1)));
+        if changed.is_none() || changed != self.controls.0 || recent {
+            let found = crom_shm::control::controls(&control_dir).into_iter().map(|c| (c.pid, c.node)).collect();
+            self.controls = (changed, found);
+        }
+        let mut processes: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
+        for (pid, node) in &self.controls.1 {
+            processes.entry(*pid).or_default().0.insert(node.clone());
+        }
+        let cycles: Vec<StatusInfo> = self.pages.look().into_iter().filter(|c| c.alive).collect();
+        for c in &cycles {
+            processes.entry(c.pid).or_default().0.insert(c.name.clone());
+        }
+        let daemon = crom_core::graph::GraphSnapshot::read(self.domain.shm_dir())
+            .ok()
+            .flatten()
+            .filter(|g| crom_shm::pid_runs(g.daemon_pid));
+        if let Some(g) = &daemon {
+            processes.entry(g.daemon_pid).or_default().1 = true;
+        }
+        let now = crom_shm::monotonic_now_ns();
+        let every = u64::try_from(SHM_EVERY.as_nanos()).unwrap_or(u64::MAX);
+        let shm = match self.shm {
+            Some((at, bytes)) if now.saturating_sub(at) < every => bytes,
+            _ => {
+                let bytes = shm_taken(self.domain.shm_dir());
+                self.shm = Some((now, bytes));
+                bytes
+            }
+        };
+        let mut reading = read(&Seen::from_sets(processes, cycles), shm, &self.root);
+        if let Some(g) = daemon.as_ref().filter(|g| !g.host.is_empty()) {
+            reading.machine = g.host.clone();
+        }
+        (reading, daemon)
+    }
+}
+
+/// Reads this machine, whose CROM processes and cycles are `seen` and whose shared memory
+/// takes `shm` bytes; `root` is `/` but for tests.
+pub fn read(seen: &Seen, shm: Option<u64>, root: &Path) -> Reading {
     let text = |path: &str| std::fs::read_to_string(root.join(path)).ok();
     let (all, cores) = text("proc/stat").map(|t| stat(&t)).unwrap_or((None, Vec::new()));
     let meminfo = text("proc/meminfo").map(|t| meminfo(&t)).unwrap_or_default();
@@ -168,7 +215,7 @@ pub fn read(seen: &Seen, shm_dir: &Path, root: &Path) -> Reading {
         isolated: text("sys/devices/system/cpu/isolated").map(|t| cpu_list(&t)).unwrap_or_default(),
         memory_total: meminfo.get("MemTotal").map(|kb| kb * 1024),
         memory_available: meminfo.get("MemAvailable").map(|kb| kb * 1024),
-        shm: shm_taken(shm_dir),
+        shm,
         network: text("proc/net/dev").and_then(|t| net(&t)),
         temperature: hottest(&root.join("sys/class/thermal")),
         processes: seen
@@ -275,25 +322,9 @@ fn hottest(dir: &Path) -> Option<f64> {
 /// of a Raspberry Pi 4 with a navigation stack), and what it takes changes slowly.
 pub const SHM_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
-// What the shared memory of `dir` took when last counted, at most SHM_EVERY ago.
-fn shm_taken(dir: &Path) -> Option<u64> {
-    static KEPT: std::sync::Mutex<BTreeMap<PathBuf, (u64, Option<u64>)>> = std::sync::Mutex::new(BTreeMap::new());
-    let now = crom_shm::monotonic_now_ns();
-    let every = u64::try_from(SHM_EVERY.as_nanos()).unwrap_or(u64::MAX);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    match kept.get(dir) {
-        Some((at, bytes)) if now.saturating_sub(*at) < every => *bytes,
-        _ => {
-            let bytes = taken(dir);
-            kept.insert(dir.to_path_buf(), (now, bytes));
-            bytes
-        }
-    }
-}
-
 /// What the files under `dir` take in memory (their blocks, not their length: slots are
-/// sparse), in bytes.
-fn taken(dir: &Path) -> Option<u64> {
+/// sparse), in bytes: a stat of each.
+pub fn shm_taken(dir: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     fn walk(dir: &Path, depth: u32) -> u64 {
         let Ok(entries) = std::fs::read_dir(dir) else { return 0 };

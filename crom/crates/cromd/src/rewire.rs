@@ -580,11 +580,11 @@ impl Rewire {
         // What this machine costs, for the tools of another (D-154): read only when asked.
         let (s, key) = (shared.clone(), usage_key(domain.id(), session_id));
         let usage_reply = key.clone();
+        let reader = Mutex::new(crom::system::usage::Reader::new(domain));
         let usage = session
             .declare_queryable(&key, move |query| {
                 if let Some(pending) = query.keep() {
-                    let seen = crom::system::usage::Seen::of(&s.domain);
-                    let mut reading = crom::system::usage::read(&seen, s.domain.shm_dir(), std::path::Path::new("/"));
+                    let (mut reading, _) = reader.lock().unwrap_or_else(|e| e.into_inner()).read();
                     reading.machine = s.host.clone();
                     let _ = pending.reply(&usage_reply, crom::system::usage::encode(&reading).as_bytes(), None);
                 }
