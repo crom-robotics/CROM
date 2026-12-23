@@ -3422,6 +3422,12 @@ impl<'a> Sequence<'a> {
         if let Some(together) = together {
             whole.end_with(together);
         }
+        // What it says is of the loop, or of a sequence known by its first stage.
+        let first = stages.first().map_or("", |(name, _)| crom_core::names::Activity::component_of(name));
+        whole.label = match looped {
+            Some(Looped { name, of }) => loop_trace_name(of.as_ref().map_or(first, |(_, component)| component), name),
+            None => loop_trace_name(first, "sequence"),
+        };
         // The loop as a whole in `crom trace`, next to its stages: each of its cycles, from
         // the first stage to the last, with its lateness (D-143).
         if let Some(Looped { name, of: Some((domain, component)) }) = looped {

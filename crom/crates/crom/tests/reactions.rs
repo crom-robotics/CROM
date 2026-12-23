@@ -342,6 +342,7 @@ fn program() {
     match std::env::var("CROM_TEST_PROGRAM").as_deref() {
         Ok("slow") => slow_program(),
         Ok("stale") => stale_program(),
+        Ok("late_together") => late_together_program(),
         Ok("missing") => missing_program(),
         Ok("daemon") => daemon_program(),
         Ok("stale_twice") => stale_twice_program(),
@@ -434,6 +435,41 @@ fn slow_program() {
         })
         .unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "nothing declared: it goes on");
+}
+
+// A sequence and a loop of a run, each late as a whole though its stages declare nothing.
+fn late_together_program() {
+    let t = TestDomain::new();
+    let (a, b) = (t.component("first"), t.component("second"));
+    let slow = |_: &crom::Ctx<'_>, _: &mut ()| {
+        std::thread::sleep(8 * MS);
+        Ok(())
+    };
+    let mut sequence = crom::Sequence::new();
+    sequence.add(&a, (), slow).unwrap();
+    sequence.add(&b, (), slow).unwrap();
+    sequence.run(every(5).max_cycles(3)).unwrap();
+    let mut c = t.component("third");
+    c.follow(&a).unwrap();
+    let mut rt = crom::Loop::new("rt", every(5).max_cycles(3));
+    rt.add(&c, (), slow).unwrap();
+    crom::run_all(&a, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+}
+
+// Verifies SR-26.
+#[test]
+fn a_loop_and_a_sequence_that_are_late_say_who_they_are() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "late_together")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    for who in ["[/first:loop.sequence]: ", "[/first:loop.rt]: "] {
+        assert!(err.lines().any(|l| l.contains(who) && l.contains("over their deadline")), "{who} in {err}");
+    }
+    assert!(!err.contains("[]"), "{err}");
 }
 
 // Verifies SR-33.
