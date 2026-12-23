@@ -2851,6 +2851,76 @@ TEST(Triggers, a_stage_runs_at_most_as_often_as_it_says)
     triggered_cycles({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 14, 25.0), (Cycles{1, 5, 9, 13}));
 }
 
+// D-156: a stage on a trigger by data runs as soon as data comes, between the cycles of its
+// sequence, and its step is told which topic brought it.
+TEST(Triggers, a_stage_on_a_topic_trigger_runs_as_soon_as_data_comes)
+{
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto listener = domain.component("listener");
+  auto out = writer.connect_out<String>("/news");
+  crom::Sequence sequence;
+  const crom::TopicTrigger data = sequence.trigger("data", {"/news", "/other"});
+  EXPECT_EQ(data.topics().size(), 2u);
+  EXPECT_FALSE(data.fired()) << "nothing before it runs";
+  struct Told
+  {
+    std::chrono::steady_clock::time_point when;
+    bool fired, by_name, by_place, other, nowhere, far;
+  };
+  std::vector<Told> told;
+  sequence.add(
+    listener, [&](crom::Cycle &) {
+      told.push_back(
+        {std::chrono::steady_clock::now(), data.fired(), data.has_new("/news"), data.has_new(0),
+          data.has_new("/other"), data.has_new("/nowhere"), data.has_new(70)});
+    }).every(std::chrono::hours(1)).on(data).at_most(100.0);
+  std::chrono::steady_clock::time_point published;
+  std::thread publisher([&] {
+      std::this_thread::sleep_for(250ms);
+      String message;
+      message.data = "news";
+      published = std::chrono::steady_clock::now();
+      out.set(message);
+    });
+  sequence.run(every(200ms).max_cycles(4));
+  publisher.join();
+  std::vector<Told> runs;
+  std::copy_if(told.begin(), told.end(), std::back_inserter(runs), [](const Told & t) {return t.fired;});
+  ASSERT_EQ(runs.size(), 1u);
+  EXPECT_TRUE(runs[0].by_name && runs[0].by_place);
+  EXPECT_FALSE(runs[0].other || runs[0].nowhere || runs[0].far);
+  // Seen at once, not at the next cycle of the clock (up to 200 ms later).
+  EXPECT_LT(runs[0].when - published, 100ms);
+  EXPECT_THROW(sequence.trigger("empty", {}), crom::Error);
+}
+
+TEST(Triggers, a_stage_runs_on_the_data_of_its_own_inputs)
+{
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto listener = domain.component("listener");
+  auto out = writer.connect_out<String>("/scan");
+  auto scan = listener.connect_in<String>("/scan");
+  int got = 0;
+  crom::Sequence loop;
+  loop.add(
+    listener, crom::Inputs(scan), [&](crom::Cycle &) {
+      if (scan.updated()) {
+        ++got;
+      }
+    }).every(std::chrono::hours(1)).on_new_data();
+  std::thread publisher([&] {
+      std::this_thread::sleep_for(250ms);
+      String message;
+      message.data = "scan";
+      out.set(message);
+    });
+  loop.run(every(200ms).max_cycles(4));
+  publisher.join();
+  EXPECT_EQ(got, 1);
+}
+
 TEST(Triggers, a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it)
 {
   Domain domain;

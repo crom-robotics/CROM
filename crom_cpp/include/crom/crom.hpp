@@ -4047,12 +4047,12 @@ public:
     detail::check(crom_trigger_raise(live));
   }
 
-private:
+protected:
   friend class Sequence;
   struct State
   {
-    explicit State(std::string given)
-    : name(std::move(given)) {}
+    explicit State(std::string given, std::vector<std::string> watched = {})
+    : name(std::move(given)), topics(std::move(watched)) {}
     ~State()
     {
       crom_trigger_destroy(made);
@@ -4061,15 +4061,78 @@ private:
     State & operator=(const State &) = delete;
 
     std::string name;
+    // Of a trigger by data (D-156): its topics; none for one a step raises.
+    std::vector<std::string> topics;
     // The one of the loop that runs it now; made again for each run.
     crom_trigger_t * made{nullptr};
     std::atomic<crom_trigger_t *> live{nullptr};
   };
 
-  explicit Trigger(std::string name)
-  : state_(std::make_shared<State>(std::move(name))) {}
+  explicit Trigger(std::string name, std::vector<std::string> topics = {})
+  : state_(std::make_shared<State>(std::move(name), std::move(topics))) {}
 
   std::shared_ptr<State> state_;
+};
+
+/// A trigger the core raises when new data comes on its topics (D-156), made with
+/// Sequence::trigger(name, topics) or Loop::trigger(name, topics):
+///
+///     const crom::TopicTrigger data = rt.trigger("sensor_data", {"/scan", "/imu"});
+///     rt.add(sensors, step).on(data).at_most(200.0);
+///     // in the step:
+///     if (data.has_new("/scan")) {...}
+///
+/// A stage that listens to it (Stage::on()) runs as soon as there is data, also between the
+/// cycles of its sequence, which wakes up for it; the stages that do not listen wait for the
+/// clock, whose instants stay where they were. No step raises it. In the step of a stage that
+/// listens, fired() and has_new() say whether, and on which of its topics, there is data the
+/// stage has not had since its last run. For data, at_most() is the most runs for data,
+/// besides those of its own rate.
+class TopicTrigger : public Trigger
+{
+public:
+  /// Its topics, in the order given.
+  const std::vector<std::string> & topics() const {return state_->topics;}
+
+  /// In the step of a stage that listens: whether one of its topics has data the stage has
+  /// not had since its last run. Never waits.
+  bool fired() const
+  {
+    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    bool fired = false;
+    if (live != nullptr) {
+      detail::check(crom_trigger_fired(live, &fired));
+    }
+    return fired;
+  }
+
+  /// In the step of a stage that listens: whether the topic at `index` of its list has data
+  /// the stage has not had since its last run. Never waits.
+  bool has_new(std::size_t index) const
+  {
+    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    bool has = false;
+    if (live != nullptr) {
+      detail::check(crom_trigger_has_new(live, index, &has));
+    }
+    return has;
+  }
+
+  /// The same, by the name of the topic; false for a topic that is not one of its own.
+  bool has_new(const std::string & topic) const
+  {
+    const auto & mine = state_->topics;
+    const auto found = std::find(mine.begin(), mine.end(), topic);
+    return found != mine.end() && has_new(static_cast<std::size_t>(found - mine.begin()));
+  }
+
+  /// A step does not raise it: the core does, when its topics have new data.
+  void raise() const = delete;
+
+private:
+  friend class Sequence;
+  explicit TopicTrigger(std::string name, std::vector<std::string> topics)
+  : Trigger(std::move(name), std::move(topics)) {}
 };
 
 /// Several components of one process that run one after the other, in a fixed order, in
@@ -4169,6 +4232,16 @@ public:
       return *this;
     }
 
+    /// The component also runs as soon as one of its own inputs has new data, also between
+    /// the cycles of its sequence (D-156): a trigger by data on the topics of its ports. As
+    /// with a TopicTrigger, at_most() bounds its runs for data; without it, as many as the
+    /// sequence has cycles.
+    Stage & on_new_data()
+    {
+      on_new_data_ = true;
+      return *this;
+    }
+
     /// With triggers, the component runs at most `hz` times per second: a trigger that
     /// comes sooner than that after its last cycle waits for the first cycle of the
     /// sequence that is not, and several that wait are one. Not less often than its own
@@ -4193,6 +4266,7 @@ private:
     friend class Sequence;
     std::vector<Trigger> raises_;
     std::vector<Trigger> on_;
+    bool on_new_data_{false};
     std::optional<std::chrono::nanoseconds> at_most_;
     std::function<double()> rate_;
     std::function<double()> at_most_rate_;
@@ -4319,6 +4393,19 @@ private:
   Trigger trigger(const std::string & name)
   {
     return triggers_.emplace_back(Trigger(name));
+  }
+
+  /// A trigger of this sequence that the core raises when new data comes on `topics` (full
+  /// names, at most 64): the stages that listen to it (Stage::on()) run as soon as there is
+  /// some, also between the cycles of the sequence (D-156). See TopicTrigger.
+  TopicTrigger trigger(const std::string & name, std::vector<std::string> topics)
+  {
+    if (topics.empty()) {
+      throw Error(Status::Argument, "trigger '" + name + "': a trigger by data needs one topic at least");
+    }
+    TopicTrigger made(name, std::move(topics));
+    triggers_.push_back(made);
+    return made;
   }
 
   /// Runs the sequence at the rate of `schedule` until it is told to stop, as
@@ -4461,7 +4548,16 @@ inline crom_loop_t * Sequence::make_loop(
     state.live.store(nullptr, std::memory_order_release);
     crom_trigger_destroy(state.made);
     state.made = nullptr;
-    detail::check(crom_loop_trigger(looped.get(), state.name.c_str(), &state.made));
+    if (state.topics.empty()) {
+      detail::check(crom_loop_trigger(looped.get(), state.name.c_str(), &state.made));
+    } else {
+      std::vector<const char *> topics;
+      for (const auto & topic : state.topics) {
+        topics.push_back(topic.c_str());
+      }
+      detail::check(
+        crom_loop_trigger_on(looped.get(), state.name.c_str(), topics.data(), topics.size(), &state.made));
+    }
     state.live.store(state.made, std::memory_order_release);
   }
   // The handles of the triggers a stage names: only those of this sequence have one of
@@ -4507,6 +4603,7 @@ inline crom_loop_t * Sequence::make_loop(
     c.at_most_every_ns = stage.at_most_ ? stage.at_most_->count() : 0;
     c.rate = stage.rate_ ? &detail::StageCode::rate_fn : nullptr;
     c.at_most_rate = stage.at_most_rate_ ? &detail::StageCode::at_most_rate_fn : nullptr;
+    c.on_new_data = stage.on_new_data_;
     detail::check(crom_loop_add(looped.get(), &c));
   }
   return looped.release();
@@ -4624,6 +4721,12 @@ public:
   /// A trigger of this loop, as Sequence::trigger(): a stage raises it in its step and the
   /// stages after it that listen to it run in that same cycle. See Trigger.
   Trigger trigger(const std::string & name) {return stages_.trigger(name);}
+
+  /// A trigger by data of this loop, as Sequence::trigger(name, topics) does.
+  TopicTrigger trigger(const std::string & name, std::vector<std::string> topics)
+  {
+    return stages_.trigger(name, std::move(topics));
+  }
 
   /// Its name.
   const std::string & name() const {return name_;}

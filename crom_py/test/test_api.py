@@ -2191,6 +2191,71 @@ def test_a_stage_runs_for_triggers_at_most_as_often_as_it_says(domain):
     assert _triggered_cycles(domain, range(2, 13), 14, at_most=25.0) == [1, 5, 9, 13]
 
 
+def _publish_later(component, topic, after):
+    """Publishes one message on `topic` from another thread, `after` seconds from now."""
+    out = component.connect_out(String, topic)
+
+    def later():
+        time.sleep(after)
+        out.set(String(data='news'))
+
+    thread = threading.Thread(target=later)
+    thread.start()
+    return thread, out
+
+
+# D-156: a stage on a trigger by data runs as soon as the data comes, between the cycles
+# of its sequence; the step is told which topic brought it.
+def test_a_stage_runs_as_soon_as_data_comes_on_a_trigger_by_data(domain):
+    writer, listener = domain.component('writer'), domain.component('listener')
+    sequence = crom.Sequence()
+    data = sequence.trigger_on('data', ['/news', '/other'])
+    assert isinstance(data, crom.DataTrigger) and data.topics == ('/news', '/other')
+    assert status_of(data.raise_) == crom.Status.ARGUMENT
+    assert not data.fired() and not data.has_new('/news'), 'nothing before it runs'
+    told = []
+
+    def listen(cycle):
+        told.append((time.monotonic(), data.fired(), data.has_new('/news'), data.has_new(0),
+                     data.has_new('/other'), data.has_new('/nowhere'), data.has_new(70)))
+
+    sequence.add(listener, listen, period=3600.0, on=[data], at_most=100.0)
+    thread, _out = _publish_later(writer, '/news', 0.25)
+    published = time.monotonic() + 0.25
+    sequence.run(period=0.2, max_cycles=4, handle_signals=False)
+    thread.join()
+    runs = [t for t in told if t[1]]
+    assert len(runs) == 1, told
+    when, _, by_name, by_place, other, nowhere, far = runs[0]
+    assert by_name and by_place and not other and not nowhere and not far
+    # Seen at once, not at the next cycle of the clock (up to 0.2 s later).
+    assert when - published < 0.1, when - published
+
+
+def test_a_stage_runs_on_the_data_of_its_own_inputs(domain):
+    writer, listener = domain.component('writer'), domain.component('listener')
+    scan = listener.connect_in(String, '/scan')
+    got = []
+    loop = crom.Loop('own', period=0.2, max_cycles=4)
+    loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
+             on_new_data=True)
+    assert loop.trigger_on('other', ['/x']).name == 'other'
+    thread, _out = _publish_later(writer, '/scan', 0.25)
+    # The other trigger is listened to by nobody: refused when the loop runs.
+    assert status_of(loop.run, handle_signals=False) == crom.Status.ARGUMENT
+    thread.join()
+    loop = crom.Loop('own', period=0.2, max_cycles=4)
+    loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
+             on_new_data=True)
+    thread, _out = _publish_later(writer, '/scan', 0.25)
+    loop.run(handle_signals=False)
+    thread.join()
+    assert got.count(True) >= 1, got
+    # A list of topics that is not one.
+    assert status_of(crom.Sequence().trigger_on, 'empty', []) == crom.Status.ARGUMENT
+    assert status_of(crom.Sequence().trigger_on, 'numbers', [3]) == crom.Status.ARGUMENT
+
+
 def test_a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it(domain):
     a, b, c = (domain.component(n) for n in 'abc')
     sequence = crom.Sequence()

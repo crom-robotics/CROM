@@ -64,7 +64,7 @@ __all__ = [
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
-    'Transform', 'Trigger',
+    'Transform', 'Trigger', 'DataTrigger',
     'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
     'service_timeout', 'shutdown',
     'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
@@ -2992,8 +2992,23 @@ class Sequence:
         self._triggers.append(trigger)
         return trigger
 
+    def trigger_on(self, name, topics):
+        """Make a trigger of this sequence that the core raises when new data comes on
+        ``topics`` (full names, at most 64): the stages that name it in ``on`` run as soon as
+        there is some, also between the cycles of the sequence (D-156). See
+        :class:`DataTrigger`.
+        """
+        _lib.text(name, 'the name of the trigger')
+        topics = tuple(topics)
+        if not topics or not all(isinstance(t, str) for t in topics):
+            raise Error(Status.ARGUMENT, 'a trigger by data takes one topic name at least')
+        trigger = DataTrigger(name, topics)
+        self._triggers.append(trigger)
+        return trigger
+
     def add(self, component, step=None, inputs=(), *, cycle=None, hz=None, period=None,
-            deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None):
+            deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None,
+            on_new_data=False):
         """Add a component at the end of the sequence, with its step and its ports.
 
         Without ``step``, a component written as a class (D-157) runs its ``step(cycle)``
@@ -3021,6 +3036,12 @@ class Sequence:
         clock a whole period later. ``at_most`` (hertz) is the most often it runs then: a
         trigger that comes sooner waits for the first cycle that is not, and several that
         wait are one. See :class:`Trigger`.
+
+        ``on`` may also name a trigger by data (:meth:`trigger_on`), and ``on_new_data``
+        makes it run as soon as one of its own ``inputs`` has new data: in both, also between
+        the cycles of the sequence, which wakes up for it (D-156). For data, ``at_most`` is
+        the most runs for data, besides those of its own rate; without it, as many as the
+        sequence has cycles.
 
         ``hz`` and ``at_most`` can also be functions that give the rate: they are called
         each time the component becomes active, with no transition in progress and before
@@ -3066,7 +3087,7 @@ class Sequence:
                     'main ones that take start and on_transition')
         self._stages.append(
             (component, step, ports, count, (cycle, own, deadline, start, on_transition),
-             (raises, on, at_most)))
+             (raises, on, at_most, bool(on_new_data))))
         return self
 
     def __len__(self):
@@ -3084,10 +3105,11 @@ class Sequence:
                 trigger._make(pointer)
             for component, step, ports, count, setup, triggered in self._stages:
                 cycle, own, deadline, start, on_transition = setup
-                raises, on, at_most = triggered
+                raises, on, at_most, on_new_data = triggered
                 stage = _lib.CStage()
                 stage.raises, stage.raises_count = _trigger_list(raises)
                 stage.on, stage.on_count = _trigger_list(on)
+                stage.on_new_data = on_new_data
                 if callable(at_most):
                     stage.at_most_rate = runner.rate(at_most)
                 else:
@@ -3276,6 +3298,73 @@ class Trigger:
             pass
 
 
+class DataTrigger(Trigger):
+    """A trigger the core raises when new data comes on its topics (D-156), made with
+    :meth:`Sequence.trigger_on` or :meth:`Loop.trigger_on`::
+
+        scans = fast.trigger_on('scans', ['/scan', '/imu'])
+
+        def perceive(cycle):
+            if scans.has_new('/scan'):
+                ...
+
+        fast.add(perception, perceive, inputs=[scan], on=[scans], at_most=50.0)
+
+    A stage that names it in ``on`` runs as soon as there is data, also between the cycles
+    of its sequence, which wakes up for it; the stages that do not listen wait for the
+    clock, whose instants stay where they were. No step raises it. In the step of a stage
+    that listens, :meth:`fired` and :meth:`has_new` say whether, and on which of its topics,
+    there is data the stage has not had since its last run.
+    """
+
+    def __init__(self, name, topics):
+        super().__init__(name)
+        self._topics = tuple(topics)
+
+    @property
+    def topics(self):
+        """Its topics, in the order given."""
+        return self._topics
+
+    def raise_(self):
+        """Refused: the core raises it, when its topics have new data."""
+        raise Error(
+            Status.ARGUMENT,
+            f"trigger '{self._name}': raised by the core when its topics have new data, not by a step")
+
+    def fired(self):
+        """In the step of a stage that listens: whether one of its topics has data the
+        stage has not had since its last run."""
+        if self._made is None:
+            return False
+        fired = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_trigger_fired(self._made, ctypes.byref(fired)))
+        return fired.value
+
+    def has_new(self, topic):
+        """In the step of a stage that listens: whether ``topic`` (its name, or its place in
+        the list) has data the stage has not had since its last run."""
+        if isinstance(topic, str):
+            if topic not in self._topics:
+                return False
+            topic = self._topics.index(topic)
+        if self._made is None or not isinstance(topic, int) or topic < 0:
+            return False
+        has = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_trigger_has_new(self._made, topic, ctypes.byref(has)))
+        return has.value
+
+    def _make(self, loop):
+        # The one of the loop that is about to run.
+        self._destroy()
+        made = ctypes.c_void_p()
+        topics = (ctypes.c_char_p * len(self._topics))(*[t.encode() for t in self._topics])
+        _lib.check(_lib.lib.crom_loop_trigger_on(
+            loop, _lib.text(self._name, 'the name of the trigger'), topics, len(self._topics),
+            ctypes.byref(made)))
+        self._made = made
+
+
 class Loop:
     """Several components that run one after the other, in a fixed order, in every cycle,
     in a thread CROM makes (D-87): a :class:`Sequence` that :func:`crom.run` runs next to
@@ -3309,6 +3398,10 @@ class Loop:
     def trigger(self, name):
         """Make a trigger of this loop, as :meth:`Sequence.trigger` does."""
         return self._stages.trigger(name)
+
+    def trigger_on(self, name, topics):
+        """Make a trigger by data of this loop, as :meth:`Sequence.trigger_on` does."""
+        return self._stages.trigger_on(name, topics)
 
     def __len__(self):
         return len(self._stages)

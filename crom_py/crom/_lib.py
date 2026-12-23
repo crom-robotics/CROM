@@ -261,6 +261,8 @@ class CStage(Sized):
         # Rates asked each time the component becomes active (1.4, D-147).
         ('rate', RATE_FN),
         ('at_most_rate', RATE_FN),
+        # It also runs on the data of its own inputs (1.9, D-156).
+        ('on_new_data', ctypes.c_bool),
     ]
 
 
@@ -516,6 +518,9 @@ def _declare(lib):
         'crom_loop_destroy': (None, [void_p]),
         'crom_loop_trigger': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_trigger_raise': (c.c_int, [void_p]),
+        'crom_loop_trigger_on': (c.c_int, [void_p, char_p, c.POINTER(char_p), c.c_size_t, out_ptr]),
+        'crom_trigger_fired': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_trigger_has_new': (c.c_int, [void_p, c.c_size_t, c.POINTER(c.c_bool)]),
         'crom_trigger_destroy': (None, [void_p]),
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
