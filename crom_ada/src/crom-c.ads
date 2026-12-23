@@ -125,6 +125,16 @@ private package Crom.C is
       Made          : access C_bool) return int
      with Import, Convention => C, External_Name => "crom_component_transition";
 
+   --  (1.4) Work with no step in progress (D-147). Free_Context: null, none.
+   type Quiet_Fn is access function (Context : System.Address) return int with Convention => C;
+
+   function Component_When_Quiet
+     (Component    : System.Address;
+      Work         : Quiet_Fn;
+      Free_Context : System.Address;
+      Context      : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_when_quiet";
+
    function Component_State (Component : System.Address; State : access Integer_32) return int
      with Import, Convention => C, External_Name => "crom_component_state";
 
@@ -275,6 +285,8 @@ private package Crom.C is
       Late_Ns : Integer_64;
       Time_Reset : Integer_32;
       Mode_Changed : Integer_32;
+      Deadline_Misses : Unsigned_64;
+      Skipped         : Unsigned_64;
    end record
      with Convention => C;
 
@@ -434,6 +446,9 @@ private package Crom.C is
    type Step_Fn is access function (User : System.Address; Step : System.Address; T : access constant Tick) return int
      with Convention => C;
 
+   --  (1.4) A rate, in cycles per second.
+   type Rate_Fn is access function (User : System.Address) return double with Convention => C;
+
    --  Its size in bytes, set when one is made (Aud-23).
    function Stage_Size return size_t;
 
@@ -449,6 +464,13 @@ private package Crom.C is
       Step        : Step_Fn;
       Transition  : Transition_Fn;
       User        : System.Address;
+      Raises           : System.Address;
+      Raises_Count     : size_t;
+      On               : System.Address;
+      On_Count         : size_t;
+      At_Most_Every_Ns : Integer_64;
+      Rate             : Rate_Fn;
+      At_Most_Rate     : Rate_Fn;
    end record
      with Convention => C;
 
@@ -457,6 +479,16 @@ private package Crom.C is
 
    function Loop_Add (Handle : System.Address; S : access constant Stage) return int
      with Import, Convention => C, External_Name => "crom_loop_add";
+
+   --  (1.2) A trigger of a loop (D-144).
+   function Loop_Trigger (Handle : System.Address; Name : char_array; Trigger : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_loop_trigger";
+
+   function Trigger_Raise (Trigger : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_trigger_raise";
+
+   procedure Trigger_Destroy (Trigger : System.Address)
+     with Import, Convention => C, External_Name => "crom_trigger_destroy";
 
    function Loop_Run
      (Handle : System.Address; Whole : access Run_Report; Stages : System.Address; Count : size_t) return int
@@ -592,6 +624,12 @@ private package Crom.C is
    function Manager_Transition
      (Manager : System.Address; Node : char_array; Transition : Integer_32; Asked : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_manager_transition";
+
+   --  (1.5) What System_View gives, asked without waiting (D-151). Argument may be null.
+   function Manager_System_View
+     (Manager : System.Address; What : char_array; Argument : System.Address; Asked : access System.Address)
+      return int
+     with Import, Convention => C, External_Name => "crom_manager_system_view";
 
    function Asked_Outcome
      (Asked : System.Address; Phase : access Integer_32; How : access Integer_32; Why : access Strings.chars_ptr)
@@ -940,6 +978,17 @@ private package Crom.C is
 
    function Param_Given (Component : System.Address; Name : char_array; Given : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_param_given";
+
+   --  (1.3) The whole configuration of a component, and freezing it (D-146).
+   function Component_Parameter_Names (Component : System.Address; Names : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_component_parameter_names";
+
+   function Param_Find (Component : System.Address; Name : char_array; Param : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_param_find";
+
+   --  Reason is a NUL-terminated text, or null: they change again.
+   function Component_Freeze_Parameters (Component : System.Address; Reason : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_freeze_parameters";
 
    function Param_Set (Param : System.Address; Value : access constant Param_Value) return int
      with Import, Convention => C, External_Name => "crom_param_set";

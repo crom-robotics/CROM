@@ -2728,6 +2728,692 @@ procedure Test_Api is
 
    procedure T29 is new Test (Records_Are_Laid_Out_As_The_Header_Says);
 
+   -------------------------------------------------------------------
+   --  Configuring again (D-146, D-147), families (D-150) and views asked in a step (D-151).
+
+   type Component_Access is access all Crom.Component;
+
+   --  Whether the message of Error has What in it.
+   function Says (Error : Ada.Exceptions.Exception_Occurrence; What : String) return Boolean is
+     (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), What) > 0);
+
+   procedure The_Whole_Configuration_Is_Read_And_Frozen is
+      use Crom.Parameters;
+      Node   : Crom.Component;
+      Closed : Crom.Component;
+      Speed, Count, Flag, Name, Raw, Flags, Numbers, Gains, Words, Empty, Late : Param;
+      Listed : String_Lists.Vector;
+      Values : Value_Maps.Map;
+   begin
+      Create (Node, New_Domain, "configured");
+      Check (Param_Names (Node).Is_Empty and then Param_Values (Node).Is_Empty, "nothing declared yet");
+      Create (Speed, Node, "speed", 1.0);
+      Create (Count, Node, "count", Interfaces.Integer_64'First);
+      Create (Flag, Node, "flag", True);
+      Create (Name, Node, "name", "héroe");
+      Create (Raw, Node, "raw", Byte_Array'(0, 255));
+      Create (Flags, Node, "flags", Boolean_Array'(False, True));
+      Create (Numbers, Node, "numbers", Integer_Array'(1, -2, 3));
+      Create (Gains, Node, "gains", Float_Array'(0.5, -1.25));
+      Listed.Append ("a");
+      Listed.Append ("");
+      Create (Words, Node, "words", Listed);
+      Create (Empty, Node, "empty", Integer_Array'(1 .. 0 => 0));
+      declare
+         Names : constant String_Lists.Vector := Param_Names (Node);
+      begin
+         Check (Natural (Names.Length) = 10 and then Names.Contains ("speed") and then Names.Contains ("empty"),
+                "every name");
+         Check ((for all K in 2 .. Names.Last_Index => Names (K - 1) < Names (K)), "in order");
+      end;
+      Set (Speed, 1.5);
+      Values := Param_Values (Node);
+      Check (Natural (Values.Length) = 10, "every value");
+      Check (Values ("speed") = (Float_Param, 0, 1.5), "its value now, not its default");
+      Check (not Updated (Speed), "reading them all takes nothing from a handle");
+      Check (Values ("count") = (Integer_Param, 0, Interfaces.Integer_64'First), "an integer at its limit");
+      Check (Values ("flag") = (Boolean_Param, 0, True), "a boolean");
+      Check (Values ("name").As_String = "héroe", "a text");
+      Check (Values ("raw").As_Bytes = Byte_Array'(0, 255), "bytes");
+      Check (Values ("flags").As_Booleans = Boolean_Array'(False, True), "booleans");
+      Check (Values ("numbers").As_Integers = Integer_Array'(1, -2, 3), "integers");
+      Check (Values ("gains").As_Floats = Float_Array'(0.5, -1.25), "floats");
+      Check (String_Lists."=" (Values ("words").As_Strings, Listed), "texts, an empty one among them");
+      Check (Values ("empty").Of_Type = Integers_Param and then Values ("empty").Count = 0, "an empty list");
+      --  Frozen: read, declared, never changed; and it says why.
+      Freeze_Parameters (Node, "it is signed");
+      begin
+         Set (Speed, 0.5);
+         Check (False, "a frozen parameter changed");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "speed") and then Says (Error, "it is signed"),
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Check (Get_Float (Speed) = 1.5, "still read, as it was");
+      Create (Late, Node, "late", 7.0);
+      Check (Param_Values (Node) ("late") = (Float_Param, 0, 7.0), "declared while frozen");
+      begin
+         Set (Late, 8.0);
+         Check (False, "one declared while frozen changed");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Freeze_Parameters (Node, "cut" & ASCII.NUL & "here");
+         Check (False, "a reason with a NUL");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Unfreeze_Parameters (Node);
+      Unfreeze_Parameters (Node);
+      Set (Speed, 0.5);
+      Check (Get_Float (Speed) = 0.5, "it changes again");
+      --  A component never created has none.
+      begin
+         Check (Param_Names (Closed).Is_Empty and False, "names of nobody");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Check (Param_Values (Closed).Is_Empty and False, "values of nobody");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Freeze_Parameters (Closed, "nobody");
+         Check (False, "nobody was frozen");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Unfreeze_Parameters (Closed);
+         Check (False, "nobody was unfrozen");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end The_Whole_Configuration_Is_Read_And_Frozen;
+
+   procedure T41 is new Test (The_Whole_Configuration_Is_Read_And_Frozen);
+
+   --  A rate that is part of the configuration.
+   type Given_Rate is new Crom.Activities.Rate_Source with record
+      Hz    : Long_Float := 0.0;
+      Asked : Natural := 0;
+      Fail  : Boolean := False;
+   end record;
+   overriding function Hertz (R : in out Given_Rate) return Long_Float;
+   overriding function Hertz (R : in out Given_Rate) return Long_Float is
+   begin
+      R.Asked := R.Asked + 1;
+      if R.Fail then
+         raise Program_Error with "no rate on purpose";
+      end if;
+      return R.Hz;
+   end Hertz;
+
+   type Given_Rate_Access is access all Given_Rate;
+
+   --  Down, another rate and up again, as a program that configures itself does.
+   type Configure_Again is new Crom.Quiet_Work with record
+      Node : Component_Access;
+      Rate : Given_Rate_Access;
+      Done : Natural := 0;
+   end record;
+   overriding procedure Do_Work (W : in out Configure_Again);
+   overriding procedure Do_Work (W : in out Configure_Again) is
+   begin
+      Check (Crom.Make_Transition (W.Node.all, Crom.Deactivate), "down in the work");
+      Check (Crom.Make_Transition (W.Node.all, Crom.Cleanup), "cleaned up in the work");
+      W.Rate.Hz := 100.0;
+      Check (Crom.Make_Transition (W.Node.all, Crom.Configure), "configured in the work");
+      Check (Crom.Make_Transition (W.Node.all, Crom.Activate), "up in the work");
+      W.Done := W.Done + 1;
+   end Do_Work;
+
+   type Quiet_Work_Access is access all Crom.Quiet_Work'Class;
+
+   --  Leaves its works in cycle Ask_At, and stops in cycle Last.
+   type Asks_For_Quiet is new Crom.Activities.Step_Handler with record
+      Node          : Component_Access;
+      First, Second : Quiet_Work_Access;
+      Ask_At        : Interfaces.Unsigned_64 := 3;
+      Last          : Interfaces.Unsigned_64 := 0;
+      Refused       : Natural := 0;
+   end record;
+   overriding procedure On_Step (H : in out Asks_For_Quiet; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Asks_For_Quiet; C : in out Crom.Cycle) is
+   begin
+      if Crom.Number (C) = H.Ask_At then
+         begin
+            --  By hand it is refused while cycles exist: only the work may.
+            Check (Crom.Make_Transition (H.Node.all, Crom.Deactivate) and False, "a transition in a step");
+         exception
+            when others => H.Refused := H.Refused + 1;
+         end;
+         Crom.When_Quiet (H.Node.all, H.First);
+         if H.Second /= null then
+            Crom.When_Quiet (H.Node.all, H.Second);
+         end if;
+      end if;
+      if Crom.Number (C) = H.Last then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   type Fails_In_Quiet is new Crom.Quiet_Work with null record;
+   overriding procedure Do_Work (W : in out Fails_In_Quiet);
+   overriding procedure Do_Work (W : in out Fails_In_Quiet) is
+      pragma Unreferenced (W);
+   begin
+      raise Constraint_Error with "the device is gone";
+   end Do_Work;
+
+   type Counts_In_Quiet is new Crom.Quiet_Work with record
+      Done : Natural := 0;
+   end record;
+   overriding procedure Do_Work (W : in out Counts_In_Quiet);
+   overriding procedure Do_Work (W : in out Counts_In_Quiet) is
+   begin
+      W.Done := W.Done + 1;
+   end Do_Work;
+
+   procedure A_Program_Configures_Itself_Again_In_One_Run is
+      use type Crom.Lifecycle_State;
+      Dir     : constant String := New_Domain;
+      System  : aliased Crom.Component;
+      Planner : Crom.Component;
+      Nobody  : Crom.Component;
+      Rate    : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => 20.0, others => <>);
+      Work    : aliased Configure_Again;
+      Asker   : aliased Asks_For_Quiet;
+      Plan    : aliased Counts;
+      Rt      : aliased Crom.Activities.Sequence;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 3);
+   begin
+      Create (System, Dir, "system");
+      Create (Planner, Dir, "planner");
+      Crom.Follow (Planner, System);
+      Work.Node := System'Unchecked_Access;
+      Work.Rate := Rate'Unchecked_Access;
+      Asker.Node := System'Unchecked_Access;
+      Asker.First := Work'Unchecked_Access;
+      Asker.Ask_At := 100;
+      Asker.Last := 200;
+      Rt.Create ("rt", Every (0.002));
+      Rt.Add (System, None, Asker'Access, Cycle_Name => "rt");
+      Rt.Add (Planner, None, Plan'Access, Hz_From => Rate'Access);
+      Crom.Activities.Run (System, Crom.Activities.No_Activities, (1 => Rt'Unchecked_Access), Reports);
+      Check (Work.Done = 1 and then Asker.Refused = 1, "done once, and only there");
+      Check (Crom.State (System) = Crom.Active, "active again");
+      Check (Reports (1).Reason = Crom.By_Step and then Reports (1).Steps >= 199, "one run, not two");
+      --  200 ms at 20 Hz and 200 ms at 100 Hz, asked once each time it was active.
+      Check (Rate.Asked = 2, "asked" & Natural'Image (Rate.Asked) & " times");
+      Check (Plan.Steps in 16 .. 29, "at its new rate:" & Natural'Image (Plan.Steps));
+      begin
+         Crom.When_Quiet (Nobody, Work'Access);
+         Check (False, "work for a component never created");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Program_Configures_Itself_Again_In_One_Run;
+
+   procedure T42 is new Test (A_Program_Configures_Itself_Again_In_One_Run);
+
+   type Goes_Down_And_Up is new Crom.Quiet_Work with record
+      Node : Component_Access;
+      Done : Boolean := False;
+   end record;
+   overriding procedure Do_Work (W : in out Goes_Down_And_Up);
+   overriding procedure Do_Work (W : in out Goes_Down_And_Up) is
+   begin
+      W.Done :=
+        Crom.Make_Transition (W.Node.all, Crom.Deactivate) and then Crom.Make_Transition (W.Node.all, Crom.Activate);
+   end Do_Work;
+
+   procedure Work_That_Fails_Ends_The_Run is
+      Node    : aliased Crom.Component;
+      Bad     : aliased Fails_In_Quiet;
+      After   : aliased Counts_In_Quiet;
+      Asker   : aliased Asks_For_Quiet;
+      Again   : aliased Asks_For_Quiet;
+      Rt      : aliased Crom.Activities.Sequence;
+      Next    : aliased Crom.Activities.Sequence;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Node, New_Domain, "node");
+      Asker.Node := Node'Unchecked_Access;
+      Asker.First := Bad'Unchecked_Access;
+      Asker.Second := After'Unchecked_Access;
+      Rt.Create ("rt", Every (0.002, 2000));
+      Rt.Add (Node, None, Asker'Access, Cycle_Name => "rt");
+      begin
+         Crom.Activities.Run (Node, Crom.Activities.No_Activities, (1 => Rt'Unchecked_Access), Reports);
+         Check (False, "the exception of the work was lost");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "its work between cycles failed: CONSTRAINT_ERROR: the device is gone"),
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Check (After.Done = 0, "what was left is not done");
+      --  Nor by the run after it, where the same work may be asked twice.
+      Again.Node := Node'Unchecked_Access;
+      Again.First := After'Unchecked_Access;
+      Again.Second := After'Unchecked_Access;
+      Again.Last := 50;
+      Next.Create ("next", Every (0.002));
+      Next.Add (Node, None, Again'Access, Cycle_Name => "next");
+      Crom.Activities.Run (Node, Crom.Activities.No_Activities, (1 => Next'Unchecked_Access), Reports);
+      Check (After.Done = 2, "done twice, asked twice:" & Natural'Image (After.Done));
+      --  The main cycles of a component of its own, with no activity: the same.
+      declare
+         Lone : aliased Crom.Component;
+         Down : aliased Goes_Down_And_Up;
+         procedure Step (C : in out Crom.Cycle);
+         procedure Step (C : in out Crom.Cycle) is
+         begin
+            if Crom.Number (C) = 2 then
+               Crom.When_Quiet (Lone, Down'Unchecked_Access);
+            elsif Down.Done then
+               Crom.Stop (C);
+            end if;
+         end Step;
+         procedure Run is new Crom.Run_Alone (Step);
+         Report : Crom.Run_Report;
+      begin
+         Create (Lone, New_Domain, "lone");
+         Down.Node := Lone'Unchecked_Access;
+         Run (Lone, Every (0.002, 2000), Report);
+         Check (Down.Done and then Report.Reason = Crom.By_Step, "Crom.Run goes on after its work");
+      end;
+   end Work_That_Fails_Ends_The_Run;
+
+   procedure T43 is new Test (Work_That_Fails_Ends_The_Run);
+
+   type Trigger_Pointer is access all Crom.Activities.Trigger;
+
+   --  Raises its trigger in every cycle.
+   type Rings is new Crom.Activities.Step_Handler with record
+      News : Trigger_Pointer;
+   end record;
+   overriding procedure On_Step (H : in out Rings; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Rings; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      H.News.Raise_It;
+   end On_Step;
+
+   --  A sequence of 100 cycles of 2 ms: "a" raises in each, "b" listens at its own rate.
+   procedure Listen
+     (Own     : Long_Float;
+      At_Most : Duration;
+      Most    : access Given_Rate;
+      Steps   : out Natural)
+   is
+      Dir    : constant String := New_Domain;
+      A, B   : Crom.Component;
+      News   : aliased Crom.Activities.Trigger;
+      Ring   : aliased Rings;
+      Heard  : aliased Counts;
+      Rate   : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => Own, others => <>);
+      Q      : Crom.Activities.Sequence;
+      None   : Crom.Activities.Port_Set;
+      Whole  : Crom.Run_Report;
+      Stages : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (A, Dir, "a");
+      Create (B, Dir, "b");
+      Q.Create ("news", Every (0.002, 100));
+      News.Create (Q, "news");
+      Ring.News := News'Unchecked_Access;
+      Q.Add (A, None, Ring'Access, Raises => (1 => News'Unchecked_Access));
+      Q.Add
+        (B, None, Heard'Access, Hz_From => Rate'Access, On => (1 => News'Unchecked_Access), At_Most => At_Most,
+         At_Most_From => Most);
+      Q.Run (Whole, Stages);
+      Steps := Heard.Steps;
+   end Listen;
+
+   procedure Rates_Are_Asked_And_Triggers_Raised is
+      Node  : Crom.Component;
+      Steps : Natural;
+      Most  : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => 50.0, others => <>);
+
+      --  A component of a sequence of 2 ms that goes at Rate: what it raises leaves here.
+      procedure Go (Rate : in out Given_Rate; Heard : in out Counts; Period : Duration := 0.0) is
+         Q      : Crom.Activities.Sequence;
+         None   : Crom.Activities.Port_Set;
+         Whole  : Crom.Run_Report;
+         Stages : Crom.Activities.Report_List (1 .. 1);
+      begin
+         Q.Create ("asked", Every (0.002, 20));
+         Q.Add (Node, None, Heard'Unchecked_Access, Period => Period, Hz_From => Rate'Unchecked_Access);
+         Q.Run (Whole, Stages);
+      end Go;
+   begin
+      Create (Node, New_Domain, "node");
+      declare
+         Same  : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => 500.0, others => <>);
+         Heard : aliased Counts;
+      begin
+         Go (Same, Heard);
+         Check (Heard.Steps = 20 and then Same.Asked = 1, "the rate of its sequence: every cycle");
+      end;
+      --  Rates that cannot be: the run ends with why, and no step is made.
+      for Wrong of Crom.Parameters.Float_Array'(0.0, -1.0, 1000.0) loop
+         declare
+            Rate  : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => Wrong, others => <>);
+            Heard : aliased Counts;
+         begin
+            Go (Rate, Heard);
+            Check (False, "a rate that cannot be:" & Long_Float'Image (Wrong));
+         exception
+            when Error : Crom.Argument_Error =>
+               Check (Says (Error, "is not a rate for a stage") or else Says (Error, "more often than its sequence"),
+                      "why: " & Ada.Exceptions.Exception_Message (Error));
+               Check (Heard.Steps = 0, "no step at a rate that cannot be");
+         end;
+      end loop;
+      --  What the rate raises leaves Run as it was raised.
+      declare
+         Rate  : aliased Given_Rate := (Crom.Activities.Rate_Source with Fail => True, others => <>);
+         Heard : aliased Counts;
+      begin
+         Go (Rate, Heard);
+         Check (False, "the exception of a rate was lost");
+      exception
+         when Error : Program_Error =>
+            Check (Says (Error, "no rate on purpose") and then Heard.Steps = 0, "the same exception");
+      end;
+      declare
+         Rate  : aliased Given_Rate := (Crom.Activities.Rate_Source with Hz => 100.0, others => <>);
+         Heard : aliased Counts;
+      begin
+         Go (Rate, Heard, Period => 0.01);
+         Check (False, "a rate given twice");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  Raised in every cycle, its own clock never comes: always, then at most every 20 ms.
+      Listen (0.01, 0.0, null, Steps);
+      Check (Steps = 100, "in every cycle it is raised:" & Natural'Image (Steps));
+      Listen (0.01, 0.02, null, Steps);
+      Check (Steps in 9 .. 11, "at most every 20 ms:" & Natural'Image (Steps));
+      Listen (0.01, 0.0, Most'Access, Steps);
+      Check (Steps in 9 .. 11 and then Most.Asked = 1, "at most 50 Hz, asked:" & Natural'Image (Steps));
+      Most.Hz := 1000.0;
+      begin
+         Listen (0.01, 0.0, Most'Access, Steps);
+         Check (False, "more often than its sequence");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "at_most is more often than its sequence"),
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Most.Fail := True;
+      begin
+         Listen (0.01, 0.0, Most'Access, Steps);
+         Check (False, "the exception of at_most was lost");
+      exception
+         when Program_Error => null;
+      end;
+   end Rates_Are_Asked_And_Triggers_Raised;
+
+   procedure T44 is new Test (Rates_Are_Asked_And_Triggers_Raised);
+
+   procedure Triggers_That_Cannot_Work_Are_Refused is
+      Node   : Crom.Component;
+      News   : aliased Crom.Activities.Trigger;
+      Never  : aliased Crom.Activities.Trigger;
+      Lost   : Crom.Activities.Trigger;
+      Ring   : aliased Rings;
+      Heard  : aliased Counts;
+      Q      : Crom.Activities.Sequence;
+      None   : Crom.Activities.Port_Set;
+      Whole  : Crom.Run_Report;
+      Stages : Crom.Activities.Report_List (1 .. 1);
+   begin
+      Create (Node, New_Domain, "node");
+      begin
+         News.Create (Q, "news");
+         Check (False, "a trigger of a sequence never created");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Lost.Raise_It;
+         Check (False, "a trigger never created was raised");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Q.Create ("q", Every (0.002, 5));
+      News.Create (Q, "news");
+      begin
+         News.Raise_It;
+         Check (False, "raised outside a step");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "only in the step"), "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      for Wrong of Crom.Activities.Trigger_List'(null, Never'Unchecked_Access) loop
+         begin
+            Q.Add (Node, None, Heard'Access, Raises => (1 => Wrong));
+            Check (False, "a trigger that is not one, to raise");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         begin
+            Q.Add (Node, None, Heard'Access, On => (1 => Wrong));
+            Check (False, "a trigger that is not one, to listen to");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      Check (Q.Length = 0, "nothing was added");
+      --  One raised and heard by nobody.
+      Ring.News := News'Unchecked_Access;
+      Q.Add (Node, None, Ring'Access, Raises => (1 => News'Unchecked_Access));
+      begin
+         Q.Run (Whole, Stages);
+         Check (False, "a trigger nobody listens to");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "news"), "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+   end Triggers_That_Cannot_Work_Are_Refused;
+
+   procedure T45 is new Test (Triggers_That_Cannot_Work_Are_Refused);
+
+   type Count_List is array (1 .. 4) of Interfaces.Unsigned_64;
+
+   --  What each of four cycles of 20 ms sees; the second takes 65 ms.
+   type Sees_Counts is new Crom.Activities.Step_Handler with record
+      Late, Lost : Count_List := (others => 99);
+   end record;
+   overriding procedure On_Step (H : in out Sees_Counts; C : in out Crom.Cycle);
+
+   procedure See (H : in out Sees_Counts; C : Crom.Cycle) is
+      N : constant Positive := Positive (Crom.Number (C));
+   begin
+      if N <= 4 then
+         H.Late (N) := Crom.Deadline_Misses (C);
+         H.Lost (N) := Crom.Skipped (C);
+      end if;
+      if N = 2 then
+         delay 0.065;
+      end if;
+   end See;
+   overriding procedure On_Step (H : in out Sees_Counts; C : in out Crom.Cycle) is
+   begin
+      See (H, C);
+   end On_Step;
+
+   procedure A_Step_Sees_What_Was_Counted_So_Far is
+      Node   : Crom.Component;
+      Seen   : aliased Sees_Counts;
+      Alone  : Sees_Counts;
+      Q      : Crom.Activities.Sequence;
+      None   : Crom.Activities.Port_Set;
+      Whole  : Crom.Run_Report;
+      Stages : Crom.Activities.Report_List (1 .. 1);
+
+      procedure Step (C : in out Crom.Cycle);
+      procedure Step (C : in out Crom.Cycle) is
+      begin
+         See (Alone, C);
+      end Step;
+      procedure Run is new Crom.Run_Alone (Step);
+
+      --  Numbers go on over the skipped cycles or not: what counts is before and after.
+      procedure Look (H : Sees_Counts; R : Crom.Run_Report; What : String) is
+      begin
+         Check (H.Late (1) = 0 and then H.Late (2) = 0 and then H.Lost (2) = 0, What & ": nothing before");
+         Check (H.Late (3) = 1 and then H.Late (4) = 1, What & ": one late cycle");
+         Check (H.Lost (3) >= 2 and then H.Lost (4) >= H.Lost (3) and then R.Skipped >= H.Lost (4),
+                What & ": those skipped" & Interfaces.Unsigned_64'Image (H.Lost (3)));
+      end Look;
+   begin
+      Create (Node, New_Domain, "node");
+      Q.Create ("counted", Every (0.02, 4));
+      Q.Add (Node, None, Seen'Access);
+      Q.Run (Whole, Stages);
+      Look (Seen, Whole, "a sequence");
+      Run (Node, Every (0.02, 4), Whole);
+      Look (Alone, Whole, "Crom.Run");
+   end A_Step_Sees_What_Was_Counted_So_Far;
+
+   procedure T46 is new Test (A_Step_Sees_What_Was_Counted_So_Far);
+
+   type Name_List is array (Positive range <>) of Unbounded_String;
+
+   Family, One_Of_Them : Grids.Guarded;
+
+   --  Uses one of the family, made while it runs.
+   type Makes_A_Member is new Crom.Activities.Step_Handler with record
+      Seen : Interfaces.Unsigned_64 := 0;
+   end record;
+   overriding procedure On_Step (H : in out Makes_A_Member; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Makes_A_Member; C : in out Crom.Cycle) is
+      L : Look;
+   begin
+      if Crom.Number (C) = 2 then
+         Grids.Create (One_Of_Them, "nav_state_pose", (others => 5));
+         Grids.Use_State (One_Of_Them, L);
+         H.Seen := L.First;
+      end if;
+      Grids.Use_State (Family, L);
+   end On_Step;
+
+   procedure A_Family_Of_Guarded_States_Is_Declared is
+      Base    : Crom.Component;
+      Nav     : aliased Crom.Activities.Activity;
+      Maker   : aliased Makes_A_Member;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 1);
+      L       : Look;
+   begin
+      Create (Base, New_Domain, "base");
+      Nav.Create (Base, "nav", Every (0.002, 5), None, Maker'Access);
+      --  A name with a last * stands for every state whose name starts the same (D-150).
+      Grids.Create (Family, "nav_state*", (others => 3), (1 => Nav'Unchecked_Access));
+      Grids.Set_Max_Hold (Family, 0.001);
+      Grids.Use_State (Family, L);
+      Check (L.First = 3, "it is a state as any other");
+      Crom.Activities.Run (Base, (1 => Nav'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+      Check (Maker.Seen = 5, "one of the family, made while it runs");
+      Check (Grids.Statistics (Family).Uses = 6, "used in every step");
+      for Wrong of Name_List'(To_Unbounded_String ("*"), To_Unbounded_String ("nav*state"),
+                              To_Unbounded_String ("nav**"))
+      loop
+         declare
+            Bad : Grids.Guarded;
+         begin
+            Grids.Create (Bad, To_String (Wrong), (others => 0));
+            Check (False, "taken as a family: " & To_String (Wrong));
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+   end A_Family_Of_Guarded_States_Is_Declared;
+
+   procedure T47 is new Test (A_Family_Of_Guarded_States_Is_Declared);
+
+   procedure A_View_Of_The_System_Is_Asked_In_A_Step is
+      use type Crom.Modes.Failure;
+      Watcher : Crom.Component;
+      M       : Crom.Manage.Manager;
+      Nobody  : Crom.Manage.Manager;
+      View    : Crom.Manage.Asked;
+      Asked   : Crom.Manage.Asked;
+      Answer  : Crom.Manage.Asked_Outcome;
+      Asked_In, Told_In : Interfaces.Unsigned_64 := 0;
+
+      procedure Step (C : in out Crom.Cycle);
+      procedure Step (C : in out Crom.Cycle) is
+      begin
+         if Asked_In = 0 then
+            M.System_View ("ps", View);
+            Asked_In := Crom.Number (C);
+         else
+            Answer := View.Get_Outcome;
+            if Answer.Ended then
+               Told_In := Crom.Number (C);
+               Crom.Stop (C);
+            end if;
+         end if;
+      end Step;
+      procedure Run is new Crom.Run_Alone (Step);
+      Report : Crom.Run_Report;
+
+      function Has (Text : Unbounded_String; What : String) return Boolean is (Index (Text, What) > 0);
+   begin
+      Create (Watcher, New_Domain, "watcher");
+      M.Create (Watcher, Timeout => 3.0);
+      Run (Watcher, Every (0.005, 2000), Report);
+      Check (Told_In > Asked_In and then Answer.Done, "looked at in a later step");
+      Check (Has (Answer.Told, "/watcher") and then Length (Answer.Why) = 0, "told: " & To_String (Answer.Told));
+      --  The same again, and with an argument.
+      Check (View.Get_Outcome.Told = Answer.Told, "it stays told");
+      M.System_View ("lifecycle get", Asked, "/nobody");
+      Answer := Asked.Wait (5.0);
+      Check (Answer.Ended and then not Answer.Done and then Answer.How /= Crom.Modes.None, "not done");
+      Check (Has (Answer.Why, "/nobody") and then Length (Answer.Told) = 0, "why: " & To_String (Answer.Why));
+      --  What is not a view is refused at once, and the request before is kept.
+      begin
+         M.System_View ("nothing", Asked);
+         Check (False, "a view there is not");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         M.System_View ("topic info", Asked);
+         Check (False, "a view without its argument");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         M.System_View ("ps", Asked, "cut" & ASCII.NUL & "here");
+         Check (False, "an argument with a NUL");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Asked.Get_Outcome.Why = Answer.Why, "the request before");
+      begin
+         Nobody.System_View ("ps", Asked);
+         Check (False, "a manager never created");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  A transition has nothing to tell.
+      M.Transition ("/nobody", Crom.Activate, Asked);
+      Answer := Asked.Wait (5.0);
+      Check (not Answer.Done and then Length (Answer.Told) = 0, "nothing told by a transition");
+   end A_View_Of_The_System_Is_Asked_In_A_Step;
+
+   procedure T48 is new Test (A_View_Of_The_System_Is_Asked_In_A_Step);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -2775,6 +3461,14 @@ begin
    T38 ("installed types and their definitions");
    T39 ("the clock from outside");
    T40 ("a message is good for what its writer says");
+   T41 ("the whole configuration is read and frozen");
+   T42 ("a program configures itself again in one run");
+   T43 ("work that fails ends the run");
+   T44 ("rates are asked and triggers raised");
+   T45 ("triggers that cannot work are refused");
+   T46 ("a step sees what was counted so far");
+   T47 ("a family of guarded states is declared");
+   T48 ("a view of the system is asked in a step");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

@@ -82,10 +82,38 @@ package Crom.Activities is
    --  A sequence called Name with the rate, deadline and real time of S.
    procedure Create (Q : in out Sequence; Name : String; S : Schedule);
 
+   --  A rate that is part of the configuration, in cycles per second (D-147).
+   type Rate_Source is abstract tagged limited null record;
+
+   function Hertz (R : in out Rate_Source) return Long_Float is abstract;
+
+   --  What a component of a sequence raises in its step for others after it to run in that
+   --  same cycle, whatever their own rate says (D-144). Nothing else raises it.
+   type Trigger is tagged limited private;
+
+   --  A trigger of Q called Name, made before the components that name it are added.
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String);
+
+   --  Raises it for the cycle in progress, never waiting (`raise` is a word of Ada): only in
+   --  the step of a component added with it in Raises, Argument_Error anywhere else.
+   procedure Raise_It (T : Trigger);
+
+   type Trigger_Access is access all Trigger'Class;
+   type Trigger_List is array (Positive range <>) of Trigger_Access;
+
+   No_Triggers : constant Trigger_List (1 .. 0) := (others => null);
+
    --  Adds a component at the end, with its ports and its step. Cycle_Name: not its main
    --  cycles but others with that name. Period: a rate of its own (not shorter than the
    --  sequence's; zero for the sequence's). Deadline: zero for the sequence's.
    --  On_Transition: its code for the transitions of its life cycle; null, they are made.
+   --  Hz_From: its rate, instead of Period, asked each time the component becomes active,
+   --  before its first step; one that cannot be ends the run (Argument_Error says why), and
+   --  so does an exception, which Run raises. It must outlive the run.
+   --  Raises: the triggers its step may raise. On: those that make it run besides its own
+   --  rate, its next cycle by the clock a whole period later. At_Most: with On, the least
+   --  time between two of its cycles (zero: none), a trigger that comes sooner waits for the
+   --  first cycle that is not; At_Most_From: the most often, in hertz, asked as Hz_From is.
    --  At most 32 components.
    procedure Add
      (Q             : in out Sequence;
@@ -95,7 +123,12 @@ package Crom.Activities is
       Cycle_Name    : String := "";
       Period        : Duration := 0.0;
       Deadline      : Duration := 0.0;
-      On_Transition : access Transition_Handler'Class := null);
+      On_Transition : access Transition_Handler'Class := null;
+      Hz_From       : access Rate_Source'Class := null;
+      Raises        : Trigger_List := No_Triggers;
+      On            : Trigger_List := No_Triggers;
+      At_Most       : Duration := 0.0;
+      At_Most_From  : access Rate_Source'Class := null);
 
    --  How many components it has.
    function Length (Q : Sequence) return Natural;
@@ -151,11 +184,14 @@ private
 
    type Step_Access is access all Step_Handler'Class;
    type Transition_Access is access all Transition_Handler'Class;
+   type Rate_Access is access all Rate_Source'Class;
 
    --  What the core calls back, and the first exception it raised.
    type Code is limited record
       Step       : Step_Access;
       Transition : Transition_Access;
+      Rate       : Rate_Access;
+      At_Most    : Rate_Access;
       Failed     : Boolean := False;
       Failure    : Ada.Exceptions.Exception_Occurrence;
    end record;
@@ -176,6 +212,12 @@ private
    end record;
 
    overriding procedure Finalize (Q : in out Sequence);
+
+   type Trigger is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+
+   overriding procedure Finalize (T : in out Trigger);
 
    --  The work on a guarded state (Crom.Activities.Guarded_States), called back by the core
    --  from here, at library level: the generic may be instantiated anywhere.

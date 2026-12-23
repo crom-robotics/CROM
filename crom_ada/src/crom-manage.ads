@@ -14,7 +14,8 @@
 
 --  Other components seen from a program, and asked things without waiting (D-123): what
 --  `crom ps` and `crom top` read, and what `crom lifecycle set` asks. Observe and Look ask
---  the domain: outside a step. Transition and Get_Outcome never wait, also inside a step.
+--  the domain: outside a step. What a Manager is asked and Get_Outcome never wait, also
+--  inside a step.
 --
 --     Seen := Crom.Manage.Observe (Me, "/pilot");          --  its life and its cycles
 --     W.Create (Me, "/scan");  View := W.Look;              --  a topic, without subscribing
@@ -115,12 +116,14 @@ package Crom.Manage is
    --  the map.
    function Graph (W : in out System_Watch; All_Of : Boolean := False) return String;
 
-   --  How a request went: Ended is False while it is made; then Done, or How and Why.
+   --  How a request went: Ended is False while it is made; then Done, or How and Why. Told is
+   --  what was asked to be told, once Done (the JSON text of a System_View).
    type Asked_Outcome is record
       Ended : Boolean := False;
       Done  : Boolean := False;
       How   : Crom.Modes.Failure := Crom.Modes.None;
       Why   : Unbounded_String;
+      Told  : Unbounded_String;
    end record;
 
    --  Asks other components without waiting, each to answer within Timeout. Made before
@@ -132,6 +135,11 @@ package Crom.Manage is
 
    --  Takes Node through T, never waiting: A follows it.
    procedure Transition (M : Manager; Node : String; T : Crom.Transition; A : in out Asked'Class);
+
+   --  Asks what the function System_View gives, never waiting (D-151): A follows it, and its
+   --  outcome has the text in Told. A step asks in one cycle and looks in a later one.
+   --  Argument_Error for a What it does not know or a wrong Argument.
+   procedure System_View (M : Manager; What : String; A : in out Asked'Class; Argument : String := "");
 
    --  How it went, never waiting.
    function Get_Outcome (A : Asked) return Asked_Outcome;

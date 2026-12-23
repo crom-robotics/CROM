@@ -364,6 +364,100 @@ package body Crom.Parameters is
       return Is_Given /= 0;
    end Given;
 
+   function Param_Names (C : Component'Class) return String_Lists.Vector is
+      Text  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+      Names : String_Lists.Vector;
+   begin
+      Check (Integer (Crom.C.Component_Parameter_Names (Handle_Of (C), Text'Access)));
+      declare
+         --  One per line.
+         Said  : constant String := Crom.Glue.Taken (Text);
+         First : Positive := Said'First;
+      begin
+         for K in Said'Range loop
+            if Said (K) = ASCII.LF then
+               Names.Append (Said (First .. K - 1));
+               First := K + 1;
+            end if;
+         end loop;
+         if First <= Said'Last then
+            Names.Append (Said (First .. Said'Last));
+         end if;
+      end;
+      return Names;
+   end Param_Names;
+
+   --  The value of P, whatever its type.
+   function Any_Value (P : in out Param) return Param_Value is
+   begin
+      case P.Of_Type is
+         when Boolean_Param => return (Boolean_Param, 0, Get_Boolean (P));
+         when Integer_Param => return (Integer_Param, 0, Get_Integer (P));
+         when Float_Param => return (Float_Param, 0, Get_Float (P));
+         when String_Param =>
+            declare
+               V : constant String := Get_String (P);
+            begin
+               return (String_Param, V'Length, V);
+            end;
+         when Bytes_Param =>
+            declare
+               V : constant Byte_Array := Get_Bytes (P);
+            begin
+               return (Bytes_Param, V'Length, V);
+            end;
+         when Booleans_Param =>
+            declare
+               V : constant Boolean_Array := Get_Booleans (P);
+            begin
+               return (Booleans_Param, V'Length, V);
+            end;
+         when Integers_Param =>
+            declare
+               V : constant Integer_Array := Get_Integers (P);
+            begin
+               return (Integers_Param, V'Length, V);
+            end;
+         when Floats_Param =>
+            declare
+               V : constant Float_Array := Get_Floats (P);
+            begin
+               return (Floats_Param, V'Length, V);
+            end;
+         when Strings_Param => return (Strings_Param, 0, Get_Strings (P));
+      end case;
+   end Any_Value;
+
+   function Param_Values (C : Component'Class) return Value_Maps.Map is
+      Values : Value_Maps.Map;
+   begin
+      for Name of Param_Names (C) loop
+         declare
+            P     : Param;
+            Value : aliased Crom.C.Param_Value := No_Value;
+            Found : aliased System.Address := System.Null_Address;
+         begin
+            Check (Integer (Crom.C.Param_Find (Handle_Of (C), To_C (Name, "the name of a parameter"), Found'Access)));
+            P.Handle := Found;
+            Check (Integer (Crom.C.Param_Get (P.Handle, Value'Access)));
+            P.Of_Type := Type_Of (Value.Kind);
+            Values.Insert (Name, Any_Value (P));
+         end;
+      end loop;
+      return Values;
+   end Param_Values;
+
+   procedure Freeze_Parameters (C : in out Component'Class; Reason : String) is
+      Said : aliased constant Interfaces.C.char_array := To_C (Reason, "the reason");
+   begin
+      Check (Integer (Crom.C.Component_Freeze_Parameters (Handle_Of (C), Said'Address)));
+   end Freeze_Parameters;
+
+   procedure Unfreeze_Parameters (C : in out Component'Class) is
+   begin
+      Check (Integer (Crom.C.Component_Freeze_Parameters (Handle_Of (C), System.Null_Address)));
+   end Unfreeze_Parameters;
+
    procedure Close (P : in out Param) is
       Handle : constant System.Address := P.Handle;
    begin

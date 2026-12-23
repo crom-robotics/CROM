@@ -28,6 +28,7 @@
 --     if Crom.Parameters.Updated (Max_Speed) then ... end if;
 --     Speed := Crom.Parameters.Get_Float (Max_Speed);
 
+with Ada.Containers.Indefinite_Ordered_Maps;
 with Ada.Containers.Indefinite_Vectors;
 with Ada.Finalization;
 with Ada.Strings.Unbounded;
@@ -118,6 +119,38 @@ package Crom.Parameters is
 
    --  Whether a value for Name was given from outside when the program started.
    function Given (C : Component'Class; Name : String) return Boolean;
+
+   --  A value of any type; Count is the length of a text or a list, zero otherwise.
+   type Param_Value (Of_Type : Param_Type; Count : Natural) is record
+      case Of_Type is
+         when Boolean_Param  => As_Boolean  : Boolean;
+         when Integer_Param  => As_Integer  : Interfaces.Integer_64;
+         when Float_Param    => As_Float    : Long_Float;
+         when String_Param   => As_String   : String (1 .. Count);
+         when Bytes_Param    => As_Bytes    : Byte_Array (1 .. Count);
+         when Booleans_Param => As_Booleans : Boolean_Array (1 .. Count);
+         when Integers_Param => As_Integers : Integer_Array (1 .. Count);
+         when Floats_Param   => As_Floats   : Float_Array (1 .. Count);
+         when Strings_Param  => As_Strings  : String_Lists.Vector;
+      end case;
+   end record;
+
+   package Value_Maps is new Ada.Containers.Indefinite_Ordered_Maps (String, Param_Value);
+
+   --  The names of the parameters declared so far in C, in order (D-146).
+   function Param_Names (C : Component'Class) return String_Lists.Vector;
+
+   --  Every parameter declared so far in C with its value now, by name: its whole
+   --  configuration, to show it, save it or sign it.
+   function Param_Values (C : Component'Class) return Value_Maps.Map;
+
+   --  Refuses from now on every change of a parameter of C, from outside or from inside,
+   --  saying Reason: what a system whose configuration was checked does before it moves.
+   --  They are still read, and new ones declared.
+   procedure Freeze_Parameters (C : in out Component'Class; Reason : String);
+
+   --  Lets them change again.
+   procedure Unfreeze_Parameters (C : in out Component'Class);
 
    --  Releases the handle; the parameter stays declared while its component lives.
    procedure Close (P : in out Param);

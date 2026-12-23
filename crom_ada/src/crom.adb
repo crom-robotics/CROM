@@ -273,6 +273,20 @@ package body Crom is
 
    function Mode_Changed (C : Cycle) return Boolean is (C.Moved);
 
+   --  What the cycles of Run did so far, before the one in progress.
+   function So_Far (C : Cycle) return Crom.C.Run_Report is
+      Report : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+   begin
+      Check (Integer (Crom.C.Cycle_Report (C.Handle, Report'Access)));
+      return Report;
+   end So_Far;
+
+   function Deadline_Misses (C : Cycle) return Interfaces.Unsigned_64 is
+     (if C.In_Step then C.Misses else So_Far (C).Deadline_Misses);
+
+   function Skipped (C : Cycle) return Interfaces.Unsigned_64 is
+     (if C.In_Step then C.Lost else So_Far (C).Skipped);
+
    ----------
    -- Time --
    ----------
@@ -370,7 +384,7 @@ package body Crom is
       Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
-      Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0);
+      Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
@@ -418,7 +432,9 @@ package body Crom is
                      Now_Ns  => Tick.Now_Ns,
                      Late    => To_Duration (Tick.Late_Ns),
                      Reset   => Tick.Time_Reset /= 0,
-                     Moved   => Tick.Mode_Changed /= 0);
+                     Moved   => Tick.Mode_Changed /= 0,
+                     Misses  => 0,
+                     Lost    => 0);
                   Ignored : Interfaces.C.int;
                begin
                   Step (Context);
@@ -645,6 +661,35 @@ package body Crom is
       return Make (C, T, Code'Access);
    end Make_Transition;
 
+   package Quiet_Pointers is new System.Address_To_Access_Conversions (Quiet_Code);
+
+   Status_Failed : constant := 10;
+
+   --  Called by the library in the task that drives the life cycle: an exception ends the run.
+   function Do_Quiet_C (Context : System.Address) return Interfaces.C.int
+     with Convention => C;
+
+   function Do_Quiet_C (Context : System.Address) return Interfaces.C.int is
+      Code    : constant Quiet_Pointers.Object_Pointer := Quiet_Pointers.To_Pointer (Context);
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      Code.Work.Do_Work;
+      return 0;
+   exception
+      when Error : others =>
+         Fail_Transition (Error);
+         return Status_Failed;
+   end Do_Quiet_C;
+
+   procedure When_Quiet (C : in out Component; Work : not null access Quiet_Work'Class) is
+   begin
+      Work.Code.Work := Work.all'Unchecked_Access;
+      Check
+        (Integer
+           (Crom.C.Component_When_Quiet
+              (Handle_Of (C), Do_Quiet_C'Access, System.Null_Address, Work.Code'Address)));
+   end When_Quiet;
+
    function Handle_Of (C : Component'Class) return System.Address is
    begin
       if C.Handle = System.Null_Address then
@@ -828,6 +873,8 @@ package body Crom is
       Field ("crom_tick_t.late_ns", R9.Late_Ns'Position, R9.Late_Ns'Size / 8);
       Field ("crom_tick_t.time_reset", R9.Time_Reset'Position, R9.Time_Reset'Size / 8);
       Field ("crom_tick_t.mode_changed", R9.Mode_Changed'Position, R9.Mode_Changed'Size / 8);
+      Field ("crom_tick_t.deadline_misses", R9.Deadline_Misses'Position, R9.Deadline_Misses'Size / 8);
+      Field ("crom_tick_t.skipped", R9.Skipped'Position, R9.Skipped'Size / 8);
       Size ("crom_run_report_t", C.Run_Report'Object_Size / 8, C.Run_Report'Alignment);
       Field ("crom_run_report_t.size", R10.Size'Position, R10.Size'Size / 8);
       Field ("crom_run_report_t.stop", R10.Stop'Position, R10.Stop'Size / 8);
@@ -890,6 +937,13 @@ package body Crom is
       Field ("crom_stage_t.step", R12.Step'Position, R12.Step'Size / 8);
       Field ("crom_stage_t.transition", R12.Transition'Position, R12.Transition'Size / 8);
       Field ("crom_stage_t.user", R12.User'Position, R12.User'Size / 8);
+      Field ("crom_stage_t.raises", R12.Raises'Position, R12.Raises'Size / 8);
+      Field ("crom_stage_t.raises_count", R12.Raises_Count'Position, R12.Raises_Count'Size / 8);
+      Field ("crom_stage_t.on", R12.On'Position, R12.On'Size / 8);
+      Field ("crom_stage_t.on_count", R12.On_Count'Position, R12.On_Count'Size / 8);
+      Field ("crom_stage_t.at_most_every_ns", R12.At_Most_Every_Ns'Position, R12.At_Most_Every_Ns'Size / 8);
+      Field ("crom_stage_t.rate", R12.Rate'Position, R12.Rate'Size / 8);
+      Field ("crom_stage_t.at_most_rate", R12.At_Most_Rate'Position, R12.At_Most_Rate'Size / 8);
       Size ("crom_guarded_stats_t", C.Guarded_Stats'Object_Size / 8, C.Guarded_Stats'Alignment);
       Field ("crom_guarded_stats_t.size", R13.Size'Position, R13.Size'Size / 8);
       Field ("crom_guarded_stats_t.uses", R13.Uses'Position, R13.Uses'Size / 8);

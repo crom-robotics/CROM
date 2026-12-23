@@ -108,7 +108,9 @@ package body Crom.Activities is
             Now_Ns  => T.Now_Ns,
             Late    => To_Duration (T.Late_Ns),
             Reset   => T.Time_Reset /= 0,
-            Moved   => T.Mode_Changed /= 0);
+            Moved   => T.Mode_Changed /= 0,
+            Misses  => T.Deadline_Misses,
+            Lost    => T.Skipped);
       begin
          K.Step.On_Step (Context);
       end;
@@ -145,6 +147,35 @@ package body Crom.Activities is
          return Interfaces.C.False;
    end On_Transition_C;
 
+   --  What raises is no rate: the run ends, and the exception leaves it.
+   function Asked (K : in out Code; Rate : Rate_Access) return Interfaces.C.double is
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      return Interfaces.C.double (Rate.Hertz);
+   exception
+      when Error : others =>
+         Keep (K, Error);
+         return 0.0;
+   end Asked;
+
+   function On_Rate_C (User : System.Address) return Interfaces.C.double
+     with Convention => C;
+
+   function On_Rate_C (User : System.Address) return Interfaces.C.double is
+      K : constant Codes.Object_Pointer := Codes.To_Pointer (User);
+   begin
+      return Asked (K.all, K.Rate);
+   end On_Rate_C;
+
+   function On_At_Most_C (User : System.Address) return Interfaces.C.double
+     with Convention => C;
+
+   function On_At_Most_C (User : System.Address) return Interfaces.C.double is
+      K : constant Codes.Object_Pointer := Codes.To_Pointer (User);
+   begin
+      return Asked (K.all, K.At_Most);
+   end On_At_Most_C;
+
    function Stage_Of (K : not null access Code; Ports : Port_Set) return Crom.C.Stage is
      (Size        => Crom.C.Stage_Size,
       Component   => System.Null_Address,
@@ -156,7 +187,14 @@ package body Crom.Activities is
       Port_Count  => Interfaces.C.size_t (Ports.Count),
       Step        => On_Step_C'Access,
       Transition  => (if K.Transition = null then null else On_Transition_C'Access),
-      User        => K.all'Address);
+      User        => K.all'Address,
+      Raises           => System.Null_Address,
+      Raises_Count     => 0,
+      On               => System.Null_Address,
+      On_Count         => 0,
+      At_Most_Every_Ns => 0,
+      Rate             => (if K.Rate = null then null else On_Rate_C'Access),
+      At_Most_Rate     => (if K.At_Most = null then null else On_At_Most_C'Access));
 
    ---------------
    -- Port sets --
@@ -248,6 +286,48 @@ package body Crom.Activities is
       Q.Count := 0;
    end Create;
 
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      if Q.Handle = System.Null_Address then
+         raise Argument_Error with "this sequence was not created, or already ran";
+      end if;
+      Check (Integer (Crom.C.Loop_Trigger (Q.Handle, To_C (Name, "the name of the trigger"), Handle'Access)));
+      Finalize (T);
+      T.Handle := Handle;
+   end Create;
+
+   procedure Raise_It (T : Trigger) is
+   begin
+      if T.Handle = System.Null_Address then
+         raise Argument_Error with "this trigger was not created";
+      end if;
+      Check (Integer (Crom.C.Trigger_Raise (T.Handle)));
+   end Raise_It;
+
+   overriding procedure Finalize (T : in out Trigger) is
+      Handle : constant System.Address := T.Handle;
+   begin
+      T.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Trigger_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   type Handle_List is array (Positive range <>) of aliased System.Address with Convention => C;
+
+   function Handles_Of (Triggers : Trigger_List) return Handle_List is
+   begin
+      return Handles : Handle_List (1 .. Triggers'Length) do
+         for Index in Triggers'Range loop
+            if Triggers (Index) = null or else Triggers (Index).Handle = System.Null_Address then
+               raise Argument_Error with "a trigger is null, or was not created";
+            end if;
+            Handles (Index - Triggers'First + 1) := Triggers (Index).Handle;
+         end loop;
+      end return;
+   end Handles_Of;
+
    procedure Add
      (Q             : in out Sequence;
       Node          : in out Component'Class;
@@ -256,10 +336,17 @@ package body Crom.Activities is
       Cycle_Name    : String := "";
       Period        : Duration := 0.0;
       Deadline      : Duration := 0.0;
-      On_Transition : access Transition_Handler'Class := null)
+      On_Transition : access Transition_Handler'Class := null;
+      Hz_From       : access Rate_Source'Class := null;
+      Raises        : Trigger_List := No_Triggers;
+      On            : Trigger_List := No_Triggers;
+      At_Most       : Duration := 0.0;
+      At_Most_From  : access Rate_Source'Class := null)
    is
-      Name  : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
-      Stage : aliased Crom.C.Stage;
+      Name   : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
+      Stage  : aliased Crom.C.Stage;
+      Raised : aliased constant Handle_List := Handles_Of (Raises);
+      Heard  : aliased constant Handle_List := Handles_Of (On);
    begin
       if Q.Handle = System.Null_Address then
          raise Argument_Error with "this sequence was not created, or already ran";
@@ -272,6 +359,8 @@ package body Crom.Activities is
       begin
          K.Step := Handler.all'Unchecked_Access;
          K.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
+         K.Rate := (if Hz_From = null then null else Hz_From.all'Unchecked_Access);
+         K.At_Most := (if At_Most_From = null then null else At_Most_From.all'Unchecked_Access);
          K.Failed := False;
          Stage := Stage_Of (K'Access, Ports);
       end;
@@ -279,6 +368,11 @@ package body Crom.Activities is
       Stage.Cycle := (if Cycle_Name = "" then System.Null_Address else Name'Address);
       Stage.Period_Ns := To_Ns (Period);
       Stage.Deadline_Ns := To_Ns (Deadline);
+      Stage.Raises := Raised'Address;
+      Stage.Raises_Count := Raised'Length;
+      Stage.On := Heard'Address;
+      Stage.On_Count := Heard'Length;
+      Stage.At_Most_Every_Ns := To_Ns (At_Most);
       Check (Integer (Crom.C.Loop_Add (Q.Handle, Stage'Access)));
       Q.Count := Q.Count + 1;
    end Add;

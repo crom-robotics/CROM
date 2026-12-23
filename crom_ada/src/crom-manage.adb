@@ -194,6 +194,15 @@ package body Crom.Manage is
         when Shutdown => 5,
         when Error => 60);
 
+   --  A follows the request of Handle from now on: the one before is let go.
+   procedure Follow (A : in out Asked'Class; Handle : System.Address) is
+   begin
+      if A.Handle /= System.Null_Address then
+         Crom.C.Asked_Destroy (A.Handle);
+      end if;
+      A.Handle := Handle;
+   end Follow;
+
    procedure Transition (M : Manager; Node : String; T : Crom.Transition; A : in out Asked'Class) is
       Handle : aliased System.Address := System.Null_Address;
    begin
@@ -201,11 +210,20 @@ package body Crom.Manage is
          raise Argument_Error with "this manager was not created";
       end if;
       Check (Integer (Crom.C.Manager_Transition (M.Handle, To_C (Node, "the node"), Code (T), Handle'Access)));
-      if A.Handle /= System.Null_Address then
-         Crom.C.Asked_Destroy (A.Handle);
-      end if;
-      A.Handle := Handle;
+      Follow (A, Handle);
    end Transition;
+
+   procedure System_View (M : Manager; What : String; A : in out Asked'Class; Argument : String := "") is
+      Handle : aliased System.Address := System.Null_Address;
+      Arg    : aliased constant Interfaces.C.char_array := To_C (Argument, "the argument");
+      Given  : constant System.Address := (if Argument = "" then System.Null_Address else Arg'Address);
+   begin
+      if M.Handle = System.Null_Address then
+         raise Argument_Error with "this manager was not created";
+      end if;
+      Check (Integer (Crom.C.Manager_System_View (M.Handle, To_C (What, "what"), Given, Handle'Access)));
+      Follow (A, Handle);
+   end System_View;
 
    function Said (A : Asked; Wait_Ns : Interfaces.Integer_64; Waiting : Boolean) return Asked_Outcome is
       Phase : aliased Interfaces.Integer_32 := 0;
@@ -221,15 +239,14 @@ package body Crom.Manage is
          Check (Integer (Crom.C.Asked_Outcome (A.Handle, Phase'Access, How'Access, Why'Access)));
       end if;
       declare
-         Result : constant Asked_Outcome :=
+         --  What was told, once done; why not, otherwise.
+         Said : constant Unbounded_String := To_Unbounded_String (Taken (Why));
+      begin
+         return
            (Ended => Phase /= 0, Done => Phase = 1,
             How   => (if How in 0 .. 4 then Crom.Modes.Failure'Val (Integer (How)) else Crom.Modes.Failed),
-            Why   => Text (Why));
-      begin
-         if Why /= Interfaces.C.Strings.Null_Ptr then
-            Crom.C.String_Free (Why);
-         end if;
-         return Result;
+            Why   => (if Phase = 1 then Null_Unbounded_String else Said),
+            Told  => (if Phase = 1 then Said else Null_Unbounded_String));
       end;
    end Said;
 

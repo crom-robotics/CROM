@@ -209,11 +209,25 @@ package Crom is
    --  followers, as its main cycles would: for programs without cycles, and for tests.
    --  Whether it was made: not if it does not start from the state the group is in, nor
    --  if it is refused going up. Argument_Error if C follows another component, or while
-   --  cycles of its group exist.
+   --  cycles of its group exist (but inside When_Quiet).
    function Make_Transition (C : in out Component; T : Transition) return Boolean;
 
    function Make_Transition
      (C : in out Component; T : Transition; Handler : not null access Transition_Handler'Class) return Boolean;
+
+   --  Work to do with no step in progress: see When_Quiet.
+   type Quiet_Work is abstract tagged limited private;
+
+   procedure Do_Work (W : in out Quiet_Work) is abstract;
+
+   --  Leaves Work to be done between cycles, with no step in progress in any cycle of C or of
+   --  its group (D-147). Never waits: it can be asked in a step. The task that drives the
+   --  life cycle does it a moment later, in the order it was asked. Inside, Make_Transition
+   --  makes the transitions of the group and parameters can be set: a program configures
+   --  itself again without ending its run. What is asked from outside meanwhile waits for it.
+   --  An exception of Do_Work ends the run (Argument_Error says it); what is left when the run
+   --  ends is not done. Work must live until it is done or the run ends.
+   procedure When_Quiet (C : in out Component; Work : not null access Quiet_Work'Class);
 
    ------------
    -- Cycles --
@@ -373,6 +387,14 @@ package Crom is
    --  Whether the system reached another mode since the step before (D-121): what the step
    --  computed for the mode before (a plan, a window of measures) is of another mode.
    function Mode_Changed (C : Cycle) return Boolean;
+
+   --  How many cycles ended after their deadline since the run started, before this one: of
+   --  the sequence, for the step of one of its components.
+   function Deadline_Misses (C : Cycle) return Interfaces.Unsigned_64;
+
+   --  How many cycles never started because the ones before took too long, since the run
+   --  started: of the sequence, for the step of one of its components.
+   function Skipped (C : Cycle) return Interfaces.Unsigned_64;
 
    --  Makes this cycle the last one.
    procedure Stop (C : in out Cycle);
@@ -540,6 +562,17 @@ private
       Owner   : System.Address := System.Null_Address;
    end record;
 
+   type Quiet_Access is access all Quiet_Work'Class;
+
+   --  What the library calls back: the work itself, kept in it so that asking allocates nothing.
+   type Quiet_Code is record
+      Work : Quiet_Access;
+   end record;
+
+   type Quiet_Work is abstract tagged limited record
+      Code : aliased Quiet_Code;
+   end record;
+
    type Component is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
       --  Its code for the transitions of its group: outlives its place in the group.
@@ -594,6 +627,9 @@ private
       Late   : Duration := 0.0;
       Reset  : Boolean := False;
       Moved  : Boolean := False;
+      --  Counted by the core for a step it calls; for one of Run, its report says them.
+      Misses : Interfaces.Unsigned_64 := 0;
+      Lost   : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  For the children of this package: the handle of a component, and the exception

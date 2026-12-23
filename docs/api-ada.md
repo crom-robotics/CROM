@@ -339,6 +339,10 @@ the component of the process, the `Run` that takes no `Node` runs them, and `Cro
 clock of the domain. That component is one per process, called as the program; CROM sees
 it, ROS 2 does not.
 
+A step sees what its cycles have counted so far, before the one in progress, in
+`Crom.Deadline_Misses (Cycle)` and `Crom.Skipped (Cycle)` (those of its sequence, for a
+component of one).
+
 `Crom.Time_Reset (Cycle)` is true in the first step after the time of the domain started
 again (another source, or a jump back: a simulator that restarts, a recording played from
 its start): what the step keeps with stamps of the time before is of another time.
@@ -376,6 +380,53 @@ one per activity, then for each sequence its whole and one per component. The ha
 ports and the activities and sequences must outlive the run. `Sequence.Run` runs one alone,
 in the calling task. `activities.adb` in `crom_examples` is a complete program.
 
+### A component of a sequence that also runs when another one asks: triggers
+
+```ada
+Fast.Create ("fast", Crom.Hz (200.0));
+News.Create (Fast, "news");               --  a Crom.Activities.Trigger, before who names it
+Fast.Add (Sensors, Scan_Ports, Reader'Access, Raises => (1 => News'Unchecked_Access));
+Fast.Add (Localizer, Odom_Ports, Predictor'Access, Period => 0.02,
+          On => (1 => News'Unchecked_Access), At_Most => 0.01);
+...   --  in the step of Reader:
+News.Raise_It;                            --  `raise` is a word of Ada
+```
+
+A component of a sequence runs by its rate, or in the cycle in which one before it raises a
+trigger it listens to (`On`): in the same cycle, in order, with its next cycle by the clock
+a whole period later. `Raise_It` outside the step of a component added with it in `Raises`
+is `Crom.Argument_Error`. `At_Most` is the least time between two of its cycles: a trigger
+that comes sooner waits for the first cycle that is not. `Run` refuses what cannot work (a
+trigger nobody raises or nobody listens to).
+
+### Configuring again without ending the run
+
+```ada
+type Slower is new Crom.Quiet_Work with record ... end record;
+overriding procedure Do_Work (W : in out Slower) is
+begin
+   if Crom.Make_Transition (W.Robot.all, Crom.Deactivate) then
+      W.Rate.Hz := 20.0;
+      W.Up := Crom.Make_Transition (W.Robot.all, Crom.Activate);
+   end if;
+end Do_Work;
+...
+Fast.Add (Planner, Plan_Ports, Plan'Access, Hz_From => Planner_Rate'Access);
+...   --  in any step:
+Crom.When_Quiet (Robot, Work'Access);
+```
+
+`Crom.When_Quiet` leaves work to be done a moment later by the task that drives the life
+cycle, with no step in progress in any cycle of the component or of its group; it never waits
+and allocates nothing. Inside, the transitions of the group are made by hand
+(`Make_Transition`) and parameters set; what is asked from outside meanwhile (`crom lifecycle
+set`) waits for it, and nothing is lost. An exception of the work ends the run, and `Run`
+raises `Crom.Argument_Error` with it in the message. The work must live until it is done or
+the run ends. A rate that is part of the configuration is a `Rate_Source`, whose `Hertz` is
+asked each time the component becomes active, before its first step: `Hz_From` instead of
+`Period`, and `At_Most_From` (in hertz) instead of `At_Most`. One that cannot be ends the run.
+The rate of a sequence itself does not change while it runs.
+
 Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`,
 as large as the largest message of the type, or with a capacity in bytes for a type without
 one; one `Shared_Writer`, whose `Publish` never waits; up to 16
@@ -405,7 +456,10 @@ before its users run, declares the most any `Use_State` holds it: the blocking `
 counts for the activities of more priority; a longer hold is counted
 (`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Statistics` gives
 what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
-program.
+program. A name that ends with `*` is a family (D-150): it stands for itself and for every
+other guarded state of the process whose name starts the same (`nav_state*`:
+`nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it
+once, with one `Set_Max_Hold` for any of them.
 
 ## Messages for people, and events
 
@@ -503,7 +557,14 @@ between cycles, never inside a step; one that breaks it is refused before it rea
 component. There are no callbacks: the step reads the parameter as it reads an input, and
 `Updated` says whether it changed since it was last read. `Get_*` of another type than its
 own raises `Type_Error`; `Set` from inside the component is checked like a change from
-outside (`Argument_Error` says why it was refused). `cruise_ada` in `crom_examples` is a
+outside (`Argument_Error` says why it was refused). `Param_Names (Component)` lists what was
+declared and `Param_Values (Component)` gives every parameter with its value now, by name (a
+map of `Param_Value`, a record with the type as its discriminant: `Values
+("max_speed").As_Float`): the whole configuration of a component, to show it, save it or
+sign it. `Freeze_Parameters (Component, Reason)` refuses from then on every change, from
+outside or from inside, saying `Reason` (parameters are still read, and new ones declared),
+until `Unfreeze_Parameters (Component)`: what a system whose configuration was checked does
+before it moves. `cruise_ada` in `crom_examples` is a
 complete program.
 
 ## Actions: `Crom.Actions`
@@ -643,7 +704,10 @@ A tool that looks without being a component calls `Crom.Manage.System_View (What
 rate of a topic without subscribing. Both outside a step. A `Manager` (`Create (M, Me)`,
 before the component runs) asks a transition without waiting: `M.Transition ("/pilot",
 Crom.Deactivate, Asked)`, then `Asked.Get_Outcome` (`Ended`, `Done`, or `How` and `Why`);
-`Asked.Wait (Timeout)` outside a step. Parameters of other components come with the
+`Asked.Wait (Timeout)` outside a step. `M.System_View ("graph", Asked)` (or `M.System_View
+("topic info", Asked, "/scan")`) asks what the function `System_View` says without waiting
+either (D-151): a step that watches the system asks in one cycle and looks at the text, in
+`Told` of the outcome, in a later one. Parameters of other components come with the
 parameters of Ada.
 
 ## Exceptions
