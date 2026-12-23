@@ -145,6 +145,12 @@ change is in the audit trail on behalf of the user who started it (`for crom-man
 
 These views read again every three seconds while they are shown, and not otherwise.
 
+**Traces** records the traces of a few seconds when asked (`crom trace`): **Record the
+figures** gives, for every span, how often it ran, how long it took (average, longest, 99 in
+100) and how regular it was, as the core says it; **Record a timeline** draws the spans of
+that time on a line, a row each (the newest 20000; what was left out or overwritten is said).
+The live views go on meanwhile: what waits long goes by a worker of its own.
+
 ## Light and dark
 
 The console follows the system's theme. The button at the top right cycles through system,
@@ -171,6 +177,8 @@ light and dark, and the browser remembers the choice.
 | `GET /api/v1/blackbox[?since=T]` | `crom blackbox --json`: on, where, and the events of the last `T` (30 s if none) |
 | `GET /api/v1/blackbox/incidents` | `crom blackbox incidents --json` |
 | `GET /api/v1/blackbox/incident?name=X` | `crom blackbox show X --json`: `X` a name of the list, never a path |
+| `GET /api/v1/traces/stats?seconds=N` | `crom trace stats --json` of the next `N` seconds (1 to 30) |
+| `GET /api/v1/traces/spans?seconds=N` | the spans of the next `N` seconds: `{"version": 1, "lost", "left_out", "spans": [{"span", "start_ns", "end_ns", "scheduled_ns", "pid"}]}` |
 | `GET /api/v1/events[?all=1]` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph" \| "graph-all", "taken_ms", "answer", "error"}` (`graph-all`, the map with every topic, only with `?all=1`), where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 `node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a

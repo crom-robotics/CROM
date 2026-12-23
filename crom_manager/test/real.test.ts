@@ -93,6 +93,12 @@ test('the steward: a real component described, configured and audited for the co
       return true;
     });
     assert.equal(((await steward.read('blackbox incidents')) as { version: number }).version, 1);
+    // The traces of a second: its steps, with their rate, and the spans themselves.
+    const stats = (await steward.read('trace stats', '1s')) as { spans: { span: string; count: number; hz: number | null }[] };
+    const steps = stats.spans.find((x) => x.span === '/manager_pilot');
+    assert(steps && steps.count > 20 && steps.hz !== null && steps.hz > 25 && steps.hz < 75, JSON.stringify(stats));
+    const spans = (await steward.read('trace spans', '1s')) as { spans: { span: string; start_ns: number; end_ns: number }[] };
+    assert(spans.spans.filter((x) => x.span === '/manager_pilot').length > 20);
   } finally {
     steward.close();
     stop = true;

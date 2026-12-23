@@ -21,7 +21,15 @@ import { BadRequest } from './rewire';
 import type { ModeChangeRequest, ParamsRequest, TransitionName, TransitionRequest } from './protocol';
 
 /** What the domain kept, or is in, read as the core answers it. */
-export type Reading = 'lifecycle list' | 'mode log' | 'audit' | 'blackbox' | 'blackbox incidents' | 'blackbox show';
+export type Reading =
+  | 'lifecycle list'
+  | 'mode log'
+  | 'audit'
+  | 'blackbox'
+  | 'blackbox incidents'
+  | 'blackbox show'
+  | 'trace stats'
+  | 'trace spans';
 
 /** A value as a parameter takes it in @crom/node (integers are bigint). */
 export type Value = boolean | bigint | number | string | boolean[] | bigint[] | number[] | string[];
@@ -188,6 +196,18 @@ export function sinceOf(value: string | null): string | undefined {
   if (value === null || value === '') return undefined;
   if (!/^\d{1,6}(\.\d{1,3})?(ms|s|m|min|h)?$/.test(value)) throw new BadRequest(`since: a time back, as 30s, 5min or 2h`);
   return value;
+}
+
+/** The most seconds of traces followed at once (the core's MOST_TRACE). */
+export const MOST_TRACE_S = 30;
+
+/** How long to follow the traces: whole seconds, 1 to MOST_TRACE_S (1 if none). */
+export function secondsOf(value: string | null): string {
+  if (value === null || value === '') return '1s';
+  if (!/^\d{1,2}$/.test(value) || Number(value) < 1 || Number(value) > MOST_TRACE_S) {
+    throw new BadRequest(`seconds: a whole number from 1 to ${MOST_TRACE_S}`);
+  }
+  return `${Number(value)}s`;
 }
 
 /** The name of an incident, as blackbox incidents gives it: never a path. */

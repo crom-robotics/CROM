@@ -24,7 +24,7 @@ import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
 import { answers, BadRequest, cromRewirer, domainRequest, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
 import { cromSource, Source, WatchOptions, Watcher } from './watch';
-import { cromSteward, incidentOf, modeRequest, nameOf, NotDone, paramsRequest, sinceOf, Steward, transitionRequest, typed } from './manage';
+import { cromSteward, incidentOf, modeRequest, nameOf, NotDone, paramsRequest, secondsOf, sinceOf, Steward, transitionRequest, typed } from './manage';
 
 /** The browsers kept informed at once; one more is refused. */
 export const MOST_CLIENTS = 16;
@@ -57,6 +57,8 @@ const READINGS: Record<string, (s: Steward, q: URLSearchParams) => Promise<unkno
   '/api/v1/blackbox': (s, q) => s.read('blackbox', sinceOf(q.get('since'))),
   '/api/v1/blackbox/incidents': (s) => s.read('blackbox incidents'),
   '/api/v1/blackbox/incident': (s, q) => s.read('blackbox show', incidentOf(q.get('name'))),
+  '/api/v1/traces/stats': (s, q) => s.read('trace stats', secondsOf(q.get('seconds'))),
+  '/api/v1/traces/spans': (s, q) => s.read('trace spans', secondsOf(q.get('seconds'))),
 };
 
 /** The largest body of a request a page sends (a remap is a few hundred bytes). */

@@ -26,6 +26,7 @@ import { topOf } from './system';
 import type { Choice } from './theme';
 import { useTheme } from './theme';
 import { Topics } from './Topics';
+import { Traces } from './Traces';
 import { timeOfDay } from './units';
 import { TITLES, useView, VIEWS } from './view';
 
@@ -101,6 +102,7 @@ export function App() {
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
         {view === 'modes' && <Modes key={live.info?.domain ?? -1} />}
+        {view === 'traces' && <Traces key={live.info?.domain ?? -1} />}
         {view === 'audit' && <Audit key={live.info?.domain ?? -1} />}
         {view === 'blackbox' && <Blackbox key={live.info?.domain ?? -1} />}
       </main>

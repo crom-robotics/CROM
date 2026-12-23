@@ -940,3 +940,42 @@ p.bad {
     border-bottom: 1px solid var(--border);
   }
 }
+
+/* Managing (M4): transitions side by side, a value being written, the line of time. */
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.param-edit {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+}
+.param-edit input {
+  min-width: 8rem;
+}
+.parameters table td {
+  vertical-align: top;
+}
+.timeline {
+  overflow-x: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem;
+  margin-top: 1rem;
+}
+.timeline-label {
+  fill: var(--text);
+  font-size: 12px;
+}
+.timeline-axis {
+  stroke: var(--border);
+}
+.timeline-span {
+  fill: var(--accent);
+}
+.timeline-span:hover {
+  fill: var(--warn);
+}

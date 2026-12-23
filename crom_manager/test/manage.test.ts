@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { BadRequest } from '../server/src/rewire';
-import { incidentOf, modeRequest, NotDone, paramsRequest, sinceOf, transitionRequest, typed, valueOf } from '../server/src/manage';
+import { incidentOf, modeRequest, secondsOf, NotDone, paramsRequest, sinceOf, transitionRequest, typed, valueOf } from '../server/src/manage';
 import { Manager } from '../server/src/server';
 import { FakeRewirer, FakeSource, FakeSteward, later, request, scratch, until } from './helpers';
 
@@ -125,6 +125,10 @@ test('what a page asks is checked before CROM is asked', () => {
   assert.equal(sinceOf(''), undefined);
   for (const ok of ['30s', '5min', '2h', '90', '1.5m', '500ms']) assert.equal(sinceOf(ok), ok);
   for (const bad of ['5x', '-1s', '1 h', 'soon', '9999999s']) refused(() => sinceOf(bad), 'since: a time back');
+  assert.equal(secondsOf(null), '1s');
+  assert.equal(secondsOf('30'), '30s');
+  assert.equal(secondsOf('05'), '5s');
+  for (const bad of ['0', '31', '1.5', '2s', '-1', '100']) refused(() => secondsOf(bad), 'seconds: a whole number from 1 to 30');
   assert.equal(incidentOf('20261223-101010-mark.crombox'), '20261223-101010-mark.crombox');
   for (const bad of [null, '', '../x', '/etc/passwd', '.hidden', 'a b', 'x'.repeat(129)]) refused(() => incidentOf(bad), 'name: an incident');
 });
@@ -143,6 +147,8 @@ test('the pages read the life cycle, the parameters, the modes and what the doma
       ['/api/v1/blackbox/incidents', 'read blackbox incidents undefined'],
       ['/api/v1/blackbox/incident?name=a-mark.crombox', 'read blackbox show a-mark.crombox'],
       ['/api/v1/params?node=/robot', 'describe /robot'],
+      ['/api/v1/traces/stats?seconds=2', 'read trace stats 2s'],
+      ['/api/v1/traces/spans', 'read trace spans 1s'],
     ] as const) {
       const a = await get(m, c, route);
       assert.equal(a.status, 200, route);
@@ -156,6 +162,7 @@ test('the pages read the life cycle, the parameters, the modes and what the doma
       ['/api/v1/blackbox/incident?name=../../etc/passwd', 'name: an incident'],
       ['/api/v1/blackbox/incident', 'name: an incident'],
       ['/api/v1/params', 'node: a name'],
+      ['/api/v1/traces/stats?seconds=60', 'seconds: a whole number'],
       ['/api/v1/params?node=a%20b', 'has a space'],
     ] as const) {
       const a = await get(m, c, route);

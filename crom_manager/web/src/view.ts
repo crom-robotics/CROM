@@ -16,7 +16,7 @@
 
 import { useEffect, useState } from 'react';
 
-export const VIEWS = ['overview', 'graph', 'components', 'topics', 'modes', 'audit', 'blackbox'] as const;
+export const VIEWS = ['overview', 'graph', 'components', 'topics', 'modes', 'traces', 'audit', 'blackbox'] as const;
 export type View = (typeof VIEWS)[number];
 
 export const TITLES: Record<View, string> = {
@@ -25,6 +25,7 @@ export const TITLES: Record<View, string> = {
   components: 'Components',
   topics: 'Topics',
   modes: 'Modes',
+  traces: 'Traces',
   audit: 'Audit trail',
   blackbox: 'Black box',
 };

@@ -31,6 +31,9 @@ export type {
   ModeTable,
   ParamDescribeAnswer,
   ParamDescribed,
+  TraceSpan,
+  TraceSpansAnswer,
+  TraceStatsAnswer,
 } from '@crom/types';
 
 /** GET /api/v1/manager, and the first event of /api/v1/events. */
