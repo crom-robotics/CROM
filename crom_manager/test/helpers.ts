@@ -19,6 +19,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Rewirer } from '../server/src/rewire';
+import type { Reading, Steward, Value } from '../server/src/manage';
 import type { GraphAnswer, PsAnswer, TopAnswer } from '../server/src/protocol';
 import type { Source, SourceWatch } from '../server/src/watch';
 
@@ -148,6 +149,38 @@ export class FakeRewirer implements Rewirer {
   reset = async (node: string, timeout?: number) => {
     this.asked.push(`reset ${node} ${timeout}`);
     return this.answer('reset', node) as never;
+  };
+}
+
+/** A steward the test drives: what each call answers, and what it was asked. */
+export class FakeSteward implements Steward {
+  asked: string[] = [];
+  closed = 0;
+  fail: Error | null = null;
+  read = async (what: Reading, argument?: string) => {
+    this.asked.push(`read ${what} ${argument}`);
+    if (this.fail) throw this.fail;
+    return { version: 1, what, argument: argument ?? null };
+  };
+  describe = async (node: string) => {
+    this.asked.push(`describe ${node}`);
+    if (this.fail) throw this.fail;
+    return { version: 1 as const, node, parameters: [{ name: 'rate', type: 'double', value: '5.0', description: '', read_only: false, range: [1, 50] }] };
+  };
+  transition = async (node: string, t: string) => {
+    this.asked.push(`transition ${node} ${t}`);
+    if (this.fail) throw this.fail;
+  };
+  setParameters = async (node: string, values: Record<string, Value>) => {
+    this.asked.push(`set ${node} ${JSON.stringify(values, (_, v) => (typeof v === 'bigint' ? `${v}n` : v))}`);
+    if (this.fail) throw this.fail;
+  };
+  setMode = async (mode: string, reason: string) => {
+    this.asked.push(`mode ${mode} ${reason}`);
+    if (this.fail) throw this.fail;
+  };
+  close = () => {
+    this.closed++;
   };
 }
 

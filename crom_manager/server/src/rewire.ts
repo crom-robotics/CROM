@@ -108,6 +108,7 @@ export function httpStatus(e: unknown): number {
     case Status.Name:
     case Status.Type:
     case Status.TypeMismatch:
+    case Status.Mode:
       return 422;
     case Status.WouldBlock:
     case Status.Closed:

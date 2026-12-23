@@ -21,12 +21,14 @@ import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
 import { cromRewirer, httpStatus } from '../server/src/rewire';
 import { accept, cromSource } from '../server/src/watch';
+import { cromSteward, NotDone } from '../server/src/manage';
 
 // Before @crom/node is first used: its worker takes the environment it starts with.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crom-manager-real-'));
 process.env['CROM_SHM_DIR'] = dir;
 process.env['ROS_DOMAIN_ID'] = '65';
 process.env['CROM_AUTOSTART'] = '0';
+process.env['CROM_ACTOR'] = 'crom-manager:test';
 after(async () => {
   await (require('@crom/node') as typeof import('@crom/node')).stopWorker();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -56,4 +58,45 @@ test('the rewirer: ports of a real domain, and what CROM refuses, with the statu
     });
   }
   await assert.rejects(rewirer.check('/ghost', { '/a': '/b' }, -1), (e: unknown) => httpStatus(e) === 400);
+});
+
+test('the steward: a real component described, configured and audited for the console', async () => {
+  const { Component } = require('@crom/node') as typeof import('@crom/node');
+  const pilot = new Component('manager_pilot');
+  pilot.param('rate', 5.0, { range: [1, 50], description: 'how often it plans' });
+  let stop = false;
+  const running = pilot.run({ hz: 50 }, (cycle) => {
+    if (stop) cycle.stop();
+  });
+  const steward = cromSteward();
+  try {
+    const described = await steward.describe('/manager_pilot');
+    assert.deepEqual(described.parameters, [
+      { name: 'rate', type: 'double', value: '5.0', description: 'how often it plans', read_only: false, range: [1, 50] },
+    ]);
+    await steward.setParameters('/manager_pilot', { rate: 10 });
+    assert.equal((await steward.describe('/manager_pilot')).parameters[0]?.value, '10.0');
+    // Refused by the component, with its reason: nothing changes.
+    await assert.rejects(steward.setParameters('/manager_pilot', { rate: 90 }), (e: unknown) => e instanceof NotDone && /between 1 and 50/.test((e as Error).message));
+    await steward.transition('/manager_pilot', 'deactivate');
+    const states = (await steward.read('lifecycle list')) as { components: { node: string; state: string }[] };
+    assert.equal(states.components.find((c) => c.node === '/manager_pilot')?.state, 'inactive');
+    await steward.transition('/manager_pilot', 'activate');
+    const audit = (await steward.read('audit', '1min')) as { entries: { op: string; target: string; actor: string | null }[] };
+    const mine = audit.entries.filter((e) => e.target === '/manager_pilot' && e.actor === 'crom-manager:test').map((e) => e.op);
+    assert(mine.includes('parameter') && mine.includes('transition'), JSON.stringify(audit));
+    await assert.rejects(steward.describe('/ghost'), (e: unknown) => e instanceof NotDone && /\/ghost/.test((e as Error).message));
+    // No modes in this domain: refused by CROM, as the page will be told.
+    await assert.rejects(steward.setMode('safe', 'a test'), (e: unknown) => {
+      assert.equal(httpStatus(e), 422, String(e));
+      assert.match((e as Error).message, /mode/);
+      return true;
+    });
+    assert.equal(((await steward.read('blackbox incidents')) as { version: number }).version, 1);
+  } finally {
+    steward.close();
+    stop = true;
+    await running;
+    pilot.close();
+  }
 });

@@ -17,6 +17,21 @@
 import type { GraphAnswer, PsAnswer, TopAnswer } from '@crom/types';
 
 export type { CycleStatus, GraphAnswer, MapBox, MapLink, PsAnswer, PsNode, SilentMachine, TopAnswer, TopTopic } from '@crom/types';
+export type {
+  AuditAnswer,
+  AuditEntry,
+  BlackboxAnswer,
+  BlackboxEvent,
+  BlackboxIncidentsAnswer,
+  BlackboxShowAnswer,
+  LifecycleListAnswer,
+  ModeAnswer,
+  ModeEvent,
+  ModeStatus,
+  ModeTable,
+  ParamDescribeAnswer,
+  ParamDescribed,
+} from '@crom/types';
 
 /** GET /api/v1/manager, and the first event of /api/v1/events. */
 export interface ManagerInfo {
@@ -122,4 +137,31 @@ export interface RemapResult {
   node: string;
   done: boolean;
   rules: RemoteChange[];
+}
+
+/** The transitions of the life cycle a page may ask for. */
+export type TransitionName = 'configure' | 'activate' | 'deactivate' | 'cleanup' | 'shutdown';
+
+/** POST /api/v1/lifecycle/transition. */
+export interface TransitionRequest {
+  node: string;
+  transition: TransitionName;
+}
+
+/** POST /api/v1/params/set: each value as written, with the type `param describe` gave. */
+export interface ParamsRequest {
+  node: string;
+  values: Record<string, { type: string; value: string }>;
+}
+
+/** POST /api/v1/mode/set: the mode, and why (it goes into the log of the modes). */
+export interface ModeChangeRequest {
+  mode: string;
+  reason: string;
+}
+
+/** What a change of the life cycle, the parameters or the mode did: done, or an error. */
+export interface DoneAnswer {
+  version: 1;
+  done: true;
 }

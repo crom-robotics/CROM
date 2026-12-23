@@ -24,6 +24,7 @@ import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
 import { answers, BadRequest, cromRewirer, domainRequest, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
 import { cromSource, Source, WatchOptions, Watcher } from './watch';
+import { cromSteward, incidentOf, modeRequest, nameOf, NotDone, paramsRequest, sinceOf, Steward, transitionRequest, typed } from './manage';
 
 /** The browsers kept informed at once; one more is refused. */
 export const MOST_CLIENTS = 16;
@@ -36,7 +37,27 @@ async function switchCrom(domain: number): Promise<void> {
 }
 
 /** The requests that change the system: POST only, from the pages, with a session. */
-export const CHANGES = ['/api/v1/remap/check', '/api/v1/remap/apply', '/api/v1/remap/reset', '/api/v1/domain'];
+export const CHANGES = [
+  '/api/v1/remap/check',
+  '/api/v1/remap/apply',
+  '/api/v1/remap/reset',
+  '/api/v1/domain',
+  '/api/v1/lifecycle/transition',
+  '/api/v1/params/set',
+  '/api/v1/mode/set',
+];
+
+const DONE = { version: 1, done: true } as const;
+
+// What the pages read of the domain (GET), each as one answer of the core.
+const READINGS: Record<string, (s: Steward, q: URLSearchParams) => Promise<unknown>> = {
+  '/api/v1/lifecycle': (s) => s.read('lifecycle list'),
+  '/api/v1/modes': (s) => s.read('mode log'),
+  '/api/v1/audit': (s, q) => s.read('audit', sinceOf(q.get('since'))),
+  '/api/v1/blackbox': (s, q) => s.read('blackbox', sinceOf(q.get('since'))),
+  '/api/v1/blackbox/incidents': (s) => s.read('blackbox incidents'),
+  '/api/v1/blackbox/incident': (s, q) => s.read('blackbox show', incidentOf(q.get('name'))),
+};
 
 /** The largest body of a request a page sends (a remap is a few hundred bytes). */
 export const MOST_BODY_BYTES = 16 * 1024;
@@ -86,6 +107,8 @@ export interface Options extends Where {
   /** How the system is looked at and rewired (@crom/node by default). */
   source?: Source;
   rewirer?: Rewirer;
+  /** How the life cycle, parameters and modes are changed and the journal read. */
+  steward?: Steward;
   watch?: WatchOptions;
   /** Makes @crom/node look at another domain (its worker takes the environment again). */
   switchDomain?: (domain: number) => Promise<void>;
@@ -144,6 +167,7 @@ export class Manager {
   private stateWritten = false;
   private readonly watcher: Watcher;
   private readonly rewirer: Rewirer;
+  private readonly steward: Steward;
   readonly operations = new Operations();
   private switching = false;
   /** Looks not sent to a page that was behind in reading. */
@@ -156,6 +180,7 @@ export class Manager {
     this.server.on('error', (e) => console.error(`crom manager: ${e.message}`));
     this.watcher = new Watcher(options.source ?? cromSource(), (sample) => this.broadcast(sample), options.watch);
     this.rewirer = options.rewirer ?? cromRewirer();
+    this.steward = options.steward ?? cromSteward();
   }
 
   /** Listens and writes its state: from then on `status` finds it. */
@@ -182,6 +207,7 @@ export class Manager {
   close(): Promise<void> {
     if (this.stateWritten) removeState(this.options.dir, this.options.instance);
     this.watcher.stop();
+    this.steward.close();
     for (const c of this.clients) c.end();
     this.clients.clear();
     this.allClients.clear();
@@ -229,6 +255,7 @@ export class Manager {
       const watching = this.watcher.watching;
       this.watcher.stop();
       this.watcher.forget();
+      this.steward.close();
       this.env['ROS_DOMAIN_ID'] = String(domain);
       await (this.options.switchDomain ?? switchCrom)(domain);
       const text = `event: manager\ndata: ${JSON.stringify(this.info())}\n\n`;
@@ -326,6 +353,11 @@ export class Manager {
     if (url.pathname === '/api/v1/events') return this.events(req, res, url.searchParams.get('all') === '1');
     if (url.pathname === '/api/v1/system') return this.json(res, 200, this.system());
     if (url.pathname === '/api/v1/ports') return void this.ports(res);
+    const read = READINGS[url.pathname];
+    if (read) return void this.reading(res, () => read(this.steward, url.searchParams));
+    if (url.pathname === '/api/v1/params') {
+      return void this.reading(res, () => this.steward.describe(nameOf(url.searchParams.get('node'), 'node')));
+    }
     return this.refuse(res, 404, `${url.pathname}: not found`, api);
   }
 
@@ -335,6 +367,15 @@ export class Manager {
       this.json(res, 200, answers.ports(await this.rewirer.ports()));
     } catch (e) {
       this.json(res, httpStatus(e), { version: 1, error: (e as Error).message });
+    }
+  }
+
+  // What a GET reads of the domain, as the core says it, or why not.
+  private async reading(res: http.ServerResponse, f: () => Promise<unknown>): Promise<void> {
+    try {
+      this.json(res, 200, await f());
+    } catch (e) {
+      this.json(res, e instanceof NotDone ? 422 : httpStatus(e), { version: 1, error: (e as Error).message });
     }
   }
 
@@ -382,11 +423,33 @@ export class Manager {
         const done = await this.operations.run(r.node, () => this.rewirer.remap(r.node, r.rules, r.when_ready_s, r.timeout_s));
         return this.json(res, 200, answers.result(r.node, true, done));
       }
+      if (route === '/api/v1/lifecycle/transition') {
+        const r = transitionRequest(body);
+        await this.operations.run(r.node, () => this.steward.transition(r.node, r.transition));
+        return this.json(res, 200, DONE);
+      }
+      if (route === '/api/v1/params/set') {
+        const r = paramsRequest(body);
+        await this.operations.run(r.node, () => this.steward.setParameters(r.node, typed(r)));
+        return this.json(res, 200, DONE);
+      }
+      if (route === '/api/v1/mode/set') {
+        const r = modeRequest(body);
+        // One change of mode at a time, whatever the mode.
+        await this.operations.run(' mode', () => this.steward.setMode(r.mode, r.reason));
+        return this.json(res, 200, DONE);
+      }
       const r = resetRequest(body);
       const done = await this.operations.run(r.node, () => this.rewirer.reset(r.node, r.timeout_s));
       return this.json(res, 200, answers.result(r.node, true, done));
     } catch (e) {
-      const status = (e as { tooLarge?: boolean }).tooLarge ? 413 : (e as { busyOperation?: boolean }).busyOperation ? 409 : httpStatus(e);
+      const status = (e as { tooLarge?: boolean }).tooLarge
+        ? 413
+        : (e as { busyOperation?: boolean }).busyOperation
+          ? 409
+          : e instanceof NotDone
+            ? 422
+            : httpStatus(e);
       return this.json(res, status, { version: 1, error: (e as Error).message });
     }
   }

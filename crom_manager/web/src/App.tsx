@@ -18,6 +18,7 @@ import { useState } from 'react';
 import { Components } from './Components';
 import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
+import { Audit, Blackbox, Modes } from './Journal';
 import type { Connection, Live } from './live';
 import { useLive } from './live';
 import { Overview } from './Overview';
@@ -99,6 +100,9 @@ export function App() {
         )}
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
+        {view === 'modes' && <Modes key={live.info?.domain ?? -1} />}
+        {view === 'audit' && <Audit key={live.info?.domain ?? -1} />}
+        {view === 'blackbox' && <Blackbox key={live.info?.domain ?? -1} />}
       </main>
     </div>
   );

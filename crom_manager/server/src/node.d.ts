@@ -163,10 +163,15 @@ declare class TextEncoder {
 declare class TextDecoder {
   decode(input?: Uint8Array): string;
 }
+declare class URLSearchParams {
+  get(name: string): string | null;
+  delete(name: string): void;
+  toString(): string;
+}
 declare class URL {
   constructor(input: string, base?: string);
   pathname: string;
-  searchParams: { get(name: string): string | null; delete(name: string): void; toString(): string };
+  searchParams: URLSearchParams;
 }
 declare const Buffer: {
   concat(chunks: Uint8Array[]): Uint8Array;

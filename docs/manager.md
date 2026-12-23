@@ -115,6 +115,36 @@ Every change is in the record of who did what (`crom audit`), made by the consol
 of the user who started it: `... for crom-manager:<user>`. A check changes nothing and is
 not there.
 
+## Life cycle, parameters and modes
+
+The inspector of a component (Components) also has:
+
+- **Life cycle**: its state and the transitions it allows from there (configure, activate,
+  deactivate, clean up, shut down). A stage of a loop follows its component and is not taken
+  through one alone.
+- **Parameters**: every parameter it has, with its type, value, limits and what it is for
+  (`crom param describe --json`). **Change** asks for the new value, written as on a command
+  line (`true`, `3`, `1.5`, `[1, 2]`, text), and sets it after a confirmation; the component
+  judges it as any other value given to it, and a refusal says its reason.
+
+**Modes** shows the modes of the system on each machine (`crom mode`): the components that
+run in each, the one it is in, a change in progress and what is missing, its rules and every
+change so far. **Change to…** asks for another mode, with a reason that goes into its log.
+
+Each change is made once, after a confirmation; one change at a time on a component, and one
+change of mode at a time. The console is no component itself: it asks as a tool, and every
+change is in the audit trail on behalf of the user who started it (`for crom-manager:<user>`).
+
+## What the domain kept
+
+- **Audit trail**: who changed what in the running system (`crom audit`), newest first,
+  filtered by text and by how far back. A change appears where it was asked (with the user
+  it was asked for) and where it was made.
+- **Black box**: whether it is on and where it keeps, what it kept lately (`crom
+  blackbox`), and its incidents, each opened by its name (never a path).
+
+These views read again every three seconds while they are shown, and not otherwise.
+
 ## Light and dark
 
 The console follows the system's theme. The button at the top right cycles through system,
@@ -131,6 +161,16 @@ light and dark, and the browser remembers the choice.
 | `POST /api/v1/remap/check` | `{"node", "rules": {port: topic}, "when_ready_s"?}` → `{"version": 1, "node", "done": false, "rules": [{"kind", "port", "before", "now"}]}`: what it would do |
 | `POST /api/v1/remap/apply` | the same, with `"timeout_s"?` → `"done": true`: what it did |
 | `POST /api/v1/remap/reset` | `{"node", "timeout_s"?}` → what it did |
+| `GET /api/v1/lifecycle` | `crom lifecycle list --json` |
+| `POST /api/v1/lifecycle/transition` | `{"node", "transition"}` (configure, activate, deactivate, cleanup, shutdown) → `{"version": 1, "done": true}` |
+| `GET /api/v1/params?node=N` | `crom param describe N --json`: every parameter with `name`, `type`, `value`, `description`, `read_only`, `range` |
+| `POST /api/v1/params/set` | `{"node", "values": {name: {"type", "value"}}}`, each value as text, read as the type `describe` gave → `{"version": 1, "done": true}` |
+| `GET /api/v1/modes` | `crom mode log --json`: each machine, its modes, its status and its changes |
+| `POST /api/v1/mode/set` | `{"mode", "reason"?}` → `{"version": 1, "done": true}` once reached |
+| `GET /api/v1/audit[?since=T]` | `crom audit --json`, of the last `T` (`30s`, `5min`, `2h`) or all |
+| `GET /api/v1/blackbox[?since=T]` | `crom blackbox --json`: on, where, and the events of the last `T` (30 s if none) |
+| `GET /api/v1/blackbox/incidents` | `crom blackbox incidents --json` |
+| `GET /api/v1/blackbox/incident?name=X` | `crom blackbox show X --json`: `X` a name of the list, never a path |
 | `GET /api/v1/events[?all=1]` | Server-Sent Events: `manager` (the same object) on connecting, then the last looks already taken, then each new one as `sample`: `{"version": 1, "command": "ps" \| "top" \| "graph" \| "graph-all", "taken_ms", "answer", "error"}` (`graph-all`, the map with every topic, only with `?all=1`), where `answer` is what `crom <command> --json` said (version 1, see `formats.md`) and `error` why there is none. At most 16 pages at once. A page that falls far behind in reading misses looks (each one is whole: the next one replaces it) |
 
 `node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a
@@ -139,7 +179,9 @@ POST from the console's own pages (`Origin`), with a session or the token, as
 most 32 rules, waits of at most 60 s. Errors are `{"version": 1, "error": "<why>"}`, with
 the HTTP status: 400 a request badly made, 401 no session, 403 another origin, 409 a change
 on that component in progress (or CROM busy), 413 too large, 415 not JSON, 422 refused by
-CROM (no such component or port, another type), 502 CROM could not do it.
+CROM (no such component or port, another type, a value out of range, a transition not from
+its state, a mode not reached), 502 CROM could not do it. A value or a reason is at most 1024
+characters; at most 32 parameters at once.
 
 ## Packaging
 

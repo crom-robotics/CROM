@@ -16,10 +16,18 @@
 
 import { useEffect, useState } from 'react';
 
-export const VIEWS = ['overview', 'graph', 'components', 'topics'] as const;
+export const VIEWS = ['overview', 'graph', 'components', 'topics', 'modes', 'audit', 'blackbox'] as const;
 export type View = (typeof VIEWS)[number];
 
-export const TITLES: Record<View, string> = { overview: 'Overview', graph: 'Graph', components: 'Components', topics: 'Topics' };
+export const TITLES: Record<View, string> = {
+  overview: 'Overview',
+  graph: 'Graph',
+  components: 'Components',
+  topics: 'Topics',
+  modes: 'Modes',
+  audit: 'Audit trail',
+  blackbox: 'Black box',
+};
 
 export function viewOf(hash: string): View {
   const v = hash.replace(/^#/, '').split('?')[0] ?? '';

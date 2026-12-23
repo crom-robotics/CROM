@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import type { CycleStatus, PsNode, Sample, TopAnswer } from './live';
+import { LifeCycle, Parameters } from './Managed';
 import { Ports } from './Ports';
 import { Known, Source, State } from './parts';
 import { Place, placeOf, psOf, stateOf } from './system';
@@ -78,6 +79,10 @@ function Inspector({ node, top }: { node: PsNode; top: TopAnswer | null }) {
           <dd><Known value={c.cause} /></dd>
         </dl>
       )}
+      <h3>Life cycle</h3>
+      <LifeCycle key={`${node.where} ${node.node} ${node.pid}`} node={node} />
+      <h3>Parameters</h3>
+      <Parameters key={`${node.where} ${node.node} ${node.pid}`} node={node} />
       <h3>Ports</h3>
       <Ports node={node} top={top} />
     </aside>
