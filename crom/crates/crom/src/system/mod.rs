@@ -79,7 +79,8 @@ pub enum Takes {
 /// The answers [`answer`] gives and what each takes: `topic info` its topic, `lifecycle get`
 /// and `param describe` the component, `blackbox show` the incident (a name of `blackbox
 /// incidents`), `audit` and `blackbox` how far back (`30s`, `5min`), `trace stats` and
-/// `trace spans` how long to follow the traces (1 s if none, at most [`MOST_TRACE`]). `param describe` asks
+/// `trace spans` how long to follow the traces, and so the last of them they give (1 s if
+/// none, at most [`MOST_TRACE`]). `param describe` asks
 /// the component itself: only through a [`crate::manage::Manager`] (D-149).
 pub const ANSWERS: [(&str, Takes); 20] = [
     ("ps", Takes::Nothing),
@@ -170,7 +171,11 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
             if follow > MOST_TRACE {
                 return Err(format!("'{what}': at most {} s of traces at once", MOST_TRACE.as_secs()));
             }
-            let (recs, lost) = crate::traces::collect(domain, follow, None)?;
+            // What started in the last `follow`: the rings also hold what came before.
+            let (mut recs, lost) = crate::traces::collect(domain, follow, None)?;
+            let from =
+                crom_shm::monotonic_now_ns().saturating_sub(u64::try_from(follow.as_nanos()).unwrap_or(u64::MAX));
+            recs.retain(|r| r.start >= from);
             match what {
                 "trace stats" => crate::traces::stats_json(&recs),
                 _ => crate::traces::spans_json(&recs, lost),

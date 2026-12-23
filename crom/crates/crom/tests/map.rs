@@ -226,6 +226,9 @@ fn the_traces_of_a_time_are_answers_of_the_core() {
     assert!(talker.get("count").and_then(Value::as_f64).unwrap() >= 20.0, "{}", talker.line());
     let hz = talker.get("hz").and_then(Value::as_f64).unwrap();
     assert!((50.0..150.0).contains(&hz), "{hz}");
+    // Only the last of them: what the rings held before is not given.
+    let count = talker.get("count").and_then(Value::as_f64).unwrap();
+    assert!(count <= 60.0, "{count} steps in 400 ms at 100 Hz");
     let spans = parse(&answer(&domain, "trace spans", Some("200ms")).unwrap()).unwrap();
     assert_eq!(spans.get("left_out"), Some(&Value::Int(0)));
     let list = spans.get("spans").unwrap().as_list().unwrap();
