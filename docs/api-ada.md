@@ -573,7 +573,10 @@ For a program that rewires others while they run (a GUI, a supervisor), what `cr
 does: `Crom.Remote.Ports` (each component and its ports, with their `Kind`: `in`, `out`,
 `server`, `client`, `action_server` or `action_client`; a service or an action moves as one), `Crom.Remote.Remap (Node,
 Port, Topic, When_Ready, Timeout)` (or several rules: `(To_Rule (Port, Topic), ...)`) and `Crom.Remote.Reset (Node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a
-failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switchboard_ada`.
+failure raises `Name_Error` or `Argument_Error` with the reason. `Crom.Remote.Check` takes
+the same arguments as `Remap` and says what it would do, without doing it: the same checks,
+where the component runs (`it would not be done: ...` if one fails); a `Remap` checks again.
+Example: `switchboard_ada`, which checks its whole plan before it changes anything.
 
 ## The clock of the domain from outside: `Crom.Clock`
 
@@ -625,6 +628,8 @@ Topics : constant String := Crom.Manage.System_View (Component, "topic list");  
 Info   : constant String := Crom.Manage.System_View (Component, "topic info", "/scan");
 Crom.Manage.Create (Top, Component);                                          --  `crom top --json`
 Changed : constant String := Crom.Manage.Look (Top);
+Crom.Manage.Create (For_Map, Component);                                      --  a watch for the map
+Map : constant String := Crom.Manage.Graph (For_Map);                           --  `crom graph --json`
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).

@@ -92,6 +92,24 @@ package Crom.Remote is
       Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
      is (Remap (Node, (1 => To_Rule (Port, Topic)), When_Ready, Timeout));
 
+   --  What Remap would do with these rules, without doing it (D-149): the same checks, where
+   --  the component runs, and nothing changed. A problem raises with why for each rule; a
+   --  Remap checks again.
+   function Check
+     (Node       : String;
+      Rules      : Rule_Array;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector;
+
+   --  The same with one rule.
+   function Check
+     (Node       : String;
+      Port       : String;
+      Topic      : String;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
+     is (Check (Node, (1 => To_Rule (Port, Topic)), When_Ready, Timeout));
+
    --  Points every port of component Node back where it was declared.
    function Reset (Node : String; Timeout : Duration := 5.0) return Remapped_Vectors.Vector;
 

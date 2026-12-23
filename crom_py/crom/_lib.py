@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 4
+ABI_MAJOR, ABI_MINOR = 1, 5
 
 
 class Status(enum.IntEnum):
@@ -325,10 +325,12 @@ def _declare(lib):
         'crom_system_view': (c.c_int, [void_p, char_p, char_p, c.POINTER(void_p)]),
         'crom_system_watch_create': (c.c_int, [void_p, out_ptr]),
         'crom_system_watch_look': (c.c_int, [void_p, c.POINTER(void_p)]),
+        'crom_system_watch_graph': (c.c_int, [void_p, c.c_bool, c.POINTER(void_p)]),
         'crom_system_watch_destroy': (None, [void_p]),
         'crom_remote_ports': (c.c_int, [void_p, void_p, void_p]),
         'crom_remote_remap': (c.c_int, [char_p, void_p, c.c_size_t, c.c_int64, c.c_int64, void_p, void_p, void_p]),
         'crom_remote_reset': (c.c_int, [char_p, c.c_int64, void_p, void_p, void_p]),
+        'crom_remote_check': (c.c_int, [char_p, void_p, c.c_size_t, c.c_int64, c.c_int64, void_p, void_p, void_p]),
         'crom_remote_free': (None, [void_p]),
         'crom_modes_create': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_modes_destroy': (None, [void_p]),

@@ -93,6 +93,32 @@ fn remap(node: &str, rules: &[(&str, &str)], ready: i64, timeout: i64) -> Result
     Ok(changes(answer, list, count))
 }
 
+// crom_remote_check (1.5): what remap would do, the same way.
+fn check(node: &str, rules: &[(&str, &str)], ready: i64, timeout: i64) -> Result<Vec<String>, (i32, String)> {
+    let node = c(node);
+    let texts: Vec<(CString, CString)> = rules.iter().map(|(p, t)| (c(p), c(t))).collect();
+    let rules: Vec<crom_remote_rule_t> =
+        texts.iter().map(|(p, t)| crom_remote_rule_t { port: p.as_ptr(), topic: t.as_ptr() }).collect();
+    let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);
+    let status = unsafe {
+        crom_remote_check(
+            node.as_ptr(),
+            rules.as_ptr(),
+            rules.len(),
+            ready,
+            timeout,
+            &mut answer,
+            &mut list,
+            &mut count,
+        )
+    };
+    if status != CROM_OK {
+        assert!(answer.is_null(), "nothing handed out on failure");
+        return Err((status, last_error()));
+    }
+    Ok(changes(answer, list, count))
+}
+
 fn reset(node: &str, timeout: i64) -> Result<Vec<String>, (i32, String)> {
     let node = c(node);
     let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);
@@ -149,6 +175,18 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
     let named = format!("{here}:/listener");
     assert_eq!(remap(&named, &[("/chatter", "/chatter")], 0, second), Ok(vec!["in /chatter /chatter /chatter".into()]));
 
+    // Checked first: what would change, and nothing changed (D-149).
+    assert_eq!(
+        check("/listener", &[("/chatter", "/other")], 0, second),
+        Ok(vec!["in /chatter /chatter /other".into()])
+    );
+    assert!(ports().contains(&"  in /chatter /chatter std_msgs/msg/String".into()), "a check changes nothing");
+    let (status, why) = check("/listener", &[("/nothing", "/x")], 0, second).unwrap_err();
+    assert!(status == CROM_ERR_NAME && why.contains("it would not be done: /nothing:=/x"), "{why}");
+    let (status, why) = check("/listener", &[("/chatter", "/other")], -1, second).unwrap_err();
+    assert!(status == CROM_ERR_ARGUMENT && why.starts_with("when_ready cannot be negative"), "{why}");
+    assert_eq!(check("/listener", &[], 0, second), Ok(vec![]));
+
     assert_eq!(
         remap("/listener", &[("/chatter", "/other")], 0, 5 * second),
         Ok(vec!["in /chatter /chatter /other".into()])
@@ -197,6 +235,9 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
             crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, null_mut(), &mut list, &mut count),
             crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, &mut answer, null_mut(), &mut count),
             crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, &mut answer, &mut list, null_mut()),
+            crom_remote_check(null(), half.as_ptr(), 0, 0, second, &mut answer, &mut list, &mut count),
+            crom_remote_check(node.as_ptr(), half.as_ptr(), 1, 0, second, &mut answer, &mut list, &mut count),
+            crom_remote_check(node.as_ptr(), half.as_ptr(), 0, 0, second, null_mut(), &mut list, &mut count),
             crom_remote_reset(null(), second, &mut answer, &mut list, &mut count),
             crom_remote_reset(node.as_ptr(), second, null_mut(), &mut list, &mut count),
         ]

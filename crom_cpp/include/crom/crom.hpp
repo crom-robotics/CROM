@@ -2734,6 +2734,18 @@ public:
     return said;
   }
 
+  /// The map since the look before, as `crom graph --json` says it, with its rates (JSON
+  /// text, D-149); `all` keeps the topics and services every node has. A watch looks at
+  /// one thing: a watch for top, another for the map. Outside a step.
+  std::string graph(bool all = false)
+  {
+    char * json = nullptr;
+    detail::check(crom_system_watch_graph(handle_.get(), all, &json));
+    std::string said(json);
+    crom_string_free(json);
+    return said;
+  }
+
 private:
   friend class Component;
   friend SystemWatch system_watch();
@@ -5194,6 +5206,29 @@ inline std::vector<Remapped> remap(
   std::size_t count = 0;
   crom::detail::check(
     crom_remote_remap(
+      node.c_str(), given.data(), given.size(), crom::detail::to_ns(when_ready),
+      crom::detail::to_ns(timeout), &answer, &list, &count));
+  return detail::remapped(answer, list, count);
+}
+
+/// What remap() would do with these rules, without doing it (D-149): the same checks, where
+/// the component runs, and nothing changed. On a problem the exception says why for each
+/// rule. A remap checks again.
+inline std::vector<Remapped> check(
+  const std::string & node, const std::vector<std::pair<std::string, std::string>> & rules,
+  std::chrono::nanoseconds when_ready = std::chrono::nanoseconds::zero(),
+  std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+{
+  std::vector<crom_remote_rule_t> given;
+  given.reserve(rules.size());
+  for (const auto & [port, topic] : rules) {
+    given.push_back(crom_remote_rule_t{port.c_str(), topic.c_str()});
+  }
+  crom_remote_t * answer = nullptr;
+  const crom_remote_change_t * list = nullptr;
+  std::size_t count = 0;
+  crom::detail::check(
+    crom_remote_check(
       node.c_str(), given.data(), given.size(), crom::detail::to_ns(when_ready),
       crom::detail::to_ns(timeout), &answer, &list, &count));
   return detail::remapped(answer, list, count);

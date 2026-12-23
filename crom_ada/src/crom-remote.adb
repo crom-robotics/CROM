@@ -107,11 +107,13 @@ package body Crom.Remote is
       return Result;
    end Ports;
 
-   function Remap
+   --  The rules as the C interface takes them, for Remap and Check.
+   function Ruled
      (Node       : String;
       Rules      : Rule_Array;
-      When_Ready : Duration := 0.0;
-      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
+      When_Ready : Duration;
+      Timeout    : Duration;
+      Checking   : Boolean) return Remapped_Vectors.Vector
    is
       Given   : Crom.C.Remote_Rules (1 .. Rules'Length) :=
         (others => (Interfaces.C.Strings.Null_Ptr, Interfaces.C.Strings.Null_Ptr));
@@ -141,16 +143,41 @@ package body Crom.Remote is
             Into := (Interfaces.C.Strings.New_String (Port), Interfaces.C.Strings.New_String (Topic));
          end;
       end loop;
-      Status := Integer
-        (Crom.C.Remote_Remap
-           (To_C (Node, "the component"),
-            (if Given'Length = 0 then System.Null_Address else Given'Address),
-            Interfaces.C.size_t (Given'Length), Nanoseconds (When_Ready), Nanoseconds (Timeout),
-            Answer'Access, Changes'Access, Count'Access));
+      declare
+         Name   : constant Interfaces.C.char_array := To_C (Node, "the component");
+         Array_Of : constant System.Address :=
+           (if Given'Length = 0 then System.Null_Address else Given'Address);
+      begin
+         if Checking then
+            Status := Integer
+              (Crom.C.Remote_Check
+                 (Name, Array_Of, Interfaces.C.size_t (Given'Length), Nanoseconds (When_Ready),
+                  Nanoseconds (Timeout), Answer'Access, Changes'Access, Count'Access));
+         else
+            Status := Integer
+              (Crom.C.Remote_Remap
+                 (Name, Array_Of, Interfaces.C.size_t (Given'Length), Nanoseconds (When_Ready),
+                  Nanoseconds (Timeout), Answer'Access, Changes'Access, Count'Access));
+         end if;
+      end;
       Free_Given;
       Check (Status);
       return Remapped_Of (Answer, Changes, Count);
-   end Remap;
+   end Ruled;
+
+   function Remap
+     (Node       : String;
+      Rules      : Rule_Array;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
+   is (Ruled (Node, Rules, When_Ready, Timeout, Checking => False));
+
+   function Check
+     (Node       : String;
+      Rules      : Rule_Array;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
+   is (Ruled (Node, Rules, When_Ready, Timeout, Checking => True));
 
    function Reset (Node : String; Timeout : Duration := 5.0) return Remapped_Vectors.Vector is
       Answer  : aliased System.Address := System.Null_Address;

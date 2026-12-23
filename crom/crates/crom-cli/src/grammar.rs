@@ -226,18 +226,24 @@ pub static ROOT: Cmd = group(
                 valued(&["--when-ready"], N, Value::Time(SOME, DAY)),
                 timeout(DAY),
                 flag(&["--reset"]),
+                flag(&["--check"]),
                 MACHINE,
+                JSON,
             ],
             &[
                 (
-                    "remap [<component>] [--machine M]",
+                    "remap [<component>] [--machine M] [--json]",
                     "what each port reads or writes, on every machine of\nthe domain: declared → now",
                 ),
                 (
-                    "remap <component> <port>:=<topic>... [--when-ready T] [--timeout T] [--machine M]",
+                    "remap <component> <port>:=<topic>... [--when-ready T] [--timeout T] [--machine M] [--json]",
                     "point ports elsewhere while it runs, all together or\nnone; --when-ready: inputs switch once it has data;\n--machine: of another machine (or `machine:/component`)",
                 ),
-                ("remap <component> --reset [--machine M]", "every port back where it was declared"),
+                (
+                    "remap <component> <port>:=<topic>... --check [--json]",
+                    "what the rules would do, checked where the component\nruns, and nothing changed",
+                ),
+                ("remap <component> --reset [--machine M] [--json]", "every port back where it was declared"),
             ],
         ),
         many(

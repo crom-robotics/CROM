@@ -194,6 +194,15 @@ fn a_component_of_another_machine_is_rewired_through_the_daemons() {
         [("robot-a".to_string(), "/planner".to_string()), ("robot-b".to_string(), "/base/driver".to_string())]
     );
 
+    // Checked from A, on B, without doing it (D-149); then not noted in B's audit.
+    let would = remote::check(&a.domain, "robot-b:/base/driver", &[("/cmd", "/cmd2")], None, WAIT).unwrap();
+    assert_eq!((would[0].port.as_str(), would[0].before.as_str(), would[0].now.as_str()), ("/cmd", "/cmd", "/cmd2"));
+    assert_eq!(current(&b, "robot-b", "/base/driver").as_deref(), Some("/cmd"), "a check changes nothing");
+    let e = remote::check(&a.domain, "/base/driver", &[("/nothing", "/x")], None, WAIT).unwrap_err().to_string();
+    assert!(e.contains("on robot-b: it would not be done: /nothing:=/x: /base/driver has no port"), "{e}");
+    let e = remote::check(&a.domain, "robot-z:/base/driver", &[("/cmd", "/b")], None, WAIT).unwrap_err().to_string();
+    assert!(e.contains("no machine called robot-z"), "{e}");
+
     // Asked from A, done on B: all or nothing, as at home.
     let done = remote::remap(&a.domain, "/base/driver", &[("/cmd", "/cmd2")], None, WAIT).unwrap();
     assert_eq!(

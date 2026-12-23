@@ -110,6 +110,11 @@ package Crom.Manage is
    --  What changed since the look before, as `crom top --json` says it.
    function Look (W : in out System_Watch) return String;
 
+   --  The map since the look before, as `crom graph --json` says it, with its rates (D-149);
+   --  All_Of keeps the topics and services every node has. One watch for top, another for
+   --  the map.
+   function Graph (W : in out System_Watch; All_Of : Boolean := False) return String;
+
    --  How a request went: Ended is False while it is made; then Done, or How and Why.
    type Asked_Outcome is record
       Ended : Boolean := False;

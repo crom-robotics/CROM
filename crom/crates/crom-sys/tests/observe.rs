@@ -261,6 +261,18 @@ fn the_answers_of_crom_are_given_to_c_as_their_json() {
     unsafe { crom_system_watch_destroy(null_mut()) };
     let mut json = null_mut();
     assert_eq!(unsafe { crom_system_watch_look(null_mut(), &mut json) }, CROM_ERR_ARGUMENT);
+    // The map, look after look (1.5): with rates, once there were two looks.
+    let mut watch = null_mut();
+    assert_eq!(unsafe { crom_system_watch_create(c_side, &mut watch) }, CROM_OK, "{}", last_error());
+    for all in [false, true] {
+        let mut json = null_mut();
+        assert_eq!(unsafe { crom_system_watch_graph(watch, all, &mut json) }, CROM_OK, "{}", last_error());
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+        unsafe { crom_string_free(json) };
+        assert!(text.contains("\"boxes\"") && text.contains("\"links\"") && text.contains("\"version\":1"), "{text}");
+    }
+    unsafe { crom_system_watch_destroy(watch) };
+    assert_eq!(unsafe { crom_system_watch_graph(null_mut(), false, &mut json) }, CROM_ERR_ARGUMENT);
     unsafe { crom_component_destroy(c_side) };
 }
 
@@ -278,15 +290,26 @@ fn asking_the_system_from_a_step_is_refused_and_null_handles_are_nothing() {
     let domain = crom::Domain::with_dir(5, &dir.0).unwrap();
     let mut stepper = crom::Component::builder("stepper").domain(domain).build().unwrap();
     let said = std::cell::Cell::new(CROM_OK);
+    let map = std::cell::Cell::new(CROM_OK);
+    // A watch of this domain, made outside the step (no variable of the process is touched).
+    let asker = dir.c_component("asker");
+    let mut watch = null_mut();
+    assert_eq!(unsafe { crom_system_watch_create(asker, &mut watch) }, CROM_OK, "{}", last_error());
     let schedule = crom::Schedule::every(std::time::Duration::from_millis(2)).handle_signals(false).max_cycles(1);
     let report = stepper
         .run(schedule, (), |_, ()| {
             let (what, mut json) = (c("topic list"), null_mut());
             said.set(unsafe { crom_system_view(null(), what.as_ptr(), null(), &mut json) });
             assert!(json.is_null());
+            map.set(unsafe { crom_system_watch_graph(watch, false, &mut json) });
+            assert!(json.is_null());
             Ok(())
         })
         .unwrap();
-    assert_eq!((report.steps, said.get()), (1, CROM_ERR_WOULD_BLOCK));
+    unsafe {
+        crom_system_watch_destroy(watch);
+        crom_component_destroy(asker);
+    }
+    assert_eq!((report.steps, said.get(), map.get()), (1, CROM_ERR_WOULD_BLOCK, CROM_ERR_WOULD_BLOCK));
     assert!(last_error().contains("not inside a step"), "{}", last_error());
 }

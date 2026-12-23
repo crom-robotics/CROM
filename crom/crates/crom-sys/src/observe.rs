@@ -478,7 +478,7 @@ pub unsafe extern "C" fn crom_system_view(
     })
 }
 
-/// `crom top --json`, look after look.
+/// `crom top --json` (and `crom graph --json`), look after look.
 pub struct crom_system_watch_t {
     inner: crom::system::Watch,
 }
@@ -514,6 +514,26 @@ pub unsafe extern "C" fn crom_system_watch_look(
         json.put(std::ptr::null_mut());
         outside_a_step("top")?;
         let said = watch.inner.look().map_err(system_failure)?;
+        let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
+        json.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// The map since the last look, as `crom graph --json` with its rates (D-149, 1.5): see
+/// `crom.h`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_watch_graph(
+    watch: *mut crom_system_watch_t,
+    all: bool,
+    json: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `json`.
+        let (mut json, watch) = unsafe { (out(json, "json")?, handle(watch, "watch")?) };
+        json.put(std::ptr::null_mut());
+        outside_a_step("graph")?;
+        let said = watch.inner.graph(all).map_err(system_failure)?;
         let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
         json.put(c.into_raw());
         Ok(())

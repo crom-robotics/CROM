@@ -15,6 +15,7 @@
 // What the tests use of Node, declared here instead of depending on @types/node.
 declare module 'node:test' {
   export function test(name: string, body: () => void | Promise<void>): void;
+  export function after(body: () => void | Promise<void>): void;
 }
 declare module 'node:assert/strict' {
   const assert: {

@@ -586,6 +586,55 @@ pub fn graph(before: Option<&View>, view: &View, all: bool) -> Value {
     ])
 }
 
+/// `crom remap --json`: the components that can be rewired and their ports, declared → now.
+pub fn remap_ports(components: &[crate::remote::ComponentPorts]) -> Value {
+    let list = components
+        .iter()
+        .map(|c| {
+            let ports = c
+                .ports
+                .iter()
+                .map(|p| {
+                    Value::obj(vec![
+                        ("kind", Value::Str(p.kind.name().to_string())),
+                        ("declared", Value::Str(p.declared.clone())),
+                        ("current", Value::Str(p.current.clone())),
+                        ("type", Value::Str(p.ros_type.clone())),
+                    ])
+                })
+                .collect();
+            Value::obj(vec![
+                ("machine", Value::Str(c.machine.clone())),
+                ("node", Value::Str(c.node.clone())),
+                ("pid", Value::Int(i64::from(c.pid))),
+                ("ports", Value::List(ports)),
+            ])
+        })
+        .collect();
+    Value::answer(vec![("components", Value::List(list))])
+}
+
+/// `crom remap <component> <port>:=<topic>... --json` (and `--reset`, `--check`): what was
+/// done, or, `done` false, what would be done (D-149).
+pub fn remapped(node: &str, done: bool, rules: &[crate::remote::Remapped]) -> Value {
+    let list = rules
+        .iter()
+        .map(|r| {
+            Value::obj(vec![
+                ("port", Value::Str(r.port.clone())),
+                ("kind", Value::Str(r.kind.name().to_string())),
+                ("before", Value::Str(r.before.clone())),
+                ("now", Value::Str(r.now.clone())),
+            ])
+        })
+        .collect();
+    Value::answer(vec![
+        ("node", Value::Str(node.to_string())),
+        ("done", Value::Bool(done)),
+        ("rules", Value::List(list)),
+    ])
+}
+
 /// `crom lifecycle get <component> --json`.
 pub fn lifecycle_get(view: &View, node: &str) -> Result<Value, String> {
     let (state, place) = crate::system::monitor::lifecycle_where(view, node)?;

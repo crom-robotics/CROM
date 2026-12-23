@@ -15,8 +15,9 @@
 //! `crom remap`: the command line, what it says, and the command run against components
 //! of another process.
 
+use crom::system::json::{parse as json, Value};
 use crom::{Component, Domain, Options};
-use crom_cli::{parse, remap_list, remap_run, Command};
+use crom_cli::{parse, remap_check, remap_json, remap_list, remap_list_json, remap_run, Command};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -69,7 +70,15 @@ fn the_command_line_of_remap() {
     let five = Duration::from_secs(5);
     assert_eq!(
         remap("remap").unwrap(),
-        Command::Remap { machine: None, node: None, rules: vec![], when_ready: None, timeout: five, reset: false }
+        Command::Remap {
+            machine: None,
+            node: None,
+            rules: vec![],
+            when_ready: None,
+            timeout: five,
+            reset: false,
+            check: false
+        }
     );
     assert_eq!(
         remap("remap /fusion").unwrap(),
@@ -79,7 +88,8 @@ fn the_command_line_of_remap() {
             rules: vec![],
             when_ready: None,
             timeout: five,
-            reset: false
+            reset: false,
+            check: false
         }
     );
     assert_eq!(
@@ -91,6 +101,7 @@ fn the_command_line_of_remap() {
             when_ready: Some(Duration::from_millis(1500)),
             timeout: Duration::from_secs(2),
             reset: false,
+            check: false,
         }
     );
     assert_eq!(
@@ -101,9 +112,14 @@ fn the_command_line_of_remap() {
             rules: vec![],
             when_ready: None,
             timeout: five,
-            reset: true
+            reset: true,
+            check: false
         }
     );
+    match remap("remap /fusion /scan:=/b --check --json").unwrap() {
+        Command::Remap { check, rules, .. } => assert!(check && rules.len() == 1),
+        other => panic!("{other:?}"),
+    }
     match remap("remap /fusion --machine robot-b --reset").unwrap() {
         Command::Remap { machine, .. } => assert_eq!(machine.as_deref(), Some("robot-b")),
         other => panic!("{other:?}"),
@@ -125,6 +141,8 @@ fn the_command_line_of_remap() {
         ("remap /fusion --timeout x", "--timeout: 'x' is not a duration"),
         ("remap /fusion --timeout 2d", "--timeout: '2d' is not a duration"),
         ("remap /fusion --bogus", "unexpected argument '--bogus'"),
+        ("remap /fusion --check", "--check says what rules would do: give them"),
+        ("remap --check", "--check says what rules would do"),
     ] {
         let e = remap(bad).unwrap_err();
         assert!(e.contains(part), "{bad}: {e}");
@@ -214,7 +232,45 @@ fn what_remap_says_of_ports_and_of_what_it_changed() {
     assert!(e.contains("no cromd here to reach robot-z"), "{e}");
     let e = remap_run(&d, "/fusion", &[("/none".into(), "/x".into())], None, five, false).unwrap_err();
     assert!(e.contains("/fusion has no port /none (it has: /scan, /fused)"), "{e}");
+    remap_run(&d, "/fusion", &[], None, five, true).unwrap();
+
+    // --check (D-149): what would be done, and nothing done.
+    let rules = vec![("/scan".to_string(), "/back".to_string())];
+    assert_eq!(
+        remap_check(&d, "fusion", &rules, None, five).unwrap(),
+        "/fusion: it would be done, and nothing was changed\n/fusion: in  /scan would point to /back (now /scan)\n"
+    );
+    assert!(remap_list(&d, Some("/fusion"), None).unwrap().contains("in  /scan "), "nothing moved");
+    let e = remap_check(&d, "/fusion", &[("/none".into(), "/x".into())], None, five).unwrap_err();
+    assert!(e.contains("it would not be done: /none:=/x: /fusion has no port /none"), "{e}");
+
+    // --json: the answers of the core, with their shapes.
+    let ports = json(&remap_list_json(&d, Some("/fusion"), None).unwrap()).unwrap();
+    assert_eq!(ports.get("version"), Some(&Value::Int(1)));
+    let fusion = &ports.get("components").unwrap().as_list().unwrap()[0];
+    assert_eq!(fusion.get("node").unwrap().as_str(), Some("/fusion"));
+    assert_eq!(fusion.get("machine").unwrap().as_str(), Some(here.as_str()));
+    let first = &fusion.get("ports").unwrap().as_list().unwrap()[0];
+    assert_eq!(
+        ["kind", "declared", "current", "type"].map(|k| first.get(k).unwrap().as_str().unwrap().to_string()),
+        ["in", "/scan", "/scan", "t/msg/Text"].map(str::to_string)
+    );
+    let all = json(&remap_list_json(&d, None, None).unwrap()).unwrap();
+    assert_eq!(all.get("components").unwrap().as_list().unwrap().len(), 2);
+    let check = json(&remap_json(&d, "/fusion", &rules, None, five, false, true).unwrap()).unwrap();
+    assert_eq!(check.get("done"), Some(&Value::Bool(false)));
+    let rule = &check.get("rules").unwrap().as_list().unwrap()[0];
+    assert_eq!(rule.get("now").unwrap().as_str(), Some("/back"));
+    let done = json(&remap_json(&d, "/fusion", &rules, None, five, false, false).unwrap()).unwrap();
+    assert_eq!((done.get("done"), done.get("node").unwrap().as_str()), (Some(&Value::Bool(true)), Some("/fusion")));
+    let reset = json(&remap_json(&d, "/fusion", &[], None, five, true, false).unwrap()).unwrap();
+    assert_eq!(reset.get("rules").unwrap().as_list().unwrap()[0].get("now").unwrap().as_str(), Some("/scan"));
+    assert!(remap_json(&d, "/fusion", &[("/none".into(), "/x".into())], None, five, false, true).is_err());
+    assert_eq!(remap_list_json(&d, Some("/nobody"), None).unwrap_err(), "no component called /nobody runs");
     drop(busy);
+    drop(_empty);
+    let none = json(&remap_list_json(&d, None, None).unwrap()).unwrap();
+    assert_eq!(none.get("components").unwrap().as_list().unwrap().len(), 0, "an empty list, not an error");
 }
 
 #[test]

@@ -668,7 +668,10 @@ and `kind`: `'in'`, `'out'`, `'server'`, `'client'`, `'action_server'` or `'acti
 a service or an action moves as one),
 `crom.remote.remap(node, {port: topic}, when_ready=None, timeout=5.0)` and
 `crom.remote.reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom.Error` that says why.
-Example: `switchboard_py`.
+`crom.remote.check(node, {port: topic})` says what a remap would do, without doing it: the
+same checks, where the component runs (`it would not be done: ...` if one fails); a remap
+checks again. Example: `switchboard_py`, which checks its whole plan before it changes
+anything.
 
 ## The clock of the domain from outside: `crom.clock`
 
@@ -723,6 +726,8 @@ topics = component.system_view('topic list')          # read: a dict
 info = component.system_view('topic info', '/scan')
 top = component.system_watch()                       # `crom top --json`
 changed = top.look()
+the_map = component.system_watch()                   # a watch for the map
+graph = the_map.graph()                              # `crom graph --json`, with rates
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.

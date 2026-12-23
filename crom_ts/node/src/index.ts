@@ -50,5 +50,16 @@ export type { Why } from './lifetime.ts';
 export type { RemoteChange, RemoteComponent, RemotePort } from './remote.ts';
 export { ModeRequest, Modes } from './modes.ts';
 export type { ModeEvent, ModeOutcome, ModeStatus } from './modes.ts';
-export { AskedRequest, Manager, SystemWatch, systemView, systemWatch, TopicWatch } from './observe.ts';
+export {
+  AskedRequest,
+  AsyncSystemWatch,
+  Manager,
+  SystemWatch,
+  systemView,
+  systemViewAsync,
+  systemWatch,
+  systemWatchAsync,
+  TopicWatch,
+} from './observe.ts';
+export { stopWorker } from './pool.ts';
 export type { AskedOutcome, ComponentView, CycleView, SystemAnswers, TopicView } from './observe.ts';

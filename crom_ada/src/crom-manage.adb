@@ -155,6 +155,18 @@ package body Crom.Manage is
       return Taken (Json);
    end Look;
 
+   function Graph (W : in out System_Watch; All_Of : Boolean := False) return String is
+      Json : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+   begin
+      if W.Handle = System.Null_Address then
+         raise Argument_Error with "this system watch was not created";
+      end if;
+      Check
+        (Integer
+           (Crom.C.System_Watch_Graph (W.Handle, Interfaces.C.C_bool (All_Of), Json'Access)));
+      return Taken (Json);
+   end Graph;
+
    overriding procedure Finalize (W : in out System_Watch) is
    begin
       if W.Handle /= System.Null_Address then

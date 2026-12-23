@@ -19,7 +19,8 @@
 // told in full: for programs that manage others, not for the step of a component.
 
 import { CromError, Status } from '@crom/types';
-import { check, decodeList, koffi, lib, text } from './lib.ts';
+import { check as ok, decodeList, koffi, lib, text } from './lib.ts';
+import { ask } from './pool.ts';
 
 const CPort = koffi.struct('crom_remote_port_t', { size: 'size_t', kind: 'const char *', declared: 'const char *', current: 'const char *', ros_type: 'const char *' });
 const CComponent = koffi.struct('crom_remote_component_t', {
@@ -42,6 +43,7 @@ export const REMOTE_LAYOUT: Record<string, unknown> = {
 const remotePorts = lib.func('int crom_remote_ports(_Out_ void **, _Out_ void **, _Out_ size_t *)');
 const remoteRemap = lib.func('int crom_remote_remap(const char *, const crom_remote_rule_t *, size_t, int64_t, int64_t, _Out_ void **, _Out_ void **, _Out_ size_t *)');
 const remoteReset = lib.func('int crom_remote_reset(const char *, int64_t, _Out_ void **, _Out_ void **, _Out_ size_t *)');
+const remoteCheck = lib.func('int crom_remote_check(const char *, const crom_remote_rule_t *, size_t, int64_t, int64_t, _Out_ void **, _Out_ void **, _Out_ size_t *)');
 const remoteFree = lib.func('void crom_remote_free(void *)');
 
 /** A port of a component: `kind` is in, out, server, client, action_server or action_client. */
@@ -86,7 +88,7 @@ function answered<T>(call: (answer: unknown[], items: unknown[], count: number[]
   const items: unknown[] = [null];
   const count = [0];
   try {
-    check(call(answer, items, count));
+    ok(call(answer, items, count));
     return read(items[0], count[0] as number);
   } finally {
     if (answer[0]) remoteFree(answer[0]);
@@ -121,17 +123,48 @@ export function ports(): RemoteComponent[] {
  * were declared with. All or nothing, between two cycles of the component. Inputs switch
  * only once their new topic has data within `whenReady` seconds, if given. */
 export function remap(node: string, rules: Record<string, string>, options: { whenReady?: number; timeout?: number } = {}): RemoteChange[] {
+  return ruled(remoteRemap, node, rules, options);
+}
+
+/** What remap would do with these rules, without doing it (D-149): the same checks, where
+ * the component runs, and nothing changed. A problem throws a CromError with why for each
+ * rule; a remap checks again. */
+export function check(node: string, rules: Record<string, string>, options: { whenReady?: number; timeout?: number } = {}): RemoteChange[] {
+  return ruled(remoteCheck, node, rules, options);
+}
+
+// The rules as the C interface takes them, for remap and check.
+function ruled(call: (...args: unknown[]) => number, node: string, rules: Record<string, string>, options: { whenReady?: number; timeout?: number }): RemoteChange[] {
   if (typeof rules !== 'object' || rules === null) throw new CromError(Status.Argument, 'the rules are { port: topic }');
   const c = Object.entries(rules).map(([port, topic]) => ({ port: text(port, 'a port'), topic: text(topic, 'a topic') }));
-  if (c.length === 0) throw new CromError(Status.Argument, 'no rules');
   const ready = options.whenReady === undefined ? 0n : nanoseconds(options.whenReady, 'whenReady');
   const timeout = nanoseconds(options.timeout ?? 5, 'timeout');
-  const rulesArray = koffi.as(c, koffi.pointer(CRule) as never);
-  return answered((answer, items, count) => remoteRemap(text(node, 'the component'), rulesArray, c.length, ready, timeout, answer, items, count), changes);
+  const rulesArray = c.length === 0 ? null : koffi.as(c, koffi.pointer(CRule) as never);
+  return answered((answer, items, count) => call(text(node, 'the component'), rulesArray, c.length, ready, timeout, answer, items, count), changes);
 }
 
 /** Points every port of component `node` back where it was declared. */
 export function reset(node: string, options: { timeout?: number } = {}): RemoteChange[] {
   const timeout = nanoseconds(options.timeout ?? 5, 'timeout');
   return answered((answer, items, count) => remoteReset(text(node, 'the component'), timeout, answer, items, count), changes);
+}
+
+/** ports(), in a worker: the thread of Node goes on while the daemons are asked (D-149). */
+export function portsAsync(): Promise<RemoteComponent[]> {
+  return ask({ op: 'ports' });
+}
+
+/** remap(), in a worker: the thread of Node goes on while the component takes the rules. */
+export function remapAsync(node: string, rules: Record<string, string>, options: { whenReady?: number; timeout?: number } = {}): Promise<RemoteChange[]> {
+  return ask({ op: 'remap', node, rules, ...options });
+}
+
+/** check(), in a worker. */
+export function checkAsync(node: string, rules: Record<string, string>, options: { whenReady?: number; timeout?: number } = {}): Promise<RemoteChange[]> {
+  return ask({ op: 'check', node, rules, ...options });
+}
+
+/** reset(), in a worker. */
+export function resetAsync(node: string, options: { timeout?: number } = {}): Promise<RemoteChange[]> {
+  return ask({ op: 'reset', node, ...options });
 }

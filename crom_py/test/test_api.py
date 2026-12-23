@@ -1982,6 +1982,14 @@ def test_components_are_rewired_from_outside(domain, monkeypatch):
         [found] = crom.remote.ports()
         assert found.node == '/listener' and found.pid == os.getpid() and found.machine
         assert found.ports == (crom.remote.Port(False, '/chatter', '/chatter', 'std_msgs/msg/String'),)
+        # Checked first (D-149): what would change, and nothing changed.
+        assert crom.remote.check('/listener', {'/chatter': '/other'}) == \
+            [crom.remote.Remapped(False, '/chatter', '/chatter', '/other')]
+        assert crom.remote.ports()[0].ports[0].current == '/chatter'
+        with pytest.raises(crom.Error, match='it would not be done: /nothing:=/x'):
+            crom.remote.check('/listener', {'/nothing': '/x'})
+        assert status_of(crom.remote.check, '/listener', {'/chatter': '/x'}, -1) == crom.Status.ARGUMENT
+        assert crom.remote.check('/listener', []) == []
         done = crom.remote.remap('/listener', {'/chatter': '/other'})
         assert done == [crom.remote.Remapped(False, '/chatter', '/chatter', '/other')]
         assert crom.remote.ports()[0].ports[0].current == '/other'
@@ -2876,6 +2884,12 @@ def test_the_answers_of_crom_are_read_as_their_json(domain):
     for _ in range(2):
         out.set(String(data='again'))
         assert watch.look()['version'] >= 1
+    # The map, look after look (D-149): boxes and links, with their rates.
+    the_map = component.system_watch()
+    for all_ in (False, True):
+        said = the_map.graph(all_)
+        assert said['version'] == 1 and isinstance(said['links'], list), said
+        assert any(b['id'] == '/asker' for b in said['boxes']), said
 
 
 # D-94, D-125: ports by the name of their type, with CDR bytes.

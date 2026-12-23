@@ -289,6 +289,29 @@ fn resolve_for(fqn: &str, name: &str) -> Result<String, Error> {
     Ok(names::resolve(namespace, node, name)?)
 }
 
+/// What [`remap`] would do with these rules, without doing it (D-149): every rule checked as
+/// `remap` checks it (the port, the name, the type where it goes, a sealed system), where the
+/// component runs (through the daemons for another machine), and nothing asked of the
+/// component. What it says may change before a remap: `remap` checks again. Changes nothing,
+/// so the audit does not note it. Waits for `timeout` at most.
+pub fn check(
+    domain: &Domain,
+    node: &str,
+    rules: &[(&str, &str)],
+    when_ready: Option<Duration>,
+    timeout: Duration,
+) -> Result<Vec<Remapped>, Error> {
+    let (machine, node) = split_machine(node)?;
+    let request = |fqn: String| wire::Request::Check {
+        machine: machine.clone(),
+        node: fqn,
+        rules: rules.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        when_ready,
+        timeout,
+    };
+    route(domain, machine.as_deref(), node, request, |fqn| check_here(domain, fqn, rules, when_ready), timeout)
+}
+
 /// Points ports of component `node` elsewhere: each rule is `(port, target)`, the port by
 /// the name it was declared with (or the one it points at now). Inputs switch only once
 /// the target has data if `when_ready` says within how long. Waits for `timeout` at most.
@@ -397,59 +420,7 @@ pub fn remap_here(
     if rules.is_empty() {
         return Ok(Vec::new());
     }
-    // A sealed system is not rewired: said at once, not when its ports are used.
-    if let Some((_, to)) = rules.first() {
-        crate::sealed::check_remap(domain.shm_dir(), &fqn, to)?;
-    }
-    // Every rule checked before anything is asked.
-    let records: Vec<_> =
-        scan(&domain.endpoints_dir()).unwrap_or_default().into_iter().filter_map(|(_, r)| r.ok()).collect();
-    let mut asked: Vec<(ControlRule, &control::PortEntry)> = Vec::new();
-    let mut problems = Vec::new();
-    for (from, to) in rules {
-        let said = format!("{from}:={to}");
-        let port = resolve_for(&fqn, from).ok().and_then(|from| {
-            info.ports.iter().find(|p| p.declared == from).or_else(|| info.ports.iter().find(|p| p.current == from))
-        });
-        let Some(port) = port else {
-            let names: Vec<&str> = info.ports.iter().map(|p| p.declared.as_str()).collect();
-            problems.push(format!("{said}: {fqn} has no port {from} (it has: {})", names.join(", ")));
-            continue;
-        };
-        let target = match resolve_for(&fqn, to) {
-            Ok(target) => target,
-            Err(_) => {
-                problems.push(format!("{said}: '{to}' is not a name"));
-                continue;
-            }
-        };
-        if asked.iter().any(|(_, p)| p.index == port.index) {
-            problems.push(format!("{said}: {} is in two rules", port.declared));
-            continue;
-        }
-        if let Some(other) = records.iter().find(|r| r.topic == target && r.ros_type != port.ros_type) {
-            problems.push(format!(
-                "{said}: {target} carries {}, and {} is {}",
-                other.ros_type, port.declared, port.ros_type
-            ));
-            continue;
-        }
-        // An action is seen by its parts: the service that takes its goals says its type.
-        if matches!(port.kind, PortKind::ActionServer | PortKind::ActionClient) {
-            let (part, expected) = (format!("{target}/_action/send_goal"), format!("{}_SendGoal", port.ros_type));
-            if let Some(other) = records.iter().find(|r| r.topic == part && r.ros_type != expected) {
-                let action = other.ros_type.strip_suffix("_SendGoal").unwrap_or(&other.ros_type);
-                problems.push(format!("{said}: {target} is {action}, and {} is {}", port.declared, port.ros_type));
-                continue;
-            }
-        }
-        // Only an input waits for data where it goes.
-        let wait = if port.kind == PortKind::Input { when_ready } else { None };
-        asked.push((ControlRule { port: port.index, target, wait }, port));
-    }
-    if !problems.is_empty() {
-        return Err(fail(format!("nothing changed: {}", problems.join("; "))));
-    }
+    let asked = plan(domain, &info, &fqn, rules, when_ready, "nothing changed")?;
     let request: Vec<ControlRule> = asked.iter().map(|(r, _)| r.clone()).collect();
     let answers = control::ask(&info.path, &request, timeout).map_err(|e| fail(format!("{fqn}: {e}")))?;
     let mut done = Vec::new();
@@ -490,6 +461,92 @@ pub fn remap_here(
         }
     };
     Err(fail(format!("{}{undone}", failed.join("; "))))
+}
+
+// Every rule checked before anything is asked (D-149: the same checks for check and
+// remap): the port, the name, a port in two rules, the type where it goes, a sealed system.
+fn plan<'a>(
+    domain: &Domain,
+    info: &'a ControlInfo,
+    fqn: &str,
+    rules: &[(&str, &str)],
+    when_ready: Option<Duration>,
+    refused: &str,
+) -> Result<Vec<(ControlRule, &'a control::PortEntry)>, Error> {
+    // A sealed system is not rewired: said at once, not when its ports are used.
+    if let Some((_, to)) = rules.first() {
+        crate::sealed::check_remap(domain.shm_dir(), fqn, to)?;
+    }
+    let records: Vec<_> =
+        scan(&domain.endpoints_dir()).unwrap_or_default().into_iter().filter_map(|(_, r)| r.ok()).collect();
+    let mut asked: Vec<(ControlRule, &control::PortEntry)> = Vec::new();
+    let mut problems = Vec::new();
+    for (from, to) in rules {
+        let said = format!("{from}:={to}");
+        let port = resolve_for(fqn, from).ok().and_then(|from| {
+            info.ports.iter().find(|p| p.declared == from).or_else(|| info.ports.iter().find(|p| p.current == from))
+        });
+        let Some(port) = port else {
+            let names: Vec<&str> = info.ports.iter().map(|p| p.declared.as_str()).collect();
+            problems.push(format!("{said}: {fqn} has no port {from} (it has: {})", names.join(", ")));
+            continue;
+        };
+        let target = match resolve_for(fqn, to) {
+            Ok(target) => target,
+            Err(_) => {
+                problems.push(format!("{said}: '{to}' is not a name"));
+                continue;
+            }
+        };
+        if asked.iter().any(|(_, p)| p.index == port.index) {
+            problems.push(format!("{said}: {} is in two rules", port.declared));
+            continue;
+        }
+        if let Some(other) = records.iter().find(|r| r.topic == target && r.ros_type != port.ros_type) {
+            problems.push(format!(
+                "{said}: {target} carries {}, and {} is {}",
+                other.ros_type, port.declared, port.ros_type
+            ));
+            continue;
+        }
+        // An action is seen by its parts: the service that takes its goals says its type.
+        if matches!(port.kind, PortKind::ActionServer | PortKind::ActionClient) {
+            let (part, expected) = (format!("{target}/_action/send_goal"), format!("{}_SendGoal", port.ros_type));
+            if let Some(other) = records.iter().find(|r| r.topic == part && r.ros_type != expected) {
+                let action = other.ros_type.strip_suffix("_SendGoal").unwrap_or(&other.ros_type);
+                problems.push(format!("{said}: {target} is {action}, and {} is {}", port.declared, port.ros_type));
+                continue;
+            }
+        }
+        // Only an input waits for data where it goes.
+        let wait = if port.kind == PortKind::Input { when_ready } else { None };
+        asked.push((ControlRule { port: port.index, target, wait }, port));
+    }
+    if !problems.is_empty() {
+        return Err(fail(format!("{refused}: {}", problems.join("; "))));
+    }
+    Ok(asked)
+}
+
+/// [`check`] of a component of this machine only.
+#[doc(hidden)]
+pub fn check_here(
+    domain: &Domain,
+    node: &str,
+    rules: &[(&str, &str)],
+    when_ready: Option<Duration>,
+) -> Result<Vec<Remapped>, Error> {
+    let (info, fqn) = find(domain, node)?;
+    let asked = plan(domain, &info, &fqn, rules, when_ready, "it would not be done")?;
+    Ok(asked
+        .iter()
+        .map(|(rule, port)| Remapped {
+            port: port.declared.clone(),
+            kind: port.kind,
+            before: port.current.clone(),
+            now: rule.target.clone(),
+        })
+        .collect())
 }
 
 /// Points every port of component `node` back where it was declared.
@@ -576,6 +633,20 @@ pub mod wire {
             /// How long it may take.
             timeout: Duration,
         },
+        /// What rules for a component would do, of a machine if named, without doing it
+        /// (D-149).
+        Check {
+            /// The machine, if named.
+            machine: Option<String>,
+            /// Its full name.
+            node: String,
+            /// Port and target.
+            rules: Vec<(String, String)>,
+            /// Inputs would wait for data this long.
+            when_ready: Option<Duration>,
+            /// How long it may take.
+            timeout: Duration,
+        },
         /// The modes of the machines that have them (D-105), or of one; with their history.
         Modes {
             /// The machine, if named.
@@ -638,6 +709,16 @@ pub mod wire {
                 Request::Reset { machine, node, timeout } => {
                     format!("reset\t{}\t{node}\t{}", machine.as_deref().unwrap_or(""), ns(*timeout))
                 }
+                Request::Check { machine, node, rules, when_ready, timeout } => {
+                    let rules: Vec<String> = rules.iter().map(|(a, b)| format!("{a}:={b}")).collect();
+                    format!(
+                        "check\t{}\t{node}\t{}\t{}\t{}",
+                        machine.as_deref().unwrap_or(""),
+                        when_ready.map_or(0, ns),
+                        ns(*timeout),
+                        rules.join(" ")
+                    )
+                }
                 Request::Modes { machine, log } => {
                     format!("modes\t{}\t{}", machine.as_deref().unwrap_or(""), u8::from(*log))
                 }
@@ -669,6 +750,21 @@ pub mod wire {
                     }
                     let wait = duration(wait)?;
                     Some(Request::Remap {
+                        machine: machine(m),
+                        node: node.to_string(),
+                        rules: pairs,
+                        when_ready: (!wait.is_zero()).then_some(wait),
+                        timeout: duration(timeout)?,
+                    })
+                }
+                ["check", m, node, wait, timeout, rules] => {
+                    let mut pairs = Vec::new();
+                    for rule in rules.split_whitespace() {
+                        let (a, b) = rule.split_once(":=")?;
+                        pairs.push((a.to_string(), b.to_string()));
+                    }
+                    let wait = duration(wait)?;
+                    Some(Request::Check {
                         machine: machine(m),
                         node: node.to_string(),
                         rules: pairs,
@@ -775,11 +871,35 @@ pub mod wire {
                     timeout: Duration::from_nanos(1),
                 },
                 Request::Reset { machine: None, node: "/l".into(), timeout: Duration::from_secs(2) },
+                Request::Check {
+                    machine: Some("robot-b".into()),
+                    node: "/nav/planner".into(),
+                    rules: vec![("/scan".into(), "/back".into())],
+                    when_ready: Some(Duration::from_millis(1500)),
+                    timeout: Duration::from_secs(5),
+                },
+                Request::Check {
+                    machine: None,
+                    node: "/l".into(),
+                    rules: vec![],
+                    when_ready: None,
+                    timeout: Duration::from_nanos(1),
+                },
             ];
             for r in requests {
                 assert_eq!(Request::parse(&r.text()), Some(r.clone()), "{}", r.text());
             }
-            for bad in ["", "ports\tx", "remap\t\t/l\tx\t1\t", "remap\t\t/l\t0\t1\ta=b", "reset\t\t/l", "fly"] {
+            for bad in [
+                "",
+                "ports\tx",
+                "remap\t\t/l\tx\t1\t",
+                "remap\t\t/l\t0\t1\ta=b",
+                "reset\t\t/l",
+                "check\t\t/l\t0\t1\ta=b",
+                "check\t\t/l\t0\tx\t",
+                "check\t\t/l\t0",
+                "fly",
+            ] {
                 assert_eq!(Request::parse(&format!("v1\t{bad}")), None, "{bad:?}");
             }
             // Of another version, or of none: not read, and the daemon says why.

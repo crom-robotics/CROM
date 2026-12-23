@@ -66,9 +66,10 @@ pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
 
 /// The answers [`answer`] gives, and whether each takes an argument: the topic of `topic
 /// info`, the component of `lifecycle get`.
-pub const ANSWERS: [(&str, bool); 10] = [
+pub const ANSWERS: [(&str, bool); 11] = [
     ("ps", false),
     ("graph", false),
+    ("remap", false),
     ("topic list", false),
     ("topic info", true),
     ("node list", false),
@@ -100,6 +101,7 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
     Ok(match what {
         "ps" => monitor::ps_json(&View::take_all(domain)?),
         "graph" => shape::say(&shape::GRAPH, &answers::graph(None, &View::take_all(domain)?, false)),
+        "remap" => shape::say(&shape::REMAP_PORTS, &answers::remap_ports(&crate::remote::ports(domain))),
         "topic list" => answers::TopicList::take(domain, true)?.said(),
         "topic info" => answers::TopicInfo::take(domain, argument)?.said(),
         "node list" => answers::NodeList::take(domain)?.said(),

@@ -251,6 +251,56 @@ const MAP_LINK: Shape = Shape::Named(
     ]),
 );
 
+const PORT_KIND: Shape = Shape::Word(&["in", "out", "server", "client", "action_server", "action_client"]);
+
+/// `crom remap --json`.
+pub const REMAP_PORTS: Shape = Shape::Named(
+    "RemapPortsAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        (
+            "components",
+            Shape::List(&Shape::Named(
+                "RemapComponent",
+                &Shape::Obj(&[
+                    ("machine", Shape::Str),
+                    ("node", Shape::Str),
+                    ("pid", Shape::Int),
+                    (
+                        "ports",
+                        Shape::List(&Shape::Named(
+                            "RemapPort",
+                            &Shape::Obj(&[
+                                ("kind", PORT_KIND),
+                                ("declared", Shape::Str),
+                                ("current", Shape::Str),
+                                ("type", Shape::Str),
+                            ]),
+                        )),
+                    ),
+                ]),
+            )),
+        ),
+    ]),
+);
+
+/// `crom remap <component> ... --json`, `--reset`, `--check`.
+pub const REMAPPED: Shape = Shape::Named(
+    "RemapAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("node", Shape::Str),
+        ("done", Shape::Bool),
+        (
+            "rules",
+            Shape::List(&Shape::Named(
+                "RemapRule",
+                &Shape::Obj(&[("port", Shape::Str), ("kind", PORT_KIND), ("before", Shape::Str), ("now", Shape::Str)]),
+            )),
+        ),
+    ]),
+);
+
 /// `crom clock --json`.
 pub const CLOCK: Shape = Shape::Named(
     "ClockAnswer",
@@ -589,6 +639,8 @@ pub const ANSWERS: &[&Shape] = &[
     &PS,
     &TOP,
     &GRAPH,
+    &REMAP_PORTS,
+    &REMAPPED,
     &CLOCK,
     &TOPIC_LIST,
     &TOPIC_INFO,

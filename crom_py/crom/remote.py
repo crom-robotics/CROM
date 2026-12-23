@@ -125,13 +125,8 @@ def ports():
         _lib.lib.crom_remote_free(answer)
 
 
-def remap(node, rules, when_ready=None, timeout=5.0):
-    """Point ports of `node` elsewhere.
-
-    `rules` maps each port (by the name it was declared with) to its new topic: a dict, or
-    pairs. With `when_ready`, inputs switch only once their new topic has data within that
-    many seconds. Waits `timeout` seconds at most. Returns what changed.
-    """
+def _ruled(call, node, rules, when_ready, timeout):
+    # The rules, waits and name as the C interface takes them, for remap and check.
     pairs = list(rules.items()) if isinstance(rules, dict) else list(rules)
     given = (_Rule * max(len(pairs), 1))()
     for i, pair in enumerate(pairs):
@@ -141,7 +136,26 @@ def remap(node, rules, when_ready=None, timeout=5.0):
     wait = 0 if when_ready is None else _lib.ns(when_ready, 'when_ready')
     limit = _lib.ns(timeout, 'timeout')
     node = _lib.text(node, 'the component')
-    return _remapped(lambda *out: _lib.lib.crom_remote_remap(node, given, len(pairs), wait, limit, *out))
+    return _remapped(lambda *out: call(node, given, len(pairs), wait, limit, *out))
+
+
+def remap(node, rules, when_ready=None, timeout=5.0):
+    """Point ports of `node` elsewhere.
+
+    `rules` maps each port (by the name it was declared with) to its new topic: a dict, or
+    pairs. With `when_ready`, inputs switch only once their new topic has data within that
+    many seconds. Waits `timeout` seconds at most. Returns what changed.
+    """
+    return _ruled(_lib.lib.crom_remote_remap, node, rules, when_ready, timeout)
+
+
+def check(node, rules, when_ready=None, timeout=5.0):
+    """What remap would do with these rules, without doing it (D-149).
+
+    The same checks, where the component runs, and nothing changed: returns what would
+    change, or raises with why for each rule. A remap checks again.
+    """
+    return _ruled(_lib.lib.crom_remote_check, node, rules, when_ready, timeout)
 
 
 def reset(node, timeout=5.0):

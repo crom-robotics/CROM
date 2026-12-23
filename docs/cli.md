@@ -6,7 +6,7 @@ crom top [--once] [--period S] [--json]  topics, live
 crom graph [--once|--table|--dot] [--all] [--json [--period S]]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
-crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
+crom remap [<component> <port>:=<topic>... [--check]] [--json]  point ports elsewhere while they run
 crom seal [<file>] | --off             only what was checked may run
 crom schedule [set|clear]              the order and activation of the activities of a machine
 crom mode [load|set|log|clear]         the modes of the system
@@ -64,7 +64,7 @@ first line of what `crom-foo --help` says, and the completion of the shell knows
 The commands that look at the system say what they say as JSON with `--json`: one object per
 answer, with `"version"` (the version of its format, 1). The text and the JSON of a command
 come from the same answer, so they always say the same things. The commands that take it are
-`ps`, `top` (with `"machines"`, as its text has them), `graph`, `clock`, `mode`, `mode log`,
+`ps`, `top` (with `"machines"`, as its text has them), `graph`, `remap`, `clock`, `mode`, `mode log`,
 `blackbox`, `check`, `trace stats` (`{"version", "spans": [...]}`) and:
 - `topic list`, `topic info`;
 - `lifecycle list`, `lifecycle get`;
@@ -283,14 +283,32 @@ What each port of each component reads or writes, and pointing ports elsewhere w
 run: see [features](features.md#changing-connections-at-run-time).
 
 ```
-crom remap [<component>] [--machine M]
-crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--machine M]
-crom remap <component> --reset [--machine M]
+crom remap [<component>] [--machine M] [--json]
+crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--machine M] [--json]
+crom remap <component> <port>:=<topic>... --check [--json]
+crom remap <component> --reset [--machine M] [--json]
 ```
 
 A port is a topic it reads (`in`) or writes (`out`), a service it serves (`server`) or asks
 (`client`), or an action it serves (`action_server`) or asks (`action_client`); a service
 or an action moves with all its parts.
+
+`--check` says what the rules would do and changes nothing: the same checks as a remap
+(the port, the name, the type where it goes, a sealed system), made where the component
+runs, through the daemons for another machine. A remap checks again: what was fine may not
+be a moment later. A check is not in the record of who did what (`crom audit`): it changed
+nothing.
+
+```
+$ crom remap /planner /scan:=/scan_rear --check
+/planner: it would be done, and nothing was changed
+/planner: in  /scan would point to /scan_rear (now /scan)
+```
+
+`--json`: the ports as `{"version", "components": [{"machine", "node", "pid", "ports":
+[{"kind", "declared", "current", "type"}]}]}`; a remap, a reset or a check as `{"version",
+"node", "done", "rules": [{"port", "kind", "before", "now"}]}`, with `done` false for a
+check. A failure is said as without `--json`, and the command fails.
 
 ## `crom seal`
 

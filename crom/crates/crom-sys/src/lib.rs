@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 4;
+pub const ABI_MINOR: u32 = 5;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1361,8 +1361,43 @@ pub unsafe extern "C" fn crom_remote_reset(
     })
 }
 
-/// Frees an answer of [`crom_remote_ports`], [`crom_remote_remap`] or
-/// [`crom_remote_reset`], and everything it handed out.
+/// What [`crom_remote_remap`] would do with these rules, without doing it (D-149, 1.5): the
+/// same checks, where the component runs; `changes` say what would change.
+#[no_mangle]
+pub unsafe extern "C" fn crom_remote_check(
+    node: *const c_char,
+    rules: *const crom_remote_rule_t,
+    rule_count: usize,
+    when_ready_ns: i64,
+    timeout_ns: i64,
+    answer: *mut *mut crom_remote_t,
+    changes: *mut *const crom_remote_change_t,
+    count: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: three writable outputs, NUL-terminated texts, and
+        // `rule_count` rules of two NUL-terminated texts each.
+        let (answer, changes, count, node, pairs) = unsafe {
+            let (answer, changes, count) = (out(answer, "answer")?, out(changes, "changes")?, out(count, "count")?);
+            let node = text(node, "node")?;
+            let pairs: Result<Vec<(&str, &str)>, Fail> = array(rules, rule_count, "rules")?
+                .iter()
+                .map(|rule| Ok((text(rule.port, "the port of a rule")?, text(rule.topic, "the topic of a rule")?)))
+                .collect();
+            (answer, changes, count, node, pairs?)
+        };
+        let ready = timeout(when_ready_ns, "when_ready")?;
+        let limit = timeout(timeout_ns, "timeout")?;
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        let would = crom::remote::check(&domain, node, &pairs, (!ready.is_zero()).then_some(ready), limit)?;
+        let built = crom_remote_t::of_changes(&would)?;
+        give_answer(built, |a| &a.changes, answer, changes, count);
+        Ok(())
+    })
+}
+
+/// Frees an answer of [`crom_remote_ports`], [`crom_remote_remap`], [`crom_remote_check`]
+/// or [`crom_remote_reset`], and everything it handed out.
 #[no_mangle]
 pub unsafe extern "C" fn crom_remote_free(answer: *mut crom_remote_t) {
     if !answer.is_null() {

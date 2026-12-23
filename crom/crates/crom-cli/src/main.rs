@@ -142,6 +142,15 @@ fn run() -> Result<(), String> {
                 }
             }
             Command::Clock => crom::system::answer(&domain, "clock", None)?,
+            Command::Remap { node, machine, rules, when_ready, timeout, reset, check } => {
+                match (node, rules.is_empty() && !reset) {
+                    (Some(n), false) => {
+                        let n = crom_cli::on_machine(n, machine.as_deref())?;
+                        crom_cli::remap_json(&domain, &n, rules, *when_ready, *timeout, *reset, *check)?
+                    }
+                    _ => crom_cli::remap_list_json(&domain, node.as_deref(), machine.as_deref())?,
+                }
+            }
             Command::LifecycleList => crom::system::answer(&domain, "lifecycle list", None)?,
             Command::LifecycleGet { node } => crom::system::answer(&domain, "lifecycle get", Some(node))?,
             Command::Param { action, timeout } => {
@@ -260,8 +269,12 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        Command::Remap { node, machine, rules, when_ready, timeout, reset } => {
+        Command::Remap { node, machine, rules, when_ready, timeout, reset, check } => {
             match (&node, rules.is_empty() && !reset) {
+                (Some(n), false) if check => {
+                    let n = crom_cli::on_machine(n, machine.as_deref())?;
+                    print!("{}", crom_cli::remap_check(&domain, &n, &rules, when_ready, timeout)?)
+                }
                 (Some(n), false) => {
                     let n = crom_cli::on_machine(n, machine.as_deref())?;
                     print!("{}", crom_cli::remap_run(&domain, &n, &rules, when_ready, timeout, reset)?)

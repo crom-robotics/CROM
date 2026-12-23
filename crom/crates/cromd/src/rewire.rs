@@ -318,7 +318,9 @@ impl Shared {
             Request::ModeSet { machine, mode, by } => self.mode_set(machine.as_deref(), mode, by),
             Request::Trace { machine, follow } => self.trace_of(machine, *follow, stop),
             Request::Audit { machine } => self.audit_of(machine),
-            Request::Remap { machine, node, .. } | Request::Reset { machine, node, .. } => {
+            Request::Remap { machine, node, .. }
+            | Request::Reset { machine, node, .. }
+            | Request::Check { machine, node, .. } => {
                 let here = remote::ports_here(&self.domain, &self.host).iter().any(|c| &c.node == node);
                 let mut places: Vec<(Option<String>, String)> = Vec::new();
                 if here {
@@ -454,6 +456,10 @@ impl Shared {
                 remote::remap_here(&self.domain, node, &rules, *when_ready, *timeout)
             }
             Request::Reset { node, timeout, .. } => remote::reset_here(&self.domain, node, *timeout),
+            Request::Check { node, rules, when_ready, .. } => {
+                let rules: Vec<(&str, &str)> = rules.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                remote::check_here(&self.domain, node, &rules, *when_ready)
+            }
             Request::Ports
             | Request::Pictures
             | Request::Trace { .. }
@@ -467,7 +473,9 @@ impl Shared {
     // Done by the daemon of another machine.
     fn there(&self, request: &Request, session: &str, host: &str) -> Result<String, String> {
         let (node, timeout) = match request {
-            Request::Remap { node, timeout, .. } | Request::Reset { node, timeout, .. } => (node, *timeout),
+            Request::Remap { node, timeout, .. }
+            | Request::Reset { node, timeout, .. }
+            | Request::Check { node, timeout, .. } => (node, *timeout),
             Request::Ports
             | Request::Pictures
             | Request::Trace { .. }
@@ -626,7 +634,9 @@ impl Rewire {
                     let Ok(Job::Do(text, pending)) = rx.recv() else { break };
                     let request = Request::parse(&text);
                     let node = match &request {
-                        Some(Request::Remap { node, .. } | Request::Reset { node, .. }) => node.clone(),
+                        Some(
+                            Request::Remap { node, .. } | Request::Reset { node, .. } | Request::Check { node, .. },
+                        ) => node.clone(),
                         _ => continue,
                     };
                     let done = request.as_ref().map(|r| s.here(r));
@@ -637,7 +647,9 @@ impl Rewire {
                         }
                         _ => "back where declared".to_string(),
                     };
-                    if let Some(done) = &done {
+                    // A check changes nothing: not noted.
+                    let changes = !matches!(request, Some(Request::Check { .. }));
+                    if let (Some(done), true) = (&done, changes) {
                         let result = crom::audit::result_of(done);
                         crom::audit::note_for(
                             &s.domain,

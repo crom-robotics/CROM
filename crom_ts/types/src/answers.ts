@@ -20,6 +20,16 @@ export interface MapBox { id: string; kind: 'component' | 'ros2' | 'crom' | 'nob
 
 export interface MapLink { kind: 'topic' | 'service' | 'action'; name: string; from: string; to: string; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; rate: number | null; back_rate: number | null; detail: string[]; }
 
+export interface RemapPortsAnswer { version: 1; components: RemapComponent[]; }
+
+export interface RemapComponent { machine: string; node: string; pid: number; ports: RemapPort[]; }
+
+export interface RemapPort { kind: 'in' | 'out' | 'server' | 'client' | 'action_server' | 'action_client'; declared: string; current: string; type: string; }
+
+export interface RemapAnswer { version: 1; node: string; done: boolean; rules: RemapRule[]; }
+
+export interface RemapRule { port: string; kind: 'in' | 'out' | 'server' | 'client' | 'action_server' | 'action_client'; before: string; now: string; }
+
 export interface ClockAnswer { version: 1; source: string; now_ns: number; pace: number; resets: number; daemon: string | null; common: string | null; outside: string[]; }
 
 export interface TopicListAnswer { version: 1; topics: { name: string; types: string[]; origins: string[]; }[]; }

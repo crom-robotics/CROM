@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 4u
+#define CROM_ABI_MINOR 5u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -387,6 +387,15 @@ crom_status_t crom_remote_ports(
  * changed, and crom_last_error() says why for each rule. `changes` are the ports that
  * changed. */
 crom_status_t crom_remote_remap(
+  const char * node, const crom_remote_rule_t * rules, size_t rule_count, int64_t when_ready_ns,
+  int64_t timeout_ns, crom_remote_t ** answer, const crom_remote_change_t ** changes, size_t * count);
+
+/* (1.5) What crom_remote_remap() would do with these rules, without doing it: the same
+ * checks (the port, the name, the type where it goes, a sealed system), where the
+ * component runs, and nothing asked of it. On a problem, nothing would be done, and
+ * crom_last_error() says why for each rule; otherwise `changes` say what would change. It
+ * changes nothing (and is not in the audit); a later remap checks again. */
+crom_status_t crom_remote_check(
   const char * node, const crom_remote_rule_t * rules, size_t rule_count, int64_t when_ready_ns,
   int64_t timeout_ns, crom_remote_t ** answer, const crom_remote_change_t ** changes, size_t * count);
 
@@ -1427,12 +1436,16 @@ void crom_observed_free(crom_observed_t * answer);
 crom_status_t crom_system_view(
   const crom_component_t * component, const char * what, const char * argument, char ** json);
 
-/* `crom top --json`: what changed in the domain between two looks. Create takes the first
+/* `crom top --json` (and, 1.5, `crom graph --json`): what changed in the domain between two looks. Create takes the first
  * picture; each look says what changed since the one before. Outside a step. `component`
  * may be NULL, as in crom_system_view(). */
 typedef struct crom_system_watch_t crom_system_watch_t;
 crom_status_t crom_system_watch_create(const crom_component_t * component, crom_system_watch_t ** watch);
 crom_status_t crom_system_watch_look(crom_system_watch_t * watch, char ** json);
+/* (1.5) The map since the look before, as `crom graph --json` says it, with its rates (a
+ * look of top and one of the map are looks alike: use a watch for each); `all` keeps the
+ * topics and services every node has. */
+crom_status_t crom_system_watch_graph(crom_system_watch_t * watch, bool all, char ** json);
 /* Null is accepted. */
 void crom_system_watch_destroy(crom_system_watch_t * watch);
 

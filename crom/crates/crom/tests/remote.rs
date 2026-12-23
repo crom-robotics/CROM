@@ -372,6 +372,57 @@ fn all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others() {
 }
 
 #[test]
+fn a_check_says_what_a_remap_would_do_and_changes_nothing() {
+    let t = TestDomain::new();
+    let mut other = t.component("other");
+    let _number = other.connect_out_bytes("/number", "test_msgs/msg/Number", Options::default()).unwrap();
+    let mut c = t.component("two");
+    let _used = c.connect_in::<Text>("/used").unwrap();
+    let _idle = c.connect_in::<Text>("/idle").unwrap();
+    // What would be done, port by port, as remap would say it once done.
+    let would = remote::check(&t.domain(), "/two", &[("/used", "/fine"), ("idle", "/other")], None, WAIT).unwrap();
+    assert_eq!(
+        would,
+        [
+            Remapped {
+                port: "/used".into(),
+                kind: remote::PortKind::Input,
+                before: "/used".into(),
+                now: "/fine".into()
+            },
+            Remapped {
+                port: "/idle".into(),
+                kind: remote::PortKind::Input,
+                before: "/idle".into(),
+                now: "/other".into()
+            },
+        ]
+    );
+    // Nothing asked of the component: nothing moved, though nothing reads its ports.
+    assert_eq!(ports_of(&t, "/two"), [port(false, "/used", "/used"), port(false, "/idle", "/idle")]);
+    // The same refusals as remap, before anything: said as what would not be done.
+    for (rules, part) in [
+        (vec![("/idle", "/number")], "/number carries test_msgs/msg/Number, and /idle is test_msgs/msg/Text"),
+        (vec![("/nothing", "/x")], "/two has no port /nothing (it has: /used, /idle)"),
+        (vec![("/used", "bad name")], "'bad name' is not a name"),
+        (vec![("/used", "/x"), ("used", "/y")], "/used is in two rules"),
+    ] {
+        let e = remote::check(&t.domain(), "/two", &rules, None, WAIT).unwrap_err().to_string();
+        assert!(e.starts_with("remapping: it would not be done: ") && e.contains(part), "{e}");
+    }
+    // No rules: nothing would be done. Nobody of that name: said as remap says it.
+    assert!(remote::check(&t.domain(), "/two", &[], None, WAIT).unwrap().is_empty());
+    let e = remote::check(&t.domain(), "/nobody", &[("/a", "/b")], None, WAIT).unwrap_err().to_string();
+    assert_eq!(e, "remapping: no component called /nobody runs here, and no cromd here looks on other machines");
+    // A check is not in the record of who did what: it changed nothing.
+    assert!(
+        crom::audit::entries(&t.domain()).iter().all(|e| e.op != "remap"),
+        "{:?}",
+        crom::audit::entries(&t.domain())
+    );
+}
+
+#[test]
 fn an_input_can_wait_for_data_on_its_new_topic_before_it_switches() {
     let t = TestDomain::new();
     let mut talkers = t.component("talkers");

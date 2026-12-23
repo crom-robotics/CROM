@@ -198,6 +198,9 @@ $ crom remap /fusion --reset
 ```
 
 - A port is named by the name it was declared with, wherever it points now.
+- What a remap would do can be known first, without doing it: `crom remap ... --check`
+  (`remote::check` in every language) makes the same checks where the component runs and
+  changes nothing. Crom Manager checks before it asks you to confirm.
 - A **service** or an **action** is one port, served or asked, and moves as one: its
   hidden topics (requests and replies; goals, results, news and status) all at once, so
   it is never half here and half there. What the library serves on behalf of a component

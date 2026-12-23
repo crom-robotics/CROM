@@ -875,7 +875,11 @@ does: `remote::ports(&domain)`, `remote::remap(&domain, node, &[(port, topic)], 
 timeout)` and `remote::reset(&domain, node, timeout)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is an
 `Error::Remap` that says why for each rule. Each port has its `kind` (`PortKind::Input`,
 `Output`, `Server`, `Client`, `ActionServer`, `ActionClient`): a service or an action
-moves as one, with all its parts. Example: `switchboard`.
+moves as one, with all its parts. `remote::check(&domain, node, &[(port, topic)],
+when_ready, timeout)` says what a remap would do, without doing it: the same checks, where
+the component runs (`it would not be done: ...` if one fails), not noted in the audit; a
+remap checks again. Example: `switchboard`, which checks its whole plan before it changes
+anything.
 
 ## The clock of the domain from outside: `crom::clock`
 
@@ -911,6 +915,8 @@ let said = crom::system::answer(component.domain(), "topic list", None)?;   // J
 let value = crom::system::json::parse(&said)?;
 let mut top = crom::system::Watch::new(component.domain())?;                 // `crom top --json`
 let changed = top.look()?;
+let mut map = crom::system::Watch::new(component.domain())?;                 // a watch for the map
+let graph = map.graph(false)?;                                                // `crom graph --json`, rates
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names

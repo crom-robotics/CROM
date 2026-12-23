@@ -1380,6 +1380,23 @@ procedure Test_Api is
             Check (not P.Output and then To_String (P.Declared) = "/chatter" and then To_String (P.Current) = "/chatter"
                      and then To_String (P.Ros_Type) = "std_msgs/msg/String", "its port");
          end;
+         --  Checked first (D-149): what would change, and nothing changed.
+         declare
+            Would : constant Crom.Remote.Remapped_Vectors.Vector := Crom.Remote.Check ("/listener", "/chatter", "/other");
+         begin
+            Check (Natural (Would.Length) = 1 and then To_String (Would.First_Element.Now) = "/other"
+                     and then To_String (Would.First_Element.Before) = "/chatter", "checked");
+         end;
+         Check (To_String (Crom.Remote.Ports.First_Element.Ports.First_Element.Current) = "/chatter",
+                "a check changes nothing");
+         begin
+            Check (Crom.Remote.Check ("/listener", "/nothing", "/x").Is_Empty and False, "a bad rule was taken");
+         exception
+            when E : Crom.Name_Error =>
+               Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "it would not be done") > 0,
+                      "the reason: " & Ada.Exceptions.Exception_Message (E));
+         end;
+         Check (Crom.Remote.Check ("/listener", Crom.Remote.Rule_Array'(1 .. 0 => <>)).Is_Empty, "no rules to check");
          declare
             Done : constant Crom.Remote.Remapped_Vectors.Vector := Crom.Remote.Remap ("/listener", "/chatter", "/other");
          begin
@@ -2017,6 +2034,20 @@ procedure Test_Api is
          Strings.Set (Out_T, Text ("again"));
          Check (Ada.Strings.Fixed.Index (Crom.Manage.Look (Watch), """version""") > 0, "top looks");
       end loop;
+      --  The map, look after look (D-149).
+      declare
+         Map : Crom.Manage.System_Watch;
+      begin
+         Crom.Manage.Create (Map, Node);
+         for All_Of in Boolean loop
+            declare
+               Said : constant String := Crom.Manage.Graph (Map, All_Of);
+            begin
+               Check (Ada.Strings.Fixed.Index (Said, """boxes""") > 0
+                        and then Ada.Strings.Fixed.Index (Said, """/asker""") > 0, "the map: " & Said);
+            end;
+         end loop;
+      end;
    end The_Answers_Of_Crom;
 
    --  Ports by the name of their type, with CDR bytes (D-94, D-125).

@@ -26,6 +26,7 @@
 # raised 2026-12-22: crom-sys 506 -> 520: D-145, shared states and mailboxes whose values the program keeps, of any type (7 functions of the C interface: crom_shared_begin/commit/pin, crom_mailbox_claim/commit/next/release), approved by fmrico on 2026-12-22
 # raised 2026-12-23: crom-sys 520 -> 526: D-146, the whole configuration of a component and its freezing (crom_component_parameter_names, crom_param_find, crom_component_freeze_parameters), approved by fmrico on 2026-12-23
 # raised 2026-12-23: crom-sys 526 -> 536: D-147, configuring again without ending the run (crom_component_when_quiet, whose work and context are the caller's, and the rates of a stage asked with a function), approved by fmrico on 2026-12-23
+# raised 2026-12-23: D-149 (fmrico OK 2026-12-23): crom_remote_check and crom_system_watch_graph, what a remap would do and the map with its rates, for Crom Manager and every language (crom-sys 536 -> 540)
 crom 0
 crom-cli 0
 crom-core 0
@@ -33,5 +34,5 @@ cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 69
-crom-sys 536
+crom-sys 540
 crom-zenoh 54

@@ -371,9 +371,17 @@ data, waiting at most half a second (not in a step). From outside, as `crom rema
 `remote.ports()` lists the components that can be rewired and their ports,
 `remote.remap('/listener', { '/chatter': '/chatter2' })` points ports elsewhere (all or
 nothing, between two cycles of the component) and `remote.reset('/listener')` takes every
-port back where it was declared. These wait, at most `timeout` seconds, in the thread of
-Node, so that what went wrong is said in full: they are for programs that manage others,
-such as `switchboard_ts` in `crom_examples`.
+port back where it was declared. `remote.check('/listener', { '/chatter': '/chatter2' })`
+says what a remap would do, without doing it: the same checks, where the component runs
+(`it would not be done: ...` if one fails); a remap checks again. These wait, at most
+`timeout` seconds, in the thread of Node, so that what went wrong is said in full.
+
+A program that must not stop meanwhile (a server, a console) uses `remote.portsAsync()`,
+`remote.checkAsync()`, `remote.remapAsync()` and `remote.resetAsync()`: the same calls, made
+in a worker thread of `@crom/node`, each a Promise with every reason whole. One worker is
+started when first needed; idle, it does not keep the program alive; `stopWorker()` ends it.
+`switchboard_ts` in `crom_examples` uses them, and checks its whole plan before it changes
+anything.
 
 An input that a run takes pictures of is used in the steps of that run only: the thread of
 the cycle uses it between them, and a use from elsewhere meanwhile is refused
@@ -414,11 +422,13 @@ const topics = component.systemView('topic list');           // typed: TopicList
 const info = component.systemView('topic info', '/scan');
 const top = component.systemWatch();                         // `crom top --json`
 const changed = top.look();                                  // TopAnswer
+const map = component.systemWatch();                         // a watch for the map
+const graph = map.graph();                                   // GraphAnswer, with rates
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.
 
-A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment (see [Extending crom](extending.md)).
+A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()` and `graph(all)` are Promises.
 
 ## Other components, seen and asked
 

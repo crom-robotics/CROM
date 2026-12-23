@@ -573,6 +573,10 @@ private package Crom.C is
    function System_Watch_Look (Watch : System.Address; Json : access Strings.chars_ptr) return int
      with Import, Convention => C, External_Name => "crom_system_watch_look";
 
+   --  (1.5) The map of `crom graph --json`, with its rates (D-149).
+   function System_Watch_Graph (Watch : System.Address; All_Of : C_bool; Json : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_system_watch_graph";
+
    procedure System_Watch_Destroy (Watch : System.Address)
      with Import, Convention => C, External_Name => "crom_system_watch_destroy";
 
@@ -793,6 +797,18 @@ private package Crom.C is
       Changes       : access System.Address;
       Count         : access size_t) return int
      with Import, Convention => C, External_Name => "crom_remote_remap";
+
+   --  (1.5) What Remote_Remap would do, without doing it (D-149).
+   function Remote_Check
+     (Node          : char_array;
+      Rules         : System.Address;
+      Rule_Count    : size_t;
+      When_Ready_Ns : Integer_64;
+      Timeout_Ns    : Integer_64;
+      Answer        : access System.Address;
+      Changes       : access System.Address;
+      Count         : access size_t) return int
+     with Import, Convention => C, External_Name => "crom_remote_check";
 
    function Remote_Reset
      (Node       : char_array;

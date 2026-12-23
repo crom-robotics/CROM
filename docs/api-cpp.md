@@ -880,7 +880,10 @@ and `kind`: `in`, `out`, `server`, `client`, `action_server` or `action_client`;
 or an action moves as one),
 `crom::remote::remap(node, {{port, topic}}, when_ready, timeout)` and
 `crom::remote::reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom::Error` that says why.
-Example: `switchboard_cpp`.
+`crom::remote::check(node, {{port, topic}})` says what a remap would do, without doing it:
+the same checks, where the component runs (`it would not be done: ...` if one fails); a
+remap checks again. Example: `switchboard_cpp`, which checks its whole plan before it
+changes anything.
 
 ## The clock of the domain from outside: `crom::clock`
 
@@ -912,6 +915,8 @@ std::string topics = component.system_view("topic list");        // JSON text
 std::string info = component.system_view("topic info", "/scan");
 auto top = component.system_watch();                             // `crom top --json`
 std::string changed = top.look();
+auto map = component.system_watch();                             // a watch for the map
+std::string graph = map.graph();                                 // `crom graph --json`, rates
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.

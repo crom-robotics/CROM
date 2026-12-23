@@ -23,6 +23,24 @@ declare module 'node:path' {
   export function join(...parts: string[]): string;
   export function dirname(path: string): string;
 }
+declare module 'node:worker_threads' {
+  export const isMainThread: boolean;
+  export const parentPort: {
+    on(event: 'message', f: (value: unknown) => void): unknown;
+    postMessage(value: unknown): void;
+  } | null;
+  export class Worker {
+    constructor(filename: string, options?: { env?: Record<string, string | undefined> });
+    postMessage(value: unknown): void;
+    on(event: 'message', f: (value: unknown) => void): this;
+    on(event: 'error', f: (error: Error) => void): this;
+    on(event: 'exit', f: (code: number) => void): this;
+    ref(): void;
+    unref(): void;
+    terminate(): Promise<number>;
+  }
+}
+declare const __dirname: string;
 declare function require(id: string): unknown;
 declare const process: {
   env: Record<string, string | undefined>;

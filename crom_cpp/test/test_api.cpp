@@ -368,6 +368,21 @@ TEST(Api, components_are_rewired_from_outside)
   EXPECT_EQ(all[0].ports[0].declared, "/chatter");
   EXPECT_EQ(all[0].ports[0].ros_type, "std_msgs/msg/String");
 
+  // Checked first (D-149): what would change, and nothing changed.
+  auto would = crom::remote::check("/listener", {{"/chatter", "/other"}});
+  ASSERT_EQ(would.size(), 1u);
+  EXPECT_EQ(would[0].before, "/chatter");
+  EXPECT_EQ(would[0].now, "/other");
+  EXPECT_EQ(crom::remote::ports()[0].ports[0].current, "/chatter");
+  try {
+    crom::remote::check("/listener", {{"/nothing", "/x"}});
+    ADD_FAILURE() << "no exception";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("it would not be done: /nothing:=/x"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(status_of([&] {crom::remote::check("/listener", {{"/chatter", "/x"}}, -1ns);}), crom::Status::Argument);
+  EXPECT_TRUE(crom::remote::check("/listener", {}).empty());
+
   auto done = crom::remote::remap("/listener", {{"/chatter", "/other"}});
   ASSERT_EQ(done.size(), 1u);
   EXPECT_EQ(done[0].port, "/chatter");
@@ -641,6 +656,13 @@ TEST(Api, the_answers_of_crom_are_given_as_their_json)
   for (int i = 0; i < 2; ++i) {
     out.set(text("again"));
     EXPECT_NE(watch.look().find("\"version\""), std::string::npos);
+  }
+  // The map, look after look (D-149): boxes and links, with their rates.
+  auto map = component.system_watch();
+  for (bool all : {false, true}) {
+    const auto said = map.graph(all);
+    EXPECT_NE(said.find("\"boxes\""), std::string::npos) << said;
+    EXPECT_NE(said.find("\"/asker\""), std::string::npos) << said;
   }
 }
 

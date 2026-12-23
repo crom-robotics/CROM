@@ -175,6 +175,16 @@ class SystemWatch:
         _lib.check(_lib.lib.crom_system_watch_look(self._pointer, ctypes.byref(pointer)))
         return json.loads(_lib.taken_text(pointer))
 
+    def graph(self, all=False):
+        """The map since the look before, as ``crom graph --json`` says it, with its rates (D-149).
+
+        ``all`` keeps the topics and services every node has. A watch looks at one thing: one
+        for top, another for the map.
+        """
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_system_watch_graph(self._pointer, bool(all), ctypes.byref(pointer)))
+        return json.loads(_lib.taken_text(pointer))
+
 
 class Manager:
     """Asks other components without waiting: a transition, parameters."""

@@ -21,6 +21,7 @@ import {
   Status,
   type ClockAnswer,
   type GraphAnswer,
+  type RemapPortsAnswer,
   type LifecycleGetAnswer,
   type LifecycleListAnswer,
   type PsAnswer,
@@ -32,6 +33,7 @@ import {
   type ActionListAnswer,
 } from '@crom/types';
 import { check, decodeList, koffi, lib, sized, taken, text, toldError } from './lib.ts';
+import { ask } from './pool.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
 
@@ -90,6 +92,7 @@ const viewSystem = lib.func('int crom_system_view(void *, const char *, const ch
 const systemWatchCreate = lib.func('int crom_system_watch_create(void *, _Out_ void **)');
 const systemWatchLook = lib.func('int crom_system_watch_look(void *, _Out_ void **)');
 const systemWatchDestroy = lib.func('void crom_system_watch_destroy(void *)');
+const systemWatchGraph = lib.func('int crom_system_watch_graph(void *, bool, _Out_ void **)');
 const managerCreate = lib.func('int crom_manager_create(void *, int64_t, _Out_ void **)');
 const managerDestroy = lib.func('void crom_manager_destroy(void *)');
 const managerTransition = lib.func('int crom_manager_transition(void *, const char *, int32_t, _Out_ void **)');
@@ -375,6 +378,7 @@ export class Manager {
 export interface SystemAnswers {
   ps: PsAnswer;
   graph: GraphAnswer;
+  remap: RemapPortsAnswer;
   'topic list': TopicListAnswer;
   'topic info': TopicInfoAnswer;
   'node list': NodeListAnswer;
@@ -428,8 +432,62 @@ export class SystemWatch {
     return JSON.parse(taken(out[0])) as TopAnswer;
   }
 
+  /** The map since the look before, as `crom graph --json` says it, with its rates
+   * (D-149); `all` keeps the topics and services every node has. A watch looks at one
+   * thing: one for top, another for the map. */
+  graph(all = false): GraphAnswer {
+    if (!this.handle) throw new CromError(Status.Closed, 'the system watch is closed');
+    const out: unknown[] = [null];
+    check(systemWatchGraph(this.handle, Boolean(all), out));
+    return JSON.parse(taken(out[0])) as GraphAnswer;
+  }
+
   close(): void {
     if (this.handle) systemWatchDestroy(this.handle);
     this.handle = null;
   }
+}
+
+/** systemView(), in a worker: the thread of Node goes on while other machines are asked
+ * (D-149). */
+export function systemViewAsync<K extends keyof SystemAnswers>(what: K, argument?: string): Promise<SystemAnswers[K]> {
+  return ask({ op: 'view', what, argument });
+}
+
+/** A system watch of the domain of the environment that lives in a worker: each look is a
+ * Promise, and the thread of Node goes on meanwhile (D-149). */
+export class AsyncSystemWatch {
+  private constructor(private id: number | null) {}
+
+  /** @internal */
+  static async create(): Promise<AsyncSystemWatch> {
+    return new AsyncSystemWatch(await ask<number>({ op: 'watch.create' }));
+  }
+
+  private live(): number {
+    if (this.id === null) throw new CromError(Status.Closed, 'the system watch is closed');
+    return this.id;
+  }
+
+  /** What changed since the look before, as `crom top --json` says it. */
+  async look(): Promise<TopAnswer> {
+    return ask({ op: 'watch.look', watch: this.live() });
+  }
+
+  /** The map since the look before, as `crom graph --json` says it, with its rates. */
+  async graph(all = false): Promise<GraphAnswer> {
+    return ask({ op: 'watch.graph', watch: this.live(), all: Boolean(all) });
+  }
+
+  async close(): Promise<void> {
+    if (this.id === null) return;
+    const id = this.id;
+    this.id = null;
+    await ask({ op: 'watch.close', watch: id });
+  }
+}
+
+/** A system watch in a worker (see AsyncSystemWatch). */
+export function systemWatchAsync(): Promise<AsyncSystemWatch> {
+  return AsyncSystemWatch.create();
 }
