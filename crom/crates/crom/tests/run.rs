@@ -252,6 +252,31 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
 
 // Verifies SR-5.
 #[test]
+fn what_a_drain_brought_is_good_for_what_its_writer_says_too() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let ms = Duration::from_millis;
+    let mut out = c.connect_out_with::<Text>("/cmd", Options::default().valid_for(ms(40))).unwrap();
+    let mut input = c.connect_in::<Text>("/cmd").unwrap();
+    let mut dynamic = c.connect_in_dyn("/cmd", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/cmd", TEXT, Options::default()).unwrap();
+    for round in ["one", "two"] {
+        out.set(&text(round)).unwrap();
+        assert_eq!(input.drain(|_, _| ()).unwrap(), 1);
+        assert_eq!(dynamic.drain(|_, _| ()).unwrap(), 1);
+        assert_eq!(bytes.drain(|_, _| ()).unwrap(), 1);
+        assert_eq!(input.get().unwrap(), Some(&text(round)));
+        assert!(dynamic.get().unwrap().is_some() && !bytes.expired());
+        std::thread::sleep(ms(70));
+        // Nothing new to drain, and what came last is not good any more.
+        assert_eq!(input.drain(|_, _| ()).unwrap(), 0);
+        assert_eq!(input.get().unwrap(), None, "past its 40 ms");
+        assert!(dynamic.get().unwrap().is_none() && bytes.expired());
+    }
+}
+
+// Verifies SR-5.
+#[test]
 fn a_message_is_good_for_what_its_writer_says_whatever_its_readers_ask() {
     let t = TestDomain::new();
     let mut c = t.component("node");

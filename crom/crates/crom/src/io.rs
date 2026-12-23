@@ -864,7 +864,12 @@ impl RawIn {
 
     /// Calls `f` with the sample of each writer that has not been taken yet, oldest first.
     pub(crate) fn take_each(&mut self, f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
-        self.sources.take_each(f)
+        let drained = self.sources.take_each(f);
+        // What came last is what `get` gives from now on, for as long as its writer said.
+        if !matches!(drained, Ok(0)) {
+            self.note_expiry();
+        }
+        drained
     }
 
     /// Blocks until a newer sample is available, for at most `timeout`.
