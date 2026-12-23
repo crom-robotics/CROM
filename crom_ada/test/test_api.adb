@@ -1460,7 +1460,7 @@ procedure Test_Api is
       begin
          Steps := Steps + 1;
          if Steps mod 2 = 0 then
-            delay 0.006;
+            delay 0.060;
          end if;
       end Slow_Every_Other;
 
@@ -1500,10 +1500,11 @@ procedure Test_Api is
       exception
          when Crom.Argument_Error => null;
       end;
-      --  Stop after two misses in the last three cycles.
+      --  Stop after two misses in the last three cycles. Long enough for a busy machine to
+      --  make no other cycle late.
       Steps := 0;
       Run_Slow
-        (Node, (Period => 0.005, Deadline => 0.002, Max_Cycles => 200, Handle_Signals => False,
+        (Node, (Period => 0.050, Deadline => 0.030, Max_Cycles => 200, Handle_Signals => False,
                 On_Miss => Crom.Stop, Miss_After => 2, Miss_Within => 3, others => <>), Report);
       Check
         (Report.Reason = Crom.By_Deadline_Missed and then Report.Deadline_Misses = 2 and then Steps = 4,
