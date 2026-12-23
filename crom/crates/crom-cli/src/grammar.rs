@@ -255,6 +255,7 @@ pub static ROOT: Cmd = group(
                     "check [--file F] [--timeout T] [<description>...] [--json]",
                     "whether the components of crom.system.yaml fit together,\nfrom what each process declares (CROM_DESCRIBE): writers,\ntypes, freshness, loops, chains; before anything runs",
                 ),
+                ("check ... <process>=<description>", "that process already said it: it is not asked"),
                 ("check --live", "the same, of the running domain"),
                 ("check --seal F ...", "and seal what fits together into F: only that may run"),
             ],

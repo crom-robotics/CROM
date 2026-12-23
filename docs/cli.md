@@ -334,7 +334,11 @@ crom check: 4 components in 5 processes (not described: camera)
 1 error, 1 warning
 ```
 
-`crom check a.yaml b.yaml` adds descriptions written before (or checks them alone);
+`crom check a.yaml b.yaml` adds descriptions written before (or checks them alone).
+`crom check easynav=a.yaml` says that a.yaml is what the process `easynav` of the system
+declares, and it is not asked: a program that describes itself, with the parameters it was
+started with, checks itself with the system file of its robot before it moves anything.
+
 Of a checked topic (`integrity:`, or `Options::integrity()` in code) it says who would add
 no check: a ROS 2 node that writes it, or a writer whose code does not ask for it when the system
 does not declare it. `crom topic info` marks the checked ports and says what each reader

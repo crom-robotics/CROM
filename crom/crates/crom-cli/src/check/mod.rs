@@ -1177,7 +1177,8 @@ pub fn report(header: &str, findings: &[Finding]) -> (String, usize) {
 pub struct Request {
     /// The system; `crom.system.yaml` here if there is one.
     pub file: Option<std::path::PathBuf>,
-    /// Descriptions written before (by `--crom-describe` or by hand).
+    /// Descriptions written before (by `--crom-describe` or by hand); `<process>=<file>`: that
+    /// of a process of the system, which is then not asked.
     pub descriptions: Vec<std::path::PathBuf>,
     /// Look at the running domain instead of asking the processes.
     pub live: bool,
@@ -1328,6 +1329,44 @@ pub fn checked(
     Ok((text, errors, setup))
 }
 
+// The system with the descriptions given for its processes (`<process>=<file>`, or
+// `<machine>/<process>=<file>` where the name is of several), and the others.
+fn given(
+    system: Option<&crate::deploy::system::System>,
+    descriptions: &[std::path::PathBuf],
+) -> Result<(Option<crate::deploy::system::System>, Vec<std::path::PathBuf>), String> {
+    let mut system = system.cloned();
+    let mut others = Vec::new();
+    for d in descriptions {
+        let text = d.to_string_lossy();
+        let Some((name, file)) = text.split_once('=').filter(|_| !d.exists()) else {
+            others.push(d.clone());
+            continue;
+        };
+        let Some(system) = system.as_mut() else {
+            return Err(format!("check: {text}: there is no system file with a process called {name} (--file F)"));
+        };
+        let mut found: Vec<_> = system
+            .machines
+            .iter_mut()
+            .flat_map(|m| {
+                let machine = m.name.clone();
+                m.processes.iter_mut().filter(move |p| p.name == name || format!("{machine}/{}", p.name) == name)
+            })
+            .collect();
+        match found.as_mut_slice() {
+            [] => return Err(format!("check: {text}: no process of the system is called {name}")),
+            [process] => {
+                // Relative to where it is given, not to the system file.
+                let path = std::env::current_dir().map_err(|e| format!("check: {text}: {e}"))?.join(file);
+                process.describe = crate::deploy::system::Describe::File(path.display().to_string());
+            }
+            _ => return Err(format!("check: {text}: several machines have a process {name}: say <machine>/{name}")),
+        }
+    }
+    Ok((system, others))
+}
+
 // What a check found: its header, its findings in order, and what it looked at.
 fn gathered(
     system: Option<&crate::deploy::system::System>,
@@ -1335,6 +1374,8 @@ fn gathered(
     descriptions: &[std::path::PathBuf],
     timeout: Duration,
 ) -> Result<(String, Vec<Finding>, Setup), String> {
+    let (system, descriptions) = given(system, descriptions)?;
+    let (system, descriptions) = (system.as_ref(), descriptions.as_slice());
     let mut setup = setup_of(system);
     let mut findings = Vec::new();
     let mut said = Vec::new();

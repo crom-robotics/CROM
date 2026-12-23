@@ -936,6 +936,61 @@ fn descriptions_from_files_and_bad_descriptions_are_errors_said_with_where() {
 }
 
 #[test]
+fn a_process_that_said_it_already_is_not_asked() {
+    let ws = Dir::new("given");
+    let run = |system: &System, given: &[&str]| {
+        let given: Vec<PathBuf> = given.iter().map(PathBuf::from).collect();
+        crom_cli::check::check_system(Some(system), &ws.0.join("crom.system.yaml"), &given, Duration::from_secs(10))
+    };
+    let said = ws.0.join("said.yaml");
+    std::fs::write(&said, "/me:\n  crom:\n    outputs:\n      /a:\n        type: t/msg/Text\n").unwrap();
+    let said = said.display().to_string();
+    let two = [script(&ws.0, "me", "touch asked; exit 3"), script(&ws.0, "other", &answer("/other", "/b"))].concat();
+    let two = system(&two);
+
+    let (text, errors) = run(&two, &[&format!("me={said}")]).unwrap();
+    assert_eq!(errors, 0, "{text}");
+    assert!(text.starts_with("crom check: 2 components in 2 processes\n"), "{text}");
+    assert!(!ws.0.join("asked").exists(), "it was asked");
+    // Not given, it is asked, and fails.
+    let (text, _) = run(&two, &[]).unwrap();
+    assert!(text.contains("process me"), "{text}");
+    assert!(ws.0.join("asked").exists());
+    // What cannot be: no such process, no system, a file that is not there.
+    let e = run(&two, &[&format!("nobody={said}")]).unwrap_err();
+    assert!(e.contains("no process of the system is called nobody"), "{e}");
+    let alone = [PathBuf::from(format!("me={said}"))];
+    let e = crom_cli::check::check_system(None, Path::new("x"), &alone, Duration::from_secs(1)).unwrap_err();
+    assert!(e.contains("no system file"), "{e}");
+    let (text, errors) = run(&two, &["me=/nowhere.yaml"]).unwrap();
+    assert!(errors > 0 && text.contains("/nowhere.yaml"), "{text}");
+    // A file whose name has an = is a file.
+    let odd = ws.0.join("a=b.yaml");
+    std::fs::copy(&said, &odd).unwrap();
+    let (text, _) = run(&system(&script(&ws.0, "o", &answer("/o", "/b"))), &[&odd.display().to_string()]).unwrap();
+    assert!(text.starts_with("crom check: 2 components in 1 process and 1 file"), "{text}");
+}
+
+#[test]
+fn a_process_of_two_machines_is_given_with_its_machine() {
+    let ws = Dir::new("given-two");
+    let said = ws.0.join("said.yaml");
+    std::fs::write(&said, "/me:\n  crom:\n    outputs:\n      /a:\n        type: t/msg/Text\n").unwrap();
+    let machine = |m: &str| {
+        format!("  {m}:\n    ssh: {m}\n    processes:\n      me:\n        run: ./no\n        describe: false\n")
+    };
+    let two = System::parse(&format!("system: s\nmachines:\n{}{}", machine("a"), machine("b"))).unwrap();
+    let run = |given: String| {
+        crom_cli::check::check_system(Some(&two), &ws.0.join("s.yaml"), &[given.into()], Duration::from_secs(1))
+    };
+    let e = run(format!("me={}", said.display())).unwrap_err();
+    assert!(e.contains("say <machine>/me"), "{e}");
+    let (text, errors) = run(format!("b/me={}", said.display())).unwrap();
+    assert_eq!(errors, 0, "{text}");
+    assert!(text.contains("not described: a/me"), "{text}");
+}
+
+#[test]
 fn processes_of_several_machines_are_named_with_their_machine() {
     let text = "system: s\nmachines:\n  front:\n    ssh: f\n    processes:\n      p:\n        run: exit 1\n  back:\n    ssh: b\n    processes:\n      p:\n        run: exit 2\n";
     let ws = Dir::new("ws");
