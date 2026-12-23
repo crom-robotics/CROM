@@ -163,6 +163,8 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
   const [ports, setPorts] = useState<RemoteComponent[] | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The connection being dragged: drawn faint while the new one follows the pointer.
+  const [dragging, setDragging] = useState<string | null>(null);
   const loadPorts = useCallback(async () => {
     try {
       setPorts((await fetchPorts()).components);
@@ -204,10 +206,13 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
     return all;
   }, [placed, moved]);
   const shown = proposal ? { from: proposal.from, to: proposal.to } : null;
-  const flow = useMemo(
+  const drawn = useMemo(
     () => (g ? toFlow(g, at, chosenId, text, rewire, shown, !paused) : { nodes: [], edges: [] }),
     [g, at, chosenId, text, rewire, shown?.from, shown?.to, paused],
   );
+  const flow = dragging
+    ? { ...drawn, edges: drawn.edges.map((e) => (e.id === dragging ? { ...e, className: `${e.className} dragged` } : e)) }
+    : drawn;
   // Boxes, then links, as drawn: what Tab goes through.
   const order = [...flow.nodes.map((n) => n.id), ...flow.edges.filter((e) => e.data?.link).map((e) => e.id)];
   const keys = (e: { key: string; shiftKey: boolean; preventDefault: () => void; target: unknown }) => {
@@ -282,12 +287,16 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
               forceColorMode={theme}
               fitView
               minZoom={0.1}
-              nodesConnectable={false}
+              // React Flow draws the line being dragged only where nodes are connectable.
+              nodesConnectable={rewire}
               edgesReconnectable={rewire}
+              onReconnectStart={(_, e) => setDragging(e.id)}
+              onReconnectEnd={() => setDragging(null)}
+              onConnect={() => setNotice('To rewire, drag the orange circle at an end of a line, not a point of a box')}
               onReconnect={dropped}
               // The ends are big enough to take, and a drop near a box takes any of its points.
               reconnectRadius={16}
-              connectionRadius={60}
+              connectionRadius={24}
               connectionMode={'loose' as never}
               elementsSelectable
               onNodeClick={(_, n) => setChosenId(n.id)}

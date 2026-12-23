@@ -672,6 +672,17 @@ button.link:focus-visible {
   border: 2px solid var(--panel);
 }
 
+.react-flow__edge.dragged {
+  opacity: 0.25;
+}
+
+/* The line being dragged, following the pointer. */
+.react-flow__connection-path {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: 8 5;
+}
+
 .react-flow__edge.link.proposal .react-flow__edge-path {
   stroke: var(--accent);
   stroke-width: 2.5;

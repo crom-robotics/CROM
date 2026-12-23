@@ -28,7 +28,11 @@ type Props = {
   nodes: { id: string; data: { rewire?: boolean } }[];
   edges: { id: string; source: string; target: string; className: string; reconnectable: unknown; data: unknown }[];
   edgesReconnectable: boolean;
+  nodesConnectable: boolean;
   onReconnect: (old: unknown, to: { source: string; target: string }) => void;
+  onReconnectStart: (e: unknown, edge: { id: string }) => void;
+  onReconnectEnd: () => void;
+  onConnect: () => void;
   children: ReactNode;
 };
 const seen: { props: Props | null } = { props: null };
@@ -234,6 +238,21 @@ describe('the graph in rewire mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rewire' }));
     expect(seen.props!.edgesReconnectable).toBe(false);
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('while a line is dragged, the old one is faint and the new one follows; a point of a box is not a line', async () => {
+    const server = new FakeServer(PORTS);
+    show(server);
+    expect(seen.props!.nodesConnectable).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Rewire' }));
+    await waitFor(() => expect(seen.props!.nodesConnectable).toBe(true));
+    const id = seen.props!.edges.find((e) => e.source === '/talker' && e.target === '/listener')!.id;
+    act(() => seen.props!.onReconnectStart(null, { id }));
+    expect(seen.props!.edges.find((e) => e.id === id)!.className).toMatch(/ dragged$/);
+    act(() => seen.props!.onReconnectEnd());
+    expect(seen.props!.edges.find((e) => e.id === id)!.className).not.toMatch(/dragged/);
+    act(() => seen.props!.onConnect());
+    expect(screen.getByRole('alert').textContent).toBe('To rewire, drag the orange circle at an end of a line, not a point of a box');
   });
 
   it('without the ports, nothing can be dragged, and it is said why', async () => {
