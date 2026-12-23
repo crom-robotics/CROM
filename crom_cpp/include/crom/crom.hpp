@@ -5021,7 +5021,7 @@ public:
       F * f;
       T * value;
       std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
-      std::exception_ptr thrown;
+      std::exception_ptr thrown{};
       static void body(void * user)
       {
         auto * call = static_cast<Call *>(user);
