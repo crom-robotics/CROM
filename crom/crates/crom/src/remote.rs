@@ -133,7 +133,7 @@ pub fn silent_text(silent: &[Silent]) -> String {
 // The `silent` lines of an answer; the others are left to the pictures.
 fn parse_silent(text: &str) -> Vec<Silent> {
     text.lines()
-        .take_while(|l| !l.starts_with("picture\t"))
+        .take_while(|l| !l.starts_with("picture\t") && !l.starts_with("usage\t"))
         .filter_map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
             ["silent", host, "-"] if !host.is_empty() => {
                 Some(Silent { host: crom_core::record::unescape(host).ok()?, gone_for: None })
@@ -177,6 +177,21 @@ pub fn pictures(domain: &Domain) -> Machines {
     match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &wire::Request::Pictures.text(), GATHER * 3) {
         Ok(Ok(text)) => Machines::parse(&text),
         _ => Machines::default(),
+    }
+}
+
+/// What every other machine of the domain costs (D-154), each read by its own daemon, and
+/// the machines that told nothing: nothing without a daemon here. Only asked when someone
+/// looks.
+pub fn usages(domain: &Domain) -> (Vec<crate::system::usage::Reading>, Vec<Silent>) {
+    match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &wire::Request::Usage.text(), GATHER * 3) {
+        Ok(Ok(text)) => {
+            let readings = crate::system::usage::decode_all(&text);
+            let mut silent = parse_silent(&text);
+            silent.retain(|s| !readings.iter().any(|r| r.machine == s.host));
+            (readings, silent)
+        }
+        _ => (Vec::new(), Vec::new()),
     }
 }
 
@@ -613,6 +628,8 @@ pub mod wire {
         Ports,
         /// What every other machine has (D-95): their pictures.
         Pictures,
+        /// What every other machine costs (D-154): their readings of usage.
+        Usage,
         /// What the components of a machine execute during `follow` (D-95): its trace.
         Trace {
             /// The machine, as `crom ps` names it.
@@ -694,6 +711,7 @@ pub mod wire {
             match self {
                 Request::Ports => "ports".to_string(),
                 Request::Pictures => "pictures".to_string(),
+                Request::Usage => "usage".to_string(),
                 Request::Trace { machine, follow } => format!("trace\t{machine}\t{}", ns(*follow)),
                 Request::Audit { machine } => format!("audit\t{machine}"),
                 Request::Remap { machine, node, rules, when_ready, timeout } => {
@@ -738,6 +756,7 @@ pub mod wire {
             match f.as_slice() {
                 ["ports"] => Some(Request::Ports),
                 ["pictures"] => Some(Request::Pictures),
+                ["usage"] => Some(Request::Usage),
                 ["audit", machine] if !machine.is_empty() => Some(Request::Audit { machine: machine.to_string() }),
                 ["trace", machine, follow] if !machine.is_empty() => {
                     Some(Request::Trace { machine: machine.to_string(), follow: duration(follow)? })

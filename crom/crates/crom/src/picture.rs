@@ -164,35 +164,7 @@ impl Picture {
             }
         }
         for c in &self.cycles {
-            let s = &c.status;
-            out.push_str(&format!(
-                "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-                esc(&c.name),
-                c.pid,
-                u8::from(c.alive),
-                esc(&c.role),
-                esc(&c.cause),
-                s.period_ns,
-                s.deadline_ns,
-                s.cycle,
-                s.steps,
-                s.held,
-                s.deadline_misses,
-                s.skipped,
-                s.last_step_ns,
-                s.max_step_ns,
-                s.last_late_ns,
-                s.max_late_ns,
-                s.updated_mono_ns,
-                s.state,
-                s.rt_priority,
-                s.lifecycle,
-                s.lock_waits,
-                s.lock_max_wait_ns,
-                s.lock_max_hold_ns,
-                s.allocations,
-                s.watched
-            ));
+            out.push_str(&cycle_line(c));
         }
         out
     }
@@ -298,52 +270,7 @@ impl Picture {
                     }
                 }
                 ["cycle", name, pid, alive, role, cause, numbers] => {
-                    let v: Vec<u64> = numbers.split(' ').map(num).collect::<Result<_, _>>().map_err(bad)?;
-                    // 15 from a machine of before the guarded states (D-98), without their
-                    // words; 18 from one of before the watched allocations (Aud-4); more
-                    // from a newer one, which only adds: the rest is left.
-                    if v.len() < 15 {
-                        return Err(bad(format!("{} numbers of a cycle, at least 15", v.len())));
-                    }
-                    let (words, locks) = (&v[..15], [0, 1, 2, 3, 4].map(|i| v.get(15 + i).copied().unwrap_or(0)));
-                    let [period_ns, deadline_ns, cycle, steps, held, deadline_misses, skipped, last_step_ns, max_step_ns, last_late_ns, max_late_ns, updated_mono_ns, state, rt_priority, lifecycle] =
-                        words
-                    else {
-                        return Err(bad("15 words of a cycle".to_string()));
-                    };
-                    p.cycles.push(StatusInfo {
-                        // Said in its cause, for people: the word itself stays on its machine.
-                        stuck: None,
-                        name: unesc(name),
-                        pid: num(pid).map_err(bad)?,
-                        alive: *alive == "1",
-                        status: CycleStatus {
-                            period_ns: *period_ns,
-                            deadline_ns: *deadline_ns,
-                            cycle: *cycle,
-                            steps: *steps,
-                            held: *held,
-                            deadline_misses: *deadline_misses,
-                            skipped: *skipped,
-                            last_step_ns: *last_step_ns,
-                            max_step_ns: *max_step_ns,
-                            last_late_ns: *last_late_ns,
-                            max_late_ns: *max_late_ns,
-                            updated_mono_ns: *updated_mono_ns,
-                            state: *state,
-                            rt_priority: *rt_priority,
-                            lifecycle: *lifecycle,
-                            lock_waits: locks[0],
-                            lock_max_wait_ns: locks[1],
-                            lock_max_hold_ns: locks[2],
-                            allocations: locks[3],
-                            watched: locks[4],
-                            // Where they run on their machine is of no use here.
-                            cpu: 0,
-                        },
-                        cause: unesc(cause),
-                        role: unesc(role),
-                    });
+                    p.cycles.push(parse_cycle([name, pid, alive, role, cause, numbers]).map_err(bad)?)
                 }
                 [""] => {}
                 _ => return Err(bad(format!("what is '{}'?", f.first().unwrap_or(&"")))),
@@ -381,4 +308,83 @@ fn unhex(text: &str) -> Option<[u8; TYPE_HASH_LEN]> {
         *byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
     Some(out)
+}
+
+/// A cycle as it travels: `cycle\t<name>\t<pid>\t<alive>\t<role>\t<cause>\t<numbers>\n`, the
+/// numbers of its status page by spaces, the processor it is tied to last (D-154).
+pub fn cycle_line(c: &StatusInfo) -> String {
+    let s = &c.status;
+    format!(
+        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        esc(&c.name),
+        c.pid,
+        u8::from(c.alive),
+        esc(&c.role),
+        esc(&c.cause),
+        s.period_ns,
+        s.deadline_ns,
+        s.cycle,
+        s.steps,
+        s.held,
+        s.deadline_misses,
+        s.skipped,
+        s.last_step_ns,
+        s.max_step_ns,
+        s.last_late_ns,
+        s.max_late_ns,
+        s.updated_mono_ns,
+        s.state,
+        s.rt_priority,
+        s.lifecycle,
+        s.lock_waits,
+        s.lock_max_wait_ns,
+        s.lock_max_hold_ns,
+        s.allocations,
+        s.watched,
+        s.cpu
+    )
+}
+
+/// A cycle from the fields after `cycle` of [`cycle_line`]: 15 numbers from a machine of
+/// before the guarded states (D-98), 18 from one of before the watched allocations (Aud-4),
+/// 20 from one of before the processor (D-154); more from a newer one, which only adds.
+pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
+    let [name, pid, alive, role, cause, numbers] = f;
+    let v: Vec<u64> = numbers.split(' ').map(num).collect::<Result<_, _>>()?;
+    if v.len() < 15 {
+        return Err(format!("{} numbers of a cycle, at least 15", v.len()));
+    }
+    let more = |i: usize| v.get(15 + i).copied().unwrap_or(0);
+    Ok(StatusInfo {
+        // Said in its cause, for people: the word itself stays on its machine.
+        stuck: None,
+        name: unesc(name),
+        pid: num(pid)?,
+        alive: alive == "1",
+        status: CycleStatus {
+            period_ns: v[0],
+            deadline_ns: v[1],
+            cycle: v[2],
+            steps: v[3],
+            held: v[4],
+            deadline_misses: v[5],
+            skipped: v[6],
+            last_step_ns: v[7],
+            max_step_ns: v[8],
+            last_late_ns: v[9],
+            max_late_ns: v[10],
+            updated_mono_ns: v[11],
+            state: v[12],
+            rt_priority: v[13],
+            lifecycle: v[14],
+            lock_waits: more(0),
+            lock_max_wait_ns: more(1),
+            lock_max_hold_ns: more(2),
+            allocations: more(3),
+            watched: more(4),
+            cpu: more(5),
+        },
+        cause: unesc(cause),
+        role: unesc(role),
+    })
 }

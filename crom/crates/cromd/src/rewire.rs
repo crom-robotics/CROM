@@ -45,6 +45,11 @@ fn picture_key(domain: u32, session: &str) -> String {
     format!("{DAEMON_PREFIX}/{domain}/picture/{session}")
 }
 
+// What a machine costs (D-154): read by its daemon when asked.
+fn usage_key(domain: u32, session: &str) -> String {
+    format!("{DAEMON_PREFIX}/{domain}/usage/{session}")
+}
+
 fn trace_key(domain: u32, session: &str) -> String {
     format!("{DAEMON_PREFIX}/{domain}/trace/{session}")
 }
@@ -207,6 +212,12 @@ impl Shared {
     // What the other machines have, each from its daemon (D-95): asked only now. First a
     // `silent` line for each machine that did not answer in time or whose daemon left.
     fn other_pictures(&self) -> String {
+        self.gather(picture_key)
+    }
+
+    // What every other machine says to the query of `key` (its pictures, what it costs), each
+    // answer as it came, after a `silent` line for each that did not answer or left.
+    fn gather(&self, key: fn(u32, &str) -> String) -> String {
         let (asking, gone) = {
             let mut daemons = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
             let asking: Vec<(String, String)> = daemons
@@ -222,17 +233,11 @@ impl Shared {
         for (index, (session, host)) in asking.iter().enumerate() {
             // One that cannot even be asked is silent too.
             let tx = tx.clone();
-            let _ = self.session.get(
-                &picture_key(self.domain.id(), session),
-                &[],
-                None,
-                Some(remote::GATHER),
-                move |reply| {
-                    if reply.ok {
-                        let _ = tx.send((index, reply.payload.to_vec()));
-                    }
-                },
-            );
+            let _ = self.session.get(&key(self.domain.id(), session), &[], None, Some(remote::GATHER), move |reply| {
+                if reply.ok {
+                    let _ = tx.send((index, reply.payload.to_vec()));
+                }
+            });
             unanswered.insert(index, host.clone());
         }
         drop(tx);
@@ -314,6 +319,7 @@ impl Shared {
                 Ok(wire::ports_text(&all))
             }
             Request::Pictures => Ok(self.other_pictures()),
+            Request::Usage => Ok(self.gather(usage_key)),
             Request::Modes { machine, log } => self.modes(machine.as_deref(), *log),
             Request::ModeSet { machine, mode, by } => self.mode_set(machine.as_deref(), mode, by),
             Request::Trace { machine, follow } => self.trace_of(machine, *follow, stop),
@@ -462,6 +468,7 @@ impl Shared {
             }
             Request::Ports
             | Request::Pictures
+            | Request::Usage
             | Request::Trace { .. }
             | Request::Audit { .. }
             | Request::Modes { .. }
@@ -478,6 +485,7 @@ impl Shared {
             | Request::Check { node, timeout, .. } => (node, *timeout),
             Request::Ports
             | Request::Pictures
+            | Request::Usage
             | Request::Trace { .. }
             | Request::Audit { .. }
             | Request::Modes { .. }
@@ -516,6 +524,7 @@ pub(crate) struct Rewire {
     mailbox: Arc<Mailbox>,
     _ports: Queryable,
     _picture: Queryable,
+    _usage: Queryable,
     _trace: Queryable,
     _audit: Queryable,
     _rewire: Queryable,
@@ -563,6 +572,23 @@ impl Rewire {
                     let taken = crom::picture::Picture::take(&s.domain, &s.host).map(|p| p.encode());
                     if let Ok(text) = taken {
                         let _ = pending.reply(&picture_reply, text.as_bytes(), None);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        // What this machine costs, for the tools of another (D-154): read only when asked.
+        let (s, key) = (shared.clone(), usage_key(domain.id(), session_id));
+        let usage_reply = key.clone();
+        let usage = session
+            .declare_queryable(&key, move |query| {
+                if let Some(pending) = query.keep() {
+                    if let Ok(view) = crom::system::View::take(&s.domain) {
+                        let mut reading =
+                            crom::system::usage::read(&view, s.domain.shm_dir(), std::path::Path::new("/"));
+                        reading.machine = s.host.clone();
+                        let text = crom::system::usage::encode(&reading);
+                        let _ = pending.reply(&usage_reply, text.as_bytes(), None);
                     }
                 }
             })
@@ -711,6 +737,7 @@ impl Rewire {
             mailbox,
             _ports: ports,
             _picture: picture,
+            _usage: usage,
             _trace: trace,
             _audit: audit,
             _rewire: rewire,

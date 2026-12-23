@@ -254,14 +254,17 @@ fn run() -> Result<(), String> {
                 before = now;
             }
         }
-        Command::Usage { once, period, json } => {
+        Command::Usage { once, period, machine, json } => {
             // Rates need two looks: the first is taken a period before the first answer.
             let mut watch = crom::system::Watch::new(&domain)?;
             watch.usage()?;
             loop {
                 std::thread::sleep(period);
-                let said = watch.usage()?;
-                let text = if json { said } else { crom::system::usage::text(&crom::system::json::parse(&said)?) };
+                let mut said = crom::system::json::parse(&watch.usage()?)?;
+                if let Some(m) = &machine {
+                    said = crom::system::usage::only(said, m)?;
+                }
+                let text = if json { said.line() } else { crom::system::usage::text(&said) };
                 if once || json {
                     print!("{text}");
                 } else {

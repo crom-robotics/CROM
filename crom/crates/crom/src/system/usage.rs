@@ -546,3 +546,160 @@ pub fn text(answer: &Value) -> String {
     }
     out
 }
+
+fn esc(text: &str) -> String {
+    crom_core::record::escape(text)
+}
+
+fn maybe(n: Option<u64>) -> String {
+    n.map_or("-".to_string(), |n| n.to_string())
+}
+
+/// A reading as it travels between daemons (D-154): one line per thing, fields by tabs, a
+/// line `usage\t<machine>\t<mono_ns>` first; `-` for what is not known.
+pub fn encode(r: &Reading) -> String {
+    let mut out = format!("usage\t{}\t{}\n", esc(&r.machine), r.mono_ns);
+    if let Some(a) = r.all {
+        out.push_str(&format!("all\t{}\t{}\n", a.busy, a.total));
+    }
+    for c in &r.cores {
+        out.push_str(&format!("core\t{}\t{}\n", c.busy, c.total));
+    }
+    let isolated: Vec<String> = r.isolated.iter().map(u32::to_string).collect();
+    out.push_str(&format!("isolated\t{}\n", isolated.join(",")));
+    out.push_str(&format!("memory\t{}\t{}\t{}\n", maybe(r.memory_total), maybe(r.memory_available), maybe(r.shm)));
+    if let Some((rx, tx)) = r.network {
+        out.push_str(&format!("network\t{rx}\t{tx}\n"));
+    }
+    if let Some(t) = r.temperature {
+        out.push_str(&format!("temperature\t{t}\n"));
+    }
+    for p in &r.processes {
+        let nodes: Vec<String> = p.nodes.iter().map(|n| esc(n)).collect();
+        out.push_str(&format!(
+            "process\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}\n",
+            p.pid,
+            p.start,
+            u8::from(p.daemon),
+            p.cpu_ticks,
+            maybe(p.memory),
+            maybe(p.threads),
+            maybe(p.switches),
+            p.faults,
+            nodes.iter().map(|n| format!("\t{n}")).collect::<String>()
+        ));
+    }
+    for c in &r.cycles {
+        out.push_str(&crate::picture::cycle_line(c));
+    }
+    out
+}
+
+/// A reading of another machine, from [`encode`]; a line it does not read refuses the whole
+/// reading, a kind of line it does not know (from a newer machine) is left.
+pub fn decode(text: &str) -> Result<Reading, String> {
+    let n = |t: &str| t.parse::<u64>().map_err(|_| format!("'{t}' is not a number"));
+    let maybe = |t: &str| if t == "-" { Ok(None) } else { n(t).map(Some) };
+    let unesc = |t: &str| crom_core::record::unescape(t).unwrap_or_else(|_| t.to_string());
+    let mut lines = text.lines();
+    let (machine, mono_ns) = match lines.next().map(|l| l.split('\t').collect::<Vec<_>>()).as_deref() {
+        Some(["usage", machine, mono]) => (unesc(machine), n(mono)?),
+        _ => return Err("not a reading of usage".into()),
+    };
+    let mut r = Reading {
+        machine,
+        local: false,
+        mono_ns,
+        cores: Vec::new(),
+        all: None,
+        isolated: BTreeSet::new(),
+        memory_total: None,
+        memory_available: None,
+        shm: None,
+        network: None,
+        temperature: None,
+        processes: Vec::new(),
+        cycles: Vec::new(),
+    };
+    for (i, line) in lines.enumerate() {
+        let bad = |why: String| format!("line {}: {why}", i + 2);
+        match line.split('\t').collect::<Vec<_>>().as_slice() {
+            ["all", busy, total] => r.all = Some(Ticks { busy: n(busy).map_err(bad)?, total: n(total).map_err(bad)? }),
+            ["core", busy, total] => r.cores.push(Ticks { busy: n(busy).map_err(bad)?, total: n(total).map_err(bad)? }),
+            ["isolated", list] => r.isolated = cpu_list(list),
+            ["memory", total, available, shm] => {
+                r.memory_total = maybe(total).map_err(bad)?;
+                r.memory_available = maybe(available).map_err(bad)?;
+                r.shm = maybe(shm).map_err(bad)?;
+            }
+            ["network", rx, tx] => r.network = Some((n(rx).map_err(bad)?, n(tx).map_err(bad)?)),
+            ["temperature", t] => {
+                r.temperature = Some(t.parse::<f64>().map_err(|_| bad(format!("'{t}' is not a temperature")))?)
+            }
+            ["process", pid, start, daemon, ticks, memory, threads, switches, faults, nodes @ ..] => {
+                r.processes.push(ProcessReading {
+                    pid: u32::try_from(n(pid).map_err(bad)?).map_err(|_| bad(format!("'{pid}' is not a process")))?,
+                    start: n(start).map_err(bad)?,
+                    nodes: nodes.iter().map(|n| unesc(n)).collect(),
+                    daemon: *daemon == "1",
+                    cpu_ticks: n(ticks).map_err(bad)?,
+                    memory: maybe(memory).map_err(bad)?,
+                    threads: maybe(threads).map_err(bad)?,
+                    switches: maybe(switches).map_err(bad)?,
+                    faults: n(faults).map_err(bad)?,
+                })
+            }
+            ["cycle", name, pid, alive, role, cause, numbers] => {
+                r.cycles.push(crate::picture::parse_cycle([name, pid, alive, role, cause, numbers]).map_err(bad)?)
+            }
+            ["all" | "core" | "isolated" | "memory" | "network" | "temperature" | "process" | "cycle", ..] => {
+                return Err(bad(format!("a line of the wrong length: {line:?}")))
+            }
+            _ => {}
+        }
+    }
+    Ok(r)
+}
+
+/// The readings of several machines, one after another; one that does not read is left out
+/// (a machine that answers wrong does not hide the others), and so are the `silent` lines.
+pub fn decode_all(text: &str) -> Vec<Reading> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in text.lines().filter(|l| !l.starts_with("silent\t")) {
+        if line.starts_with("usage\t") && !current.is_empty() {
+            out.extend(decode(&current).ok());
+            current.clear();
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.is_empty() {
+        out.extend(decode(&current).ok());
+    }
+    out
+}
+
+/// Only `machine` of an answer of [`answer`] (`crom usage --machine`), or why not.
+pub fn only(mut answer: Value, machine: &str) -> Result<Value, String> {
+    let named = |v: &Value| v.get("machine").and_then(Value::as_str) == Some(machine);
+    let Value::Obj(fields) = &mut answer else { return Err("not an answer of usage".into()) };
+    let mut known = Vec::new();
+    let mut found = false;
+    for (name, value) in fields.iter_mut() {
+        if let ("machines" | "silent", Value::List(list)) = (name.as_str(), &mut *value) {
+            for v in list.iter() {
+                let label = if name == "machines" { "machine" } else { "host" };
+                known.extend(v.get(label).and_then(Value::as_str).map(str::to_string));
+                found |= named(v) || v.get("host").and_then(Value::as_str) == Some(machine);
+            }
+            list.retain(|v| named(v) || v.get("host").and_then(Value::as_str) == Some(machine));
+        }
+    }
+    if found {
+        Ok(answer)
+    } else {
+        known.sort();
+        Err(format!("no machine called {machine} in the domain (there are: {})", known.join(", ")))
+    }
+}

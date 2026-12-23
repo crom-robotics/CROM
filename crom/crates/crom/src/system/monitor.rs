@@ -78,6 +78,22 @@ pub struct View {
     pub no_answer: Option<String>,
 }
 
+/// Machines that told nothing, as JSON.
+pub fn silent_json(silent: &[crate::remote::Silent]) -> Value {
+    Value::List(
+        silent
+            .iter()
+            .map(|s| {
+                Value::obj(vec![
+                    ("host", Value::Str(s.host.clone())),
+                    ("gone_for", s.gone_for.map_or(Value::Null, |d| Value::Num(d.as_secs_f64()))),
+                    ("why", Value::Str(s.why())),
+                ])
+            })
+            .collect(),
+    )
+}
+
 /// The full name of the component of a record.
 pub fn fqn(r: &EndpointRecord) -> String {
     node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
@@ -153,18 +169,7 @@ impl View {
 
     /// The machines that told nothing, as JSON.
     pub fn silent_json(&self) -> Value {
-        Value::List(
-            self.silent
-                .iter()
-                .map(|s| {
-                    Value::obj(vec![
-                        ("host", Value::Str(s.host.clone())),
-                        ("gone_for", s.gone_for.map_or(Value::Null, |d| Value::Num(d.as_secs_f64()))),
-                        ("why", Value::Str(s.why())),
-                    ])
-                })
-                .collect(),
-        )
+        silent_json(&self.silent)
     }
 
     /// Another machine, from what its daemon told.

@@ -9755,7 +9755,12 @@ its traces. Then the docs and the website.
 `@crom/types`, `usage_watch` in five languages. The CPU of a process has the grain of the
 kernel's clock (10 ms in each second: 1 % of a core). Measured on the laptop with four cycles
 running: 1.4 ms of CPU a look, 0.14 % of a core at one look a second (the Raspberry Pi comes
-with U2). Next: U2, the other machines.
+with U2). U2 done: each daemon answers `@crom/<domain>/usage/<session>` with the reading of its
+machine, taken when asked (`usage::encode`, a line per thing, the cycles as `Picture` writes
+them, now with their processor); the mailbox request `usage` gathers them as `pictures` does
+(one function, `gather`, for both) with the machines that did not answer as `silent`;
+`Watch::usage` adds them when a daemon serves the domain, and names this machine as its daemon
+names it to the others; `crom usage --machine M`. Next: U3, the Dashboard view.
 
 ## 20. Deployment
 

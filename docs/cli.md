@@ -3,7 +3,7 @@
 ```
 crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
-crom usage [--once] [--period S] [--json]  what each machine, process and cycle costs, live
+crom usage [--once] [--period S] [--machine M] [--json]  what each machine, process and cycle costs, live
 crom graph [--once|--table|--dot] [--all] [--json [--period S]]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
@@ -209,6 +209,13 @@ looks, so the first comes a period after it starts; what cannot be read is said 
 Switches are those a process did not ask for; faults, those that read from disk. The process
 CPU is in cores (100 % is one core busy the whole time). Step and lateness are of the last
 step (sampled); late and skipped are counted exactly. Nothing is read while nobody asks.
+
+Every machine of the domain is there: another computer or a robot is measured by its own
+`cromd`, which reads it only when asked, and the daemon of this machine brings what it says
+(as for `crom ps`). A machine that does not answer, or whose daemon left, is said as
+`crom@<machine>: no answer (why)`, with no figures. A node of ROS 2 that is not CROM counts
+in the totals of its machine when that machine runs `cromd`, but has no line of its own: its
+process is not known, and is never guessed from its name. `--machine M` shows only `M`.
 
 It refreshes every second (`--period`, at least 0.1 s). `--once` prints one look; `--json`
 gives one answer per look (`UsageAnswer` in `@crom/types`): per machine its `cores`

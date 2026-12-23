@@ -369,3 +369,75 @@ fn a_running_component_seen_look_after_look() {
     assert!(num(c, "steps").is_some_and(|n| (30.0..300.0).contains(&n)), "{}", c.line());
     assert!(Path::new(&s.0).exists());
 }
+
+#[test]
+fn a_reading_travels_whole_and_a_bad_one_is_left_out() {
+    let mut r = reading(5_000_000_000, (10, 100), (7, 9), (42, 3, 77), 12);
+    r.isolated.insert(0);
+    r.temperature = Some(48.5);
+    r.memory_total = Some(1000);
+    r.shm = None;
+    r.processes[0].nodes = vec!["/a b".into(), "/c".into()];
+    r.cycles[0].cause = "late\tby a lot".into();
+    let text = usage::encode(&r);
+    let back = usage::decode(&text).unwrap();
+    assert!(!back.local, "what comes from elsewhere is not this machine");
+    assert_eq!(
+        (back.machine.as_str(), back.mono_ns, back.all, back.network),
+        (r.machine.as_str(), r.mono_ns, r.all, r.network)
+    );
+    assert_eq!(
+        (back.cores.clone(), back.isolated.clone(), back.temperature),
+        (r.cores.clone(), r.isolated.clone(), Some(48.5))
+    );
+    assert_eq!((back.memory_total, back.memory_available, back.shm), (Some(1000), r.memory_available, None));
+    assert_eq!(back.processes, r.processes);
+    assert_eq!(back.cycles, r.cycles);
+    // The processor a cycle is tied to travels too (D-154), so its core is marked there.
+    assert_eq!(back.cycles[0].status.cpu, 1);
+    // Several, with the silent lines of the daemon first; one broken does not hide the others.
+    let mut other = r.clone();
+    other.machine = "robot".into();
+    let all = format!("silent\trover\t-\n{}usage\tbroken\t1\ncore\tx\t2\n{}", usage::encode(&r), usage::encode(&other));
+    let read: Vec<String> = usage::decode_all(&all).into_iter().map(|r| r.machine).collect();
+    assert_eq!(read, vec![r.machine.clone(), "robot".to_string()]);
+    // What a newer machine adds is left; what is wrong refuses the reading.
+    assert!(usage::decode(&format!("{text}gpu\t1\t2\n")).is_ok());
+    for wrong in [
+        "core\t1\n",
+        "memory\tx\t-\t-\n",
+        "temperature\thot\n",
+        "process\t1\n",
+        "process\tx\t1\t0\t1\t-\t-\t-\t0\n",
+        "cycle\t/a\t1\t1\t\t\t1 2\n",
+        "network\t1\tx\n",
+        "all\t1\n",
+    ] {
+        assert!(usage::decode(&format!("{text}{wrong}")).is_err(), "{wrong:?}");
+    }
+    assert!(usage::decode("picture\tx\t1\n").is_err());
+    assert!(usage::decode("").is_err());
+}
+
+#[test]
+fn only_one_machine_or_why_not() {
+    let a = reading(1, (1, 2), (0, 0), (7, 5, 1), 0);
+    let mut b = a.clone();
+    b.machine = "robot".into();
+    let silent = Value::List(vec![Value::obj(vec![
+        ("host", Value::Str("rover".into())),
+        ("gone_for", Value::Null),
+        ("why", Value::Str("no answer".into())),
+    ])]);
+    let v = usage::answer(&[], &[a.clone(), b], silent);
+    let one = usage::only(v.clone(), "robot").unwrap();
+    assert_eq!(one.get("machines").and_then(Value::as_list).map(<[Value]>::len), Some(1));
+    assert_eq!(one.get("silent").and_then(Value::as_list).map(<[Value]>::len), Some(0));
+    // A silent machine is named: no figures, and why.
+    let quiet = usage::only(v.clone(), "rover").unwrap();
+    assert_eq!(quiet.get("machines").and_then(Value::as_list).map(<[Value]>::len), Some(0));
+    assert!(usage::text(&quiet).contains("crom@rover: no answer"));
+    let wrong = usage::only(v, "nowhere").unwrap_err();
+    assert!(wrong.contains(&a.machine) && wrong.contains("robot") && wrong.contains("rover"), "{wrong}");
+    assert!(usage::only(Value::Null, "robot").is_err());
+}

@@ -206,8 +206,11 @@ pub static ROOT: Cmd = group(
         leaf(
             "usage",
             &[],
-            &[flag(&["--once"]), valued(&["--period"], N, Value::Time(Duration::from_millis(100), HOUR)), JSON],
-            &[("usage [--once] [--period T] [--json]", "what each machine, process and cycle costs: cores, memory, network, steps")],
+            &[flag(&["--once"]), valued(&["--period"], N, Value::Time(Duration::from_millis(100), HOUR)), MACHINE, JSON],
+            &[(
+                "usage [--once] [--period T] [--machine M] [--json]",
+                "what each machine, process and cycle costs: cores, memory, network, steps",
+            )],
         ),
         leaf(
             "graph",

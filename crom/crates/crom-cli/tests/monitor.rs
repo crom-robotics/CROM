@@ -111,11 +111,16 @@ fn command_line() {
     );
     assert_eq!(
         parse(&args(&["usage"])),
-        Ok(Command::Usage { once: false, period: Duration::from_secs(1), json: false })
+        Ok(Command::Usage { once: false, period: Duration::from_secs(1), machine: None, json: false })
     );
     assert_eq!(
-        parse(&args(&["usage", "--json", "--period", "0.5", "--once"])),
-        Ok(Command::Usage { once: true, period: Duration::from_millis(500), json: true })
+        parse(&args(&["usage", "--json", "--period", "0.5", "--once", "--machine", "robot"])),
+        Ok(Command::Usage {
+            once: true,
+            period: Duration::from_millis(500),
+            machine: Some("robot".into()),
+            json: true
+        })
     );
     assert!(parse(&args(&["usage", "--period", "0.01"])).is_err());
     assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { mode: GraphMode::Live, all: false, period: None }));

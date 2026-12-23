@@ -249,8 +249,21 @@ impl Watch {
     /// rates since the last look of `usage`, `null` on the first.
     pub fn usage(&mut self) -> Result<String, String> {
         let view = View::take(&self.domain)?;
-        let now = vec![usage::read(&view, self.domain.shm_dir(), std::path::Path::new("/"))];
-        let said = shape::say(&shape::USAGE, &usage::answer(&self.used, &now, view.silent_json()));
+        let mut here = usage::read(&view, self.domain.shm_dir(), std::path::Path::new("/"));
+        // Named as its daemon names it to the other machines.
+        if let Some(g) = view.outside.as_ref().filter(|g| !g.host.is_empty()) {
+            here.machine = g.host.clone();
+        }
+        let mut now = vec![here];
+        // The other machines, each read by its own daemon (D-154).
+        let silent = if view.outside.is_some() {
+            let (theirs, silent) = crate::remote::usages(&self.domain);
+            now.extend(theirs);
+            silent
+        } else {
+            Vec::new()
+        };
+        let said = shape::say(&shape::USAGE, &usage::answer(&self.used, &now, monitor::silent_json(&silent)));
         self.used = now;
         Ok(said)
     }
