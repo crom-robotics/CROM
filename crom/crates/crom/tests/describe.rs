@@ -189,6 +189,9 @@ fn run_program(which: &str) {
             // A guarded state the activity and the loop share (D-98).
             let grid = crom::Guarded::new("grid", 0u8, &[control.owner(), rt.owner()]).unwrap();
             grid.max_hold(std::time::Duration::from_micros(300)).unwrap();
+            // And one nobody is declared for: anybody's, so of every cycle (a blackboard).
+            let board = crom::Guarded::new("board", 0u8, &[]).unwrap();
+            board.max_hold(std::time::Duration::from_micros(50)).unwrap();
             crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
         }
         "slow_start" => {
@@ -398,8 +401,11 @@ fn activities_and_loops_say_what_is_their_own() {
     assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "rate"]), "50.0", "{text}");
     assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "on"]).is_none(), "{text}");
     // What they share: the activity by its cycle, the loop by each of its stages.
-    assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["grid"]);
-    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["grid"]);
+    // A guarded state nobody was declared for is shared by every cycle of the process.
+    assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["board", "grid"]);
+    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["board", "grid"]);
+    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "shares"]), ["board", "grid"]);
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "holds", "board"]), "50us", "{text}");
     // And the most each is held, where declared (D-139).
     assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "holds", "grid"]), "300us", "{text}");
     assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "holds", "grid"]), "300us", "{text}");

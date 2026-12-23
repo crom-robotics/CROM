@@ -493,10 +493,13 @@ fn text(r: &Registry) -> String {
             r.guarded
                 .iter()
                 .filter(|(_, users)| {
-                    users.iter().any(|u| match u {
-                        Described::Cycle(i) => *i == Some(index),
-                        Described::Loop(name) => c.in_loop.as_deref() == Some(name.as_str()),
-                    })
+                    // Nobody declared: anybody's (a blackboard of the whole program), so every
+                    // cycle of the process may wait for it.
+                    users.is_empty()
+                        || users.iter().any(|u| match u {
+                            Described::Cycle(i) => *i == Some(index),
+                            Described::Loop(name) => c.in_loop.as_deref() == Some(name.as_str()),
+                        })
                 })
                 .map(|(name, _)| name.clone())
                 .collect()

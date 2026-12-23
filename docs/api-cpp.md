@@ -614,8 +614,9 @@ It is reached only inside `with`, which holds it and returns what the function r
 value: the state is not reached outside); what the function throws leaves `with` once the
 state is given back. Only the activities and loops given use it while they run
 (`crom::Status::Activity` from anywhere else); before and after, any thread. One made with
-no users is anybody's at any time (a blackboard the whole program shares), and `crom check`
-then knows of nobody that waits for it. A `with` inside
+no users is anybody's at any time (a blackboard the whole program shares): the description
+of the program gives it to every one of its cycles, and `crom check` counts the most it is
+held (`max_hold`) as what any of them may wait. A `with` inside
 another one throws too: guarded states never lock each other. Its lock inherits priority,
 and free it costs one atomic operation. `max_hold(d)`, before its users run, declares the
 most any `with` holds it: the blocking `crom check` counts for the activities of more

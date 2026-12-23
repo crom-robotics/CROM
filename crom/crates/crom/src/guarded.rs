@@ -235,8 +235,8 @@ impl<T> Guarded<T> {
     /// returns. Returns what `f` returns. [`Error::Activity`] from an activity that was not
     /// declared, from any other thread while the declared ones run, or inside another
     /// `with` (of this or of another `Guarded`): nothing runs then. A state nobody was
-    /// declared for is anybody's, at any time: `crom check` then knows of nobody that waits
-    /// for it.
+    /// declared for is anybody's, at any time: the description of the program gives it to
+    /// every one of its cycles, and `crom check` counts it for all of them.
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Error> {
         let inner = &*self.inner;
         if INSIDE.with(Cell::get) {
