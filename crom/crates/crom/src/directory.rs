@@ -18,14 +18,19 @@
 //! waiting between cycles takes it.
 
 use crom_shm::{Epoch, Error};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
-// The domains this process uses, and whether some step waits for a look at one of them.
+// The domains this process uses.
 static DOMAINS: Mutex<Vec<Weak<Directory>>> = Mutex::new(Vec::new());
-static WANTED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    // Whether a step of this thread asked for a look: its own loop takes it, no other.
+    static WANTED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// How much whoever looks can afford.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +123,7 @@ impl Directory {
             }
         }
         self.wanted.store(true, Ordering::SeqCst);
-        WANTED.store(true, Ordering::SeqCst);
+        WANTED.with(|wanted| wanted.set(true));
         Ok(None)
     }
 
@@ -136,9 +141,9 @@ impl Directory {
     }
 }
 
-/// Between cycles: takes the looks that real-time steps asked for. One load when none did.
+/// Between cycles: takes the looks that the steps of this thread asked for, if any.
 pub(crate) fn serve() {
-    if !WANTED.load(Ordering::Relaxed) || !WANTED.swap(false, Ordering::SeqCst) {
+    if !WANTED.with(|wanted| wanted.replace(false)) {
         return;
     }
     let asked: Vec<_> =
