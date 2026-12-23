@@ -264,6 +264,24 @@ impl ClockDriver {
     pub fn reset(&self, now: Time, pace: f64) {
         self.0.reset(now.nanoseconds(), pace);
     }
+
+    /// "It is `now` or later, and time goes on at `pace`": never a reset; if the clock
+    /// already says a later instant, it goes on from there.
+    pub fn advance(&self, now: Time, pace: f64) {
+        self.0.advance(now.nanoseconds(), pace);
+    }
+
+    /// Time goes on from what the clock says at this very instant, at another pace: it
+    /// neither jumps nor is reset.
+    pub fn set_pace(&self, pace: f64) {
+        self.0.set_pace(pace);
+    }
+
+    /// What the clock it drives says now, and the pace it goes on at.
+    pub fn shown(&self) -> (Time, f64) {
+        let state = self.0.state();
+        (Time::from_nanoseconds(state.at(crom_shm::monotonic_now_ns())), state.pace)
+    }
 }
 
 /// A source of time that advances step by step, **in lockstep** with the components of
@@ -319,7 +337,10 @@ impl Lockstep {
     /// the system for a moment. What follows a simulator does this once it can drive it.
     pub fn take_over(driver: ClockDriver, domain: &Domain, now: Time) -> Self {
         let ClockDriver(writer) = driver;
-        writer.set(now.nanoseconds(), 0.0);
+        // Never back: a clock that went on between two messages of its source (D-148) may
+        // be a little ahead of `now`, and taking it over is not a reset.
+        writer.advance(now.nanoseconds(), 0.0);
+        let now = Time::from_nanoseconds(writer.state().at(crom_shm::monotonic_now_ns()));
         writer.set_lockstep(true);
         Lockstep::with(writer, domain, now)
     }

@@ -203,6 +203,41 @@ fn a_pace_that_makes_no_sense_is_kept_as_time_standing_still() {
     drop(source);
 }
 
+// A source that lets the clock run between what it is told moves it forward, never back,
+// and that is never a reset (D-148).
+#[test]
+fn advancing_never_takes_time_back_nor_resets_it() {
+    let dir = Dir::new();
+    let clock = ClockReader::open(&dir.0).unwrap();
+    let source = ClockWriter::claim(&dir.0, ClockSource::Simulation, T0, 0.0).unwrap().unwrap();
+    let epoch = clock.state().epoch;
+    // Forward: there, at that pace.
+    source.advance(T0 + 1_000, 0.0);
+    assert_eq!((clock.now_ns(), clock.state().epoch), (T0 + 1_000, epoch));
+    // An earlier instant: the clock stays where it is, and only the pace is taken.
+    source.advance(T0 + 10, 0.0);
+    assert_eq!((clock.now_ns(), clock.state().epoch), (T0 + 1_000, epoch));
+    // The same instant is not back.
+    source.advance(T0 + 1_000, 0.0);
+    assert_eq!((clock.now_ns(), clock.state().epoch), (T0 + 1_000, epoch));
+    // Running: an instant the clock is already past leaves it running from where it is.
+    source.advance(T0 + 2_000, 1.0);
+    std::thread::sleep(Duration::from_millis(5));
+    let before = clock.now_ns();
+    assert!(before >= T0 + 2_000 + 5_000_000);
+    source.advance(T0 + 2_000, 0.5);
+    let after = clock.now_ns();
+    assert!(after >= before, "time went back: {after} after {before}");
+    assert_eq!((clock.state().pace, clock.state().epoch), (0.5, epoch));
+    // While set() takes the same for a reset.
+    source.set(T0, 0.0);
+    assert_eq!((clock.now_ns(), clock.state().epoch), (T0, epoch + 1));
+    // A pace that makes no sense is time standing still, as anywhere else.
+    source.advance(T0 + 5, f64::NAN);
+    assert_eq!((clock.now_ns(), clock.state().pace), (T0 + 5, 0.0));
+    drop(source);
+}
+
 #[test]
 fn whoever_waits_for_an_instant_is_woken_when_it_comes() {
     let dir = Dir::new();

@@ -270,10 +270,16 @@ struct SimTime {
 
 impl SimTime {
     fn set(&self, now: i64) {
-        self.now.store(now, Ordering::SeqCst);
+        let before = self.now.swap(now, Ordering::SeqCst);
         self.seen.fetch_add(1, Ordering::SeqCst);
         if let Some(driver) = locked(&self.follow).as_ref() {
-            driver.set(Time::from_nanoseconds(now), 0.0);
+            // A reset is the world going back, not the clock being a little ahead of it
+            // (it may be, when it went on between two messages: D-148).
+            if now < before {
+                driver.reset(Time::from_nanoseconds(now), 0.0);
+            } else {
+                driver.advance(Time::from_nanoseconds(now), 0.0);
+            }
         }
         let _held = locked(&self.lock);
         self.moved.notify_all();
@@ -598,13 +604,15 @@ impl Round {
         self.arrivals.start();
         *locked(&self.status) =
             Status { doing: format!("drives gazebo world '{}' in lockstep", self.name), counts: String::new() };
-        let result = self.rounds(&mut lockstep);
+        let result = self.rounds(&mut lockstep, start);
         // Back to following its time, the clock never let go.
         *locked(&self.time.follow) = lockstep.into_driver();
         result.map_err(|e| (e, true))
     }
 
-    fn rounds(&mut self, lockstep: &mut Lockstep) -> Result<(), String> {
+    // `world_at`: the time of the world, which the clock may be a little ahead of when it
+    // is taken over (D-148): the first round brings the world there.
+    fn rounds(&mut self, lockstep: &mut Lockstep, mut world_at: i64) -> Result<(), String> {
         let mut readers = BTreeMap::new();
         let mut said: BTreeSet<String> = BTreeSet::new();
         // Rounds, and those that went on without what they waited for: in its status.
@@ -637,7 +645,7 @@ impl Round {
             let asked = self.world.ask(Control::RunTo(target));
             let reached = asked.and_then(|()| {
                 self.time
-                    .wait(seen, |t| t >= target || t < now, self.patience, &self.stop)
+                    .wait(seen, |t| t >= target || t < world_at, self.patience, &self.stop)
                     .ok_or_else(|| format!("/clock did not reach {target} ns in {:?}", self.patience))
             });
             // A stop ends any wait: not a failure.
@@ -657,7 +665,9 @@ impl Round {
                     self.voice.say(crom::blackbox::Kind::Clock, crom::Level::Warn, &format!("gazebo: {topic} did not come in {FLOW_PATIENCE:?} at its instant: not waited for until it is regular again"));
                 }
             }
-            if reached < now {
+            let back = reached < world_at;
+            world_at = reached;
+            if back {
                 // The world started again (reset): time does too, and everybody is told.
                 self.voice.say(
                     crom::blackbox::Kind::Clock,

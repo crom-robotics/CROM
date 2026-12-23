@@ -1232,6 +1232,63 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
 }
 
 #[test]
+fn between_two_messages_of_a_steady_clock_time_goes_on_and_a_pause_stops_it() {
+    use crom_shm::{ClockReader, ClockSource};
+    let f = Fixture::with_clock(true);
+    let clock = ClockReader::open(&f.dir).unwrap();
+    let key = format!("{DOMAIN}/clock/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
+    let simulator = f.ext.declare_publisher(&key).unwrap();
+    // A simulator in real time from 50 s on, a message every 2 ms; from 400 ms on, only
+    // one in sixteen arrives (the others are lost on the way).
+    let started = Instant::now();
+    let said = |elapsed: Duration| 50_000_000_000 + elapsed.as_nanos() as i64;
+    let tick = |at: Duration| {
+        simulator.put(&clock_message((said(at) / 1_000_000_000) as i32, (said(at) % 1_000_000_000) as u32), None)
+    };
+    let (mut sent, mut worst, mut epoch) = (0u32, 0i64, None);
+    while started.elapsed() < Duration::from_millis(1200) {
+        let elapsed = started.elapsed();
+        sent += 1;
+        if elapsed < Duration::from_millis(400) || sent % 16 == 0 {
+            tick(elapsed).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        if elapsed > Duration::from_millis(600) {
+            // With 32 ms between messages, the clock is still where the simulator is.
+            epoch.get_or_insert(clock.state().epoch);
+            worst = worst.max((clock.now_ns() - said(started.elapsed())).abs());
+        }
+    }
+    assert_eq!(clock.state().source, ClockSource::Simulation);
+    assert!(clock.state().pace > 0.5, "the clock does not go on by itself: pace {}", clock.state().pace);
+    assert!(worst < 10_000_000, "{worst} ns away from the simulator between two messages");
+
+    // The simulator pauses: the clock stops within the horizon, a little ahead at most.
+    let paused = said(started.elapsed());
+    std::thread::sleep(Duration::from_millis(300));
+    let stopped = clock.now_ns();
+    assert_eq!(clock.state().pace, 0.0);
+    assert!((0..=120_000_000).contains(&(stopped - paused)), "{} ns past the pause", stopped - paused);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(clock.now_ns(), stopped, "a paused clock moved");
+
+    // It goes on from where it paused: the clock is never taken back, and that is no reset.
+    let resumed = Instant::now();
+    let mut last = stopped;
+    while resumed.elapsed() < Duration::from_millis(700) {
+        let now = paused + resumed.elapsed().as_nanos() as i64;
+        simulator.put(&clock_message((now / 1_000_000_000) as i32, (now % 1_000_000_000) as u32), None).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let shown = clock.now_ns();
+        assert!(shown >= last, "time went back: {shown} after {last}");
+        last = shown;
+    }
+    let now = paused + resumed.elapsed().as_nanos() as i64;
+    assert!((clock.now_ns() - now).abs() < 10_000_000, "{} ns from the simulator", clock.now_ns() - now);
+    assert_eq!(Some(clock.state().epoch), epoch, "a pause was taken for a reset");
+}
+
+#[test]
 fn a_clock_with_another_source_is_not_taken_over() {
     use crom_shm::{ClockReader, ClockSource, ClockWriter};
     let dir = PathBuf::from(format!("/dev/shm/cromd-test-{}-clock-taken", std::process::id()));

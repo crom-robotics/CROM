@@ -2028,20 +2028,118 @@ const HEADER_TYPE: &str = "std_msgs/msg/Header";
 struct SimClock {
     // Dropped first: no sample moves the clock once it is handed over.
     subscriber: Option<Subscriber>,
-    driver: Arc<Mutex<Option<crom::ClockDriver>>>,
+    following: Arc<Following>,
+    // Stops the clock when `/clock` says nothing new for too long.
+    watch: Option<std::thread::JoinHandle<()>>,
+}
+
+// What the subscriber of `/clock` and the thread that watches over it share.
+struct Following {
+    state: Mutex<Followed>,
+    woken: std::sync::Condvar,
+}
+
+struct Followed {
+    driver: Option<crom::ClockDriver>,
+    follower: crate::sim_clock::Follower,
+    // The clock goes on by itself between messages: somebody has to see it stops.
+    running: bool,
+    over: bool,
+}
+
+impl Following {
+    fn state(&self) -> std::sync::MutexGuard<'_, Followed> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // A message of `/clock` says it is `now`.
+    fn message(&self, now: i64) {
+        use crate::sim_clock::Move;
+        let mut state = self.state();
+        let Followed { driver: Some(driver), follower, running, .. } = &mut *state else { return };
+        let (shown, pace_now) = driver.shown();
+        let pace = match follower.message(crom_shm::monotonic_now_ns(), now, shown.nanoseconds()) {
+            Move::Set(time, pace) => {
+                driver.advance(crom::Time::from_nanoseconds(time), pace);
+                pace
+            }
+            Move::Pace(pace) => {
+                // The same pace changes nothing: nobody is woken for it.
+                if pace != pace_now {
+                    driver.set_pace(pace);
+                }
+                pace
+            }
+            Move::Reset(time) => {
+                driver.reset(crom::Time::from_nanoseconds(time), 0.0);
+                0.0
+            }
+        };
+        let was = std::mem::replace(running, pace > 0.0);
+        if *running && !was {
+            self.woken.notify_all();
+        }
+    }
+
+    // Until the clock is handed over: asleep while the clock stands still, and looking
+    // twice per horizon while it goes on by itself.
+    fn watch(&self) {
+        let look = Duration::from_nanos(crate::sim_clock::HORIZON_NS / 2);
+        let mut state = self.state();
+        while !state.over {
+            state = if state.running {
+                self.woken.wait_timeout(state, look).unwrap_or_else(|e| e.into_inner()).0
+            } else {
+                self.woken.wait(state).unwrap_or_else(|e| e.into_inner())
+            };
+            if state.running && state.follower.overdue(crom_shm::monotonic_now_ns()) {
+                state.running = false;
+                if let Some(driver) = &state.driver {
+                    driver.set_pace(0.0);
+                }
+            }
+        }
+    }
+
+    fn end(&self) -> Option<crom::ClockDriver> {
+        let mut state = self.state();
+        state.over = true;
+        self.woken.notify_all();
+        let driver = state.driver.take();
+        // Standing where it is: whoever takes it starts from a clock that does not move.
+        if let Some(driver) = &driver {
+            driver.set_pace(0.0);
+        }
+        driver
+    }
 }
 
 impl SimClock {
     // The clock it holds, for another to drive, standing where it is.
     fn into_driver(mut self) -> Option<crom::ClockDriver> {
         self.subscriber = None;
-        self.driver.lock().unwrap_or_else(|e| e.into_inner()).take()
+        let driver = self.following.end();
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+        driver
+    }
+}
+
+impl Drop for SimClock {
+    fn drop(&mut self) {
+        self.subscriber = None;
+        drop(self.following.end());
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
     }
 }
 
 // Makes the clock of the domain follow `/clock`: it stands still at zero until somebody
-// says what time it is, and advances when they say so, as in ROS 2. `Err(None)` if the
-// clock already has a source.
+// says what time it is, and advances when they say so, as in ROS 2; once a steady stream
+// of them shows how fast the simulator goes, it also goes on between two of them, for a
+// short while (D-148: `sim_clock`). `Err(None)` if the clock already has a source.
 // `held`: the clock as somebody gave it back (the conductor of a world), followed from
 // where it stands.
 fn follow_clock(
@@ -2057,19 +2155,30 @@ fn follow_clock(
             .map_err(failed)?
             .ok_or(None)?,
     };
-    let driver = Arc::new(Mutex::new(Some(driver)));
-    let held = driver.clone();
+    let following = Arc::new(Following {
+        state: Mutex::new(Followed {
+            driver: Some(driver),
+            follower: crate::sim_clock::Follower::default(),
+            running: false,
+            over: false,
+        }),
+        woken: std::sync::Condvar::new(),
+    });
+    let told = following.clone();
     let prefix = format!("{}/clock/", domain.id());
     let subscriber = session
         .declare_subscriber(&format!("{prefix}**"), move |s| {
             if let Some(now) = clock_time(&prefix, own, &s) {
-                if let Some(driver) = held.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    driver.set(crom::Time::from_nanoseconds(now), 0.0);
-                }
+                told.message(now);
             }
         })
         .map_err(|e| Some(GatewayError::Session(e)))?;
-    Ok(SimClock { subscriber: Some(subscriber), driver })
+    let watched = following.clone();
+    let watch = std::thread::Builder::new()
+        .name("cromd-sim-clock".into())
+        .spawn(move || watched.watch())
+        .map_err(|e| Some(GatewayError::Io(e)))?;
+    Ok(SimClock { subscriber: Some(subscriber), following, watch: Some(watch) })
 }
 
 // The time a sample under `prefix` (`<domain>/clock/`) says, if it is one of `/clock` itself,

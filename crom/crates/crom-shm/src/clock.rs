@@ -405,6 +405,14 @@ impl ClockWriter {
         self.put(logical_ns, pace, logical_ns < now);
     }
 
+    /// "It is `logical_ns` or later, and time goes on at `pace`": never a reset. If the
+    /// clock already says a later instant it goes on from there. For a source that lets
+    /// the clock run between what it is told (D-148).
+    pub fn advance(&self, logical_ns: i64, pace: f64) {
+        let now = look(&self.map).map_or(i64::MIN, |state| state.at(proc::monotonic_ns()));
+        self.put(logical_ns.max(now), pace, false);
+    }
+
     /// Goes on from what it says at this very instant, at another pace: time neither
     /// jumps nor is reset. What follows a reference makes up a difference this way.
     pub fn set_pace(&self, pace: f64) {
