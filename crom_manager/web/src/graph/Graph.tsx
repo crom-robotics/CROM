@@ -18,7 +18,7 @@
 import '@xyflow/react/dist/style.css';
 import { Background, Controls, MiniMap, ReactFlow, ReactFlowProvider } from '@xyflow/react';
 import type { Connection, Edge, Node } from '@xyflow/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MapBox, MapLink, RemoteComponent, Sample, TopAnswer } from '../live';
 import { Source } from '../parts';
 import { RemapFlow } from '../RemapFlow';
@@ -28,12 +28,14 @@ import type { Theme } from '../theme';
 import { hz } from '../units';
 import { componentsLink } from '../view';
 import { BoxNode, HEALTH, KIND } from './BoxNode';
+import { FlowEdge } from './FlowEdge';
 import type { BoxData, LinkData, Position } from './model';
 import { layout, linkId, structure, toFlow } from './model';
 import type { End, Proposal } from './rewire';
 import { plan } from './rewire';
 
 const NODE_TYPES = { box: BoxNode };
+const EDGE_TYPES = { flow: FlowEdge };
 
 const LINK_KIND: Record<string, string> = { topic: 'topic', service: 'service', action: 'action' };
 
@@ -136,8 +138,25 @@ function Rewiring({ proposal, top, onClose, verifyMs }: { proposal: Proposal; to
   );
 }
 
-function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; theme: Theme; ps: Sample | null; top: TopAnswer | null; verifyMs?: number }) {
+/** What Graph is given besides its map. */
+interface Shown {
+  ps: Sample | null;
+  top: TopAnswer | null;
+  verifyMs?: number;
+  /** Paused: the picture stays, and nothing runs along the links. */
+  paused: boolean;
+  onPause: () => void;
+  /** With the topics and services every node has (`a` in the terminal). */
+  all: boolean;
+  onAll: () => void;
+}
+
+/** The keys of the map, as `crom graph` has them in the terminal. */
+export const KEYS = 'Tab/Shift-Tab: choose a box or a link   /: look for a name   a: all topics   p: pause   r: rewire   Esc: close';
+
+function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: { sample: Sample | null; theme: Theme } & Shown) {
   const g = graphOf(sample);
+  const search = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   // Rewire mode: the ends of connections can be dragged; nothing changes until confirmed.
   const [rewire, setRewire] = useState(false);
@@ -186,7 +205,27 @@ function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; them
     return all;
   }, [placed, moved]);
   const shown = proposal ? { from: proposal.from, to: proposal.to } : null;
-  const flow = useMemo(() => (g ? toFlow(g, at, chosenId, text, rewire, shown) : { nodes: [], edges: [] }), [g, at, chosenId, text, rewire, shown?.from, shown?.to]);
+  const flow = useMemo(
+    () => (g ? toFlow(g, at, chosenId, text, rewire, shown, !paused) : { nodes: [], edges: [] }),
+    [g, at, chosenId, text, rewire, shown?.from, shown?.to, paused],
+  );
+  // Boxes, then links, as drawn: what Tab goes through.
+  const order = [...flow.nodes.map((n) => n.id), ...flow.edges.filter((e) => e.data?.link).map((e) => e.id)];
+  const keys = (e: { key: string; shiftKey: boolean; preventDefault: () => void; target: unknown }) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.key === 'Tab' && order.length > 0) {
+      e.preventDefault();
+      const at = chosenId === null ? -1 : order.indexOf(chosenId);
+      const next = e.shiftKey ? (at <= 0 ? order.length - 1 : at - 1) : (at + 1) % order.length;
+      setChosenId(order[next] as string);
+    } else if (e.key === 'Escape') setChosenId(null);
+    else if (e.key === '/') {
+      e.preventDefault();
+      search.current?.focus();
+    } else if (e.key === 'a') onAll();
+    else if (e.key === 'p') onPause();
+    else if (e.key === 'r') setRewire(!rewire);
+  };
   const chosen: Chosen = !g || chosenId === null
     ? null
     : (() => {
@@ -202,8 +241,16 @@ function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; them
         {g && !g.daemon && ' · cromd is not running: only this machine is seen'}
         {g?.unreached && ` · ${g.unreached}`}
       </p>
+      {(g?.silent ?? []).map((m) => (
+        <p key={m.host} className="warning">
+          {m.host} told nothing{m.gone_for === null ? '' : ` for ${Math.round(m.gone_for)} s`}: {m.why}. What it said last is shown grey.
+        </p>
+      ))}
       <div className="filters">
-        <input type="search" placeholder="Look for a name" aria-label="Look for a name" value={text} onChange={(e) => setText(e.target.value)} />
+        <input ref={search} type="search" placeholder="Look for a name" aria-label="Look for a name" value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="button" className={`pause${all ? ' on' : ''}`} aria-pressed={all} onClick={onAll}>
+          All topics
+        </button>
         <button type="button" className={`pause${rewire ? ' on' : ''}`} aria-pressed={rewire} onClick={() => setRewire(!rewire)}>
           Rewire
         </button>
@@ -226,11 +273,12 @@ function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; them
         <p>Nothing to draw: no component, and nothing connected.</p>
       ) : (
         <div className="split">
-          <div className="canvas">
+          <div className="canvas" tabIndex={0} aria-label="The map" aria-keyshortcuts="Tab Shift+Tab / a p r Escape" onKeyDown={keys}>
             <ReactFlow<Node<BoxData>, Edge<LinkData>>
               nodes={flow.nodes}
               edges={flow.edges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
               forceColorMode={theme}
               fitView
               minZoom={0.1}
@@ -248,6 +296,7 @@ function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; them
               <MiniMap pannable zoomable />
               <Controls showInteractive={false} />
             </ReactFlow>
+            <p className="keys small">{KEYS}</p>
           </div>
           {proposal ? (
             <Rewiring
@@ -274,18 +323,19 @@ export function Graph({
   ps = null,
   top = null,
   verifyMs,
+  paused = false,
+  onPause = () => undefined,
+  all = false,
+  onAll = () => undefined,
 }: {
   sample: Sample | null;
   theme: Theme;
-  ps?: Sample | null;
-  top?: TopAnswer | null;
-  verifyMs?: number;
-}) {
+} & Partial<Shown>) {
   return (
     <section aria-labelledby="graph-title" className="graph-view">
       <h1 id="graph-title">Graph</h1>
       <ReactFlowProvider>
-        <Map sample={sample} theme={theme} ps={ps} top={top} verifyMs={verifyMs} />
+        <Map sample={sample} theme={theme} ps={ps} top={top} verifyMs={verifyMs} paused={paused} onPause={onPause} all={all} onAll={onAll} />
       </ReactFlowProvider>
     </section>
   );

@@ -51,7 +51,7 @@ export function parseInfo(text: string): ManagerInfo | null {
 export function parseSample(text: string): Sample | null {
   try {
     const v = JSON.parse(text) as Partial<Sample>;
-    const known = v.version === 1 && (v.command === 'ps' || v.command === 'top' || v.command === 'graph') && typeof v.taken_ms === 'number';
+    const known = v.version === 1 && (v.command === 'ps' || v.command === 'top' || v.command === 'graph' || v.command === 'graph-all') && typeof v.taken_ms === 'number';
     return known && (v.answer !== undefined || v.error !== undefined) ? (v as Sample) : null;
   } catch {
     return null;
@@ -65,11 +65,13 @@ export interface Live {
   ps: Sample | null;
   top: Sample | null;
   graph: Sample | null;
+  /** The map with every topic, while the page asks for it. */
+  'graph-all': Sample | null;
 }
 
 /** The connection to the server and what it last said. */
 export function useLive(url = '/api/v1/events'): Live {
-  const [live, setLive] = useState<Live>({ connection: 'connecting', info: null, ps: null, top: null, graph: null });
+  const [live, setLive] = useState<Live>({ connection: 'connecting', info: null, ps: null, top: null, graph: null, 'graph-all': null });
   useEffect(() => {
     const source = new EventSource(url);
     source.addEventListener('manager', (e) => {

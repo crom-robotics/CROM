@@ -130,6 +130,8 @@ export class Manager {
   readonly startedMs = Date.now();
   private readonly server: http.Server;
   private readonly clients = new Set<http.ServerResponse>();
+  // The pages that asked for the map with every topic (`?all=1`).
+  private readonly allClients = new Set<http.ServerResponse>();
   private heartbeat: { unref(): void } | null = null;
   private stateWritten = false;
   private readonly watcher: Watcher;
@@ -173,6 +175,7 @@ export class Manager {
     this.watcher.stop();
     for (const c of this.clients) c.end();
     this.clients.clear();
+    this.allClients.clear();
     this.stopHeartbeat();
     return new Promise((resolve) => {
       this.server.close(() => resolve());
@@ -195,7 +198,7 @@ export class Manager {
   /** What the system looked like last, and whether it is being looked at. */
   system(): SystemAnswer {
     const w = this.watcher;
-    return { version: 1, watching: w.watching, ps: w.last('ps'), top: w.last('top'), graph: w.last('graph') };
+    return { version: 1, watching: w.watching, ps: w.last('ps'), top: w.last('top'), graph: w.last('graph'), 'graph-all': w.last('graph-all') };
   }
 
   get watching(): boolean {
@@ -206,6 +209,8 @@ export class Manager {
   private broadcast(sample: Sample) {
     const text = `event: sample\ndata: ${JSON.stringify(sample)}\n\n`;
     for (const c of this.clients) {
+      // The map with every topic, only to the pages that asked for it.
+      if (sample.command === 'graph-all' && !this.allClients.has(c)) continue;
       if (c.writableLength > MOST_BEHIND_BYTES) this.dropped++;
       else c.write(text);
     }
@@ -274,7 +279,7 @@ export class Manager {
       return file ? this.file(res, file) : this.refuse(res, 404, 'not found', false);
     }
     if (url.pathname === '/api/v1/manager') return this.json(res, 200, this.info());
-    if (url.pathname === '/api/v1/events') return this.events(req, res);
+    if (url.pathname === '/api/v1/events') return this.events(req, res, url.searchParams.get('all') === '1');
     if (url.pathname === '/api/v1/system') return this.json(res, 200, this.system());
     if (url.pathname === '/api/v1/ports') return void this.ports(res);
     return this.refuse(res, 404, `${url.pathname}: not found`, api);
@@ -356,22 +361,27 @@ export class Manager {
   }
 
   // Server-sent events: what changes reaches the page without it asking.
-  private events(req: http.IncomingMessage, res: http.ServerResponse) {
+  private events(req: http.IncomingMessage, res: http.ServerResponse, all = false) {
     if (this.clients.size >= MOST_CLIENTS) {
       return this.refuse(res, 503, `already ${MOST_CLIENTS} pages open: close one`, true);
     }
     res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`retry: 2000\nevent: manager\ndata: ${JSON.stringify(this.info())}\n\n`);
     // What is known already, at once; then each new look.
-    for (const command of ['ps', 'top', 'graph'] as const) {
+    for (const command of ['ps', 'top', 'graph', 'graph-all'] as const) {
+      if (command === 'graph-all' && !all) continue;
       const last = this.watcher.last(command);
       if (last) res.write(`event: sample\ndata: ${JSON.stringify(last)}\n\n`);
     }
     this.clients.add(res);
+    if (all) this.allClients.add(res);
     this.startHeartbeat();
     this.watcher.start();
+    this.watcher.setAll(this.allClients.size > 0);
     req.on('close', () => {
       this.clients.delete(res);
+      this.allClients.delete(res);
+      this.watcher.setAll(this.allClients.size > 0);
       if (this.clients.size === 0) {
         this.stopHeartbeat();
         this.watcher.stop();

@@ -30,7 +30,7 @@ export interface ManagerInfo {
 }
 
 /** The commands the system is looked at with. */
-export type Command = 'ps' | 'top' | 'graph';
+export type Command = 'ps' | 'top' | 'graph' | 'graph-all';
 
 /** What a command answers. */
 export type Answer = PsAnswer | TopAnswer | GraphAnswer;
@@ -52,6 +52,8 @@ export interface SystemAnswer {
   ps: Sample | null;
   top: Sample | null;
   graph: Sample | null;
+  /** The map with the topics and services every node has, while a page asks for it. */
+  'graph-all': Sample | null;
 }
 
 /** Every refusal or failure of the API, with its HTTP status. */

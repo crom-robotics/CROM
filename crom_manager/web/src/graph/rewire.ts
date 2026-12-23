@@ -69,8 +69,11 @@ export function topicsOf(g: GraphAnswer, link: MapLink): string[] {
   return named.length > 0 ? [...new Set(named)] : [link.name.replace(/ \+\d+$/, '')];
 }
 
-/** The type of a topic, as top or a port says it; null if nobody says. */
-export function typeOf(top: TopAnswer | null, ports: RemoteComponent[], topic: string): string | null {
+/** The type of a topic, as an end of it says it (the map, D-151), top or a port; null if
+ * nobody says. */
+export function typeOf(top: TopAnswer | null, ports: RemoteComponent[], topic: string, g?: GraphAnswer): string | null {
+  const end = g?.ends?.find((e) => e.topic === topic);
+  if (end) return end.type;
   const t = top?.topics.find((x) => x.topic === topic);
   if (t) return t.type;
   for (const c of ports) for (const p of c.ports) if (p.current === topic && (p.kind === 'in' || p.kind === 'out')) return p.rosType;
@@ -104,7 +107,7 @@ export function plan(
   const carried = topicsOf(g, link);
   const candidates = topicsAt(g, ports, ps, onto, reading);
   for (const port of component.ports.filter((p) => p.kind === (reading ? 'in' : 'out') && carried.includes(p.current))) {
-    const choices = candidates.filter((t) => t !== port.current && typeOf(top, ports, t) === port.rosType);
+    const choices = candidates.filter((t) => t !== port.current && typeOf(top, ports, t, g) === port.rosType);
     if (choices.length > 0) {
       return { component, port, choices, mover, onto, from: reading ? onto : link.from, to: reading ? link.to : onto };
     }

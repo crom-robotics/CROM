@@ -13,7 +13,8 @@
 // limitations under the License.
 
 import { describe, expect, it } from 'vitest';
-import { boxWidth, layout, linkId, linkLabel, matchesText, structure, toFlow } from '../graph/model';
+import { crossing } from '../graph/FlowEdge';
+import { boxWidth, layout, linkId, linkLabel, marks, matchesText, speed, structure, toFlow } from '../graph/model';
 import { graphOf } from '../system';
 import { box, GRAPH, link, sample } from './fixtures';
 
@@ -48,7 +49,7 @@ describe('the map as React Flow draws it', () => {
     expect(linkId(link('/a', 'x', 'y'))).toBe('topic x -> y');
   });
 
-  it('nodes and edges with the health of the core, animated only while data flows', () => {
+  it('nodes and edges with the health of the core, marks running only while data flows', () => {
     const at = layout(GRAPH);
     const { nodes, edges } = toFlow(GRAPH, at, '/listener', '');
     expect(nodes.map((n) => [n.id, n.type, n.selected, n.data.dim])).toEqual([
@@ -59,18 +60,36 @@ describe('the map as React Flow draws it', () => {
     ]);
     expect(nodes[0]!.position).toEqual(at.get('/talker'));
     // A link to a box that is not there is not drawn.
-    expect(edges.map((e) => [e.source, e.target, e.className, e.animated])).toEqual([
-      ['/talker', '/listener', 'link topic ok', true],
-      ['/talker', '/rviz', 'link topic idle', false],
-      ['/listener', '/nobody serves', 'link service bad', false],
-      ['/rviz', '/talker', 'link action ok', true],
+    const glyphs = (e: (typeof edges)[number]) => (e.data?.marks ?? []).map((m) => `${m.glyph}${m.back ? ' back' : ''}`);
+    expect(edges.map((e) => [e.source, e.target, e.className, e.type, glyphs(e)])).toEqual([
+      ['/talker', '/listener', 'link topic ok', 'flow', ['*']],
+      ['/talker', '/rviz', 'link topic idle', 'flow', []],
+      ['/listener', '/nobody serves', 'link service bad', 'flow', []],
+      ['/rviz', '/talker', 'link action ok', 'flow', ['>', '< back']],
     ]);
+    expect(edges.every((e) => e.animated === false)).toBe(true);
+    // Paused: nothing runs.
+    expect(toFlow(GRAPH, at, null, '', false, null, false).edges.every((e) => e.data?.marks?.length === 0)).toBe(true);
     expect(edges[0]!.label).toBe('/chatter · 10 Hz');
     expect(toFlow(GRAPH, new Map(), linkId(GRAPH.links[0]!), '').edges[0]!.selected).toBe(true);
     expect(toFlow(GRAPH, new Map(), null, '').nodes[0]!.position).toEqual({ x: 0, y: 0 });
-    // A rate not known: still, never animated as if data flowed.
+    // A rate not known: still, never a mark as if data flowed.
     const once = { ...GRAPH, links: GRAPH.links.map((l) => ({ ...l, rate: null, back_rate: null })) };
-    expect(toFlow(once, at, null, '').edges.every((e) => !e.animated)).toBe(true);
+    expect(toFlow(once, at, null, '').edges.every((e) => e.data?.marks?.length === 0)).toBe(true);
+  });
+
+  it('the marks of the terminal and their pace: faster the higher the rate, from 6 to 30 cells/s', () => {
+    expect(speed(0)).toBe(6);
+    expect(speed(9)).toBe(12);
+    expect(speed(99)).toBe(18);
+    expect(speed(1e9)).toBe(30);
+    expect(marks(link('/s', 'a', 'b', { kind: 'service', rate: 2, back_rate: 0 }))).toEqual([{ glyph: '?', back: false, speed: speed(2) }]);
+    expect(marks(link('/s', 'a', 'b', { kind: 'service', rate: 0, back_rate: 2 }))).toEqual([{ glyph: '!', back: true, speed: speed(2) }]);
+    expect(marks(link('/t', 'a', 'b', { rate: 5, back_rate: 5 }))).toEqual([{ glyph: '*', back: false, speed: speed(5) }]);
+    expect(marks(link('/g', 'a', 'b', { kind: 'action', rate: null, back_rate: null }))).toEqual([]);
+    expect(crossing(300, 6)).toBe(5);
+    expect(crossing(300, 30)).toBe(1);
+    expect(crossing(1, 30)).toBe(0.2);
   });
 
   it('what is looked for stands out; the rest is dimmed', () => {

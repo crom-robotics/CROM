@@ -72,6 +72,7 @@ export const GRAPH: GraphAnswer = {
   version: 1,
   daemon: true,
   connections: [],
+  ends: [],
   boxes: [
     box('/talker'),
     box('/listener', { health: 'warn', lines: ['/listener', 'held 10 Hz'] }),

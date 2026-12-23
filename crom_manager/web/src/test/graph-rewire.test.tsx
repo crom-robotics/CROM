@@ -65,6 +65,7 @@ const G: GraphAnswer = {
     { from: '/talker2', topic: '/chatter2', to: '/echo', via: 'shm' },
     { from: '/counter', topic: '/count', to: '/echo', via: 'shm' },
   ],
+  ends: [],
   boxes: [
     box('/talker'),
     box('/talker2'),

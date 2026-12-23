@@ -68,8 +68,32 @@ export interface BoxData extends Record<string, unknown> {
   rewire?: boolean;
 }
 
+/** A mark that runs along a link while something flows, as `crom graph` draws it. */
+export interface Mark {
+  glyph: string;
+  /** Against the direction of the link: answers, news. */
+  back: boolean;
+  /** Cells per second, as the terminal moves it. */
+  speed: number;
+}
+
 export interface LinkData extends Record<string, unknown> {
   link: MapLink | null;
+  /** What runs along it now (none while paused, or when nothing flows). */
+  marks?: Mark[];
+}
+
+/** How fast a mark runs for a rate, as `crom graph` in the terminal: 6 to 30 cells/s. */
+export const speed = (rate: number) => Math.min(30, Math.max(6, 6 + 6 * Math.log10(1 + rate)));
+
+/** What runs along a link, as the terminal draws it: `*` on a topic; `?` out and `!` back
+ * on a service; `>` out and `<` back on an action. Nothing where nothing flows. */
+export function marks(link: MapLink): Mark[] {
+  const [out, back] = link.kind === 'topic' ? ['*', ''] : link.kind === 'service' ? ['?', '!'] : ['>', '<'];
+  const m: Mark[] = [];
+  if (link.rate !== null && link.rate > 0) m.push({ glyph: out as string, back: false, speed: speed(link.rate) });
+  if (back && link.back_rate !== null && link.back_rate > 0) m.push({ glyph: back, back: true, speed: speed(link.back_rate) });
+  return m;
 }
 
 /** The id of the connection a drag proposes, drawn until the map shows it. */
@@ -90,6 +114,7 @@ export function toFlow(
   text: string,
   rewire = false,
   proposal: { from: string; to: string } | null = null,
+  moving = true,
 ): { nodes: Node<BoxData>[]; edges: Edge<LinkData>[] } {
   const ids = new Set(g.boxes.map((b) => b.id));
   const nodes = g.boxes.map((box) => ({
@@ -105,11 +130,12 @@ export function toFlow(
       id: linkId(link),
       source: link.from,
       target: link.to,
+      type: 'flow',
       label: linkLabel(link),
-      animated: link.rate !== null && link.rate > 0,
+      animated: false,
       className: `link ${link.kind} ${link.health}${matchesText(text, link.name, link.from, link.to) ? '' : ' dim'}`,
       markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-      data: { link },
+      data: { link, marks: moving ? marks(link) : [] },
       selected: selected === linkId(link),
       reconnectable: rewire ? reconnectable(g, link) : false,
     }));

@@ -179,3 +179,50 @@ describe('from a box to its ports', () => {
     expect(within(screen.getByRole('complementary')).queryByRole('link')).toBeNull();
   });
 });
+
+describe('as crom graph in the terminal', () => {
+  it('the keys of the terminal: Tab and Shift-Tab choose, Esc closes, / looks for a name, a, p and r', () => {
+    const onAll = vi.fn();
+    const onPause = vi.fn();
+    render(<Graph sample={sample('graph', GRAPH)} theme="light" onAll={onAll} onPause={onPause} />);
+    const map = screen.getByLabelText('The map');
+    expect(screen.getByText(/Tab\/Shift-Tab: choose a box or a link/)).toBeTruthy();
+    fireEvent.keyDown(map, { key: 'Tab' });
+    expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('Details of /talker');
+    fireEvent.keyDown(map, { key: 'Tab' });
+    expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('Details of /listener');
+    fireEvent.keyDown(map, { key: 'Tab', shiftKey: true });
+    fireEvent.keyDown(map, { key: 'Tab', shiftKey: true });
+    // Before the first, the last: the last link.
+    expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('Details of /goto');
+    fireEvent.keyDown(map, { key: 'Escape' });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    fireEvent.keyDown(map, { key: '/' });
+    expect(document.activeElement).toBe(screen.getByLabelText('Look for a name'));
+    fireEvent.keyDown(map, { key: 'a' });
+    fireEvent.keyDown(map, { key: 'p' });
+    expect([onAll.mock.calls.length, onPause.mock.calls.length]).toEqual([1, 1]);
+    fireEvent.keyDown(map, { key: 'r' });
+    expect(screen.getByRole('button', { name: 'Rewire' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.keyDown(map, { key: 'x' });
+    // Keys typed in the search are the search's.
+    fireEvent.keyDown(screen.getByLabelText('Look for a name'), { key: 'a' });
+    expect(onAll.mock.calls.length).toBe(1);
+  });
+
+  it('all topics on and off, paused with nothing running, and the machines that told nothing', () => {
+    const onAll = vi.fn();
+    const silent = { ...GRAPH, silent: [{ host: 'robot-c', gone_for: 12.4, why: 'its daemon left' }, { host: 'robot-d', gone_for: null, why: 'no answer' }] };
+    const { rerender } = render(<Graph sample={sample('graph', silent)} theme="light" all onAll={onAll} paused />);
+    const all = screen.getByRole('button', { name: 'All topics' });
+    expect(all.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(all);
+    expect(onAll).toHaveBeenCalledOnce();
+    expect(seen.props!.edges.every((e) => (e as unknown as { data: { marks: unknown[] } }).data.marks.length === 0)).toBe(true);
+    expect(screen.getByText(/robot-c told nothing for 12 s: its daemon left/)).toBeTruthy();
+    expect(screen.getByText(/robot-d told nothing: no answer/)).toBeTruthy();
+    rerender(<Graph sample={sample('graph', GRAPH)} theme="light" />);
+    expect(screen.getByRole('button', { name: 'All topics' }).getAttribute('aria-pressed')).toBe('false');
+    expect(seen.props!.edges.some((e) => (e as unknown as { data: { marks: unknown[] } }).data.marks.length > 0)).toBe(true);
+  });
+});

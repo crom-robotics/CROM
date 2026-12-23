@@ -130,3 +130,74 @@ test('stopped while a look or a watch is in flight: what it answers is dropped, 
   w.stop();
   assert(got.length > 0);
 });
+
+test('the map with every topic: looked at only while asked for, with a watch of its own', async () => {
+  const f = new FakeSource();
+  const asked: boolean[] = [];
+  f.graph = async (all) => {
+    asked.push(all);
+    return GRAPH;
+  };
+  const got: Sample[] = [];
+  const w = new Watcher(f.asSource(), (x) => got.push(x), { periodMs: 10 });
+  w.setAll(true);
+  w.start();
+  await sleep(60);
+  assert(of(got, 'graph-all').length >= 2 && asked.includes(true));
+  assert.equal(f.watches, 3, 'top, the map, and the map with every topic');
+  w.setAll(true);
+  w.setAll(false);
+  await sleep(5);
+  const n = of(got, 'graph-all').length;
+  await sleep(40);
+  assert.equal(of(got, 'graph-all').length, n, 'no more once nobody asks');
+  assert.equal(f.closed, 1, 'its watch closed');
+  // Asked again while looking: started at once; a failing look says why.
+  f.graph = async (all) => {
+    if (all) throw new Error('lost');
+    return GRAPH;
+  };
+  w.setAll(true);
+  await sleep(40);
+  assert.equal(w.last('graph-all')?.error, 'lost');
+  w.stop();
+  await sleep(5);
+  assert.equal(f.closed, f.watches, 'every watch closed');
+  // Asked while not looking: it waits for the start.
+  w.setAll(false);
+  w.setAll(true);
+  const watches = f.watches;
+  await sleep(30);
+  assert.equal(f.watches, watches, 'nothing made while not looking');
+  f.watchFails = 'no domain';
+  w.start();
+  await sleep(30);
+  w.stop();
+  assert.equal(w.last('graph-all')?.error, 'no domain');
+});
+
+test('a watch of the map with every topic made after it was no longer wanted is closed', async () => {
+  const f = new FakeSource();
+  const source = f.asSource();
+  const waiting: (() => void)[] = [];
+  // Every watch held until the test lets it go.
+  const slow = {
+    ...source,
+    watch: async () => {
+      const w = await source.watch();
+      await new Promise<void>((r) => waiting.push(r));
+      return w;
+    },
+  };
+  const w = new Watcher(slow, () => undefined, { periodMs: 10 });
+  w.start();
+  w.setAll(true);
+  w.setAll(false);
+  while (waiting.length < 3) await sleep(1);
+  for (const r of waiting) r();
+  await sleep(20);
+  assert.equal(f.closed, 1, 'the one of every topic, made when no longer wanted, closed at once');
+  w.stop();
+  await sleep(10);
+  assert.equal(f.closed, f.watches);
+});

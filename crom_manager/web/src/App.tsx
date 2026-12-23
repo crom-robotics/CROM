@@ -41,7 +41,9 @@ const THEME: Record<Choice, string> = {
 
 export function App() {
   const { choice, theme, cycle } = useTheme();
-  const live = useLive();
+  // The map with every topic (`a`): asked of the server only while it is shown.
+  const [all, setAll] = useState(false);
+  const live = useLive(all ? '/api/v1/events?all=1' : '/api/v1/events');
   const { view, select } = useView();
   // Paused: what is shown stays as it was; the connection goes on underneath.
   const [frozen, setFrozen] = useState<{ at: number; live: Live } | null>(null);
@@ -81,7 +83,18 @@ export function App() {
           </p>
         )}
         {view === 'overview' && <Overview live={shown} connection={live.connection} />}
-        {view === 'graph' && <Graph sample={shown.graph} theme={theme} ps={shown.ps} top={topOf(shown.top)} />}
+        {view === 'graph' && (
+          <Graph
+            sample={all ? shown['graph-all'] : shown.graph}
+            theme={theme}
+            ps={shown.ps}
+            top={topOf(shown.top)}
+            paused={frozen !== null}
+            onPause={() => setFrozen(frozen ? null : { at: Date.now(), live })}
+            all={all}
+            onAll={() => setAll(!all)}
+          />
+        )}
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
       </main>

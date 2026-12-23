@@ -46,6 +46,7 @@ const LISTS: Record<Command, string[]> = {
   ps: ['nodes', 'silent'],
   top: ['topics', 'machines', 'silent'],
   graph: ['connections', 'boxes', 'links', 'silent'],
+  'graph-all': ['connections', 'boxes', 'links', 'silent'],
 };
 
 /** The answer, or why it is not one this console reads. */
@@ -58,7 +59,7 @@ export function accept(command: Command, value: unknown): { answer: Answer | nul
   const missing = LISTS[command].find((k) => !Array.isArray(o[k]));
   if (missing) {
     // An older crom: its graph had only the connections, not the map.
-    const older = command === 'graph' && Array.isArray(o['connections']) ? ': this crom is older than the map (D-149)' : '';
+    const older = command.startsWith('graph') && Array.isArray(o['connections']) ? ': this crom is older than the map (D-149)' : '';
     return { answer: null, error: `crom ${command} gave an answer without '${missing}'${older}` };
   }
   return { answer: o as unknown as Answer, error: null };
@@ -82,6 +83,10 @@ export class Watcher {
   private generation = 0;
   private readonly timers = new Set<{ unref(): void }>();
   private watches: SourceWatch[] = [];
+  // The map with every topic: a watch of its own, only while a page asks for it.
+  private all = false;
+  private allGeneration = 0;
+  private allWatch: SourceWatch | null = null;
   private readonly periodMs: number;
 
   constructor(
@@ -108,11 +113,64 @@ export class Watcher {
     this.loop(generation, 'ps', () => this.source.ps());
     void this.withWatch(generation, 'top', (w) => w.look());
     void this.withWatch(generation, 'graph', (w) => w.graph(false));
+    if (this.all) this.startAll();
+  }
+
+  /** Whether a page asks for the map with every topic: looked at only while one does. */
+  setAll(all: boolean): void {
+    if (all === this.all) return;
+    this.all = all;
+    if (all && this.running) this.startAll();
+    if (!all) this.stopAll();
+  }
+
+  private startAll(): void {
+    const generation = ++this.allGeneration;
+    void this.source.watch().then(
+      (watch) => {
+        if (generation !== this.allGeneration || !this.running) {
+          void watch.close().catch(() => undefined);
+          return;
+        }
+        this.allWatch = watch;
+        const look = () =>
+          watch.graph(true).then(
+            (value) => {
+              if (generation !== this.allGeneration) return;
+              const got = accept('graph-all', value);
+              this.emit('graph-all', got.answer, got.error);
+            },
+            (e) => {
+              if (generation === this.allGeneration) this.emit('graph-all', null, why(e));
+            },
+          );
+        const next = () => {
+          if (generation !== this.allGeneration) return;
+          const t = setTimeout(() => {
+            this.timers.delete(t);
+            void look().finally(next);
+          }, this.periodMs);
+          this.timers.add(t);
+        };
+        next();
+      },
+      (e) => {
+        if (generation === this.allGeneration) this.emit('graph-all', null, why(e));
+      },
+    );
+  }
+
+  private stopAll(): void {
+    this.allGeneration++;
+    const w = this.allWatch;
+    this.allWatch = null;
+    if (w) void w.close().catch(() => undefined);
   }
 
   stop(): void {
     this.running = false;
     this.generation++;
+    this.stopAll();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     const closing = this.watches;

@@ -52,11 +52,11 @@ export function request(port: number, urlPath: string, headers: Record<string, s
 }
 
 /** The first chunks of an event stream, until `until` is in them; then the connection is closed. */
-export function events(port: number, cookie: string, until: string): Promise<{ status: number; text: string }> {
+export function events(port: number, cookie: string, until: string, query = ''): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     let text = '';
     const req = http.request(
-      { host: '127.0.0.1', port, path: '/api/v1/events', headers: { Host: `127.0.0.1:${port}`, Cookie: cookie }, timeout: 5000 },
+      { host: '127.0.0.1', port, path: `/api/v1/events${query}`, headers: { Host: `127.0.0.1:${port}`, Cookie: cookie }, timeout: 5000 },
       (res) => {
         res.on('data', (c) => {
           text += new TextDecoder().decode(c);
@@ -152,10 +152,10 @@ export class FakeRewirer implements Rewirer {
 }
 
 /** An event stream kept open: what has arrived so far, until it is closed. */
-export function openEvents(port: number, cookie: string): Promise<{ text: () => string; pause: () => void; close: () => void }> {
+export function openEvents(port: number, cookie: string, query = ''): Promise<{ text: () => string; pause: () => void; close: () => void }> {
   return new Promise((resolve, reject) => {
     let text = '';
-    const req = http.request({ host: '127.0.0.1', port, path: '/api/v1/events', headers: { Host: `127.0.0.1:${port}`, Cookie: cookie } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: `/api/v1/events${query}`, headers: { Host: `127.0.0.1:${port}`, Cookie: cookie } }, (res) => {
       res.on('data', (c) => (text += new TextDecoder().decode(c)));
       resolve({ text: () => text, pause: () => res.pause(), close: () => req.destroy() });
     });

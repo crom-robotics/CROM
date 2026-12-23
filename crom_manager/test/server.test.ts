@@ -415,7 +415,7 @@ test('the system is looked at only while a page listens; a new page gets what is
   try {
     const c = await login(m);
     const idle = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
-    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null, graph: null });
+    assert.deepEqual(idle, { version: 1, watching: false, ps: null, top: null, graph: null, 'graph-all': null });
     assert.equal(r.psCalls, 0, 'nothing looked at for nobody');
     const page = await openEvents(m.port, c);
     await until('a look of ps', () => page.text().includes('"command":"ps"'));
@@ -440,6 +440,30 @@ test('the system is looked at only while a page listens; a new page gets what is
     const after = JSON.parse((await request(m.port, '/api/v1/system', { Cookie: c })).body);
     assert.equal(after.watching, false);
     assert.ok(after.ps, 'the last looks are kept, with their time');
+  } finally {
+    await m.close();
+  }
+});
+
+test('the map with every topic goes only to the pages that ask for it, while one does', async () => {
+  const r = new FakeSource();
+  const m = await manager('all', {}, r, 20);
+  try {
+    const c = await login(m);
+    const plain = await openEvents(m.port, c);
+    const all = await openEvents(m.port, c, '?all=1');
+    await until('the map with every topic', () => all.text().includes('"command":"graph-all"'));
+    await sleep(60);
+    assert(!plain.text().includes('"command":"graph-all"'), 'not to a page that did not ask');
+    // A new page that asks gets the last one at once.
+    const late = await events(m.port, c, '"command":"graph-all"', '?all=1');
+    assert.match(late.text, /"command":"graph-all"/);
+    all.close();
+    await until('no page asks', () => m.clientCount === 1);
+    const closed = r.closed;
+    await sleep(60);
+    assert(r.closed >= closed);
+    plain.close();
   } finally {
     await m.close();
   }

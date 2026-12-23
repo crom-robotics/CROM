@@ -29,8 +29,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null, graph: null };
-const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP), graph: null };
+const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null, graph: null, 'graph-all': null };
+const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP), graph: null, 'graph-all': null };
 const rows = () => [...document.querySelectorAll('tbody tr')] as HTMLTableRowElement[];
 
 describe('Overview', () => {

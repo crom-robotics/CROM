@@ -167,3 +167,28 @@ describe('App, with React Flow itself', () => {
     expect(document.querySelector('.react-flow')?.classList.contains('light')).toBe(true);
   });
 });
+
+describe('App, the map with every topic', () => {
+  it('asks the server for it only while it is shown, and shows it; paused, nothing runs', () => {
+    media(false);
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    window.location.hash = '#graph';
+    render(<App />);
+    const first = FakeSource.last as FakeSource;
+    expect(first.url).toBe('/api/v1/events');
+    act(() => screen.getByRole('button', { name: 'All topics' }).click());
+    const second = FakeSource.last as FakeSource;
+    expect(second.url).toBe('/api/v1/events?all=1');
+    expect(first.closed).toBe(true);
+    act(() => second.emit('sample', { ...sample('graph', GRAPH), command: 'graph-all' }));
+    expect(document.querySelector('.react-flow')).toBeTruthy();
+    act(() => screen.getByRole('button', { name: 'Pause' }).click());
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+    act(() => screen.getByRole('button', { name: 'All topics' }).click());
+    expect((FakeSource.last as FakeSource).url).toBe('/api/v1/events');
+  });
+});
