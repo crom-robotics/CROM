@@ -532,7 +532,7 @@ CE-83:
   reason: "A watched cycle has its status page, unless the system could not make it."
 CE-84:
   file: "crom/crates/crom/src/watch.rs"
-  condition: "if let Some(bell) = base.and_then(crate::record::bell) {"
+  condition: "if let Some(bell) = base.and_then(|base| crate::directory::Directory::of(base).ok()) {"
   never: "false"
   kind: system
   reason: "The bell of the daemon cannot be opened only on an error of the system."
