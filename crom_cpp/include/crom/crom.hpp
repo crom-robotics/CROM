@@ -4074,6 +4074,9 @@ protected:
   std::shared_ptr<State> state_;
 };
 
+/// The most topics a trigger by data watches (D-156).
+inline constexpr std::size_t kMostTopics = 64;
+
 /// A trigger the core raises when new data comes on its topics (D-156), made with
 /// Sequence::trigger(name, topics) or Loop::trigger(name, topics):
 ///
