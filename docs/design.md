@@ -9142,6 +9142,7 @@ here so that a new command is placed next to its relatives, not beside them.
 | `crom fault` | Faults on purpose, only where allowed (D-106) |
 | `crom blackbox` | What the black box kept (D-109) |
 | `crom deploy ...`, `crom doctor` | Install a system on a robot and check the robot (chapter 20); `--json` for a console: what they find and do, and the progress of long steps (D-149, D-153) |
+| `crom usage` | What each machine, process and cycle costs, live; `--machine M`, `--period S`, `--json` (D-154) |
 | `crom manager start\|stop\|status` | Crom Manager, the console in a browser (D-149, 19.15) |
 | `crom shell`, `crom env`, `crom run` | A terminal that sees a robot (D-97) |
 | `crom security [enable\|disable]` | Mutual TLS (D-77) |
@@ -9545,7 +9546,8 @@ it is at, how long the step and the whole deploy have taken, and a warning once 
 has said nothing for 20 s (the quiet time grows between events, so a deploy that stops talking
 is still seen as quiet). A new unit within a step is another phase of it, and the bar starts
 again. A malformed event is ignored, never drawn. Tests: server 72; pages 115, 98 % of lines.
-Next: an MCP server on the same API.
+Next: the Dashboard, what the system costs, live, on every machine (D-154,
+19.18); then an MCP server on the same API.
 
 ### 19.16 The forwarder runs on the processor of its writer (D-134)
 
@@ -9611,6 +9613,142 @@ failed: the cleaning after a death needs more than one pass).
   bell, or waits for the full pass) or works on the known ones.
 
 **Status.** Implemented.
+
+### 19.18 Usage: what the system costs, live, on every machine (D-154)
+
+**What.** An operator sees, as charts that move, what the system costs while it runs: each
+machine (its cores, memory, network, temperature), CROM as a whole (messages, bytes, the
+health of its cycles, what CROM's own machinery costs), and each component (its CPU, memory,
+switches, faults, and how its cycles keep their time). Every machine of the domain is
+included: another computer or a robot is seen as this one is, because each machine measures
+itself. It is shown in a view of its own of Crom Manager, **Dashboard**, as charts rather
+than numbers, and `crom usage` gives the same in a terminal. Nothing is kept: the charts hold
+what was seen while the page was open.
+
+**What is measured.** Only what is read, never estimated; what cannot be read is shown as
+not known.
+
+| Level | What | Where it is read |
+|---|---|---|
+| Machine | busy fraction of each core; which cores are isolated, and which hold real-time cycles | `/proc/stat`, `/sys/devices/system/cpu/isolated`, the `cpu` of the status pages |
+| Machine | memory total and available; what CROM's shared memory takes | `/proc/meminfo`; the sizes of the files of the domain directory (`CROM_SHM_DIR`) |
+| Machine | bytes in and out per second | `/proc/net/dev` (all but `lo`) |
+| Machine | the hottest temperature, if the machine says one | `/sys/class/thermal/thermal_zone*/temp`; not known otherwise |
+| Process (each CROM process, and `cromd`) | CPU fraction, resident memory, threads, involuntary switches and major faults per second | `/proc/<pid>/stat`, `/proc/<pid>/status` |
+| Cycle (each cycle and loop of a component) | steps, held, deadline misses, skipped, allocations and lock waits per second; the last step and the last lateness (sampled); the largest since the start | the status page (5.x): counters already there, read from shared memory |
+| CROM | messages and bytes per second of the domain; cycles sane, late and stuck over time | what `crom top` and `crom ps` already answer |
+| CROM | the events of the domain on the same time line: modes, life cycles, remaps, deployments | the audit trail (D-140) and the console's deploy job |
+
+Counted events (a miss, a skipped cycle, an allocation in a real-time step) are exact: they
+come from counters. Step durations and lateness on the cards are samples of the last step,
+and are labelled so. The distribution of a cycle (median, 99th percentile and largest step
+and lateness, each second) comes from its traces, `trace stats` (8.15), and only for the
+component that is opened.
+
+**How.**
+- **Made in the core.** `crom::system::usage` reads one machine at one instant: raw counters
+  and its monotonic time, nothing derived. A watch, `Watch::usage()`, keeps the answer before
+  of each machine and gives the rates between two looks; the first look gives `null` rates,
+  not zero, as the map does (19.15). It reads `/proc` and `/sys` through our own `sys.rs`
+  (D-89), with no new `unsafe`. The CLI, C and every language take it from there (D-151): C
+  1.7 adds `crom_system_watch_usage(watch, json)`, `@crom/node` has `usageAsync` in its looking
+  worker, `@crom/types` has `UsageAnswer`, and `crom usage [--machine M] [--period S] [--json]`
+  prints it (bars in the terminal, the answer with `--json`, version 1).
+- **Every machine measures itself.** The daemons answer a mailbox request `usage` about their
+  own machine (the mailbox stays at `v1`, as with `check`), through the same channels and with
+  the same security as `ps` and `top` (D-95): a robot or another computer of the domain is
+  measured by its own `cromd`, and the watch where the tool runs makes the rates, with the
+  time of each machine for its own differences. `cromd` keeps nothing for it and reads only
+  when asked. A machine that does not answer in time leaves a gap in its charts, marked
+  silent, never a line drawn across it.
+- **ROS 2 nodes.** A node of the ROS 2 graph that is not CROM is in the totals of its machine
+  when that machine runs `cromd`, but it has no process of its own on the charts: its
+  announcement says neither its process nor its machine, and a process is never guessed by
+  its name. A machine without `cromd` (a robot with ROS 2 only) is shown as not measured; to
+  measure it, run `cromd` there (19.3), with no CROM component.
+- **Honest across restarts.** A process that restarted (another pid, or counters that went
+  back) starts a new line: never a negative rate, never a line joining two runs. A process
+  that ended leaves its line where it ended.
+- **Only while looked at.** Crom Manager starts the watch when a page shows the Dashboard (the
+  view opens its own stream of events, `/api/v1/usage/events`, and closes it when left) and
+  stops it when no page shows it: one look a second, never two at a time, as the other looks
+  (19.15). The traces of a component are followed only while its detail is open. Nothing is
+  asked of the components: their status pages are read from shared memory, so no real-time
+  step waits for, or notices, the dashboard.
+- **No history.** The page keeps the last ten minutes of each series (600 points at 1 Hz) and
+  shows one, five or ten; leaving the page or reloading it starts again. The robot and the
+  server keep nothing.
+
+**The Dashboard view: charts, not numbers.**
+- **The style of the original design (its Overview, "Resources").** Every chart is a small
+  card: its title on the left, one figure that sums it up on the right (`24.7 % avg`), the
+  window above (`Last 1 min`); inside, one line in the accent colour over a lightly filled
+  area, three faint grid lines and no axes. All charts of the view are of this kind, small
+  or large.
+- **Machines**, one row each: CPU (all cores) as such a card, and under it one small card per
+  core in the same style instead of the numbers of the original (isolated cores and cores with
+  real-time cycles marked; above 16 cores, one strip with a row per core, its shade how
+  busy); memory as the same card (CROM's shared memory and CROM's processes as areas inside),
+  network in and out, and temperature. A silent machine is hatched grey from when it went
+  silent.
+- **CROM**: messages and bytes per second as areas; the cycles as a stacked band (sane, late,
+  stuck), so that a moment of trouble shows as a change of colour and pattern; what `cromd`
+  costs on each machine as a line.
+- **Components**, a card each, the worst first, filtered by machine: sparklines of CPU and
+  memory, and for each cycle a band of its sampled lateness against its period, with marks
+  for misses, skipped cycles and allocations in real-time steps. Its border has the colour of
+  its health, with a pattern too (the colour is never the only sign).
+- **One component opened**: large charts of its CPU, memory, involuntary switches and major
+  faults, and for each cycle its step and lateness each second (median, 99th percentile,
+  largest, from the traces) with the period and the deadline drawn as lines.
+- **One time axis.** The events of the domain are marks across every chart; pointing at any
+  chart points at the same instant in all of them. Numbers appear only there: on pointing,
+  and as a small label at the end of each line. Live and pause, as in the other views.
+- **Drawn by us.** The charts are SVG components of our own (the card with its line and area,
+  the strip of cores, the marks of events), a few hundred lines, in the colours of the theme, checked in
+  light and dark.
+
+**Why.** The original design of the console (its Overview) drew and asked for CPU per host and core, memory, shared
+memory and events, and an operator understands a running system faster from lines that move
+than from tables. What sets this apart from a generic monitor is the time of the cycles, which
+CROM already counts in its status pages for free. A robot is where the cost matters most, so
+the remote machines are part of the design from the start, not an addition.
+
+**Rejected.**
+- Reading `/proc` in the Node server of the console: it would be a second implementation
+  (§18, core only), and it could never measure another machine.
+- A metrics service (a Prometheus exporter, a Grafana board): one more service on the robot,
+  always running, with history kept there. An export may come later, on the same answer.
+- Keeping history on the robot or in the server: the black box (D-140) is where the past of a
+  robot is kept, for incidents.
+- A chart library (Recharts, uPlot): one more dependency for four kinds of chart.
+- Components measuring themselves or publishing their usage: that would alter what is
+  measured, and cost every robot always.
+- A per-second largest step in the status page: the reader would have to reset it, and
+  readers only read; the traces give the distribution when it is asked for.
+- Finding the processes of ROS 2 nodes by their names: a guess, shown as a fact.
+
+**Rules.**
+- Every figure of the dashboard comes from `crom::system::usage` or from an answer the core
+  already gives; the pages judge nothing of their own.
+- Nothing is read, on any machine, while no one looks.
+- A value not known is drawn as a gap or said as not known, never as zero.
+
+**Tests.** The reading of `/proc` and `/sys` against files kept as fixtures (a Raspberry Pi, a
+laptop, a container without thermal zones or isolated cores); counters that go back, a reused
+pid, a process that ends between two reads, a file that cannot be read; rates of the first
+look, of a silent machine, and across two machines with different clocks; the mailbox request
+with a machine that answers late or not at all; the cost measured, before and after, with the
+navigation stack of D-135 on the Raspberry Pi (the goal: under 0.5 % of a core for `cromd` at
+one look a second, nothing without a page open); the pages with the coverage floor of the
+console. An example in each language: a watcher that warns when a component passes a limit of
+CPU or memory.
+
+**Steps.** U1 the answer, the watch, `crom usage`, C and every language, on this machine. U2
+the other machines, through the daemons. U3 the Dashboard view. U4 the opened component, with
+its traces. Then the docs and the website.
+
+**Status.** Designed; for 1.0.
 
 ## 20. Deployment
 
@@ -12352,3 +12490,4 @@ When you add a decision, add its row.
 | D-151 | 18.5 The system view: `crom::system` | 11.4, 15.10 |
 | D-152 | 5.9 Ports of a real-time cycle | 5.5 |
 | D-153 | 20.7 Room on the robot, long steps, and the deploy lock | 19.15 |
+| D-154 | 19.18 Usage: what the system costs, live, on every machine | 19.15, 19.12 |
