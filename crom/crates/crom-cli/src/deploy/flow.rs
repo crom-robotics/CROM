@@ -19,9 +19,9 @@ use super::doctor::{self, shell_root, Level};
 use super::environment;
 use super::release::{self, Before};
 use super::remote::{self, Target};
+use super::said::{Progress, Status};
 use super::start::{self, Came};
 use super::system::{Machine, System};
-use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -32,27 +32,26 @@ const STEPS_HERE: usize = 8;
 /// Good releases kept on a machine, to go back to.
 pub const KEEP: usize = 5;
 
-struct Steps<'a> {
-    out: &'a mut dyn Write,
+struct Steps<'a, 'b> {
+    out: &'a mut Progress<'b>,
     n: usize,
     total: usize,
     started: Instant,
 }
 
-impl Steps<'_> {
+impl Steps<'_, '_> {
     fn begin(&mut self, what: &str) {
         self.n += 1;
         self.started = Instant::now();
-        let _ = write!(self.out, "  [{}/{}] {what} ... ", self.n, self.total);
-        let _ = self.out.flush();
+        self.out.step(self.n, self.total, what);
     }
 
     fn end(&mut self, how: &str) {
-        let _ = writeln!(self.out, "{how} ({:.1} s)", self.started.elapsed().as_secs_f64());
+        self.out.stepped(self.n, how, self.started.elapsed().as_secs_f64());
     }
 
     fn line(&mut self, text: &str) {
-        let _ = writeln!(self.out, "{text}");
+        self.out.line(text);
     }
 }
 
@@ -106,10 +105,11 @@ impl Drop for Unlock<'_> {
 }
 
 /// Deploys `system` from `workspace` to `machine`.
-pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dyn Write) -> Result<u32, String> {
+pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Progress<'_>) -> Result<u32, String> {
     let target = Target::parse(&machine.ssh)?;
-    let _ = writeln!(out, "deploying {} to {} ({})", system.name, machine.name, machine.ssh);
     let total = if system.build_on == "here" { STEPS_HERE } else { STEPS };
+    let started = format!("deploying {} to {} ({})", system.name, machine.name, machine.ssh);
+    out.start(&started, &system.name, &machine.name, Some(total));
     let mut steps = Steps { out, n: 0, total, started: Instant::now() };
 
     steps.begin("checking the machine");
@@ -412,11 +412,11 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     Err(text)
 }
 
-/// `deploy status`.
-pub fn status(system: &System, machine: &Machine) -> Result<String, String> {
+/// `deploy status`: what runs on the machine, read once (said as text or JSON).
+pub fn status(system: &System, machine: &Machine) -> Result<Status, String> {
     let target = Target::parse(&machine.ssh)?;
     let out = on_machine(&target, &start::status_script(system, machine), Duration::from_secs(60), "status")?;
-    Ok(format!("{} on {} ({}):\n{out}", system.name, machine.name, machine.ssh))
+    Status::read(&out)
 }
 
 /// `deploy stop|start|enable|disable`: the system now (stop, start) or at boot (enable,
@@ -477,7 +477,7 @@ pub fn remove(system: &System, machine: &Machine) -> Result<String, String> {
 }
 
 /// `deploy rollback`: the last good release before the current one runs again.
-pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Result<u32, String> {
+pub fn rollback(system: &System, machine: &Machine, out: &mut Progress<'_>) -> Result<u32, String> {
     let target = Target::parse(&machine.ssh)?;
     let said = on_machine(&target, &start::previous_script(machine), Duration::from_secs(60), "looking for releases")?;
     let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("");
@@ -488,7 +488,8 @@ pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Resu
     let previous: u32 = get("previous").parse().map_err(|_| {
         format!("release {current} is the oldest good one on {}: there is nothing to go back to", machine.name)
     })?;
-    let _ = writeln!(out, "going back from release {current} to release {previous} on {}", machine.name);
+    let going = format!("going back from release {current} to release {previous} on {}", machine.name);
+    out.start(&going, &system.name, &machine.name, None);
     on_machine(&target, &start::switch_script(system, machine, previous), Duration::from_secs(120), "going back")?;
     let waited = on_machine(
         &target,

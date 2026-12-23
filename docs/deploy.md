@@ -584,16 +584,24 @@ topic cannot be made, with what was needed.
 ```
 crom deploy init --ssh user@robot [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]
 crom deploy init --list
-crom deploy check [--no-check] [--file F]
-crom doctor [--target M] [--file F]
-crom deploy [--target M] [--dry-run] [--no-check] [--file F]
-crom deploy status [--target M] [--file F]
-crom deploy rollback [--target M] [--file F]
+crom deploy check [--no-check] [--file F] [--json]
+crom doctor [--target M] [--file F] [--json]
+crom deploy [--target M] [--dry-run] [--no-check] [--file F] [--json]
+crom deploy status [--target M] [--file F] [--json]
+crom deploy rollback [--target M] [--file F] [--json]
 crom deploy stop|start [--target M] [--file F]
 crom deploy enable|disable [--target M] [--file F]
 crom deploy remove [--yes] [--target M] [--file F]
 crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]
 ```
+
+With `--json`, a program (Crom Manager, a script) reads what they say: `check` the system
+and its machines (`DeployTargetsAnswer`), `doctor` each check and whether the machine is
+ready (`DoctorAnswer`), `status` the release that runs, its units and the releases kept
+(`DeployStatusAnswer`); `deploy` and `rollback` say what they do as it goes, one event a line
+(`DeployEventAnswer`: `start`, each `step` and how it ended, `stepped`, a `line` it said,
+and last `done` with the release, or `failed` with why). The shapes are in `formats.md`,
+and `@crom/types` has them.
 
 `stop` and `start` act now (`start` waits for the system to come up, as a deploy does);
 `enable` and `disable` say whether it starts when the machine does; `status` says both.

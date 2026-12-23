@@ -205,31 +205,37 @@ done
     )
 }
 
-/// The script of `deploy status`.
+/// The script of `deploy status`: what runs there, as `key=value` lines (the units and
+/// the releases kept tab-separated) for [`super::said::Status`] to read.
 pub fn status_script(system: &System, machine: &Machine) -> String {
     format!(
         r#"root={root}
+echo "root=$root"
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
-if [ -z "$current" ]; then echo "nothing deployed in $root"; exit 0; fi
+if [ -z "$current" ]; then exit 0; fi
 note="$root/releases/$current/release.txt"
-echo "release $current, from $(sed -n 's/^from=//p' "$note"), workspace $(sed -n 's/^workspace_version=//p' "$note")"
-echo "made $(date -d @$(sed -n 's/^made_at=//p' "$note") '+%F %T' 2>/dev/null), environment $(sed -n 's/^environment=//p' "$note")"
-if [ ! -f "$root/releases/$current/release.sha256" ]; then echo "signature: none (a release made before releases were signed)"
-elif {check}then echo "signature: valid, by the authority it trusts ($(sha256sum "$root/releases/$current/release.sha256" | cut -c1-16))"
-else echo "signature: NOT VALID: release $current is not what was signed"; fi
-echo "{target}: $(systemctl --user is-active {target}), $(systemctl --user is-enabled {target} 2>/dev/null) at boot"
+echo "release=$current"
+echo "from=$(sed -n 's/^from=//p' "$note")"
+echo "workspace=$(sed -n 's/^workspace_version=//p' "$note")"
+echo "made=$(date -d @$(sed -n 's/^made_at=//p' "$note") '+%F %T' 2>/dev/null)"
+echo "environment=$(sed -n 's/^environment=//p' "$note")"
+if [ ! -f "$root/releases/$current/release.sha256" ]; then echo "signature=none"
+elif {check}then echo "signature=valid"; echo "fingerprint=$(sha256sum "$root/releases/$current/release.sha256" | cut -c1-16)"
+else echo "signature=invalid"; fi
+echo "active=$(systemctl --user is-active {target})"
+echo "boot=$(systemctl --user is-enabled {target} 2>/dev/null)"
 for unit in {units}; do
   since=$(systemctl --user show -p ActiveEnterTimestamp --value $unit)
-  printf "  %-40s %-10s restarts %s, since %s\n" "$unit" "$(systemctl --user is-active $unit)" \
+  printf "unit=%s\t%s\t%s\t%s\n" "$unit" "$(systemctl --user is-active $unit)" \
     "$(systemctl --user show -p NRestarts --value $unit)" "${{since:--}}"
 done
-echo "releases:"
 for r in $(ls "$root/releases" | sort -n); do
-  mark=""; [ -e "$root/releases/$r/.good" ] && mark=good; [ -e "$root/releases/$r/.bad" ] && mark=bad
-  [ "$r" = "$current" ] && mark="$mark, current"
-  echo "  $r ${{mark#, }}"
+  good=no; bad=no; now=no
+  [ -e "$root/releases/$r/.good" ] && good=yes; [ -e "$root/releases/$r/.bad" ] && bad=yes
+  [ "$r" = "$current" ] && now=yes
+  printf "kept=%s\t%s\t%s\t%s\n" "$r" "$good" "$bad" "$now"
 done
-echo "space: $(du -sh "$root" 2>/dev/null | cut -f1) in $root"
+echo "space=$(du -sh "$root" 2>/dev/null | cut -f1)"
 "#,
         root = shell_root(machine),
         target = target_name(system),

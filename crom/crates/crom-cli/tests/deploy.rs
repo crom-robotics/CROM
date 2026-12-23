@@ -284,22 +284,37 @@ fn check_and_dry_run_from_the_command_line() {
     std::fs::write(&file, KOBUKI).unwrap();
     let f = file.to_str().unwrap();
 
-    assert_eq!(deploy::parse(&["check", "--file", f]).unwrap(), Request::Check { file: file.clone(), check: true });
+    assert_eq!(
+        deploy::parse(&["check", "--file", f]).unwrap(),
+        Request::Check { file: file.clone(), check: true, json: false }
+    );
     assert_eq!(
         deploy::parse(&["check", "--no-check", "--file", f]).unwrap(),
-        Request::Check { file: file.clone(), check: false }
+        Request::Check { file: file.clone(), check: false, json: false }
     );
     assert_eq!(
         deploy::parse(&["--target", "kobuki", "--dry-run", "--file", f]).unwrap(),
-        Request::Deploy { file: file.clone(), target: Some("kobuki".into()), dry_run: true, check: true }
+        Request::Deploy { file: file.clone(), target: Some("kobuki".into()), dry_run: true, check: true, json: false }
     );
     assert_eq!(
         deploy::parse(&[]).unwrap(),
-        Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false, check: true }
+        Request::Deploy {
+            file: PathBuf::from("crom.system.yaml"),
+            target: None,
+            dry_run: false,
+            check: true,
+            json: false
+        }
     );
     assert_eq!(
         deploy::parse(&["--no-check"]).unwrap(),
-        Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false, check: false }
+        Request::Deploy {
+            file: PathBuf::from("crom.system.yaml"),
+            target: None,
+            dry_run: false,
+            check: false,
+            json: false
+        }
     );
     // The system now, at boot, and gone.
     for verb in ["stop", "start", "enable", "disable"] {
@@ -330,13 +345,13 @@ fn check_and_dry_run_from_the_command_line() {
     assert!(deploy::parse(&["--target"]).is_err());
     assert!(deploy::parse(&["--bogus"]).is_err());
 
-    let said = run_to_string(&Request::Check { file: file.clone(), check: true }).unwrap();
+    let said = run_to_string(&Request::Check { file: file.clone(), check: true, json: false }).unwrap();
     assert!(said.contains("system kobuki_nav (domain 7), good when /system_node is Active within 90 s"), "{said}");
     // crom check ran its processes: none is a program here, and that is said, not hidden.
     assert!(said.contains("crom check: 0 components in 3 processes (not described: "), "{said}");
     assert!(said.contains("~ process driver: ended with code 127 before saying what it declares"), "{said}");
     assert!(said.contains("fine: 0 errors, 3 warnings"), "{said}");
-    let quiet = run_to_string(&Request::Check { file: file.clone(), check: false }).unwrap();
+    let quiet = run_to_string(&Request::Check { file: file.clone(), check: false, json: false }).unwrap();
     assert!(!quiet.contains("crom check"), "{quiet}");
     assert!(
         said.contains("easynav: system_main") && said.contains("after driver, lidar; realtime 50; cpus 2,3; memory 1G"),
@@ -344,7 +359,8 @@ fn check_and_dry_run_from_the_command_line() {
     );
 
     let said =
-        run_to_string(&Request::Deploy { file: file.clone(), target: None, dry_run: true, check: true }).unwrap();
+        run_to_string(&Request::Deploy { file: file.clone(), target: None, dry_run: true, check: true, json: false })
+            .unwrap();
     assert!(said.contains("crom check: 0 components in 3 processes"), "{said}");
     let release = dir.join("build/crom_deploy/kobuki");
     for path in [
@@ -368,9 +384,9 @@ fn check_and_dry_run_from_the_command_line() {
 
     // A file with mistakes says them all; no file says how to start one.
     std::fs::write(&file, "system: a b\ndomain: x\n").unwrap();
-    let e = run_to_string(&Request::Check { file: file.clone(), check: true }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: file.clone(), check: true, json: false }).unwrap_err();
     assert!(e.contains("3 problem(s)") && e.contains("  ! "), "{e}");
-    let e = run_to_string(&Request::Check { file: dir.join("nothing.yaml"), check: true }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: dir.join("nothing.yaml"), check: true, json: false }).unwrap_err();
     assert!(e.contains("crom deploy init"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -629,12 +645,16 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
 fn doctor_from_the_command_line() {
     assert_eq!(
         deploy::parse(&["doctor", "--target", "kobuki"]).unwrap(),
-        Request::Doctor { file: PathBuf::from("crom.system.yaml"), target: Some("kobuki".into()) }
+        Request::Doctor { file: PathBuf::from("crom.system.yaml"), target: Some("kobuki".into()), json: false }
     );
     assert!(deploy::parse(&["doctor", "--dry-run"]).is_err());
     assert_eq!(
         crom_cli::parse(&["doctor".to_string()]).unwrap(),
-        crom_cli::Command::Deploy(Request::Doctor { file: PathBuf::from("crom.system.yaml"), target: None })
+        crom_cli::Command::Deploy(Request::Doctor {
+            file: PathBuf::from("crom.system.yaml"),
+            target: None,
+            json: false
+        })
     );
     // A machine nobody answers at: one failed check that says how to let us in.
     let dir = std::env::temp_dir().join(format!("crom-doctor-test-{}", std::process::id()));
@@ -646,7 +666,7 @@ fn doctor_from_the_command_line() {
     )
     .unwrap();
     let mut out = Vec::new();
-    let e = deploy::run(&Request::Doctor { file, target: None }, &mut out).unwrap_err();
+    let e = deploy::run(&Request::Doctor { file, target: None, json: false }, &mut out).unwrap_err();
     let said = String::from_utf8(out).unwrap();
     assert!(e.contains("m is not ready for a"), "{e}");
     let has_ssh = std::process::Command::new("ssh").arg("-V").output().is_ok();
@@ -894,10 +914,10 @@ fn the_start_scripts_say_what_they_do() {
 #[test]
 fn status_rollback_and_logs_from_the_command_line() {
     let f = || PathBuf::from("crom.system.yaml");
-    assert_eq!(deploy::parse(&["status"]).unwrap(), Request::Status { file: f(), target: None });
+    assert_eq!(deploy::parse(&["status"]).unwrap(), Request::Status { file: f(), target: None, json: false });
     assert_eq!(
         deploy::parse(&["rollback", "--target", "a"]).unwrap(),
-        Request::Rollback { file: f(), target: Some("a".into()) }
+        Request::Rollback { file: f(), target: Some("a".into()), json: false }
     );
     assert_eq!(
         deploy::parse(&["logs", "easynav", "-f", "-n", "20"]).unwrap(),

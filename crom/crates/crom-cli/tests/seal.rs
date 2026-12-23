@@ -285,10 +285,14 @@ fn a_closed_system_is_checked_sealed_and_kept_by_deploy() {
     let file = d.0.join("crom.system.yaml");
     std::fs::write(&file, format!("{BASE}closed: true\n").replace("run: x", "run: 'true'")).unwrap();
     let mut out = Vec::new();
-    let e = deploy::run(&Request::Check { file: file.clone(), check: false }, &mut out).unwrap_err();
+    let e = deploy::run(&Request::Check { file: file.clone(), check: false, json: false }, &mut out).unwrap_err();
     assert!(e.contains("--no-check cannot go with it"), "{e}");
     let mut out = Vec::new();
-    deploy::run(&Request::Deploy { file: file.clone(), target: None, dry_run: true, check: true }, &mut out).unwrap();
+    deploy::run(
+        &Request::Deploy { file: file.clone(), target: None, dry_run: true, check: true, json: false },
+        &mut out,
+    )
+    .unwrap();
     let said = String::from_utf8(out).unwrap();
     assert!(said.contains("closed: sealed (fingerprint "), "{said}");
     let written = d.0.join("build/crom_deploy/robot/crom.sealed.yaml");
@@ -307,7 +311,7 @@ fn what_check_finds_stops_a_deploy_only_in_a_system_that_declares_rigor() {
         let file = d.0.join("crom.system.yaml");
         std::fs::write(&file, format!("{base}{extra}")).unwrap();
         let mut out = Vec::new();
-        let r = deploy::run(&Request::Check { file, check: true }, &mut out);
+        let r = deploy::run(&Request::Check { file, check: true, json: false }, &mut out);
         (r, String::from_utf8(out).unwrap())
     };
     // As a beginner writes it: said, and it goes on.
@@ -323,7 +327,7 @@ fn what_check_finds_stops_a_deploy_only_in_a_system_that_declares_rigor() {
     // And no deploy of modes without the check.
     let file = d.0.join("crom.system.yaml");
     std::fs::write(&file, format!("{base}modes:\n  a:\n    active: [/lonely]\n")).unwrap();
-    let e = deploy::run(&Request::Check { file, check: false }, &mut Vec::new()).unwrap_err();
+    let e = deploy::run(&Request::Check { file, check: false, json: false }, &mut Vec::new()).unwrap_err();
     assert!(e.contains("--no-check cannot go with them"), "{e}");
     // Modes too: a mode that does not fit is no safe mode.
     let (r, _) = deploy_check("modes:\n  a:\n    active: [/lonely]\n");

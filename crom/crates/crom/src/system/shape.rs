@@ -696,6 +696,105 @@ pub const TRACE_SPANS: Shape = Shape::Named(
     ]),
 );
 
+/// `crom deploy check --json`: the system a file describes, its machines, and how `crom
+/// check` found it when it was asked.
+pub const DEPLOY_TARGETS: Shape = Shape::Named(
+    "DeployTargetsAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("system", Shape::Str),
+        ("file", Shape::Str),
+        ("build_on", Shape::Str),
+        (
+            "machines",
+            Shape::List(&Shape::Named(
+                "DeployMachine",
+                &Shape::Obj(&[
+                    ("name", Shape::Str),
+                    ("ssh", Shape::Str),
+                    ("platform", Shape::Str),
+                    ("root", Shape::Str),
+                    ("processes", Shape::List(&Shape::Str)),
+                ]),
+            )),
+        ),
+        ("checked", Shape::Opt(&Shape::Obj(&[("errors", Shape::Int), ("report", Shape::Str)]))),
+    ]),
+);
+
+/// `crom doctor --json`: whether a machine can take the system, check by check.
+pub const DOCTOR: Shape = Shape::Named(
+    "DoctorAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("machine", Shape::Str),
+        ("ssh", Shape::Str),
+        ("ready", Shape::Bool),
+        ("checks", Shape::List(&Shape::Obj(&[("level", Shape::Word(&["ok", "warn", "fail"])), ("text", Shape::Str)]))),
+    ]),
+);
+
+/// `crom deploy status --json`: the release that runs on a machine, its units, and the
+/// releases kept.
+pub const DEPLOY_STATUS: Shape = Shape::Named(
+    "DeployStatusAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("system", Shape::Str),
+        ("machine", Shape::Str),
+        ("ssh", Shape::Str),
+        ("root", Shape::Str),
+        ("release", Shape::Opt(&Shape::Int)),
+        ("from", Shape::Opt(&Shape::Str)),
+        ("workspace", Shape::Opt(&Shape::Str)),
+        ("made", Shape::Opt(&Shape::Str)),
+        ("environment", Shape::Opt(&Shape::Str)),
+        ("signature", Shape::Opt(&Shape::Word(&["none", "valid", "invalid"]))),
+        ("fingerprint", Shape::Opt(&Shape::Str)),
+        ("active", Shape::Opt(&Shape::Str)),
+        ("boot", Shape::Opt(&Shape::Str)),
+        (
+            "units",
+            Shape::List(&Shape::Obj(&[
+                ("unit", Shape::Str),
+                ("state", Shape::Str),
+                ("restarts", Shape::Opt(&Shape::Int)),
+                ("since", Shape::Opt(&Shape::Str)),
+            ])),
+        ),
+        (
+            "releases",
+            Shape::List(&Shape::Obj(&[
+                ("number", Shape::Int),
+                ("good", Shape::Bool),
+                ("bad", Shape::Bool),
+                ("current", Shape::Bool),
+            ])),
+        ),
+        ("space", Shape::Opt(&Shape::Str)),
+    ]),
+);
+
+/// `crom deploy --json` and `crom deploy rollback --json`: one of these per line, as it
+/// goes: the start, each step begun and ended, a line it said, and how it ended.
+pub const DEPLOY_EVENT: Shape = Shape::Named(
+    "DeployEventAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("event", Shape::Word(&["start", "step", "stepped", "line", "done", "failed"])),
+        ("system", Shape::Absent(&Shape::Str)),
+        ("machine", Shape::Absent(&Shape::Str)),
+        ("n", Shape::Absent(&Shape::Int)),
+        ("total", Shape::Absent(&Shape::Int)),
+        ("what", Shape::Absent(&Shape::Str)),
+        ("said", Shape::Absent(&Shape::Str)),
+        ("seconds", Shape::Absent(&Shape::Num)),
+        ("text", Shape::Absent(&Shape::Str)),
+        ("release", Shape::Absent(&Shape::Int)),
+        ("why", Shape::Absent(&Shape::Str)),
+    ]),
+);
+
 /// Every answer, as TypeScript names them.
 pub const ANSWERS: &[&Shape] = &[
     &PS,
@@ -722,6 +821,10 @@ pub const ANSWERS: &[&Shape] = &[
     &CHECK,
     &TRACE_STATS,
     &TRACE_SPANS,
+    &DEPLOY_TARGETS,
+    &DOCTOR,
+    &DEPLOY_STATUS,
+    &DEPLOY_EVENT,
     &TF_FRAMES,
     &TF_ECHO,
 ];

@@ -566,3 +566,77 @@ fn a_secured_system_takes_its_certificates_and_who_may_do_what() {
     let second = std::fs::read(m.root().join("releases/2/security/machine.pem")).unwrap();
     assert_eq!(first, second, "the same certificate for the same machine: {again}");
 }
+
+// D-149: what a console reads, as JSON: the machines, whether one can take the system, what
+// runs there, and a deploy or a rollback as it goes, an event a line, ending in how it ended.
+#[test]
+fn what_a_console_reads_of_a_deploy_is_said_as_json() {
+    use crom_cli::json::{parse, Value};
+    let m = Machine::new();
+    let one = |words: &str| {
+        let (ok, said) = m.crom(words);
+        let first = said.lines().next().unwrap_or_default().to_string();
+        (ok, parse(&first).unwrap_or_else(|e| panic!("crom {words}: {e}: {said}")))
+    };
+    let (ok, targets) = one("deploy check --no-check --json");
+    assert!(ok);
+    assert_eq!(targets.get("system").and_then(Value::as_str), Some("kobuki_nav"));
+    assert_eq!(targets.get("checked"), Some(&Value::Null));
+    let machines = targets.get("machines").and_then(Value::as_list).unwrap();
+    assert_eq!(machines[0].get("ssh").and_then(Value::as_str), Some("crom@kobuki.fake"));
+    let processes: Vec<&str> =
+        machines[0].get("processes").and_then(Value::as_list).unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(processes, ["driver", "lidar"]);
+    // Nothing yet.
+    let (ok, status) = one("deploy status --json");
+    assert!(ok);
+    assert_eq!(status.get("release"), Some(&Value::Null));
+    assert_eq!(status.get("releases").and_then(Value::as_list).map(<[Value]>::len), Some(0));
+    // Deployed and started: the release, its units, those kept.
+    m.deployed();
+    m.says("deploy start", &["active"]);
+    let (_, status) = one("deploy status --json");
+    assert_eq!(status.get("release"), Some(&Value::Int(2)));
+    assert_eq!(status.get("from").and_then(Value::as_str), Some("laptop"));
+    assert_eq!(status.get("signature").and_then(Value::as_str), Some("none"));
+    assert_eq!(status.get("active").and_then(Value::as_str), Some("active"));
+    let units = status.get("units").and_then(Value::as_list).unwrap();
+    assert!(
+        units.iter().any(|u| u.get("unit").and_then(Value::as_str) == Some("crom-kobuki_nav-driver.service")
+            && u.get("restarts") == Some(&Value::Int(0))),
+        "{}",
+        status.line()
+    );
+    let kept = status.get("releases").and_then(Value::as_list).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].get("current"), Some(&Value::Bool(true)));
+    // A rollback, an event a line: it starts, says, and ends in the release that runs.
+    let (ok, said) = m.crom("deploy rollback --json");
+    assert!(ok, "{said}");
+    let events: Vec<Value> = said.lines().filter(|l| l.starts_with('{')).map(|l| parse(l).unwrap()).collect();
+    assert_eq!(events[0].get("event").and_then(Value::as_str), Some("start"));
+    assert_eq!(events.last().unwrap().get("event").and_then(Value::as_str), Some("done"));
+    assert_eq!(events.last().unwrap().get("release"), Some(&Value::Int(1)));
+    // One that cannot go on ends in `failed`, with why; the command fails too.
+    let (ok, said) = m.crom("deploy rollback --json");
+    assert!(!ok);
+    let last = said.lines().rfind(|l| l.starts_with('{')).map(|l| parse(l).unwrap()).unwrap();
+    assert_eq!(last.get("event").and_then(Value::as_str), Some("failed"));
+    assert!(last.get("why").and_then(Value::as_str).unwrap().contains("nothing to go back to"), "{said}");
+    // The doctor, check by check; a machine that cannot take it, not ready, and no deploy.
+    std::fs::write(m.home().join(".no_systemd"), "").unwrap();
+    let (ok, doctor) = one("doctor --json");
+    assert!(!ok);
+    assert_eq!(doctor.get("ready"), Some(&Value::Bool(false)));
+    let checks = doctor.get("checks").and_then(Value::as_list).unwrap();
+    assert!(checks.iter().any(|c| c.get("level").and_then(Value::as_str) == Some("fail")
+        && c.get("text").and_then(Value::as_str).unwrap().contains("systemd does not run services")));
+    let (ok, said) = m.crom("deploy --no-check --json");
+    assert!(!ok);
+    let events: Vec<Value> = said.lines().filter(|l| l.starts_with('{')).map(|l| parse(l).unwrap()).collect();
+    let words: Vec<&str> = events.iter().filter_map(|e| e.get("event").and_then(Value::as_str)).collect();
+    assert_eq!(&words[..3], ["start", "step", "stepped"], "{said}");
+    assert_eq!(events[1].get("what").and_then(Value::as_str), Some("checking the machine"));
+    assert_eq!(events[2].get("said").and_then(Value::as_str), Some("not ready"));
+    assert_eq!(words.last(), Some(&"failed"));
+}

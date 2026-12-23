@@ -190,6 +190,7 @@ const YAML: Kind = Kind::Files(Some(".yaml"));
 const PARAM_FLAGS: &[Flag] = &[timeout(DAY)];
 const PARAM_READ_FLAGS: &[Flag] = &[timeout(DAY), JSON];
 const ON_MACHINE: &[Flag] = &[TARGET, SYSTEM_FILE];
+const ON_MACHINE_JSON: &[Flag] = &[TARGET, SYSTEM_FILE, JSON];
 
 /// Every command of `crom`.
 pub static ROOT: Cmd = group(
@@ -591,23 +592,27 @@ pub static ROOT: Cmd = group(
                 leaf(
                     "check",
                     &[],
-                    &[NO_CHECK, SYSTEM_FILE],
+                    &[NO_CHECK, SYSTEM_FILE, JSON],
                     &[(
-                        "deploy check [--file F] [--no-check]",
+                        "deploy check [--file F] [--no-check] [--json]",
                         "read and check crom.system.yaml: what runs where, and\n(crom check) whether its components fit together",
                     )],
                 ),
                 leaf(
                     "status",
                     &[],
-                    ON_MACHINE,
-                    &[("deploy status [--target M] [--file F]", "what runs there, and the releases kept")],
+                    ON_MACHINE_JSON,
+                    &[("deploy status [--target M] [--file F] [--json]", "what runs there, and the releases kept")],
                 ),
                 leaf(
                     "rollback",
                     &[],
-                    ON_MACHINE,
-                    &[("deploy rollback [--target M] [--file F]", "back to the previous good release")],
+                    ON_MACHINE_JSON,
+                    &[(
+                        "deploy rollback [--target M] [--file F] [--json]",
+                        "back to the previous good release;
+--json: what it does, a line each",
+                    )],
                 ),
                 leaf("stop", &[], ON_MACHINE, &[("deploy stop [--target M] [--file F]", "the system stops now")]),
                 leaf(
@@ -648,18 +653,18 @@ pub static ROOT: Cmd = group(
                 ),
             ],
             alone: true,
-            flags: &[TARGET, flag(&["--dry-run"]), NO_CHECK, SYSTEM_FILE],
+            flags: &[TARGET, flag(&["--dry-run"]), NO_CHECK, SYSTEM_FILE, JSON],
             help: &[(
-                "deploy [--target M] [--dry-run] [--no-check] [--file F]",
-                "install the system on its machine and start it, after\ncrom check; --dry-run writes what would be installed, and\nsends nothing",
+                "deploy [--target M] [--dry-run] [--no-check] [--file F] [--json]",
+                "install the system on its machine and start it, after\ncrom check; --dry-run writes what would be installed, and\nsends nothing; --json: each step as it goes, a line each",
             )],
             ..NONE
         },
         leaf(
             "doctor",
             &[],
-            ON_MACHINE,
-            &[("doctor [--target M] [--file F]", "whether the machine can take the system, and what to change")],
+            ON_MACHINE_JSON,
+            &[("doctor [--target M] [--file F] [--json]", "whether the machine can take the system, and what to change")],
         ),
         Cmd {
             name: "schedule",

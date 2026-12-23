@@ -22,6 +22,7 @@ pub mod init;
 pub mod packages;
 pub mod release;
 pub mod remote;
+pub mod said;
 pub mod start;
 pub mod system;
 pub mod units;
@@ -40,6 +41,8 @@ pub enum Request {
         file: PathBuf,
         /// Run `crom check` on its processes.
         check: bool,
+        /// Said as JSON: the system and its machines.
+        json: bool,
     },
     /// `deploy [--target M] [--dry-run] [--no-check] [--file F]`.
     Deploy {
@@ -51,6 +54,8 @@ pub enum Request {
         dry_run: bool,
         /// Run `crom check` first, and send nothing if it fails.
         check: bool,
+        /// Each step as it goes, as a JSON event a line.
+        json: bool,
     },
     /// `deploy status [--target M] [--file F]`: what runs there.
     Status {
@@ -58,6 +63,8 @@ pub enum Request {
         file: PathBuf,
         /// The machine.
         target: Option<String>,
+        /// Said as JSON.
+        json: bool,
     },
     /// `deploy rollback [--target M] [--file F]`: back to the previous good release.
     Rollback {
@@ -65,6 +72,8 @@ pub enum Request {
         file: PathBuf,
         /// The machine.
         target: Option<String>,
+        /// What it does as it goes, as a JSON event a line.
+        json: bool,
     },
     /// `deploy stop|start|enable|disable [--target M] [--file F]`: the system now (stop,
     /// start) or at boot (enable, disable).
@@ -123,6 +132,8 @@ pub enum Request {
         file: PathBuf,
         /// The machine; the only one when there is one.
         target: Option<String>,
+        /// Said as JSON.
+        json: bool,
     },
 }
 
@@ -140,6 +151,7 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
 pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
     let file = PathBuf::from(p.text("--file").unwrap_or(FILE));
     let target = p.text("--target").map(str::to_string);
+    let json = p.has("--json");
     let verb = match p.path.as_slice() {
         ["doctor"] => "doctor",
         [_, verb] => verb,
@@ -156,10 +168,10 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
             distro: p.text("--distro").unwrap_or("rolling").to_string(),
             force: p.has("--force"),
         },
-        "check" => Request::Check { file, check: !p.has("--no-check") },
-        "doctor" => Request::Doctor { file, target },
-        "status" => Request::Status { file, target },
-        "rollback" => Request::Rollback { file, target },
+        "check" => Request::Check { file, check: !p.has("--no-check"), json },
+        "doctor" => Request::Doctor { file, target, json },
+        "status" => Request::Status { file, target, json },
+        "rollback" => Request::Rollback { file, target, json },
         "logs" => Request::Logs {
             file,
             target,
@@ -169,7 +181,7 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
         },
         "stop" | "start" | "enable" | "disable" => Request::Control { file, target, verb: verb.to_string() },
         "remove" => Request::Remove { file, target, yes: p.has("--yes") },
-        _ => Request::Deploy { file, target, dry_run: p.has("--dry-run"), check: !p.has("--no-check") },
+        _ => Request::Deploy { file, target, dry_run: p.has("--dry-run"), check: !p.has("--no-check"), json },
     })
 }
 
@@ -374,7 +386,20 @@ fn closed_needs_check(system: &System, check: bool) -> Result<(), String> {
 /// Runs a request, saying what it does to `out` as it goes.
 pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
     match request {
-        Request::Check { file, check } => {
+        Request::Check { file, check, json: true } => {
+            let system = load(file)?;
+            closed_needs_check(&system, *check)?;
+            let report = if *check {
+                let (text, errors, _) =
+                    crate::check::checked(Some(&system), file, &[], crate::check::collect::TIMEOUT)?;
+                Some((errors, text))
+            } else {
+                None
+            };
+            say(out, &said::targets(&system, file, report.as_ref().map(|(e, t)| (*e, t.as_str()))));
+            Ok(())
+        }
+        Request::Check { file, check, json: false } => {
             let mut system = load(file)?;
             say(out, &format!("{}{} is fine\n", summary(&system), file.display()));
             closed_needs_check(&system, *check)?;
@@ -383,18 +408,32 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             }
             Ok(())
         }
-        Request::Status { file, target } => {
+        Request::Status { file, target, json } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
-            say(out, &flow::status(&system, machine)?);
+            let status = flow::status(&system, machine)?;
+            if *json {
+                say(out, &status.json(&system, machine));
+            } else {
+                let head = format!("{} on {} ({}):\n", system.name, machine.name, machine.ssh);
+                say(out, &(head + &status.text(&units::target_name(&system))));
+            }
             Ok(())
         }
-        Request::Rollback { file, target } => {
+        Request::Rollback { file, target, json } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
-            let n = flow::rollback(&system, machine, out)?;
-            say(out, &format!("release {n} of {} runs again on {}\n", system.name, machine.name));
-            Ok(())
+            let mut progress = said::Progress::new(out, *json);
+            match flow::rollback(&system, machine, &mut progress) {
+                Ok(n) => {
+                    progress.done(n, &format!("release {n} of {} runs again on {}\n", system.name, machine.name));
+                    Ok(())
+                }
+                Err(why) => {
+                    progress.failed(&why);
+                    Err(why)
+                }
+            }
         }
         Request::Control { file, target, verb } => {
             let system = load(file)?;
@@ -434,19 +473,19 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &text);
             Ok(())
         }
-        Request::Doctor { file, target } => {
+        Request::Doctor { file, target, json } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
             let checks = doctor::doctor(&system, machine)?;
             let (text, ready) = doctor::report(machine, &checks);
-            say(out, &text);
+            say(out, &if *json { said::doctor(machine, &checks) } else { text });
             if ready {
                 Ok(())
             } else {
                 Err(format!("{} is not ready for {}", machine.name, system.name))
             }
         }
-        Request::Deploy { file, target, dry_run: true, check } => {
+        Request::Deploy { file, target, dry_run: true, check, .. } => {
             let mut system = load(file)?;
             system.machine(target.as_deref())?;
             closed_needs_check(&system, *check)?;
@@ -478,22 +517,32 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &text);
             Ok(())
         }
-        Request::Deploy { file, target, dry_run: false, check } => {
-            let mut system = load(file)?;
-            system.machine(target.as_deref())?;
-            closed_needs_check(&system, *check)?;
-            if *check {
-                checked(&mut system, file, out)?;
+        Request::Deploy { file, target, dry_run: false, check, json } => {
+            let mut progress = said::Progress::new(out, *json);
+            let done = deploy_to(file, target.as_deref(), *check, &mut progress);
+            if let Err(why) = &done {
+                progress.failed(why);
             }
-            let machine = system.machine(target.as_deref())?;
-            let workspace =
-                std::fs::canonicalize(file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
-                    .map_err(|e| format!("cannot find the workspace of {}: {e}", file.display()))?;
-            let n = flow::deploy(&system, machine, &workspace, out)?;
-            say(out, &format!("release {n} of {} is on {}\n", system.name, machine.name));
-            Ok(())
+            done
         }
     }
+}
+
+// `crom deploy`: checked, then sent and started, said to `progress` as it goes.
+fn deploy_to(file: &Path, target: Option<&str>, check: bool, progress: &mut said::Progress<'_>) -> Result<(), String> {
+    let mut system = load(file)?;
+    system.machine(target)?;
+    closed_needs_check(&system, check)?;
+    if check {
+        checked(&mut system, file, progress)?;
+    }
+    let machine = system.machine(target)?;
+    let workspace =
+        std::fs::canonicalize(file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+            .map_err(|e| format!("cannot find the workspace of {}: {e}", file.display()))?;
+    let n = flow::deploy(&system, machine, &workspace, progress)?;
+    progress.done(n, &format!("release {n} of {} is on {}\n", system.name, machine.name));
+    Ok(())
 }
 
 // Asks on the terminal; anything but yes (or no terminal) is no.
