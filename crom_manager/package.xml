@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_manager</name>
+  <version>0.0.1</version>
+  <description>Crom Manager: the console of CROM in a browser (crom manager start, stop, status), off until started</description>
+  <maintainer email="francisco.rico@urjc.es">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>nodejs</build_depend>
+  <exec_depend>nodejs</exec_depend>
+  <!-- The compiler kept by crom_ts, @crom/types and @crom/node (D-120). -->
+  <depend>crom_ts</depend>
+  <exec_depend>crom</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

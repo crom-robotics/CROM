@@ -12,6 +12,7 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [Safety analysis](safety-analysis.md) | The evidence for certification: hazards, failure modes, requirements, the code and tests of each, assumptions of use (written from `safety/`) |
 | [Safety manual](safety-manual.md) | For whoever builds a safety system with CROM: what it guarantees, the assumptions of use, what it detects and how soon, and how to configure for safety |
 | [The `crom` command](cli.md) | Monitoring, inspection, checking and the rest of the tools, from the terminal; the environment variables |
+| [Crom Manager](manager.md) | The console in a browser: `crom manager start`, `status`, `stop`, and who can open it |
 | [Deployment](deploy.md) | The system file, `crom deploy` to a robot, `crom doctor`, security and access, hardware that speaks only DDS |
 | [Formats and versions](formats.md) | The formats of the store and on disk, the versions of the C interface, and what changed in each |
 | [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |

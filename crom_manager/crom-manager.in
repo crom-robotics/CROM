@@ -1,0 +1,6 @@
+#!/bin/sh
+# Copyright 2026 Intelligent Robotics Lab
+# Licensed under the Apache License, Version 2.0.
+# crom manager (D-107): the server of Crom Manager, installed in share/crom_manager.
+here=$(dirname "$0")
+exec node "$here/../../share/crom_manager/server/main.js" "$@"

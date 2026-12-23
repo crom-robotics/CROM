@@ -1,0 +1,208 @@
+/* Copyright 2026 Intelligent Robotics Lab. Licensed under the Apache License, Version 2.0. */
+/* Light and dark, as the CROM site: orange as the accent, the otter's colours. */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #fbfaf8;
+  --panel: #ffffff;
+  --side: #f4f2ee;
+  --text: #1d1b18;
+  --weak: #6b655c;
+  --border: #e4dfd7;
+  --accent: #e5591a;
+  --accent-soft: #fde7da;
+  --ok: #1f8a4c;
+  --warn: #b26a00;
+  --bad: #c62828;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121212;
+  --panel: #1b1a19;
+  --side: #171615;
+  --text: #ece8e2;
+  --weak: #a39c92;
+  --border: #2f2c29;
+  --accent: #ff8a4c;
+  --accent-soft: #3a2418;
+  --ok: #4cc27f;
+  --warn: #f0b041;
+  --bad: #ff6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, sans-serif;
+}
+
+code {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  grid-template-rows: 52px 1fr;
+  grid-template-areas: 'top top' 'side page';
+  height: 100%;
+}
+
+.top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.brand {
+  font-weight: 650;
+  font-size: 1.05rem;
+}
+
+.connection {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--weak);
+}
+
+.connection .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--weak);
+}
+
+.connection.live .dot {
+  background: var(--ok);
+}
+
+.connection.lost .dot {
+  background: var(--bad);
+}
+
+.theme {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.theme:hover,
+.theme:focus-visible {
+  border-color: var(--accent);
+}
+
+.side {
+  grid-area: side;
+  padding: 0.75rem 0.5rem;
+  background: var(--side);
+  border-right: 1px solid var(--border);
+}
+
+.side a {
+  display: block;
+  padding: 0.45rem 0.75rem;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.side a.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.page {
+  grid-area: page;
+  padding: 1.25rem 1.5rem;
+  overflow: auto;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.35rem;
+}
+
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+}
+
+.card {
+  max-width: 640px;
+  padding: 1rem 1.25rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1.25rem;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--weak);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.facts dd.unknown {
+  color: var(--weak);
+  font-style: italic;
+}
+
+.warning {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--warn);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 640px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: 52px auto 1fr;
+    grid-template-areas: 'top' 'side' 'page';
+  }
+
+  .side {
+    display: flex;
+    gap: 0.25rem;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}

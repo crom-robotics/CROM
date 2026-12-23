@@ -377,3 +377,27 @@ jobs:
           files: crom/lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+
+  manager-web:
+    name: Crom Manager pages (web/dist as its lockfile builds it)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Not in the ROS image: npm runs only here, never on the buildfarm (D-149).
+    defaults:
+      run:
+        shell: bash
+        working-directory: crom_manager/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.1
+      - name: Install what the lockfile says
+        run: npm ci
+      - name: Tests, with their coverage floor
+        run: npm run coverage
+      - name: Build, and the pages kept are the ones built
+        run: |
+          npm run build
+          git status --porcelain -- dist
+          test -z "$(git status --porcelain -- dist)"

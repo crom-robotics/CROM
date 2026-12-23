@@ -59,6 +59,7 @@ router and the security as `crom` takes them, and `CROM_CLI` (the path of `crom`
 it back); its exit is the exit of `crom`. `crom help` lists the extensions, each with the
 first line of what `crom-foo --help` says, and the completion of the shell knows them.
 `crom_examples` installs `crom-hello`, a few lines of Python.
+`crom_manager` installs `crom manager`, the console in a browser ([manager.md](manager.md)).
 
 The commands that look at the system say what they say as JSON with `--json`: one object per
 answer, with `"version"` (the version of its format, 1). The text and the JSON of a command
