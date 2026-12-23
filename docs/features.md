@@ -368,6 +368,8 @@ makes a recording the source of time; and while a ROS 2 node publishes `/clock` 
 simulator, `ros2 bag play --clock`) the daemon makes the clock follow it, as a ROS 2 node
 with `use_sim_time` does, for CROM components and ROS 2 nodes alike. It does not matter
 what starts first: when the source changes, time is reset and every component says so.
+Between two messages the clock goes on at the pace of the simulator, so one that arrives
+late delays no cycle; it stops when the simulator does, at most 50 ms of its time ahead.
 The clock has one source at a time, and when its source goes it is the system's again.
 For a robot that must never take another time (or a run that must wait for `/clock`),
 `crom clock pin system|sim` fixes it for as long as the daemon lives. `crom clock` shows
@@ -479,8 +481,12 @@ with `crom param` or with the tools of ROS 2. Values are written as in YAML, inf
 too (`.inf`, `-.inf`); NaN is never the value of a parameter. A value that breaks what was declared is
 refused before it reaches the component, at the start or later, and whoever asked is told
 why: the component has no code to check values, and never sees one it did not ask for. A
-change is applied between two cycles; inside a step a parameter is one value. In Rust,
-C++, Python and C.
+change is applied between two cycles; inside a step a parameter is one value. In every
+language.
+
+A component reads its whole configuration at once, names and values, to save it, compare it
+or sign it. It can also freeze it, with a reason: every later change is refused with that
+reason, from outside or from its own code, until it is unfrozen.
 
 ## Messages for people
 
@@ -694,8 +700,11 @@ A program configures itself again without ending its run: it asks for work to be
 step of the group in progress (`when_quiet`), and in it goes down, changes its parameters and
 comes up, while its loops and threads stay as they were. A rate that is part of the
 configuration is given as a function and asked again each time the component becomes active.
-What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++ and Python (the
-example `reconfigure`).
+What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Python and Ada
+(the example `reconfigure`).
+
+A step knows how its cycles went so far: how many ended late and how many never started. A
+program lowers its own load before the schedule has to stop it.
 
 A component can have a fast loop and a slow one: other cycles besides its main ones, each
 with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
@@ -736,7 +745,10 @@ step times, or a step that does not return) is visible from outside while they r
 cycles, a topic's writers, rate and age without subscribing to it, and it asks another
 component for a transition or parameters without waiting, following how it went
 (`component.observe`, `topic_watch`, `manager`): what a supervisor or an adaptation manager
-needs, without starting `crom` from code.
+needs, without starting `crom` from code. The views of the system that `crom` prints (the
+graph, the topics, the nodes) can be asked in a step and read in a later one, since seeing
+other machines takes time (`manager.system_view`, the example `lookout`). The graph lists
+every end it sees: its topic, node, type, and whether it writes.
 
 ## Knowing what is going on
 
@@ -825,6 +837,10 @@ crom check: 4 components in 5 processes (not described: camera)
   blocking of the response times; without it, the activities that wait for it are not
   guaranteed.
   States made while a program runs are declared as a family (`nav_state*`, D-150).
+
+A program that is about to run can be checked with the rest of the system without being
+started again: it describes itself and `crom check system.yaml <process>=<file>` takes that
+description for its process.
 
 ```yaml
 external: [/image_raw]               # written outside the system (a ROS 2 driver)

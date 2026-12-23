@@ -247,6 +247,8 @@ goes with them. Closing a component, or an input, while a run uses it is refused
 `cycle.timeReset` is true in the first step after the time of the domain started again
 (another source, or a jump back: a simulator that restarts, a recording played from its
 start): what the step keeps with stamps of the time before is of another time.
+`cycle.deadlineMisses` and `cycle.skipped` are the cycles of the run that ended late, and
+those that never started, before this one.
 
 ## Services
 
@@ -475,9 +477,6 @@ What needs either is not offered, by design:
   the life cycle, and only there takes the transitions it makes. In TypeScript that is a
   thread of CROM, which cannot call JavaScript. A component that configures itself again ends
   its run, does it (`transition()`, `set()`) and runs again.
-- **What a step sees counted so far** (`deadline_misses`, `skipped` of the cycle): the bridge
-  of the steps does not carry it. The report of the run has both, and so does
-  `component.observe()`, outside a step.
 - **`follow` with code** (`follow_with`): the code of a follower would be called by the
   thread of its leader; it goes in the `onTransition` of the leader.
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a

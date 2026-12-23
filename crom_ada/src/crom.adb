@@ -273,19 +273,9 @@ package body Crom is
 
    function Mode_Changed (C : Cycle) return Boolean is (C.Moved);
 
-   --  What the cycles of Run did so far, before the one in progress.
-   function So_Far (C : Cycle) return Crom.C.Run_Report is
-      Report : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-   begin
-      Check (Integer (Crom.C.Cycle_Report (C.Handle, Report'Access)));
-      return Report;
-   end So_Far;
+   function Deadline_Misses (C : Cycle) return Interfaces.Unsigned_64 is (C.Misses);
 
-   function Deadline_Misses (C : Cycle) return Interfaces.Unsigned_64 is
-     (if C.In_Step then C.Misses else So_Far (C).Deadline_Misses);
-
-   function Skipped (C : Cycle) return Interfaces.Unsigned_64 is
-     (if C.In_Step then C.Lost else So_Far (C).Skipped);
+   function Skipped (C : Cycle) return Interfaces.Unsigned_64 is (C.Lost);
 
    ----------
    -- Time --
@@ -433,8 +423,8 @@ package body Crom is
                      Late    => To_Duration (Tick.Late_Ns),
                      Reset   => Tick.Time_Reset /= 0,
                      Moved   => Tick.Mode_Changed /= 0,
-                     Misses  => 0,
-                     Lost    => 0);
+                     Misses  => Tick.Deadline_Misses,
+                     Lost    => Tick.Skipped);
                   Ignored : Interfaces.C.int;
                begin
                   Step (Context);

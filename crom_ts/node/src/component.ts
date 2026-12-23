@@ -227,6 +227,19 @@ export interface RunReport {
   allocations: number;
 }
 
+// What the bridge says of a turn (crom_tick_t).
+interface Turn {
+  kind: number;
+  stop: number;
+  cycle: number | bigint;
+  now_ns: number | bigint;
+  late_ns: number | bigint;
+  time_reset: number;
+  mode_changed: number;
+  deadline_misses: number | bigint;
+  skipped: number | bigint;
+}
+
 /** A cycle while its step runs: its number, its time, and how to end the run. */
 export class Cycle {
   readonly number: number;
@@ -238,12 +251,16 @@ export class Cycle {
   readonly timeReset: boolean;
   /** The system reached another mode since the step before. */
   readonly modeChanged: boolean;
+  /** Cycles of the run that ended after their deadline, before this one. */
+  readonly deadlineMisses: number;
+  /** Cycles that never started because the ones before took too long. */
+  readonly skipped: number;
   stopped = false;
   /** @internal The bridge of its run, while its step goes on. */
   bridge: unknown;
 
   constructor(
-    tick: { cycle: number | bigint; now_ns: number | bigint; late_ns: number | bigint; time_reset: number; mode_changed: number },
+    tick: Turn,
     bridge: unknown = null,
   ) {
     this.bridge = bridge;
@@ -252,6 +269,8 @@ export class Cycle {
     this.late = Number(tick.late_ns) / 1e9;
     this.timeReset = tick.time_reset !== 0;
     this.modeChanged = tick.mode_changed !== 0;
+    this.deadlineMisses = Number(tick.deadline_misses);
+    this.skipped = Number(tick.skipped);
   }
 
   /** Makes this cycle the last one. */
@@ -731,7 +750,7 @@ function scheduleOf(options: RunOptions): Record<string, unknown> {
   return schedule;
 }
 
-function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
+function nextTurn(bridge: unknown): Promise<Turn> {
   return new Promise((resolve, reject) => {
     const tick = sized(Tick);
     const said: unknown[] = [null];

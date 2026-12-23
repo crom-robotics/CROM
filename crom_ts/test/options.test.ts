@@ -238,6 +238,20 @@ test('a deadline missed twice in five cycles stops the run when it says so', asy
   c.close();
 });
 
+test('a step sees what was counted so far', async () => {
+  const c = new Component('ts_so_far');
+  const seen: [number, number][] = [];
+  const report = await c.run({ hz: 50, maxCycles: 4 }, (cycle) => {
+    seen.push([cycle.deadlineMisses, cycle.skipped]);
+    if (seen.length === 2) busy(65);
+  });
+  assert.deepEqual(seen.slice(0, 2), [[0, 0], [0, 0]], 'nothing before the late one');
+  assert.equal(seen[2]?.[0], 1, 'one late cycle');
+  assert(seen[2]![1] >= 2, `${seen[2]} skipped`);
+  assert(report.skipped >= seen[3]![1], 'and the report says the same');
+  c.close();
+});
+
 test('a step over its budget is counted', async () => {
   const c = new Component('ts_budget');
   const report = await c.run({ hz: 20, budget: 0.002, maxCycles: 3 }, () => busy(10));
