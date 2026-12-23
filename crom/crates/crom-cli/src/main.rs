@@ -235,10 +235,11 @@ fn run() -> Result<(), String> {
             print!("{}", monitor::ps(&view));
         }
         Command::Top { once, period, json } => {
-            let mut before = View::take_all(&domain)?;
+            let mut pictures = crom::picture::Reader::new(&domain);
+            let mut before = View::read_all(&domain, &mut pictures)?;
             loop {
                 std::thread::sleep(period);
-                let now = View::take_all(&domain)?;
+                let now = View::read_all(&domain, &mut pictures)?;
                 let text =
                     if json { monitor::top_json(Some(&before), &now) } else { monitor::top(Some(&before), &now) };
                 if once || json {

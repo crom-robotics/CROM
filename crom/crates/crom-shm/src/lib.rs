@@ -225,7 +225,7 @@ pub use history::{
     history_bytes, history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD,
 };
 #[cfg(not(loom))]
-pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
+pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo, Slots};
 #[cfg(not(loom))]
 pub use layout::{
     helped_slot_bytes, slot_bytes, DEFAULT_MAX_READERS, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS,

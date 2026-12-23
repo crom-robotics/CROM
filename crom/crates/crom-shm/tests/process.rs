@@ -446,6 +446,29 @@ fn killed_writer_is_detected_and_last_sample_stays_readable() {
     assert_eq!(fresh.get().unwrap().bytes(), b"reborn");
 }
 
+// A follower (D-158) of a writer that is killed lets its slot go, and says of it what inspect
+// says: the memory went with it (sealed), or it is there without its writer (files).
+#[test]
+fn a_follower_lets_go_the_slot_of_a_killed_writer() {
+    for role in ["writer_hang", "writer_hang_files"] {
+        let dir = TestDir::new(&format!("xfollow-{role}"));
+        let mut kid = Kid::spawn(role, dir.path(), 0);
+        assert_eq!(kid.line(), "ready");
+        let mut slots = crom_shm::Slots::new(dir.path());
+        let names = [SLOT.to_string()];
+        let alive = slots.look(&names).remove(0).unwrap();
+        assert!(alive.writer_alive && alive.seq == 5, "{role}: {alive:?}");
+        assert!(format!("{slots:?}").contains("kept: 1"), "{role}: {slots:?}");
+        kid.kill9();
+        let dead = slots.look(&names).remove(0).unwrap();
+        assert_eq!(dead, crom_shm::inspect(dir.path(), SLOT).unwrap(), "{role}");
+        assert!(!dead.writer_alive, "{role}: {dead:?}");
+        assert!(format!("{slots:?}").contains("kept: 0"), "{role}: {slots:?}");
+        // What a writer of files leaves is cleaned as for any other.
+        let _ = remove_stale(dir.path(), SLOT);
+    }
+}
+
 // A writer of files that is killed: its leftovers go, and its lifeline is marked for whoever
 // still has it.
 // Verifies SR-6, SR-17.

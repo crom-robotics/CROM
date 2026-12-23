@@ -18,9 +18,9 @@
 //! ask the daemon of another for its own, as text, only when a command looks (§18.0b).
 
 use crom_core::domain::Domain;
-use crom_core::endpoint::scan;
 use crom_shm::TYPE_HASH_LEN;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 // What a picture is made of, with names of its own: whoever gets one can name every part of
 // it (D-125: a tool outside CROM reads it as `crom ps` does).
@@ -65,56 +65,7 @@ pub struct Picture {
 impl Picture {
     /// The one of this machine, now.
     pub fn take(domain: &Domain, host: &str) -> Result<Picture, String> {
-        let dir = domain.endpoints_dir();
-        let found = scan(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        // The hidden topics a service is made of are not shown as topics.
-        let (internal, found): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
-            found.into_iter().filter_map(|(_, r)| r.ok()).partition(|r| crom_core::endpoint::is_internal(&r.topic));
-        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
-            found.into_iter().partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
-        let base = domain.shm_dir();
-        // The directory is read once for all the topics (a Pi has hundreds of slots).
-        let slots_of = |topics: BTreeSet<&str>| {
-            let mut slots = Vec::new();
-            for (topic, writers) in crom_shm::writers_of(base, topics).unwrap_or_default() {
-                let topic = topic.as_str();
-                for writer in writers {
-                    let Ok(name) = crom_shm::slot_name(topic, &writer) else { continue };
-                    // A slot may go away while we look: it is simply not there any more.
-                    if let Ok(info) = crom_shm::inspect(base, &name) {
-                        slots.push(PictureSlot { topic: topic.to_string(), writer, info });
-                    }
-                }
-            }
-            slots
-        };
-        let slots = slots_of(records.iter().map(|r| r.topic.as_str()).collect());
-        let service_slots = slots_of(internal.iter().map(|r| r.topic.as_str()).collect());
-        // Of processes that are gone only the endpoints are shown, as dead; their cycles are not.
-        let cycles: Vec<StatusInfo> = crom_shm::scan_status(&domain.status_dir())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, info)| info)
-            .filter(|info| info.alive)
-            .collect();
-        let mut pids: BTreeSet<u32> = records.iter().chain(&services).chain(&internal).map(|r| r.pid).collect();
-        for s in slots.iter().chain(&service_slots) {
-            pids.insert(s.info.writer_pid);
-            pids.extend(s.info.readers.iter().map(|r| r.pid));
-        }
-        pids.extend(cycles.iter().map(|c| c.pid));
-        let alive = pids.into_iter().filter(|p| crom_shm::pid_runs(*p)).collect();
-        Ok(Picture {
-            host: host.to_string(),
-            mono_ns: crom_shm::monotonic_now_ns(),
-            records,
-            services,
-            internal,
-            slots,
-            service_slots,
-            cycles,
-            alive,
-        })
+        Reader::new(domain).take(host)
     }
 
     /// Whether a process named in it is alive on its machine.
@@ -389,4 +340,129 @@ pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
         cause: unesc(cause),
         role: unesc(role),
     })
+}
+/// The picture of this machine, look after look (D-158): records are parsed once (a record
+/// file is never written again), the directories are listed again only when they change,
+/// and every slot and status page stays mapped while its process keeps it. A watch, a live
+/// command and each daemon keep one while somebody looks; a picture is what
+/// [`Picture::take`] says.
+#[derive(Debug)]
+pub struct Reader {
+    domain: Domain,
+    // The records by file, parsed once; `None`: one that does not read as a record.
+    records: (crom_shm::files::DirChanges, BTreeMap<PathBuf, Option<EndpointRecord>>),
+    // The writers of every topic, from the directory of the slots.
+    writers: (crom_shm::files::DirChanges, HashMap<String, Vec<String>>),
+    slots: crom_shm::Slots,
+    pages: crom_shm::StatusPages,
+}
+
+impl Reader {
+    /// Follows this machine in `domain`; nothing is read until the first look.
+    pub fn new(domain: &Domain) -> Reader {
+        Reader {
+            domain: domain.clone(),
+            records: (crom_shm::files::DirChanges::new(), BTreeMap::new()),
+            writers: (crom_shm::files::DirChanges::new(), HashMap::new()),
+            slots: crom_shm::Slots::new(domain.shm_dir()),
+            pages: crom_shm::StatusPages::new(&domain.status_dir()),
+        }
+    }
+
+    /// This machine now, named `host`.
+    pub fn take(&mut self, host: &str) -> Result<Picture, String> {
+        let dir = self.domain.endpoints_dir();
+        if self.records.0.changed(&dir) {
+            self.records.1 = list_records(&dir, std::mem::take(&mut self.records.1))
+                .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        }
+        // The hidden topics a service is made of are not shown as topics.
+        let (internal, found): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
+            self.records.1.values().flatten().cloned().partition(|r| crom_core::endpoint::is_internal(&r.topic));
+        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
+            found.into_iter().partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
+        let base = self.domain.shm_dir();
+        // The directory is read once for all the topics (a Pi has hundreds of slots).
+        if self.writers.0.changed(base) {
+            self.writers.1 = crom_shm::slots(base).unwrap_or_default();
+        }
+        let named = |list: &[EndpointRecord]| {
+            let topics: BTreeSet<&str> = list.iter().map(|r| r.topic.as_str()).collect();
+            let mut named = Vec::new();
+            for topic in topics {
+                let Ok(key) = crom_shm::topic_key(topic) else { continue };
+                for writer in self.writers.1.get(&key).into_iter().flatten() {
+                    if let Ok(name) = crom_shm::slot_name(topic, writer) {
+                        named.push((topic.to_string(), writer.clone(), name));
+                    }
+                }
+            }
+            named
+        };
+        let (of_topics, of_services) = (named(&records), named(&internal));
+        let names: Vec<String> = of_topics.iter().chain(&of_services).map(|n| n.2.clone()).collect();
+        let mut looked = self.slots.look(&names).into_iter();
+        let mut slots_of = |named: Vec<(String, String, String)>| {
+            let mut slots = Vec::new();
+            for (topic, writer, _) in named {
+                // A slot may go away while we look: it is simply not there any more.
+                if let Some(Ok(info)) = looked.next() {
+                    slots.push(PictureSlot { topic, writer, info });
+                }
+            }
+            slots
+        };
+        let slots = slots_of(of_topics);
+        let service_slots = slots_of(of_services);
+        // Of processes that are gone only the endpoints are shown, as dead; their cycles are not.
+        let cycles: Vec<StatusInfo> = self.pages.look().into_iter().filter(|info| info.alive).collect();
+        let mut pids: BTreeSet<u32> = records.iter().chain(&services).chain(&internal).map(|r| r.pid).collect();
+        for s in slots.iter().chain(&service_slots) {
+            pids.insert(s.info.writer_pid);
+            pids.extend(s.info.readers.iter().map(|r| r.pid));
+        }
+        pids.extend(cycles.iter().map(|c| c.pid));
+        let alive = pids.into_iter().filter(|p| crom_shm::pid_runs(*p)).collect();
+        Ok(Picture {
+            host: host.to_string(),
+            mono_ns: crom_shm::monotonic_now_ns(),
+            records,
+            services,
+            internal,
+            slots,
+            service_slots,
+            cycles,
+            alive,
+        })
+    }
+}
+
+// The record files of `dir`, sorted, those already in `known` not read again: a record file
+// is written whole once and never changed.
+fn list_records(
+    dir: &Path,
+    mut known: BTreeMap<PathBuf, Option<EndpointRecord>>,
+) -> std::io::Result<BTreeMap<PathBuf, Option<EndpointRecord>>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = BTreeMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some(crom_core::endpoint::EXTENSION) {
+            continue;
+        }
+        let record = match known.remove(&path) {
+            Some(record) => record,
+            None => match std::fs::read_to_string(&path) {
+                Ok(text) => EndpointRecord::parse(&text).ok(),
+                // Removed between listing and reading: it is simply gone.
+                Err(_) => continue,
+            },
+        };
+        out.insert(path, record);
+    }
+    Ok(out)
 }

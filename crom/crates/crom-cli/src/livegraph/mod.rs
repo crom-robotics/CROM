@@ -410,8 +410,9 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
         })
         .map_err(|e| format!("cannot ask the other machines: {e}"))?
     };
-    let take = || -> Result<View, String> {
-        let mut view = View::take(domain)?;
+    let mut pictures = crom::picture::Reader::new(domain);
+    let mut take = || -> Result<View, String> {
+        let mut view = View::read(domain, &mut pictures)?;
         if view.outside.is_some() {
             let known = machines.lock().unwrap_or_else(|e| e.into_inner());
             view.machines = known.views.clone();

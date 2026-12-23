@@ -508,6 +508,28 @@ impl Shared {
     }
 }
 
+// What another machine asks to look at.
+enum Look {
+    Picture,
+    Usage,
+}
+
+/// How long the readers of what is looked at stay without questions (D-158).
+const LOOKS_REST: Duration = Duration::from_secs(10);
+
+// The readers of what is looked at, while they are asked.
+#[derive(Default)]
+struct Readers {
+    picture: Option<crom::picture::Reader>,
+    usage: Option<crom::system::usage::Reader>,
+}
+
+impl Readers {
+    fn held(&self) -> bool {
+        self.picture.is_some() || self.usage.is_some()
+    }
+}
+
 // What a thread of rewiring is given: something to do, or to stop.
 enum Job<T> {
     Do(T, PendingQuery),
@@ -521,6 +543,7 @@ pub(crate) struct Rewire {
     // What wakes each thread to stop it (D-96): a word in its channel, the bell of the mailbox.
     stop_rewire: mpsc::Sender<Job<String>>,
     stop_trace: mpsc::Sender<Job<Duration>>,
+    stop_looks: mpsc::Sender<Job<Look>>,
     mailbox: Arc<Mailbox>,
     _ports: Queryable,
     _picture: Queryable,
@@ -563,30 +586,22 @@ impl Rewire {
             })
             .map_err(|e| e.to_string())?;
 
-        // What this machine has, in detail, for the tools of another: taken only when asked.
-        let (s, key) = (shared.clone(), picture_key(domain.id(), session_id));
-        let picture_reply = key.clone();
+        // What this machine has, in detail, and what it costs (D-154), for the tools of
+        // another: read only when asked, by a thread of its own (never on Zenoh's).
+        let (looks_tx, looks_rx) = mpsc::channel::<Job<Look>>();
+        let stop_looks = looks_tx.clone();
+        let picture_tx = looks_tx.clone();
         let picture = session
-            .declare_queryable(&key, move |query| {
+            .declare_queryable(&picture_key(domain.id(), session_id), move |query| {
                 if let Some(pending) = query.keep() {
-                    let taken = crom::picture::Picture::take(&s.domain, &s.host).map(|p| p.encode());
-                    if let Ok(text) = taken {
-                        let _ = pending.reply(&picture_reply, text.as_bytes(), None);
-                    }
+                    let _ = picture_tx.send(Job::Do(Look::Picture, pending));
                 }
             })
             .map_err(|e| e.to_string())?;
-
-        // What this machine costs, for the tools of another (D-154): read only when asked.
-        let (s, key) = (shared.clone(), usage_key(domain.id(), session_id));
-        let usage_reply = key.clone();
-        let reader = Mutex::new(crom::system::usage::Reader::new(domain));
         let usage = session
-            .declare_queryable(&key, move |query| {
+            .declare_queryable(&usage_key(domain.id(), session_id), move |query| {
                 if let Some(pending) = query.keep() {
-                    let (mut reading, _) = reader.lock().unwrap_or_else(|e| e.into_inner()).read();
-                    reading.machine = s.host.clone();
-                    let _ = pending.reply(&usage_reply, crom::system::usage::encode(&reading).as_bytes(), None);
+                    let _ = looks_tx.send(Job::Do(Look::Usage, pending));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -696,6 +711,47 @@ impl Rewire {
 
         let s = shared.clone();
         threads.push(worker(
+            "cromd-looks",
+            Box::new(move |stop| {
+                // The readers stay while they are asked (D-158), and are let go after a rest
+                // without questions: what they keep mapped of processes that ended goes with
+                // them. Asleep until asked while it keeps none.
+                let mut readers = Readers::default();
+                while !stop.stopped() {
+                    let job = if readers.held() {
+                        looks_rx.recv_timeout(LOOKS_REST)
+                    } else {
+                        looks_rx.recv().map_err(Into::into)
+                    };
+                    let (look, pending) = match job {
+                        Ok(Job::Do(look, pending)) => (look, pending),
+                        Ok(Job::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            readers = Readers::default();
+                            continue;
+                        }
+                    };
+                    let (key, text) = match look {
+                        Look::Picture => {
+                            let reader = readers.picture.get_or_insert_with(|| crom::picture::Reader::new(&s.domain));
+                            let Ok(picture) = reader.take(&s.host) else { continue };
+                            (picture_key(s.domain.id(), &s.session_id), picture.encode())
+                        }
+                        Look::Usage => {
+                            let reader =
+                                readers.usage.get_or_insert_with(|| crom::system::usage::Reader::new(&s.domain));
+                            let (mut reading, _) = reader.read();
+                            reading.machine = s.host.clone();
+                            (usage_key(s.domain.id(), &s.session_id), crom::system::usage::encode(&reading))
+                        }
+                    };
+                    let _ = pending.reply(&key, text.as_bytes(), None);
+                }
+            }),
+        )?);
+
+        let s = shared.clone();
+        threads.push(worker(
             "cromd-traces",
             Box::new(move |stop| {
                 while !stop.stopped() {
@@ -731,6 +787,7 @@ impl Rewire {
             threads,
             stop_rewire,
             stop_trace,
+            stop_looks,
             mailbox,
             _ports: ports,
             _picture: picture,
@@ -749,6 +806,7 @@ impl Drop for Rewire {
         // Each woken at once, not at a next look.
         let _ = self.stop_rewire.send(Job::Stop);
         let _ = self.stop_trace.send(Job::Stop);
+        let _ = self.stop_looks.send(Job::Stop);
         self.mailbox.wake();
         // Each stopped (a trace being followed ends at once) and joined.
         for worker in &self.threads {

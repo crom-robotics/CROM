@@ -221,18 +221,22 @@ pub struct Watch {
     used: Vec<usage::Reading>,
     // What reads this machine for `usage`, made at its first look.
     reader: Option<usage::Reader>,
+    // What reads the picture of this machine, look after look (D-158).
+    pictures: crate::picture::Reader,
 }
 
 impl Watch {
     /// Takes the first picture of `domain`.
     pub fn new(domain: &Domain) -> Result<Watch, String> {
-        Ok(Watch { domain: domain.clone(), before: View::take_all(domain)?, used: Vec::new(), reader: None })
+        let mut pictures = crate::picture::Reader::new(domain);
+        let before = View::read_all(domain, &mut pictures)?;
+        Ok(Watch { domain: domain.clone(), before, used: Vec::new(), reader: None, pictures })
     }
 
     /// What changed since the last look (or since [`Watch::new`]), as `crom top --json`
     /// says it; the picture taken now is the one the next look compares with.
     pub fn look(&mut self) -> Result<String, String> {
-        let now = View::take_all(&self.domain)?;
+        let now = View::read_all(&self.domain, &mut self.pictures)?;
         let said = monitor::top_json(Some(&self.before), &now);
         self.before = now;
         Ok(said)
@@ -241,7 +245,7 @@ impl Watch {
     /// The map since the last look, as `crom graph --json` says it: with the rates between
     /// the two (D-149); `all` keeps the topics and services every node has.
     pub fn graph(&mut self, all: bool) -> Result<String, String> {
-        let now = View::take_all(&self.domain)?;
+        let now = View::read_all(&self.domain, &mut self.pictures)?;
         let said = shape::say(&shape::GRAPH, &answers::graph(Some(&self.before), &now, all));
         self.before = now;
         Ok(said)

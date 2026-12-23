@@ -111,7 +111,12 @@ pub fn origin(e: &GraphEntry) -> String {
 impl View {
     /// Reads the state of the domain.
     pub fn take(domain: &Domain) -> Result<Self, String> {
-        let p = crate::picture::Picture::take(domain, "local")?;
+        View::read(domain, &mut crate::picture::Reader::new(domain))
+    }
+
+    /// The same, with the reader of a watch that looks again and again (D-158).
+    pub fn read(domain: &Domain, reader: &mut crate::picture::Reader) -> Result<Self, String> {
+        let p = reader.take("local")?;
         let base = domain.shm_dir();
         // A snapshot whose daemon is gone describes the past.
         let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| crom_shm::pid_runs(g.daemon_pid));
@@ -148,7 +153,12 @@ impl View {
     /// This machine and, if a daemon serves the domain, every other machine of it as its
     /// daemon tells (D-95): asked now, only for the commands that show them.
     pub fn take_all(domain: &Domain) -> Result<Self, String> {
-        let mut view = View::take(domain)?;
+        View::read_all(domain, &mut crate::picture::Reader::new(domain))
+    }
+
+    /// The same, with the reader of a watch (D-158).
+    pub fn read_all(domain: &Domain, reader: &mut crate::picture::Reader) -> Result<Self, String> {
+        let mut view = View::read(domain, reader)?;
         if view.outside.is_some() {
             view.set_machines(crate::remote::pictures(domain));
         }

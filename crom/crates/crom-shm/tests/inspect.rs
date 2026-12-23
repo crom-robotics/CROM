@@ -20,7 +20,7 @@ mod common;
 use std::time::Duration;
 
 use common::{TestDir, HASH};
-use crom_shm::{inspect, monotonic_now_ns, Error, Reader, Writer, WriterConfig};
+use crom_shm::{inspect, monotonic_now_ns, Error, Reader, Slots, Watcher, Writer, WriterConfig};
 
 const SLOT: &str = "/inspected";
 
@@ -201,4 +201,100 @@ fn inspecting_while_the_writer_publishes_gives_consistent_figures() {
         let known = observer.join().unwrap();
         assert!(known > 0, "none of 3000 looks was consistent");
     });
+}
+
+// A follower (D-158) says, look after look, what inspect says now.
+fn same_as_inspect(dir: &TestDir, slots: &mut Slots, names: &[&str]) {
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let followed = slots.look(&names);
+    for (name, followed) in names.iter().zip(followed) {
+        match (followed, inspect(dir.path(), name)) {
+            (Ok(f), Ok(i)) => assert_eq!(f, i, "{name}"),
+            (Err(f), Err(i)) => assert_eq!(f.to_string(), i.to_string(), "{name}"),
+            (f, i) => panic!("{name}: followed {f:?}, inspected {i:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_follower_says_what_inspect_says_as_the_slot_changes() {
+    let dir = TestDir::new("follow-changes");
+    let mut slots = Slots::new(dir.path());
+    let mut writer = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(64, 4)).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    writer.set(b"one", 1).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    // Readers come, read and go; a watcher is counted apart.
+    let mut a = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+    let b = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+    let watcher = Watcher::open(dir.path(), SLOT).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    assert_eq!(a.get().unwrap().seq(), 1);
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    drop(b);
+    writer.set(b"two", 2).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    // A reader that takes the place another left is its own.
+    let c = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+    let info = slots.look(&[SLOT.to_string()]).remove(0).unwrap();
+    assert_eq!((info.readers.len(), info.watchers, info.seq), (2, 1, 2));
+    assert_eq!(info.readers.iter().map(|r| r.read_seq).collect::<Vec<_>>(), [1, 0], "{info:?}");
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    drop((a, c, watcher));
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+}
+
+#[test]
+fn a_follower_answers_each_name_in_order_and_lets_go_those_not_asked() {
+    let dir = TestDir::new("follow-names");
+    let mut slots = Slots::new(dir.path());
+    let _one = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(64, 1)).unwrap();
+    let _two = Writer::create(dir.path(), "/second", &HASH, WriterConfig::new(64, 1)).unwrap();
+    let names: Vec<String> = [SLOT, "/nobody", "", "/second"].iter().map(|n| n.to_string()).collect();
+    let said = slots.look(&names);
+    assert_eq!(said.len(), 4);
+    assert!(said[0].is_ok() && said[3].is_ok());
+    assert!(matches!(said[1], Err(Error::NotFound)) && matches!(said[2], Err(Error::InvalidName)), "{said:?}");
+    assert!(format!("{slots:?}").contains("kept: 2"), "{slots:?}");
+    // Only the second asked now: the first is let go.
+    same_as_inspect(&dir, &mut slots, &["/second"]);
+    assert!(format!("{slots:?}").contains("kept: 1"), "{slots:?}");
+    assert!(slots.look(&[]).is_empty());
+    assert!(format!("{slots:?}").contains("kept: 0"), "{slots:?}");
+}
+
+#[test]
+fn a_follower_lets_go_a_closed_slot_and_finds_the_next_one_of_its_name() {
+    let dir = TestDir::new("follow-reborn");
+    let mut slots = Slots::new(dir.path());
+    let mut writer = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(64, 2)).unwrap();
+    writer.set(b"old", 7).unwrap();
+    let _reader = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    drop(writer);
+    // Closed: gone from the directory, as for inspect, and not kept.
+    assert!(matches!(slots.look(&[SLOT.to_string()]).remove(0), Err(Error::NotFound)));
+    assert!(format!("{slots:?}").contains("kept: 0"), "{slots:?}");
+    // Another writer of the name: its own slot, not the old one.
+    let mut writer = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(32, 1)).unwrap();
+    let info = slots.look(&[SLOT.to_string()]).remove(0).unwrap();
+    assert_eq!((info.seq, info.n_buffers, info.readers.len()), (0, writer.n_buffers(), 0));
+    writer.set(b"new", 8).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    // And one closed while kept, with no look in between, is not shown as open.
+    drop(writer);
+    let _again = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(16, 3)).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+}
+
+#[test]
+fn a_follower_of_what_is_not_a_slot_says_why_as_inspect_does() {
+    let dir = TestDir::new("follow-garbage");
+    let mut slots = Slots::new(dir.path());
+    let path = dir.path().join("%2Finspected.data");
+    std::fs::write(&path, b"short").unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    std::fs::write(&path, vec![0u8; 4096]).unwrap();
+    same_as_inspect(&dir, &mut slots, &[SLOT]);
+    std::fs::remove_file(&path).unwrap();
 }

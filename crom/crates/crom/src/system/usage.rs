@@ -133,8 +133,8 @@ pub struct Reader {
     domain: crate::Domain,
     root: PathBuf,
     pages: crom_shm::StatusPages,
-    // The components of each process, from the control files, with when they were listed.
-    controls: (Option<std::time::SystemTime>, Vec<(u32, String)>),
+    // The components of each process, from the control files, listed when they change.
+    controls: (crom_shm::files::DirChanges, Vec<(u32, String)>),
     // The shared memory of the domain, with when it was counted.
     shm: Option<(u64, Option<u64>)>,
     // The name of this machine, read once.
@@ -153,7 +153,7 @@ impl Reader {
             domain: domain.clone(),
             root: root.to_path_buf(),
             pages: crom_shm::StatusPages::new(&domain.status_dir()),
-            controls: (None, Vec::new()),
+            controls: (crom_shm::files::DirChanges::new(), Vec::new()),
             shm: None,
             machine: crate::remote::machine_label(None),
         }
@@ -163,12 +163,8 @@ impl Reader {
     /// domain, and the daemon's snapshot with it.
     pub fn read(&mut self) -> (Reading, Option<crom_core::graph::GraphSnapshot>) {
         let control_dir = self.domain.control_dir();
-        let changed = std::fs::metadata(&control_dir).and_then(|m| m.modified()).ok();
-        // As for the status pages: a directory changed within a second is listed again.
-        let recent = changed.is_some_and(|t| t.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1)));
-        if changed.is_none() || changed != self.controls.0 || recent {
-            let found = crom_shm::control::controls(&control_dir).into_iter().map(|c| (c.pid, c.node)).collect();
-            self.controls = (changed, found);
+        if self.controls.0.changed(&control_dir) {
+            self.controls.1 = crom_shm::control::controls(&control_dir).into_iter().map(|c| (c.pid, c.node)).collect();
         }
         let mut processes: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
         for (pid, node) in &self.controls.1 {

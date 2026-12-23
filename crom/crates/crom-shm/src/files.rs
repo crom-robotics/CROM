@@ -191,6 +191,39 @@ fn writer_of(name: &str) -> Option<u32> {
     Some(pid)
 }
 
+/// Tells whether a directory changed since it was last asked (D-158): by its modification
+/// time, whose grain is the kernel's clock tick, so one changed within a second is said to
+/// have changed again (two changes in one tick leave the time as it was). One that cannot
+/// be looked at has changed.
+#[derive(Debug, Default, Clone)]
+pub struct DirChanges {
+    seen: Option<std::time::SystemTime>,
+    asked: bool,
+}
+
+impl DirChanges {
+    /// Nothing seen yet: the first question says it changed.
+    #[must_use]
+    pub fn new() -> Self {
+        DirChanges::default()
+    }
+
+    /// Whether `dir` changed since the last question.
+    pub fn changed(&mut self, dir: &Path) -> bool {
+        let now = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+        let changed = !self.asked || now.is_none() || now != self.seen || now.is_some_and(changed_within_a_second);
+        self.seen = now;
+        self.asked = true;
+        changed
+    }
+}
+
+/// Whether `time` is less than a second ago (or in the future).
+#[must_use]
+pub fn changed_within_a_second(time: std::time::SystemTime) -> bool {
+    time.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +234,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    // A directory as if it last changed `ago` back.
+    fn changed_ago(d: &Path, ago: std::time::Duration) {
+        let then = std::time::SystemTime::now() - ago;
+        std::fs::File::open(d).unwrap().set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn a_directory_changed_is_told_once_and_one_changed_within_a_second_every_time() {
+        let d = dir("dirchanges");
+        let mut changes = DirChanges::new();
+        changed_ago(&d, std::time::Duration::from_secs(10));
+        assert!(changes.changed(&d), "the first question: changed");
+        assert!(!changes.changed(&d), "nothing since");
+        assert!(!changes.changed(&d));
+        // A file comes: changed now, and said again while within the second.
+        std::fs::write(d.join("a"), b"").unwrap();
+        assert!(changes.changed(&d));
+        assert!(changes.changed(&d), "within a second: maybe a second change in the same tick");
+        changed_ago(&d, std::time::Duration::from_secs(5));
+        assert!(changes.changed(&d), "another time");
+        assert!(!changes.changed(&d));
+        // One that cannot be looked at has always changed.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(changes.changed(&d) && changes.changed(&d));
+        assert!(changed_within_a_second(std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
+        assert!(!changed_within_a_second(std::time::SystemTime::now() - std::time::Duration::from_secs(2)));
     }
 
     fn leftovers(d: &Path) -> Vec<String> {

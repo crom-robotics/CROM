@@ -680,13 +680,9 @@ fn info_of(map: &Map, alive: &mut dyn FnMut(u32, u64) -> bool) -> Option<StatusI
 
 // Whether a time of a file is less than a second ago (or in the future): the grain of the
 // times of a file system is the tick of the kernel, coarser than two changes.
-fn changed_within_a_second(time: std::time::SystemTime) -> bool {
-    time.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(1))
-}
-
 // Whether the file at `path` changed within a second; one that cannot be looked at did not.
 fn recently_changed(path: &Path) -> bool {
-    std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(changed_within_a_second)
+    std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(crate::files::changed_within_a_second)
 }
 
 /// The status pages of a directory, followed look after look (D-154): each page stays
@@ -695,8 +691,8 @@ fn recently_changed(path: &Path) -> bool {
 #[derive(Default)]
 pub struct StatusPages {
     dir: PathBuf,
-    // When the directory was last listed: its modification time.
-    listed: Option<std::time::SystemTime>,
+    // Whether the directory changed since it was last listed.
+    listed: crate::files::DirChanges,
     pages: Vec<(PathBuf, Map)>,
     // A page was not complete when listed: the next look lists again.
     pending: bool,
@@ -711,19 +707,19 @@ impl std::fmt::Debug for StatusPages {
 impl StatusPages {
     /// Follows the status pages of `dir`; nothing is read until the first look.
     pub fn new(dir: &Path) -> Self {
-        StatusPages { dir: dir.to_path_buf(), listed: None, pages: Vec::new(), pending: false }
+        StatusPages {
+            dir: dir.to_path_buf(),
+            listed: crate::files::DirChanges::new(),
+            pages: Vec::new(),
+            pending: false,
+        }
     }
 
     /// What every page says now, in the order they were made, as [`scan_status`] gives them.
     pub fn look(&mut self) -> Vec<StatusInfo> {
-        let changed = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
-        // The time of a directory has the coarse grain of the kernel's clock: two changes in
-        // one tick leave it as it was. Changed within a second, it is listed again anyway.
-        let recent = changed.is_some_and(changed_within_a_second);
         // A page that was not complete when listed is looked for again.
-        if changed.is_none() || changed != self.listed || self.pending || recent {
+        if self.listed.changed(&self.dir) || self.pending {
             self.list();
-            self.listed = changed;
         }
         // Each process is looked for once per look, however many pages it has.
         let mut known: std::collections::BTreeMap<(u32, u64), bool> = std::collections::BTreeMap::new();

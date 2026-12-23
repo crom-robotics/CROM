@@ -242,3 +242,48 @@ fn every_part_of_a_picture_has_a_name_of_crom() {
     assert!(!slots.is_empty() && !readers.is_empty(), "{picture:?}");
     let _states: Vec<&CycleStatus> = cycles.iter().map(|c| &c.status).collect();
 }
+
+// A reader (D-158) says, look after look, what a picture taken now says.
+fn same_as_now(t: &TestDomain, reader: &mut crom::picture::Reader) -> Picture {
+    let mut followed = reader.take("robot").unwrap();
+    let now = Picture::take(&t.domain(), "robot").unwrap();
+    followed.mono_ns = now.mono_ns;
+    assert_eq!(followed, now);
+    followed
+}
+
+#[test]
+fn a_reader_follows_the_machine_as_components_come_and_go() {
+    let t = TestDomain::new("reader");
+    let mut reader = crom::picture::Reader::new(&t.domain());
+    assert!(same_as_now(&t, &mut reader).records.is_empty(), "nothing yet, no directory");
+    let mut a = Component::builder("talker").domain(t.domain()).interfaces(interfaces()).build().unwrap();
+    let mut out = a.connect_out_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    out.set(&text("one")).unwrap();
+    let seen = same_as_now(&t, &mut reader);
+    assert_eq!((seen.records.len(), seen.slots.len(), seen.slots[0].info.seq), (1, 1, 1));
+    // A listener comes, reads; the figures move with no new file.
+    let mut b = Component::builder("listener").domain(t.domain()).interfaces(interfaces()).build().unwrap();
+    let mut input = b.connect_in_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    out.set(&text("two")).unwrap();
+    assert!(input.updated().unwrap());
+    let seen = same_as_now(&t, &mut reader);
+    assert_eq!((seen.records.len(), seen.slots[0].info.seq, seen.slots[0].info.readers.len()), (2, 2, 1));
+    for n in 3..6 {
+        out.set(&text("more")).unwrap();
+        assert_eq!(same_as_now(&t, &mut reader).slots[0].info.seq, n);
+    }
+    // What does not read as a record is left out, as before.
+    std::fs::write(t.domain().endpoints_dir().join("broken.ep"), "not a record").unwrap();
+    assert_eq!(same_as_now(&t, &mut reader).records.len(), 2);
+    // The listener goes: its record and its place among the readers with it.
+    drop(input);
+    drop(b);
+    let seen = same_as_now(&t, &mut reader);
+    assert_eq!((seen.records.len(), seen.slots[0].info.readers.len()), (1, 0));
+    // The talker goes: nothing is left but the broken file.
+    drop(out);
+    drop(a);
+    let seen = same_as_now(&t, &mut reader);
+    assert!(seen.records.is_empty() && seen.slots.is_empty(), "{seen:?}");
+}

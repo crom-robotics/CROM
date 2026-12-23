@@ -9977,7 +9977,7 @@ walk stats every file, 25 ms there). Measured there, steady (the difference of t
 13, 6.9 and then **5.5 ms of CPU a look**, 0.55 % of a core at one look a second, by `crom
 usage` on the robot itself; a daemon that answers another machine does a part of that (the
 reading and its text). Found on the way: `crom ps`, `crom top`, `crom graph` and the live views
-of Crom Manager still take the whole picture each look (about 100 ms there). U2 done: each daemon answers `@crom/<domain>/usage/<session>` with the reading of its
+of Crom Manager still take the whole picture each look (about 100 ms there): D-158, 19.19. U2 done: each daemon answers `@crom/<domain>/usage/<session>` with the reading of its
 machine, taken when asked (`usage::encode`, a line per thing, the cycles as `Picture` writes
 them, now with their processor); the mailbox request `usage` gathers them as `pictures` does
 (one function, `gather`, for both) with the machines that did not answer as `silent`;
@@ -9993,6 +9993,72 @@ The figures of a step are the average, the 99th percentile and the largest (what
 gives), and of lateness the largest: the median of the design is not in the traces' figures. A
 reference far above what is drawn (a deadline of 100 ms over steps of 20 µs) is not drawn: it
 would flatten the line; the card says it.
+
+### 19.19 The picture of a machine, look after look (D-158)
+
+**What.** Whatever looks at a machine again and again (a watch of Crom Manager, `crom top`,
+the live `crom graph`, a daemon that answers the tools of another machine) keeps a
+`crom::picture::Reader` and asks it for each picture, instead of taking each one from
+nothing. A picture said by the reader is the one `Picture::take` would say at that instant;
+`Picture::take` is a reader used once.
+
+**Why.** A picture opened, mapped and closed every slot, the registry and the hazard segment
+of each of its readers, read the start time of each reader's process from `/proc` once per
+slot, and read and parsed every record file, at every look. Measured on the laptop with 80
+components (720 records, 240 slots): 3.9 ms a look, 60 % in the slots and 30 % in the
+records; on the Raspberry Pi of D-154, about 100 ms. Crom Manager looks every second, and
+each daemon of the domain takes its own picture for it: a tenth of a core of the robot spent
+on being looked at.
+
+**How it works.**
+- Records: a record file is written whole once, under a name of its own, and never changed
+  (`EndpointFile::publish`); so the reader parses each file once, and lists the directory
+  again only when it changed.
+- The writers of every topic: the directory of the slots is listed again only when it changed.
+- Slots: `crom_shm::Slots` keeps each slot mapped while its writer runs and keeps it open,
+  with its registry and the hazard segment of each reader (kept while the entry of the
+  registry has the same word: another reader in the same place is opened again). A look reads
+  them and asks after each process once (pid and start time), however many slots name it. A
+  slot closed or left by its writer is let go and opened again by name: another may have it.
+  `inspect` is the same code used once, so the two cannot say different things.
+- Status pages: `crom_shm::StatusPages` (D-154), as before.
+- "Changed" is told by `crom_shm::files::DirChanges`: by the modification time of the
+  directory, whose grain is the tick of the kernel's clock, so one changed within a second
+  is said to have changed again. The status pages and the control files of `usage::Reader`
+  use it too: one rule, written once.
+- A reader keeps mapped only what the processes of the machine still keep, but what a
+  process leaves after the last look stays mapped until the next one, and memory sealed with
+  its process (D-113) is freed only when nobody maps it. So a reader is held only while
+  somebody looks: a watch is closed when its last page leaves (D-149); a daemon answers
+  pictures and usage on a thread of its own (no longer on Zenoh's), which lets both readers go
+  after `LOOKS_REST` (10 s) without a question and then sleeps until the next one.
+
+**Measured.** On the laptop, 80 components: 3.9 to 0.32 ms a look (30 components: 1.46 to
+0.11 ms); what is left is the copying of the records into the picture. On the Raspberry Pi:
+pending (the robot was off).
+
+**Rejected.**
+- A daemon that keeps the picture always up to date: it would work while nobody looks.
+- A timer that lets the readers go: the thread waits for the next question with the rest as
+  its limit, and only while it holds a reader.
+- Reading slots without a mapping (`pread` of the header): the newest buffer's header is
+  checked against `latest` with atomic loads, which a copy cannot do.
+
+**Rules.**
+- A picture by a reader is the picture taken now: any difference is a bug of the reader.
+- A reader is held only while somebody looks.
+- Nothing kept is trusted without the check of each look: the writer runs and keeps the
+  slot open, the entry of each reader has the word it had.
+
+**Tests.** `crom_shm::Slots` against `inspect` look after look: a slot that fills, readers
+that come, read and go, a watcher, another reader in the place of one that left, a slot
+closed and another of the same name, names that are no slot or not valid, those not asked
+let go, a writer killed with its memory sealed and with files. `DirChanges`: told once,
+every time within a second, always for a directory that cannot be looked at.
+`picture::Reader` against `Picture::take` as components come, publish, read and go, with a
+file that is no record.
+
+**Status.** Done for 1.0.
 
 ## 20. Deployment
 
@@ -12739,3 +12805,4 @@ When you add a decision, add its row.
 | D-154 | 19.18 Usage: what the system costs, live, on every machine | 19.15, 19.12 |
 | D-156 | 8.23 Triggers by data: a stage runs as soon as new data comes | 8.21, 8.10 |
 | D-157 | 15.15 Components written as classes | 3.2, 8.11, 9.3, 15.14 |
+| D-158 | 19.19 The picture of a machine, look after look | 19.18, 18.5, 19.15 |

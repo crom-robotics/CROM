@@ -943,7 +943,7 @@ let used = costs.usage()?;                                                    //
 ```
 
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names
-everything in it.
+everything in it. A tool that looks again and again keeps a `crom::picture::Reader` and asks it with `take(host)` (or `View::read(&domain, &mut reader)`): the same picture `Picture::take` gives, without opening every slot and reading every record at each look (D-158); a `crom::system::Watch` keeps one.
 
 A tool that looks without being a component calls `crom::system::answer(&domain, ...)` with `crom::Domain::from_env()`; `crom::testing` gives its tests a domain of their own (see [Extending crom](extending.md)).
 
