@@ -191,3 +191,26 @@ fn the_map_is_the_one_the_terminal_draws() {
     assert!(chatter.rate > 0.0);
     assert!(Health::Bad > Health::Warn && Health::Warn > Health::Outside && Health::Idle > Health::Ok, "worst last");
 }
+
+#[test]
+fn a_component_restarted_under_its_name_drops_what_its_dead_run_left() {
+    let s = System::new();
+    let mut now = View::take_all(&s.t.domain()).unwrap();
+    // The listener's earlier run, dead, left it reading /old.
+    let mut left = now.records.iter().find(|r| r.node == "listener").unwrap().clone();
+    left.pid = u32::MAX;
+    left.topic = "/old".to_string();
+    now.records.push(left.clone());
+    let map = model(None, &now, false);
+    assert!(map.links.iter().all(|l| l.name != "/old"), "the dead run's link is not drawn");
+    let listener = map.boxes.iter().find(|b| b.id == "/listener").unwrap();
+    assert_eq!(listener.health, Health::Ok);
+    assert!(!listener.detail[0].contains(&u32::MAX.to_string()), "{:?}", listener.detail);
+
+    // All of a component dead: still drawn, as dead.
+    left.node = "ghost".to_string();
+    now.records.push(left);
+    let map = model(None, &now, false);
+    assert_eq!(map.boxes.iter().find(|b| b.id == "/ghost").unwrap().health, Health::Bad);
+    assert!(map.links.iter().any(|l| l.name == "/old" && l.to == "/ghost"));
+}

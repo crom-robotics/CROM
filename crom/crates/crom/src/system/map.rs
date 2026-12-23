@@ -21,6 +21,7 @@ use crate::picture::Direction;
 use crate::system::monitor::{self, is_gateway, CycleRow, LocalSlot, View, NOBODY};
 use crate::system::GraphKind;
 use crate::system::{REPLY_SUFFIX, REQUEST_SUFFIX};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How something is doing, from best to worst; `Outside` is what the machine cannot judge.
@@ -159,8 +160,33 @@ fn human_rate(hz: f64) -> String {
     }
 }
 
+// A component restarted under the same name: what its dead processes left (records,
+// services, cycles) is the earlier run, not part of the map; one all dead stays, as dead.
+fn without_leftovers(view: &View) -> Cow<'_, View> {
+    let mut alive: BTreeMap<String, bool> = BTreeMap::new();
+    for r in view.records.iter().chain(&view.services) {
+        *alive.entry(monitor::fqn(r)).or_default() |= view.is_alive(r.pid);
+    }
+    for c in &view.cycles {
+        *alive.entry(component_of(&c.name).to_string()).or_default() |= view.is_alive(c.pid);
+    }
+    let left = |name: &str, pid: u32| alive.get(name) == Some(&true) && !view.is_alive(pid);
+    let leftover = |r: &crate::picture::EndpointRecord| left(&monitor::fqn(r), r.pid);
+    let any = view.records.iter().chain(&view.services).any(leftover)
+        || view.cycles.iter().any(|c| left(component_of(&c.name), c.pid));
+    if !any {
+        return Cow::Borrowed(view);
+    }
+    let mut kept = view.clone();
+    kept.records.retain(|r| !leftover(r));
+    kept.services.retain(|r| !leftover(r));
+    kept.cycles.retain(|c| !left(component_of(&c.name), c.pid));
+    Cow::Owned(kept)
+}
+
 /// The map of `now`; with `before`, how much flows between the two.
 pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
+    let now = &*without_leftovers(now);
     let mut boxes: BTreeMap<String, NodeBox> = BTreeMap::new();
 
     // Components of this machine: one box each, whatever cycles it has.

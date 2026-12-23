@@ -207,6 +207,9 @@ each connection, and the colour of each saying how it is doing.
 - **Colours.** Green, fine; yellow, to look at (cycles held, late, not active, old data);
   red, wrong (dead, stalled, types that do not agree, a client nobody serves); grey, quiet
   (nothing flows, or a goal nobody has sent yet); cyan, outside: seen, not measured.
+- **Restarts.** A component started again under the same name is one box: what its dead
+  run left (old topics, a remap undone by the restart) is not drawn. A component with no
+  live process stays, red, until it is cleaned up.
 - **What moves.** `*` runs along a topic while data flows, faster the higher the rate.
   `?` and `!` go and come on a service, `>` and `<` on an action.
 
