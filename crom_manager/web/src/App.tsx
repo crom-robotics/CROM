@@ -81,7 +81,7 @@ export function App() {
           </p>
         )}
         {view === 'overview' && <Overview live={shown} connection={live.connection} />}
-        {view === 'graph' && <Graph sample={shown.graph} theme={theme} />}
+        {view === 'graph' && <Graph sample={shown.graph} theme={theme} ps={shown.ps} top={topOf(shown.top)} />}
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
       </main>

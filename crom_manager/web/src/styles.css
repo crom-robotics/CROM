@@ -332,6 +332,8 @@ a.figure:focus-visible {
 /* Filters and tables. */
 .filters {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.75rem;
 }
@@ -574,6 +576,12 @@ button.link:focus-visible {
 .react-flow__edge.link.action .react-flow__edge-path {
   stroke-width: 3;
   stroke-dasharray: 2 3;
+}
+
+.react-flow__edge.link.proposal .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: 8 5;
 }
 
 .react-flow__edge.selected .react-flow__edge-path {

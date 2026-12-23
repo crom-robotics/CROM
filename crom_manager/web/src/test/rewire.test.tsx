@@ -223,6 +223,24 @@ describe('Ports', () => {
     ]);
   });
 
+  it('a new look of ps, every second, leaves the change being prepared as it was', async () => {
+    const server = new FakeServer([CONTROLLER]);
+    server.install();
+    const { rerender } = render(<Ports node={HERE} top={SEEN} />);
+    const scan = (await screen.findByText('/scan', { exact: false })).closest('li') as HTMLElement;
+    fireEvent.click(within(scan).getByRole('button', { name: 'Point elsewhere' }));
+    fireEvent.change(screen.getByPlaceholderText('a topic of the same type'), { target: { value: '/scan_rear' } });
+    const asked = server.asked.length;
+    // The same component in a new look: a new object, the same name, place and pid.
+    rerender(<Ports node={{ ...HERE, retries: 3 }} top={{ ...SEEN }} />);
+    rerender(<Ports node={node('/controller', { pid: 1000 })} top={SEEN} />);
+    expect((screen.getByPlaceholderText('a topic of the same type') as HTMLInputElement).value).toBe('/scan_rear');
+    expect(server.asked.length).toBe(asked); // its ports not asked again
+    // Another component: what was prepared for the first one goes.
+    rerender(<Ports node={node('/controller', { pid: 2 })} top={SEEN} />);
+    await waitFor(() => expect(screen.queryByPlaceholderText('a topic of the same type')).toBeNull());
+  });
+
   it('a component with no ports says so', async () => {
     new FakeServer([{ ...CONTROLLER, ports: [] }]).install();
     render(<Ports node={HERE} top={SEEN} />);

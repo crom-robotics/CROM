@@ -17,17 +17,21 @@
 
 import '@xyflow/react/dist/style.css';
 import { Background, Controls, MiniMap, ReactFlow, ReactFlowProvider } from '@xyflow/react';
-import type { Edge, Node } from '@xyflow/react';
-import { useMemo, useState } from 'react';
-import type { MapBox, MapLink, Sample } from '../live';
+import type { Connection, Edge, Node } from '@xyflow/react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { MapBox, MapLink, RemoteComponent, Sample, TopAnswer } from '../live';
 import { Source } from '../parts';
-import { graphOf } from '../system';
+import { RemapFlow } from '../RemapFlow';
+import { fetchPorts, Refused } from '../rewire';
+import { graphOf, psOf } from '../system';
 import type { Theme } from '../theme';
 import { hz } from '../units';
 import { componentsLink } from '../view';
 import { BoxNode, HEALTH, KIND } from './BoxNode';
 import type { BoxData, LinkData, Position } from './model';
 import { layout, linkId, structure, toFlow } from './model';
+import type { End, Proposal } from './rewire';
+import { plan } from './rewire';
 
 const NODE_TYPES = { box: BoxNode };
 
@@ -100,9 +104,77 @@ function Legend() {
   );
 }
 
-function Map({ sample, theme }: { sample: Sample | null; theme: Theme }) {
+/** What dragging a connection proposes, and the four steps to make it. */
+function Rewiring({ proposal, top, onClose, verifyMs }: { proposal: Proposal; top: TopAnswer | null; onClose: () => void; verifyMs?: number }) {
+  const { component, port, mover, onto } = proposal;
+  const reading = port.kind === 'in';
+  return (
+    <aside className="card inspector graph-inspector" aria-label="Rewire">
+      <div className="inspector-head">
+        <h2>Rewire {mover}</h2>
+        <button type="button" className="close" onClick={onClose} aria-label="Close the rewiring">
+          ×
+        </button>
+      </div>
+      <p>
+        {reading
+          ? `Its input ${port.declared} would read, instead of ${port.current}, a topic ${onto} writes.`
+          : `Its output ${port.declared} would write, instead of to ${port.current}, to a topic ${onto} reads.`}{' '}
+        <span className="small">Type {port.rosType}.</span>
+      </p>
+      <RemapFlow
+        key={`${mover} ${port.declared} ${onto}`}
+        component={component}
+        port={port}
+        top={top}
+        choices={proposal.choices}
+        target={proposal.choices[0]}
+        verifyMs={verifyMs}
+        onClose={onClose}
+      />
+    </aside>
+  );
+}
+
+function Map({ sample, theme, ps, top, verifyMs }: { sample: Sample | null; theme: Theme; ps: Sample | null; top: TopAnswer | null; verifyMs?: number }) {
   const g = graphOf(sample);
   const [text, setText] = useState('');
+  // Rewire mode: the ends of connections can be dragged; nothing changes until confirmed.
+  const [rewire, setRewire] = useState(false);
+  const [ports, setPorts] = useState<RemoteComponent[] | null>(null);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const loadPorts = useCallback(async () => {
+    try {
+      setPorts((await fetchPorts()).components);
+    } catch (e) {
+      setPorts(null);
+      setNotice(`The ports are not known: ${e instanceof Refused ? e.message : String(e)}`);
+    }
+  }, []);
+  useEffect(() => {
+    if (rewire) void loadPorts();
+    else {
+      setProposal(null);
+      setNotice(null);
+    }
+  }, [rewire, loadPorts]);
+  const dropped = (old: Edge<LinkData>, to: Connection) => {
+    const link = old.data?.link;
+    if (!g || !link || !ports) return;
+    // The writer end moved if the reader stayed; otherwise the reader end.
+    const end: End = to.target === old.target ? 'source' : 'target';
+    const onto = end === 'source' ? to.source : to.target;
+    const p = plan(g, ports, psOf(ps), top, link, end, onto);
+    if (p === null) return;
+    if ('why' in p) {
+      setNotice(p.why);
+      return;
+    }
+    setNotice(null);
+    setChosenId(null);
+    setProposal(p);
+  };
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [moved, setMoved] = useState<Record<string, Position>>({});
   const shape = g ? structure(g) : '';
@@ -113,7 +185,8 @@ function Map({ sample, theme }: { sample: Sample | null; theme: Theme }) {
     for (const [id, p] of Object.entries(moved)) if (all.has(id)) all.set(id, p);
     return all;
   }, [placed, moved]);
-  const flow = useMemo(() => (g ? toFlow(g, at, chosenId, text) : { nodes: [], edges: [] }), [g, at, chosenId, text]);
+  const shown = proposal ? { from: proposal.from, to: proposal.to } : null;
+  const flow = useMemo(() => (g ? toFlow(g, at, chosenId, text, rewire, shown) : { nodes: [], edges: [] }), [g, at, chosenId, text, rewire, shown?.from, shown?.to]);
   const chosen: Chosen = !g || chosenId === null
     ? null
     : (() => {
@@ -131,8 +204,22 @@ function Map({ sample, theme }: { sample: Sample | null; theme: Theme }) {
       </p>
       <div className="filters">
         <input type="search" placeholder="Look for a name" aria-label="Look for a name" value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="button" className={`pause${rewire ? ' on' : ''}`} aria-pressed={rewire} onClick={() => setRewire(!rewire)}>
+          Rewire
+        </button>
         <Legend />
       </div>
+      {rewire && (
+        <p className="paused" role="note">
+          Rewire: drag the start of a connection to another writer (the reader reads what it writes), or its end to another reader (the writer
+          writes where it reads). Nothing changes until CROM checks it and you confirm.
+        </p>
+      )}
+      {notice && (
+        <p className="warning" role="alert">
+          {notice}
+        </p>
+      )}
       {g === null ? (
         <p className="unknown">Not known yet.</p>
       ) : g.boxes.length === 0 ? (
@@ -148,6 +235,8 @@ function Map({ sample, theme }: { sample: Sample | null; theme: Theme }) {
               fitView
               minZoom={0.1}
               nodesConnectable={false}
+              edgesReconnectable={rewire}
+              onReconnect={dropped}
               elementsSelectable
               onNodeClick={(_, n) => setChosenId(n.id)}
               onEdgeClick={(_, e) => setChosenId(e.id)}
@@ -160,19 +249,43 @@ function Map({ sample, theme }: { sample: Sample | null; theme: Theme }) {
               <Controls showInteractive={false} />
             </ReactFlow>
           </div>
-          {chosen && <Inspector chosen={chosen} onClose={() => setChosenId(null)} />}
+          {proposal ? (
+            <Rewiring
+              proposal={proposal}
+              top={top}
+              verifyMs={verifyMs}
+              onClose={() => {
+                setProposal(null);
+                void loadPorts();
+              }}
+            />
+          ) : (
+            chosen && <Inspector chosen={chosen} onClose={() => setChosenId(null)} />
+          )}
         </div>
       )}
     </>
   );
 }
 
-export function Graph({ sample, theme }: { sample: Sample | null; theme: Theme }) {
+export function Graph({
+  sample,
+  theme,
+  ps = null,
+  top = null,
+  verifyMs,
+}: {
+  sample: Sample | null;
+  theme: Theme;
+  ps?: Sample | null;
+  top?: TopAnswer | null;
+  verifyMs?: number;
+}) {
   return (
     <section aria-labelledby="graph-title" className="graph-view">
       <h1 id="graph-title">Graph</h1>
       <ReactFlowProvider>
-        <Map sample={sample} theme={theme} />
+        <Map sample={sample} theme={theme} ps={ps} top={top} verifyMs={verifyMs} />
       </ReactFlowProvider>
     </section>
   );

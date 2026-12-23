@@ -20,6 +20,7 @@ import type { Edge, Node } from '@xyflow/react';
 import { MarkerType } from '@xyflow/react';
 import type { GraphAnswer, MapBox, MapLink } from '../live';
 import { hz } from '../units';
+import { reconnectable } from './rewire';
 
 export type Position = { x: number; y: number };
 
@@ -63,11 +64,16 @@ export function matchesText(text: string, ...names: string[]): boolean {
 export interface BoxData extends Record<string, unknown> {
   box: MapBox;
   dim: boolean;
+  /** In rewire mode its handles take the end of a connection dragged onto it. */
+  rewire?: boolean;
 }
 
 export interface LinkData extends Record<string, unknown> {
-  link: MapLink;
+  link: MapLink | null;
 }
+
+/** The id of the connection a drag proposes, drawn until the map shows it. */
+export const PROPOSAL = 'proposal';
 
 /** The label of a link: its name, and what flows when it is known. */
 export function linkLabel(l: MapLink): string {
@@ -77,16 +83,23 @@ export function linkLabel(l: MapLink): string {
 }
 
 /** The nodes and edges of React Flow for the map, at these positions. */
-export function toFlow(g: GraphAnswer, at: Map<string, Position>, selected: string | null, text: string): { nodes: Node<BoxData>[]; edges: Edge<LinkData>[] } {
+export function toFlow(
+  g: GraphAnswer,
+  at: Map<string, Position>,
+  selected: string | null,
+  text: string,
+  rewire = false,
+  proposal: { from: string; to: string } | null = null,
+): { nodes: Node<BoxData>[]; edges: Edge<LinkData>[] } {
   const ids = new Set(g.boxes.map((b) => b.id));
   const nodes = g.boxes.map((box) => ({
     id: box.id,
     type: 'box',
     position: at.get(box.id) ?? { x: 0, y: 0 },
-    data: { box, dim: !matchesText(text, ...box.lines) },
+    data: { box, dim: !matchesText(text, ...box.lines), rewire },
     selected: selected === box.id,
   }));
-  const edges = g.links
+  const edges: Edge<LinkData>[] = g.links
     .filter((l) => ids.has(l.from) && ids.has(l.to))
     .map((link) => ({
       id: linkId(link),
@@ -98,6 +111,23 @@ export function toFlow(g: GraphAnswer, at: Map<string, Position>, selected: stri
       markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
       data: { link },
       selected: selected === linkId(link),
+      reconnectable: rewire ? reconnectable(g, link) : false,
     }));
+  // What a drag proposes, until the map shows it made.
+  const made = proposal && g.links.some((l) => l.kind === 'topic' && l.from === proposal.from && l.to === proposal.to);
+  if (proposal && !made && ids.has(proposal.from) && ids.has(proposal.to)) {
+    edges.push({
+      id: PROPOSAL,
+      source: proposal.from,
+      target: proposal.to,
+      label: 'proposed',
+      animated: false,
+      className: 'link proposal',
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+      data: { link: null },
+      selected: false,
+      reconnectable: false,
+    });
+  }
   return { nodes, edges };
 }

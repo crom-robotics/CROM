@@ -38,13 +38,13 @@ export function BoxNode({ data }: NodeProps & { data: BoxData }) {
       // Set by React through the DOM's style object, which the CSP allows (no inline text).
       style={{ width: boxWidth(box), height: BOX_HEIGHT }}
     >
-      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <Handle type="target" position={Position.Left} isConnectable={Boolean(data.rewire)} />
       <div className="box-name">{box.lines[0]}</div>
       <div className="box-line">
         {KIND[box.kind] && <span className="box-kind">{KIND[box.kind]}</span>}
         {box.lines.slice(1).join(' ')}
       </div>
-      <Handle type="source" position={Position.Right} isConnectable={false} />
+      <Handle type="source" position={Position.Right} isConnectable={Boolean(data.rewire)} />
     </div>
   );
 }
