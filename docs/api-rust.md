@@ -598,6 +598,10 @@ run, declares the most a `with` holds it: what `crom check` counts as the blocki
 activities of more priority; a longer hold is counted (`hold_overruns` in `stats()`)
 and said by the cycle of the step. Keep inside only what needs it:
 copy out, or write in, the least. `costmap_guard` in `crom_examples` is a complete program.
+A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
+state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
+`nav_state_map`), also those made while it runs. The description says it once, with one
+`max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.

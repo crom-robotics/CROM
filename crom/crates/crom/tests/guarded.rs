@@ -380,3 +380,14 @@ fn a_cycle_late_for_waiting_says_for_what_and_for_whom_and_its_page_counts_it() 
     assert!(over[0].contains("map") && over[0].contains("the worst: 'grid' held 1"), "{}", over[0]);
     assert!(over[0].contains(" of 5ms; said at most every 10 s): crom check counts on it"), "{}", over[0]);
 }
+
+#[test]
+fn a_family_is_named_with_a_last_star_and_used_as_any_other() {
+    let states = Guarded::new("state*", 1u8, &[]).unwrap();
+    assert_eq!((states.name(), states.with(|v| *v).unwrap()), ("state*", 1));
+    for wrong in ["*", "st*ate", "state**", "*state", "state *", ""] {
+        assert!(matches!(Guarded::new(wrong, 1u8, &[]), Err(Error::Argument(_))), "{wrong:?}");
+    }
+    assert!(crom::describe::in_family("state_pose", "state*") && crom::describe::in_family("state*", "state*"));
+    assert!(!crom::describe::in_family("other", "state*") && !crom::describe::in_family("state", "state"));
+}

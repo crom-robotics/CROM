@@ -192,6 +192,10 @@ fn run_program(which: &str) {
             // And one nobody is declared for: anybody's, so of every cycle (a blackboard).
             let board = crom::Guarded::new("board", 0u8, &[]).unwrap();
             board.max_hold(std::time::Duration::from_micros(50)).unwrap();
+            // And a family (D-150): one of it, already made, is said with it.
+            let states = crom::Guarded::new("state*", 0u8, &[]).unwrap();
+            states.max_hold(std::time::Duration::from_micros(700)).unwrap();
+            let _pose = crom::Guarded::new("state_pose", 0u8, &[]).unwrap();
             crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
         }
         "slow_start" => {
@@ -402,10 +406,11 @@ fn activities_and_loops_say_what_is_their_own() {
     assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "on"]).is_none(), "{text}");
     // What they share: the activity by its cycle, the loop by each of its stages.
     // A guarded state nobody was declared for is shared by every cycle of the process.
-    assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["board", "grid"]);
-    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["board", "grid"]);
-    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "shares"]), ["board", "grid"]);
+    assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["board", "grid", "state*"]);
+    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["board", "grid", "state*"]);
+    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "shares"]), ["board", "grid", "state*"]);
     assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "holds", "board"]), "50us", "{text}");
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "holds", "state*"]), "700us", "{text}");
     // And the most each is held, where declared (D-139).
     assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "holds", "grid"]), "300us", "{text}");
     assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "holds", "grid"]), "300us", "{text}");

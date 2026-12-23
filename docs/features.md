@@ -821,6 +821,7 @@ crom check: 4 components in 5 processes (not described: camera)
   is a warning. The most each is held (`max_hold`, or `sections:` in the file) is the
   blocking of the response times; without it, the activities that wait for it are not
   guaranteed.
+  States made while a program runs are declared as a family (`nav_state*`, D-150).
 
 ```yaml
 external: [/image_raw]               # written outside the system (a ROS 2 driver)

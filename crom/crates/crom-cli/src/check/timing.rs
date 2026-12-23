@@ -209,7 +209,8 @@ pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
 /// nesting: once per guarded state that one of less priority uses and that it, or one of at
 /// least its priority, uses too (a holder raised above it blocks it as well), at most the
 /// longest section of each; and at most once per task of less priority. The smaller of the
-/// two sums, in its process (a guarded state is of one).
+/// two sums, in its process (a guarded state is of one). A family (`nav_state*`, D-150) is any
+/// number of states: only the second sum bounds it.
 fn blocking(tasks: &mut [Task]) {
     let snapshot: Vec<Task> = tasks.to_vec();
     for t in tasks.iter_mut() {
@@ -223,12 +224,14 @@ fn blocking(tasks: &mut [Task]) {
         };
         let mut by_lock: BTreeMap<&str, Duration> = BTreeMap::new();
         let mut by_task = Duration::ZERO;
+        let mut families = false;
         let mut unknown: Vec<String> = Vec::new();
         for j in &lower {
             let mut longest = Duration::ZERO;
             for (g, hold) in j.locks.iter().filter(|(g, _)| reaches(g)) {
                 match hold {
                     Some(h) => {
+                        families |= g.ends_with('*');
                         longest = longest.max(*h);
                         let e = by_lock.entry(g.as_str()).or_default();
                         *e = (*e).max(*h);
@@ -239,7 +242,7 @@ fn blocking(tasks: &mut [Task]) {
             }
             by_task += longest;
         }
-        t.blocking = by_task.min(by_lock.values().sum());
+        t.blocking = if families { by_task } else { by_task.min(by_lock.values().sum()) };
         t.blocking_unknown = unknown;
     }
 }

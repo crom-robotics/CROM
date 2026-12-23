@@ -207,9 +207,18 @@ impl<T> Guarded<T> {
     /// now: nothing is reserved inside `with`), and who uses it: the activities given, as
     /// [`crate::Activity::owner`] or [`crate::Loop::owner`] say them. Before they run, and
     /// after, any thread may use it (to prepare the state, to read what is left).
+    ///
+    /// A name that ends with `*` stands for a family (D-150): this state and every other of
+    /// its process whose name starts the same (`nav_state*`: `nav_state_pose`, `nav_state_map`),
+    /// however many are made while it runs. The description says the family once, and
+    /// `crom check` counts what waiting for any of them may take, with the most declared for
+    /// the family ([`Guarded::max_hold`]).
     pub fn new(name: &str, value: T, users: &[&Arc<Owner>]) -> Result<Self, Error> {
-        crom_core::names::validate_token(name)
-            .map_err(|_| Error::Argument(format!("'{name}' is not a name for a guarded state (letters, digits, _)")))?;
+        crom_core::names::validate_token(name.strip_suffix('*').unwrap_or(name)).map_err(|_| {
+            Error::Argument(format!(
+                "'{name}' is not a name for a guarded state (letters, digits, _; a last * for a family)"
+            ))
+        })?;
         described(name, users.iter().copied());
         Ok(Guarded {
             inner: Arc::new(Inner {

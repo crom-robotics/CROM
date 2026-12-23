@@ -315,6 +315,11 @@ pub(crate) fn guarded(name: &str, users: Vec<crate::activity::Described>) {
     touch(&mut r);
 }
 
+/// Whether the guarded state `name` is one of `family` (a name that ends with `*`).
+pub fn in_family(name: &str, family: &str) -> bool {
+    family.strip_suffix('*').is_some_and(|start| name.starts_with(start))
+}
+
 /// The most a guarded state is held, declared.
 pub(crate) fn guarded_hold(name: &str, most: Duration) {
     let mut r = registry();
@@ -501,6 +506,8 @@ fn text(r: &Registry) -> String {
             use crate::activity::Described;
             r.guarded
                 .iter()
+                // One of a family is said with it (D-150).
+                .filter(|(name, _)| !r.guarded.keys().any(|family| family != *name && in_family(name, family)))
                 .filter(|(_, users)| {
                     // Nobody declared: anybody's (a blackboard of the whole program), so every
                     // cycle of the process may wait for it.
@@ -547,10 +554,15 @@ fn text(r: &Registry) -> String {
             }
             let shared = shares(index, c);
             if !shared.is_empty() {
-                let _ = writeln!(out, "{indent}shares: [{}]", shared.join(", "));
+                // A family is quoted: its * would mean something else in YAML.
+                let said = |name: &String| match name.ends_with('*') {
+                    true => format!("\"{name}\""),
+                    false => name.clone(),
+                };
+                let _ = writeln!(out, "{indent}shares: [{}]", shared.iter().map(said).collect::<Vec<_>>().join(", "));
                 let holds: Vec<String> = shared
                     .iter()
-                    .filter_map(|name| r.holds.get(name).map(|d| format!("{name}: {}", duration_text(*d))))
+                    .filter_map(|name| r.holds.get(name).map(|d| format!("{}: {}", said(name), duration_text(*d))))
                     .collect();
                 if !holds.is_empty() {
                     let _ = writeln!(out, "{indent}holds: {{{}}}", holds.join(", "));

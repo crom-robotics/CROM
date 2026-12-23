@@ -642,6 +642,10 @@ most any `with` holds it: the blocking `crom check` counts for the activities of
 priority; a longer hold is counted (`hold_overruns` in `stats()`) and said by the
 cycle of the step. `stats()` gives what it measured; `crom ps` shows the same for each
 activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
+A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
+state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
+`nav_state_map`), also those made while it runs. The description says it once, with one
+`max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
 
 ## Actions
 

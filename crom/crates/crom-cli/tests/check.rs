@@ -1293,6 +1293,9 @@ fn a_guarded_state_shared_by_real_time_and_not_is_warned_of() {
     let said = guarded_warnings(&sharing(true, true, "100ms"));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("/base:control (deadline 10ms) and /base:map (deadline 100ms)"), "{}", said[0]);
+    // A family is read back as it is said, quoted (D-150).
+    let family = sharing(true, false, "200ms").replace("costmap", "\"state*\"");
+    assert!(guarded_warnings(&family)[0].starts_with("guarded state 'state*' is shared by"), "{family}");
     // What is not a list is said.
     let bad = sharing(true, false, "200ms").replace("shares: [costmap]", "shares: costmap");
     let e = read(&bad, "d.yaml").unwrap_err();

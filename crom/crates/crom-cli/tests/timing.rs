@@ -457,6 +457,36 @@ fn a_holder_raised_above_blocks_who_is_in_between_and_the_smaller_sum_counts() {
     assert!(notes(&s).contains("/h  C 1ms (budget), T 10ms, D 10ms, B 3ms: R 4ms"), "{}", notes(&s));
 }
 
+// A family is any number of states (D-150): once per task below, each its longest section,
+// and never once for all of them.
+// Verifies CK-72.
+#[test]
+fn a_family_of_guarded_states_blocks_once_per_task_below() {
+    let three = |g: &str| {
+        let mut s = setup(
+            &[
+                A("/h", 10, 10, Some(1), Some(0)),
+                A("/l1", 100, 100, Some(5), Some(0)),
+                A("/l2", 200, 200, Some(5), Some(0)),
+            ],
+            Some(1),
+        );
+        for who in ["/h", "/l1", "/l2"] {
+            sharing(&mut s, who, &[(g, Some(2))]);
+        }
+        notes(&s)
+    };
+    let (one, many) = (three("state"), three("state*"));
+    assert!(one.contains("/h  C 1ms (budget), T 10ms, D 10ms, B 2ms: R 3ms"), "{one}");
+    assert!(many.contains("/h  C 1ms (budget), T 10ms, D 10ms, B 4ms: R 5ms"), "{many}");
+    // Without its most, it is not known, as any other.
+    let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+    sharing(&mut s, "/h", &[("state*", None)]);
+    sharing(&mut s, "/l", &[("state*", None)]);
+    let w = texts(&check(&s), Level::Warning);
+    assert!(w.iter().any(|t| t.contains("'state*'") && t.contains("without a declared most held")), "{w:#?}");
+}
+
 // The most a state is held: the file above the code, and without either it is said.
 // Verifies CK-73.
 #[test]
