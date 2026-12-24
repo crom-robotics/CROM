@@ -720,6 +720,34 @@ private package Crom.C is
       Report_Count   : size_t) return int
      with Import, Convention => C, External_Name => "crom_run";
 
+   --  (1.10, D-161) Several components and every activity each one keeps.
+   function Run_Components
+     (Components      : System.Address;
+      Component_Count : size_t;
+      Activities      : System.Address;
+      Activity_Count  : size_t;
+      Loops           : System.Address;
+      Loop_Count      : size_t;
+      Reports         : System.Address;
+      Report_Count    : size_t) return int
+     with Import, Convention => C, External_Name => "crom_run_components";
+
+   function Component_Start_In (Component : System.Address; State : Integer_32) return int
+     with Import, Convention => C, External_Name => "crom_component_start_in";
+
+   function Component_On_Transition
+     (Component : System.Address; On_Transition : Transition_Fn; User : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_on_transition";
+
+   function Component_Trigger (Component : System.Address; Name : char_array; Trigger : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_trigger";
+
+   --  crom_run_flag_t.
+   Run_On_New_Data       : constant := 1;
+   Run_On_Request        : constant := 2;
+   Run_Without_Clock     : constant := 4;
+   Run_In_Calling_Thread : constant := 8;
+
    function Ns_Add (A, B : Integer_64) return Integer_64
      with Import, Convention => C, External_Name => "crom_ns_add";
 

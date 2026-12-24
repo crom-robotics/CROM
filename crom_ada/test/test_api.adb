@@ -24,6 +24,7 @@ with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
+with Ada.Task_Identification;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Crom.Activities;
@@ -1643,12 +1644,8 @@ procedure Test_Api is
       Control.Create ("control", Every (0.001));
       Control.Add (Worker, To_Steer, Steering'Access);
       Check (Control.Length = 1, "one component in the sequence");
-      Check
-        (Crom.Activities.Report_Count ((1 => Plan'Unchecked_Access), (1 => Control'Unchecked_Access)) = 3,
-         "three reports: the activity, the sequence and its component");
-      Crom.Activities.Run
-        (System, (1 => Plan'Unchecked_Access), (1 => Control'Unchecked_Access), Reports,
-         On_Transition => Said'Access);
+      Crom.Set_On_Transition (System, Said'Access);
+      Crom.Activities.Run (System, (1 => Control'Unchecked_Access), Reports);
       Check (Reports (1).Reason = Crom.By_Step, "the activity stopped itself");
       Check (Reports (2).Reason = Crom.By_Together, "the sequence ended with it");
       Check (Reports (3).Steps = Interfaces.Unsigned_64 (Steering.Controlled), "its component's steps");
@@ -1688,15 +1685,16 @@ procedure Test_Api is
       Ada.Environment_Variables.Set ("CROM_AUTOSTART", "0");
       Check (Crom.Nanoseconds (Crom.Now) > 0, "the clock of the domain without a component");
       Tick.Create ("tick", Every (0.002), None, Counter'Access);
-      Crom.Activities.Run ((1 => Tick'Unchecked_Access), Reports);
+      Crom.Activities.Run (Crom.Activities.Activity_List'(1 => Tick'Unchecked_Access), Reports);
       Check (Reports (1).Reason = Crom.By_Step, "the activity stopped itself");
       Check (Reports (1).Steps = 5 and then Counter.Ticks = 5, "five steps");
-      --  An activity of the process does not run with a component.
+      --  A component with nothing to run is not a run of the process: and a run of no
+      --  component at all is refused.
       Create (Node, Dir, "node");
       Loose.Create ("loose", Every (0.002), None, Counter'Access);
       begin
-         Crom.Activities.Run (Node, (1 => Loose'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
-         Check (False, "an activity of the process ran with a component");
+         Crom.Activities.Run (Crom.Activities.Component_List'(1 .. 0 => null), Crom.Activities.No_Sequences, Reports);
+         Check (False, "a run of no component ran");
       exception
          when Crom.Argument_Error =>
             null;
@@ -2243,14 +2241,13 @@ procedure Test_Api is
       Owner.Create (Robot, "owner", Every (0.001), Ports, Mine'Access);
       Other.Create (Robot, "other", Every (0.002), None, Theirs'Access);
       Refused := 0;
-      Crom.Activities.Run
-        (Robot, (Owner'Unchecked_Access, Other'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+      Crom.Activities.Run (Robot, Reports);
       Check (Refused = 3, "another activity cannot write what is not its own");
       Check (Reports (2).Reason = Crom.By_Step and then Reports (1).Reason = Crom.By_Together, "the reports");
       --  What a step raises ends the run and leaves it as it was raised.
       Failing.Create (Robot, "failing", Every (0.001), None, Broken'Access);
       begin
-         Crom.Activities.Run (Robot, (1 => Failing'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+         Crom.Activities.Run (Robot, Reports);
          Check (False, "the exception of a step was lost");
       exception
          when Error : Program_Error =>
@@ -2268,9 +2265,8 @@ procedure Test_Api is
          --  A component still unconfigured: the robot above was left active.
          Create (Fresh, New_Domain, "lost");
          Waiting.Create (Fresh, "waiting", Every (0.001), None, Calm'Access);
-         Crom.Activities.Run
-           (Fresh, (1 => Waiting'Unchecked_Access), Crom.Activities.No_Sequences, Reports,
-            On_Transition => Lost'Access);
+         Crom.Set_On_Transition (Fresh, Lost'Access);
+         Crom.Activities.Run (Fresh, Reports);
          Check (False, "the exception of a transition was lost");
       exception
          when Error : Constraint_Error =>
@@ -2543,9 +2539,7 @@ procedure Test_Api is
       end;
       Torn := 0;
       Grid_Refused := 0;
-      Crom.Activities.Run
-        (Base, (Map'Unchecked_Access, Control'Unchecked_Access, Other'Unchecked_Access),
-         Crom.Activities.No_Sequences, Reports);
+      Crom.Activities.Run (Base, Reports);
       Check (Torn = 0, "a reader saw the state half written");
       Check (Grid_Refused >= 3, "an activity not declared is refused");
       Grids.Use_State (Grid, L);
@@ -2975,7 +2969,7 @@ procedure Test_Api is
       Rt.Create ("rt", Every (0.002));
       Rt.Add (System, None, Asker'Access, Cycle_Name => "rt");
       Rt.Add (Planner, None, Plan'Access, Hz_From => Rate'Access);
-      Crom.Activities.Run (System, Crom.Activities.No_Activities, (1 => Rt'Unchecked_Access), Reports);
+      Crom.Activities.Run (System, (1 => Rt'Unchecked_Access), Reports);
       Check (Work.Done = 1 and then Asker.Refused = 1, "done once, and only there");
       Check (Crom.State (System) = Crom.Active, "active again");
       Check (Reports (1).Reason = Crom.By_Step and then Reports (1).Steps >= 199, "one run, not two");
@@ -3021,7 +3015,7 @@ procedure Test_Api is
       Rt.Create ("rt", Every (0.002, 2000));
       Rt.Add (Node, None, Asker'Access, Cycle_Name => "rt");
       begin
-         Crom.Activities.Run (Node, Crom.Activities.No_Activities, (1 => Rt'Unchecked_Access), Reports);
+         Crom.Activities.Run (Node, (1 => Rt'Unchecked_Access), Reports);
          Check (False, "the exception of the work was lost");
       exception
          when Error : Crom.Argument_Error =>
@@ -3036,7 +3030,7 @@ procedure Test_Api is
       Again.Last := 50;
       Next.Create ("next", Every (0.002));
       Next.Add (Node, None, Again'Access, Cycle_Name => "next");
-      Crom.Activities.Run (Node, Crom.Activities.No_Activities, (1 => Next'Unchecked_Access), Reports);
+      Crom.Activities.Run (Node, (1 => Next'Unchecked_Access), Reports);
       Check (After.Done = 2, "done twice, asked twice:" & Natural'Image (After.Done));
       --  The main cycles of a component of its own, with no activity: the same.
       declare
@@ -3428,7 +3422,7 @@ procedure Test_Api is
       Grids.Set_Max_Hold (Family, 0.001);
       Grids.Use_State (Family, L);
       Check (L.First = 3, "it is a state as any other");
-      Crom.Activities.Run (Base, (1 => Nav'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+      Crom.Activities.Run (Base, Reports);
       Check (Maker.Seen = 5, "one of the family, made while it runs");
       Check (Grids.Statistics (Family).Uses = 6, "used in every step");
       for Wrong of Name_List'(To_Unbounded_String ("*"), To_Unbounded_String ("nav*state"),
@@ -3519,6 +3513,265 @@ procedure Test_Api is
       Check (not Answer.Done and then Length (Answer.Told) = 0, "nothing told by a transition");
    end A_View_Of_The_System_Is_Asked_In_A_Step;
 
+
+   --  D-161: activities woken by data and by triggers of their component, in the calling
+   --  task, and runs of several components.
+   type Counts_Runs is new Crom.Activities.Step_Handler with record
+      Runs    : Natural := 0;
+      Stop_At : Natural := 0;
+      Here    : Natural := 0;
+      Main    : Ada.Task_Identification.Task_Id := Ada.Task_Identification.Null_Task_Id;
+      Raises  : Crom.Activities.Trigger_Access := null;
+   end record;
+
+   overriding procedure On_Step (H : in out Counts_Runs; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Counts_Runs; C : in out Crom.Cycle) is
+      use type Ada.Task_Identification.Task_Id;
+      use type Crom.Activities.Trigger_Access;
+   begin
+      H.Runs := H.Runs + 1;
+      if Ada.Task_Identification.Current_Task = H.Main then
+         H.Here := H.Here + 1;
+      end if;
+      if H.Raises /= null and then H.Runs mod 2 = 0 then
+         H.Raises.Raise_It;
+      end if;
+      if H.Stop_At > 0 and then H.Runs >= H.Stop_At then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   task type Late_Writer is
+      entry Start (Node : Component_Access; After : Duration);
+   end Late_Writer;
+
+   procedure An_Activity_Runs_On_New_Data_Without_A_Clock is
+      Dir      : constant String := New_Domain;
+      Listener : Crom.Component;
+      Writer   : aliased Crom.Component;
+      News     : Strings.Input;
+      Listen   : aliased Crom.Activities.Activity;
+      Heard    : aliased Counts_Runs;
+      Ports    : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 1);
+      Started  : Ada.Calendar.Time;
+   begin
+      Create (Listener, Dir, "listener");
+      Create (Writer, Dir, "writer");
+      Strings.Connect (News, Listener, "/news161");
+      Crom.Activities.Own (Ports, News);
+      Heard.Stop_At := 1;
+      Listen.Create (Listener, "listen", Crom.On_New_Data, Ports, Heard'Access);
+      Started := Ada.Calendar.Clock;
+      declare
+         Later : Late_Writer;
+      begin
+         Later.Start (Writer'Unchecked_Access, 0.2);
+         Crom.Activities.Run (Listener, Reports);
+      end;
+      Check (Heard.Runs = 1 and then Reports (1).Steps = 1, "once, for the data");
+      Check (Ada.Calendar.Clock - Started >= 0.15, "not before the data came");
+   end An_Activity_Runs_On_New_Data_Without_A_Clock;
+
+   task body Late_Writer is
+      Node  : Component_Access;
+      Wait  : Duration;
+      Out_1 : Strings.Output;
+      Seq   : Interfaces.Unsigned_64;
+   begin
+      accept Start (Node : Component_Access; After : Duration) do
+         Late_Writer.Node := Node;
+         Wait := After;
+      end Start;
+      Strings.Connect (Out_1, Node.all, "/news161");
+      delay Wait;
+      Strings.Set (Out_1, Text ("news"), Seq);
+   end Late_Writer;
+
+   procedure Activities_Of_A_Component_Share_Its_Triggers is
+      Robot    : Crom.Component;
+      Other    : Crom.Component;
+      Ready    : aliased Crom.Activities.Trigger;
+      Theirs   : aliased Crom.Activities.Trigger;
+      Plan     : aliased Crom.Activities.Activity;
+      Follow   : aliased Crom.Activities.Activity;
+      Planning : aliased Counts_Runs;
+      Follower : aliased Counts_Runs;
+      None     : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Robot, New_Domain, "robot");
+      Ready.Create (Robot, "path_ready");
+      Planning.Raises := Ready'Unchecked_Access;
+      Planning.Stop_At := 10;
+      Plan.Create (Robot, "plan", Every (0.005), None, Planning'Access, Raises => (1 => Ready'Unchecked_Access));
+      Follow.Create (Robot, "follow", Crom.On_Trigger, None, Follower'Access, On => (1 => Ready'Unchecked_Access));
+      Crom.Activities.Run (Robot, Reports);
+      Check (Planning.Runs = 10, "ten plans");
+      Check (Follower.Runs in 4 .. 5, "once for each raise:" & Natural'Image (Follower.Runs));
+      Check (Reports (2).Steps = Interfaces.Unsigned_64 (Follower.Runs), "its report");
+      --  A trigger of another component is not one of its own: refused when it runs.
+      Create (Other, New_Domain, "other");
+      Theirs.Create (Other, "theirs");
+      Follow.Create (Robot, "foreign", Crom.On_Trigger, None, Follower'Access, On => (1 => Theirs'Unchecked_Access));
+      begin
+         Crom.Activities.Run (Robot, Reports);
+         Check (False, "a trigger of another component was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Ready.Create (Robot, "no spaces");
+         Check (False, "a bad name was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Activities_Of_A_Component_Share_Its_Triggers;
+
+   procedure An_Activity_Runs_In_The_Calling_Task_When_It_Says_So is
+      Viewer  : Crom.Component;
+      Twice   : Crom.Component;
+      Draw    : aliased Crom.Activities.Activity;
+      Record_It : aliased Crom.Activities.Activity;
+      One, Two  : aliased Crom.Activities.Activity;
+      Drawing : aliased Counts_Runs;
+      Writing : aliased Counts_Runs;
+      None    : Crom.Activities.Port_Set;
+      Here    : Crom.Schedule := Every (0.002);
+      Reports : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Viewer, New_Domain, "viewer");
+      Here.In_Calling_Thread := True;
+      Drawing.Main := Ada.Task_Identification.Current_Task;
+      Writing.Main := Ada.Task_Identification.Current_Task;
+      Drawing.Stop_At := 5;
+      Draw.Create (Viewer, "draw", Here, None, Drawing'Access);
+      Record_It.Create (Viewer, "record", Every (0.002), None, Writing'Access);
+      Crom.Activities.Run (Viewer, Reports);
+      Check (Drawing.Runs = 5 and then Drawing.Here = 5, "every step of draw in this task");
+      Check (Writing.Runs > 0 and then Writing.Here = 0, "record in a task of CROM");
+      --  One at most asks for it.
+      Create (Twice, New_Domain, "twice");
+      One.Create (Twice, "one", Here, None, Drawing'Access);
+      Two.Create (Twice, "two", Here, None, Drawing'Access);
+      begin
+         Crom.Activities.Run (Twice, Reports);
+         Check (False, "two activities in the calling task");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end An_Activity_Runs_In_The_Calling_Task_When_It_Says_So;
+
+   procedure Several_Components_Run_Each_From_Its_State is
+      use type Crom.Lifecycle_State;
+      Dir     : constant String := New_Domain;
+      Camera  : aliased Crom.Component;
+      Driver  : aliased Crom.Component;
+      Grab    : aliased Crom.Activities.Activity;
+      Drive   : aliased Crom.Activities.Activity;
+      Grabbed : aliased Counts_Runs;
+      Driven  : aliased Counts_Runs;
+      Seen    : aliased Recorder;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Camera, Dir, "camera");
+      Create (Driver, Dir, "driver");
+      Crom.Start_In (Camera, Crom.Unconfigured);
+      Crom.Set_On_Transition (Driver, Seen'Access);
+      Grab.Create (Camera, "grab", Every (0.002), None, Grabbed'Access);
+      Driven.Stop_At := 10;
+      Drive.Create (Driver, "drive", Every (0.002), None, Driven'Access);
+      Crom.Activities.Run
+        (Crom.Activities.Component_List'(Camera'Unchecked_Access, Driver'Unchecked_Access),
+         Crom.Activities.No_Sequences, Reports);
+      Check (Driven.Runs = 10 and then Grabbed.Runs = 0, "the camera waited, unconfigured");
+      Check (Crom.State (Camera) = Crom.Unconfigured, "and stays so");
+      Check (To_String (Seen.Said) = "CONFIGURE ACTIVATE ", "the driver's code: " & To_String (Seen.Said));
+      Check (Reports (1).Steps = 0 and then Reports (2).Steps = 10, "the reports, in order");
+   end Several_Components_Run_Each_From_Its_State;
+
+
+   --  D-161: an activity woken by the requests of its server.
+   Answered : Natural := 0 with Atomic;
+
+   function Count_And_Add (R : Example_Interfaces.AddTwoInts_Request.Message)
+     return Example_Interfaces.AddTwoInts_Response.Message is
+   begin
+      Answered := Answered + 1;
+      return (sum => R.a + R.b);
+   end Count_And_Add;
+
+   procedure Answer_Counting is new Adders.Answer_All (Count_And_Add);
+
+   type Answers is new Crom.Activities.Step_Handler with record
+      Server : access Adders.Server;
+      Runs   : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Answers; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Answers; C : in out Crom.Cycle) is
+   begin
+      H.Runs := H.Runs + 1;
+      Answer_Counting (H.Server.all);
+      if Answered >= 3 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   task type Asker is
+      entry Start (Node : Component_Access);
+      entry Done (Sums : out Natural);
+   end Asker;
+
+   task body Asker is
+      Asking : Component_Access;
+      Client : Adders.Client;
+      Total  : Natural := 0;
+   begin
+      accept Start (Node : Component_Access) do
+         Asking := Node;
+      end Start;
+      Adders.Connect (Client, Asking.all, "/asked161");
+      for N in 1 .. 3 loop
+         Total := Total + Natural (Adders.Ask (Client, (a => Interfaces.Integer_64 (N), b => 1)).sum);
+      end loop;
+      accept Done (Sums : out Natural) do
+         Sums := Total;
+      end Done;
+   end Asker;
+
+   procedure An_Activity_Answers_Requests_As_They_Come is
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Asking  : aliased Crom.Component;
+      Server  : aliased Adders.Server;
+      Answer  : aliased Crom.Activities.Activity;
+      Code    : aliased Answers;
+      Ports   : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 1);
+      Sums    : Natural;
+   begin
+      Create (Node, Dir, "server");
+      Create (Asking, Dir, "asker");
+      Adders.Serve (Server, Node, "/asked161");
+      Crom.Activities.Own (Ports, Server);
+      Code.Server := Server'Unchecked_Access;
+      Answered := 0;
+      Answer.Create (Node, "answer", Crom.On_Request, Ports, Code'Access);
+      declare
+         Client : Asker;
+      begin
+         Client.Start (Asking'Unchecked_Access);
+         Crom.Activities.Run (Node, Reports);
+         Client.Done (Sums);
+      end;
+      Check (Sums = 9, "the answers: 2 + 3 + 4");
+      Check (Answered = 3 and then Code.Runs in 1 .. 3, "woken by the requests only");
+   end An_Activity_Answers_Requests_As_They_Come;
+
    procedure T48 is new Test (A_View_Of_The_System_Is_Asked_In_A_Step);
 
    --  Whether Node offers the services of a ROS 2 managed node, by the records of Dir.
@@ -3586,6 +3839,11 @@ procedure Test_Api is
    end The_Schedule_Says_Whether_The_Lifecycle_Services_Are_Offered;
 
    procedure T49 is new Test (The_Schedule_Says_Whether_The_Lifecycle_Services_Are_Offered);
+   procedure T50 is new Test (An_Activity_Runs_On_New_Data_Without_A_Clock);
+   procedure T51 is new Test (Activities_Of_A_Component_Share_Its_Triggers);
+   procedure T52 is new Test (An_Activity_Runs_In_The_Calling_Task_When_It_Says_So);
+   procedure T53 is new Test (Several_Components_Run_Each_From_Its_State);
+   procedure T54 is new Test (An_Activity_Answers_Requests_As_They_Come);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -3644,6 +3902,11 @@ begin
    T47 ("a family of guarded states is declared");
    T48 ("a view of the system is asked in a step");
    T49 ("the schedule says whether the lifecycle services are offered");
+   T50 ("an activity runs on new data, without a clock");
+   T51 ("activities of a component share its triggers");
+   T52 ("an activity runs in the calling task when it says so");
+   T53 ("several components run, each from its state");
+   T54 ("an activity answers requests as they come");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

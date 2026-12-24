@@ -255,6 +255,24 @@ package body Crom is
       return (Period => To_Duration (Settings.Period_Ns), others => <>);
    end Hz;
 
+   function Every (Period : Duration) return Schedule is
+   begin
+      if Period <= 0.0 or else Period > 86_400.0 then
+         raise Argument_Error with "the period is more than zero and at most a day";
+      end if;
+      return (Period => Period, others => <>);
+   end Every;
+
+   --  Without a clock, the period is not used: one the core takes.
+   function On_New_Data return Schedule is
+     (Period => 0.1, On_New_Data => True, Without_Clock => True, others => <>);
+
+   function On_Request return Schedule is
+     (Period => 0.1, On_Request => True, Without_Clock => True, others => <>);
+
+   function On_Trigger return Schedule is
+     (Period => 0.1, Without_Clock => True, others => <>);
+
    function Number (C : Cycle) return Interfaces.Unsigned_64 is (C.Number);
 
 
@@ -629,6 +647,84 @@ package body Crom is
          C.Code := Previous;
          raise;
    end Follow_With;
+
+   protected First_Failure is
+      procedure Keep (Error : Ada.Exceptions.Exception_Occurrence);
+      procedure Take (Failed : out Boolean; Error : out Ada.Exceptions.Exception_Occurrence);
+   private
+      Has     : Boolean := False;
+      Failure : Ada.Exceptions.Exception_Occurrence;
+   end First_Failure;
+
+   protected body First_Failure is
+      procedure Keep (Error : Ada.Exceptions.Exception_Occurrence) is
+      begin
+         if not Has then
+            Has := True;
+            Ada.Exceptions.Save_Occurrence (Failure, Error);
+         end if;
+      end Keep;
+
+      procedure Take (Failed : out Boolean; Error : out Ada.Exceptions.Exception_Occurrence) is
+      begin
+         Failed := Has;
+         if Has then
+            Ada.Exceptions.Save_Occurrence (Error, Failure);
+            Has := False;
+         end if;
+      end Take;
+   end First_Failure;
+
+   procedure Keep_Failure (Error : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      First_Failure.Keep (Error);
+   end Keep_Failure;
+
+   procedure Take_Failure (Failed : out Boolean; Error : out Ada.Exceptions.Exception_Occurrence) is
+   begin
+      First_Failure.Take (Failed, Error);
+   end Take_Failure;
+
+   --  The code of a component for the transitions of a run of its activities (D-161): an
+   --  exception is a failure the run ends with, and Run raises it as it was raised.
+   function Call_Run_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool
+     with Convention => C;
+
+   function Call_Run_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool is
+      use type Interfaces.Integer_32;
+      Code    : constant Code_Pointers.Object_Pointer := Code_Pointers.To_Pointer (Context);
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      for Kind in Transition loop
+         if Transition_Codes (Kind) = T then
+            return Interfaces.C.C_bool (Code.Handler.On_Transition (Kind));
+         end if;
+      end loop;
+      return Interfaces.C.False;
+   exception
+      when Error : others =>
+         First_Failure.Keep (Error);
+         Fail_Transition (Error);
+         return Interfaces.C.False;
+   end Call_Run_Code;
+
+   procedure Start_In (C : in out Component; State : Lifecycle_State) is
+      use type Interfaces.Integer_32;
+   begin
+      Check (Integer (Crom.C.Component_Start_In (Handle_Of (C), Lifecycle_State'Pos (State) + 1)));
+   end Start_In;
+
+   procedure Set_On_Transition (C : in out Component; Handler : access Transition_Handler'Class) is
+   begin
+      if Handler = null then
+         Check (Integer (Crom.C.Component_On_Transition (Handle_Of (C), null, System.Null_Address)));
+         C.Run_Code := (Handler => null, Owner => System.Null_Address);
+      else
+         C.Run_Code := (Handler => Handler.all'Unchecked_Access, Owner => Handle_Of (C));
+         Check
+           (Integer (Crom.C.Component_On_Transition (Handle_Of (C), Call_Run_Code'Access, C.Run_Code'Address)));
+      end if;
+   end Set_On_Transition;
 
    function Make (C : in out Component; T : Transition; Code : access Transition_Code) return Boolean is
       Made : aliased Interfaces.C.C_bool := Interfaces.C.False;

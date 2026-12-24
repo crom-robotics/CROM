@@ -205,6 +205,17 @@ package Crom is
    procedure Follow_With
      (C : in out Component; Leader : Component'Class; Handler : not null access Transition_Handler'Class);
 
+   --  (D-161) The state a run of its activities starts C in: Active unless said. One that
+   --  starts Unconfigured or Inactive waits to be taken further (`crom lifecycle set`) and
+   --  offers the services of a ROS 2 managed node.
+   procedure Start_In (C : in out Component; State : Lifecycle_State);
+
+   --  (D-161) Handler as the code of C for its transitions in a run of its activities
+   --  (Crom.Activities.Run): whether it accepts each, called in the task that calls Run
+   --  with no step of C in progress. An exception is a failure: the run ends with it.
+   --  Handler must live as long as C; null: they are simply made.
+   procedure Set_On_Transition (C : in out Component; Handler : access Transition_Handler'Class);
+
    --  Makes a transition by hand, with the code of C (none, or Handler) and that of its
    --  followers, as its main cycles would: for programs without cycles, and for tests.
    --  Whether it was made: not if it does not start from the state the group is in, nor
@@ -322,10 +333,32 @@ package Crom is
       On_Alloc : Miss := Warn;
       --  Whether it offers the services of a ROS 2 managed node (`ros2 lifecycle`).
       Lifecycle_Services : Lifecycle_Services_Mode := Services_By_Rule;
+      --  (D-161, activities) It also runs as soon as one of its own inputs has new data, or a
+      --  server among its own ports is asked; Without_Clock: only then, or when one of the
+      --  triggers it is on is raised (Period is not used).
+      On_New_Data   : Boolean := False;
+      On_Request    : Boolean := False;
+      Without_Clock : Boolean := False;
+      --  (D-161, activities) The least time between two runs for data, requests or
+      --  triggers. Zero: none said.
+      At_Most : Duration := 0.0;
+      --  (D-161, activities) It runs in the task that calls Run, not in one CROM makes: at
+      --  most one activity of a run says so.
+      In_Calling_Thread : Boolean := False;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
    function Hz (Rate : Long_Float) return Schedule;
+
+   --  A schedule of one cycle every Period: more than zero, at most a day.
+   function Every (Period : Duration) return Schedule;
+
+   --  (D-161) Schedules without a clock, for an activity: it runs as soon as one of its own
+   --  inputs has new data, a server among its ports is asked, or one of the triggers it is
+   --  on is raised.
+   function On_New_Data return Schedule;
+   function On_Request return Schedule;
+   function On_Trigger return Schedule;
 
    ----------
    -- Time --
@@ -585,6 +618,8 @@ private
       Handle : System.Address := System.Null_Address;
       --  Its code for the transitions of its group: outlives its place in the group.
       Code   : aliased Transition_Code;
+      --  Its code for the transitions of a run of its activities (D-161).
+      Run_Code : aliased Transition_Code;
    end record;
 
    overriding procedure Finalize (C : in out Component);
@@ -643,6 +678,11 @@ private
    --  For the children of this package: the handle of a component, and the exception
    --  that corresponds to a failed call of the C interface.
    function Handle_Of (C : Component'Class) return System.Address;
+
+   --  The first exception of code a run calls back (a step of an activity a component keeps,
+   --  code for its transitions, D-161), kept for the run that ends with it to raise.
+   procedure Keep_Failure (Error : Ada.Exceptions.Exception_Occurrence);
+   procedure Take_Failure (Failed : out Boolean; Error : out Ada.Exceptions.Exception_Occurrence);
    --  Tells the core that code for a transition failed with Error (crom_transition_fail).
    procedure Fail_Transition (Error : Ada.Exceptions.Exception_Occurrence);
    procedure Check (Status : Integer);

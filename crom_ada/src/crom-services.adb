@@ -50,6 +50,8 @@ package body Crom.Services is
                C_Opt'Access, Handle'Access)));
       Close (S);
       S.Handle := Handle;
+      --  crom_port_kind_t: a server (ABI 1.10).
+      S.Kind := 7;
    end Serve;
 
    procedure Take (S : in out Server; R : out Request; T : out Ticket; Available : out Boolean) is
@@ -102,6 +104,7 @@ package body Crom.Services is
       Handle : constant System.Address := S.Handle;
    begin
       S.Handle := System.Null_Address;
+      S.Kind := 0;
       if Handle /= System.Null_Address then
          Crom.C.Server_Destroy (Handle);
       end if;

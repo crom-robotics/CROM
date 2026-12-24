@@ -3449,11 +3449,13 @@ _process_transitions = None
 
 def set_on_transition(code):
     """Code for the transitions of the component of the process (D-124), in a run of its
-    activities and chains: ``code(name)`` returns whether it accepts each."""
+    activities and chains: ``code(name)`` returns whether it accepts each. It returns
+    ``code``, so it also decorates it."""
     global _process_transitions
     if code is not None and not callable(code):
         raise Error(Status.ARGUMENT, 'on_transition must be callable')
     _process_transitions = code
+    return code
 
 
 def now():

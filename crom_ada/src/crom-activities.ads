@@ -12,14 +12,15 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
---  Activities and loops (D-87): CROM runs the work of a component in tasks of its own and
---  calls the code of the program back for each step.
+--  Activities and chains (D-87, D-161): CROM runs the work of a component in tasks of its
+--  own and calls the code of the program back for each step.
 --
---  An activity is one way a component runs: its schedule, its ports and its step. A
---  sequence (a loop: `loop` is a word of Ada) runs several components one after the
---  other in every cycle. Run runs them all until one ends, the others with it, while the
---  task that calls it drives the life cycle: no step of any of them is in progress while
---  a transition is made.
+--  An activity is one way a component runs: its schedule, its ports and its step. The
+--  component keeps every activity made for it, and Run (Node, Reports) runs them all. A
+--  chain (a Sequence: `loop` is a word of Ada) runs steps of several components one after
+--  the other in every cycle. Run runs everything until one activity ends, the others with
+--  it, while the task that calls it drives the life cycles: no step of a component is in
+--  progress while a transition of it is made.
 --
 --     type Follow is new Crom.Activities.Step_Handler with null record;
 --     overriding procedure On_Step (H : in out Follow; C : in out Crom.Cycle);
@@ -27,7 +28,7 @@
 --     Crom.Activities.Own (Ports, Pose);
 --     Crom.Activities.Own (Ports, Cmd);
 --     Control.Create (Robot, "control", Crom.Hz (100.0), Ports, Follower'Access);
---     Crom.Activities.Run (Robot, (1 => Control'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+--     Crom.Activities.Run (Robot, Reports);
 --
 --  The ports given become the activity's own: while the run lasts its outputs are written
 --  only from its step (Activity_Error otherwise), and its inputs show during each step what
@@ -55,16 +56,35 @@ package Crom.Activities is
    --  One way a component runs, in a task CROM makes.
    type Activity is tagged limited private;
 
+   --  What a step raises for others to run (D-144, D-161): those after it in the cycle of a
+   --  chain, or the activities of its component that are on it, at once, in their tasks.
+   type Trigger is tagged limited private;
+
+   type Trigger_Access is access all Trigger'Class;
+   type Trigger_List is array (Positive range <>) of Trigger_Access;
+
+   No_Triggers : constant Trigger_List (1 .. 0) := (others => null);
+
    --  An activity of Node called Name (letters, digits and '_'; `/component:name` in
-   --  `crom ps`) with its schedule, its ports and its step. The schedule's Handle_Signals
-   --  is not used: Run takes the signals.
+   --  `crom ps`) with its schedule, its ports and its step; Node keeps it, and Run (Node, ...)
+   --  runs it. The schedule's Handle_Signals is not used: Run takes the signals. With
+   --  S.On_New_Data it also runs as soon as one of its input Ports has new data, with
+   --  S.On_Request as soon as a server among them is asked; Raises: the triggers of Node
+   --  its step may raise; On: those that make it run (D-161). A has to outlive the run.
    procedure Create
      (A       : in out Activity;
       Node    : in out Component'Class;
       Name    : String;
       S       : Schedule;
       Ports   : Port_Set;
-      Handler : not null access Step_Handler'Class);
+      Handler : not null access Step_Handler'Class;
+      Raises  : Trigger_List := No_Triggers;
+      On      : Trigger_List := No_Triggers);
+
+   --  A trigger of Node called Name (D-161), for its activities: one that names it in Raises
+   --  raises it in its step, and those that name it in On wake at once, whatever task they
+   --  are in.
+   procedure Create (T : in out Trigger; Node : in out Component'Class; Name : String);
 
    --  An activity of the component of the process (D-124): for a program of ROS 2 that
    --  takes from CROM a schedule, a deadline, reactions, real time and `crom ps` without
@@ -88,15 +108,11 @@ package Crom.Activities is
 
    function Hertz (R : in out Rate_Source) return Long_Float is abstract;
 
-   --  What a component of a sequence raises in its step for others after it to run in that
-   --  same cycle, whatever their own rate says (D-144). Nothing else raises it.
-   type Trigger is tagged limited private;
-
    --  A trigger of Q called Name, made before the components that name it are added.
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String);
 
-   --  Raises it for the cycle in progress, never waiting (`raise` is a word of Ada): only in
-   --  the step of a component added with it in Raises, Argument_Error anywhere else.
+   --  Raises it, never waiting (`raise` is a word of Ada): only in the step of a component
+   --  or an activity made with it in Raises, Argument_Error anywhere else.
    procedure Raise_It (T : Trigger);
 
    --  The topics of a trigger by data (D-156); a relative name as the component of the first
@@ -117,11 +133,6 @@ package Crom.Activities is
    function Fired (T : Trigger) return Boolean;
    function Has_New (T : Trigger; Index : Positive) return Boolean;
    function Has_New (T : Trigger; Topic : String) return Boolean;
-
-   type Trigger_Access is access all Trigger'Class;
-   type Trigger_List is array (Positive range <>) of Trigger_Access;
-
-   No_Triggers : constant Trigger_List (1 .. 0) := (others => null);
 
    --  Adds a component at the end, with its ports and its step. Cycle_Name: not its main
    --  cycles but others with that name. Period: a rate of its own (not shorter than the
@@ -169,30 +180,33 @@ package Crom.Activities is
    No_Activities : constant Activity_List (1 .. 0) := (others => null);
    No_Sequences  : constant Sequence_List (1 .. 0) := (others => null);
 
-   --  How many reports a run of these gives: one per activity, then for each sequence one
-   --  for the whole and one per component.
-   function Report_Count (Activities : Activity_List; Loops : Sequence_List) return Natural;
+   type Component_Access is access all Component'Class;
+   type Component_List is array (Positive range <>) of Component_Access;
 
-   --  Runs Activities and Loops, each in a task CROM makes, until one of them ends: the
-   --  others end with it (By_Together). This task drives the life cycle of Node: it starts
-   --  in Start, and On_Transition (if given) is called for each transition with no step of
-   --  any of them in progress. SIGINT and SIGTERM end the run. Reports: see Report_Count
-   --  (as many as fit). The activities and sequences are used up.
-   procedure Run
-     (Node          : in out Component'Class;
-      Activities    : Activity_List;
-      Loops         : Sequence_List;
-      Reports       : out Report_List;
-      Start         : Lifecycle_State := Active;
-      On_Transition : access Transition_Handler'Class := null);
+   --  Runs every activity Node keeps, and Chains, each in a task CROM makes (or the one
+   --  that says In_Calling_Thread in this one; a run of one activity runs it here), until
+   --  one of them ends: the others end with it (By_Together). This task drives the life
+   --  cycle of Node, from the state it says (Start_In) and with its code (Set_On_Transition).
+   --  SIGINT and SIGTERM end the run. Reports: one per activity, in the order they were
+   --  made, then for each chain one for the whole and one per step (as many as fit). What
+   --  ran is used up. With no activity and no chain, Node lives until the run is stopped.
+   procedure Run (Node : in out Component'Class; Reports : out Report_List);
+   procedure Run (Node : in out Component'Class; Chains : Sequence_List; Reports : out Report_List);
 
-   --  Runs activities of the process (D-124), as above: this task drives the life cycle of
-   --  the component of the process, which `crom lifecycle set /program ...` drives too.
-   procedure Run
-     (Activities    : Activity_List;
-      Reports       : out Report_List;
-      Start         : Lifecycle_State := Active;
-      On_Transition : access Transition_Handler'Class := null);
+   --  The same with several components (D-161), in this task. A list written in place is
+   --  qualified, as Run (Component_List'(Camera'Access, Driver'Access), No_Sequences, Reports).
+   procedure Run (Nodes : Component_List; Chains : Sequence_List; Reports : out Report_List);
+
+   --  Runs activities and chains of the process (D-124), as above: this task drives the life
+   --  cycle of the component of the process, which `crom lifecycle set /program ...` drives
+   --  too, with the code of Set_On_Transition. A list written in place is qualified, as
+   --  Run (Activity_List'(1 => Tick'Unchecked_Access), Reports).
+   procedure Run (Activities : Activity_List; Reports : out Report_List);
+   procedure Run (Activities : Activity_List; Chains : Sequence_List; Reports : out Report_List);
+
+   --  The code of the component of the process for its transitions in its runs; null: they
+   --  are simply made. Handler must outlive them.
+   procedure Set_On_Transition (Handler : access Transition_Handler'Class);
 
 private
 
@@ -216,6 +230,8 @@ private
       At_Most    : Rate_Access;
       Failed     : Boolean := False;
       Failure    : Ada.Exceptions.Exception_Occurrence;
+      --  Of an activity its component keeps (D-161).
+      Kept       : Boolean := False;
    end record;
 
    type Code_Array is array (1 .. Max_Stages) of aliased Code;

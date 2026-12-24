@@ -22,6 +22,7 @@ with System.Address_To_Access_Conversions;
 package body Crom.Activities is
 
    use type Interfaces.Integer_32;
+   use type Interfaces.Unsigned_32;
    use type System.Address;
 
    package Codes is new System.Address_To_Access_Conversions (Code);
@@ -60,8 +61,12 @@ package body Crom.Activities is
       Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
       On_Alloc             => Miss'Pos (S.On_Alloc),
       Lifecycle_Services   => Lifecycle_Services_Mode'Pos (S.Lifecycle_Services),
-      Run_Flags            => 0,
-      At_Most_Ns           => 0);
+      Run_Flags            =>
+        (if S.On_New_Data then Crom.C.Run_On_New_Data else 0)
+        + (if S.On_Request then Crom.C.Run_On_Request else 0)
+        + (if S.Without_Clock then Crom.C.Run_Without_Clock else 0)
+        + (if S.In_Calling_Thread then Crom.C.Run_In_Calling_Thread else 0),
+      At_Most_Ns           => To_Ns (S.At_Most));
 
    function To_Report (R : Crom.C.Run_Report) return Run_Report is
      (Reason            => Stop_Reason'Val (Integer (R.Stop)),
@@ -83,6 +88,10 @@ package body Crom.Activities is
       if not K.Failed then
          K.Failed := True;
          Ada.Exceptions.Save_Occurrence (K.Failure, Error);
+         --  An activity its component keeps: the run that ends with it has no list of it.
+         if K.Kept then
+            Keep_Failure (Error);
+         end if;
       end if;
    end Keep;
 
@@ -222,6 +231,20 @@ package body Crom.Activities is
    -- Activities --
    ----------------
 
+   type Handle_List is array (Positive range <>) of aliased System.Address with Convention => C;
+
+   function Handles_Of (Triggers : Trigger_List) return Handle_List is
+   begin
+      return Handles : Handle_List (1 .. Triggers'Length) do
+         for Index in Triggers'Range loop
+            if Triggers (Index) = null or else Triggers (Index).Handle = System.Null_Address then
+               raise Argument_Error with "a trigger is null, or was not created";
+            end if;
+            Handles (Index - Triggers'First + 1) := Triggers (Index).Handle;
+         end loop;
+      end return;
+   end Handles_Of;
+
    --  An activity of the component of Handle_C (Null_Address: of the process, D-124).
    procedure Create_Of
      (A        : in out Activity;
@@ -229,17 +252,30 @@ package body Crom.Activities is
       Name     : String;
       S        : Schedule;
       Ports    : Port_Set;
-      Handler  : not null access Step_Handler'Class)
+      Handler  : not null access Step_Handler'Class;
+      Raises   : Trigger_List := No_Triggers;
+      On       : Trigger_List := No_Triggers)
    is
       Settings : aliased constant Crom.C.Schedule := To_C (S);
       Stage    : aliased Crom.C.Stage;
       Handle   : aliased System.Address := System.Null_Address;
+      Raised   : aliased constant Handle_List := Handles_Of (Raises);
+      Waking   : aliased constant Handle_List := Handles_Of (On);
    begin
       Finalize (A);
       A.Code.Step := Handler.all'Unchecked_Access;
       A.Code.Transition := null;
       A.Code.Failed := False;
+      A.Code.Kept := Handle_C /= System.Null_Address;
       Stage := Stage_Of (A.Code'Access, Ports);
+      if Raised'Length > 0 then
+         Stage.Raises := Raised'Address;
+         Stage.Raises_Count := Interfaces.C.size_t (Raised'Length);
+      end if;
+      if Waking'Length > 0 then
+         Stage.On := Waking'Address;
+         Stage.On_Count := Interfaces.C.size_t (Waking'Length);
+      end if;
       Check
         (Integer
            (Crom.C.Activity_Create
@@ -254,9 +290,20 @@ package body Crom.Activities is
       Name    : String;
       S       : Schedule;
       Ports   : Port_Set;
-      Handler : not null access Step_Handler'Class) is
+      Handler : not null access Step_Handler'Class;
+      Raises  : Trigger_List := No_Triggers;
+      On      : Trigger_List := No_Triggers) is
    begin
-      Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler);
+      Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler, Raises, On);
+   end Create;
+
+   procedure Create (T : in out Trigger; Node : in out Component'Class; Name : String) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check
+        (Integer (Crom.C.Component_Trigger (Handle_Of (Node), To_C (Name, "the name of the trigger"), Handle'Access)));
+      Finalize (T);
+      T.Handle := Handle;
    end Create;
 
    procedure Create
@@ -380,19 +427,6 @@ package body Crom.Activities is
       end if;
    end Finalize;
 
-   type Handle_List is array (Positive range <>) of aliased System.Address with Convention => C;
-
-   function Handles_Of (Triggers : Trigger_List) return Handle_List is
-   begin
-      return Handles : Handle_List (1 .. Triggers'Length) do
-         for Index in Triggers'Range loop
-            if Triggers (Index) = null or else Triggers (Index).Handle = System.Null_Address then
-               raise Argument_Error with "a trigger is null, or was not created";
-            end if;
-            Handles (Index - Triggers'First + 1) := Triggers (Index).Handle;
-         end loop;
-      end return;
-   end Handles_Of;
 
    procedure Add
      (Q             : in out Sequence;
@@ -481,91 +515,112 @@ package body Crom.Activities is
    -- Run --
    ---------
 
-   function Report_Count (Activities : Activity_List; Loops : Sequence_List) return Natural is
-      Count : Natural := Activities'Length;
-   begin
-      for Q of Loops loop
-         if Q /= null then
-            Count := Count + 1 + Q.Count;
-         end if;
-      end loop;
-      return Count;
-   end Report_Count;
+   --  The code of the component of the process for the transitions of its runs.
+   Process_Code : aliased Code;
 
-   --  Runs them with the component of Handle_C driving the life cycle (Null_Address: the
-   --  component of the process, D-124).
-   procedure Run_Of
-     (Handle_C      : System.Address;
-      Activities    : Activity_List;
-      Loops         : Sequence_List;
-      Reports       : out Report_List;
-      Start         : Lifecycle_State;
-      On_Transition : access Transition_Handler'Class)
-   is
-      Activity_Handles : array (1 .. Natural'Max (Activities'Length, 1)) of System.Address :=
-        (others => System.Null_Address);
-      Loop_Handles     : array (1 .. Natural'Max (Loops'Length, 1)) of System.Address :=
-        (others => System.Null_Address);
-      Count            : constant Natural := Report_Count (Activities, Loops);
-      Each             : array (1 .. Natural'Max (Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-      Driver           : aliased Code;
-      Status           : Interfaces.C.int;
+   procedure Set_On_Transition (Handler : access Transition_Handler'Class) is
    begin
+      Process_Code.Transition := (if Handler = null then null else Handler.all'Unchecked_Access);
+   end Set_On_Transition;
+
+   type Address_List is array (Positive range <>) of aliased System.Address with Convention => C;
+
+   --  Runs them: the components of Nodes (none: the component of the process, D-124) with
+   --  every activity each keeps, Activities (of the process) and Chains.
+   procedure Run_Of
+     (Nodes      : Component_List;
+      Activities : Activity_List;
+      Chains     : Sequence_List;
+      Reports    : out Report_List)
+   is
+      Node_Handles     : Address_List (1 .. Natural'Max (Nodes'Length, 1)) := (others => System.Null_Address);
+      Activity_Handles : Address_List (1 .. Natural'Max (Activities'Length, 1)) := (others => System.Null_Address);
+      Chain_Handles    : Address_List (1 .. Natural'Max (Chains'Length, 1)) := (others => System.Null_Address);
+      Each             : array (1 .. Natural'Max (Reports'Length, 1)) of aliased Crom.C.Run_Report :=
+        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+      Status           : Interfaces.C.int;
+      Failed           : Boolean;
+      Failure          : Ada.Exceptions.Exception_Occurrence;
+   begin
+      for Index in Nodes'Range loop
+         if Nodes (Index) = null then
+            raise Argument_Error with "a component is null";
+         end if;
+         Node_Handles (Index - Nodes'First + 1) := Handle_Of (Nodes (Index).all);
+      end loop;
       for Index in Activities'Range loop
          if Activities (Index) = null then
             raise Argument_Error with "an activity is null";
          end if;
          Activity_Handles (Index - Activities'First + 1) := Activities (Index).Handle;
       end loop;
-      for Index in Loops'Range loop
-         if Loops (Index) = null then
-            raise Argument_Error with "a sequence is null";
+      for Index in Chains'Range loop
+         if Chains (Index) = null then
+            raise Argument_Error with "a chain is null";
          end if;
-         Loop_Handles (Index - Loops'First + 1) := Loops (Index).Handle;
+         Chain_Handles (Index - Chains'First + 1) := Chains (Index).Handle;
       end loop;
-      Driver.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
-      Status :=
-        Crom.C.Run
-          (Handle_C, Lifecycle_State'Pos (Start) + 1,
-           (if On_Transition = null then null else On_Transition_C'Access), Driver'Address,
-           Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Loop_Handles'Address,
-           Interfaces.C.size_t (Loops'Length), Each'Address, Interfaces.C.size_t (Count));
+      Process_Code.Failed := False;
+      if Nodes'Length > 0 then
+         Status :=
+           Crom.C.Run_Components
+             (Node_Handles'Address, Interfaces.C.size_t (Nodes'Length), Activity_Handles'Address,
+              Interfaces.C.size_t (Activities'Length), Chain_Handles'Address, Interfaces.C.size_t (Chains'Length),
+              Each'Address, Interfaces.C.size_t (Reports'Length));
+      else
+         Status :=
+           Crom.C.Run
+             (System.Null_Address, 0,
+              (if Process_Code.Transition = null then null else On_Transition_C'Access), Process_Code'Address,
+              Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Chain_Handles'Address,
+              Interfaces.C.size_t (Chains'Length), Each'Address, Interfaces.C.size_t (Reports'Length));
+      end if;
       --  What the code raised first, before what the core says of it.
+      Take_Failure (Failed, Failure);
       for A of Activities loop
          Reraise (A.Code);
       end loop;
-      for Q of Loops loop
+      for Q of Chains loop
          for Index in 1 .. Q.Count loop
             Reraise (Q.Codes (Index));
          end loop;
       end loop;
-      Reraise (Driver);
+      Reraise (Process_Code);
+      if Failed then
+         Ada.Exceptions.Reraise_Occurrence (Failure);
+      end if;
       Check (Integer (Status));
       for Index in Reports'Range loop
-         exit when Index - Reports'First + 1 > Count;
          Reports (Index) := To_Report (Each (Index - Reports'First + 1));
       end loop;
    end Run_Of;
 
-   procedure Run
-     (Node          : in out Component'Class;
-      Activities    : Activity_List;
-      Loops         : Sequence_List;
-      Reports       : out Report_List;
-      Start         : Lifecycle_State := Active;
-      On_Transition : access Transition_Handler'Class := null) is
+   procedure Run (Node : in out Component'Class; Reports : out Report_List) is
    begin
-      Run_Of (Handle_Of (Node), Activities, Loops, Reports, Start, On_Transition);
+      Run_Of ((1 => Node'Unchecked_Access), No_Activities, No_Sequences, Reports);
    end Run;
 
-   procedure Run
-     (Activities    : Activity_List;
-      Reports       : out Report_List;
-      Start         : Lifecycle_State := Active;
-      On_Transition : access Transition_Handler'Class := null) is
+   procedure Run (Node : in out Component'Class; Chains : Sequence_List; Reports : out Report_List) is
    begin
-      Run_Of (System.Null_Address, Activities, No_Sequences, Reports, Start, On_Transition);
+      Run_Of ((1 => Node'Unchecked_Access), No_Activities, Chains, Reports);
+   end Run;
+
+   procedure Run (Nodes : Component_List; Chains : Sequence_List; Reports : out Report_List) is
+   begin
+      if Nodes'Length = 0 then
+         raise Argument_Error with "a run of components takes one at least";
+      end if;
+      Run_Of (Nodes, No_Activities, Chains, Reports);
+   end Run;
+
+   procedure Run (Activities : Activity_List; Reports : out Report_List) is
+   begin
+      Run_Of ((1 .. 0 => null), Activities, No_Sequences, Reports);
+   end Run;
+
+   procedure Run (Activities : Activity_List; Chains : Sequence_List; Reports : out Report_List) is
+   begin
+      Run_Of ((1 .. 0 => null), Activities, Chains, Reports);
    end Run;
 
    ----------------------

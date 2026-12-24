@@ -48,7 +48,9 @@ package Crom.Services is
    -- A server --
    ----------------
 
-   type Server is new Ada.Finalization.Limited_Controlled with private;
+   --  A port (D-161): an activity that owns it runs as soon as it is asked, with
+   --  Schedule.On_Request (Crom.On_Request).
+   type Server is new Any_Port with private;
 
    --  Serves service Name. A server does not get what was asked before it started.
    procedure Serve
@@ -113,9 +115,7 @@ private
       Value : Crom.C.Ticket := (0, 0);
    end record;
 
-   type Server is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Server is new Any_Port with null record;
 
    overriding procedure Finalize (S : in out Server);
 
