@@ -3027,12 +3027,21 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 4. **A component with no activity** stays alive until Ctrl-C: in the graph and in `crom ps`,
    answering its parameter and life-cycle services.
 5. **One mechanism in the core.**
-   - An activity of one step is a chain of one step. The core has one runner for both:
-     today `drive` takes two lists, activities and loops.
+   - One public API and one `drive` with one list of work, with two engines inside
+     (decided 2026-12-24): a **direct** engine for an activity of one step woken only by
+     its clock (`Cycle::run_steps`, as today), and the **chain** engine (`Sequence`) for
+     everything else, an activity on data, triggers or requests included, run as a chain of
+     one step. Merging them fully waits: a stage of a chain does not yet keep what a lone
+     cycle has (its place in the schedule table of D-49 and its relays, the watch of a
+     stuck step under its own name, its own real-time entry and reports), and that needs
+     tests on the schedule table first.
    - The trigger by data, the trigger raised by a step and the wake on a request are one
      wait (`futex_waitv` on the words of the slots, the triggers and the servers), whatever
      the activity.
-   - Who shares a `Guarded` is gathered by the core when the steps are given.
+   - Who shares a `Guarded` is gathered by the core (decided 2026-12-24): a `Guarded` is
+     registered with its component (`component.guarded(name, value)`), and at the start of
+     a run the core shares it among the activities of that component and the chains that
+     have a step of it. The program lists no users.
    - The calling thread drives the life cycles of every component in the run: this is the
      main new work in the core.
 6. **Bare numbers are not schedules.** `crom::hz(10.0)` and `crom::every(1s)`
