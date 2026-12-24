@@ -399,7 +399,13 @@ pub struct Schedule {
     // for data (D-156, D-161): an activity, or a run of a component.
     on_new_data: bool,
     at_most: Option<Duration>,
+    // Whether it also runs by its clock: not when it runs only on data (Schedule::on_data).
+    clock: bool,
 }
+
+/// How often a run that has no clock looks at what is asked of it (its life cycle, its
+/// parameters, the end of the run) while no data comes: nothing of it reaches the step.
+const DATA_ONLY_LOOK: Duration = Duration::from_millis(100);
 
 // A rate given that cannot be, kept to be said by [`Schedule::validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,7 +562,15 @@ impl Schedule {
             wrong_rate,
             on_new_data: false,
             at_most: None,
+            clock: true,
         }
+    }
+
+    /// Runs only when new data comes on its own inputs, with no clock (D-161): each time
+    /// it comes, or at most [`Schedule::at_most`] times per second. For an activity and for
+    /// a run of a component. The thread sleeps until data comes: no CPU while waiting.
+    pub fn on_data() -> Self {
+        Schedule { on_new_data: true, clock: false, ..Self::every(DATA_ONLY_LOOK) }
     }
 
     /// The step also runs as soon as one of its own inputs has new data, between the cycles
@@ -582,11 +596,23 @@ impl Schedule {
     // The schedule of the whole of a chain of one step made of an activity with this one:
     // the data is its step's, and the signals are the business of the thread that drives.
     pub(crate) fn for_whole_of_one(self) -> Schedule {
-        Schedule { on_new_data: false, at_most: None, signals: false, ..self }
+        Schedule { signals: false, ..self.whole_of_one() }
+    }
+
+    // The same, where the signals are its own (a run of a component in its thread): the
+    // cycles the step asked for (max_cycles) are counted on the step, not on the whole,
+    // whose cycles are also those that look at what is asked while no data comes.
+    pub(crate) fn whole_of_one(self) -> Schedule {
+        Schedule { on_new_data: false, at_most: None, max_cycles: None, ..self }
+    }
+
+    // The most steps it runs, if it says so.
+    pub(crate) fn most_steps(&self) -> Option<u64> {
+        self.max_cycles
     }
 
     // Whether the step also runs on new data of its inputs, and at most how often for it.
-    pub(crate) fn on_data(&self) -> Option<Option<Duration>> {
+    pub(crate) fn data_wake(&self) -> Option<Option<Duration>> {
         self.on_new_data.then_some(self.at_most)
     }
 
@@ -2580,7 +2606,9 @@ impl Cycle {
         if self.by_data && self.on.is_empty() {
             return false;
         }
-        let Some(at) = self.within.or_else(|| self.by_data.then_some(self.sequence.map_or((0, 0), |(_, n)| n))) else {
+        // One that runs only on data decides in every cycle too: none of its runs is by the clock.
+        let decides = self.by_data || !self.schedule.clock;
+        let Some(at) = self.within.or_else(|| decides.then_some(self.sequence.map_or((0, 0), |(_, n)| n))) else {
             // In every cycle of the clock: a notice that waited is taken by this run.
             self.pending = false;
             return true;
@@ -2603,8 +2631,9 @@ impl Cycle {
         }
         let waited = std::mem::take(&mut self.pending);
         let asked = waited || self.on.iter().any(crate::Trigger::raised);
-        // By the clock first: its instants are where they were. Not in a cycle woken by data.
-        if !self.by_data && self.due((nominal, time)) {
+        // By the clock first: its instants are where they were. Not in a cycle woken by data,
+        // nor for one that runs only on data.
+        if self.schedule.clock && !self.by_data && self.due((nominal, time)) {
             self.last_turn = Some(nominal);
             return true;
         }
@@ -3560,6 +3589,13 @@ impl<'a> Sequence<'a> {
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
         looped: Option<&Looped<'_>>,
     ) -> Result<SequenceReport, Error> {
+        if schedule.on_new_data {
+            return Err(Error::Cycle {
+                name: looped.map_or("sequence", |l| l.name).to_string(),
+                reason: "on_new_data is said on the steps of a chain (StageSetup::on_new_data): it wakes for those that listen"
+                    .to_string(),
+            });
+        }
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, mut setup, make) in self.stages {
             let name = crom_core::names::Activity::name(&name, setup.cycle.as_deref());
@@ -3593,7 +3629,12 @@ impl<'a> Sequence<'a> {
         for (_, stage) in &mut stages {
             let cycle = stage.cycle_mut();
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
-            if cycle.on.iter().any(crate::Trigger::is_data) && cycle.least_gap.is_none() && !most_asked {
+            // One that runs only on data runs each time it comes, unless it says at_most.
+            if cycle.on.iter().any(crate::Trigger::is_data)
+                && cycle.least_gap.is_none()
+                && !most_asked
+                && cycle.schedule.clock
+            {
                 cycle.least_gap = Some(schedule.period);
             }
         }
@@ -3782,6 +3823,23 @@ impl<S: Source> Component<S> {
         mut ports: P,
         mut on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
+        // On data too (D-161): a chain of one step in this thread, on the machinery of D-156.
+        if let Some(at_most) = schedule.data_wake() {
+            let mut steps = StepCount::new(schedule.most_steps());
+            let mut sequence = Sequence::new();
+            let setup = sequence.push(self, ports, schedule.managed, move |event, ports: &mut P| {
+                let counted = steps.count(&event);
+                on_event(event, ports)?;
+                counted.stop_if_last();
+                Ok(())
+            })?;
+            setup.on_new_data = true;
+            setup.at_most = at_most.map(Ok);
+            let done = sequence.run_until(schedule.whole_of_one(), None, None)?;
+            let mut report = done.stages.into_iter().next().map_or(done.whole, |(_, report)| report);
+            report.stop = done.whole.stop;
+            return Ok(report);
+        }
         let mut cycle = Cycle::for_component(self, schedule)?;
         loop {
             match cycle.begin(&mut ports)? {
@@ -3960,6 +4018,42 @@ fn check_triggers(
 
 /// A sequence that is a loop of a run: its name and, to trace it as a whole, the domain
 /// and the component that runs it.
+// Counts the steps of a chain of one step and ends it after the last one it asked for
+// (max_cycles), which the whole cannot count: some of its cycles only look while no data
+// comes.
+pub(crate) struct StepCount {
+    left: Option<u64>,
+}
+
+// What counting one event said: a step that is the last asks the run to stop.
+pub(crate) struct Counted<'c, 't> {
+    last: Option<&'c Ctx<'t>>,
+}
+
+impl StepCount {
+    pub(crate) fn new(most: Option<u64>) -> Self {
+        StepCount { left: most }
+    }
+
+    pub(crate) fn count<'c, 't>(&mut self, event: &Event<'c, 't>) -> Counted<'c, 't> {
+        match (event, self.left.as_mut()) {
+            (Event::Step(ctx), Some(left)) => {
+                *left = left.saturating_sub(1);
+                Counted { last: (*left == 0).then_some(*ctx) }
+            }
+            _ => Counted { last: None },
+        }
+    }
+}
+
+impl Counted<'_, '_> {
+    pub(crate) fn stop_if_last(self) {
+        if let Some(ctx) = self.last {
+            ctx.stop();
+        }
+    }
+}
+
 pub(crate) struct Looped<'a> {
     pub name: &'a str,
     pub of: Option<(&'a crom_core::domain::Domain, &'a str)>,

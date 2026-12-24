@@ -476,3 +476,77 @@ fn at_most_that_is_no_rate_is_said_when_the_activity_is_made() {
     assert!(listener.activity("listen", every(10).on_new_data().at_most(0.0)).is_err());
     assert!(listener.activity("listen", every(10).on_new_data().at_most(f64::NAN)).is_err());
 }
+
+fn data_only() -> Schedule {
+    Schedule::on_data().handle_signals(false)
+}
+
+#[test]
+fn an_activity_on_data_only_runs_only_when_data_comes() {
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/chatter").unwrap();
+    let at = vec![Duration::from_millis(100), Duration::from_millis(400), Duration::from_millis(700)];
+    let talker = Publisher::start(&t, "talker", "/chatter", Duration::from_millis(100), at);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let mut activity = listener.activity("listen", data_only().max_cycles(3)).unwrap();
+    let g = got.clone();
+    activity
+        .step(input, move |_, input| {
+            assert!(input.updated()?, "a run of an activity on data only has data");
+            g.lock().unwrap().push(Instant::now());
+            Ok(())
+        })
+        .unwrap();
+    // It ends after its third step: max_cycles counts its steps, not the looks in between.
+    let reports = crom::run(&listener, vec![activity]).unwrap();
+    let published = talker.times();
+    drop(talker);
+    let got = got.lock().unwrap().clone();
+    assert_eq!(reports[0].steps, 3, "{reports:?}");
+    assert_eq!(got.len(), 3);
+    for (p, g) in published.iter().zip(&got) {
+        assert!(g.saturating_duration_since(*p) < Duration::from_millis(60));
+    }
+}
+
+#[test]
+fn a_run_of_a_component_on_data_counts_its_steps_and_needs_inputs() {
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/chatter").unwrap();
+    let at: Vec<Duration> = (1..=4).map(|i| Duration::from_millis(80 * i)).collect();
+    let talker = Publisher::start(&t, "talker", "/chatter", Duration::from_millis(100), at);
+    let seen = Arc::new(AtomicU64::new(0));
+    let s = seen.clone();
+    let report = listener
+        .run(data_only().max_cycles(3), input, move |_, input| {
+            if input.updated()? {
+                s.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(talker);
+    assert_eq!((report.steps, seen.load(Ordering::SeqCst)), (3, 3), "{report:?}");
+    assert_eq!(report.stop, crom::Stop::Step);
+    // On data with no input to watch: said before anything runs.
+    let lone = t.component("lone");
+    let mut refused = lone.activity("nothing", data_only()).unwrap();
+    refused.step((), |_, _| Ok(())).unwrap();
+    let err = crom::run(&lone, vec![refused]).unwrap_err();
+    assert!(err.to_string().contains("no input"), "{err}");
+}
+
+#[test]
+fn on_new_data_in_the_schedule_of_a_chain_is_refused() {
+    let t = TestDomain::new();
+    let stage = t.component("stage");
+    let mut sequence = Sequence::new();
+    sequence.add(&stage, (), |_, _| Ok(())).unwrap();
+    let err = sequence.run(every(10).on_new_data()).unwrap_err();
+    assert!(err.to_string().contains("on the steps of a chain"), "{err}");
+    let mut sequence = Sequence::new();
+    sequence.add(&stage, (), |_, _| Ok(())).unwrap();
+    assert!(sequence.run(data_only()).is_err());
+}

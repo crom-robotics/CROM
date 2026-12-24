@@ -200,7 +200,7 @@ impl<'a> Activity<'a> {
             return Err(e);
         }
         crate::describe::owns(cycle.described(), &mut ports);
-        self.engine = match schedule.on_data() {
+        self.engine = match schedule.data_wake() {
             None => Engine::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step))),
             // On data too: a chain of one step, with the trigger by data of its inputs (D-156).
             Some(at_most) => {
@@ -208,11 +208,16 @@ impl<'a> Activity<'a> {
                 if let Some(gap) = at_most {
                     cycle.at_most_every(gap);
                 }
-                let stage =
-                    crate::run::StageOf::new(*cycle, ports, move |event: Event<'_, '_>, ports: &mut P| match event {
-                        Event::Step(ctx) => step(ctx, ports),
-                        Event::Transition(_) => Ok(()),
-                    });
+                // Its steps are counted on it (max_cycles): see `Schedule::whole_of_one`.
+                let mut steps = crate::run::StepCount::new(schedule.most_steps());
+                let stage = crate::run::StageOf::new(*cycle, ports, move |event: Event<'_, '_>, ports: &mut P| {
+                    let counted = steps.count(&event);
+                    if let Event::Step(ctx) = event {
+                        step(ctx, ports)?;
+                    }
+                    counted.stop_if_last();
+                    Ok(())
+                });
                 Engine::Chain(Box::new(stage), schedule)
             }
         };
