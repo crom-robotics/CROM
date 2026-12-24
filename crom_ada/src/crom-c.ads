@@ -268,6 +268,9 @@ private package Crom.C is
       Daemon_Lost_After_Ns : Integer_64;
       On_Alloc             : Integer_32;
       Lifecycle_Services   : Integer_32;
+      --  1.10 (D-161): when it runs besides its clock, and where; at most how often for that.
+      Run_Flags            : Unsigned_32;
+      At_Most_Ns           : Integer_64;
    end record
      with Convention => C;
 

@@ -3226,10 +3226,10 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
   auto failing = component.activity("failing", every(1ms));
   failing.step(crom::Ports(), [](crom::Cycle &) {throw std::logic_error("on purpose");});
   EXPECT_THROW(crom::run(component, {&failing}), std::logic_error);
-  // An activity without its step, or nothing to run: refused.
+  // An activity without its step: refused. (No lists at all runs what the component keeps,
+  // D-161.)
   auto lazy = component.activity("lazy", every(1ms));
   EXPECT_EQ(status_of([&] {crom::run(component, {&lazy});}), crom::Status::Argument);
-  EXPECT_EQ(status_of([&] {crom::run(component, {});}), crom::Status::Argument);
 }
 
 // A value that is not a message: something of the program, with memory of its own.

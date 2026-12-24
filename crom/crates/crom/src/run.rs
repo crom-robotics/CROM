@@ -638,6 +638,26 @@ impl Schedule {
         self
     }
 
+    /// No clock: it runs only for what wakes it (data, requests, triggers). For the C
+    /// interface, which says it with a flag: see [`Schedule::on_data`].
+    #[doc(hidden)]
+    pub fn without_clock(mut self) -> Self {
+        self.clock = false;
+        self
+    }
+
+    /// [`Schedule::at_most`] by the time between two runs, for the C interface.
+    #[doc(hidden)]
+    pub fn at_most_every(mut self, gap: Duration) -> Self {
+        self.at_most = Some(gap);
+        self
+    }
+
+    // Whether it also runs by its clock.
+    pub(crate) fn has_clock(&self) -> bool {
+        self.clock
+    }
+
     // Whether it runs in the calling thread.
     pub(crate) fn calls_in_thread(&self) -> bool {
         self.in_calling_thread

@@ -246,6 +246,16 @@ impl<'a> Activity<'a> {
                 return Err(Error::Cycle { name: self.label.clone(), reason: "it already has a step".into() });
             }
         };
+        // No clock and nothing that wakes it: it would never run. Said before its ports are
+        // taken.
+        if !schedule.has_clock() && schedule.data_wake().is_none() && cycle.triggers().1.is_empty() {
+            self.engine = Engine::Waiting(cycle, schedule);
+            return Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: "it has no clock and nothing wakes it: say on_new_data, on_request or a trigger it runs on"
+                    .into(),
+            });
+        }
         let mut failure = None;
         ports.each(&mut |port| {
             if let Err(e) = port.adopt(&self.owner) {
@@ -434,6 +444,21 @@ impl<S: Source> Component<S> {
     /// order they were kept (D-161): the run needs no list of them.
     pub fn keep(&self, activity: Activity<'static>) -> Result<(), Error> {
         self.keep_shared(activity).map(|_| ())
+    }
+
+    /// Keeps `activity`, made of this component, with or without its step yet, giving the
+    /// place it is kept in: the C interface, which may give it its step later (through that
+    /// place) and empties it when the activity is destroyed. A run refuses one without a step.
+    #[doc(hidden)]
+    pub fn keep_made(&self, activity: Activity<'static>) -> Result<crate::component::KeptActivity, Error> {
+        let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
+        if !activity.label.starts_with(&format!("{fqn}:")) {
+            return Err(Error::Argument(format!(
+                "activity {} is not of {fqn}: a component keeps only its own activities",
+                activity.label
+            )));
+        }
+        Ok(self.keep_activity(activity))
     }
 
     /// Like [`Component::keep`], giving the place it is kept in, which its maker may empty
@@ -805,6 +830,71 @@ pub fn run_components<S: Source>(
     activities: Vec<Activity<'_>>,
     loops: Vec<Loop<'_>>,
 ) -> Result<Reports, Error> {
+    let planned = plan_run(components, activities, loops)?;
+    let (result, codes) = planned.run();
+    codes.give_back(components);
+    result
+}
+
+/// A run of components made ready (D-161): what the components had to give (their kept
+/// activities, their start states and code for the transitions, the sharing of their
+/// guarded states) was taken, and the run no longer needs them until their code is given
+/// back. For the bindings, which hold their components behind a lock: see
+/// [`run_components`].
+#[doc(hidden)]
+pub struct Planned<'a, 'l> {
+    drivers: Vec<Driver<'static>>,
+    names: Vec<String>,
+    activities: Vec<Activity<'a>>,
+    loops: Vec<Loop<'l>>,
+    codes: CodesBack,
+}
+
+impl std::fmt::Debug for Planned<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Planned").field("components", &self.names).field("activities", &self.activities.len()).finish()
+    }
+}
+
+/// The code for the transitions a run took from its components, to give back to them, in
+/// the order they were given to the run, when it ends.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct CodesBack(Vec<Option<(HeldCode, bool)>>);
+
+impl std::fmt::Debug for CodesBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodesBack").field("components", &self.0.len()).finish()
+    }
+}
+
+impl CodesBack {
+    /// Gives each component its code back: `components` as they were given to the run.
+    pub fn give_back<S: Source>(self, components: &[&Component<S>]) {
+        for (component, taken) in components.iter().zip(self.0) {
+            if let Some((code, true)) = taken {
+                let code = code.lock().unwrap_or_else(PoisonError::into_inner).take();
+                component.give_back_transition_code(code);
+            }
+        }
+    }
+}
+
+impl Planned<'_, '_> {
+    /// Runs it: see [`run_components`]. What it ends with, and the code to give back.
+    pub fn run(self) -> (Result<Reports, Error>, CodesBack) {
+        let Planned { drivers, names, activities, loops, codes } = self;
+        (drive_all(drivers, names, activities, loops), codes)
+    }
+}
+
+/// Makes a run of `components` ready: see [`Planned`].
+#[doc(hidden)]
+pub fn plan_run<'a, 'l, S: Source>(
+    components: &[&Component<S>],
+    activities: Vec<Activity<'a>>,
+    loops: Vec<Loop<'l>>,
+) -> Result<Planned<'a, 'l>, Error> {
     if components.is_empty() {
         return Err(Error::Argument("a run of components needs one at least".into()));
     }
@@ -817,16 +907,16 @@ pub fn run_components<S: Source>(
         names.push(name);
     }
     // A follower is driven with its leader: their life cycle is one.
-    let leaders: Vec<&Component<S>> = components.iter().copied().filter(|c| !c.follows()).collect();
     for (component, name) in components.iter().zip(&names) {
-        if component.follows() && !leaders.iter().any(|l| Arc::ptr_eq(l.life(), component.life())) {
+        let led = components.iter().any(|l| !l.follows() && Arc::ptr_eq(l.life(), component.life()));
+        if component.follows() && !led {
             return Err(Error::Argument(format!(
                 "component {name} follows a component that is not in the run: run its leader with it"
             )));
         }
     }
     // What the components keep runs first, in the order they were kept; then what was given.
-    let mut all: Vec<Activity<'_>> =
+    let mut all: Vec<Activity<'a>> =
         components.iter().flat_map(|c| c.take_kept_activities()).map(Activity::for_less_long).collect();
     all.extend(activities);
     // A run of one activity runs it in this thread, as a run of a component does (D-161).
@@ -846,17 +936,21 @@ pub fn run_components<S: Source>(
         .chain(loops.iter().filter(|l| l.schedule.calls_in_thread()).map(|l| l.schedule.period()))
         .max();
     let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
-    let mut drivers = Vec::with_capacity(leaders.len());
-    let mut taken = Vec::with_capacity(leaders.len());
-    for leader in &leaders {
-        let (start, code) = leader.take_run_life();
+    let mut drivers = Vec::with_capacity(components.len());
+    let mut codes = CodesBack(Vec::with_capacity(components.len()));
+    for component in components {
+        if component.follows() {
+            codes.0.push(None);
+            continue;
+        }
+        let (start, code) = component.take_run_life();
         let had = code.is_some();
         let code: HeldCode = Arc::new(Mutex::new(code));
-        taken.push((*leader, code.clone(), had));
-        let cycle = match driver_every(leader, start, pace) {
+        codes.0.push(Some((code.clone(), had)));
+        let cycle = match driver_every(component, start, pace) {
             Ok(cycle) => cycle,
             Err(e) => {
-                give_back(taken);
+                codes.give_back(components);
                 return Err(e);
             }
         };
@@ -886,27 +980,15 @@ pub fn run_components<S: Source>(
             all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
         users.extend(loops.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
         if let Err(e) = component.share_guarded(&users) {
-            give_back(taken);
+            codes.give_back(components);
             return Err(e);
         }
     }
-    let result = drive_all(drivers, names, all, loops);
-    give_back(taken);
-    result
+    Ok(Planned { drivers, names, activities: all, loops, codes })
 }
 
 // The code of a component for its transitions while a run holds it.
-type HeldCode = Arc<Mutex<Option<crate::component::TransitionCode>>>;
-
-// Gives each component back its code for the transitions, for a later run.
-fn give_back<S: Source>(taken: Vec<(&Component<S>, HeldCode, bool)>) {
-    for (component, code, had) in taken {
-        if had {
-            let code = code.lock().unwrap_or_else(PoisonError::into_inner).take();
-            component.give_back_transition_code(code);
-        }
-    }
-}
+pub(crate) type HeldCode = Arc<Mutex<Option<crate::component::TransitionCode>>>;
 
 // Runs activities and loops while `drivers` look after the life cycles in this thread;
 // `names` are the components of the run, whose activities may be in it.

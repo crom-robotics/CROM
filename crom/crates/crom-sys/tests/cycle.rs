@@ -118,6 +118,8 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         daemon_lost_after_ns: 0,
         on_alloc: 0,
         lifecycle_services: 0,
+        run_flags: 0,
+        at_most_ns: 0,
     }
 }
 
@@ -344,6 +346,8 @@ fn stopping_deadlines_and_reports() {
             daemon_lost_after_ns: 0,
             on_alloc: 0,
             lifecycle_services: 0,
+            run_flags: 0,
+            at_most_ns: 0,
         },
     );
     let mut told = Vec::new();
@@ -399,6 +403,8 @@ fn a_request_to_shut_down_ends_the_cycles() {
         daemon_lost_after_ns: 0,
         on_alloc: 0,
         lifecycle_services: 0,
+        run_flags: 0,
+        at_most_ns: 0,
     };
     let cycle = create(t.component, slow);
     assert!(crom_ok());

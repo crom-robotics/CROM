@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 9;
+pub const ABI_MINOR: u32 = 10;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1882,7 +1882,25 @@ pub struct crom_schedule_t {
     /// Whether it offers the services of a ROS 2 managed node (ABI 1.8, D-157): a
     /// `CROM_LIFECYCLE_SERVICES_` value; zero: by the rule.
     pub lifecycle_services: i32,
+    /// When it runs besides its clock, and where (ABI 1.10, D-161): `CROM_RUN_` flags. Zero:
+    /// by its clock, in a thread of its own.
+    pub run_flags: u32,
+    /// With `CROM_RUN_ON_NEW_DATA`, `CROM_RUN_ON_REQUEST` or shared triggers, the least time
+    /// between two runs for them, in nanoseconds (ABI 1.10); zero: none said.
+    pub at_most_ns: i64,
 }
+
+/// It also runs as soon as one of its own inputs has new data (D-161).
+pub const CROM_RUN_ON_NEW_DATA: u32 = 1;
+/// It also runs as soon as a server among its own ports is asked (D-161).
+pub const CROM_RUN_ON_REQUEST: u32 = 2;
+/// It has no clock: it runs only for data, requests or shared triggers (D-161).
+pub const CROM_RUN_WITHOUT_CLOCK: u32 = 4;
+/// It runs in the thread that calls the run, which makes the transitions between its
+/// steps (D-161).
+pub const CROM_RUN_IN_CALLING_THREAD: u32 = 8;
+const CROM_RUN_ALL: u32 =
+    CROM_RUN_ON_NEW_DATA | CROM_RUN_ON_REQUEST | CROM_RUN_WITHOUT_CLOCK | CROM_RUN_IN_CALLING_THREAD;
 
 /// The services of a managed node by the rule: when managed or not starting active (D-157).
 pub const CROM_LIFECYCLE_SERVICES_BY_RULE: i32 = 0;
@@ -2255,6 +2273,28 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         CROM_LIFECYCLE_SERVICES_NOT_OFFERED => built.lifecycle_services(false),
         other => return Err(argument(&format!("schedule: {other} is not a choice of lifecycle services"))),
     };
+    let flags = c.run_flags;
+    if flags & !CROM_RUN_ALL != 0 {
+        return Err(argument(&format!("schedule: {flags:#x} has flags that are no CROM_RUN_ value")));
+    }
+    let on = |flag: u32| flags & flag != 0;
+    if on(CROM_RUN_ON_NEW_DATA) {
+        built = built.on_new_data();
+    }
+    if on(CROM_RUN_ON_REQUEST) {
+        built = built.on_request();
+    }
+    if on(CROM_RUN_WITHOUT_CLOCK) {
+        built = built.without_clock();
+    }
+    if on(CROM_RUN_IN_CALLING_THREAD) {
+        built = built.in_calling_thread();
+    }
+    match c.at_most_ns {
+        0 => {}
+        ns if ns < 0 => return Err(argument("schedule: at_most_ns cannot be negative")),
+        ns => built = built.at_most_every(Duration::from_nanos(ns.unsigned_abs())),
+    }
     built.validate()?;
     Ok(built)
 }
@@ -4763,6 +4803,8 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         daemon_lost_after_ns: 0,
         on_alloc: CROM_MISS_WARN,
         lifecycle_services: CROM_LIFECYCLE_SERVICES_BY_RULE,
+        run_flags: 0,
+        at_most_ns: 0,
     }
 }
 

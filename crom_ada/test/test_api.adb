@@ -2284,12 +2284,7 @@ procedure Test_Api is
       exception
          when Crom.Argument_Error => null;
       end;
-      begin
-         Crom.Activities.Run (Robot, Crom.Activities.No_Activities, Crom.Activities.No_Sequences, Reports);
-         Check (False, "a run of nothing");
-      exception
-         when Crom.Argument_Error => null;
-      end;
+      --  (No activities and no sequences runs what the component keeps, D-161.)
       --  A sequence alone, in this task: each component at its rate.
       Pair.Create ("pair", Every (0.001, 5));
       Pair.Add (Robot, None, A'Access);

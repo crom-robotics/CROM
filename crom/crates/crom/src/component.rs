@@ -348,6 +348,7 @@ pub struct Component<S = ShareDirs> {
 
 /// An activity a component keeps until a run takes it: emptied when it is taken, or when
 /// whoever made it (the C interface) destroys it first.
+#[doc(hidden)]
 pub type KeptActivity = Arc<Mutex<Option<crate::Activity<'static>>>>;
 
 /// Code of a component for the transitions of its life cycle: an error refuses one.

@@ -140,9 +140,12 @@ pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
     BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy, ACTION_TIMEOUT,
 };
-pub use activity::{drive, driver, run, run_all, run_components, run_managed, Activity, Loop, Owner, Reports};
+pub use activity::{
+    drive, driver, plan_run, run, run_all, run_components, run_managed, Activity, CodesBack, Loop, Owner, Planned,
+    Reports,
+};
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
-pub use component::{Component, ComponentBuilder, Options, Transitions};
+pub use component::{Component, ComponentBuilder, KeptActivity, Options, Transitions};
 pub use crom_core::domain::Domain;
 /// ROS name rules, activities and what a name is (one rule for every binding and tool).
 pub use crom_core::names;

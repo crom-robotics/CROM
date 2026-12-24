@@ -123,9 +123,63 @@ pub struct crom_trigger_t {
     inner: crom::Trigger,
 }
 
-/// An activity of a component.
+/// An activity of a component, kept by its component until a run takes it (D-161).
 pub struct crom_activity_t {
-    inner: Option<Activity<'static>>,
+    // Where its component keeps it: emptied by the run that takes it, or when this goes.
+    kept: crom::KeptActivity,
+    // Who it is, for the guarded states it shares; and what its step is given.
+    owner: std::sync::Arc<crom::Owner>,
+    label: String,
+    tfs: crate::TfList,
+}
+
+impl Drop for crom_activity_t {
+    fn drop(&mut self) {
+        // Destroyed before a run took it: its step, the caller's code, is never called.
+        drop(self.kept.lock().unwrap_or_else(PoisonError::into_inner).take());
+    }
+}
+
+impl crom_activity_t {
+    // The activity, taken for a run: none if a run already took it.
+    fn take(&self) -> Option<Activity<'static>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+// The shared triggers a stage raises and runs on, as its lists give them (D-161).
+//
+// SAFETY: the header's contract: the lists of `given` have as many handles made by this
+// library as their counts say.
+unsafe fn triggers_of(given: &crom_stage_t) -> Result<(Vec<crom::Trigger>, Vec<crom::Trigger>), Fail> {
+    // SAFETY: as said above.
+    unsafe {
+        let raises = handles(given.raises, given.raises_count)?.iter().map(|t| (**t).inner.clone()).collect();
+        let on = handles(given.on, given.on_count)?.iter().map(|t| (**t).inner.clone()).collect();
+        Ok((raises, on))
+    }
+}
+
+// Gives `activity` the step, the ports and the shared triggers of `stage` (D-161): the
+// triggers first, as they are said before the step.
+fn give_step(
+    activity: &mut Activity<'static>,
+    stage: Stage<'_>,
+    (raises, on): (Vec<crom::Trigger>, Vec<crom::Trigger>),
+    label: &str,
+    tfs: crate::TfList,
+) -> Result<(), Fail> {
+    for trigger in &raises {
+        activity.raises(trigger)?;
+    }
+    for trigger in &on {
+        activity.on(trigger)?;
+    }
+    let given = stage.given;
+    let code = Code { step: stage.step, transition: None, user: given.user };
+    let named = label.to_string();
+    activity.step(RawPorts { list: stage.ports, tfs }, move |ctx, _: &mut RawPorts| code.step(&named, ctx))?;
+    Ok(())
 }
 
 // One port of a run, as the caller gave it.
@@ -591,7 +645,14 @@ pub unsafe extern "C" fn crom_activity_create(
                 if component.is_null() { crate::process()? } else { shared(component, "component")? },
                 text(name, "name")?,
                 schedule_of(schedule)?,
-                stage_of(stage, false)?,
+                // A null stage (1.10, D-161): made now, given its step later.
+                if stage.is_null() {
+                    None
+                } else {
+                    let stage = stage_of(stage, false)?;
+                    let triggers = triggers_of(&stage.given)?;
+                    Some((stage, triggers))
+                },
             )
         };
         let (cycle, label) = {
@@ -601,10 +662,14 @@ pub unsafe extern "C" fn crom_activity_create(
             (Cycle::for_component_as(&locked, name, schedule)?, label)
         };
         let mut inner = Activity::from_cycle(name, cycle);
-        let code = Code { step: stage.step, transition: None, user: stage.given.user };
-        let ports = RawPorts { list: stage.ports, tfs: component.tfs_of(name) };
-        inner.step(ports, move |ctx, _: &mut RawPorts| code.step(&label, ctx))?;
-        created.put(Box::into_raw(Box::new(crom_activity_t { inner: Some(inner) })));
+        let tfs = component.tfs_of(name);
+        if let Some((stage, triggers)) = stage {
+            give_step(&mut inner, stage, triggers, &label, tfs.clone())?;
+        }
+        let owner = inner.owner().clone();
+        // Its component keeps it: a run of the component with no lists takes it (D-161).
+        let kept = component.locked().keep_made(inner)?;
+        created.put(Box::into_raw(Box::new(crom_activity_t { kept, owner, label, tfs })));
         Ok(())
     })
 }
@@ -616,6 +681,27 @@ pub unsafe extern "C" fn crom_activity_destroy(activity: *mut crom_activity_t) {
         // SAFETY: a non-null handle was created by crom_activity_create and is not used again.
         drop(unsafe { Box::from_raw(activity) });
     }
+}
+
+/// Gives an activity made with a null stage its step, its ports and its shared triggers
+/// (1.10, D-161): once, before a run takes it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_activity_set_step(
+    activity: *mut crom_activity_t,
+    stage: *const crom_stage_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a readable stage
+        // whose lists have as many handles made by this library as their counts say.
+        let (activity, stage, triggers) = unsafe {
+            let stage = stage_of(stage, false)?;
+            let triggers = triggers_of(&stage.given)?;
+            (shared(activity, "activity")?, stage, triggers)
+        };
+        let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
+        give_step(inner, stage, triggers, &activity.label, activity.tfs.clone())
+    })
 }
 
 /// Runs activities and loops, each in a thread of its own, until one of them ends; this
@@ -649,7 +735,7 @@ pub unsafe extern "C" fn crom_run(
             let (activity_list, loop_list) = (handles(activities, activity_count)?, handles(loops, loop_count)?);
             let taken_activities = activity_list
                 .iter()
-                .map(|p| handle(*p, "activity")?.inner.take().ok_or_else(|| argument("an activity already ran")))
+                .map(|p| shared(*p, "activity")?.take().ok_or_else(|| argument("an activity already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
             let taken_loops = loop_list
                 .iter()
@@ -658,8 +744,20 @@ pub unsafe extern "C" fn crom_run(
             (component, start, taken_activities, taken_loops, crate::sized::OutList::new(reports, report_count))
         };
         let mut reports = reports.map_err(|e| argument(&format!("reports: {e}")))?;
+        // No lists (1.10, D-161): every activity the component keeps, with the start state
+        // and the code for the transitions given here.
         if taken_activities.is_empty() && taken_loops.is_empty() {
-            return Err(argument("a run needs at least one activity or loop"));
+            {
+                let locked = component.locked();
+                locked.start_in(start);
+                if let Some(code) = transition {
+                    let code = CTransitions { code, user };
+                    locked.on_transition(move |t| code.call(t));
+                }
+            }
+            let done = run_of_components(&[component], Vec::new(), Vec::new())?;
+            put_reports(&done, reports.as_mut(), report_count);
+            return Ok(());
         }
         let driver = crom::driver(&component.locked(), start)?;
         let code = Transitions { code: transition, user };
@@ -673,16 +771,184 @@ pub unsafe extern "C" fn crom_run(
             taken_activities,
             taken_loops,
         )?;
-        // Each activity; then each loop, as a whole and then each of its stages.
-        let all = done
-            .activities
-            .iter()
-            .chain(done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
-        for (i, report) in all.enumerate().take(report_count) {
-            if let Some(reports) = reports.as_mut() {
-                reports.put(i, &report_c(report));
-            }
+        put_reports(&done, reports.as_mut(), report_count);
+        Ok(())
+    })
+}
+
+// Each activity; then each loop, as a whole and then each of its stages: as many as fit.
+fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutList<crom_run_report_t>>, count: usize) {
+    let all = done
+        .activities
+        .iter()
+        .chain(done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
+    for (i, report) in all.enumerate().take(count) {
+        if let Some(reports) = reports.as_mut() {
+            reports.put(i, &report_c(report));
         }
+    }
+}
+
+// A run of components (D-161): each is locked only while the run is made ready and while
+// its code for the transitions is given back, never while it runs, so that its steps may
+// call it.
+fn run_of_components(
+    components: &[&crom_component_t],
+    activities: Vec<Activity<'static>>,
+    loops: Vec<crom::Loop<'static>>,
+) -> Result<crom::Reports, Fail> {
+    for (i, a) in components.iter().enumerate() {
+        if components[..i].iter().any(|b| std::ptr::eq(*a, *b)) {
+            return Err(argument("a component is given twice to one run"));
+        }
+    }
+    let planned = {
+        let locked: Vec<_> = components.iter().map(|c| c.locked()).collect();
+        let refs: Vec<&crom::Component> = locked.iter().map(|guard| &**guard).collect();
+        crom::plan_run(&refs, activities, loops)?
+    };
+    let (result, codes) = planned.run();
+    let locked: Vec<_> = components.iter().map(|c| c.locked()).collect();
+    let refs: Vec<&crom::Component> = locked.iter().map(|guard| &**guard).collect();
+    codes.give_back(&refs);
+    Ok(result?)
+}
+
+/// Runs several components (1.10, D-161): every activity each keeps, the activities and
+/// loops given, each in a thread of its own (or one in this thread, if its schedule says
+/// so), until one of them ends; this thread drives the life cycle of each component, from
+/// the state and with the code it was given (`crom_component_start_in`,
+/// `crom_component_on_transition`). Reports as `crom_run`: kept activities first.
+#[no_mangle]
+pub unsafe extern "C" fn crom_run_components(
+    components: *const *mut crom_component_t,
+    component_count: usize,
+    activities: *const *mut crom_activity_t,
+    activity_count: usize,
+    loops: *const *mut crom_loop_t,
+    loop_count: usize,
+    reports: *mut crom_run_report_t,
+    report_count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library, as many as each count
+        // says, and `report_count` writable reports at `reports` if not null.
+        let (components, taken_activities, taken_loops, reports) = unsafe {
+            let components = handles(components, component_count)?
+                .iter()
+                .map(|p| shared(*p, "component"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let taken_activities = handles(activities, activity_count)?
+                .iter()
+                .map(|p| shared(*p, "activity")?.take().ok_or_else(|| argument("an activity already ran")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let taken_loops = handles(loops, loop_count)?
+                .iter()
+                .map(|p| handle(*p, "loop")?.inner.take().ok_or_else(|| argument("a loop already ran")))
+                .collect::<Result<Vec<_>, _>>()?;
+            (components, taken_activities, taken_loops, crate::sized::OutList::new(reports, report_count))
+        };
+        let mut reports = reports.map_err(|e| argument(&format!("reports: {e}")))?;
+        let done = run_of_components(&components, taken_activities, taken_loops)?;
+        put_reports(&done, reports.as_mut(), report_count);
+        Ok(())
+    })
+}
+
+// The code of a component for its transitions, as the caller gave it (1.10, D-161).
+#[derive(Clone, Copy)]
+struct CTransitions {
+    code: crom_transition_fn,
+    user: *mut c_void,
+}
+
+// SAFETY: the code and what it is given are the caller's, who lets them be called from the
+// thread that drives the run (the header says so).
+unsafe impl Send for CTransitions {}
+
+impl CTransitions {
+    fn call(&self, transition: Transition) -> Result<(), crom::Error> {
+        // SAFETY: the caller's code, given what it asked for.
+        if unsafe { (self.code)(self.user, transition as i32) } {
+            Ok(())
+        } else {
+            Err(crom::refuse(format!("refused to {}", transition.name())))
+        }
+    }
+}
+
+/// The state a run of components starts this component in (1.10, D-161): a `CROM_STATE_`
+/// value, or zero for active.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_start_in(component: *mut crom_component_t, state: i32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let component = unsafe { shared(component, "component")? };
+        let state = state_of(state, "start state")?.unwrap_or(State::Active);
+        component.locked().start_in(state);
+        Ok(())
+    })
+}
+
+/// The code of this component for its transitions in a run of components (1.10, D-161),
+/// called with `user` in the thread that drives the run, with no step of any of its
+/// activities in progress: whether it accepts each. NULL: they are simply made.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_on_transition(
+    component: *mut crom_component_t,
+    transition: Option<crom_transition_fn>,
+    user: *mut c_void,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let component = unsafe { shared(component, "component")? };
+        match transition {
+            Some(code) => {
+                let code = CTransitions { code, user };
+                component.locked().on_transition(move |t| code.call(t));
+            }
+            None => component.locked().on_transition(|_| Ok(())),
+        }
+        Ok(())
+    })
+}
+
+/// A trigger of this component between its activities and the steps of loops that are of
+/// it, each in its own thread (1.10, D-161): named in `raises` and `on` of their stages.
+/// Destroyed with `crom_trigger_destroy`, after the runs that use it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_trigger(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    created: *mut *mut crom_trigger_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `created`.
+        let (component, name, mut created) =
+            unsafe { (shared(component, "component")?, text(name, "name")?, out(created, "trigger")?) };
+        let inner = component.locked().trigger(name)?;
+        created.put(Box::into_raw(Box::new(crom_trigger_t { inner })));
+        Ok(())
+    })
+}
+
+/// A guarded state of this component (1.10, D-161): a run of components shares it among
+/// the activities of the component and the loops with a step of it, with no list of users.
+/// Destroyed with `crom_guarded_destroy`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_guarded(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    created: *mut *mut crom_guarded_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `created`.
+        let (component, name, mut created) =
+            unsafe { (shared(component, "component")?, text(name, "name")?, out(created, "guarded")?) };
+        let inner = component.locked().guarded(name, ())?;
+        created.put(Box::into_raw(Box::new(crom_guarded_t { inner })));
         Ok(())
     })
 }
@@ -862,7 +1128,11 @@ pub unsafe extern "C" fn crom_guarded_share(
             let ran = || argument("an activity or a loop that already ran shares nothing any more");
             let mut users = Vec::with_capacity(activity_count.saturating_add(loop_count).min(64));
             for p in handles(activities, activity_count)? {
-                users.push(shared(*p, "activity")?.inner.as_ref().ok_or_else(ran)?.owner());
+                let activity = shared(*p, "activity")?;
+                if activity.kept.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+                    return Err(ran());
+                }
+                users.push(&activity.owner);
             }
             for p in handles(loops, loop_count)? {
                 users.push(shared(*p, "loop")?.inner.as_ref().ok_or_else(ran)?.owner());

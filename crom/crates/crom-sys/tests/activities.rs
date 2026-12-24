@@ -208,9 +208,8 @@ fn a_step_that_fails_ends_the_run_with_an_error_and_a_refused_start_too() {
     assert_ne!(status, CROM_OK);
     assert!(last_error().contains("its step failed"), "{}", last_error());
     assert_eq!(book.steps.load(Ordering::SeqCst), 3);
-    // Nothing to run, null lists, and code that is missing: refused.
-    let empty = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
-    assert_eq!(empty, CROM_ERR_ARGUMENT);
+    // Null lists and code that is missing: refused. (No lists at all is a run of what the
+    // component keeps, since 1.10: see below.)
     let nulls = unsafe { crom_run(component, 0, None, null_mut(), null(), 1, null(), 0, null_mut(), 0) };
     assert_eq!(nulls, CROM_ERR_ARGUMENT);
     let mut no_step = stage(&book, &[]);
@@ -878,7 +877,10 @@ fn activities_and_loops_refuse_what_is_not_valid_and_take_null_outputs() {
     let create = |stage: *const crom_stage_t, made: &mut *mut crom_activity_t| unsafe {
         crom_activity_create(component, name.as_ptr(), &schedule, stage, made)
     };
-    assert_eq!(create(null(), &mut made), CROM_ERR_ARGUMENT);
+    // A null stage (1.10, D-161): made now, its step given later; destroyed unrun.
+    assert_eq!(create(null(), &mut made), CROM_OK);
+    unsafe { crom_activity_destroy(made) };
+    made = null_mut();
     let mut no_ports = stage(&book, &[]);
     no_ports.port_count = 1;
     assert_eq!(create(&no_ports, &mut made), CROM_ERR_ARGUMENT);
@@ -1242,5 +1244,286 @@ fn triggers_by_data_from_c_refuse_what_is_not_valid() {
     unsafe {
         crom_loop_destroy(looped);
         crom_component_destroy(a);
+    }
+}
+
+// ---- D-161 through the C interface (ABI 1.10) ----
+
+fn reports2() -> [crom_run_report_t; 2] {
+    [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 2]
+}
+
+#[test]
+fn a_run_with_no_lists_takes_every_activity_the_component_keeps() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (fast, slow, gone) = (Book::default(), Book::default(), Book::default());
+    slow.stop_after.store(5, Ordering::SeqCst);
+    let a = activity(component, "fast", 1, &stage(&fast, &[]));
+    let b = activity(component, "slow", 5, &stage(&slow, &[]));
+    // Destroyed before a run took it: no longer kept, its step never called.
+    let g = activity(component, "gone", 1, &stage(&gone, &[]));
+    unsafe { crom_activity_destroy(g) };
+    let mut reports = reports2();
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, reports.as_mut_ptr(), 2) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(slow.steps.load(Ordering::SeqCst), 5);
+    assert!(fast.steps.load(Ordering::SeqCst) > 0);
+    assert_eq!(gone.steps.load(Ordering::SeqCst), 0);
+    assert_eq!((reports[0].stop, reports[1].stop), (CROM_STOP_TOGETHER, CROM_STOP_STEP));
+    // Taken by the run: given again, refused.
+    let again = unsafe { crom_run(component, 0, None, null_mut(), [a].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(again, CROM_ERR_ARGUMENT);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn an_activity_made_with_no_stage_gets_its_step_later_and_once() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    book.stop_after.store(3, Ordering::SeqCst);
+    let (name, schedule) = (c("later"), every_ms(1));
+    let mut made = null_mut();
+    assert_eq!(unsafe { crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut made) }, CROM_OK);
+    let given = stage(&book, &[]);
+    assert_eq!(unsafe { crom_activity_set_step(made, &given) }, CROM_OK, "{}", last_error());
+    assert_ne!(unsafe { crom_activity_set_step(made, &given) }, CROM_OK, "a step is given once");
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(book.steps.load(Ordering::SeqCst), 3);
+    assert_ne!(unsafe { crom_activity_set_step(made, &given) }, CROM_OK, "taken by the run");
+    // One never given its step: the run refuses it.
+    let (lazy, mut stepless) = (c("lazy"), null_mut());
+    assert_eq!(unsafe { crom_activity_create(component, lazy.as_ptr(), &schedule, null(), &mut stepless) }, CROM_OK);
+    let refused = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_ne!(refused, CROM_OK);
+    assert!(last_error().contains("no step"), "{}", last_error());
+    unsafe {
+        crom_activity_destroy(made);
+        crom_activity_destroy(stepless);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn a_run_of_components_drives_each_from_its_state_with_its_code() {
+    let t = TestDir::new();
+    let (camera, detector) = (t.component("camera"), t.component("detector"));
+    let (grab, detect, code) = (Book::default(), Book::default(), Book::default());
+    grab.stop_after.store(8, Ordering::SeqCst);
+    let a = activity(camera, "grab", 2, &stage(&grab, &[]));
+    let b = activity(detector, "detect", 2, &stage(&detect, &[]));
+    let user = &code as *const Book as *mut c_void;
+    assert_eq!(unsafe { crom_component_on_transition(camera, Some(record_transition), user) }, CROM_OK);
+    assert_eq!(unsafe { crom_component_start_in(detector, CROM_STATE_UNCONFIGURED) }, CROM_OK);
+    assert_ne!(unsafe { crom_component_start_in(detector, 99) }, CROM_OK);
+    let mut reports = reports2();
+    let components = [camera, detector];
+    let status = unsafe { crom_run_components(components.as_ptr(), 2, null(), 0, null(), 0, reports.as_mut_ptr(), 2) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(grab.steps.load(Ordering::SeqCst), 8);
+    assert_eq!(detect.steps.load(Ordering::SeqCst), 0, "the detector waits unconfigured");
+    let seen = code.transitions.lock().unwrap().clone();
+    assert_eq!(seen, vec![CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE]);
+    // The same component twice: refused, nothing locked twice.
+    let twice = [camera, camera];
+    assert_eq!(
+        unsafe { crom_run_components(twice.as_ptr(), 2, null(), 0, null(), 0, null_mut(), 0) },
+        CROM_ERR_ARGUMENT
+    );
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(camera);
+        crom_component_destroy(detector);
+    }
+}
+
+// A step that raises a trigger of its component in its steps, stopping after `stop_after`.
+struct SharedRaiser {
+    trigger: *mut crom_trigger_t,
+    steps: AtomicU64,
+}
+
+unsafe extern "C" fn raise_shared_step(
+    user: *mut c_void,
+    step: *mut crom_step_t,
+    _tick: *const crom_tick_t,
+) -> crom_status_t {
+    let raiser = unsafe { &*(user as *const SharedRaiser) };
+    let n = raiser.steps.fetch_add(1, Ordering::SeqCst) + 1;
+    if n % 2 == 0 {
+        let status = unsafe { crom_trigger_raise(raiser.trigger) };
+        if status != CROM_OK {
+            return status;
+        }
+    }
+    if n >= 20 {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+#[test]
+fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
+    let t = TestDir::new();
+    let component = t.component("planner");
+    let (name, mut trigger) = (c("ready"), null_mut());
+    assert_eq!(unsafe { crom_component_trigger(component, name.as_ptr(), &mut trigger) }, CROM_OK);
+    let raiser = SharedRaiser { trigger, steps: AtomicU64::new(0) };
+    let mut raising = stage(&Book::default(), &[]);
+    raising.step = Some(raise_shared_step);
+    raising.user = &raiser as *const SharedRaiser as *mut c_void;
+    let raises = [trigger];
+    raising.raises = raises.as_ptr();
+    raising.raises_count = 1;
+    let _plan = activity(component, "plan", 2, &raising);
+    let follow = Book::default();
+    let mut listening = stage(&follow, &[]);
+    listening.on = raises.as_ptr();
+    listening.on_count = 1;
+    let mut schedule = every_ms(1000);
+    schedule.run_flags = CROM_RUN_WITHOUT_CLOCK;
+    let (fname, mut made) = (c("follow"), null_mut());
+    assert_eq!(
+        unsafe { crom_activity_create(component, fname.as_ptr(), &schedule, &listening, &mut made) },
+        CROM_OK,
+        "{}",
+        last_error()
+    );
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(follow.steps.load(Ordering::SeqCst), 10, "once for each of the ten raises");
+    // No clock and nothing that wakes it: refused when it is given its step.
+    let mut lonely = stage(&Book::default(), &[]);
+    lonely.on = null();
+    let (lname, mut never) = (c("never"), null_mut());
+    assert_ne!(unsafe { crom_activity_create(component, lname.as_ptr(), &schedule, &lonely, &mut never) }, CROM_OK);
+    unsafe {
+        crom_activity_destroy(made);
+        crom_trigger_destroy(trigger);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn flags_and_at_most_of_a_schedule_that_cannot_be_are_refused() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    let (name, mut made) = (c("odd"), null_mut());
+    let mut schedule = every_ms(10);
+    schedule.run_flags = 1 << 16;
+    assert_eq!(
+        unsafe { crom_activity_create(component, name.as_ptr(), &schedule, &stage(&book, &[]), &mut made) },
+        CROM_ERR_ARGUMENT
+    );
+    let mut schedule = every_ms(10);
+    schedule.at_most_ns = -1;
+    assert_eq!(
+        unsafe { crom_activity_create(component, name.as_ptr(), &schedule, &stage(&book, &[]), &mut made) },
+        CROM_ERR_ARGUMENT
+    );
+    unsafe { crom_component_destroy(component) };
+}
+
+// A step that records the thread it runs in, stopping after `stop_after`.
+unsafe extern "C" fn thread_step(
+    user: *mut c_void,
+    step: *mut crom_step_t,
+    _tick: *const crom_tick_t,
+) -> crom_status_t {
+    let book = unsafe { &*(user as *const Book) };
+    book.order.lock().unwrap().push(format!("{:?}", std::thread::current().id()));
+    if book.steps.fetch_add(1, Ordering::SeqCst) + 1 >= book.stop_after.load(Ordering::SeqCst) {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+#[test]
+fn an_activity_runs_in_the_calling_thread_when_its_schedule_says_so() {
+    let t = TestDir::new();
+    let component = t.component("viewer");
+    let (draw, record) = (Book::default(), Book::default());
+    draw.stop_after.store(5, Ordering::SeqCst);
+    record.stop_after.store(u64::MAX, Ordering::SeqCst);
+    let mut drawing = stage(&draw, &[]);
+    drawing.step = Some(thread_step);
+    let mut recording = stage(&record, &[]);
+    recording.step = Some(thread_step);
+    let mut here = every_ms(2);
+    here.run_flags = CROM_RUN_IN_CALLING_THREAD;
+    let (dname, mut d) = (c("draw"), null_mut());
+    assert_eq!(unsafe { crom_activity_create(component, dname.as_ptr(), &here, &drawing, &mut d) }, CROM_OK);
+    let r = activity(component, "record", 2, &recording);
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    let me = format!("{:?}", std::thread::current().id());
+    assert!(draw.order.lock().unwrap().iter().all(|id| *id == me));
+    assert!(record.order.lock().unwrap().iter().all(|id| *id != me));
+    unsafe {
+        crom_activity_destroy(d);
+        crom_activity_destroy(r);
+        crom_component_destroy(component);
+    }
+}
+
+unsafe extern "C" fn count_inside(user: *mut c_void) {
+    let count = unsafe { &*(user as *const AtomicU64) };
+    count.fetch_add(1, Ordering::SeqCst);
+}
+
+// A step that uses a guarded state of its component, stopping after 10.
+struct Using {
+    guarded: *mut crom_guarded_t,
+    inside: AtomicU64,
+    failed: AtomicI32,
+}
+
+unsafe extern "C" fn component_guarded_step(
+    user: *mut c_void,
+    step: *mut crom_step_t,
+    _tick: *const crom_tick_t,
+) -> crom_status_t {
+    let using = unsafe { &*(user as *const Using) };
+    let status = unsafe {
+        crom_guarded_with(using.guarded, Some(count_inside), &using.inside as *const AtomicU64 as *mut c_void)
+    };
+    if status != CROM_OK {
+        using.failed.store(status, Ordering::SeqCst);
+    }
+    if using.inside.load(Ordering::SeqCst) >= 10 {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+#[test]
+fn a_guarded_state_of_the_component_is_shared_by_its_activities_with_no_list() {
+    let t = TestDir::new();
+    let component = t.component("planner");
+    let (name, mut guarded) = (c("map"), null_mut());
+    assert_eq!(unsafe { crom_component_guarded(component, name.as_ptr(), &mut guarded) }, CROM_OK);
+    let using = Using { guarded, inside: AtomicU64::new(0), failed: AtomicI32::new(CROM_OK) };
+    let mut steps = stage(&Book::default(), &[]);
+    steps.step = Some(component_guarded_step);
+    steps.user = &using as *const Using as *mut c_void;
+    let a = activity(component, "one", 2, &steps);
+    let b = activity(component, "two", 2, &steps);
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(using.failed.load(Ordering::SeqCst), CROM_OK, "an activity of the component was refused");
+    assert!(using.inside.load(Ordering::SeqCst) >= 10);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_guarded_destroy(guarded);
+        crom_component_destroy(component);
     }
 }

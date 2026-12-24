@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 9
+ABI_MAJOR, ABI_MINOR = 1, 10
 
 
 class Status(enum.IntEnum):
@@ -130,6 +130,8 @@ class CSchedule(Sized):
         ('daemon_lost_after_ns', ctypes.c_int64),
         ('on_alloc', ctypes.c_int32),
         ('lifecycle_services', ctypes.c_int32),
+        ('run_flags', ctypes.c_uint32),
+        ('at_most_ns', ctypes.c_int64),
     ]
 
 

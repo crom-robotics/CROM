@@ -1,4 +1,4 @@
-abi 1.9
+abi 1.10
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
@@ -61,7 +61,7 @@ crom_mode_event_t.phase 48 4
 crom_mode_event_t.took_ns 56 8
 crom_mode_event_t.detail 64 8
 crom_mode_event_t.detail_count 72 8
-crom_schedule_t 112 8
+crom_schedule_t 128 8
 crom_schedule_t.size 0 8
 crom_schedule_t.period_ns 8 8
 crom_schedule_t.deadline_ns 16 8
@@ -84,6 +84,8 @@ crom_schedule_t.on_daemon_lost 92 4
 crom_schedule_t.daemon_lost_after_ns 96 8
 crom_schedule_t.on_alloc 104 4
 crom_schedule_t.lifecycle_services 108 4
+crom_schedule_t.run_flags 112 4
+crom_schedule_t.at_most_ns 120 8
 crom_tick_t 64 8
 crom_tick_t.size 0 8
 crom_tick_t.kind 8 4

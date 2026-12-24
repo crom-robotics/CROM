@@ -2119,8 +2119,8 @@ def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
     with pytest.raises(LookupError, match='on purpose'):
         crom.run(component, [component.activity('failing', failing, period=0.001)])
 
-    # Nothing to run, or what is not an activity or a loop: refused.
-    assert status_of(crom.run, component) == crom.Status.ARGUMENT
+    # What is not an activity or a loop: refused. (Nothing at all runs what the component
+    # keeps, D-161.)
     assert status_of(crom.run, component, [owner, 'owner']) == crom.Status.ARGUMENT
     assert status_of(crom.run, component, loops=[owner]) == crom.Status.ARGUMENT
     assert status_of(crom.run, 'robot', [owner]) == crom.Status.ARGUMENT
