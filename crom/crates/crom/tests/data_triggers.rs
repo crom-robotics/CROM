@@ -398,3 +398,81 @@ fn a_relative_topic_is_the_one_the_stage_that_listens_resolves() {
     drop(publisher);
     assert_eq!(fired.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn an_activity_on_new_data_runs_as_soon_as_it_comes_between_the_cycles_of_its_clock() {
+    // D-161: the data of its own inputs wakes an activity; its clock (here once a second)
+    // keeps its instants.
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/chatter").unwrap();
+    let at: Vec<Duration> = (1..=5).map(|i| Duration::from_millis(100 * i)).collect();
+    let talker = Publisher::start(&t, "talker", "/chatter", Duration::from_millis(100), at);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let mut activity = listener.activity("listen", every(1000).on_new_data().at_most(200.0)).unwrap();
+    let g = got.clone();
+    activity
+        .step(input, move |ctx, input| {
+            if input.updated()? {
+                g.lock().unwrap().push(Instant::now());
+            }
+            if g.lock().unwrap().len() >= 5 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let reports = crom::run(&listener, vec![activity]).unwrap();
+    let published = talker.times();
+    drop(talker);
+    let got = got.lock().unwrap().clone();
+    assert_eq!((published.len(), got.len()), (5, 5), "{reports:?}");
+    for (p, g) in published.iter().zip(&got) {
+        let after = g.saturating_duration_since(*p);
+        assert!(after < Duration::from_millis(60), "seen {after:?} after it was published");
+    }
+    // Five runs for data, and at most two of its clock in the second it lasted.
+    assert!(reports[0].steps >= 5 && reports[0].steps <= 8, "{reports:?}");
+    assert_eq!(reports[0].stop, crom::Stop::Step);
+}
+
+#[test]
+fn an_activity_on_new_data_is_held_to_at_most_and_loses_no_notice() {
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/burst").unwrap();
+    // Ten messages 5 ms apart; at most 20 runs per second for data: 50 ms between runs.
+    let at: Vec<Duration> = (0..10).map(|i| Duration::from_millis(5 * i)).collect();
+    let talker = Publisher::start(&t, "talker", "/burst", Duration::from_millis(100), at);
+    let runs = Arc::new(Mutex::new(Vec::new()));
+    let mut activity = listener.activity("listen", every(1000).on_new_data().at_most(20.0)).unwrap();
+    let r = runs.clone();
+    activity
+        .step(input, move |ctx, input| {
+            let mut runs = r.lock().unwrap();
+            if input.updated()? {
+                runs.push(Instant::now());
+            }
+            // The last message seen: the burst is over.
+            if runs.len() >= 2 && runs[runs.len() - 1] - runs[0] > Duration::from_millis(40) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    crom::run(&listener, vec![activity]).unwrap();
+    drop(talker);
+    let runs = runs.lock().unwrap().clone();
+    assert!(runs.len() >= 2, "{runs:?}");
+    for pair in runs.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(45), "runs for data closer than at_most: {runs:?}");
+    }
+}
+
+#[test]
+fn at_most_that_is_no_rate_is_said_when_the_activity_is_made() {
+    let t = TestDomain::new();
+    let listener = t.component("listener");
+    assert!(listener.activity("listen", every(10).on_new_data().at_most(0.0)).is_err());
+    assert!(listener.activity("listen", every(10).on_new_data().at_most(f64::NAN)).is_err());
+}

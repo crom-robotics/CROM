@@ -139,13 +139,26 @@ type Steps<'a> = Box<dyn FnMut(&mut Cycle) -> Result<RunReport, Error> + Send + 
 /// [`Activity::step`], and run with the others of its component by [`run`].
 pub struct Activity<'a> {
     owner: Arc<Owner>,
-    cycle: Cycle,
-    steps: Option<Steps<'a>>,
+    // Its line in `crom ps`: `/component:name`.
+    label: String,
+    engine: Engine<'a>,
+}
+
+// How an activity runs (D-161): one step by its clock in a cycle of its own, or a chain of
+// one step, which also wakes on data.
+enum Engine<'a> {
+    // Made, still without its step.
+    Waiting(Box<Cycle>, Schedule),
+    Direct(Box<Cycle>, Steps<'a>),
+    Chain(Box<dyn Stage + Send + 'a>, Schedule),
+    // Between two of the above, while its step is given.
+    Moving,
 }
 
 impl std::fmt::Debug for Activity<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Activity").field("name", &self.owner.name).field("step", &self.steps.is_some()).finish()
+        let step = !matches!(self.engine, Engine::Waiting(..) | Engine::Moving);
+        f.debug_struct("Activity").field("name", &self.owner.name).field("step", &step).finish()
     }
 }
 
@@ -169,9 +182,13 @@ impl<'a> Activity<'a> {
         P: Ports + Send + 'a,
         F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error> + Send + 'a,
     {
-        if self.steps.is_some() {
-            return Err(Error::Cycle { name: self.cycle.label().to_string(), reason: "it already has a step".into() });
-        }
+        let (mut cycle, schedule) = match std::mem::replace(&mut self.engine, Engine::Moving) {
+            Engine::Waiting(cycle, schedule) => (cycle, schedule),
+            other => {
+                self.engine = other;
+                return Err(Error::Cycle { name: self.label.clone(), reason: "it already has a step".into() });
+            }
+        };
         let mut failure = None;
         ports.each(&mut |port| {
             if let Err(e) = port.adopt(&self.owner) {
@@ -179,20 +196,46 @@ impl<'a> Activity<'a> {
             }
         });
         if let Some(e) = failure {
+            self.engine = Engine::Waiting(cycle, schedule);
             return Err(e);
         }
-        crate::describe::owns(self.cycle.described(), &mut ports);
-        self.steps = Some(Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step)));
+        crate::describe::owns(cycle.described(), &mut ports);
+        self.engine = match schedule.on_data() {
+            None => Engine::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step))),
+            // On data too: a chain of one step, with the trigger by data of its inputs (D-156).
+            Some(at_most) => {
+                cycle.on_new_data();
+                if let Some(gap) = at_most {
+                    cycle.at_most_every(gap);
+                }
+                let stage =
+                    crate::run::StageOf::new(*cycle, ports, move |event: Event<'_, '_>, ports: &mut P| match event {
+                        Event::Step(ctx) => step(ctx, ports),
+                        Event::Transition(_) => Ok(()),
+                    });
+                Engine::Chain(Box::new(stage), schedule)
+            }
+        };
         Ok(self)
     }
 }
 
 impl Activity<'_> {
+    // Made of its cycle, waiting for its step.
+    fn waiting(name: &str, cycle: Cycle, schedule: Schedule) -> Self {
+        Activity {
+            owner: Owner::new(name, Described::Cycle(cycle.described())),
+            label: cycle.label().to_string(),
+            engine: Engine::Waiting(Box::new(cycle), schedule),
+        }
+    }
+
     /// An activity made of `cycle`, which the caller made for its component with a name
     /// (the bindings to other languages, which hold their components behind a lock).
     #[doc(hidden)]
     pub fn from_cycle(name: &str, cycle: Cycle) -> Self {
-        Activity { owner: Owner::new(name, Described::Cycle(cycle.described())), cycle, steps: None }
+        let schedule = cycle.schedule();
+        Activity::waiting(name, cycle, schedule)
     }
 }
 
@@ -209,15 +252,15 @@ impl<S: Source> Component<S> {
     #[doc(hidden)]
     pub fn keep_shared(&self, activity: Activity<'static>) -> Result<crate::component::KeptActivity, Error> {
         let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
-        if !activity.cycle.label().starts_with(&format!("{fqn}:")) {
+        if !activity.label.starts_with(&format!("{fqn}:")) {
             return Err(Error::Argument(format!(
                 "activity {} is not of {fqn}: a component keeps only its own activities",
-                activity.cycle.label()
+                activity.label
             )));
         }
-        if activity.steps.is_none() {
+        if matches!(activity.engine, Engine::Waiting(..)) {
             return Err(Error::Cycle {
-                name: activity.cycle.label().to_string(),
+                name: activity.label.clone(),
                 reason: "it has no step: give it its step before the component keeps it".into(),
             });
         }
@@ -229,7 +272,7 @@ impl<S: Source> Component<S> {
     /// [`run`] drives: its step runs while the component is active.
     pub fn activity<'a>(&self, name: &str, schedule: Schedule) -> Result<Activity<'a>, Error> {
         let cycle = Cycle::for_component_as(self, name, schedule.managed(false).handle_signals(false))?;
-        Ok(Activity { owner: Owner::new(name, Described::Cycle(cycle.described())), cycle, steps: None })
+        Ok(Activity::waiting(name, cycle, schedule))
     }
 }
 
@@ -438,9 +481,18 @@ pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle
 // What one thread of a run does: an activity, or a loop (each with the lifetime of what it
 // was given: a loop does not let its own change).
 enum Work<'a, 'l> {
-    // Both move boxed: a cycle is large.
+    // All move boxed: a cycle is large.
     Activity(Box<(Arc<Owner>, Cycle, Steps<'a>)>),
+    Chain(Box<OneStep<'a>>),
     Loop(Box<Loop<'l>>),
+}
+
+// An activity run as a chain of one step (D-161).
+struct OneStep<'a> {
+    owner: Arc<Owner>,
+    label: String,
+    stage: Box<dyn Stage + Send + 'a>,
+    schedule: Schedule,
 }
 
 // What it did.
@@ -459,6 +511,20 @@ impl Work<'_, '_> {
                 cycle.end_with(together);
                 let _running = Running::enter(&owner);
                 steps(&mut cycle).map(Done::Activity)
+            }
+            Work::Chain(one) => {
+                let OneStep { owner, label, stage, schedule } = *one;
+                let _running = Running::enter(&owner);
+                let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
+                let done = Sequence::from_loop(vec![(label, StageSetup::default(), make)], Vec::new()).run_until(
+                    schedule.for_whole_of_one(),
+                    Some(together),
+                    None,
+                )?;
+                // The report of its step, ended as the whole was.
+                let mut report = done.stages.into_iter().next().map(|(_, r)| r).unwrap_or(done.whole);
+                report.stop = done.whole.stop;
+                Ok(Done::Activity(report))
             }
             Work::Loop(looped) => {
                 let Loop { owner, schedule, stages, triggers } = *looped;
@@ -611,11 +677,16 @@ fn drive_all(
 ) -> Result<Reports, Error> {
     // Each with its step: one without is an error, and the rest go on with theirs.
     let mut ready = Vec::with_capacity(activities.len());
-    for Activity { owner, cycle, steps } in activities {
-        let Some(steps) = steps else {
-            return Err(Error::Cycle { name: cycle.label().to_string(), reason: "it has no step".into() });
-        };
-        ready.push((owner, cycle, steps));
+    for Activity { owner, label, engine } in activities {
+        match engine {
+            Engine::Direct(cycle, steps) => ready.push((label, Work::Activity(Box::new((owner, *cycle, steps))))),
+            Engine::Chain(stage, schedule) => {
+                ready.push((label.clone(), Work::Chain(Box::new(OneStep { owner, label, stage, schedule }))))
+            }
+            Engine::Waiting(..) | Engine::Moving => {
+                return Err(Error::Cycle { name: label, reason: "it has no step".into() })
+            }
+        }
     }
     if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
         return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
@@ -624,12 +695,11 @@ fn drive_all(
     // cycle that is not its own (the component of the process included, D-124).
     let owner = names.first().cloned().unwrap_or_default();
     let of_the_run = |label: &str| names.iter().any(|name| label.starts_with(&format!("{name}:")));
-    if let Some((_, stranger, _)) = ready.iter().find(|(_, cycle, _)| !of_the_run(cycle.label())) {
+    if let Some((stranger, _)) = ready.iter().find(|(label, _)| !of_the_run(label)) {
         let whose =
             if names.len() == 1 { owner.clone() } else { format!("the components of the run ({})", names.join(", ")) };
         return Err(Error::Argument(format!(
-            "activity {} is not of {whose}: it runs with the component it was made of",
-            stranger.label()
+            "activity {stranger} is not of {whose}: it runs with the component it was made of"
         )));
     }
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
@@ -661,10 +731,7 @@ fn drive_all(
     let run_owner = owner.as_str();
     std::thread::scope(|threads| {
         // One thread per piece of work, activities first and then loops, in the order given.
-        let work = ready
-            .into_iter()
-            .map(|a| Work::Activity(Box::new(a)))
-            .chain(loops.into_iter().map(|l| Work::Loop(Box::new(l))));
+        let work = ready.into_iter().map(|(_, work)| work).chain(loops.into_iter().map(|l| Work::Loop(Box::new(l))));
         let handles: Vec<_> = work
             .map(|work| {
                 let together = together.clone();

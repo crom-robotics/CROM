@@ -395,6 +395,10 @@ pub struct Schedule {
     alloc: Miss,
     // A rate that cannot be: said when the cycles are made (D-136).
     wrong_rate: Option<WrongRate>,
+    // The step also runs as soon as one of its own inputs has new data, at most this often
+    // for data (D-156, D-161): an activity, or a run of a component.
+    on_new_data: bool,
+    at_most: Option<Duration>,
 }
 
 // A rate given that cannot be, kept to be said by [`Schedule::validate`].
@@ -550,7 +554,40 @@ impl Schedule {
             daemon_lost: (Miss::Warn, DAEMON_LOST_AFTER),
             alloc: Miss::Warn,
             wrong_rate,
+            on_new_data: false,
+            at_most: None,
         }
+    }
+
+    /// The step also runs as soon as one of its own inputs has new data, between the cycles
+    /// of its clock, which keeps its instants (D-156, D-161). For an activity and for a run
+    /// of a component; a step of a chain says it on its own ([`StageSetup::on_new_data`]).
+    /// The thread sleeps until data comes or its clock is due: no CPU while waiting.
+    pub fn on_new_data(mut self) -> Self {
+        self.on_new_data = true;
+        self
+    }
+
+    /// With [`Schedule::on_new_data`], the most runs for data per second, besides those of
+    /// the clock: data that comes sooner waits, and several that wait are one run. Without
+    /// it, as many runs for data as the clock has cycles.
+    pub fn at_most(mut self, hz: f64) -> Self {
+        match period_of_hz(hz) {
+            Ok(gap) => self.at_most = Some(gap),
+            Err(_) => self.wrong_rate = Some(WrongRate::Hz(hz.to_bits())),
+        }
+        self
+    }
+
+    // The schedule of the whole of a chain of one step made of an activity with this one:
+    // the data is its step's, and the signals are the business of the thread that drives.
+    pub(crate) fn for_whole_of_one(self) -> Schedule {
+        Schedule { on_new_data: false, at_most: None, signals: false, ..self }
+    }
+
+    // Whether the step also runs on new data of its inputs, and at most how often for it.
+    pub(crate) fn on_data(&self) -> Option<Option<Duration>> {
+        self.on_new_data.then_some(self.at_most)
     }
 
     /// How long a cycle may take, counted from the moment it had to start, before it
@@ -748,6 +785,8 @@ impl Schedule {
             cpu: None,
             start: start.unwrap_or(self.start),
             managed,
+            on_new_data: false,
+            at_most: None,
             ..self
         })
     }
@@ -3829,6 +3868,10 @@ impl Cycle {
     }
 
     // What these cycles are called in what is said about them.
+    pub(crate) fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+
     pub(crate) fn label(&self) -> &str {
         &self.label
     }
