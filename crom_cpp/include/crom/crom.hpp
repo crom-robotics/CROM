@@ -4120,9 +4120,9 @@ public:
     return Tf(handle);
   }
 
-  /// The transforms as the cycles of this component with that name see them
-  /// (run_as(), Sequence::Stage::cycle()): they keep the picture up to date, and it holds
-  /// still during their steps.
+  /// The transforms as the cycles of this component with that name see them (an activity
+  /// with that name, or chain steps with that cycle()): they keep the picture up to date,
+  /// and it holds still during their steps.
   Tf tf(const std::string & cycle)
   {
     crom_tf_t * handle = nullptr;
@@ -4666,8 +4666,8 @@ public:
   {
 public:
     /// These are not the main cycles of the component but others, with this name: the
-    /// same component can then be in another sequence (or run on its own) with its main
-    /// ones. See Component::run_as().
+    /// same component can then be in another chain (or have activities of its own) with
+    /// its main ones. See Component::activity().
     Stage & cycle(const std::string & name)
     {
       cycle_ = name;
@@ -5135,14 +5135,6 @@ inline SequenceReport Sequence::run(const Schedule & schedule)
   return report;
 }
 
-/// Several components that run one after the other, in a fixed order, in every cycle, in
-/// a thread the core makes (D-87): a Sequence that crom::run() runs next to the
-/// activities, with one life cycle. What its stages are given becomes the loop's own.
-///
-///     crom::Loop rt("rt", crom::Schedule::hz(200.0).realtime(crom::Realtime::IfPermitted));
-///     rt.add(localizer, crom::Inputs(odom), [&](crom::Cycle & c) {localizer.predict(c);});
-///     rt.add(controller, crom::Inputs(pose, cmd), [&](crom::Cycle & c) {controller.compute(c);}).hz(100.0);
-///     crom::run(system, {}, {&rt});
 namespace detail
 {
 // An activity of a component or of the process, made in the core when it is made (D-161):

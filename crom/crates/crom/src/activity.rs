@@ -59,7 +59,7 @@ pub struct Owner {
 pub(crate) enum Described {
     /// The cycle of an activity, by its number there.
     Cycle(Option<usize>),
-    /// A loop: every stage of it.
+    /// A chain: every stage of it.
     Chain(String),
 }
 
@@ -492,7 +492,7 @@ impl<S: Source> Component<S> {
 
 /// Several components that run one after the other, in a fixed order, in every cycle, in
 /// a thread CROM makes: a [`Sequence`] that [`run_all`] runs next to the activities, with
-/// the same life cycle, barrier and end. What a loop is given becomes its own, as for an
+/// the same life cycle, barrier and end. What a chain is given becomes its own, as for an
 /// activity.
 pub struct Chain<'a> {
     owner: Arc<Owner>,
@@ -508,7 +508,7 @@ impl std::fmt::Debug for Chain<'_> {
 }
 
 impl<'a> Chain<'a> {
-    /// A loop called `name` (what errors say) with the rate, deadline and real time of
+    /// A chain called `name` (what errors say) with the rate, deadline and real time of
     /// `schedule`.
     pub fn new(name: &str, schedule: Schedule) -> Self {
         Chain {
@@ -519,7 +519,7 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// A trigger of this loop, as [`Sequence::trigger`]: a stage raises it in its step and
+    /// A trigger of this chain, as [`Sequence::trigger`]: a stage raises it in its step and
     /// the stages after it that listen to it run in that same cycle.
     pub fn trigger(&mut self, name: &str) -> crate::Trigger {
         let trigger = crate::Trigger::new(name);
@@ -527,8 +527,8 @@ impl<'a> Chain<'a> {
         trigger
     }
 
-    /// A trigger of this loop raised by the core when new data comes on `topics`, as
-    /// [`Sequence::trigger_on`]: the loop wakes up for the stages that listen to it (D-156).
+    /// A trigger of this chain raised by the core when new data comes on `topics`, as
+    /// [`Sequence::trigger_on`]: the chain wakes up for the stages that listen to it (D-156).
     pub fn trigger_on(&mut self, name: &str, topics: &[&str]) -> Result<crate::DataTrigger, crate::Error> {
         let trigger = crate::trigger::on_topics(name, topics)?;
         self.triggers.push(trigger.clone());
@@ -555,11 +555,11 @@ impl<'a> Chain<'a> {
     pub fn run_alone(self) -> Result<SequenceReport, Error> {
         let Chain { owner, schedule, stages, triggers } = self;
         let _running = Running::enter(&owner);
-        // Alone, a loop is a sequence: it belongs to no run.
+        // Alone, a chain is a sequence: it belongs to no run.
         Sequence::from_loop(stages, triggers).run_until(schedule, None, None)
     }
 
-    /// Adds a component at the end of the loop, as [`Sequence::add`] does.
+    /// Adds a component at the end of the chain, as [`Sequence::add`] does.
     pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, mut step: F) -> Result<&mut StageSetup, Error>
     where
         S: Source + Send + Sync,
@@ -636,7 +636,7 @@ impl<'a> Chain<'a> {
     }
 }
 
-/// What a run of activities and loops did: one report per activity and one per loop, in
+/// What a run of activities and chains did: one report per activity and one per chain, in
 /// the order they were given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reports {
@@ -664,8 +664,8 @@ fn driver_every<S: Source>(component: &Component<S>, start: State, period: Durat
 // An activity of a run, built, with its label and the triggers it raises and runs on.
 type ReadyWork<'a, 'l> = (String, Work<'a, 'l>, (Vec<crate::Trigger>, Vec<crate::Trigger>));
 
-// What one thread of a run does: an activity, or a loop (each with the lifetime of what it
-// was given: a loop does not let its own change).
+// What one thread of a run does: an activity, or a chain (each with the lifetime of what it
+// was given: a chain does not let its own change).
 enum Work<'a, 'l> {
     // All move boxed: a cycle is large.
     Activity(Box<(Arc<Owner>, Cycle, Steps<'a>)>),
@@ -689,7 +689,7 @@ enum Done {
 
 impl Work<'_, '_> {
     // Runs it in this thread until the run ends; `of` is the domain and the name of the
-    // component that drives the run, under which a loop is traced as a whole.
+    // component that drives the run, under which a chain is traced as a whole.
     fn run(self, together: &Arc<AtomicBool>, of: Option<(&crom_core::domain::Domain, &str)>) -> Result<Done, Error> {
         match self {
             Work::Activity(activity) => {
@@ -728,7 +728,7 @@ impl Work<'_, '_> {
     }
 }
 
-/// Runs activities and loops with `driver` looking after the life cycle in this thread:
+/// Runs activities and chains with `driver` looking after the life cycle in this thread:
 /// what [`run_all`] does, for the bindings to other languages, which make the driver
 /// themselves ([`driver`]).
 #[doc(hidden)]
@@ -736,17 +736,17 @@ pub fn drive(
     driver: Cycle,
     on_transition: impl FnMut(Transition) -> Result<(), Error>,
     activities: Vec<Activity<'_>>,
-    loops: Vec<Chain<'_>>,
+    chains: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
     let asks = |a: &Activity<'_>| matches!(&a.engine, Engine::Ready(r) if r.schedule.calls_in_thread());
-    if activities.iter().any(asks) || loops.iter().any(|l| l.schedule.calls_in_thread()) {
+    if activities.iter().any(asks) || chains.iter().any(|l| l.schedule.calls_in_thread()) {
         return Err(Error::Argument(
             "in_calling_thread is for a run of components (crom::run of components), whose drivers keep its pace"
                 .into(),
         ));
     }
     let names = vec![driver.label().to_string()];
-    drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, loops)
+    drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, chains)
 }
 
 /// The main cycle of a component whose life cycle a run drives, and its code for the
@@ -783,18 +783,18 @@ impl Driver<'_> {
     }
 }
 
-/// Runs the activities and loops of `components`, each in a thread of its own, until one of
+/// Runs the activities and chains of `components`, each in a thread of its own, until one of
 /// them ends or until SIGINT or SIGTERM (D-161). The calling thread drives the life cycle of
 /// each component, from the state it says ([`Component::start_in`]) and with its code for the
 /// transitions ([`Component::on_transition`]); a follower is driven by its leader, which must
-/// be in the run too. A component finalized ends the run. A run with no activity and no loop
+/// be in the run too. A component finalized ends the run. A run with no activity and no chain
 /// keeps the components alive (in the graph, answering their services) until it is ended.
 pub fn run<S: Source>(
     components: &[&Component<S>],
     activities: Vec<Activity<'_>>,
-    loops: Vec<Chain<'_>>,
+    chains: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
-    let planned = plan_run(components, activities, loops)?;
+    let planned = plan_run(components, activities, chains)?;
     let (result, codes) = planned.run();
     codes.give_back(components);
     result
@@ -810,7 +810,7 @@ pub struct Planned<'a, 'l> {
     drivers: Vec<Driver<'static>>,
     names: Vec<String>,
     activities: Vec<Activity<'a>>,
-    loops: Vec<Chain<'l>>,
+    chains: Vec<Chain<'l>>,
     codes: CodesBack,
 }
 
@@ -847,8 +847,8 @@ impl CodesBack {
 impl Planned<'_, '_> {
     /// Runs it: see [`run`]. What it ends with, and the code to give back.
     pub fn run(self) -> (Result<Reports, Error>, CodesBack) {
-        let Planned { drivers, names, activities, loops, codes } = self;
-        (drive_all(drivers, names, activities, loops), codes)
+        let Planned { drivers, names, activities, chains, codes } = self;
+        (drive_all(drivers, names, activities, chains), codes)
     }
 }
 
@@ -857,7 +857,7 @@ impl Planned<'_, '_> {
 pub fn plan_run<'a, 'l, S: Source>(
     components: &[&Component<S>],
     activities: Vec<Activity<'a>>,
-    loops: Vec<Chain<'l>>,
+    chains: Vec<Chain<'l>>,
 ) -> Result<Planned<'a, 'l>, Error> {
     if components.is_empty() {
         return Err(Error::Argument("a run of components needs one at least".into()));
@@ -884,7 +884,7 @@ pub fn plan_run<'a, 'l, S: Source>(
         components.iter().flat_map(|c| c.take_kept_activities()).map(Activity::for_less_long).collect();
     all.extend(activities);
     // A run of one activity runs it in this thread, as a run of a component does (D-161).
-    if all.len() == 1 && loops.is_empty() {
+    if all.len() == 1 && chains.is_empty() {
         if let Some(Activity { engine: Engine::Ready(ready), .. }) = all.first_mut() {
             ready.schedule = ready.schedule.in_calling_thread();
         }
@@ -897,7 +897,7 @@ pub fn plan_run<'a, 'l, S: Source>(
             Engine::Ready(r) if r.schedule.calls_in_thread() => Some(r.schedule.period()),
             _ => None,
         })
-        .chain(loops.iter().filter(|l| l.schedule.calls_in_thread()).map(|l| l.schedule.period()))
+        .chain(chains.iter().filter(|l| l.schedule.calls_in_thread()).map(|l| l.schedule.period()))
         .max();
     let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
     let mut drivers = Vec::with_capacity(components.len());
@@ -936,31 +936,31 @@ pub fn plan_run<'a, 'l, S: Source>(
             activity.owner.several.store(mine.len() > 1, Ordering::Release);
         }
     }
-    // Who shares the guarded states of each component: its activities, and the loops with a
+    // Who shares the guarded states of each component: its activities, and the chains with a
     // step of it (D-161).
     for (component, name) in components.iter().zip(&names) {
         let prefix = format!("{name}:");
         let mut users: Vec<&Arc<Owner>> =
             all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
-        users.extend(loops.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
+        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
         if let Err(e) = component.share_guarded(&users) {
             codes.give_back(components);
             return Err(e);
         }
     }
-    Ok(Planned { drivers, names, activities: all, loops, codes })
+    Ok(Planned { drivers, names, activities: all, chains, codes })
 }
 
 // The code of a component for its transitions while a run holds it.
 pub(crate) type HeldCode = Arc<Mutex<Option<crate::component::TransitionCode>>>;
 
-// Runs activities and loops while `drivers` look after the life cycles in this thread;
+// Runs activities and chains while `drivers` look after the life cycles in this thread;
 // `names` are the components of the run, whose activities may be in it.
 fn drive_all(
     mut drivers: Vec<Driver<'_>>,
     names: Vec<String>,
     activities: Vec<Activity<'_>>,
-    loops: Vec<Chain<'_>>,
+    chains: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
     // Each with its step: one without is an error, and the rest go on with theirs.
     let mut ready = Vec::with_capacity(activities.len());
@@ -981,8 +981,8 @@ fn drive_all(
             }
         }
     }
-    if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
-        return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
+    if let Some(empty) = chains.iter().find(|l| l.stages.is_empty()) {
+        return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a chain with no steps".into() });
     }
     // An activity runs with the component it was made of: another one would drive a life
     // cycle that is not its own (the component of the process included, D-124).
@@ -995,19 +995,19 @@ fn drive_all(
             "activity {stranger} is not of {whose}: it runs with the component it was made of"
         )));
     }
-    check_shared_triggers(&ready, &loops)?;
-    // What runs in this thread, if one activity or loop says so (D-161): at most one.
+    check_shared_triggers(&ready, &chains)?;
+    // What runs in this thread, if one activity or chain says so (D-161): at most one.
     let asking =
         ready.iter().filter(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread())).count()
-            + loops.iter().filter(|l| l.schedule.calls_in_thread()).count();
+            + chains.iter().filter(|l| l.schedule.calls_in_thread()).count();
     if asking > 1 {
         return Err(Error::Argument(format!(
-            "{asking} activities or loops ask for the calling thread (in_calling_thread): at most one of a run"
+            "{asking} activities or chains ask for the calling thread (in_calling_thread): at most one of a run"
         )));
     }
     let here_at =
         ready.iter().position(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread()));
-    let loop_here_at = loops.iter().position(|l| l.schedule.calls_in_thread());
+    let loop_here_at = chains.iter().position(|l| l.schedule.calls_in_thread());
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
     impl Drop for Together {
@@ -1031,24 +1031,24 @@ fn drive_all(
     } else {
         None
     };
-    // Each loop is traced as a whole under the first component of the run.
+    // Each chain is traced as a whole under the first component of the run.
     let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned());
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
     let activity_count = ready.len();
-    let loop_count = loops.len();
+    let loop_count = chains.len();
     let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
-    let mut loops: Vec<Option<Chain<'_>>> = loops.into_iter().map(Some).collect();
+    let mut chains: Vec<Option<Chain<'_>>> = chains.into_iter().map(Some).collect();
     let here = match (here_at, loop_here_at) {
         (Some(i), _) => ready[i].take().map(Here::Work),
-        (None, Some(i)) => loops[i].take().map(|l| Here::Steps(Box::new(l))),
+        (None, Some(i)) => chains[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
     };
     std::thread::scope(|threads| {
-        // One thread per piece of work, activities first and then loops, in the order given;
+        // One thread per piece of work, activities first and then chains, in the order given;
         // what runs here keeps its place in the reports.
         let work = ready.into_iter().enumerate().filter_map(|(i, w)| w.map(|w| (Some(i), None, w))).chain(
-            loops.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Steps(Box::new(l))))),
+            chains.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Steps(Box::new(l))))),
         );
         let handles: Vec<_> = work
             .map(|(a, l, work)| {
@@ -1065,7 +1065,7 @@ fn drive_all(
             })
             .collect();
         // This thread drives the life cycles: nothing else, so a transition never waits for
-        // a step of its own; or, with the activity or loop that runs here, between its steps.
+        // a step of its own; or, with the activity or chain that runs here, between its steps.
         let mut here_done = None;
         let driven = match (here, whole.as_mut()) {
             (Some(here), _) => {
@@ -1110,7 +1110,7 @@ fn drive_all(
     })
 }
 
-// What runs in the calling thread (D-161): an activity as a chain of one step, or a loop.
+// What runs in the calling thread (D-161): an activity as a chain of one step, or a chain.
 enum Here<'a, 'l> {
     Work(Work<'a, 'l>),
     Steps(Box<Chain<'l>>),
@@ -1232,7 +1232,7 @@ fn drive_several(whole: &mut Cycle, drivers: &mut [Driver<'_>]) -> Result<(), Er
 
 // The shared triggers of a run (D-161): each one run on is raised by an activity or a step
 // of the run, and each one raised is run on by one; said before anything runs.
-fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], loops: &[Chain<'_>]) -> Result<(), Error> {
+fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], chains: &[Chain<'_>]) -> Result<(), Error> {
     let mut raised: Vec<crate::Trigger> = Vec::new();
     let mut listened: Vec<crate::Trigger> = Vec::new();
     let mut take = |(raises, on): (&[crate::Trigger], &[crate::Trigger])| {
@@ -1242,7 +1242,7 @@ fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], loops: &[Chain<'_>]) -> Re
     for (_, _, (raises, on)) in ready {
         take((raises, on));
     }
-    for each in loops {
+    for each in chains {
         for (_, setup, _) in &each.stages {
             take(setup.triggers());
         }
