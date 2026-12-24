@@ -28,7 +28,7 @@ use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
 use crom_shm::control::PortKind;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 // The records of a service: itself, and its requests and replies with their capacities.
 type ServiceRecords = (EndpointRecord, (EndpointRecord, Capacity), (EndpointRecord, Capacity));
@@ -267,6 +267,7 @@ impl<S: Source> ComponentBuilder<S> {
             member: None,
             hidden: self.hidden,
             log: Mutex::new(None),
+            run_life: Mutex::new(RunLife { start: crate::State::Active, code: None }),
         })
     }
 }
@@ -334,6 +335,24 @@ pub struct Component<S = ShareDirs> {
     // Its own logger, for `info` and the rest, made the first time it is used (D-136).
     // Behind a lock only to be `Sync`: it is used through `&mut self`, never locked.
     pub(crate) log: Mutex<Option<crate::log::Logger>>,
+    // What a run that drives its life cycle starts it in, and its code for the transitions
+    // (D-161): see `start_in` and `on_transition`.
+    run_life: Mutex<RunLife>,
+}
+
+/// Code of a component for the transitions of its life cycle: an error refuses one.
+pub(crate) type TransitionCode = Box<dyn FnMut(crate::Transition) -> Result<(), Error> + Send>;
+
+// What a run that drives the life cycle of a component takes from it.
+struct RunLife {
+    start: crate::State,
+    code: Option<TransitionCode>,
+}
+
+impl std::fmt::Debug for RunLife {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunLife").field("start", &self.start).field("code", &self.code.is_some()).finish()
+    }
 }
 
 impl<S> Drop for Component<S> {
@@ -432,6 +451,34 @@ impl<S: Source> Component<S> {
 
     pub(crate) fn cycles(&self) -> &Arc<Mutex<BTreeSet<String>>> {
         &self.cycles
+    }
+
+    /// The state a run that drives its life cycle ([`crate::run_components`]) starts it in:
+    /// active if never said. One that starts unconfigured or inactive waits to be taken
+    /// further (`crom lifecycle set`).
+    pub fn start_in(&self, state: crate::State) {
+        self.run_life.lock().unwrap_or_else(PoisonError::into_inner).start = state;
+    }
+
+    /// Its code for the transitions of its life cycle, called by a run that drives it
+    /// ([`crate::run_components`]) with no step of any of its activities in progress: an
+    /// error refuses the transition. Given again, it replaces the one before.
+    pub fn on_transition(&self, code: impl FnMut(crate::Transition) -> Result<(), Error> + Send + 'static) {
+        self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = Some(Box::new(code));
+    }
+
+    // The state a run starts it in, and its code for the transitions, which the run takes
+    // and gives back when it ends.
+    pub(crate) fn take_run_life(&self) -> (crate::State, Option<TransitionCode>) {
+        let mut life = self.run_life.lock().unwrap_or_else(PoisonError::into_inner);
+        (life.start, life.code.take())
+    }
+
+    pub(crate) fn give_back_transition_code(&self, code: Option<TransitionCode>) {
+        let mut life = self.run_life.lock().unwrap_or_else(PoisonError::into_inner);
+        if life.code.is_none() {
+            life.code = code;
+        }
     }
 
     pub(crate) fn follows(&self) -> bool {

@@ -26,7 +26,7 @@ use crate::run::{
 use crom_idl::Source;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 thread_local! {
@@ -454,8 +454,128 @@ impl Work<'_, '_> {
 /// themselves ([`driver`]).
 #[doc(hidden)]
 pub fn drive(
-    mut driver: Cycle,
-    mut on_transition: impl FnMut(Transition) -> Result<(), Error>,
+    driver: Cycle,
+    on_transition: impl FnMut(Transition) -> Result<(), Error>,
+    activities: Vec<Activity<'_>>,
+    loops: Vec<Loop<'_>>,
+) -> Result<Reports, Error> {
+    let names = vec![driver.label().to_string()];
+    drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, loops)
+}
+
+/// The main cycle of a component whose life cycle a run drives, and its code for the
+/// transitions.
+struct Driver<'c> {
+    cycle: Cycle,
+    on_transition: Box<dyn FnMut(Transition) -> Result<(), Error> + 'c>,
+}
+
+// What a driver does in one cycle of the thread that drives the run.
+enum Drove {
+    On,
+    Stopped,
+}
+
+impl Driver<'_> {
+    // One cycle of the life cycle of its component within `whole` (several components):
+    // its transitions are made, and a component finalized ends the run.
+    fn once_within(&mut self, whole: &Cycle) -> Result<Drove, Error> {
+        loop {
+            match self.cycle.begin_within(whole, &mut ())? {
+                Begin::Step(_) => {
+                    self.cycle.end(&mut ());
+                    return Ok(Drove::On);
+                }
+                Begin::Transition(transition) => {
+                    let accepted = crate::group::answer((self.on_transition)(transition));
+                    self.cycle.transition_done(accepted);
+                }
+                Begin::Held(_) | Begin::Rest => return Ok(Drove::On),
+                Begin::Stop(_) => return Ok(Drove::Stopped),
+            }
+        }
+    }
+}
+
+/// Runs the activities and loops of `components`, each in a thread of its own, until one of
+/// them ends or until SIGINT or SIGTERM (D-161). The calling thread drives the life cycle of
+/// each component, from the state it says ([`Component::start_in`]) and with its code for the
+/// transitions ([`Component::on_transition`]); a follower is driven by its leader, which must
+/// be in the run too. A component finalized ends the run. A run with no activity and no loop
+/// keeps the components alive (in the graph, answering their services) until it is ended.
+#[doc(hidden)]
+pub fn run_components<S: Source>(
+    components: &[&Component<S>],
+    activities: Vec<Activity<'_>>,
+    loops: Vec<Loop<'_>>,
+) -> Result<Reports, Error> {
+    if components.is_empty() {
+        return Err(Error::Argument("a run of components needs one at least".into()));
+    }
+    let mut names = Vec::with_capacity(components.len());
+    for component in components {
+        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        if names.contains(&name) {
+            return Err(Error::Argument(format!("component {name} is given twice to one run")));
+        }
+        names.push(name);
+    }
+    // A follower is driven with its leader: their life cycle is one.
+    let leaders: Vec<&Component<S>> = components.iter().copied().filter(|c| !c.follows()).collect();
+    for (component, name) in components.iter().zip(&names) {
+        if component.follows() && !leaders.iter().any(|l| Arc::ptr_eq(l.life(), component.life())) {
+            return Err(Error::Argument(format!(
+                "component {name} follows a component that is not in the run: run its leader with it"
+            )));
+        }
+    }
+    let mut drivers = Vec::with_capacity(leaders.len());
+    let mut taken = Vec::with_capacity(leaders.len());
+    for leader in &leaders {
+        let (start, code) = leader.take_run_life();
+        let had = code.is_some();
+        let code: HeldCode = Arc::new(Mutex::new(code));
+        taken.push((*leader, code.clone(), had));
+        let cycle = match driver(leader, start) {
+            Ok(cycle) => cycle,
+            Err(e) => {
+                give_back(taken);
+                return Err(e);
+            }
+        };
+        drivers.push(Driver {
+            cycle,
+            on_transition: Box::new(move |transition| {
+                match code.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                    Some(code) => code(transition),
+                    None => Ok(()),
+                }
+            }),
+        });
+    }
+    let result = drive_all(drivers, names, activities, loops);
+    give_back(taken);
+    result
+}
+
+// The code of a component for its transitions while a run holds it.
+type HeldCode = Arc<Mutex<Option<crate::component::TransitionCode>>>;
+
+// Gives each component back its code for the transitions, for a later run.
+fn give_back<S: Source>(taken: Vec<(&Component<S>, HeldCode, bool)>) {
+    for (component, code, had) in taken {
+        if had {
+            let code = code.lock().unwrap_or_else(PoisonError::into_inner).take();
+            component.give_back_transition_code(code);
+        }
+    }
+}
+
+// Runs activities and loops while `drivers` look after the life cycles in this thread;
+// `names` are the components of the run, whose activities may be in it.
+fn drive_all(
+    mut drivers: Vec<Driver<'_>>,
+    names: Vec<String>,
     activities: Vec<Activity<'_>>,
     loops: Vec<Loop<'_>>,
 ) -> Result<Reports, Error> {
@@ -472,11 +592,13 @@ pub fn drive(
     }
     // An activity runs with the component it was made of: another one would drive a life
     // cycle that is not its own (the component of the process included, D-124).
-    let owner = driver.label().to_string();
-    if let Some((_, stranger, _)) = ready.iter().find(|(_, cycle, _)| !cycle.label().starts_with(&format!("{owner}:")))
-    {
+    let owner = names.first().cloned().unwrap_or_default();
+    let of_the_run = |label: &str| names.iter().any(|name| label.starts_with(&format!("{name}:")));
+    if let Some((_, stranger, _)) = ready.iter().find(|(_, cycle, _)| !of_the_run(cycle.label())) {
+        let whose =
+            if names.len() == 1 { owner.clone() } else { format!("the components of the run ({})", names.join(", ")) };
         return Err(Error::Argument(format!(
-            "activity {} is not of {owner}: it runs with the component it was made of",
+            "activity {} is not of {whose}: it runs with the component it was made of",
             stranger.label()
         )));
     }
@@ -488,10 +610,23 @@ pub fn drive(
         }
     }
     let together = Arc::new(AtomicBool::new(false));
-    driver.end_with(&together);
-    driver.set_role("drives the life cycle");
-    // Each loop is traced as a whole under the component that runs it.
-    let run_domain = driver.domain().cloned();
+    for driver in &mut drivers {
+        driver.cycle.end_with(&together);
+        driver.cycle.set_role("drives the life cycle");
+    }
+    // Several components: one cycle of this thread drives each of them in turn.
+    let mut whole = if drivers.len() > 1 {
+        let mut whole = Cycle::new(Schedule::every(DRIVE_PERIOD))?;
+        whole.end_with(&together);
+        for driver in &drivers {
+            whole.lead(&driver.cycle);
+        }
+        Some(whole)
+    } else {
+        None
+    };
+    // Each loop is traced as a whole under the first component of the run.
+    let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned());
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
     std::thread::scope(|threads| {
@@ -512,17 +647,10 @@ pub fn drive(
             .collect();
         // This thread drives the life cycle: nothing else, so a transition never waits
         // for a step of its own.
-        let driven = loop {
-            match driver.begin(&mut ()) {
-                Ok(Begin::Step(_)) => driver.end(&mut ()),
-                Ok(Begin::Transition(transition)) => {
-                    let accepted = crate::group::answer(on_transition(transition));
-                    driver.transition_done(accepted);
-                }
-                Ok(Begin::Held(_) | Begin::Rest) => {}
-                Ok(Begin::Stop(_)) => break Ok(()),
-                Err(e) => break Err(e),
-            }
+        let driven = match whole.as_mut() {
+            // One component: its main cycle drives it.
+            None => drive_one(&mut drivers[0]),
+            Some(whole) => drive_several(whole, &mut drivers),
         };
         together.store(true, Ordering::SeqCst);
         let mut first = driven.err();
@@ -542,4 +670,42 @@ pub fn drive(
             None => Ok(reports),
         }
     })
+}
+
+// The life cycle of one component, by its main cycle, until the run ends.
+fn drive_one(driver: &mut Driver<'_>) -> Result<(), Error> {
+    loop {
+        match driver.cycle.begin(&mut ())? {
+            Begin::Step(_) => driver.cycle.end(&mut ()),
+            Begin::Transition(transition) => {
+                let accepted = crate::group::answer((driver.on_transition)(transition));
+                driver.cycle.transition_done(accepted);
+            }
+            Begin::Held(_) | Begin::Rest => {}
+            Begin::Stop(_) => return Ok(()),
+        }
+    }
+}
+
+// The life cycles of several components, each one in turn in every cycle of `whole`,
+// until the run ends or one of them is finalized.
+fn drive_several(whole: &mut Cycle, drivers: &mut [Driver<'_>]) -> Result<(), Error> {
+    loop {
+        match whole.begin(&mut ())? {
+            Begin::Step(_) => {
+                let mut stopped = false;
+                for driver in drivers.iter_mut() {
+                    if let Drove::Stopped = driver.once_within(whole)? {
+                        stopped = true;
+                    }
+                }
+                whole.end(&mut ());
+                if stopped {
+                    return Ok(());
+                }
+            }
+            Begin::Transition(_) | Begin::Held(_) | Begin::Rest => {}
+            Begin::Stop(_) => return Ok(()),
+        }
+    }
 }
