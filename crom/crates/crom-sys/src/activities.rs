@@ -183,6 +183,11 @@ fn give_step(
         activity.on(trigger)?;
     }
     let given = stage.given;
+    // Its rate and the most often it runs, asked of the caller when its component becomes active.
+    if given.rate.is_some() || given.at_most_rate.is_some() {
+        activity
+            .rates_from(AskedRate::rate(given.rate, given.user), AskedRate::rate(given.at_most_rate, given.user))?;
+    }
     let code = Code { step: stage.step, transition: None, user: given.user };
     let named = label.to_string();
     activity.step(RawPorts { list: stage.ports, tfs }, move |ctx, _: &mut RawPorts| code.step(&named, ctx))?;

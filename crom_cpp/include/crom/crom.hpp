@@ -2269,6 +2269,15 @@ public:
     return *this;
   }
 
+  /// Of an activity: its rate in hertz, asked each time its component becomes active
+  /// (D-147, D-161), what its configuration says; never more often than this schedule, which
+  /// is the most often it may run: `crom::hz(10.0).hz_from([this] {return rate_.get();})`.
+  Schedule & hz_from(std::function<double()> rate)
+  {
+    rate_ = std::move(rate);
+    return *this;
+  }
+
   /// It runs in the thread that calls crom::run(), which makes the transitions between its
   /// steps (D-161): for a step that must run in the main thread. At most one activity of a
   /// run says it.
@@ -2320,6 +2329,8 @@ private:
   std::vector<crom_trigger_t *> raises_;
   std::vector<crom_trigger_t *> on_;
   std::vector<std::shared_ptr<const void>> kept_;
+  // Of an activity: its rate, asked of its configuration (hz_from()).
+  std::function<double()> rate_;
 };
 
 /// A schedule of `hz` cycles per second (D-161): Schedule::hz(), said shortly.
@@ -4491,14 +4502,21 @@ struct ChainReport
 class Trigger
 {
 public:
+  /// Nothing yet (D-160): a member made later, with Component::trigger() or a chain's
+  /// trigger(). Using it before throws, saying so.
+  Trigger() = default;
+
+  /// Whether it was made.
+  explicit operator bool() const {return static_cast<bool>(state_);}
+
   /// Its name, for what is said about it.
-  const std::string & name() const {return state_->name;}
+  const std::string & name() const {return state().name;}
 
   /// Raises it for the cycle in progress. Only in the step of a stage that declared it
   /// with raises(): anywhere else it throws and nothing is raised.
   void raise() const
   {
-    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    crom_trigger_t * live = state().live.load(std::memory_order_acquire);
     if (live == nullptr) {
       throw Error(
               Status::Argument,
@@ -4534,12 +4552,24 @@ protected:
   explicit Trigger(std::string name, std::vector<std::string> topics = {})
   : state_(std::make_shared<State>(std::move(name), std::move(topics))) {}
 
+  // What it is; one declared empty and never made is said, not followed (D-160).
+  State & state() const
+  {
+    if (!state_) {
+      throw Error(
+              Status::Argument,
+              "a trigger declared and not made yet: make it with Component::trigger() or the "
+              "trigger() of a chain");
+    }
+    return *state_;
+  }
+
   friend class Component;
   friend class Schedule;
   // The handle of a trigger of a component: its own (D-161); throws for another.
   crom_trigger_t * shared_handle(const char * said) const
   {
-    if (!state_->shared) {
+    if (!state().shared) {
       throw Error(
               Status::Argument, "trigger '" + state_->name + "': " + said +
               " takes a trigger of its component (Component::trigger())");
@@ -4589,14 +4619,17 @@ inline constexpr std::size_t kMostTopics = 64;
 class TopicTrigger : public Trigger
 {
 public:
+  /// Nothing yet (D-160): made later with the trigger(name, topics) of a chain.
+  TopicTrigger() = default;
+
   /// Its topics, in the order given.
-  const std::vector<std::string> & topics() const {return state_->topics;}
+  const std::vector<std::string> & topics() const {return state().topics;}
 
   /// In the step of a stage that listens: whether one of its topics has data the stage has
   /// not had since its last run. Never waits.
   bool fired() const
   {
-    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    crom_trigger_t * live = state().live.load(std::memory_order_acquire);
     bool fired = false;
     if (live != nullptr) {
       detail::check(crom_trigger_fired(live, &fired));
@@ -4608,7 +4641,7 @@ public:
   /// the stage has not had since its last run. Never waits.
   bool has_new(std::size_t index) const
   {
-    crom_trigger_t * live = state_->live.load(std::memory_order_acquire);
+    crom_trigger_t * live = state().live.load(std::memory_order_acquire);
     bool has = false;
     if (live != nullptr) {
       detail::check(crom_trigger_has_new(live, index, &has));
@@ -4619,7 +4652,7 @@ public:
   /// The same, by the name of the topic; false for a topic that is not one of its own.
   bool has_new(const std::string & topic) const
   {
-    const auto & mine = state_->topics;
+    const auto & mine = state().topics;
     const auto found = std::find(mine.begin(), mine.end(), topic);
     return found != mine.end() && has_new(static_cast<std::size_t>(found - mine.begin()));
   }
@@ -5068,7 +5101,7 @@ inline crom_loop_t * Sequence::make_loop(
   const auto handles_of = [&triggers](const std::vector<Trigger> & named) {
       std::vector<crom_trigger_t *> handles;
       for (const auto & trigger : named) {
-        const bool own = trigger.state_->shared || std::any_of(
+        const bool own = trigger.state().shared || std::any_of(
           triggers.begin(), triggers.end(),
           [&trigger](const Trigger & mine) {return mine.state_ == trigger.state_;});
         if (!own) {
@@ -5173,8 +5206,10 @@ inline std::shared_ptr<ActivityState> make_activity(
   state->name = name;
   state->component = component;
   state->code.step = std::move(step);
+  state->code.rate = schedule.rate_;
   state->kept = schedule.kept_;
   crom_stage_t c = CROM_STAGE_INIT;
+  c.rate = state->code.rate ? &StageCode::rate_fn : nullptr;
   c.ports = schedule.ports_.data();
   c.port_count = schedule.ports_.size();
   c.step = &StageCode::step_fn;

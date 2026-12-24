@@ -1527,3 +1527,67 @@ fn a_guarded_state_of_the_component_is_shared_by_its_activities_with_no_list() {
         crom_component_destroy(component);
     }
 }
+
+#[test]
+fn a_step_given_later_is_a_stage_and_a_schedule_from_c_wakes_on_data_or_requests() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (name, schedule) = (c("later"), every_ms(1));
+    let mut made = null_mut();
+    assert_eq!(unsafe { crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut made) }, CROM_OK);
+    // No stage at all: refused, and it can still be given one.
+    assert_eq!(unsafe { crom_activity_set_step(made, null()) }, CROM_ERR_ARGUMENT);
+    // Waking on data or on requests, at most so often: what a schedule from C says.
+    for flags in [CROM_RUN_ON_NEW_DATA, CROM_RUN_ON_REQUEST, CROM_RUN_ON_NEW_DATA | CROM_RUN_ON_REQUEST] {
+        let mut s = every_ms(10);
+        s.run_flags = flags;
+        s.at_most_ns = 5_000_000;
+        assert_eq!(unsafe { crom_schedule_check(&s) }, CROM_OK, "{flags:#x}: {}", last_error());
+    }
+    unsafe {
+        crom_activity_destroy(made);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn the_code_given_to_a_run_with_no_lists_refuses_and_is_asked_again() {
+    let t = TestDir::new();
+    let component = t.component("picky");
+    let (work, code) = (Book::default(), Book::default());
+    work.stop_after.store(3, Ordering::SeqCst);
+    let a = activity(component, "work", 1, &stage(&work, &[]));
+    // It refuses to be activated until asked again from outside.
+    code.refuse.store(CROM_TRANSITION_ACTIVATE, Ordering::SeqCst);
+    let status_dir = t.0.join("status");
+    let asker = {
+        let code = &code as *const Book as usize;
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let found = crom_shm::scan_status(&status_dir).unwrap_or_default();
+                if let Some((path, info)) = found.into_iter().find(|(_, i)| i.name == "/picky") {
+                    if info.status.lifecycle == CROM_STATE_INACTIVE as u64 {
+                        // SAFETY: the book outlives the run, which this thread ends.
+                        unsafe { &*(code as *const Book) }.refuse.store(0, Ordering::SeqCst);
+                        let asked = std::time::Duration::from_secs(10);
+                        return crom_shm::request(&path, CROM_TRANSITION_ACTIVATE as u64, asked).unwrap();
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline, "it never waited inactive");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        })
+    };
+    let user = &code as *const Book as *mut c_void;
+    let status = unsafe { crom_run(component, 0, Some(record_transition), user, null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(asker.join().unwrap(), crom::TRANSITION_OK);
+    assert_eq!(work.steps.load(Ordering::SeqCst), 3);
+    let seen = code.transitions.lock().unwrap().clone();
+    assert_eq!(seen, vec![CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE, CROM_TRANSITION_ACTIVATE]);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_component_destroy(component);
+    }
+}

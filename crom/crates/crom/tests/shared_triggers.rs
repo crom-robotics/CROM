@@ -234,3 +234,39 @@ fn what_cannot_work_with_triggers_between_threads_is_refused_before_anything_run
     // Raised outside the step of an activity that declared it: an error, and nothing raised.
     assert!(lonely.raise().is_err());
 }
+
+#[test]
+fn two_steps_of_a_chain_listen_to_the_same_trigger_of_their_component() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    let ready = planner.trigger("ready").unwrap();
+    let raised = Arc::new(Mutex::new(Vec::new()));
+    let plan = raiser(&planner, &ready, &[2, 4, 6], &raised);
+    // Two steps, an hour apart by their clock: what runs them is the trigger, heard once.
+    let (a, b) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let mut pair = Chain::new("pair", every(10));
+    for (cycle, count) in [("first", a.clone()), ("second", b.clone())] {
+        pair.add(&planner, (), move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap()
+        .cycle(cycle)
+        .every(Duration::from_secs(3600))
+        .on(&ready);
+    }
+    let reports = crom::run(&[&planner], vec![plan], vec![pair]).unwrap();
+    // Once by the clock at the start, and once for each raise.
+    let (a, b) = (a.load(Ordering::SeqCst), b.load(Ordering::SeqCst));
+    assert!((3..=4).contains(&a) && a == b, "{a} and {b}: {reports:?}");
+}
+
+#[test]
+fn a_chain_is_not_woken_by_data_or_requests_of_its_own_schedule() {
+    let t = TestDomain::new();
+    let c = t.component("c");
+    let mut chain = Chain::new("odd", every(10).on_new_data());
+    chain.add(&c, (), |_, _| Ok(())).unwrap();
+    let err = chain.run_alone().unwrap_err();
+    assert!(err.to_string().contains("on the steps of a chain"), "{err}");
+}

@@ -270,8 +270,9 @@ impl<'a> Activity<'a> {
         // On data, requests or triggers too: a chain of one step; by its clock only: direct,
         // unless it runs in the calling thread, as a step of the chain of that thread.
         let (raises, on) = (cycle.triggers().0.to_vec(), cycle.triggers().1.to_vec());
+        // With a rate it asks for, it runs as a chain of one step too: a chain asks rates.
         let wake = match schedule.data_wake() {
-            None if !on.is_empty() => {
+            None if !on.is_empty() || cycle.asks_rates() => {
                 Some(crate::run::Wake { inputs: false, requests: false, at_most: schedule.at_most_gap() })
             }
             wake => wake,
@@ -352,6 +353,30 @@ impl Activity<'_> {
             crate::describe::owns(cycle.described(), ports);
         }
         Ok(self)
+    }
+
+    /// Its rate in hertz, asked each time its component becomes active (D-147, D-161): what
+    /// its configuration says, never more often than its schedule, which is the most often
+    /// it may run. Said before its step is given.
+    pub fn hz_from(&mut self, rate: impl FnMut() -> f64 + Send + 'static) -> Result<&mut Self, Error> {
+        self.rates_from(Some(crate::run::RateFn::new(rate)), None)
+    }
+
+    /// Its rate and the most often it runs for data or triggers, as functions asked when its
+    /// component becomes active, for the C interface ([`Activity::hz_from`]).
+    #[doc(hidden)]
+    pub fn rates_from(
+        &mut self,
+        own: Option<crate::run::RateFn>,
+        most: Option<crate::run::RateFn>,
+    ) -> Result<&mut Self, Error> {
+        match &mut self.engine {
+            Engine::Waiting(cycle, _) => {
+                cycle.rates_from(own, most);
+                Ok(self)
+            }
+            _ => Err(Error::Cycle { name: self.label.clone(), reason: "its rate is said before its step".into() }),
+        }
     }
 
     /// It also runs as soon as `trigger`, a trigger of its component

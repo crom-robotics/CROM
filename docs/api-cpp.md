@@ -454,7 +454,7 @@ report in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and
 
 **Ports declared empty** (D-160). An input, an output and the other handles of a component
 (`In`, `Out`, `Param`, `Server`, `Client`, `ActionServer`, `GoalsServer`, `ActionClient`,
-`Tf`, `TfBroadcaster`...) can be members declared empty and connected later, as
+`Tf`, `TfBroadcaster`, `Trigger`...) can be members declared empty and connected later, as
 `rclcpp::Subscription<T>::SharedPtr` is in ROS 2:
 
 ```cpp
@@ -644,6 +644,16 @@ a listener sleeps. A step of a chain can raise a trigger of its component too
 what comes sooner waits, and several that wait are one run. `listener_class_trigger_cpp`,
 `add_two_ints_server_class_cpp` and `trigger_between_cpp` in `crom_examples` are complete
 programs.
+
+### A rate from the configuration
+
+An activity whose rate is a parameter asks for it each time its component becomes active
+(D-147, D-161), so that a reconfiguration takes the new one; its schedule is the most often
+it may run:
+
+```cpp
+activity("plan", crom::hz(50.0).hz_from([this] {return rate_.get();}), &Planner::plan);
+```
 
 ### In the calling thread
 

@@ -441,7 +441,7 @@ fn a_loop_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
     let order = order.lock().unwrap();
     let me = std::thread::current().id();
     assert!(order.iter().all(|(_, id)| *id == me));
-    assert!(order.chunks(2).all(|pair| pair[0].0 == "robot" && pair.get(1).is_none_or(|p| p.0 == "wheels")));
+    assert!(order.chunks(2).all(|pair| pair[0].0 == "robot" && pair.get(1).map_or(true, |p| p.0 == "wheels")));
 }
 
 #[test]
@@ -503,4 +503,38 @@ fn a_guarded_state_of_a_component_is_shared_by_its_activities_and_by_nobody_else
     let err = crom::run(&[&planner, &other], vec![owner, stranger], vec![]).unwrap_err();
     assert!(matches!(err, Error::Activity { .. }), "{err}");
     assert!(reached.load(Ordering::SeqCst));
+}
+
+#[test]
+fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
+    let t = TestDomain::new();
+    let node = t.component("node");
+    // At most every millisecond by its schedule; 100 Hz by what it asks for.
+    let (asked, steps) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let mut work = node.activity("work", every(1)).unwrap();
+    let a = asked.clone();
+    work.hz_from(move || {
+        a.fetch_add(1, Ordering::SeqCst);
+        100.0
+    })
+    .unwrap();
+    let (s, started) = (steps.clone(), Instant::now());
+    work.step((), move |ctx, _| {
+        s.fetch_add(1, Ordering::SeqCst);
+        if started.elapsed() >= Duration::from_millis(300) {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    crom::run(&[&node], vec![work], vec![]).unwrap();
+    // A third of a second at 100 Hz, not at 1 kHz: about thirty steps, its rate asked once.
+    let took = started.elapsed();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let ran = steps.load(Ordering::SeqCst) as f64;
+    assert!(ran >= 20.0 && ran <= took.as_secs_f64() * 100.0 + 3.0, "{ran} steps in {took:?}");
+    // Said after its step: refused.
+    let mut late = node.activity("late", every(1)).unwrap();
+    late.step((), |_, _| Ok(())).unwrap();
+    assert!(late.hz_from(|| 10.0).is_err());
 }

@@ -1630,7 +1630,8 @@ typedef struct crom_stage_t
   /* (1.4) Its rate, instead of `period_ns`, and the most often it runs, instead of
    * `at_most_every_ns`; NULL: none. Called with `user` each time the component becomes
    * active, with no transition in progress and before its first step, in the thread of the
-   * loop (D-147): a rate that is part of the configuration. One that cannot be ends the run. */
+   * loop (D-147): a rate that is part of the configuration. One that cannot be ends the run.
+   * (1.10, D-161) Of an activity too: its schedule is then the most often it runs. */
   crom_rate_fn rate;
   crom_rate_fn at_most_rate;
   /* (1.9) It also runs as soon as one of its own inputs has new data, also between the

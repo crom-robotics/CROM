@@ -3136,6 +3136,12 @@ things are new:
   `managed` stay hidden in Rust for the C interface (`crom_schedule_t`) and TypeScript.
   `SequenceReport` is `ChainReport`; `Sequence` stays, as the engine of a chain, hidden in
   Rust, out of `__all__` in Python and marked internal in C++.
+- **A rate from the configuration** (row 13): `Activity::hz_from(f)` in Rust,
+  `Schedule::hz_from(f)` in C++, the `rate` of the stage of an activity in C: asked each time
+  the component becomes active; its schedule is the most often it runs. Such an activity runs
+  as a chain of one step, which asks rates. Python, Ada and TypeScript: pending.
+- **`crom::Trigger` declared empty** (D-160, C++): a member made later with
+  `Component::trigger()` or the `trigger()` of a chain.
 - **The process.** Its code for transitions and its starting state are given before the run:
   `crom::set_on_transition` and `crom::start_in` (C++), `crom.set_on_transition` and
   `crom.start_in` (Python), `Crom.Activities.Set_On_Transition` and `Start_In` (Ada); a run

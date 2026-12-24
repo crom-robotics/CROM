@@ -495,6 +495,18 @@ what comes sooner waits, and several that wait are one run. An activity with no 
 nothing that wakes it is refused. A single component can wake on its data too:
 `component.run(Schedule::on_data(), &mut chatter, step)`.
 
+### A rate from the configuration
+
+An activity whose rate is a parameter asks for it each time its component becomes active
+(D-147, D-161), so that a reconfiguration takes the new one; its schedule is the most often
+it may run:
+
+```rust
+let mut plan = planner.activity("plan", crom::hz(50.0))?;
+let rate = rate.clone();
+plan.hz_from(move || rate.get())?;
+```
+
 ### In the calling thread
 
 A step that must run in the main thread (a graphics toolkit, some drivers) says so:

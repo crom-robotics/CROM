@@ -2850,6 +2850,11 @@ impl Cycle {
         self.rates = Some(rates);
     }
 
+    // Whether it asks for its rates (`rates_from`).
+    pub(crate) fn asks_rates(&self) -> bool {
+        self.rates.is_some()
+    }
+
     // Whether the group became active and the rates were not asked since.
     fn rates_owed(&self) -> bool {
         let activations = self.life.as_ref().map_or(0, |life| life.activations());
@@ -3979,8 +3984,7 @@ impl<S: Source> Component<S> {
         // (D-161): `start_in` and `on_transition`, as in a run of its activities.
         let (start, mut code) = self.take_run_life();
         let managed = code.is_some();
-        let schedule = if schedule.start == State::Active { schedule.start_in(start) } else { schedule };
-        let done = self.run_events(schedule.managed(managed), ports, |event, ports| match event {
+        let done = self.run_events(schedule.start_in(start).managed(managed), ports, |event, ports| match event {
             Event::Step(ctx) => step(ctx, ports),
             Event::Transition(transition) => match code.as_mut() {
                 Some(code) => code(transition),
