@@ -550,3 +550,19 @@ fn on_new_data_in_the_schedule_of_a_chain_is_refused() {
     sequence.add(&stage, (), |_, _| Ok(())).unwrap();
     assert!(sequence.run(data_only()).is_err());
 }
+
+#[test]
+fn a_run_for_data_is_late_only_if_its_step_overruns() {
+    // A stage woken by data counts its deadline from when its sequence woke.
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/late").unwrap();
+    let at: Vec<Duration> = (1..=5).map(|i| Duration::from_millis(150 * i)).collect();
+    let talker = Publisher::start(&t, "talker", "/late", Duration::from_millis(100), at);
+    let mut activity = listener.activity("listen", data_only().max_cycles(5)).unwrap();
+    activity.step(input, |_, input| input.updated().map(|_| ())).unwrap();
+    let reports = crom::run(&[&listener], vec![activity], vec![]).unwrap();
+    drop(talker);
+    assert_eq!(reports.activities[0].steps, 5, "{reports:?}");
+    assert_eq!(reports.activities[0].deadline_misses, 0, "{reports:?}");
+}

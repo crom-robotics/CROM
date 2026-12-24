@@ -5422,6 +5422,23 @@ Activity Component::activity(
 
 namespace detail
 {
+// The code of the component of the process for its transitions (D-124, D-161).
+inline std::function<bool(Transition)> & process_transitions()
+{
+  static std::function<bool(Transition)> code;
+  return code;
+}
+}  // namespace detail
+
+/// Code for the transitions of the component of the process (D-124), in a run of its
+/// activities and chains: whether it accepts each (`crom lifecycle set /program ...`).
+inline void set_on_transition(std::function<bool(Transition)> code)
+{
+  detail::process_transitions() = std::move(code);
+}
+
+namespace detail
+{
 // What a run is given: components, activities of the process and chains.
 struct RunParts
 {
@@ -5513,9 +5530,12 @@ inline RunReports RunParts::run()
       reports.size());
   } else {
     // Activities and chains of the process (D-124); none given, what it keeps.
+    auto & code = codes.emplace_back();
+    code.runner = &runner;
+    code.on_transition = process_transitions();
     status = crom_run(
-      nullptr, 0, nullptr, nullptr, given.data(), given.size(), loops.data(), loops.size(), reports.data(),
-      reports.size());
+      nullptr, 0, code.on_transition ? &StageCode::transition_fn : nullptr, &code, given.data(), given.size(),
+      loops.data(), loops.size(), reports.data(), reports.size());
   }
   for (ActivityState * state : kept) {
     state->ran = true;

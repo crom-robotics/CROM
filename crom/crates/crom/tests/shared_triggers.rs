@@ -128,8 +128,10 @@ fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() 
             Ok(())
         })
         .unwrap();
-    crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
+    let reports = crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 4);
+    // A run woken by a trigger is late only if its step overruns, counted from when it woke.
+    assert_eq!(reports[1].deadline_misses, 0, "{reports:?}");
 }
 
 #[test]

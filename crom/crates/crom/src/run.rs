@@ -2666,6 +2666,11 @@ impl Cycle {
         // A cycle woken by data begins when it woke, not at the next instant of the clock.
         self.by_data = whole.by_data;
         self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled };
+        // Its lateness, in a cycle woken by data, counts from when the whole woke: not from
+        // an instant of its own that nothing moves.
+        if whole.by_data {
+            self.data_started = whole.data_started;
+        }
         // It has to be done when the cycle of the sequence is, unless it says otherwise.
         if self.schedule.deadline.is_none() {
             self.deadline = whole.deadline;
