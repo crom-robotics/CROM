@@ -3192,6 +3192,77 @@ things are new:
   is raised.
 - **Documents.** api-*.md and the book.
 
+### 8.26 Waking on the data of ports a step does not own (D-162)
+
+**Status.** Proposed (2026-12-24), for fmrico to review. Not implemented.
+
+**Why.** EasyNav wakes the step of its sensors as soon as any sensor has new data: a trigger
+by data of its real-time chain (D-156) on the topics the parameters name
+(`rt.trigger("sensor_data", sensors.input_topics())`). Two things are wrong with that:
+- **Remaps.** The trigger watches names, taken once. A sensor remapped while EasyNav runs
+  (`crom remap`) reads its new topic, and the trigger goes on watching the old one: the step
+  no longer wakes for that sensor. Since D-161 the trigger of a step on its *own* inputs
+  (`on_new_data`) follows its ports when they move; a trigger on a list of names cannot.
+- **Names twice.** The topics are said in the parameters and again in the trigger, with a
+  limit of 64 that EasyNav has to check (`kMostTopics`).
+
+Making the inputs the step's own (`.on_new_data()` with `crom::Inputs(...)`) is not the
+answer either:
+- **Ownership.** The inputs are read by another activity of the sensors node too (`sense`,
+  points for whoever looks), and an input of one step is not read from another thread.
+- **Picture.** An input given to a step is frozen when the step begins; the perception
+  handlers drain their inputs themselves.
+- **Freshness.** An input with `max_age` that goes stale holds the step: the whole step of
+  the sensors would stop, where today EasyNav decides what a silent sensor means.
+
+**What.** A trigger by data on *ports*: it wakes the steps that listen to it as soon as one
+of the ports has new data, and it does not take them. The ports go on being read, drained
+and checked by whoever reads them, as before.
+
+```cpp
+// C++: a trigger of the chain on the inputs of the sensors, whatever topics they read now.
+sensor_data_ = rt.trigger("sensor_data", sensors.inputs());   // crom::Ports, not owned
+rt.add(sensors, *this, &SystemNode::sense_rt).on(sensor_data_);
+```
+
+```rust
+// Rust
+let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
+```
+
+- **The topics are the ports'.** The trigger watches the topics the ports read when the chain
+  starts, and follows them: when a port moves (`crom remap`), the watch looks at its new
+  topic (the mechanism of D-161: a counter of moved ports, the sequence rests, the watch
+  takes the new topics). No list of names, no limit but the 64 of a trigger by data.
+- **Nothing is owned.** A port in such a trigger is not given to the step: no picture, no
+  freshness contract applied by the step, no ownership. `fired()` and `has_new(i)` say which
+  port (by its place in the list) has data the step has not had.
+- **An activity too.** `crom::on_new_data_of(ports...)` in the schedule of an activity: it
+  wakes on those ports without owning them (where `crom::on_new_data(inputs...)` owns them).
+
+**How.**
+- A port keeps the topic it reads now in a small shared cell (an `Arc` with a lock that is
+  taken only when the port moves, and to read it once per move), so that the thread of the
+  chain reads it without touching the port, which belongs to another thread.
+- The data watch of the sequence holds those cells for a trigger on ports, and takes their
+  topics again when the counter of moved ports changes (`Begin::Rest`, D-161).
+- C interface, ABI 1.11: `crom_loop_trigger_on_ports(chain, name, ports, count, &trigger)`, next to
+  `crom_loop_trigger_on` (both renamed if the removal of "loop" reaches the C names) and
+  the flag `CROM_RUN_ON_NEW_DATA_OF` with the ports of the stage marked as not owned. The
+  ports list reuses the checked list of `crom_port_t` of stages: no new `unsafe` expected
+  beyond reading that list, to be measured.
+
+**Cost.**
+- Core: the shared cell of the topic in each port; the watch on ports; tests of a remap while
+  waiting, of several ports, of a port read by another activity.
+- Bindings: the trigger on ports and `on_new_data_of` in Rust, C, C++, Python and Ada.
+- EasyNav: `SensorsNode::inputs()` (the inputs of its perception handlers) and one line in
+  `SystemNode::add_rt_steps`; `input_topics()` and the check of `kMostTopics` go.
+
+**Rejected.**
+- Triggers on names that are re-resolved: a name says nothing of which port moved.
+- Owning the inputs (`on_new_data`): see "Why".
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -13198,3 +13269,4 @@ When you add a decision, add its row.
 | D-159 | 8.24 Running a component: every activity it made (merged into D-161) | 8.25 |
 | D-160 | 15.16 Ports declared empty, connected later | 3.2, 15.15 |
 | D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
+| D-162 | 8.26 Waking on the data of ports a step does not own (proposed) | 8.23, 8.25 |
