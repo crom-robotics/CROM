@@ -190,6 +190,9 @@ Crom.Create (Component, "planner");               --  root namespace
 Crom.Create (Component, "planner", "/robot1");
 ```
 
+`Crom.Name (Component)` and `Crom.Namespace (Component)` say what they are once the
+arguments of the program are applied (`--ros-args -r __node:=...`).
+
 `Crom.Topics` is the generic of a message type; `crom generate ada` (and
 `crom_ada_add_executable`) gives it already instantiated for each type asked, as
 `<Package>.<Type>.Topics`. It gives `Input` and `Output`, and both are connected through a
@@ -241,6 +244,7 @@ The value handed out is a copy that belongs to the caller.
 |---|---|
 | `Set (O, M)`, `Set (O, M, Seq)` | publish, optionally getting the sequence number. Encoded straight into shared memory |
 | `Capacity (O)` | largest message it accepts |
+| `Readers (O)` | how many inputs read it now (one for the gateway while somebody outside asks for it) |
 | `Remap (O, Topic)` | move the output to another topic |
 
 A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is published.
@@ -276,11 +280,12 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 
 - **A picture of the inputs.** What each input of the set held when the cycle began is
   what `Get` gives during the whole step, whatever is published meanwhile. (`Drain` still
-  looks at the topic.) A set holds at most 32 inputs, which must outlive it.
+  looks at the topic.) A set holds at most 64 inputs, which must outlive it.
 - **Freshness as a contract.** An input with `Set_Max_Age` must have a value that recent,
   or the step does not run in that cycle: the cycle is *held* and counted.
-- **A fixed schedule.** `Crom.Hz (Rate)`, `Crom.Every (Period)`, or a `Crom.Schedule` aggregate with `Period`,
-  `Deadline`, `Max_Cycles` and `Handle_Signals`. The first cycle starts at once and the
+- **A fixed schedule.** `Crom.Hz (Rate)`, `Crom.Every (Period)` (both checked by the core:
+  `Argument_Error` for a period that is not more than zero and at most a day), or a
+  `Crom.Schedule` aggregate with `Period`, `Deadline`, `Max_Cycles` and `Handle_Signals`. The first cycle starts at once and the
   next ones at fixed instants, without drift. Cycles that a long step ran over are
   skipped, not replayed.
 - **Monitors.** The `Run_Report` has `Reason`, `Steps`, `Held`, `Deadline_Misses`,
@@ -541,6 +546,10 @@ asked each time the component becomes active, before its first step: `Hz_From` i
 `Period`, and `At_Most_From` (in hertz) instead of `At_Most`. One that cannot be ends the run.
 The rate of a chain itself does not change while it runs.
 
+`At_Most` is a duration; `Crom.At_Most_Hz (Crom.On_New_Data, 200.0)` gives it from a rate,
+checked by the core. A schedule without a clock (`On_New_Data`, `On_Request`, `On_Trigger`)
+has a period of zero: the core keeps its own pace between wake-ups.
+
 Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`,
 as large as the largest message of the type, or with a capacity in bytes for a type without
 one; one `Shared_Writer`, whose `Publish` never waits; up to 16
@@ -548,6 +557,24 @@ one; one `Shared_Writer`, whose `Publish` never waits; up to 16
 how many messages, and of how many bytes when the type has no largest message; any `Mailbox_Sender`, whose `Send` is `False` when it is
 full; one `Mailbox_Receiver`, drained with `Drain_Mailbox`). A message that does not fit is
 `Crom.Too_Large_Error`.
+
+The same of any Ada type, never encoded, in `Crom.Values` (D-145): the values stay in the
+program as they are and the core only says which one is the latest, which ones are being
+looked at and which cell holds the next notice.
+
+```ada
+package Poses is new Crom.Values (Pose);
+Target : Poses.Shared;
+Target.Create ("target");
+Target.Writer (W);  Target.Reader (R);
+Poses.Publish (W, P);                    --  or Publish_In_Place (W, Seq) with a Fill procedure
+Poses.Get (R, P, Available);             --  or Read (R, Available) with a Look procedure, in place
+Box.Create ("notices", 8);  Box.Sender (S);  Box.Receiver (Rx);
+if not Notices.Send (S, N) then ... end if;   --  full
+Notices.Take (Rx, N, Available);             --  or Drain (Rx, Count) with a Receive procedure
+```
+
+The ends may outlive what made them: the values go with the last of them.
 
 State too large to copy in every cycle, that one activity changes in parts and another looks
 at, is guarded:
@@ -636,13 +663,21 @@ Reply := Adders.Ask (Client, (a => 2, b => 3));   --  Crom.Service_Timeout (5 s)
 ```
 
 There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ticket` of a
-request goes with its answer); `Answer_All` answers all, in order; a server with no rate of its own waits for its requests
+request goes with its answer); `Answer_All` answers all, in order, through the core
+(`crom_server_serve`): a request that cannot be read, or on which the code raises, is not
+answered, the others are, and the first exception is raised at the end; an error of the
+library is raised at once. A server with no rate of its own waits for its requests
 with `Wait (Server, 1.0)` (`True` when one is there), and an activity that owns the server
 (`Own (Ports, Service)`) with `Crom.On_Request` as its schedule runs as soon as it is asked
 (`add_two_ints_server_ada`). `Ready` says whether a
 server is there. `Ask` waits for a server and for the answer, at most `Timeout`
-(`Unanswered_Error` after) and is refused inside a step (`Would_Block_Error`): a step uses
-`Call` and `Answer`. With `crom_ada_add_executable`, give the parts of the service in `TYPES`
+(`Unanswered_Error` after; zero does not wait, a negative one is `Argument_Error`) and is
+refused inside a step (`Would_Block_Error`): a step uses `Call` and `Answer`. Outside a step,
+`Call (Client, R, Seq)` gives the number of the request, `Take (Client, A, Seq, Available)`
+the next answer that arrived with the number of the request it answers, `Wait (Client,
+Timeout)` sleeps until one may have, and `Call_Wait (Client, R, Timeout, A, Available)` sends
+and waits for the answer (`Available` false if it did not come in time: `Take` hands it out
+if it comes later). With `crom_ada_add_executable`, give the parts of the service in `TYPES`
 (`example_interfaces/srv/AddTwoInts_Request example_interfaces/srv/AddTwoInts_Response`).
 `add_two_ints_server_ada` and `add_two_ints_client_ada` in `crom_examples` are complete
 programs; they serve and ask the programs of every other language, and ROS 2 nodes.
@@ -680,7 +715,9 @@ map of `Param_Value`, a record with the type as its discriminant: `Values
 sign it. `Freeze_Parameters (Component, Reason)` refuses from then on every change, from
 outside or from inside, saying `Reason` (parameters are still read, and new ones declared),
 until `Unfreeze_Parameters (Component)`: what a system whose configuration was checked does
-before it moves. `cruise_ada` in `crom_examples` is a
+before it moves. The cycles of a component answer what is asked about its parameters from
+outside between steps; a component that runs a loop of its own calls `Serve_Parameters
+(Component)` there. `cruise_ada` in `crom_examples` is a
 complete program.
 
 ## Actions: `Crom.Actions`
@@ -708,11 +745,24 @@ Fibonacci.Next_Feedback (Client, News, Available, Latest => False);
 Fibonacci.Outcome (Client, Status, R, Available);
 ```
 
-There are no callbacks and no task per goal. `Stop_Requested` says whether the goal being
+There are no callbacks and no task per goal. `Decide_All` polls and lets the core decide on
+the goals asked for, oldest first, until one is taken (`crom_action_server_accept`): a goal
+that cannot be read, or on which the filter raises, is refused, and the first exception is
+raised at the end. `Accept_Next (Server)` takes the first goal without reading it.
+`Stop_Requested` says whether the goal being
 pursued was asked to stop, by its client or by a newer goal (`Set_When_Busy`: `Replace`,
 `Queue` or `Reject`). `Wait` waits for something to happen to the goal, outside a step;
 `Ask` sends a goal and waits until it ends, at most `Timeout` (`Unanswered_Error` if nobody
-serves it, it is rejected or it takes too long). With `crom_ada_add_executable`, give the
+serves it, it is rejected or it takes too long; zero does not wait, a negative one is
+`Argument_Error`).
+
+A `Goals_Server` pursues several goals at once, each by its `Goal_Id`: `Serve`, then in each
+step `Poll`, `Take_Goal (S, Id, G, Available)` and `Decide (S, Id, Take)` for each goal asked
+for (one that cannot be decoded is rejected, and its exception raised), `Take_Cancel (S, Id,
+Available)` for each one asked to stop, `Send_Feedback (S, Id, F)` and `Finish (S, Id,
+Status, R)`; `Status (S, Id)` says where a goal is (`Unknown`, `Accepted`, `Executing`,
+`Canceling`) and `Pursued (S)` lists the ones pursued. It is a port: an activity that owns it
+runs as soon as it is asked, with `Crom.On_Request`. With `crom_ada_add_executable`, give the
 three parts in `TYPES` (`example_interfaces/action/Fibonacci_Goal`, `_Result`,
 `_Feedback`). `fibonacci_action_server_ada` and `fibonacci_action_client_ada` in
 `crom_examples` are complete programs, tested against every other language and ROS 2.
@@ -740,8 +790,8 @@ makes the buffer of a named cycle of the component (an activity), which updates 
 `Update` takes in what arrived, for a program without cycles. `Set` tells this buffer alone
 where a frame is (`Fixed` for every instant). `Set_Future_Extrapolation` says how far ahead
 of the latest transform a lookup is still answered (50 ms by default; zero turns it off),
-and `Set_Cache` how long transforms are kept (10 s). Unlike the other languages there is no
-window of past instants to extrapolate from. `tf_broadcaster_ada` and `tf_listener_ada` in
+`Set_Extrapolation_Window` the stretch of the past the speed of the frames is measured over
+(50 ms), and `Set_Cache` how long transforms are kept (10 s). `tf_broadcaster_ada` and `tf_listener_ada` in
 `crom_examples` are complete programs.
 
 ## Rewiring from outside: `Crom.Remote`
@@ -790,7 +840,8 @@ end if;
 
 For a bridge or a recorder: any type installed, without a package generated for it; the
 messages are CDR bytes with their header. `Set` refuses bytes that do not start with a
-little-endian CDR header (`Argument_Error`). `Wait` sleeps until something new is there,
+little-endian CDR header (`Argument_Error`, from the core), and `Readers` says how many read
+the output. `Wait` sleeps until something new is there,
 outside a step. `raw_relay_ada` in `crom_examples` is a complete program.
 
 `Crom.Generic_Topics.Type_Definition ("sensor_msgs/msg/LaserScan")` is the text of an
@@ -825,8 +876,9 @@ Crom.Deactivate, Asked)`, then `Asked.Get_Outcome` (`Ended`, `Done`, or `How` an
 `Asked.Wait (Timeout)` outside a step. `M.System_View ("graph", Asked)` (or `M.System_View
 ("topic info", Asked, "/scan")`) asks what the function `System_View` says without waiting
 either (D-151): a step that watches the system asks in one cycle and looks at the text, in
-`Told` of the outcome, in a later one. Parameters of other components come with the
-parameters of Ada.
+`Told` of the outcome, in a later one. `M.Set_Parameters ("/pilot", Values, Asked)` gives a
+component parameters in one request (`Values` is a `Crom.Parameters.Value_Maps.Map`, by
+name), judged by it as when given any other way.
 
 ## Exceptions
 
@@ -850,8 +902,9 @@ executable stack.
 
 ## `Crom.Rate`
 
-`Crom.Start (Rate, 100.0)` (hertz). `Crom.Sleep (Rate)` waits until the next tick without
-drift; `Crom.Missed (Rate)` counts the ticks it could not keep.
+`Crom.Start (Rate, 100.0)` (hertz) or `Crom.Start_Every (Rate, 0.01)` (a period).
+`Crom.Sleep (Rate)` waits until the next tick without drift; `Crom.Missed (Rate)` counts the
+ticks it could not keep, and `Crom.Period (Rate)` is its period.
 
 `Crom.Throttle` lets something through at most once per period (`Start (T, 2.0)`, then
 `if Allow (T) then ...`): for a message a step would otherwise repeat in every cycle.

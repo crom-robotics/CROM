@@ -28,6 +28,7 @@
 
 with Ada.Finalization;
 with Crom.CDR;
+with Interfaces;
 private with System;
 private with Crom.C;
 
@@ -66,7 +67,9 @@ package Crom.Services is
    --  Answers a request taken. Never waits.
    procedure Reply (S : in out Server; T : Ticket; A : Response);
 
-   --  Answers every request that arrived, in order, with Answer.
+   --  Answers every request that arrived, in order, with Answer. A request that cannot be
+   --  read, or on which Answer raises, is not answered; the others are, and the first
+   --  exception is raised at the end. An error of the library is raised at once.
    generic
       with function Answer (R : Request) return Response;
    procedure Answer_All (S : in out Server);
@@ -97,12 +100,29 @@ package Crom.Services is
 
    --  Sends a request without waiting: for a step, which looks at Answer in later cycles.
    procedure Call (Cl : in out Client; R : Request);
+   --  The same, with the number of the request, which its answer carries (see Take).
+   procedure Call (Cl : in out Client; R : Request; Seq : out Interfaces.Unsigned_64);
+
+   --  The next answer that arrived, with the number of the request it answers; Available is
+   --  False if there is none. Never waits.
+   procedure Take
+     (Cl : in out Client; A : out Response; Seq : out Interfaces.Unsigned_64; Available : out Boolean);
+
+   --  Sleeps until an answer may have arrived, for at most Timeout (zero: does not wait).
+   --  Not for a step (Would_Block_Error there).
+   function Wait (Cl : in out Client; Timeout : Duration) return Boolean;
+
+   --  Sends a request and waits for its answer, for at most Timeout: Available is False if it
+   --  did not arrive in time (it may still: Take hands it out then). Not for a step.
+   procedure Call_Wait
+     (Cl : in out Client; R : Request; Timeout : Duration; A : out Response; Available : out Boolean);
 
    --  The answer to the last request sent with Call, once, when it has arrived.
    procedure Answer (Cl : in out Client; A : out Response; Available : out Boolean);
 
    --  Asks and waits for the answer: waits for a server if there is none yet, and for at most
-   --  Timeout in all (Unanswered_Error after). Not for a step (Would_Block_Error there).
+   --  Timeout in all (Unanswered_Error after; zero: does not wait, negative: Argument_Error).
+   --  Not for a step (Would_Block_Error there).
    function Ask
      (Cl : in out Client; R : Request; Timeout : Duration := Service_Timeout) return Response;
 

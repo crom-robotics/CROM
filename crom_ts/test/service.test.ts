@@ -80,9 +80,11 @@ test('no server: ask ends unanswered in time, and the event loop goes on meanwhi
 test('bad uses are refused with the cause', async () => {
   const node = new Component('ts_misuse');
   const client = node.client('/ts_misuse', TYPE);
-  for (const t of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  // A wait is 0 (do not wait) to Infinity (no limit), as in the core: the rest is refused.
+  for (const t of [-1, Number.NaN, '1' as unknown as number]) {
     await assert.rejects(client.ask({ a: 1n, b: 1n }, t), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   }
+  await assert.rejects(client.ask({ a: 1n, b: 1n }, 0), (e: unknown) => e instanceof CromError && e.status === Status.Unanswered);
   // @ts-expect-error no such field: the types refuse it, and so does the codec at run time
   await assert.rejects(client.ask({ nope: 1 }), (e: unknown) => e instanceof CromError && e.status === Status.Message);
   // While an ask is in flight, the other calls on the handle are refused.
@@ -146,7 +148,7 @@ test('a server waits for requests without a rate of its own, and is not used mea
   assert(Date.now() - started >= 190, `took ${Date.now() - started} ms`);
   assert(ticks >= 10, `the event loop ticked ${ticks} times`);
   assert.equal(await server.wait(0), false);
-  for (const t of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const t of [-1, Number.NaN]) {
     assert.throws(() => server.wait(t), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   }
   // While it waits the handle is the wait's: other calls are refused, and so is closing it.
@@ -191,5 +193,111 @@ test('a call without a time waits the one of every language', async () => {
   const took = Date.now() - started;
   assert(took >= 4900 && took < 10000, `took ${took} ms`);
   client.close();
+  node.close();
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const statusIs = (s: Status) => (e: unknown) => e instanceof CromError && e.status === s;
+
+test('serve: an unreadable request is not answered, the others are, and the core says why', async () => {
+  const node = new Component('ts_serve_core');
+  const server = node.serve('/ts_serve_core', TYPE);
+  const good = node.client('/ts_serve_core', TYPE);
+  const bad = node.client('/ts_serve_core', TYPE);
+  // A request that is a CDR header and nothing more: AddTwoInts cannot be read from it.
+  (bad as unknown as { request: { encode(): Uint8Array } }).request = { encode: () => new Uint8Array([0, 1, 0, 0]) };
+  bad.call({ a: 0n, b: 0n });
+  const seq = good.call({ a: 20n, b: 22n });
+  assert.equal(await server.wait(5), true);
+  await sleep(50);
+  // The loop goes on past the unreadable one; the failure is said at the end.
+  assert.throws(() => server.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) })), statusIs(Status.Message));
+  assert.equal(await good.wait(5), true);
+  const taken = good.take();
+  assert.deepEqual(taken, [seq, { sum: 42n }]);
+  await bad.wait(0.1);
+  assert.equal(bad.take(), undefined, 'the unreadable request got no answer');
+  assert.equal(bad.answer(), undefined);
+  // Nothing left: nothing served, no failure.
+  assert.equal(server.serve(() => ({ sum: 0n })), 0);
+  good.close();
+  bad.close();
+  server.close();
+  node.close();
+});
+
+test('serve: the first exception of the answer is thrown, a bad response is not sent, the server is not reentered', async () => {
+  const node = new Component('ts_serve_throw');
+  const server = node.serve('/ts_serve_throw', TYPE);
+  const client = node.client('/ts_serve_throw', TYPE);
+  const seqs = [1n, 2n, 3n, 4n].map((a) => client.call({ a, b: 0n }));
+  assert.equal(seqs.length, new Set(seqs).size, 'each request has its own number');
+  assert.equal(await server.wait(5), true);
+  await sleep(50);
+  const seen: bigint[] = [];
+  assert.throws(
+    () =>
+      server.serve((r) => {
+        const a = r['a'] as bigint;
+        seen.push(a);
+        if (a === 1n) throw 'first';
+        if (a === 2n) throw new Error('second');
+        // A response that cannot be encoded: a failure of the answer too.
+        if (a === 3n) return { sum: 'x' } as never;
+        return { sum: a };
+      }),
+    (e: unknown) => e === 'first',
+  );
+  assert.deepEqual(seen, [1n, 2n, 3n, 4n], 'every request was looked at');
+  assert.equal(await client.wait(5), true);
+  assert.deepEqual(client.take(), [seqs[3], { sum: 4n }]);
+  assert.equal(client.take(), undefined);
+  // The answer uses its own server: refused, and that refusal is what serve throws.
+  client.call({ a: 5n, b: 0n });
+  assert.equal(await server.wait(5), true);
+  assert.throws(() => server.serve(() => (server.take(), { sum: 0n })), statusIs(Status.WouldBlock));
+  client.close();
+  server.close();
+  node.close();
+});
+
+test('a client takes answers by number and waits for them: 0 does not wait, Infinity has no limit', async () => {
+  const node = new Component('ts_take_wait');
+  const server = node.serve('/ts_take_wait', TYPE);
+  const client = node.client('/ts_take_wait', TYPE);
+  assert.equal(await client.wait(0), false);
+  for (const t of [-1, Number.NaN, '1' as unknown as number]) assert.throws(() => client.wait(t), statusIs(Status.Argument));
+  const seqs = [10n, 20n, 30n].map((a) => client.call({ a, b: 1n }));
+  assert(seqs[0]! < seqs[1]! && seqs[1]! < seqs[2]!, `numbers ${seqs.join(', ')}`);
+  // No limit: it resolves when the answers come, the event loop going on meanwhile.
+  const waiting = client.wait(Number.POSITIVE_INFINITY);
+  assert.throws(() => client.take(), statusIs(Status.WouldBlock));
+  assert.throws(() => client.call({ a: 1n, b: 1n }), statusIs(Status.WouldBlock));
+  await sleep(20);
+  assert.equal(server.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) })), 3);
+  assert.equal(await waiting, true);
+  const got: [bigint, bigint][] = [];
+  for (let deadline = Date.now() + 5000; got.length < 3 && Date.now() < deadline; ) {
+    const answer = client.take();
+    if (answer) got.push([answer[0], answer[1]['sum'] as bigint]);
+    else await client.wait(0.05);
+  }
+  assert.deepEqual(got.sort((x, y) => Number(x[0] - y[0])), seqs.map((s, i) => [s, [11n, 21n, 31n][i]]));
+  assert.equal(client.take(), undefined);
+  // An ask made while it waits goes in line, after it.
+  const short = client.wait(0.2);
+  const asked = client.ask({ a: 7n, b: 7n }, 5);
+  const serving = setInterval(() => server.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) })), 5);
+  assert.equal(await short, false);
+  assert.equal((await asked)['sum'], 14n);
+  clearInterval(serving);
+  // Free again once the ask settled. Closed while it waits: the handle goes once the wait ends.
+  assert.equal(client.ready(), true);
+  const last = client.wait(0.05);
+  client.close();
+  assert.equal(await last, false);
+  assert.throws(() => client.wait(1), statusIs(Status.Closed));
+  assert.throws(() => client.take(), statusIs(Status.Closed));
+  server.close();
   node.close();
 });

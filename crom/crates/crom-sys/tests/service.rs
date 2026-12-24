@@ -15,7 +15,7 @@
 //! Services through the C interface: good use and misuse.
 
 use crom_c::*;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -398,6 +398,69 @@ fn sending_and_waiting_for_the_answer_is_one_call_of_the_core() {
         ] {
             assert_eq!(code, CROM_ERR_ARGUMENT);
         }
+        crom_client_destroy(client);
+        crom_server_destroy(server);
+    }
+}
+
+// D-163: the code of crom_server_serve. Adds the two numbers; refuses a request whose first
+// number is 99 as unreadable, fails on 13, answers the rest.
+unsafe extern "C" fn add_or_fail(
+    _user: *mut c_void,
+    request: *const u8,
+    len: usize,
+    reply: *mut crom_reply_t,
+) -> crom_status_t {
+    let values = decode(unsafe { std::slice::from_raw_parts(request, len) });
+    match values.first() {
+        Some(99) => CROM_ERR_MESSAGE,
+        Some(13) => CROM_ERR_ARGUMENT,
+        _ => {
+            let sum = encode(&[values.iter().sum()]);
+            unsafe { crom_reply_set(reply, sum.as_ptr(), sum.len()) }
+        }
+    }
+}
+
+#[test]
+fn serve_answers_what_it_can_and_says_the_first_it_could_not() {
+    let t = Test::new();
+    let server = t.server("/serve_all");
+    let client = t.client("/serve_all");
+    let sent: Vec<u64> = [[1, 2], [99, 0], [13, 0], [3, 4]].iter().map(|v| call(client, v)).collect();
+    // The requests arrive: wait for them all to be there.
+    assert!(wait(server, SECOND));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let (mut served, mut error) = (0usize, null_mut());
+    let status = unsafe { crom_server_serve(server, Some(add_or_fail), null_mut(), &mut served, &mut error) };
+    let said =
+        if error.is_null() { String::new() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned() };
+    unsafe { crom_string_free(error) };
+    // Unreadable first: its status is the one returned; the two good ones answered.
+    assert_eq!((status, served), (CROM_ERR_MESSAGE, 2), "{said}");
+    assert!(said.contains("could not be read"), "{said}");
+    let mut answers = Vec::new();
+    for _ in 0..100 {
+        while let Some(answer) = take_answer(client) {
+            answers.push(answer);
+        }
+        if answers.len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    answers.sort();
+    assert_eq!(answers, vec![(sent[0], vec![3]), (sent[3], vec![7])]);
+    // Nothing waiting: nothing served, no failure; and what is refused.
+    let status = unsafe { crom_server_serve(server, Some(add_or_fail), null_mut(), &mut served, null_mut()) };
+    assert_eq!((status, served), (CROM_OK, 0));
+    unsafe {
+        assert_eq!(crom_server_serve(server, None, null_mut(), null_mut(), null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_server_serve(null_mut(), Some(add_or_fail), null_mut(), null_mut(), null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_reply_set(null_mut(), null(), 0), CROM_ERR_ARGUMENT);
         crom_client_destroy(client);
         crom_server_destroy(server);
     }

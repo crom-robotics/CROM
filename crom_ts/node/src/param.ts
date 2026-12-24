@@ -46,6 +46,7 @@ const namesOf = lib.func('int crom_component_parameter_names(void *, _Out_ void 
 const find = lib.func('int crom_param_find(void *, const char *, _Out_ void **)');
 const freeze = lib.func('int crom_component_freeze_parameters(void *, const char *)');
 const set = lib.func('int crom_param_set(void *, const crom_param_value_t *)');
+const given = lib.func('int crom_param_given(void *, const char *, _Out_ bool *)');
 
 /** The types a parameter can have, with the numbers of rcl_interfaces/msg/ParameterType. */
 export const PARAM_TYPES = {
@@ -243,6 +244,9 @@ export interface ParamOptions {
  * outside is checked against what was declared and applied between cycles. */
 export class Param {
   readonly name: string;
+  /** Whether its value was given from outside when the program started (`-p name:=value` or
+   * a parameter file), not taken from the default. */
+  readonly given: boolean;
   /** @internal */ handle: unknown;
   private readonly kind: number;
 
@@ -291,6 +295,15 @@ export class Param {
     }
     this.name = name;
     this.kind = kind;
+    // Said once, when the program started: it does not change.
+    const told = [false];
+    try {
+      check(given(component, name, told));
+    } catch (e) {
+      this.close();
+      throw e;
+    }
+    this.given = told[0] === true;
   }
 
   /** Its value. */

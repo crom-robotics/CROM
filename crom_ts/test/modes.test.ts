@@ -49,7 +49,7 @@ test('without a daemon, asking never waits and the outcome says why', async () =
     if (!said) await new Promise((r) => setTimeout(r, 20));
   }
   assert(said, 'the outcome never came');
-  await assert.rejects(request.wait(0), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  await assert.rejects(request.wait(-1), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   request.close();
   assert.throws(() => request.outcome(), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
   assert.throws(() => modes.set('bad\0mode'), (e: unknown) => e instanceof CromError && e.status === Status.Argument);

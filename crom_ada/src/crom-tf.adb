@@ -193,6 +193,13 @@ package body Crom.Tf is
         (Integer (Crom.C.Tf_Set_Future_Extrapolation (Checked (B.Handle, "transform buffer"), Nanoseconds (Ahead))));
    end Set_Future_Extrapolation;
 
+   procedure Set_Extrapolation_Window (B : in out Buffer; Window : Time_Span) is
+   begin
+      Check
+        (Integer
+           (Crom.C.Tf_Set_Extrapolation_Window (Checked (B.Handle, "transform buffer"), Nanoseconds (Window))));
+   end Set_Extrapolation_Window;
+
    procedure Set_Cache (B : in out Buffer; Kept : Time_Span) is
    begin
       Check (Integer (Crom.C.Tf_Set_Cache (Checked (B.Handle, "transform buffer"), Nanoseconds (Kept))));

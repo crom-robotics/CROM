@@ -24,6 +24,10 @@
 
 #define TYPE "std_msgs/msg/String"
 
+/* A little-endian CDR message: the 4-byte header, then the text (D-163). */
+#define HEADER "\0\1\0\0"
+#define CDR(text) ((const uint8_t *)HEADER text)
+
 #define CHECK(condition) \
   do { \
     if (!(condition)) { \
@@ -36,11 +40,12 @@ static int64_t fill(uint8_t * buffer, size_t capacity, void * user)
 {
   const char * text = (const char *)user;
   size_t len = strlen(text);
-  if (len > capacity) {
+  if (len + 4 > capacity) {
     return -1;
   }
-  memcpy(buffer, text, len);
-  return (int64_t)len;
+  memcpy(buffer, HEADER, 4);
+  memcpy(buffer + 4, text, len);
+  return (int64_t)(len + 4);
 }
 
 static int64_t refuse(uint8_t * buffer, size_t capacity, void * user)
@@ -59,9 +64,9 @@ static void receive(const uint8_t * data, size_t len, const crom_sample_info_t *
 {
   struct seen_t * seen = (struct seen_t *)user;
   seen->count++;
-  if (len < sizeof(seen->last)) {
-    memcpy(seen->last, data, len);
-    seen->last[len] = 0;
+  if (len >= 4 && len - 4 < sizeof(seen->last)) {
+    memcpy(seen->last, data + 4, len - 4);
+    seen->last[len - 4] = 0;
   }
   (void)info;
 }
@@ -112,14 +117,14 @@ int main(int argc, char ** argv)
   CHECK(crom_in_remap(in, "/c_topic", -1, &flag) == CROM_OK && flag);
   CHECK(strcmp(crom_in_topic(in), "/c_topic") == 0);
   uint64_t seq = 0;
-  CHECK(crom_out_set(out, (const uint8_t *)"first", 5, &seq) == CROM_OK && seq == 1);
+  CHECK(crom_out_set(out, CDR("first"), 9, &seq) == CROM_OK && seq == 1);
   CHECK(crom_in_wait(in, 5000000000LL, &flag) == CROM_OK && flag);
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag);
-  CHECK(len == 5 && memcmp(data, "first", 5) == 0 && info.seq == 1 && info.stamp_ns > 0);
+  CHECK(len == 9 && memcmp(data + 4, "first", 5) == 0 && info.seq == 1 && info.stamp_ns > 0);
   CHECK(crom_in_has_writer(in) && crom_in_writers(in) == 1);
   /* Taken: not handed out again, but still the latest. */
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && !flag);
-  CHECK(crom_in_latest(in, &data, &len, &info, &flag) == CROM_OK && flag && len == 5);
+  CHECK(crom_in_latest(in, &data, &len, &info, &flag) == CROM_OK && flag && len == 9);
 
   /* Written in place. */
   char text[] = "second, in place";
@@ -132,13 +137,13 @@ int main(int argc, char ** argv)
   /* Failures are reported, described, and leave everything working. */
   CHECK(crom_out_set_with(out, refuse, NULL, &seq) == CROM_ERR_MESSAGE && seq == 2);
   CHECK(strlen(crom_last_error()) > 0);
-  uint8_t big[200] = {0};
+  uint8_t big[200] = {0, 1, 0, 0};
   CHECK(crom_out_set(out, big, sizeof(big), &seq) == CROM_ERR_TOO_LARGE && seq == 2);
   CHECK(strstr(crom_last_error(), "200") != NULL);
   CHECK(crom_out_set(NULL, big, 1, NULL) == CROM_ERR_ARGUMENT);
   CHECK(crom_connect_in(component, "bad name!", TYPE, NULL, &in) == CROM_ERR_NAME);
   CHECK(crom_connect_in(component, "/x", "no_such/msg/Type", NULL, &in) == CROM_ERR_TYPE);
-  CHECK(crom_out_set(out, (const uint8_t *)"third", 5, NULL) == CROM_OK);
+  CHECK(crom_out_set(out, CDR("third"), 9, NULL) == CROM_OK);
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && info.seq == 3);
 
   /* Three cycles at 1 kHz on a picture of the input. */
@@ -152,7 +157,7 @@ int main(int argc, char ** argv)
   crom_run_report_t report = CROM_RUN_REPORT_INIT;
   uint64_t steps = 0;
   CHECK(crom_cycle_create(component, &schedule, &cycle) == CROM_OK && cycle != NULL);
-  CHECK(crom_out_set(out, (const uint8_t *)"cycle", 5, NULL) == CROM_OK);
+  CHECK(crom_out_set(out, CDR("cycle"), 9, NULL) == CROM_OK);
   for (;; ) {
     CHECK(crom_cycle_begin(cycle, &in, 1, &tick) == CROM_OK);
     if (tick.kind == CROM_TICK_STOP) {
@@ -160,9 +165,9 @@ int main(int argc, char ** argv)
       break;
     }
     CHECK(tick.kind == CROM_TICK_STEP && tick.cycle == ++steps);
-    CHECK(crom_out_set(out, (const uint8_t *)"later", 5, NULL) == CROM_OK);
+    CHECK(crom_out_set(out, CDR("later"), 9, NULL) == CROM_OK);
     CHECK(crom_in_latest(in, &data, &len, &info, &flag) == CROM_OK && flag);
-    CHECK(memcmp(data, steps == 1 ? "cycle" : "later", 5) == 0);
+    CHECK(memcmp(data + 4, steps == 1 ? "cycle" : "later", 5) == 0);
     CHECK(crom_cycle_trace(cycle, "work", crom_monotonic_ns() - 1000, crom_monotonic_ns()) == CROM_OK);
     CHECK(crom_cycle_trace(cycle, NULL, 0, 1) == CROM_ERR_ARGUMENT);
     CHECK(crom_cycle_trace(cycle, "", 0, 1) == CROM_ERR_ARGUMENT);
@@ -195,8 +200,8 @@ int main(int argc, char ** argv)
 
   /* The component can go first: its endpoints keep working. */
   crom_component_destroy(component);
-  CHECK(crom_out_set(out, (const uint8_t *)"fourth", 6, NULL) == CROM_OK);
-  CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && len == 6);
+  CHECK(crom_out_set(out, CDR("fourth"), 10, NULL) == CROM_OK);
+  CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && len == 10);
   crom_in_destroy(in);
   crom_out_destroy(out);
   crom_in_destroy(NULL);

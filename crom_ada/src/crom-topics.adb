@@ -106,6 +106,9 @@ package body Crom.Topics is
    function Capacity (O : Output) return Natural is
      (Natural (Crom.C.Out_Capacity (Checked (O.Handle, "output"))));
 
+   function Readers (O : Output) return Natural is
+     (Natural (Crom.C.Out_Readers (Checked (O.Handle, "output"))));
+
    procedure Remap (O : in out Output; Topic : String) is
    begin
       Check (Integer (Crom.C.Out_Remap (Checked (O.Handle, "output"), To_C (Topic, "the topic"))));

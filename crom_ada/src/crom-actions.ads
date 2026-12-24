@@ -25,6 +25,7 @@
 
 with Ada.Finalization;
 with Crom.CDR;
+with Interfaces;
 private with System;
 
 generic
@@ -67,10 +68,15 @@ package Crom.Actions is
    procedure Offer (S : in out Server; G : out Goal; Available : out Boolean);
    procedure Decide (S : in out Server; Take : Boolean);
 
-   --  Polls, and decides on every goal offered by what Wanted says of it.
+   --  Polls, and decides on the goals offered, oldest first, by what Wanted says of each,
+   --  until one is taken. A goal that cannot be read, or on which Wanted raises, is refused,
+   --  and the first exception is raised at the end.
    generic
       with function Wanted (G : Goal) return Boolean;
    procedure Decide_All (S : in out Server);
+
+   --  Polls, and takes the first goal offered without reading it: whether one was taken.
+   function Accept_Next (S : in out Server) return Boolean;
 
    --  The goal being pursued, if any, and whether it was taken in this step: the moment to
    --  start from scratch.
@@ -86,6 +92,53 @@ package Crom.Actions is
    procedure Finish (S : in out Server; Status : Goal_Status; R : Result);
 
    procedure Close (S : in out Server);
+
+   ------------------------------------------
+   -- A server of several goals at once --
+   ------------------------------------------
+
+   --  The name of a goal (unique_identifier_msgs/UUID).
+   type Goal_Id is array (1 .. 16) of Interfaces.Unsigned_8;
+   type Goal_Id_List is array (Positive range <>) of Goal_Id;
+
+   --  Where a goal is: not known, accepted and not pursued yet, pursued, or pursued and asked
+   --  to stop.
+   type Goal_State is (Unknown, Accepted, Executing, Canceling);
+
+   --  Each goal has a name. In each step the server looks at what arrived, decides on the
+   --  goals asked for, learns which ones were asked to stop, and says how each one it pursues
+   --  is going or how it ended. A port (D-161): an activity that owns it runs as soon as it
+   --  is asked, with Schedule.On_Request.
+   type Goals_Server is new Any_Port with private;
+
+   procedure Serve
+     (S : in out Goals_Server; C : in out Component'Class; Name : String; Opt : Options := Default_Options);
+
+   --  Looks at what arrived. Every other call does it too.
+   procedure Poll (S : in out Goals_Server);
+
+   --  The next goal asked for and not looked at yet, with its name: it must be decided with
+   --  Decide. One that cannot be decoded is rejected here, and its exception raised.
+   procedure Take_Goal (S : in out Goals_Server; Id : out Goal_Id; G : out Goal; Available : out Boolean);
+
+   --  Accepts the goal (the server pursues it until Finish) or rejects it.
+   procedure Decide (S : in out Goals_Server; Id : Goal_Id; Take : Boolean);
+
+   function Status (S : in out Goals_Server; Id : Goal_Id) return Goal_State;
+
+   --  The next goal asked to stop that the step was not told about yet. The server keeps
+   --  pursuing it until the step says how it ended.
+   procedure Take_Cancel (S : in out Goals_Server; Id : out Goal_Id; Available : out Boolean);
+
+   --  The goals being pursued now.
+   function Pursued (S : in out Goals_Server) return Goal_Id_List;
+
+   procedure Send_Feedback (S : in out Goals_Server; Id : Goal_Id; F : Feedback);
+
+   --  Says how a goal ended, with its result.
+   procedure Finish (S : in out Goals_Server; Id : Goal_Id; Status : Goal_Status; R : Result);
+
+   procedure Close (S : in out Goals_Server);
 
    ----------------
    -- A client --
@@ -122,7 +175,8 @@ package Crom.Actions is
 
    --  Asks for a goal and waits until it ends, at most Timeout in all (then the server is
    --  asked to stop): Unanswered_Error if nobody serves it, it is rejected or it takes too
-   --  long. Refused inside a step: a step uses Send, Next_Feedback and Outcome.
+   --  long. Zero: it does not wait; negative: Argument_Error. Refused inside a step: a step
+   --  uses Send, Next_Feedback and Outcome.
    procedure Ask (Cl : in out Client; G : Goal; Timeout : Duration; Status : out Goal_Status; R : out Result);
    --  The same within Crom.Action_Timeout (60 s), as in every language.
    procedure Ask (Cl : in out Client; G : Goal; Status : out Goal_Status; R : out Result);
@@ -136,6 +190,10 @@ private
    end record;
 
    overriding procedure Finalize (S : in out Server);
+
+   type Goals_Server is new Any_Port with null record;
+
+   overriding procedure Finalize (S : in out Goals_Server);
 
    type Client is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;

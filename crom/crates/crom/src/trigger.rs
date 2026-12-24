@@ -208,6 +208,14 @@ impl Trigger {
         &self.0.name
     }
 
+    /// Whether the topic called `topic` among its own has data the stage that runs now has
+    /// not had: by its name on the core's list (D-163), for the bindings.
+    #[doc(hidden)]
+    pub fn has_new_topic(&self, topic: &str) -> bool {
+        let place = self.topics_held().and_then(|topics| topic.place(&topics));
+        place.is_some_and(|i| self.new_bits() & (1 << i) != 0)
+    }
+
     /// Raises it for the cycle in progress. Only in the step of a stage that declared it
     /// with `raises`: anywhere else it is an error and nothing is raised.
     pub fn raise(&self) -> Result<(), Error> {

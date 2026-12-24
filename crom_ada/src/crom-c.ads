@@ -322,6 +322,9 @@ private package Crom.C is
    function Schedule_Hz (Hz : double; S : access Schedule) return int
      with Import, Convention => C, External_Name => "crom_schedule_hz";
 
+   function Schedule_Every (Period_Ns : Integer_64; S : access Schedule) return int
+     with Import, Convention => C, External_Name => "crom_schedule_every";
+
    function Schedule_Check (S : access Schedule) return int
      with Import, Convention => C, External_Name => "crom_schedule_check";
 
@@ -1224,5 +1227,116 @@ private package Crom.C is
 
    function Transform_Yaw (T : access constant Transform) return double
      with Import, Convention => C, External_Name => "crom_transform_yaw";
+
+   --  (1.13, D-163) What the bindings did by themselves, in the core, and what was missing.
+
+   --  crom_server_serve and crom_action_server_accept take code: declared where that code is,
+   --  in the generic bodies, with an access type of their own.
+
+   function Reply_Set (Reply : System.Address; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_reply_set";
+
+   function Schedule_At_Most_Hz (S : access Schedule; Hz : double) return int
+     with Import, Convention => C, External_Name => "crom_schedule_at_most_hz";
+
+   function Trigger_Has_New_Topic (Trigger : System.Address; Topic : char_array; Has_New : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_trigger_has_new_topic";
+
+   function Component_Name (Component : System.Address) return Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_component_name";
+   function Component_Namespace (Component : System.Address) return Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_component_namespace";
+
+   function Component_Serve_Parameters (Component : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_serve_parameters";
+
+   function Out_Readers (Output : System.Address) return size_t
+     with Import, Convention => C, External_Name => "crom_out_readers";
+
+   function Client_Take
+     (Client    : System.Address; Data : access System.Address; Len : access size_t; Seq : access Unsigned_64;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_client_take";
+
+   function Client_Call_Wait
+     (Client     : System.Address; Data : System.Address; Len : size_t; Timeout_Ns : Integer_64;
+      Answer     : access System.Address; Answer_Len : access size_t; Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_client_call_wait";
+
+   function Client_Wait (Client : System.Address; Timeout_Ns : Integer_64; Arrived : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_client_wait";
+
+   --  Names is an array of NUL-terminated texts, Values one of Param_Value, Count of each.
+   function Manager_Set_Parameters
+     (Manager : System.Address; Node : char_array; Names : System.Address; Values : System.Address;
+      Count   : size_t; Asked : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_manager_set_parameters";
+
+   function Rate_Create (Period_Ns : Integer_64; Rate : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_rate_create";
+
+   function Rate_Period_Ns (Rate : System.Address) return Integer_64
+     with Import, Convention => C, External_Name => "crom_rate_period_ns";
+
+   function Tf_Set_Extrapolation_Window (Tf : System.Address; Window_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_tf_set_extrapolation_window";
+
+   --  Shared states and mailboxes that keep no bytes (ABI 1.2): the program keeps the values.
+   function Shared_Begin (Writer : System.Address; Idx : access Unsigned_32) return int
+     with Import, Convention => C, External_Name => "crom_shared_begin";
+   function Shared_Commit (Writer : System.Address; Seq : access Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_shared_commit";
+   function Shared_Pin
+     (Reader : System.Address; Idx : access Unsigned_32; Seq : access Unsigned_64;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_shared_pin";
+
+   function Mailbox_Claim
+     (Sender : System.Address; Pos : access Unsigned_64; Cell : access Unsigned_32;
+      Claimed : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_claim";
+   function Mailbox_Commit (Sender : System.Address; Pos : Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_commit";
+   function Mailbox_Peek (Receiver : System.Address; Cell : access Unsigned_32; Available : access unsigned_char)
+     return int
+     with Import, Convention => C, External_Name => "crom_mailbox_peek";
+   function Mailbox_Release (Receiver : System.Address; Taken : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_release";
+
+   --  An action server of several goals (crom_goals_server_*).
+   type Goal_Id is array (1 .. 16) of Unsigned_8
+     with Convention => C;
+
+   function Serve_Action_Goals
+     (Component : System.Address; Name : char_array; Action_Type : char_array; Opt : access constant Options;
+      Server    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_serve_action_goals";
+   procedure Goals_Server_Destroy (Server : System.Address)
+     with Import, Convention => C, External_Name => "crom_goals_server_destroy";
+   function Goals_Server_Poll (Server : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_poll";
+   function Goals_Server_Take_Goal
+     (Server : System.Address; Id : access Goal_Id; Data : access System.Address; Len : access size_t;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_take_goal";
+   function Goals_Server_Decide (Server : System.Address; Id : access constant Goal_Id; Accept_It : unsigned_char)
+     return int
+     with Import, Convention => C, External_Name => "crom_goals_server_decide";
+   function Goals_Server_Status (Server : System.Address; Id : access constant Goal_Id; Status : access Integer_32)
+     return int
+     with Import, Convention => C, External_Name => "crom_goals_server_status";
+   function Goals_Server_Take_Cancel
+     (Server : System.Address; Id : access Goal_Id; Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_take_cancel";
+   function Goals_Server_Pursued
+     (Server : System.Address; Ids : System.Address; Capacity : size_t; Count : access size_t) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_pursued";
+   function Goals_Server_Feedback
+     (Server : System.Address; Id : access constant Goal_Id; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_feedback";
+   function Goals_Server_Finish
+     (Server : System.Address; Id : access constant Goal_Id; Status : Integer_32; Data : System.Address;
+      Len    : size_t) return int
+     with Import, Convention => C, External_Name => "crom_goals_server_finish";
 
 end Crom.C;

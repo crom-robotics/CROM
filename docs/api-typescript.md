@@ -63,16 +63,22 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
-An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)` and
-`capacity`: how large a message fits now. An elastic topic grows when one does not; a fixed
-one refuses it with `Status.TooLarge` (`memory_ts` in the examples).
+An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`,
+`capacity`: how large a message fits now (an elastic topic grows when one does not; a fixed
+one refuses it with `Status.TooLarge`, `memory_ts` in the examples), and `readers`: how many
+inputs read it right now, one for the gateway while somebody outside asks for it, for work
+only worth doing when somebody looks.
+
+`topic` of an `In` or an `Out` and `name` of a component are what the core says: the fully
+qualified name, after the namespace, the remaps of the arguments (`-r chatter:=/talk`,
+`-r __node:=pilot`) and `remap()`; once closed, the last one it said.
 
 `connectInGeneric(topic, rosType, options?)` and `connectOutGeneric(topic, rosType,
 options?)` read and write a topic by the name of its type, its messages as CDR bytes with
 their header (`Uint8Array`): what a bridge or a recorder needs, for any installed type,
-without its codec. The core checks the type against the topic; bytes that do not start with
-a little-endian CDR header are refused with `Status.Argument` (`raw_relay_ts` in the
-examples).
+without its codec. The core checks the type against the topic, and refuses bytes that do
+not start with a little-endian CDR header with `Status.Argument`, as in every language
+(`raw_relay_ts` in the examples).
 
 A component says what it has to say as a node of ROS 2 does: `component.info(text)`, and
 `debug`, `warn`, `error`, `fatal`, or `log(level, text)`; on the standard error in the format
@@ -261,12 +267,14 @@ const reports = await run(new Planner());   // until Ctrl-C, or until one activi
 
 - **`hz`** or **`period`** (seconds): by its clock.
 - **`onNewData: [inputs]`**: as soon as one of them has new data; they are its inputs too.
-- **`onRequest: [servers]`**: as soon as one of them (a `Server` or an `ActionServer`) is
-  asked; they are its own.
+- **`onRequest: [servers]`**: as soon as one of them (a `Server`, an `ActionServer` or a
+  `GoalsServer`) is asked; they are its own.
 - **`on: [triggers]`**: as soon as another activity raises one of them.
-- **`atMost`**: for data, requests and triggers, at most this many runs per second.
+- **`atMost`**: for data, requests and triggers, at most this many runs per second (checked
+  by the core, as `hz`).
 
-With none of `hz` and `period` it has no clock and runs only for what wakes it; with neither
+With none of `hz` and `period` it has no clock and runs only for what wakes it (the core
+looks between wake-ups at a pace of its own); with neither
 a clock nor something that wakes it, it is refused. **`inputs`** are inputs whose picture
 each step takes (`get()` gives what they held when the step began); while the run lasts they
 are used only in the steps of their activity. **`outputs`** are outputs written only by this
@@ -348,16 +356,26 @@ const response = await service.ask({ a: 2n, b: 3n }); // serviceTimeout() (5 s) 
 ```
 
 A server takes the requests in its step and answers them, without a callback and without
-waiting; `serve(answer)` answers all that arrived and says how many. A server with no rate
+waiting; `serve(answer)` answers all that arrived and says how many. The loop is the core's
+(D-163): a request that cannot be read, or for which `answer` throws, gets no answer, the
+others still do, and at the end the first exception of `answer` is thrown, or else the
+failure the core said (`Status.Message` for a request it could not read). A server with no rate
 of its own waits for them instead, without holding up the event loop:
 `while (ok()) if (await service.wait(1)) service.serve(add);`. An input waits the same way
 (`await input.wait(1)`, not while a run takes pictures of it). While a wait is in flight the
 other calls on its handle are refused (`Status.WouldBlock`). A client's `ask(request, timeout)` (5 s when none is given, as in every language) waits for a server if there is none yet, asks,
 and resolves to the answer; the wait is in a thread away from the one of Node, and after
 `timeout` seconds it is a `CromError` with `Status.Unanswered`. A step does not wait: it
-sends with `call(request)` and looks at `answer()` in the cycles that follow. A client is
-used by one call at a time: asks wait in line for each other, and while one is in flight the
-other calls are refused (`Status.WouldBlock`). These are `add_two_ints_server_ts` and
+sends with `call(request)` and looks at `answer()` in the cycles that follow. With several
+requests in flight, `call()` returns the number of each (a `bigint`) and `take()` gives the
+next answer that arrived as `[number, response]`; `await client.wait(seconds)` resolves when
+one may have arrived, away from the thread of Node. A client is used by one call at a time:
+asks and waits go in line, and while one is in flight the other calls are refused
+(`Status.WouldBlock`).
+
+Every wait in TypeScript takes seconds as the core does (D-118): `0` does not wait,
+`Infinity` has no limit, and a negative number or `NaN` is a `CromError` with
+`Status.Argument`. These are `add_two_ints_server_ts` and
 `add_two_ints_client_ts` in `crom_examples`; they serve and ask the programs of every other
 language and ROS 2 nodes.
 
@@ -390,13 +408,35 @@ const outcome = await fibonacci.ask({ order: 10 }, { news: (news) => console.log
 A server pursues one goal at a time: in each step `goal()` gives the goal to work on (and
 attends who asks for results or to stop), `started` says whether it is new, and
 `feedback()`, `succeed()`, `abort()` or `canceled()` say how it goes. `accept` says which
-goals it takes; `whenBusy` what happens to a goal that arrives while another is pursued
+goals it takes: the core offers them oldest first until one is taken (D-163); one that cannot
+be read or for which `accept` throws is rejected, and once the core is done `goal()` throws
+the first exception of `accept`, or the failure the core said. `whenBusy` what happens to a goal that arrives while another is pursued
 (`'replace'`, the default, `'queue'` or `'reject'`). A client's `ask(goal, { timeout, news })`
 waits for a server, sends the goal, gives each piece of news to `news` in the thread of
 Node, and resolves to how it ended; past `timeout` seconds (60 if not given) the server is
 asked to stop and it is a `CromError` with `Status.Unanswered`, as it is if nobody serves or
-the goal is rejected. A step uses `send()`, `feedback()`, `result()` and `stop()` instead.
+the goal is rejected. A step uses `send()`, `feedback()`, `result()` and `stop()` instead; a
+program with a loop of its own waits for news with `await fibonacci.wait(seconds)`.
 These are `fibonacci_action_server_ts` and `fibonacci_action_client_ts` in `crom_examples`.
+
+```ts
+const fibonacci = component.serveActionGoals('/fibonacci', 'example_interfaces/action/Fibonacci');
+// In each step:
+for (let asked = fibonacci.takeGoal(); asked; asked = fibonacci.takeGoal()) {
+  const [id, goal] = asked;
+  if ((goal['order'] as number) >= 0) fibonacci.accept(id); else fibonacci.reject(id);
+}
+for (let id = fibonacci.takeCancel(); id; id = fibonacci.takeCancel()) fibonacci.canceled(id, { sequence: [] });
+for (const id of fibonacci.pursued()) fibonacci.feedback(id, { sequence: [0, 1] });
+```
+
+`serveActionGoals` pursues several goals at once, each named by 16 bytes (a `Uint8Array`):
+`takeGoal()` gives the next one asked for, to `accept` or `reject` (one that cannot be decoded
+is rejected and thrown); `takeCancel()` the next one asked to stop, which is still pursued
+until the step says how it ended; `pursued()` those being pursued; `status(id)` where one is
+(`'unknown'`, `'accepted'`, `'executing'`, `'canceling'`); `feedback(id, news)`, and
+`succeed`, `abort` or `canceled(id, result)`. Every call looks at what arrived, answering who
+asks for a result; `poll()` only looks.
 
 ## Parameters
 
@@ -419,12 +459,32 @@ inside. A change from outside (`ros2 param set`, `crom param set`) is checked ag
 was declared and applied between cycles; one that breaks it is refused. This is
 `cruise_ts` in `crom_examples`.
 
+`param.given` says whether its value was given from outside when the program started
+(`-p name:=value` or a parameter file), and `component.paramGiven(name)` the same for a name
+not declared. A program with a loop of its own, and no run, calls
+`component.serveParameters()` there: what a run does between steps, answering what is asked
+from outside about its parameters and applying the changes.
+
 `component.paramNames()` lists what was declared and `component.paramValues()` gives every
 parameter with its value now, by name: the whole configuration of a component, to show it,
 save it or sign it. `component.freezeParameters(reason)` refuses from then on every change,
 from outside or from inside, saying `reason` (parameters are still read, and new ones
 declared), until `component.unfreezeParameters()`: what a system whose configuration was
 checked does before it moves.
+
+A program with a loop of its own keeps its pace with a `Rate`, the core's drift-free one:
+
+```ts
+const rate = new Rate(10);                 // or new Rate({ period: 0.1 })
+while (ok()) {
+  component.serveParameters();
+  work();
+  await rate.sleep();                      // away from the thread of Node
+}
+```
+
+`sleep()` resolves at the next tick, not after "what is left"; if ticks already passed it
+does not sleep, counts them in `missed` and goes on from now. `period` is in seconds.
 
 ## Transforms
 
@@ -502,7 +562,9 @@ if (outcome && !outcome.reached) console.log(outcome.now, outcome.why, outcome.h
 `outcome()` says how it ended once it has (`reached`, or the mode it is in after a failure,
 why, and how: `'failed'`, `'withdrawn'`, `'in_progress'` or `'superseded'`), and `wait(timeout)`
 waits for it away from the thread of Node. `status()` and `history(last)` ask the daemon:
-not for a step. This is `mode_manager_ts` in `crom_examples`.
+not for a step. `component.modeEpoch` counts the times the system reached another mode, to
+compare with an earlier look outside a cycle (a step reads `cycle.modeChanged`). This is
+`mode_manager_ts` in `crom_examples`.
 
 ## The system as `crom` sees it
 
@@ -570,8 +632,9 @@ What needs either is not offered, by design:
 
 Not offered yet, though nothing stands in the way: the settings of a TF buffer (how far
 ahead it extrapolates, how long it keeps: `Tf` has `at`, `latest`, `atThrough`, `set` and
-`update`, with the defaults of the core), `Throttle`, and setting the level of the messages
-from the program (`CROM_LOG_LEVEL` does it from outside).
+`update`, with the defaults of the core), `Throttle`, setting the level of the messages
+from the program (`CROM_LOG_LEVEL` does it from outside), and the report of a run while it
+goes on (`crom_cycle_report`): a run gives its `RunReport` when it ends.
 
 The examples in TypeScript (`crom_examples/ts`) are the others: talker and listener, services
 and actions, cycles (`relay_ts`, `lockstep_ts`, `metronome_ts`, `camera_ts`), activities,

@@ -936,7 +936,8 @@ impl BytesActionClient {
         loop {
             self.poll()?;
             let left = deadline.saturating_duration_since(Instant::now());
-            if !self.events.is_empty() || left.is_zero() {
+            // Asked to stop: every wait of CROM wakes, with nothing new.
+            if !self.events.is_empty() || left.is_zero() || crom_shm::shutdown::requested() {
                 return Ok(!self.events.is_empty());
             }
             self.get_result.wait(left.min(Duration::from_millis(5)))?;
@@ -1202,6 +1203,26 @@ pub enum WhenBusy {
 
 type Accept<A> = Box<dyn FnMut(&<A as Action>::Goal) -> bool + Send>;
 
+/// What code deciding on a goal said ([`BytesGoalServer::accept_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Take it: it becomes the goal pursued.
+    Take,
+    /// Refuse it.
+    Refuse,
+    /// The code failed (it could not read the goal, or it threw): refused, and why.
+    Failed(String),
+}
+
+/// What [`BytesGoalServer::accept_with`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accepted {
+    /// A goal was taken.
+    pub taken: bool,
+    /// The first goal the code failed on, and why.
+    pub failed: Option<String>,
+}
+
 /// The server of an action, one goal at a time, as encoded messages. What
 /// [`ActionServer`] is made of, and what the bindings to other languages use.
 #[derive(Debug)]
@@ -1287,6 +1308,29 @@ impl BytesGoalServer {
         } else {
             self.raw.reject(id)
         }
+    }
+
+    /// While no goal is pursued: decides on the goals asked for, oldest first, with
+    /// `decide`, until one is taken (D-163, for the bindings). A goal `decide` refuses, or on
+    /// which it failed, is refused, and the next one is offered; the first failure is given
+    /// back with whether a goal was taken. An error of the library ends it at once.
+    pub fn accept_with(&mut self, mut decide: impl FnMut(&[u8]) -> Verdict) -> Result<Accepted, Error> {
+        let mut accepted = Accepted::default();
+        while let Some(goal) = self.offer()? {
+            match decide(goal) {
+                Verdict::Take => {
+                    self.decide(true)?;
+                    accepted.taken = true;
+                    break;
+                }
+                Verdict::Refuse => self.decide(false)?,
+                Verdict::Failed(why) => {
+                    self.decide(false)?;
+                    accepted.failed.get_or_insert(why);
+                }
+            }
+        }
+        Ok(accepted)
     }
 
     /// The goal being pursued, as a message.

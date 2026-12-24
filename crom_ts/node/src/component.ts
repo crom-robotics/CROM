@@ -30,10 +30,10 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, decodeList, koffi, lib, sized, text, toldError } from './lib.ts';
+import { check, copied, decodeList, koffi, lib, sized, text, toldError, waitNs } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
-import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
+import { ACTION_LAYOUT, ActionClient, ActionServer, GoalsServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
 import {
   freezeParameters,
   Param,
@@ -159,6 +159,7 @@ export const LAYOUT: Record<string, unknown> = {
   crom_sample_info_t: SampleInfo,
   crom_options_t: COptions,
   ...SERVICE_LAYOUT,
+  ...ACTION_LAYOUT,
   ...PARAM_LAYOUT,
   ...TF_LAYOUT,
   ...REMOTE_LAYOUT,
@@ -168,6 +169,10 @@ export const LAYOUT: Record<string, unknown> = {
 
 const componentCreate = lib.func('int crom_component_create(const char *, const char *, _Out_ void **)');
 const componentDestroy = lib.func('void crom_component_destroy(void *)');
+const componentName = lib.func('const char * crom_component_name(void *)');
+const componentModeEpoch = lib.func('uint32_t crom_component_mode_epoch(void *)');
+const componentServeParameters = lib.func('int crom_component_serve_parameters(void *)');
+const paramGiven = lib.func('int crom_param_given(void *, const char *, _Out_ bool *)');
 const TransitionFn = koffi.proto('bool crom_on_transition_t(void *context, int32_t transition)');
 const componentTransition = lib.func(
   'int crom_component_transition(void *, int32_t, crom_on_transition_t *, void *, _Out_ bool *)',
@@ -183,6 +188,9 @@ const connectOut = lib.func(
 );
 const optionsDefault = lib.func('int crom_options_default(_Inout_ crom_options_t *)');
 const outCapacity = lib.func('size_t crom_out_capacity(void *)');
+const outReaders = lib.func('size_t crom_out_readers(void *)');
+const inTopic = lib.func('const char * crom_in_topic(void *)');
+const outTopic = lib.func('const char * crom_out_topic(void *)');
 const logN = lib.func('int crom_log_n(void *, int32_t, const uint8_t *, size_t)');
 const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 } as const;
 /** How serious a message of a component is. */
@@ -206,6 +214,7 @@ const REMAP_AT_ONCE = -1n;
 const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *, _Inout_ crom_sample_info_t *, _Out_ bool *)');
 const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void *)');
 const scheduleHz = lib.func('int crom_schedule_hz(double, _Inout_ crom_schedule_t *)');
+const scheduleAtMostHz = lib.func('int crom_schedule_at_most_hz(_Inout_ crom_schedule_t *, double)');
 const scheduleSet = lib.func('int crom_schedule_set(_Inout_ crom_schedule_t *, int32_t, int64_t)');
 const scheduleCheck = lib.func('int crom_schedule_check(const crom_schedule_t *)');
 // What crom_schedule_set sets, the library judging it (D-118).
@@ -248,11 +257,10 @@ const PORT_IN = 1;
 const PORT_OUT = 2;
 const PORT_SERVER = 7;
 const PORT_ACTION_SERVER = 8;
+const PORT_GOALS_SERVER = 9;
 const RUN_ON_NEW_DATA = 1;
 const RUN_ON_REQUEST = 2;
 const RUN_WITHOUT_CLOCK = 4;
-// The schedule of an activity with no clock, as in every language: it runs only when woken.
-const CLOCKLESS_PERIOD = 0.1;
 
 const TICK_STEP = 0;
 const TICK_HELD = 1;
@@ -465,7 +473,6 @@ export interface SampleInfo {
 }
 
 export class In<T = Message> {
-  topic: string;
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
   /** @internal */ runs = 0;
@@ -476,10 +483,20 @@ export class In<T = Message> {
   private waiting = 0;
   private contract: number | undefined;
 
+  // The name the core said last: what is shown once it is closed.
+  private known: string;
+
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
-    this.topic = topic;
+    this.known = topic;
     this.codec = codec;
+  }
+
+  /** The fully qualified topic name, as the core says: after remaps, and the namespace and
+   * the remaps of the arguments applied. */
+  get topic(): string {
+    if (this.handle) this.known = inTopic(this.handle) as string;
+    return this.known;
   }
 
   /** @internal Whether a wait uses its handle now. */
@@ -641,14 +658,10 @@ export class In<T = Message> {
     let wait = REMAP_AT_ONCE;
     if (whenReady !== undefined) {
       if (this.stepping > 0) throw new CromError(Status.WouldBlock, `${this.topic}: a step does not wait for a remap`);
-      if (typeof whenReady !== 'number' || !(whenReady >= 0) || !Number.isFinite(whenReady)) {
-        throw new CromError(Status.Argument, `whenReady: ${String(whenReady)} is not a number of seconds`);
-      }
-      wait = BigInt(Math.round(whenReady * 1e9));
+      wait = waitNs(whenReady, 'whenReady');
     }
     const switched = [false];
     check(inRemap(this.use(), text(topic, 'the topic'), wait, switched));
-    if (switched[0]) this.topic = topic;
     return switched[0] === true;
   }
 
@@ -663,14 +676,29 @@ export class In<T = Message> {
 
 /** Writes a topic. */
 export class Out<T = Message> {
-  topic: string;
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
+  // The name the core said last: what is shown once it is closed.
+  private known: string;
 
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
-    this.topic = topic;
+    this.known = topic;
     this.codec = codec;
+  }
+
+  /** The fully qualified topic name, as the core says: after remaps, and the namespace and
+   * the remaps of the arguments applied. */
+  get topic(): string {
+    if (this.handle) this.known = outTopic(this.handle) as string;
+    return this.known;
+  }
+
+  /** How many inputs read it right now: those of this machine, and one for the gateway
+   * while somebody outside (a ROS 2 node, another machine) asks for the topic. For work only
+   * worth doing when somebody looks. */
+  get readers(): number {
+    return Number(outReaders(this.open()));
   }
 
   /** Publishes `value`: fields not given take their defaults. */
@@ -682,7 +710,6 @@ export class Out<T = Message> {
   /** Moves it to another topic name. */
   remap(topic: string): void {
     check(outRemap(this.open(), text(topic, 'the topic')));
-    this.topic = topic;
   }
 
   /** How large a message fits now, in bytes: an elastic topic grows when one does not; a
@@ -750,11 +777,9 @@ export interface RunOptions {
 }
 
 // Seconds as nanoseconds for the schedule: a finite number, zero or more.
+// Infinity is no limit, as in every wait (D-118); whether it makes sense is the library's to say.
 function scheduleNanos(seconds: unknown, what: string): bigint {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
-    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds, zero or more`);
-  }
-  return BigInt(Math.round(seconds * 1e9));
+  return waitNs(seconds, what);
 }
 
 // A reaction as given to run: its name, or its name and `counts` whole numbers; what is
@@ -872,7 +897,7 @@ export interface ActivityOptions extends Limits {
   /** Runs as soon as one of these inputs has new data; they are its inputs too. */
   onNewData?: In[];
   /** Runs as soon as one of these servers is asked; they are its own. */
-  onRequest?: (Server | ActionServer)[];
+  onRequest?: (Server | ActionServer | GoalsServer)[];
   /** Runs as soon as one of these triggers of its component is raised. */
   on?: Trigger[];
   /** Triggers of its component its step may raise. */
@@ -925,7 +950,7 @@ export class Trigger {
 }
 
 // What a port of an activity is, by its class.
-type Ported = In | Out | Server | ActionServer;
+type Ported = In | Out | Server | ActionServer | GoalsServer;
 
 /** One way a component runs (D-161): a step and when it runs, in a thread of CROM that
  * hands each step to the thread of Node. Made with `component.activity()`, which keeps it;
@@ -1015,21 +1040,22 @@ function activitySchedule(options: ActivityOptions, woken: boolean, flags: numbe
   if (clockless && !woken) {
     throw new CromError(Status.Argument, 'an activity runs by hz or period, or on onNewData, onRequest or on');
   }
-  if (clockless) period = CLOCKLESS_PERIOD;
   if (hz !== undefined) {
     if (typeof hz !== 'number') throw new CromError(Status.Argument, `hz: ${String(hz)} is not a number`);
     check(scheduleHz(hz, schedule));
-  } else {
+  } else if (period !== undefined) {
     check(scheduleEvery(scheduleNanos(period, 'period'), schedule));
+  } else {
+    // No clock: period 0, and the core looks between wake-ups at a pace of its own (D-163).
+    check(scheduleHz(1, schedule));
+    schedule['period_ns'] = 0;
   }
   limits(schedule, options);
   schedule['run_flags'] = flags | (clockless ? RUN_WITHOUT_CLOCK : 0);
   if (options.atMost !== undefined) {
     const most = options.atMost as unknown;
-    if (typeof most !== 'number' || !Number.isFinite(most) || most <= 0) {
-      throw new CromError(Status.Argument, `atMost: ${String(most)} is not a positive number of runs per second`);
-    }
-    schedule['at_most_ns'] = BigInt(Math.round(1e9 / most));
+    if (typeof most !== 'number') throw new CromError(Status.Argument, `atMost: ${String(most)} is not a number of runs per second`);
+    check(scheduleAtMostHz(schedule, most));
   }
   check(scheduleCheck(schedule));
   return schedule;
@@ -1341,20 +1367,15 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
 }
 
 // The messages of a type as CDR bytes, header included (D-94, D-125): what a bridge or a
-// recorder moves without looking inside. The core checks the type; bytes that do not start
-// with a little-endian CDR header are refused, as in every language.
+// recorder moves without looking inside. The core checks the type and refuses bytes that do
+// not start with a little-endian CDR header (D-163).
 class Bytes extends Codec<Uint8Array> {
-  private readonly topic: string;
-
-  constructor(type: string, hash: string, topic: string) {
+  constructor(type: string, hash: string) {
     super(type, hash, [], {});
-    this.topic = topic;
   }
 
   override encode(message: Uint8Array): Uint8Array {
-    if (!(message instanceof Uint8Array) || message.length < 4 || message[0] !== 0 || message[1] !== 1) {
-      throw new CromError(Status.Argument, `${this.topic}: not a little-endian CDR message (its header)`);
-    }
+    if (!(message instanceof Uint8Array)) throw new CromError(Status.Argument, 'a generic output publishes bytes (Uint8Array)');
     return message;
   }
 
@@ -1365,7 +1386,8 @@ class Bytes extends Codec<Uint8Array> {
 
 export class Component {
   /** @internal */ handle: unknown;
-  readonly name: string;
+  // The name the core said last: what is shown once it is closed.
+  private known: string;
   private readonly made: { close(): void }[] = [];
   /** @internal */ runs = 0;
   // Its activities not run yet, in the order they were made (D-161).
@@ -1377,9 +1399,38 @@ export class Component {
     const out: unknown[] = [null];
     check(componentCreate(text(name, 'name'), namespace === undefined ? null : text(namespace, 'namespace'), out));
     this.handle = out[0];
-    this.name = name;
+    this.known = name;
     if (open.size === 0) process.once('exit', closeAll);
     open.add(this);
+  }
+
+  /** Its name, as the core says once its arguments are applied (`__node:=`). */
+  get name(): string {
+    if (this.handle) this.known = componentName(this.handle) as string;
+    return this.known;
+  }
+
+  /** How many times the system reached another mode (D-121), to compare with an earlier look
+   * outside a cycle; a step reads `cycle.modeChanged`. */
+  get modeEpoch(): number {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.known} is closed`);
+    return Number(componentModeEpoch(this.handle));
+  }
+
+  /** Answers what was asked about its parameters from outside, and applies the changes asked
+   * for: its runs do it between steps; a program with a loop of its own calls it there. */
+  serveParameters(): void {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.known} is closed`);
+    check(componentServeParameters(this.handle));
+  }
+
+  /** Whether a value for parameter `name` was given from outside when the program started
+   * (`-p name:=value` or a parameter file), declared or not. */
+  paramGiven(name: string): boolean {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.known} is closed`);
+    const given = [false];
+    check(paramGiven(this.handle, text(name, 'the name of the parameter'), given));
+    return given[0] === true;
   }
 
   private keep<T extends { close(): void }>(thing: T): T {
@@ -1406,7 +1457,7 @@ export class Component {
   /** Reads `topic` by the name of its type: its messages come as CDR bytes, header
    * included. What a bridge or a recorder needs; the type must be installed. */
   connectInGeneric(topic: string, rosType: string, options?: Options): In<Uint8Array> {
-    const codec = new Bytes(rosType, message(rosType).hash, topic);
+    const codec = new Bytes(rosType, message(rosType).hash);
     const out: unknown[] = [null];
     check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
     return this.keep(new In(out[0], topic, codec));
@@ -1414,7 +1465,7 @@ export class Component {
 
   /** Writes `topic` by the name of its type: it publishes CDR bytes, header included. */
   connectOutGeneric(topic: string, rosType: string, options?: Options): Out<Uint8Array> {
-    const codec = new Bytes(rosType, message(rosType).hash, topic);
+    const codec = new Bytes(rosType, message(rosType).hash);
     const out: unknown[] = [null];
     check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
     return this.keep(new Out(out[0], topic, codec));
@@ -1558,6 +1609,11 @@ export class Component {
     return this.keep(new ActionServer(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType), options));
   }
 
+  /** Serves action `name` of type `actionType`, several goals at once. */
+  serveActionGoals<K extends string>(name: string, actionType: K): GoalsServer<GoalOf<K>, ResultOf<K>, FeedbackOf<K>> {
+    return this.keep(new GoalsServer(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType)));
+  }
+
   /** Asks action `name` of type `actionType`. */
   actionClient<K extends string>(name: string, actionType: K): ActionClient<GoalOf<K>, ResultOf<K>, FeedbackOf<K>> {
     return this.keep(new ActionClient(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType)));
@@ -1588,12 +1644,13 @@ export class Component {
     if (typeof step !== 'function') throw new CromError(Status.Argument, `activity ${named}: the step is not a function`);
     const isIn = (x: unknown): x is In => x instanceof In;
     const isOut = (x: unknown): x is Out => x instanceof Out;
-    const isServer = (x: unknown): x is Server | ActionServer => x instanceof Server || x instanceof ActionServer;
+    const isServer = (x: unknown): x is Server | ActionServer | GoalsServer =>
+      x instanceof Server || x instanceof ActionServer || x instanceof GoalsServer;
     const isTrigger = (x: unknown): x is Trigger => x instanceof Trigger;
     const inputs = listOf(options.inputs, 'inputs', isIn, 'inputs (In)');
     const outputs = listOf(options.outputs, 'outputs', isOut, 'outputs (Out)');
     const onNewData = listOf(options.onNewData, 'onNewData', isIn, 'inputs (In)');
-    const onRequest = listOf(options.onRequest, 'onRequest', isServer, 'servers (Server, ActionServer)');
+    const onRequest = listOf(options.onRequest, 'onRequest', isServer, 'servers (Server, ActionServer, GoalsServer)');
     const on = listOf(options.on, 'on', isTrigger, 'triggers (Component.trigger)');
     const raises = listOf(options.raises, 'raises', isTrigger, 'triggers (Component.trigger)');
     for (const t of [...on, ...raises]) {
@@ -1607,7 +1664,10 @@ export class Component {
     const ports: [number, Ported][] = [
       ...[...new Set([...inputs, ...onNewData])].map((i): [number, Ported] => [PORT_IN, i]),
       ...outputs.map((o): [number, Ported] => [PORT_OUT, o]),
-      ...onRequest.map((r): [number, Ported] => [r instanceof Server ? PORT_SERVER : PORT_ACTION_SERVER, r]),
+      ...onRequest.map((r): [number, Ported] => [
+        r instanceof Server ? PORT_SERVER : r instanceof GoalsServer ? PORT_GOALS_SERVER : PORT_ACTION_SERVER,
+        r,
+      ]),
     ];
     const out: unknown[] = [null];
     check(activityCreate(this.handle, named, schedule, null, out));

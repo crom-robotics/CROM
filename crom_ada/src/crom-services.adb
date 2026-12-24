@@ -88,16 +88,37 @@ package body Crom.Services is
               (Checked (S.Handle, "server"), Given'Access, Bytes'Address, Interfaces.C.size_t (Bytes'Length))));
    end Reply;
 
+   --  The loop is the core's (crom_server_serve, D-163): this only reads and answers.
    procedure Answer_All (S : in out Server) is
-      R         : Request;
-      T         : Ticket;
-      Available : Boolean;
+      type Code is new Crom.Glue.Answer_Code with null record;
+
+      overriding function Answer
+        (C : in out Code; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+         return Interfaces.C.int;
+
+      overriding function Answer
+        (C : in out Code; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+         return Interfaces.C.int
+      is
+         R : Request;
+      begin
+         begin
+            Decode_Request_Of (Data, Len, R);
+         exception
+            when Error : others =>
+               Crom.Glue.Keep (C, Error);
+               return Crom.Glue.Status_Message;
+         end;
+         declare
+            Bytes : aliased constant Ada.Streams.Stream_Element_Array := Response_Bytes (Answer (R));
+         begin
+            return Crom.C.Reply_Set (Reply, Bytes'Address, Interfaces.C.size_t (Bytes'Length));
+         end;
+      end Answer;
+
+      Serving : Code;
    begin
-      loop
-         Take (S, R, T, Available);
-         exit when not Available;
-         Reply (S, T, Answer (R));
-      end loop;
+      Crom.Glue.Serve (Checked (S.Handle, "server"), Serving);
    end Answer_All;
 
    procedure Close (S : in out Server) is
@@ -144,15 +165,68 @@ package body Crom.Services is
       return Is_Ready /= 0;
    end Ready;
 
-   procedure Call (Cl : in out Client; R : Request) is
+   procedure Call (Cl : in out Client; R : Request; Seq : out Interfaces.Unsigned_64) is
       Bytes : aliased constant Ada.Streams.Stream_Element_Array := Request_Bytes (R);
-      Seq   : aliased Interfaces.Unsigned_64 := 0;
+      Sent  : aliased Interfaces.Unsigned_64 := 0;
    begin
       Check
         (Integer
            (Crom.C.Client_Call
-              (Checked (Cl.Handle, "client"), Bytes'Address, Interfaces.C.size_t (Bytes'Length), Seq'Access)));
+              (Checked (Cl.Handle, "client"), Bytes'Address, Interfaces.C.size_t (Bytes'Length), Sent'Access)));
+      Seq := Sent;
    end Call;
+
+   procedure Call (Cl : in out Client; R : Request) is
+      Ignored : Interfaces.Unsigned_64;
+   begin
+      Call (Cl, R, Ignored);
+   end Call;
+
+   procedure Take
+     (Cl : in out Client; A : out Response; Seq : out Interfaces.Unsigned_64; Available : out Boolean)
+   is
+      Data   : aliased System.Address := System.Null_Address;
+      Len    : aliased Interfaces.C.size_t := 0;
+      Number : aliased Interfaces.Unsigned_64 := 0;
+      Is_One : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check
+        (Integer
+           (Crom.C.Client_Take
+              (Checked (Cl.Handle, "client"), Data'Access, Len'Access, Number'Access, Is_One'Access)));
+      Available := Is_One /= 0;
+      Seq := Number;
+      if Available then
+         Decode_Response_Of (Data, Len, A);
+      end if;
+   end Take;
+
+   function Wait (Cl : in out Client; Timeout : Duration) return Boolean is
+      Arrived : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check
+        (Integer (Crom.C.Client_Wait (Checked (Cl.Handle, "client"), Crom.C.To_Ns (Timeout), Arrived'Access)));
+      return Arrived /= 0;
+   end Wait;
+
+   procedure Call_Wait
+     (Cl : in out Client; R : Request; Timeout : Duration; A : out Response; Available : out Boolean)
+   is
+      Bytes  : aliased constant Ada.Streams.Stream_Element_Array := Request_Bytes (R);
+      Data   : aliased System.Address := System.Null_Address;
+      Len    : aliased Interfaces.C.size_t := 0;
+      Is_One : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check
+        (Integer
+           (Crom.C.Client_Call_Wait
+              (Checked (Cl.Handle, "client"), Bytes'Address, Interfaces.C.size_t (Bytes'Length),
+               Crom.C.To_Ns (Timeout), Data'Access, Len'Access, Is_One'Access)));
+      Available := Is_One /= 0;
+      if Available then
+         Decode_Response_Of (Data, Len, A);
+      end if;
+   end Call_Wait;
 
    procedure Answer (Cl : in out Client; A : out Response; Available : out Boolean) is
       Data   : aliased System.Address := System.Null_Address;
@@ -174,9 +248,6 @@ package body Crom.Services is
       Len   : aliased Interfaces.C.size_t := 0;
       A     : Response;
    begin
-      if Timeout <= 0.0 then
-         raise Argument_Error with "the timeout of an ask must be more than zero";
-      end if;
       Check
         (Integer
            (Crom.C.Client_Ask

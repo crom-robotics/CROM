@@ -50,8 +50,9 @@ export type {
 } from './component.ts';
 export { Client, Server, serviceTimeout } from './service.ts';
 export type { Request } from './service.ts';
-export { ActionClient, ActionServer, actionTimeout } from './action.ts';
-export type { GoalStatus, Outcome, ServeActionOptions } from './action.ts';
+export { ActionClient, ActionServer, actionTimeout, GoalsServer } from './action.ts';
+export type { GoalState, GoalStatus, Outcome, ServeActionOptions } from './action.ts';
+export { Rate } from './rate.ts';
 export { Param, PARAM_TYPES } from './param.ts';
 export type { ParamOptions, ParamType, ParamValue } from './param.ts';
 export { Tf, TfBroadcaster, Transform } from './tf.ts';

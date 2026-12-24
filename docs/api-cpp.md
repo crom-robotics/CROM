@@ -212,7 +212,7 @@ Ports by the name of their type carry CDR bytes as they travel, header included 
 
 ```cpp
 crom::GenericOut out = component.connect_out_generic("/odom", "nav_msgs/msg/Odometry");
-out.set(bytes, size);                                   // not CDR little endian: Status::Argument
+out.set(bytes, size);                                   // not CDR little endian: the core refuses it, Status::Argument
 crom::GenericIn in = component.connect_in_generic("/cmd_vel", "geometry_msgs/msg/Twist");
 in.drain([](const std::uint8_t * data, std::size_t size, const crom::SampleInfo & info) {...});
 ```
@@ -448,7 +448,7 @@ motor.run(crom::hz(10.0));                    // or run(schedule, crom::Inputs(.
 `run()` of a class without `step()` throws `component 'x' has no step`, and `add()` of one
 does not compile. A class always takes part in its transitions, and offers the services of a
 ROS 2 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not
-start active; in a chain, when it overrides `on_transition()`. `std::cout << report` prints a
+start active (the core decides by its start, D-163); in a chain, when it overrides `on_transition()`. `std::cout << report` prints a
 report in one line. `run_timer_cpp`, `inheritance_lifecycle_cpp` and
 `run_activities_cpp` in `crom_examples` are complete programs.
 
@@ -641,7 +641,10 @@ a listener sleeps. A step of a chain can raise a trigger of its component too
 (`.raises(path_ready_)` of the step), and an activity run on it.
 
 `at_most(hz)` is the most runs per second for what wakes it, besides those of the clock:
-what comes sooner waits, and several that wait are one run. `listener_cpp`,
+what comes sooner waits, and several that wait are one run. The core checks the rate as it
+checks one of `crom::hz()` (a period of at least a nanosecond and at most a day), else
+`Status::Argument`. A schedule without a clock (`crom::on_new_data()`, `crom::on_request()`,
+`crom::on()`) has no period (`period()` is zero). `listener_cpp`,
 `add_two_ints_server_cpp` and `run_trigger_between_cpp` in `crom_examples` are complete
 programs.
 
@@ -884,6 +887,8 @@ fibonacci.send(goal);
 if (auto news = fibonacci.feedback()) { /* the latest news */ }
 if (auto outcome = fibonacci.result()) { /* it ended */ }
 fibonacci.stop();                          // ask the server to stop
+// In a program that may block: sleep until something may have happened to the goal.
+if (fibonacci.wait(1s)) { /* look at feedback() and result() */ }
 ```
 
 `crom::example_interfaces` brings the type of the action
@@ -893,7 +898,13 @@ for results or asks to stop: call it in every step. A goal that arrives while an
 pursued replaces it (`stop_requested()` tells), waits its turn or is rejected:
 `when_busy(crom::WhenBusy::Replace | Queue | Reject)`, the first by default. `ask` throws a
 `crom::Error` (`Status::Unanswered`) if nobody serves, the goal is not taken, or it does
-not end in time, and is refused inside a step (`Status::WouldBlock`).
+not end in time, and is refused inside a step (`Status::WouldBlock`), as `wait(timeout)` is.
+Without `accept_if` the first goal asked for is taken as it came, without reading it: a goal
+that cannot be decoded makes `goal()` throw (`Status::Message`), and the step ends it with
+`abort`. With `accept_if`, a goal that cannot be decoded, or for which the filter throws, is
+rejected, the next ones are still decided on, and the first failure is thrown by `goal()`
+(the filter's own exception, or `Status::Message`); a goal taken after it is given by the
+next call, with `started()` true.
 `fibonacci_action_server.cpp` and `fibonacci_action_client.cpp` in `crom_examples` are
 complete programs.
 
@@ -1065,8 +1076,10 @@ nothing is sent: a step has a pace to keep, and a slow server must not take it a
 
 There are no callbacks. `Server::serve` answers every request that arrived, in order;
 `take` and `reply` do it one at a time, for a server that answers later (the `crom::Ticket`
-of a request goes with its answer). If the answer of one request throws, that request
-gets no answer, the others are answered, and the exception is thrown at the end.
+of a request goes with its answer). `serve` returns how many it answered. A request that
+cannot be decoded, or whose answer throws, gets no answer, the others are answered, and
+the first failure is thrown at the end (the answer's own exception, or `Status::Message`);
+an error of the library is thrown at once.
 `Client::server_ready` tells whether somebody serves: a request made while nobody does is
 asked to nobody, and a server does not do what was asked before it started. Every client
 gets only its own answers. `Options::capacity` is the largest request and the largest

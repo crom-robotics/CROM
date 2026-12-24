@@ -373,6 +373,30 @@ impl BytesServer {
         self.inbox.refill(&mut self.requests, None).is_ok() && !self.inbox.items.is_empty()
     }
 
+    /// Answers every request waiting, oldest first, with what `answer` writes into the
+    /// response it is given (D-163, for the bindings): a request it cannot read
+    /// ([`Answered::Unreadable`]) or code that failed ([`Answered::Failed`]) is not answered,
+    /// the others still are, and the first of those is given back with how many were
+    /// answered; an error of the library ends it at once.
+    pub fn serve_with(&mut self, mut answer: impl FnMut(&[u8], &mut Vec<u8>) -> Answered) -> Result<Served, Error> {
+        let mut served = Served::default();
+        let mut response = Vec::new();
+        loop {
+            let Some((request, ticket)) = self.take()? else { break };
+            response.clear();
+            match answer(request, &mut response) {
+                Answered::Replied => {
+                    self.reply(ticket, &response)?;
+                    served.answered += 1;
+                }
+                failed => {
+                    served.failed.get_or_insert(failed);
+                }
+            }
+        }
+        Ok(served)
+    }
+
     /// Answers the request `ticket` came with.
     pub fn reply(&mut self, ticket: Ticket, response: &[u8]) -> Result<(), Error> {
         self.outside();
@@ -694,6 +718,27 @@ impl<S: Service> Server<S> {
         }
         first_error.map_or(Ok(count), Err)
     }
+}
+
+/// What code answering a request said ([`BytesServer::serve_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answered {
+    /// The response is written: it is sent.
+    Replied,
+    /// The request could not be read as its type: why.
+    Unreadable(String),
+    /// The code that answers failed: why.
+    Failed(String),
+}
+
+/// What [`BytesServer::serve_with`] did: how many requests it answered, and the first that
+/// was not ([`Answered::Unreadable`] or [`Answered::Failed`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Served {
+    /// Requests answered.
+    pub answered: usize,
+    /// The first request not answered, and why.
+    pub failed: Option<Answered>,
 }
 
 /// A client of a service.

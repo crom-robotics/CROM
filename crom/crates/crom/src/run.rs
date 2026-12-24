@@ -394,6 +394,9 @@ pub struct Schedule {
     start: State,
     managed: bool,
     lifecycle_services: Option<bool>,
+    // Offered by its start state alone, whatever `managed` says (D-163: a component written
+    // as a class, managed because it may have code for its transitions).
+    services_by_start: bool,
     // What to do when the deadline is missed `after` times in the last `within` cycles,
     // and when inputs are stale `after` cycles in a row.
     miss: (Miss, u32, u32),
@@ -578,6 +581,7 @@ impl Schedule {
             start: State::Active,
             managed: false,
             lifecycle_services: None,
+            services_by_start: false,
             miss: (Miss::Warn, 1, 1),
             stale: None,
             daemon_lost: (Miss::Warn, DAEMON_LOST_AFTER),
@@ -841,8 +845,18 @@ impl Schedule {
         self
     }
 
+    /// The lifecycle services are offered unless it starts active, whatever
+    /// [`Schedule::managed`] says: for a component written as a class, which takes part in
+    /// its transitions because it may have code for them (D-163, the bindings).
+    #[doc(hidden)]
+    pub fn lifecycle_services_by_start(mut self) -> Self {
+        self.services_by_start = true;
+        self
+    }
+
     fn offers_lifecycle_services(&self) -> bool {
-        self.lifecycle_services.unwrap_or(self.managed || self.start != State::Active)
+        let by_rule = if self.services_by_start { false } else { self.managed };
+        self.lifecycle_services.unwrap_or(by_rule || self.start != State::Active)
     }
 
     // What the description of a program says of it (`--crom-describe`).

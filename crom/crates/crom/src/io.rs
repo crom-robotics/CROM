@@ -41,6 +41,8 @@ const ATTACH_PERIOD: Duration = Duration::from_millis(20);
 const LIVENESS_PERIOD: Duration = Duration::from_millis(100);
 /// Longest uninterrupted sleep of a waiting reader before checking that its writers are alive.
 const ORPHAN_CHECK: Duration = Duration::from_millis(200);
+// The longest a wait sleeps without looking whether the process is asked to stop.
+const STOP_LOOK: Duration = Duration::from_millis(50);
 
 /// A message type that can travel on a topic.
 ///
@@ -540,7 +542,9 @@ impl Sources {
                 return Ok(true);
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            // Asked to stop (SIGINT, SIGTERM, crom::shutdown): every wait of CROM wakes, with
+            // nothing new (D-163: the bindings waited in slices to see it).
+            if left.is_zero() || crom_shm::shutdown::requested() {
                 return Ok(false);
             }
             // Whether its writers live: at most every LIVENESS_PERIOD, and not at all while the
@@ -549,7 +553,7 @@ impl Sources {
             // Sleeps in the kernel until any writer publishes or a writer appears; in slices.
             // The slot of a writer that was killed never rings: waiting on it changes nothing.
             let epoch = self.seen.map(|seen| (self.directory.epoch(), seen));
-            Reader::wait_any(&self.list, epoch, left.min(ORPHAN_CHECK)).map_err(Error::Shm)?;
+            Reader::wait_any(&self.list, epoch, left.min(ORPHAN_CHECK).min(STOP_LOOK)).map_err(Error::Shm)?;
         }
     }
 
@@ -1554,6 +1558,15 @@ impl<T: Message> Port for In<T> {
     }
 }
 
+// Whether `bytes` is a little-endian CDR message: its header, at least.
+fn is_cdr(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x00, 0x01, _, _, ..])
+}
+
+fn not_cdr(topic: &str) -> Error {
+    Error::Argument(format!("not a little-endian CDR message: {topic}"))
+}
+
 /// A topic open for writing.
 #[derive(Debug)]
 pub struct Out<T> {
@@ -2204,17 +2217,31 @@ impl BytesOut {
         self.raw.readers()
     }
 
-    /// Publishes a copy of `bytes`. Returns its sequence number.
+    /// Publishes a copy of `bytes`, a CDR message of the type with its header. Returns its
+    /// sequence number. Bytes that are not a little-endian CDR message are refused and
+    /// nothing is published (D-163: every language refuses them, here).
     pub fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        if !is_cdr(bytes) {
+            return Err(not_cdr(self.raw.topic()));
+        }
         self.raw.set(bytes)
     }
 
     /// Lends a shared memory buffer of the full capacity to `fill`, which returns how
     /// many bytes it wrote; publishes exactly those, without copying them. Nothing is
-    /// published if `fill` fails or reports more than the capacity. An elastic output that
-    /// was too small grows to the size `fill` reported and calls it again.
-    pub fn set_with(&mut self, fill: impl FnMut(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
-        self.raw.set_in_place(fill)
+    /// published if `fill` fails, reports more than the capacity, or wrote no little-endian
+    /// CDR message. An elastic output that was too small grows to the size `fill` reported
+    /// and calls it again.
+    pub fn set_with(&mut self, mut fill: impl FnMut(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
+        let topic = self.raw.topic().to_string();
+        self.raw.set_in_place(|buffer| {
+            let written = fill(buffer)?;
+            // More than fits is not judged here: the output grows, or says it is too large.
+            match buffer.get(..written).map_or(true, is_cdr) {
+                true => Ok(written),
+                false => Err(MessageError(not_cdr(&topic).to_string())),
+            }
+        })
     }
 
     /// Moves this output to another topic name, while running. See [`Out::remap`].

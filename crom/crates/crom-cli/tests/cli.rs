@@ -182,7 +182,8 @@ fn topic_information() {
     out.set(&big).unwrap();
     let info = topic_info(&t.domain(), "/scan").unwrap();
     assert!(info.contains("capacity 16384 B, grows, made again once, best effort"), "{info}");
-    out.set(&vec![0u8; 20_000]).unwrap();
+    big.resize(20_000, 0);
+    out.set(&big).unwrap();
     let info = topic_info(&t.domain(), "/scan").unwrap();
     assert!(info.contains("capacity 32768 B, grows, made again 2 times, best effort"), "{info}");
     // A fixed one says that.

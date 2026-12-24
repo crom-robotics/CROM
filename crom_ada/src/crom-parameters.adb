@@ -458,6 +458,11 @@ package body Crom.Parameters is
       Check (Integer (Crom.C.Component_Freeze_Parameters (Handle_Of (C), System.Null_Address)));
    end Unfreeze_Parameters;
 
+   procedure Serve_Parameters (C : in out Component'Class) is
+   begin
+      Check (Integer (Crom.C.Component_Serve_Parameters (Handle_Of (C))));
+   end Serve_Parameters;
+
    procedure Close (P : in out Param) is
       Handle : constant System.Address := P.Handle;
    begin

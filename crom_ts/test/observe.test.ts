@@ -129,7 +129,7 @@ test('a manager takes another component through its life and gives it parameters
   assert.throws(() => manager.setParameters('/ts_managed_pilot', {}), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   assert.throws(() => manager.setParameters('/ts_managed_pilot', { x: [] }), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   const asked = manager.transition('/ts_managed_pilot', 'activate');
-  await assert.rejects(asked.wait(0), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  await assert.rejects(asked.wait(Number.NaN), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   const waiting = asked.wait(5);
   assert.throws(() => asked.close(), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
   await waiting;

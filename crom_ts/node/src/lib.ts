@@ -22,7 +22,7 @@ import { CromError, Status } from '@crom/types';
 /** The version of the C interface this package was written for (Aud-23): it runs with a
  * library of the same major version and this minor or a later one. */
 export const ABI_MAJOR = 1;
-export const ABI_MINOR = 12;
+export const ABI_MINOR = 13;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');
@@ -80,6 +80,19 @@ export function check(status: number): void {
   if (status !== 0) {
     throw new CromError(status as Status, lastError() ?? 'unknown failure');
   }
+}
+
+/** @internal No limit to a wait (CROM_WAIT_FOREVER). */
+export const WAIT_FOREVER = 9223372036854775807n;
+
+/** @internal Seconds of a wait as the core takes them (D-118): 0 does not wait, Infinity has
+ * no limit; negative, NaN or not a number is refused. */
+export function waitNs(seconds: unknown, what: string): bigint {
+  if (typeof seconds !== 'number' || Number.isNaN(seconds) || seconds < 0) {
+    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds, zero or more`);
+  }
+  const ns = Math.round(seconds * 1e9);
+  return ns >= 2 ** 63 ? WAIT_FOREVER : BigInt(ns);
 }
 
 /** Text for the C interface: refused if it has a NUL in it. */

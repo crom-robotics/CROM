@@ -41,7 +41,7 @@ import {
   type TraceSpansAnswer,
   type TraceStatsAnswer,
 } from '@crom/types';
-import { check, decodeList, koffi, lib, sized, taken, text, toldError } from './lib.ts';
+import { check, decodeList, koffi, lib, sized, taken, text, toldError, waitNs } from './lib.ts';
 import { ask } from './pool.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
@@ -290,11 +290,10 @@ export class AskedRequest<T = undefined> {
   /** Waits at most `timeout` seconds for how it went, away from the thread of Node; a
    * CromError with Status.Unanswered if no answer came in time. Not for a step. */
   wait(timeout = 10): Promise<AskedOutcome<T>> {
-    if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
-      return Promise.reject(new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`));
-    }
     let handle: unknown;
+    let ns: bigint;
     try {
+      ns = waitNs(timeout, 'timeout');
       handle = this.free();
     } catch (e) {
       return Promise.reject(e);
@@ -305,7 +304,7 @@ export class AskedRequest<T = undefined> {
       const how = [0];
       const why: unknown[] = [null];
       const said: unknown[] = [null];
-      askedWait.async(handle, BigInt(Math.round(timeout * 1e9)), phase, how, why, said, (error: unknown, code: number) => {
+      askedWait.async(handle, ns, phase, how, why, said, (error: unknown, code: number) => {
         this.waiting = false;
         if (error) return reject(error);
         if (code !== Status.Ok) return reject(toldError(code, said[0]));
@@ -342,11 +341,8 @@ export class Manager {
 
   /** @internal */
   constructor(component: unknown, timeout: number) {
-    if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
-      throw new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`);
-    }
     const out: unknown[] = [null];
-    check(managerCreate(component, BigInt(Math.round(timeout * 1e9)), out));
+    check(managerCreate(component, waitNs(timeout, 'timeout'), out));
     this.handle = out[0];
   }
 

@@ -547,3 +547,84 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
         crom_action_client_destroy(client);
     }
 }
+
+// D-163: the code of crom_action_server_accept. Refuses order 7, fails on a negative order,
+// takes the rest; it counts what it is asked.
+unsafe extern "C" fn pick(user: *mut c_void, goal: *const u8, len: usize, take: *mut bool) -> crom_status_t {
+    let asked = unsafe { &*(user as *const AtomicU32) };
+    asked.fetch_add(1, Ordering::SeqCst);
+    let order = i32::from_le_bytes(unsafe { std::slice::from_raw_parts(goal, len) }[4..8].try_into().unwrap());
+    if order < 0 {
+        return CROM_ERR_MESSAGE;
+    }
+    unsafe { *take = order != 7 };
+    CROM_OK
+}
+
+#[test]
+fn accept_decides_in_the_core_until_a_goal_is_taken_and_says_what_failed() {
+    let t = Test::new();
+    let server = t.server("/accepting");
+    let clients: Vec<_> = (0..3).map(|_| t.client("/accepting")).collect();
+    for (client, order) in clients.iter().zip([7, -1, 5]) {
+        let sent = goal(order);
+        assert_eq!(unsafe { crom_action_client_send(*client, sent.as_ptr(), sent.len()) }, CROM_OK, "{}", last_error());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked = AtomicU32::new(0);
+    let user = &asked as *const AtomicU32 as *mut c_void;
+    let (mut taken, mut error) = (false, null_mut());
+    let mut status = CROM_OK;
+    for _ in 0..200 {
+        assert_eq!(unsafe { crom_action_server_poll(server) }, CROM_OK);
+        status = unsafe { crom_action_server_accept(server, Some(pick), user, &mut taken, &mut error) };
+        if taken {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let said =
+        if error.is_null() { String::new() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned() };
+    unsafe { crom_string_free(error) };
+    // Order 7 refused, -1 failed (said), 5 taken: the goal pursued.
+    assert!(taken, "{said}");
+    assert_eq!(status, CROM_ERR_MESSAGE, "{said}");
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(step(server, false).map(|(order, _)| order), Some(5));
+    // Busy now: nothing is offered, nothing asked.
+    let (mut again, before) = (true, asked.load(Ordering::SeqCst));
+    assert_eq!(unsafe { crom_action_server_accept(server, Some(pick), user, &mut again, null_mut()) }, CROM_OK);
+    assert!(!again && asked.load(Ordering::SeqCst) == before);
+    unsafe {
+        assert_eq!(crom_action_server_accept(null_mut(), None, null_mut(), &mut again, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_accept(server, None, null_mut(), null_mut(), null_mut()), CROM_ERR_ARGUMENT);
+        for client in clients {
+            crom_action_client_destroy(client);
+        }
+        crom_action_server_destroy(server);
+    }
+}
+
+#[test]
+fn accept_without_code_takes_the_first_goal_unread() {
+    let t = Test::new();
+    let server = t.server("/taking");
+    let client = t.client("/taking");
+    let sent = goal(4);
+    assert_eq!(unsafe { crom_action_client_send(client, sent.as_ptr(), sent.len()) }, CROM_OK);
+    let mut taken = false;
+    for _ in 0..200 {
+        assert_eq!(unsafe { crom_action_server_poll(server) }, CROM_OK);
+        assert_eq!(unsafe { crom_action_server_accept(server, None, null_mut(), &mut taken, null_mut()) }, CROM_OK);
+        if taken {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(taken);
+    assert_eq!(step(server, false).map(|(order, _)| order), Some(4));
+    unsafe {
+        crom_action_client_destroy(client);
+        crom_action_server_destroy(server);
+    }
+}

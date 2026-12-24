@@ -503,7 +503,9 @@ TEST(Api, a_message_that_cannot_be_decoded_is_reported_once)
   ASSERT_NE(input.get(), nullptr);
   EXPECT_EQ(input.get()->data, "fine");
   // In a drain, the good ones are delivered and the bad one is reported at the end.
-  ASSERT_EQ(crom_out_set(bad, garbage, 3, nullptr), CROM_OK);
+  // A header and then too little for a String (the core refuses what has no CDR header).
+  const std::uint8_t truncated[] = {0x00, 0x01, 0x00, 0x00, 0xff};
+  ASSERT_EQ(crom_out_set(bad, truncated, sizeof(truncated), nullptr), CROM_OK);
   good.set(text("good again"));
   std::vector<std::string> seen;
   EXPECT_EQ(
@@ -2715,6 +2717,180 @@ TEST(Action, asking_and_waiting_all_in_one_but_never_in_a_step)
   worker.join();
 }
 
+TEST(Action, without_a_filter_the_first_goal_is_taken)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve_action<Fibonacci>("/fibonacci");
+  auto client = node.action_client<Fibonacci>("/fibonacci");
+  EXPECT_EQ(server.goal(), nullptr);
+  // Any goal, even one a filter would refuse: the core takes it, and the step reads it.
+  client.send(order(-7));
+  const auto * goal = server.goal();
+  ASSERT_NE(goal, nullptr);
+  EXPECT_EQ(goal->order, -7);
+  EXPECT_TRUE(server.started());
+  ASSERT_NE(server.goal(), nullptr);
+  EXPECT_FALSE(server.started());
+  server.abort(Fibonacci::Result());
+  std::optional<crom::Outcome<Fibonacci>> ended;
+  // goal() is also what attends whoever asks for the result.
+  for (int i = 0; i < 200 && !ended; ++i) {
+    EXPECT_EQ(server.goal(), nullptr);
+    ended = client.result();
+  }
+  ASSERT_TRUE(ended);
+  EXPECT_EQ(ended->status, crom::GoalStatus::Aborted);
+}
+
+TEST(Action, a_filter_that_throws_refuses_the_goal_and_says_so)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve_action<Fibonacci>("/fibonacci");
+  int judged = 0;
+  server.accept_if(
+    [&](const Fibonacci::Goal & goal) {
+      ++judged;
+      if (goal.order > 100) {
+        throw std::runtime_error("too long to judge");
+      }
+      return goal.order >= 0;
+    });
+  auto client = node.action_client<Fibonacci>("/fibonacci");
+
+  // A filter that throws: refused, and its exception reaches the step.
+  client.send(order(1000));
+  EXPECT_THROW(server.goal(), std::runtime_error);
+  EXPECT_EQ(judged, 1);
+  EXPECT_EQ(status_of([&] {client.result();}), crom::Status::Unanswered);
+  EXPECT_EQ(server.goal(), nullptr);
+
+  // A goal taken after the one that failed: the next call gives it, as a new one.
+  auto other = node.action_client<Fibonacci>("/fibonacci");
+  client.send(order(1000));
+  other.send(order(3));
+  EXPECT_THROW(server.goal(), std::runtime_error);
+  const auto * goal = server.goal();
+  ASSERT_NE(goal, nullptr);
+  EXPECT_EQ(goal->order, 3);
+  EXPECT_TRUE(server.started());
+  // Then it is the same goal, not a new one.
+  ASSERT_NE(server.goal(), nullptr);
+  EXPECT_FALSE(server.started());
+  // The filter refuses without failing: nothing said.
+  server.succeed(Fibonacci::Result());
+  client.send(order(-1));
+  EXPECT_EQ(server.goal(), nullptr);
+  EXPECT_EQ(status_of([&] {client.result();}), crom::Status::Unanswered);
+}
+
+TEST(Action, a_client_waits_for_what_happens_to_its_goal_but_never_in_a_step)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve_action<Fibonacci>("/fibonacci");
+  auto client = node.action_client<Fibonacci>("/fibonacci");
+  EXPECT_EQ(status_of([&] {client.wait(-1ms);}), crom::Status::Argument);
+  client.send(order(2));
+  std::vector<std::int32_t> sequence;
+  std::optional<crom::Outcome<Fibonacci>> ended;
+  int news = 0;
+  for (int i = 0; i < 50 && !ended; ++i) {
+    fibonacci_step(server, sequence);
+    EXPECT_TRUE(client.wait(5s)) << "a step of the server is something that happened";
+    if (client.feedback()) {
+      ++news;
+    }
+    ended = client.result();
+  }
+  ASSERT_TRUE(ended);
+  EXPECT_EQ(ended->status, crom::GoalStatus::Succeeded);
+  EXPECT_GE(news, 1);
+  // Nothing more happens: it gives up at the time given.
+  const auto start = std::chrono::steady_clock::now();
+  client.wait(30ms);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+
+  crom::Status refused{};
+  node.run(
+    crom::Schedule::every(1ms).max_cycles(1).handle_signals(false), crom::Inputs(),
+    [&](crom::Cycle &) {refused = status_of([&] {client.wait(10ms);});});
+  EXPECT_EQ(refused, crom::Status::WouldBlock);
+  crom::ActionClient<Fibonacci> unmade;
+  EXPECT_EQ(status_of([&] {unmade.wait(1ms);}), crom::Status::Argument);
+}
+
+TEST(Service, serve_answers_the_rest_and_reports_the_first_failure)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve<AddTwoInts>("/add");
+  auto client = node.client<AddTwoInts>("/add");
+  auto broken = node.client<Short>("/add");
+  // Unreadable first, then one whose answer throws, then a good one.
+  broken.call(crom::std_msgs::msg::Empty{});
+  client.call(numbers(13, 0));
+  client.call(numbers(2, 2));
+  int asked = 0;
+  auto picky = [&](const AddTwoInts::Request & request) {
+      ++asked;
+      if (request.a == 13) {
+        throw std::runtime_error("unlucky");
+      }
+      return add(request);
+    };
+  EXPECT_EQ(status_of([&] {server.serve(picky);}), crom::Status::Message);
+  EXPECT_EQ(asked, 2) << "the unreadable one never reaches the answer";
+  auto answer = client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->first, 2u);
+  EXPECT_EQ(answer->second.sum, 4);
+  EXPECT_FALSE(client.take());
+  EXPECT_FALSE(broken.take());
+  // The answer that throws first: its exception, as it was thrown.
+  client.call(numbers(13, 1));
+  broken.call(crom::std_msgs::msg::Empty{});
+  client.call(numbers(3, 3));
+  EXPECT_THROW(server.serve(picky), std::runtime_error);
+  answer = client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->second.sum, 6);
+  // A CROM error thrown by the answer keeps its status.
+  client.call(numbers(1, 1));
+  EXPECT_EQ(
+    status_of([&] {
+      server.serve([](const AddTwoInts::Request &) -> AddTwoInts::Response {
+        throw crom::Error(crom::Status::Transform, "no frame");
+      });
+    }), crom::Status::Transform);
+  EXPECT_FALSE(client.take());
+  // All good: how many were answered.
+  client.call(numbers(1, 1));
+  client.call(numbers(2, 1));
+  EXPECT_EQ(server.serve(add), 2u);
+  EXPECT_EQ(server.serve(add), 0u);
+  crom::Server<AddTwoInts> unmade;
+  EXPECT_EQ(status_of([&] {unmade.serve(add);}), crom::Status::Argument);
+}
+
+TEST(Schedule, at_most_is_checked_by_the_core_and_no_clock_has_no_period)
+{
+  for (const double hz : {0.0, -1.0, 1e-300, 1e-12, 1e12, std::nan(""),
+      std::numeric_limits<double>::infinity()})
+  {
+    EXPECT_EQ(status_of([&] {crom::hz(10.0).at_most(hz);}), crom::Status::Argument) << hz;
+  }
+  EXPECT_NO_THROW(crom::hz(10.0).at_most(100.0));
+  EXPECT_NO_THROW(crom::hz(10.0).at_most(0.5));
+  Domain domain;
+  auto node = domain.component("node");
+  auto input = node.connect_in<String>("/no_clock");
+  auto server = node.serve<AddTwoInts>("/no_clock_add");
+  EXPECT_EQ(crom::on_new_data(input).period(), 0ns);
+  EXPECT_EQ(crom::on_request(server).period(), 0ns);
+}
+
 
 // Activities and loops (D-87): the core runs them in its threads and calls the steps back.
 TEST(Activities, run_with_a_chain_a_shared_state_and_a_mailbox)
@@ -2846,6 +3022,7 @@ TEST(Triggers, a_stage_on_a_topic_trigger_runs_as_soon_as_data_comes)
   const crom::TopicTrigger data = sequence.trigger("data", {"/news", "/other"});
   EXPECT_EQ(data.topics().size(), 2u);
   EXPECT_FALSE(data.fired()) << "nothing before it runs";
+  EXPECT_FALSE(data.has_new("/news")) << "nor by name";
   struct Told
   {
     std::chrono::steady_clock::time_point when;

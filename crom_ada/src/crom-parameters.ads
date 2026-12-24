@@ -152,6 +152,11 @@ package Crom.Parameters is
    --  Lets them change again.
    procedure Unfreeze_Parameters (C : in out Component'Class);
 
+   --  Answers what was asked about the parameters of C from outside and applies the changes
+   --  asked for. The cycles of a component do it between steps; a component that runs a loop
+   --  of its own calls it there.
+   procedure Serve_Parameters (C : in out Component'Class);
+
    --  Releases the handle; the parameter stays declared while its component lives.
    procedure Close (P : in out Param);
 

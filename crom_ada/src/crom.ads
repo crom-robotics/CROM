@@ -147,6 +147,11 @@ package Crom is
 
    function Is_Open (C : Component) return Boolean;
 
+   --  Its name and namespace, as they are once the arguments of the program are applied
+   --  (`--ros-args -r __node:=...`); "" for one not created.
+   function Name (C : Component) return String;
+   function Namespace (C : Component) return String;
+
    --  Messages for people: on the standard error of the program, in the format of ROS 2,
    --  and on /rosout. Logging does not fail for lack of /rosout. It allocates: not for a
    --  step that runs in real time.
@@ -256,7 +261,7 @@ package Crom is
    procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration);
    procedure Clear_Max_Age (I : in out Any_Input'Class);
 
-   --  The inputs whose picture a cycle takes: at most 32.
+   --  The inputs whose picture a cycle takes: at most 64.
    type Input_Set is limited private;
 
    --  Adds an input to the set. The input must outlive the set.
@@ -289,7 +294,7 @@ package Crom is
 
    --  When the step of a component runs.
    type Schedule is record
-      --  Time between two cycles: more than zero, at most a day.
+      --  Time between two cycles: more than zero, at most a day. Zero only Without_Clock.
       Period : Duration;
       --  How long a cycle may take, from the moment it had to start, before it counts as
       --  late. Zero: the period.
@@ -350,8 +355,12 @@ package Crom is
    --  A schedule of Rate cycles per second: a positive number.
    function Hz (Rate : Long_Float) return Schedule;
 
-   --  A schedule of one cycle every Period: more than zero, at most a day.
+   --  A schedule of one cycle every Period: more than zero, at most a day (Argument_Error
+   --  from the core otherwise).
    function Every (Period : Duration) return Schedule;
+
+   --  S with At_Most set from a rate of runs per second, checked by the core as Hz is.
+   function At_Most_Hz (S : Schedule; Rate : Long_Float) return Schedule;
 
    --  (D-161) Schedules without a clock, for an activity: it runs as soon as one of its own
    --  inputs has new data, a server among its ports is asked, or one of the triggers it is
@@ -562,6 +571,12 @@ package Crom is
    --  A rate of Hz cycles per second: a positive number.
    procedure Start (R : in out Rate; Hz : Long_Float);
 
+   --  A rate of one cycle every Period: more than zero (Argument_Error from the core).
+   procedure Start_Every (R : in out Rate; Period : Duration);
+
+   --  Its period, as the library keeps it; zero if it was not started.
+   function Period (R : Rate) return Duration;
+
    --  Sleeps until the next tick. If one or more ticks already passed, it does not sleep,
    --  counts them as missed and schedules from now.
    procedure Sleep (R : in out Rate);
@@ -645,7 +660,7 @@ private
    type Any_Input is abstract new Any_Port with null record;
 
    type Input_Access is access all Any_Input'Class;
-   type Input_List is array (1 .. 32) of Input_Access;
+   type Input_List is array (1 .. 64) of Input_Access;
 
    type Input_Set is limited record
       Count : Natural := 0;

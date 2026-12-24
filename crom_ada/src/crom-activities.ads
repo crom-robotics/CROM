@@ -266,28 +266,9 @@ private
 
    overriding procedure Finalize (Q : in out Sequence);
 
-   type Topic_List_Access is access Topic_List;
-
-   --  The inputs a trigger watches, changed by Watch from any task: read whole.
-   type Watched_List is record
-      Items : Input_List := (others => null);
-      Count : Natural := 0;
-   end record;
-
-   protected type Watched_Inputs is
-      procedure Set (Items : Input_List; Count : Natural);
-      function Get return Watched_List;
-   private
-      List : Watched_List;
-   end Watched_Inputs;
-
+   --  Its topics, and which have news, are the core's (crom_trigger_has_new_topic, D-163).
    type Trigger is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
-      --  Of a trigger by data: its topics, to find one by its name.
-      Topics : Topic_List_Access := null;
-      --  Of a trigger on inputs: they say their topics now (D-162).
-      On_Inputs : Boolean := False;
-      Watched   : Watched_Inputs;
    end record;
 
    overriding procedure Finalize (T : in out Trigger);

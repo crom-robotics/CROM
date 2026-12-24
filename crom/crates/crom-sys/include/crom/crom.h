@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 12u
+#define CROM_ABI_MINOR 13u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -703,7 +703,8 @@ typedef struct crom_schedule_t
    * component. 1.8 (D-157). */
   int32_t lifecycle_services;
   /* (1.10, D-161) When it runs besides its clock, and where: CROM_RUN_ flags. Zero: by its
-   * clock, in a thread of its own. */
+   * clock, in a thread of its own. (1.13) With CROM_RUN_WITHOUT_CLOCK, `period_ns` may be
+   * 0: the core then looks between wake-ups at a pace of its own. */
   uint32_t run_flags;
   /* (1.10) With CROM_RUN_ON_NEW_DATA, CROM_RUN_ON_REQUEST or shared triggers, the least time
    * between two runs for them, in nanoseconds; zero: none said. */
@@ -732,7 +733,10 @@ typedef enum crom_lifecycle_services_t
   /* Always. */
   CROM_LIFECYCLE_SERVICES_OFFERED = 1,
   /* Never: `crom lifecycle` still drives it. */
-  CROM_LIFECYCLE_SERVICES_NOT_OFFERED = 2
+  CROM_LIFECYCLE_SERVICES_NOT_OFFERED = 2,
+  /* (1.13, D-163) Offered unless it starts active, whatever `managed` says: a component
+   * written as a class, managed because it may have code for its transitions. */
+  CROM_LIFECYCLE_SERVICES_BY_START = 3
 } crom_lifecycle_services_t;
 
 /* What a step that does not end makes the process do. */
@@ -893,6 +897,9 @@ typedef struct crom_run_report_t
  * can run like that, as crom_cycle_create() would, without making one: a binding asks it
  * instead of checking the fields itself. */
 crom_status_t crom_schedule_hz(double hz, crom_schedule_t * schedule);
+/* (1.13, D-163) Sets `at_most_ns` of a schedule from a rate in cycles per second, checked
+ * as crom_schedule_hz checks one. */
+crom_status_t crom_schedule_at_most_hz(crom_schedule_t * schedule, double hz);
 crom_status_t crom_schedule_every(int64_t period_ns, crom_schedule_t * schedule);
 crom_status_t crom_schedule_check(const crom_schedule_t * schedule);
 
@@ -1043,6 +1050,19 @@ crom_status_t crom_server_wait(crom_server_t * server, int64_t timeout_ns, bool 
 crom_status_t crom_server_reply(
   crom_server_t * server, const crom_ticket_t * ticket, const uint8_t * data, size_t len);
 
+/* (1.13, D-163) Answers every request waiting, oldest first, with what `answer` sets with
+ * crom_reply_set: `answer` returns CROM_OK with the response set, CROM_ERR_MESSAGE if it
+ * could not read the request, another status if it failed. A request it could not read or
+ * on which it failed is not answered, the others are, and the first of those is the status
+ * returned (its reason in `error`, may be NULL); an error of the library ends it at once.
+ * `served` (may be NULL) gets how many were answered. `answer` is called in this thread. */
+typedef struct crom_reply_t crom_reply_t;
+typedef crom_status_t (*crom_answer_fn)(void * user, const uint8_t * request, size_t len, crom_reply_t * reply);
+crom_status_t crom_server_serve(
+  crom_server_t * server, crom_answer_fn answer, void * user, size_t * served, char ** error);
+/* The response the code of crom_server_serve answers with: `len` bytes of the response type. */
+crom_status_t crom_reply_set(crom_reply_t * reply, const uint8_t * data, size_t len);
+
 /* Makes requests to service `name`. The service does not need to be served yet. */
 crom_status_t crom_client_create(
   crom_component_t * component, const char * name, const char * service_type,
@@ -1154,6 +1174,15 @@ crom_status_t crom_action_server_poll(crom_action_server_t * server);
 crom_status_t crom_action_server_offer(
   crom_action_server_t * server, const uint8_t ** data, size_t * len, bool * available);
 crom_status_t crom_action_server_decide(crom_action_server_t * server, bool accept);
+/* (1.13, D-163) While no goal is pursued, decides on the goals asked for, oldest first,
+ * until one is taken: `decide` returns CROM_OK with `take` set (true takes it),
+ * CROM_ERR_MESSAGE if it could not read the goal, another status if it failed (refused
+ * either way, and said at the end); with `decide` NULL the first is taken without being
+ * read. `taken` gets whether one was. The first failure is the status returned, its reason
+ * in `error` (may be NULL). `decide` is called in this thread. */
+typedef crom_status_t (*crom_decide_fn)(void * user, const uint8_t * goal, size_t len, bool * take);
+crom_status_t crom_action_server_accept(
+  crom_action_server_t * server, crom_decide_fn decide, void * user, bool * taken, char ** error);
 
 /* The goal being pursued (`*available` tells), and whether it was taken in this step:
  * the moment to start from scratch. `*data` stays valid until the goal ends. */
@@ -1682,6 +1711,9 @@ crom_status_t crom_trigger_watch(const crom_trigger_t * trigger, const crom_in_t
  * is not by data. Never wait, nothing allocated. */
 crom_status_t crom_trigger_fired(const crom_trigger_t * trigger, bool * fired);
 crom_status_t crom_trigger_has_new(const crom_trigger_t * trigger, size_t index, bool * has_new);
+/* (1.13, D-163) The same, by the name of one of its topics, on the core's list: false for a
+ * name it has not. */
+crom_status_t crom_trigger_has_new_topic(const crom_trigger_t * trigger, const char * topic, bool * has_new);
 /* Raises it for the cycle in progress: only in the step of a stage that declared it
  * (CROM_ERR_ARGUMENT anywhere else, and nothing is raised). One atomic write: never waits. */
 crom_status_t crom_trigger_raise(const crom_trigger_t * trigger);
@@ -2120,6 +2152,16 @@ crom_status_t crom_shutdown(const char * reason);
 crom_status_t crom_why(int32_t * kind, int32_t * signal, char ** text);
 /* Forgets a stop and its cause: for tests, and a program that handled it and goes on. */
 void crom_shutdown_clear(void);
+
+/* ---- For tests (1.13, D-163) ----
+ * A domain of its own, as the core's tests make them: its directory, made private (`dir`,
+ * to free with crom_string_free; the caller removes the directory), and its number. And a
+ * daemon of pretend: it holds the lock of the daemon of a domain, as cromd does, so that
+ * what needs a daemon finds one, without doing anything a daemon does. */
+typedef struct crom_fake_daemon_t crom_fake_daemon_t;
+crom_status_t crom_testing_domain_create(char ** dir, uint32_t * id);
+crom_status_t crom_testing_fake_daemon_create(const char * dir, uint32_t id, crom_fake_daemon_t ** daemon);
+void crom_testing_fake_daemon_destroy(crom_fake_daemon_t * daemon);
 
 #ifdef __cplusplus
 }

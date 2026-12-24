@@ -1137,6 +1137,16 @@ unsafe extern "C" fn on_data_step(
         assert_eq!(crom_trigger_has_new(on.trigger, 0, &mut first), CROM_OK);
         assert_eq!(crom_trigger_has_new(on.trigger, 1, &mut second), CROM_OK);
         assert_eq!(crom_trigger_has_new(on.trigger, 70, &mut far), CROM_OK);
+        // By name, on the core's list (D-163): the same as by place.
+        // (Of a trigger on an input that moves, its first topic is /news or, later, /moved.)
+        let (news, moved, other, nowhere) = (c("/news"), c("/moved"), c("/other"), c("/nowhere"));
+        let (mut by_name, mut by_new_name, mut other_by_name, mut none) = (false, false, false, true);
+        assert_eq!(crom_trigger_has_new_topic(on.trigger, news.as_ptr(), &mut by_name), CROM_OK);
+        assert_eq!(crom_trigger_has_new_topic(on.trigger, moved.as_ptr(), &mut by_new_name), CROM_OK);
+        assert_eq!(crom_trigger_has_new_topic(on.trigger, other.as_ptr(), &mut other_by_name), CROM_OK);
+        assert_eq!(crom_trigger_has_new_topic(on.trigger, nowhere.as_ptr(), &mut none), CROM_OK);
+        assert_eq!((by_name || by_new_name, other_by_name, none), (first, second, false));
+        assert_eq!(crom_trigger_has_new_topic(on.trigger, null(), &mut none), CROM_ERR_ARGUMENT);
     }
     on.told.lock().unwrap().push((fired, first, second, far));
     CROM_OK

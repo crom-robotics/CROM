@@ -446,13 +446,14 @@ class Planner(crom.Component):
         ...
 ```
 
-With no `hz` or `period`, an activity runs only for what wakes it; with one, also by its
-clock, whose instants stay where they were. Only a step that names a trigger in `raises`
+With no `hz` or `period`, an activity runs only for what wakes it (it has no period: the
+core looks between wake-ups at a pace of its own); with one, also by its clock, whose
+instants stay where they were. Only a step that names a trigger in `raises`
 raises it (`crom.Status.ARGUMENT` anywhere else); the run refuses a trigger that nobody
 raises or nobody runs on. A step of a chain can raise a trigger of its component too
 (`raises=[...]` of `Chain.add`), and an activity run on it. `at_most` (hertz) is the most
-runs per second for what wakes it, besides those of the clock: what comes sooner waits, and
-several that wait are one run. `listener_py`, `add_two_ints_server_py`
+runs per second for what wakes it, besides those of the clock (turned into a time and checked
+by the core: from one a day to 1e9): what comes sooner waits, and several that wait are one run. `listener_py`, `add_two_ints_server_py`
 and `run_trigger_between_py` in `crom_examples` are complete programs.
 
 ### In the calling thread
@@ -656,12 +657,21 @@ fibonacci.send(Fibonacci.Goal(order=10))
 news = fibonacci.feedback()          # the latest news, or None
 outcome = fibonacci.result()         # how it ended, or None until it has
 fibonacci.stop()                     # ask the server to stop
+
+# In a program without a cycle that follows the goal itself: sleep until something happens.
+fibonacci.send(Fibonacci.Goal(order=10))
+while (outcome := fibonacci.result()) is None:
+    fibonacci.wait(1.0)              # True if news or the end may have come
 ```
 
 There is nothing to keep track of: no goal handles, no callbacks, no thread. `goal()` is
 also what attends whoever asks for results or asks to stop: call it in every step.
 `when_busy` is what happens to a goal that arrives while another is pursued: `'replace'`
-(the default: `stop_requested()` tells), `'queue'` or `'reject'`. `outcome.status` is
+(the default: `stop_requested()` tells), `'queue'` or `'reject'`. The core offers the goals
+asked for to `accept`: a goal it cannot read, or on which `accept` raises, is refused, the
+next ones are still judged, and the first exception is raised by `goal()` (a goal taken
+meanwhile comes with the next `goal()`, `started` true). A client's `wait(timeout)` is one
+wait of the core, outside a step (`Status.WOULD_BLOCK` inside one). `outcome.status` is
 `'succeeded'`, `'canceled'` or `'aborted'`. `ask` raises a `crom.Error`
 (`Status.UNANSWERED`) if nobody serves, the goal is not taken, or it does not end in time,
 and is refused inside a step (`Status.WOULD_BLOCK`). `fibonacci_action_server.py` and
@@ -812,8 +822,11 @@ nothing is sent: a step has a pace to keep, and a slow server must not take it a
 
 There are no callbacks. `Server.serve` answers every request that arrived, in order;
 `take` and `reply` do it one at a time, for a server that answers later (the `crom.Ticket`
-of a request goes with its answer). If the answer of one request raises, that request gets
-no answer, the others are answered, and the exception is raised at the end.
+of a request goes with its answer). `serve` hands the requests to the core, which answers
+them with what the code returns: if the answer of one request raises, or a request cannot
+be read, that request gets no answer, the others are answered, and at the end the first
+exception of the code is raised, or else a `crom.Error` (`Status.MESSAGE`) for a request
+that could not be read. The code must not use its own server (`Status.WOULD_BLOCK`).
 `Client.server_ready()` tells whether somebody serves: a request made while nobody does is
 asked to nobody, and a server does not do what was asked before it started. Every client
 gets only its own answers. `Options.capacity` is the largest request and the largest
@@ -871,7 +884,8 @@ for data, info in scan.drain():      # bytes, header included
 ```
 
 For a bridge or a recorder: any type installed, without a class for it. `set` refuses bytes that
-do not start with a little-endian CDR header. `wait(timeout)` sleeps until something new is
+do not start with a little-endian CDR header (`crom.Status.ARGUMENT`, said by the core, as in
+every language) and publishes nothing. `wait(timeout)` sleeps until something new is
 there, outside a step. `raw_relay_py` in `crom_examples` is a complete program.
 
 ```python

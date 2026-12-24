@@ -28,6 +28,7 @@ Every failure is a ``crom.Error``. An object is used by one thread at a time; di
 objects may be used from different threads.
 """
 
+import contextlib
 import ctypes
 import dataclasses
 import enum
@@ -40,7 +41,6 @@ import os
 import signal
 import sys
 import threading
-import time
 
 from . import _lib
 from ._lib import Error, Status
@@ -70,9 +70,6 @@ __all__ = [
     'service_timeout', 'shutdown',
     'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
 ]
-
-# Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
-_WAIT_SLICE = 0.1
 
 
 @dataclasses.dataclass
@@ -160,6 +157,8 @@ class _Handle:
     """A handle of the C interface, destroyed once."""
 
     _destroy = None
+    # While the core runs Python code inside a call on it (serve, accept): not to be used.
+    _in_use = False
 
     def __init__(self, pointer):
         self._pointer = pointer
@@ -167,10 +166,24 @@ class _Handle:
     def _get(self):
         if self._pointer is None:
             raise Error(Status.ARGUMENT, f'this {type(self).__name__} was closed')
+        if self._in_use:
+            raise Error(Status.WOULD_BLOCK, f'this {type(self).__name__} is used by the code its own call runs')
         return self._pointer
+
+    @contextlib.contextmanager
+    def _lend(self):
+        # Around a call of the core that runs Python code: that code cannot use or close it.
+        pointer = self._get()
+        self._in_use = True
+        try:
+            yield pointer
+        finally:
+            self._in_use = False
 
     def close(self):
         """Release it now. Closing twice is harmless; using it afterwards is an error."""
+        if self._in_use:
+            raise Error(Status.WOULD_BLOCK, f'this {type(self).__name__} is used by the code its own call runs')
         pointer, self._pointer = self._pointer, None
         if pointer is not None:
             type(self)._destroy(pointer)
@@ -337,14 +350,7 @@ class In(_Handle):
 
     def wait(self, timeout):
         """Block until updated() would be true, for at most ``timeout`` seconds."""
-        left = _lib.ns(timeout, 'timeout')
-        updated = ctypes.c_bool()
-        while True:
-            piece = min(left, int(_WAIT_SLICE * 1e9))
-            _lib.check(_lib.lib.crom_in_wait(self._get(), piece, ctypes.byref(updated)))
-            left -= piece
-            if updated.value or left <= 0:
-                return updated.value
+        return _wait(_lib.lib.crom_in_wait, self._get(), timeout)
 
     def drain(self, receive=None):
         """Take the new value of every writer of the topic, oldest first.
@@ -472,9 +478,7 @@ class GenericIn(_Handle):
     def wait(self, timeout):
         """Sleep until a writer publishes something not drained yet, for at most ``timeout``
         seconds; whether there is. Outside a step."""
-        updated = ctypes.c_bool()
-        _lib.check(_lib.lib.crom_in_wait(self._get(), _lib.ns(timeout, 'timeout'), ctypes.byref(updated)))
-        return updated.value
+        return _wait(_lib.lib.crom_in_wait, self._get(), timeout)
 
     @property
     def has_writer(self):
@@ -509,10 +513,9 @@ class GenericOut(_Handle):
 
     def set(self, data):  # noqa: A003 - the name of the operation in every language
         """Publish ``data``, a CDR message of the type with its header, and return its sequence
-        number. Bytes that do not start with a little-endian CDR header are refused."""
+        number. Bytes that do not start with a little-endian CDR header are refused by the core
+        (``Status.ARGUMENT``), and nothing is published."""
         raw = bytes(data)
-        if len(raw) < 4 or raw[0] != 0 or raw[1] != 1:
-            raise Error(Status.ARGUMENT, f'{self.topic}: not a little-endian CDR message (its header)')
         seq = ctypes.c_uint64()
         _lib.check(_lib.lib.crom_out_set(self._get(), raw, len(raw), ctypes.byref(seq)))
         return seq.value
@@ -635,6 +638,16 @@ class Outcome:
     status: str
     #: The result.
     result: object
+
+
+def _told(code, error, kept):
+    """After a call of the core that ran Python code (D-163): the first exception of that
+    code, else the failure the core said, with its reason (``error``, freed here)."""
+    reason = _lib.taken_text(error) if error.value else None
+    if kept:
+        raise kept[0]
+    if code != 0:
+        raise Error(code, reason or _lib.lib.crom_last_error().decode('utf-8', 'replace'))
 
 
 def _lent(function, pointer, *before):
@@ -808,6 +821,7 @@ class ActionServer(_Handle):
         self._accept = accept
         self._goal = None
         self._started = False
+        self._unseen = False
 
     @property
     def action(self):
@@ -819,34 +833,60 @@ class ActionServer(_Handle):
 
         It is the goal being pursued, or the next one that was asked for, which is taken
         here. Call it in every step: it is also what attends whoever asks for results or
-        asks to stop.
+        asks to stop. A goal ``accept`` raised on is refused, and its exception raised here
+        once the others are judged (a goal it cannot read is refused, and said with a
+        ``crom.Error``, ``Status.MESSAGE``); a goal taken meanwhile is given by the next
+        call, as started.
         """
         pointer = self._get()
         _lib.check(_lib.lib.crom_action_server_poll(pointer))
-        # The next goal this server takes; the ones it does not take are told so.
-        while True:
-            offered = _lent(_lib.lib.crom_action_server_offer, pointer)
-            if offered is None:
-                break
-            try:
-                wanted = self._accept is None or bool(
-                    self._accept(_decode(self._action.Goal, offered)))
-            except Exception:  # noqa: B902 - what cannot be judged is not taken
-                wanted = False
-            _lib.check(_lib.lib.crom_action_server_decide(pointer, wanted))
-            if wanted:
-                break
+        failure = None
+        try:
+            self._take()
+        except BaseException as error:  # noqa: B902 - raised once the goal is known
+            failure = error
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         available, started = ctypes.c_bool(), ctypes.c_bool()
         _lib.check(_lib.lib.crom_action_server_goal(
             pointer, ctypes.byref(data), ctypes.byref(size), ctypes.byref(available),
             ctypes.byref(started)))
-        self._started = started.value
+        # A goal taken in a call that raised is new for the step that sees it.
+        self._started = started.value or (self._unseen and available.value)
+        self._unseen = failure is not None and self._started
         if not available.value:
             self._goal = None
-        elif started.value or self._goal is None:
+        elif self._started or self._goal is None:
             self._goal = _decode(self._action.Goal, _view(data, size))
+        if failure is not None:
+            raise failure
         return self._goal
+
+    def _take(self):
+        # While no goal is pursued the core offers the goals asked for until one is taken
+        # (D-163): `accept` judges each here. What it cannot read is refused; what it raises
+        # is refused too, and the first exception is raised once the core is done.
+        kept = []
+        decide = _lib.DECIDE_FN()  # NULL: the first goal is taken without being read
+        if self._accept is not None:
+            accept, goal_type = self._accept, self._action.Goal
+
+            def judge(_user, data, size, take):
+                try:
+                    try:
+                        goal = _decode(goal_type, ctypes.string_at(data, size))
+                    except Exception:  # noqa: B902 - a goal that cannot be read is refused
+                        return int(Status.MESSAGE)
+                    take[0] = bool(accept(goal))
+                    return 0
+                except BaseException as error:  # noqa: B902 - raised once the core is done
+                    kept.append(error)
+                    return int(Status.ARGUMENT)
+            decide = _lib.DECIDE_FN(judge)
+        taken, error = ctypes.c_bool(), ctypes.c_void_p()
+        with self._lend() as pointer:
+            code = _lib.lib.crom_action_server_accept(
+                pointer, decide, None, ctypes.byref(taken), ctypes.byref(error))
+        _told(code, error, kept[:1])
 
     @property
     def started(self):
@@ -967,6 +1007,17 @@ class ActionClient(_Handle):
     def stop(self):
         """Ask the server to stop pursuing the goal this client follows."""
         _lib.check(_lib.lib.crom_action_client_stop(self._get()))
+
+    def wait(self, timeout):
+        """Block until something may have happened to the goal this client follows (news, or
+        its end), for at most ``timeout`` seconds; ``False`` on timeout. For a program without
+        a cycle; a step looks with :meth:`feedback` and :meth:`result` instead::
+
+            fibonacci.send(Fibonacci.Goal(order=10))
+            while (outcome := fibonacci.result()) is None:
+                fibonacci.wait(1.0)
+        """
+        return _wait(_lib.lib.crom_action_client_wait, self._get(), timeout)
 
     def ask(self, goal, timeout=None, news=None):
         """Ask for a goal and wait until it ends, all in one.
@@ -1696,43 +1747,45 @@ class Server(_Handle):
                 if add.wait(1.0):
                     add.serve(answer)
         """
-        left = _lib.ns(timeout, 'timeout')
-        pending = ctypes.c_bool()
-        while True:
-            # In slices: Ctrl-C is answered promptly.
-            piece = min(left, int(_WAIT_SLICE * 1e9))
-            _lib.check(_lib.lib.crom_server_wait(self._get(), piece, ctypes.byref(pending)))
-            left -= piece
-            if pending.value or left <= 0:
-                return pending.value
+        return _wait(_lib.lib.crom_server_wait, self._get(), timeout)
 
     def serve(self, answer):
         """Answer every request that arrived with ``answer(request)``; return how many.
 
         A request that cannot be decoded, or for which ``answer`` raises, gets no answer:
-        the others are still answered and the first exception is raised at the end.
+        the others are still answered (by the core) and, at the end, the first exception of
+        ``answer`` is raised, or else a ``crom.Error`` (``Status.MESSAGE``) for a request
+        that could not be read. ``answer`` must not use this server.
         """
         if not callable(answer):
             raise Error(Status.ARGUMENT, 'answer must be callable')
-        count, failure = 0, None
-        while True:
+        kept = []
+        request_type, response_type = self._service.Request, self._service.Response
+
+        # The core takes each request and answers it with what this sets (D-163).
+        def code(_user, data, size, reply):
             try:
-                taken = self.take()
-                if taken is None:
-                    break
-                request, ticket = taken
-                self.reply(ticket, answer(request))
-                count += 1
-            except Error as error:
-                # Only what one request did wrong lets the others go on.
-                if error.status != Status.MESSAGE:
-                    raise
-                failure = failure or error
-            except Exception as error:  # noqa: B902 - reported after the others are answered
-                failure = failure or error
-        if failure is not None:
-            raise failure
-        return count
+                try:
+                    request = _decode(request_type, ctypes.string_at(data, size))
+                except Exception:  # noqa: B902 - a request that cannot be read gets no answer
+                    return int(Status.MESSAGE)
+                response = answer(request)
+                if not isinstance(response, response_type):
+                    raise Error(
+                        Status.MESSAGE,
+                        f'expected {response_type.TYPE}, got {type(response).__name__}')
+                encoded = _encode(response)
+                _lib.check(_lib.lib.crom_reply_set(reply, encoded, len(encoded)))
+                return 0
+            except BaseException as error:  # noqa: B902 - raised once the others are answered
+                kept.append(error)
+                return int(Status.ARGUMENT)
+        served, error = ctypes.c_size_t(), ctypes.c_void_p()
+        with self._lend() as pointer:
+            status = _lib.lib.crom_server_serve(
+                pointer, _lib.ANSWER_FN(code), None, ctypes.byref(served), ctypes.byref(error))
+        _told(status, error, kept[:1])
+        return served.value
 
 
 class Client(_Handle):
@@ -1794,15 +1847,7 @@ class Client(_Handle):
 
     def wait(self, timeout):
         """Block until an answer may have arrived, for at most ``timeout`` seconds."""
-        deadline = time.monotonic() + _lib.ns(timeout, 'timeout') / 1e9
-        arrived = ctypes.c_bool()
-        while True:
-            # In slices, so that Ctrl-C is answered promptly.
-            left = deadline - time.monotonic()
-            _lib.check(_lib.lib.crom_client_wait(
-                self._get(), int(max(min(left, _WAIT_SLICE), 0.0) * 1e9), ctypes.byref(arrived)))
-            if arrived.value or left <= 0:
-                return arrived.value
+        return _wait(_lib.lib.crom_client_wait, self._get(), timeout)
 
     def ask(self, request, timeout=None):
         """Ask and wait for the answer, all in one.
@@ -2352,7 +2397,8 @@ class Component(_Handle):
         if step is None:
             step = self._own_step()
             if on_transition is not None and lifecycle_services is None:
-                lifecycle_services = start != 'active'
+                # Offered unless it starts active: the core's rule for a class (D-163).
+                lifecycle_services = _BY_START
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
             on_transition, start, None, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
@@ -2753,13 +2799,13 @@ def _system_watch(component):
     return _manage.SystemWatch(pointer)
 
 
-def _stopped():
-    # Whether a stop was asked, without taking the signals (what crom_ok does first).
+def _stop_kind():
+    # What stop was asked (0 none, 1 a signal, 2 the program), without taking the signals.
     kind, number, pointer = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_void_p()
     _lib.check(_lib.lib.crom_why(ctypes.byref(kind), ctypes.byref(number), ctypes.byref(pointer)))
     if pointer.value:
         _lib.lib.crom_string_free(pointer)
-    return kind.value != 0
+    return kind.value
 
 
 def clear_shutdown():
@@ -2777,17 +2823,32 @@ def _positive_ns(seconds, what, limit=86400.0):
 _ns = _lib.ns
 
 
-# What crom_lifecycle_services_t says (D-157).
-_LIFECYCLE_SERVICES_OFFERED, _LIFECYCLE_SERVICES_NOT_OFFERED = 1, 2
+# What crom_lifecycle_services_t says (D-157); _BY_START, how a class asks for BY_START (D-163).
+_LIFECYCLE_SERVICES_OFFERED, _LIFECYCLE_SERVICES_NOT_OFFERED = (
+    _lib.LIFECYCLE_SERVICES_OFFERED, _lib.LIFECYCLE_SERVICES_NOT_OFFERED)
+_BY_START = object()
 
 
-def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None, on_daemon_lost=None):
+def _at_most(schedule, hz):
+    # The most runs per second for triggers, in the schedule: turned and checked by the core.
+    if isinstance(hz, bool) or not isinstance(hz, (int, float)):
+        raise Error(Status.ARGUMENT, 'at_most is a positive number of runs per second')
+    _lib.check(_lib.lib.crom_schedule_at_most_hz(ctypes.byref(schedule), float(hz)))
+    return schedule
+
+
+def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None, on_daemon_lost=None,
+              clockless=False):
     # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
     # crom_schedule_check): this only says it in Python.
-    if (hz is None) == (period is None):
+    if not clockless and (hz is None) == (period is None):
         raise Error(Status.ARGUMENT, 'a run takes either hertz or a period')
     schedule = _lib.CSchedule()
-    if period is None:
+    if clockless:
+        # The core's defaults, then no period and no clock (D-163).
+        _lib.check(_lib.lib.crom_schedule_hz(1.0, ctypes.byref(schedule)))
+        schedule.period_ns, schedule.run_flags = 0, _lib.RUN_WITHOUT_CLOCK
+    elif period is None:
         if isinstance(hz, bool) or not isinstance(hz, (int, float)):
             raise Error(Status.ARGUMENT, 'a run needs a number of hertz')
         _lib.check(_lib.lib.crom_schedule_hz(float(hz), ctypes.byref(schedule)))
@@ -2867,6 +2928,16 @@ def _ports(step, ports):
     return array, len(ports)
 
 
+def _wait(function, pointer, timeout):
+    # One wait of the core (D-163): the time is its to keep, a signal is handled as in `ask`.
+    nanoseconds = _lib.ns(timeout, 'timeout')
+    happened = ctypes.c_bool()
+    with _WaitInTheCore():
+        code = function(pointer, nanoseconds, ctypes.byref(happened))
+    _lib.check(code)
+    return happened.value
+
+
 class _WaitInTheCore:
     """Around a call that waits inside the library: Ctrl-C ends the wait at once.
 
@@ -2881,7 +2952,7 @@ class _WaitInTheCore:
         # After crom.init() the signals are CROM's already: nothing to take or give back.
         if not _taken and threading.current_thread() is threading.main_thread():
             self._previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
-            self._before = _stopped()
+            self._before = _stop_kind()
             _lib.check(_lib.lib.crom_init(0, None))
         return self
 
@@ -2891,8 +2962,9 @@ class _WaitInTheCore:
         for number, handler in self._previous.items():
             if handler is not None:
                 signal.signal(number, handler)
-        if not self._before and _stopped():
-            # The signal was for this program: as Python would have said it.
+        if not self._before and _stop_kind() == 1:
+            # The signal was for this program: as Python would have said it. A stop the
+            # program asked for stays, for crom.ok() to say.
             _lib.lib.crom_shutdown_clear()
             raise KeyboardInterrupt
         return False
@@ -2954,7 +3026,9 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
         raise Error(Status.ARGUMENT, 'on_transition must be callable')
     schedule.start_state = _STATES[start]
     schedule.managed = on_transition is not None
-    if lifecycle_services is not None:
+    if lifecycle_services is _BY_START:
+        schedule.lifecycle_services = _lib.LIFECYCLE_SERVICES_BY_START
+    elif lifecycle_services is not None:
         if not isinstance(lifecycle_services, bool):
             raise Error(Status.ARGUMENT, 'lifecycle_services is True or False (None: by the rule)')
         schedule.lifecycle_services = (
@@ -3109,7 +3183,7 @@ class Sequence:
                 raise Error(
                     Status.ARGUMENT, f"the trigger '{trigger.name}' is not of this sequence")
         if at_most is not None and not callable(at_most):
-            at_most = _schedule(at_most, None, None, None).period_ns
+            at_most = _at_most(_lib.CSchedule(), at_most).at_most_ns
         ports, count = _ports(step, inputs)
         if hz is not None and period is not None:
             raise Error(Status.ARGUMENT, 'a stage takes either hertz or a period')
@@ -3419,14 +3493,16 @@ class DataTrigger(Trigger):
     def has_new(self, topic):
         """In the step of a stage that listens: whether ``topic`` (its name, or its place in
         the list) has data the stage has not had since its last run."""
-        if isinstance(topic, str):
-            topics = self.topics
-            if topic not in topics:
-                return False
-            topic = topics.index(topic)
-        if self._made is None or not isinstance(topic, int) or topic < 0:
+        if self._made is None:
             return False
         has = ctypes.c_bool()
+        if isinstance(topic, str):
+            # By its name, on the core's list (D-163).
+            _lib.check(_lib.lib.crom_trigger_has_new_topic(
+                self._made, _lib.text(topic, 'the topic'), ctypes.byref(has)))
+            return has.value
+        if isinstance(topic, bool) or not isinstance(topic, int) or topic < 0:
+            return False
         _lib.check(_lib.lib.crom_trigger_has_new(self._made, topic, ctypes.byref(has)))
         return has.value
 
@@ -3454,11 +3530,10 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
     _lib.text(name, 'the name of the activity')
     on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
     woken = bool(on_new_data or on_request or on)
+    # No clock: no period either, the core looks between wake-ups at a pace of its own.
     clockless = hz is None and period is None and woken
-    if clockless:
-        period = 0.1
     ports, count = _ports(step, (*inputs, *outputs, *on_new_data, *on_request))
-    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost, clockless)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
@@ -3474,9 +3549,7 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
         flags |= _lib.RUN_IN_CALLING_THREAD
     schedule.run_flags = flags
     if at_most is not None:
-        if isinstance(at_most, bool) or not isinstance(at_most, (int, float)) or not at_most > 0:
-            raise Error(Status.ARGUMENT, 'at_most is a positive number of runs per second')
-        schedule.at_most_ns = int(1e9 / at_most)
+        _at_most(schedule, at_most)
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     for trigger in (*on, *raises):
         if not getattr(trigger, '_shared', False):

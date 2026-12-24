@@ -107,6 +107,8 @@ package Crom.Tf is
    --  How far ahead of the latest transform a lookup is still answered (50 ms at least);
    --  zero turns it off. How long transforms are kept (10 s).
    procedure Set_Future_Extrapolation (B : in out Buffer; Ahead : Time_Span);
+   --  The stretch of the past the speed of the frames is measured over (50 ms).
+   procedure Set_Extrapolation_Window (B : in out Buffer; Window : Time_Span);
    procedure Set_Cache (B : in out Buffer; Kept : Time_Span);
 
    procedure Close (B : in out Buffer);

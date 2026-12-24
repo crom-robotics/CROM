@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 11;
+   ABI_Minor : constant := 13;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -141,6 +141,12 @@ package body Crom is
 
    function Is_Open (C : Component) return Boolean is (C.Handle /= System.Null_Address);
 
+   function Name (C : Component) return String is
+     (Interfaces.C.Strings.Value (Crom.C.Component_Name (C.Handle)));
+
+   function Namespace (C : Component) return String is
+     (Interfaces.C.Strings.Value (Crom.C.Component_Namespace (C.Handle)));
+
    overriding procedure Finalize (C : in out Component) is
    begin
       Close (C);
@@ -205,8 +211,6 @@ package body Crom is
    -- Cycles --
    ------------
 
-   Day : constant Duration := 86_400.0;
-
    function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
    function To_Duration (Ns : Interfaces.Integer_64) return Duration is
@@ -229,8 +233,7 @@ package body Crom is
       if Max_Age < 0.0 then
          raise Argument_Error with "the largest age of an input cannot be negative";
       end if;
-      --  More than this is no contract at all.
-      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), To_Ns (Duration'Min (Max_Age, 3650.0 * Day)))));
+      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), To_Ns (Max_Age))));
    end Set_Max_Age;
 
    procedure Clear_Max_Age (I : in out Any_Input'Class) is
@@ -241,7 +244,7 @@ package body Crom is
    procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class) is
    begin
       if Set.Count = Set.Items'Last then
-         raise Argument_Error with "a cycle takes the picture of at most 32 inputs";
+         raise Argument_Error with "a cycle takes the picture of at most 64 inputs";
       end if;
       Set.Count := Set.Count + 1;
       Set.Items (Set.Count) := I'Unchecked_Access;
@@ -255,23 +258,32 @@ package body Crom is
       return (Period => To_Duration (Settings.Period_Ns), others => <>);
    end Hz;
 
+   --  The period checked by the library (crom_schedule_every).
    function Every (Period : Duration) return Schedule is
+      Settings : aliased Crom.C.Schedule;
    begin
-      if Period <= 0.0 or else Period > 86_400.0 then
-         raise Argument_Error with "the period is more than zero and at most a day";
-      end if;
-      return (Period => Period, others => <>);
+      Check (Integer (Crom.C.Schedule_Every (To_Ns (Period), Settings'Access)));
+      return (Period => To_Duration (Settings.Period_Ns), others => <>);
    end Every;
 
-   --  Without a clock, the period is not used: one the core takes.
+   function At_Most_Hz (S : Schedule; Rate : Long_Float) return Schedule is
+      Settings : aliased Crom.C.Schedule;
+   begin
+      Check (Integer (Crom.C.Schedule_At_Most_Hz (Settings'Access, Interfaces.C.double (Rate))));
+      return Result : Schedule := S do
+         Result.At_Most := To_Duration (Settings.At_Most_Ns);
+      end return;
+   end At_Most_Hz;
+
+   --  Without a clock, a period of zero: the core looks between wake-ups at a pace of its own.
    function On_New_Data return Schedule is
-     (Period => 0.1, On_New_Data => True, Without_Clock => True, others => <>);
+     (Period => 0.0, On_New_Data => True, Without_Clock => True, others => <>);
 
    function On_Request return Schedule is
-     (Period => 0.1, On_Request => True, Without_Clock => True, others => <>);
+     (Period => 0.0, On_Request => True, Without_Clock => True, others => <>);
 
    function On_Trigger return Schedule is
-     (Period => 0.1, Without_Clock => True, others => <>);
+     (Period => 0.0, Without_Clock => True, others => <>);
 
    function Number (C : Cycle) return Interfaces.Unsigned_64 is (C.Number);
 
@@ -815,6 +827,16 @@ package body Crom is
       Finalize (R);
       R.Handle := Handle;
    end Start;
+
+   procedure Start_Every (R : in out Rate; Period : Duration) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Rate_Create (To_Ns (Period), Handle'Access)));
+      Finalize (R);
+      R.Handle := Handle;
+   end Start_Every;
+
+   function Period (R : Rate) return Duration is (To_Duration (Crom.C.Rate_Period_Ns (R.Handle)));
 
    procedure Sleep (R : in out Rate) is
    begin

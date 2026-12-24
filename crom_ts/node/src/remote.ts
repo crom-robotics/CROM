@@ -19,7 +19,7 @@
 // told in full: for programs that manage others, not for the step of a component.
 
 import { CromError, Status } from '@crom/types';
-import { check as ok, decodeList, koffi, lib, text } from './lib.ts';
+import { check as ok, decodeList, koffi, lib, text, waitNs } from './lib.ts';
 import { ask } from './pool.ts';
 
 const CPort = koffi.struct('crom_remote_port_t', { size: 'size_t', kind: 'const char *', declared: 'const char *', current: 'const char *', ros_type: 'const char *' });
@@ -75,11 +75,9 @@ function list<T>(pointer: unknown, type: unknown, count: number | bigint): T[] {
   return decodeList(pointer, type, Number(count)) as T[];
 }
 
+// 0 does not wait, Infinity has no limit (D-118).
 function nanoseconds(seconds: number, what: string): bigint {
-  if (typeof seconds !== 'number' || !(seconds >= 0) || !Number.isFinite(seconds)) {
-    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds`);
-  }
-  return BigInt(Math.round(seconds * 1e9));
+  return waitNs(seconds, what);
 }
 
 // Reads an answer and frees it, whatever happens.

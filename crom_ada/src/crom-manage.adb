@@ -13,6 +13,7 @@
 --  limitations under the License.
 
 
+with Ada.Unchecked_Conversion;
 with Crom.Glue;
 with Interfaces.C;
 with Interfaces.C.Strings;
@@ -33,6 +34,12 @@ package body Crom.Manage is
      (Duration (Long_Float (Ns) / 1.0E9));
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
+
+   --  A text for C that may not hold a NUL, as To_C says.
+   function To_C_Name (Text : String) return String is
+     (Interfaces.C.To_Ada (To_C (Text, "a parameter's name or text")));
+
+   function To_Address is new Ada.Unchecked_Conversion (Interfaces.C.Strings.chars_ptr, System.Address);
 
    function Observe (C : Component'Class; Node : String) return Component_View is
       Answer : aliased System.Address := System.Null_Address;
@@ -233,6 +240,142 @@ package body Crom.Manage is
       Check (Integer (Crom.C.Manager_Transition (M.Handle, To_C (Node, "the node"), Code (T), Handle'Access)));
       Follow (A, Handle);
    end Transition;
+
+   procedure Set_Parameters
+     (M : Manager; Node : String; Values : Crom.Parameters.Value_Maps.Map; A : in out Asked'Class)
+   is
+      use Crom.Parameters;
+      type C_Values is array (Positive range <>) of aliased Crom.C.Param_Value with Convention => C;
+      type C_Texts is array (Positive range <>) of aliased Interfaces.C.Strings.chars_ptr with Convention => C;
+      type C_Bytes is array (Positive range <>) of aliased Interfaces.Unsigned_8 with Convention => C;
+      type C_Integers is array (Positive range <>) of aliased Interfaces.Integer_64 with Convention => C;
+      type C_Doubles is array (Positive range <>) of aliased Interfaces.C.double with Convention => C;
+
+      Count  : constant Natural := Natural (Values.Length);
+      Names  : C_Texts (1 .. Natural'Max (Count, 1)) := (others => Interfaces.C.Strings.Null_Ptr);
+      Given  : C_Values (1 .. Natural'Max (Count, 1));
+      --  Every text made for C, freed whatever happens.
+      Texts  : C_Texts (1 .. Natural'Max (Count, 1)) := (others => Interfaces.C.Strings.Null_Ptr);
+      Handle : aliased System.Address := System.Null_Address;
+
+      procedure Free_All is
+      begin
+         for K in 1 .. Count loop
+            Interfaces.C.Strings.Free (Names (K));
+            Interfaces.C.Strings.Free (Texts (K));
+         end loop;
+      end Free_All;
+
+      function Scalar (T : Param_Type) return Crom.C.Param_Value is
+        (Kind => Interfaces.C.unsigned_char (Param_Type'Pos (T) + 1), Bool_Value => 0, Integer_Value => 0,
+         Double_Value => 0.0, String_Value => System.Null_Address, List => System.Null_Address, Count => 0);
+
+      --  Value K and those after it: the lists of each live on the stack until the request is
+      --  made, at the end.
+      procedure Fill (K : Positive; Position : Value_Maps.Cursor) is
+         procedure Next is
+         begin
+            if K = Count then
+               Check
+                 (Integer
+                    (Crom.C.Manager_Set_Parameters
+                       (M.Handle, To_C (Node, "the node"), Names (1)'Address, Given (1)'Address,
+                        Interfaces.C.size_t (Count), Handle'Access)));
+            else
+               Fill (K + 1, Value_Maps.Next (Position));
+            end if;
+         end Next;
+
+         V : Param_Value renames Value_Maps.Element (Position);
+      begin
+         Names (K) := Interfaces.C.Strings.New_String (To_C_Name (Value_Maps.Key (Position)));
+         Given (K) := Scalar (V.Of_Type);
+         case V.Of_Type is
+            when Boolean_Param =>
+               Given (K).Bool_Value := Boolean'Pos (V.As_Boolean);
+               Next;
+            when Integer_Param =>
+               Given (K).Integer_Value := V.As_Integer;
+               Next;
+            when Float_Param =>
+               Given (K).Double_Value := Interfaces.C.double (V.As_Float);
+               Next;
+            when String_Param =>
+               Texts (K) := Interfaces.C.Strings.New_String (To_C_Name (V.As_String));
+               Given (K).String_Value := To_Address (Texts (K));
+               Next;
+            when Bytes_Param | Booleans_Param =>
+               declare
+                  List : C_Bytes (1 .. Natural'Max (V.Count, 1)) := (others => 0);
+               begin
+                  for I in 1 .. V.Count loop
+                     List (I) :=
+                       (if V.Of_Type = Bytes_Param then V.As_Bytes (I) else Boolean'Pos (V.As_Booleans (I)));
+                  end loop;
+                  Given (K).List := List (1)'Address;
+                  Given (K).Count := Interfaces.C.size_t (V.Count);
+                  Next;
+               end;
+            when Integers_Param =>
+               declare
+                  List : C_Integers (1 .. Natural'Max (V.Count, 1)) := (others => 0);
+               begin
+                  for I in 1 .. V.Count loop
+                     List (I) := V.As_Integers (I);
+                  end loop;
+                  Given (K).List := List (1)'Address;
+                  Given (K).Count := Interfaces.C.size_t (V.Count);
+                  Next;
+               end;
+            when Floats_Param =>
+               declare
+                  List : C_Doubles (1 .. Natural'Max (V.Count, 1)) := (others => 0.0);
+               begin
+                  for I in 1 .. V.Count loop
+                     List (I) := Interfaces.C.double (V.As_Floats (I));
+                  end loop;
+                  Given (K).List := List (1)'Address;
+                  Given (K).Count := Interfaces.C.size_t (V.Count);
+                  Next;
+               end;
+            when Strings_Param =>
+               declare
+                  Words : constant Natural := Natural (V.As_Strings.Length);
+                  List  : C_Texts (1 .. Natural'Max (Words, 1)) := (others => Interfaces.C.Strings.Null_Ptr);
+               begin
+                  for I in 1 .. Words loop
+                     List (I) := Interfaces.C.Strings.New_String (To_C_Name (V.As_Strings (I)));
+                  end loop;
+                  Given (K).List := List (1)'Address;
+                  Given (K).Count := Interfaces.C.size_t (Words);
+                  Next;
+                  for I in 1 .. Words loop
+                     Interfaces.C.Strings.Free (List (I));
+                  end loop;
+               exception
+                  when others =>
+                     for I in 1 .. Words loop
+                        Interfaces.C.Strings.Free (List (I));
+                     end loop;
+                     raise;
+               end;
+         end case;
+      end Fill;
+   begin
+      if M.Handle = System.Null_Address then
+         raise Argument_Error with "this manager was not created";
+      end if;
+      if Count = 0 then
+         raise Argument_Error with "no parameters to give";
+      end if;
+      Fill (1, Values.First);
+      Free_All;
+      Follow (A, Handle);
+   exception
+      when others =>
+         Free_All;
+         raise;
+   end Set_Parameters;
 
    procedure System_View (M : Manager; What : String; A : in out Asked'Class; Argument : String := "") is
       Handle : aliased System.Address := System.Null_Address;

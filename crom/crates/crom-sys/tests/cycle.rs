@@ -178,8 +178,13 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
     r
 }
 
+// The 4-byte header of a little-endian CDR message (D-163).
+const HEADER: [u8; 4] = [0, 1, 0, 0];
+
+// Publishes `text` as the payload of a CDR message.
 fn set(out: *mut crom_out_t, text: &str) {
-    assert_eq!(unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) }, CROM_OK, "{}", last_error());
+    let message = [&HEADER[..], text.as_bytes()].concat();
+    assert_eq!(unsafe { crom_out_set(out, message.as_ptr(), message.len(), null_mut()) }, CROM_OK, "{}", last_error());
 }
 
 type Read = unsafe extern "C" fn(*mut crom_in_t, *mut *const u8, *mut usize, *mut crom_sample_info_t, *mut bool) -> i32;
@@ -192,7 +197,10 @@ fn read(f: Read, input: *mut crom_in_t) -> Option<String> {
         false,
     );
     assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
-    available.then(|| String::from_utf8(unsafe { std::slice::from_raw_parts(data, len) }.to_vec()).unwrap())
+    available.then(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        String::from_utf8(bytes.strip_prefix(&HEADER[..]).unwrap_or(bytes).to_vec()).unwrap()
+    })
 }
 
 fn updated(input: *mut crom_in_t) -> bool {
@@ -1297,6 +1305,8 @@ fn the_schedule_says_whether_the_services_of_a_managed_node_are_offered() {
         (1, CROM_LIFECYCLE_SERVICES_BY_RULE, true),
         (1, CROM_LIFECYCLE_SERVICES_NOT_OFFERED, false),
         (0, CROM_LIFECYCLE_SERVICES_OFFERED, true),
+        // D-163: managed, starting active, offered by its start alone: not offered.
+        (1, CROM_LIFECYCLE_SERVICES_BY_START, false),
     ];
     for (managed, choice, offered) in cases {
         let t = Test::new();
@@ -1306,7 +1316,7 @@ fn the_schedule_says_whether_the_services_of_a_managed_node_are_offered() {
         unsafe { crom_cycle_destroy(cycle) };
     }
     let t = Test::new();
-    for wrong in [3, -1] {
+    for wrong in [4, -1] {
         let asked = crom_schedule_t { lifecycle_services: wrong, ..schedule(2, 1) };
         let mut none = null_mut();
         assert_eq!(unsafe { crom_cycle_create(t.component, &asked, &mut none) }, CROM_ERR_ARGUMENT);

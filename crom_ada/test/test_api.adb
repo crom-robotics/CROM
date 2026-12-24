@@ -40,6 +40,8 @@ with Crom.Topics;
 with Crom.Actions;
 with Crom.Parameters;
 with Crom.Services;
+with Crom.TF;
+with Crom.Values;
 with Example_Interfaces.AddTwoInts_Request;
 with Example_Interfaces.Fibonacci_Feedback;
 with Example_Interfaces.Fibonacci_Goal;
@@ -924,7 +926,7 @@ procedure Test_Api is
       declare
          Full : Crom.Input_Set;
       begin
-         for Index in 1 .. 33 loop
+         for Index in 1 .. 65 loop
             Crom.Watch (Full, In_1);
          end loop;
          Check (False, "more inputs than a cycle takes");
@@ -1749,9 +1751,18 @@ procedure Test_Api is
          when Crom.Unanswered_Error => null;
       end;
       Check (Ada.Calendar."-" (Ada.Calendar.Clock, Started) < 3.0, "unanswered in about its time");
+      --  Zero does not wait (D-118); negative is refused.
+      Started := Ada.Calendar.Clock;
       begin
          Answer := Adders.Ask (Client, (a => 1, b => 2), Timeout => 0.0);
          Check (False, "an ask with no time to wait");
+      exception
+         when Crom.Unanswered_Error => null;
+      end;
+      Check (Ada.Calendar."-" (Ada.Calendar.Clock, Started) < 0.2, "zero did not wait");
+      begin
+         Answer := Adders.Ask (Client, (a => 1, b => 2), Timeout => -1.0);
+         Check (False, "an ask with a negative time");
       exception
          when Crom.Argument_Error => null;
       end;
@@ -1975,9 +1986,18 @@ procedure Test_Api is
          when Crom.Unanswered_Error => null;
       end;
       Check (Ada.Calendar."-" (Ada.Calendar.Clock, Begun) < 3.0, "unanswered in about its time");
+      --  Zero does not wait (D-118); negative is refused.
+      Begun := Ada.Calendar.Clock;
       begin
          Fibonaccis.Ask (Client, (order => 3), 0.0, Status, R);
          Check (False, "an ask with no time to wait");
+      exception
+         when Crom.Unanswered_Error => null;
+      end;
+      Check (Ada.Calendar."-" (Ada.Calendar.Clock, Begun) < 0.2, "zero did not wait");
+      begin
+         Fibonaccis.Ask (Client, (order => 3), -1.0, Status, R);
+         Check (False, "an ask with a negative time");
       exception
          when Crom.Argument_Error => null;
       end;
@@ -2094,11 +2114,20 @@ procedure Test_Api is
       Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, Crom.Bytes.To_Array (Bytes)), 1), "published");
       Strings.Get (Typed_In, Got, Has);
       Check (Has and then Ada.Strings.Unbounded.To_String (Got.data) = "hola", "read typed");
+      Check (Crom.Generic_Topics.Readers (Raw_Out) = 1, "one input reads it");
+      --  Not CDR, or big-endian CDR: refused by the core (D-163), nothing published.
       begin
-         Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, (1 .. 2 => 0)), 0), "too short");
+         Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, (1 .. 2 => 0)), 0) and False, "too short");
       exception
          when Crom.Argument_Error => null;
       end;
+      begin
+         Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, (0, 0, 0, 0, 1, 0, 0, 0)), 0) and False,
+                "big-endian");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (not Strings.Updated (Typed_In), "nothing refused was published");
    end Generic_Ports_Carry_Bytes;
 
    procedure The_Clock_From_Outside is
@@ -3932,6 +3961,510 @@ procedure Test_Api is
    procedure T54 is new Test (An_Activity_Answers_Requests_As_They_Come);
    procedure T55 is new Test (A_Run_Of_One_Step_Follows_Its_Component);
 
+   ------------------------------------------------------------------
+   --  D-163: what the binding did by itself is the core's, and what was missing.
+
+   --  A writer of requests too short to be read.
+   procedure Encode_Short (M : Example_Interfaces.AddTwoInts_Request.Message; W : in out Crom.CDR.Writer) is
+      pragma Unreferenced (M);
+   begin
+      Crom.CDR.Put (W, Interfaces.Unsigned_8'(1));
+   end Encode_Short;
+
+   package Short_Adders is new Crom.Services
+     ("example_interfaces/srv/AddTwoInts",
+      Example_Interfaces.AddTwoInts_Request.Message, Encode_Short,
+      Example_Interfaces.AddTwoInts_Request.Decode,
+      Example_Interfaces.AddTwoInts_Response.Message, Example_Interfaces.AddTwoInts_Response.Encode,
+      Example_Interfaces.AddTwoInts_Response.Decode);
+
+   Refused_Here : exception;
+
+   function Careful_Add (R : Example_Interfaces.AddTwoInts_Request.Message)
+     return Example_Interfaces.AddTwoInts_Response.Message is
+   begin
+      if R.a < 0 then
+         raise Refused_Here with "a negative number";
+      end if;
+      return (sum => R.a + R.b);
+   end Careful_Add;
+
+   --  The next answer, waited for at most 5 s.
+   procedure Next_Answer
+     (Client    : in out Adders.Client;
+      Answer    : out Example_Interfaces.AddTwoInts_Response.Message;
+      Seq       : out Interfaces.Unsigned_64;
+      Available : out Boolean)
+   is
+      Started : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+   begin
+      loop
+         Adders.Take (Client, Answer, Seq, Available);
+         exit when Available or else Ada.Calendar.Clock - Started > 5.0;
+         Available := Adders.Wait (Client, 0.05);
+      end loop;
+   end Next_Answer;
+
+   procedure Servers_Answer_What_They_Can is
+      procedure Answer_All is new Adders.Answer_All (Careful_Add);
+      Node      : Crom.Component;
+      Server    : Adders.Server;
+      Client    : Adders.Client;
+      Short     : Short_Adders.Client;
+      Answer    : Example_Interfaces.AddTwoInts_Response.Message;
+      Failing, Good, Late, Got : Interfaces.Unsigned_64 := 0;
+      Available : Boolean;
+      Started   : Ada.Calendar.Time;
+   begin
+      Create (Node, New_Domain, "careful");
+      Adders.Serve (Server, Node, "/careful");
+      Adders.Connect (Client, Node, "/careful");
+      Short_Adders.Connect (Short, Node, "/careful");
+      Started := Ada.Calendar.Clock;
+      while not Adders.Ready (Client) and then Ada.Calendar.Clock - Started < 5.0 loop
+         delay 0.01;
+      end loop;
+      Check (not Adders.Wait (Client, 0.0), "no answer to wait for: zero does not wait");
+      --  Code that fails gets no answer; the others do, and the exception comes at the end.
+      Adders.Call (Client, (a => -1, b => 0), Failing);
+      Adders.Call (Client, (a => 2, b => 3), Good);
+      Check (Good = Failing + 1, "requests are numbered in order");
+      Check (Adders.Wait (Server, 5.0), "asked");
+      delay 0.05;
+      begin
+         Answer_All (Server);
+         Check (False, "a failure of the code was kept quiet");
+      exception
+         when Refused_Here => null;
+      end;
+      Next_Answer (Client, Answer, Got, Available);
+      Check (Available and then Got = Good and then Answer.sum = 5, "the good one answered, by its number");
+      Adders.Take (Client, Answer, Got, Available);
+      Check (not Available, "the failed one never answered");
+      --  A request that cannot be read is not answered either; the one after it is.
+      Short_Adders.Call (Short, (a => 1, b => 1));
+      delay 0.05;
+      Adders.Call (Client, (a => 4, b => 5), Late);
+      Check (Adders.Wait (Server, 5.0), "asked again");
+      delay 0.05;
+      begin
+         Answer_All (Server);
+         Check (False, "an unreadable request was kept quiet");
+      exception
+         when Refused_Here => Check (False, "the wrong failure");
+         when others => null;
+      end;
+      Next_Answer (Client, Answer, Got, Available);
+      Check (Available and then Got = Late and then Answer.sum = 9, "answered after the unreadable one");
+      --  A call that waits: nobody answers in time, and the answer comes later by Take.
+      Adders.Call_Wait (Client, (a => 1, b => 1), 0.05, Answer, Available);
+      Check (not Available, "no answer in time");
+      Answer_All (Server);
+      Next_Answer (Client, Answer, Got, Available);
+      Check (Available and then Answer.sum = 2 and then Got = Late + 1, "the late answer, taken");
+      --  Answered by a task while the call waits.
+      declare
+         task Helper;
+         task body Helper is
+         begin
+            for I in 1 .. 100 loop
+               if Adders.Wait (Server, 0.05) then
+                  Answer_All (Server);
+                  exit;
+               end if;
+            end loop;
+         exception
+            when others => null;
+         end Helper;
+      begin
+         Adders.Call_Wait (Client, (a => 20, b => 22), 5.0, Answer, Available);
+         Check (Available and then Answer.sum = 42, "answered while it waited");
+      end;
+      begin
+         Adders.Call_Wait (Client, (a => 1, b => 1), -1.0, Answer, Available);
+         Check (False, "a negative wait");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Adders.Close (Client);
+      begin
+         Check (Adders.Wait (Client, 0.0) and False, "a closed client waited");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Servers_Answer_What_They_Can;
+
+   --  Goals sent from clients of their own, oldest first.
+   type Goal_Clients is array (1 .. 4) of Fibonaccis.Client;
+
+   Looked_At : Natural := 0;
+
+   function Wanted (G : Example_Interfaces.Fibonacci_Goal.Message) return Boolean is
+      use type Interfaces.Integer_32;
+   begin
+      Looked_At := Looked_At + 1;
+      if G.order < 0 then
+         raise Refused_Here with "a negative order";
+      end if;
+      return G.order > 0;
+   end Wanted;
+
+   procedure Single_Goal_Servers_Take_The_First_Wanted is
+      use type Interfaces.Integer_32;
+      procedure Decide_All is new Fibonaccis.Decide_All (Wanted);
+      Node      : Crom.Component;
+      Server    : Fibonaccis.Server;
+      Clients   : Goal_Clients;
+      Orders    : constant array (Goal_Clients'Range) of Interfaces.Integer_32 := (-1, 0, 5, 7);
+      G         : Example_Interfaces.Fibonacci_Goal.Message;
+      R         : Example_Interfaces.Fibonacci_Result.Message;
+      Status    : Fibonaccis.Goal_Status;
+      Available : Boolean;
+      Started   : Boolean;
+      Begun     : Ada.Calendar.Time;
+   begin
+      Create (Node, New_Domain, "deciding");
+      Fibonaccis.Serve (Server, Node, "/fib");
+      Fibonaccis.Set_When_Busy (Server, Fibonaccis.Queue);
+      for K in Clients'Range loop
+         Fibonaccis.Connect (Clients (K), Node, "/fib");
+         Begun := Ada.Calendar.Clock;
+         while not Fibonaccis.Ready (Clients (K)) and then Ada.Calendar.Clock - Begun < 5.0 loop
+            Fibonaccis.Poll (Server);
+            delay 0.01;
+         end loop;
+         Fibonaccis.Send (Clients (K), (order => Orders (K)));
+         delay 0.05;
+      end loop;
+      Fibonaccis.Poll (Server);
+      delay 0.1;
+      Looked_At := 0;
+      begin
+         Decide_All (Server);
+         Check (False, "a failure of Wanted was kept quiet");
+      exception
+         when Refused_Here => null;
+      end;
+      Check (Looked_At = 3, "it stopped at the first taken:" & Natural'Image (Looked_At));
+      Fibonaccis.Current (Server, G, Available, Started);
+      Check (Available and then Started and then Interfaces."=" (G.order, 5), "the first wanted is pursued");
+      Fibonaccis.Finish (Server, Fibonaccis.Succeeded, R);
+      --  Without a filter the next is taken unread.
+      Check (Fibonaccis.Accept_Next (Server), "the next taken");
+      Fibonaccis.Current (Server, G, Available, Started);
+      Check (Available and then Interfaces."=" (G.order, 7), "the one left");
+      Fibonaccis.Finish (Server, Fibonaccis.Aborted, R);
+      Check (not Fibonaccis.Accept_Next (Server), "nothing more");
+      --  The refused ones are told so.
+      for K in 1 .. 2 loop
+         Begun := Ada.Calendar.Clock;
+         loop
+            begin
+               Fibonaccis.Outcome (Clients (K), Status, R, Available);
+            exception
+               when Crom.Unanswered_Error => Available := True;
+            end;
+            exit when Available or else Ada.Calendar.Clock - Begun > 5.0;
+            Fibonaccis.Poll (Server);
+            delay 0.01;
+         end loop;
+         Check (Available and then not Fibonaccis.Busy (Clients (K)), "refused:" & Integer'Image (K));
+      end loop;
+   end Single_Goal_Servers_Take_The_First_Wanted;
+
+   procedure Goals_Servers_Pursue_Several is
+      use type Fibonaccis.Goal_Id;
+      use type Fibonaccis.Goal_State;
+      use type Fibonaccis.Goal_Status;
+      Node      : Crom.Component;
+      Server    : Fibonaccis.Goals_Server;
+      First     : Fibonaccis.Client;
+      Second    : Fibonaccis.Client;
+      Id_1, Id_2, Id : Fibonaccis.Goal_Id;
+      G         : Example_Interfaces.Fibonacci_Goal.Message;
+      R         : Example_Interfaces.Fibonacci_Result.Message;
+      F         : Example_Interfaces.Fibonacci_Feedback.Message;
+      Status    : Fibonaccis.Goal_Status;
+      Available : Boolean;
+      Begun     : Ada.Calendar.Time;
+
+      procedure Next_Goal (Id : out Fibonaccis.Goal_Id) is
+      begin
+         Begun := Ada.Calendar.Clock;
+         loop
+            Fibonaccis.Take_Goal (Server, Id, G, Available);
+            exit when Available or else Ada.Calendar.Clock - Begun > 5.0;
+            delay 0.01;
+         end loop;
+      end Next_Goal;
+   begin
+      Create (Node, New_Domain, "goals");
+      Fibonaccis.Serve (Server, Node, "/goals");
+      Fibonaccis.Poll (Server);
+      Fibonaccis.Take_Goal (Server, Id, G, Available);
+      Check (not Available and then Fibonaccis.Pursued (Server)'Length = 0, "nothing asked, nothing pursued");
+      Check (Fibonaccis.Status (Server, (others => 1)) = Fibonaccis.Unknown, "a goal it does not know");
+      Fibonaccis.Connect (First, Node, "/goals");
+      Fibonaccis.Connect (Second, Node, "/goals");
+      Begun := Ada.Calendar.Clock;
+      while not (Fibonaccis.Ready (First) and then Fibonaccis.Ready (Second))
+        and then Ada.Calendar.Clock - Begun < 5.0
+      loop
+         Fibonaccis.Poll (Server);
+         delay 0.01;
+      end loop;
+      Fibonaccis.Send (First, (order => 3));
+      Next_Goal (Id_1);
+      Check (Available and then Interfaces."=" (G.order, 3), "the first goal");
+      Fibonaccis.Send (Second, (order => 4));
+      Next_Goal (Id_2);
+      Check (Available and then Interfaces."=" (G.order, 4) and then Id_1 /= Id_2, "the second, named apart");
+      Fibonaccis.Decide (Server, Id_1, True);
+      Fibonaccis.Decide (Server, Id_2, True);
+      Check (Fibonaccis.Status (Server, Id_1) in Fibonaccis.Accepted | Fibonaccis.Executing, "accepted");
+      Check (Fibonaccis.Pursued (Server)'Length = 2, "both pursued");
+      --  News of one, and its end.
+      F.sequence.Append (1);
+      Fibonaccis.Send_Feedback (Server, Id_1, F);
+      R.sequence.Append (2);
+      Fibonaccis.Finish (Server, Id_1, Fibonaccis.Succeeded, R);
+      Begun := Ada.Calendar.Clock;
+      loop
+         Fibonaccis.Poll (Server);
+         Fibonaccis.Outcome (First, Status, R, Available);
+         exit when Available or else Ada.Calendar.Clock - Begun > 5.0;
+         delay 0.01;
+      end loop;
+      Check (Available and then Status = Fibonaccis.Succeeded and then Natural (R.sequence.Length) = 1, "it ended");
+      --  The other is asked to stop: the server is told, and says how it ended.
+      Fibonaccis.Stop (Second);
+      Begun := Ada.Calendar.Clock;
+      loop
+         Fibonaccis.Take_Cancel (Server, Id, Available);
+         exit when Available or else Ada.Calendar.Clock - Begun > 5.0;
+         delay 0.01;
+      end loop;
+      Check (Available and then Id = Id_2, "asked to stop");
+      Check (Fibonaccis.Status (Server, Id_2) = Fibonaccis.Canceling, "being stopped");
+      Fibonaccis.Finish (Server, Id_2, Fibonaccis.Canceled, R);
+      Check (Fibonaccis.Pursued (Server)'Length = 0, "none left");
+      begin
+         Fibonaccis.Finish (Server, Id_2, Fibonaccis.Canceled, R);
+         Check (False, "a goal ended twice");
+      exception
+         when Crom.Argument_Error | Crom.Message_Error => null;
+      end;
+      Fibonaccis.Close (Server);
+      Fibonaccis.Close (Server);
+      begin
+         Fibonaccis.Poll (Server);
+         Check (False, "a closed server looked");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Goals_Servers_Pursue_Several;
+
+   type Pose is record
+      X, Y : Long_Float := 0.0;
+   end record;
+
+   package Poses is new Crom.Values (Pose);
+   package Notices is new Crom.Values (Unbounded_String);
+
+   procedure Values_Are_Shared_Without_A_Copy is
+      W         : Poses.Shared_Writer;
+      R1, R2    : Poses.Shared_Reader;
+      P         : Pose;
+      Seq       : Interfaces.Unsigned_64;
+      Available : Boolean;
+      Seen      : Pose := (-1.0, -1.0);
+      Sender_1, Sender_2 : Notices.Mailbox_Sender;
+      Receiver  : Notices.Mailbox_Receiver;
+      Text_Got  : Unbounded_String;
+      Count     : Natural;
+      Heard     : Unbounded_String;
+
+      procedure Look (V : Pose) is
+      begin
+         Seen := V;
+      end Look;
+      procedure Read is new Poses.Read (Look);
+
+      procedure Far (V : in out Pose) is
+      begin
+         V := (100.0, 200.0);
+      end Far;
+      procedure Publish_Far is new Poses.Publish_In_Place (Far);
+
+      procedure Hear (V : Unbounded_String) is
+      begin
+         Append (Heard, V);
+      end Hear;
+      procedure Drain is new Notices.Drain (Hear);
+   begin
+      --  The ends outlive what made them: the values go with the last.
+      declare
+         Target : Poses.Shared;
+         Box    : Notices.Mailbox;
+         Second : Poses.Shared_Writer;
+         Other  : Notices.Mailbox_Receiver;
+      begin
+         Target.Create ("target");
+         Target.Writer (W);
+         Target.Reader (R1);
+         Target.Reader (R2);
+         begin
+            Target.Writer (Second);
+            Check (False, "a second writer");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         Box.Create ("notices", 2);
+         Box.Sender (Sender_1);
+         Box.Sender (Sender_2);
+         Box.Receiver (Receiver);
+         begin
+            Box.Receiver (Other);
+            Check (False, "a second receiver");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end;
+      Poses.Get (R1, P, Available);
+      Check (not Available and then Poses.Seq (R1) = 0, "nothing before the first");
+      Poses.Publish (W, (1.0, 2.0), Seq);
+      Poses.Get (R1, P, Available);
+      Check (Available and then P = (1.0, 2.0) and then Poses.Seq (R1) = Seq, "the latest, by its number");
+      Publish_Far (W, Seq);
+      Read (R2, Available);
+      Check (Available and then Seen = (100.0, 200.0) and then Poses.Seq (R2) = Seq, "filled in place, read in place");
+      for I in 1 .. 40 loop
+         Poses.Publish (W, (Long_Float (I), 0.0));
+      end loop;
+      Poses.Get (R1, P, Available);
+      Check (Available and then P.X = 40.0, "the last of many");
+      --  Notices, in order, each once; a full mailbox refuses.
+      Check (Notices.Send (Sender_1, To_Unbounded_String ("a")), "sent");
+      Check (Notices.Send (Sender_2, To_Unbounded_String ("b")), "sent by another");
+      Check (not Notices.Send (Sender_1, To_Unbounded_String ("c")), "full");
+      Notices.Take (Receiver, Text_Got, Available);
+      Check (Available and then Text_Got = "a", "the oldest first");
+      Check (Notices.Send (Sender_1, To_Unbounded_String ("c")), "room again");
+      Drain (Receiver, Count);
+      Check (Count = 2 and then Heard = "bc", "the rest, in order: " & To_String (Heard));
+      Notices.Take (Receiver, Text_Got, Available);
+      Check (not Available, "none left");
+   end Values_Are_Shared_Without_A_Copy;
+
+   procedure The_Core_Checks_What_The_Binding_Did is
+      type Duration_List is array (Positive range <>) of Duration;
+      type Rate_List is array (Positive range <>) of Long_Float;
+      Dir       : constant String := New_Domain;
+      Never     : Crom.Component;
+      Node      : Crom.Component;
+      Asker     : Crom.Component;
+      Out_1     : Strings.Output;
+      In_1      : Strings.Input;
+      Rate      : Crom.Rate;
+      Speed     : Crom.Parameters.Param;
+      M         : Crom.Manage.Manager;
+      Asked     : Crom.Manage.Asked;
+      Answer    : Crom.Manage.Asked_Outcome;
+      Values    : Crom.Parameters.Value_Maps.Map;
+      Buffer    : Crom.TF.Buffer;
+      S         : Crom.Schedule;
+      Begun     : Ada.Calendar.Time;
+   begin
+      --  Schedules: periods and rates checked by the core.
+      Check (Crom.Every (0.25).Period = 0.25, "a period");
+      for Bad of Duration_List'(0.0, -1.0, 86_401.0) loop
+         begin
+            S := Crom.Every (Bad);
+            Check (False, "a bad period:" & Duration'Image (S.Period));
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      Check (Crom.At_Most_Hz (Crom.On_New_Data, 100.0).At_Most = 0.01, "at most 100 Hz");
+      Check (Crom.At_Most_Hz (Crom.On_New_Data, 100.0).On_New_Data, "the rest kept");
+      for Bad of Rate_List'(0.0, -1.0, 1.0E12) loop
+         begin
+            S := Crom.At_Most_Hz (Crom.On_Request, Bad);
+            Check (False, "a bad rate:" & Duration'Image (S.At_Most));
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      Check (Crom.On_New_Data.Period = 0.0 and then Crom.On_Trigger.Without_Clock, "no clock, no period");
+      --  A rate by its period.
+      Crom.Start_Every (Rate, 0.004);
+      Check (Crom.Period (Rate) = 0.004, "its period");
+      Crom.Sleep (Rate);
+      begin
+         Crom.Start_Every (Rate, 0.0);
+         Check (False, "a rate of no period");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  The component's name, and how many read an output.
+      Create (Node, Dir, "pilot", "/robot");
+      Check (Crom.Name (Node) = "pilot" and then Crom.Namespace (Node) = "/robot", "name and namespace");
+      Strings.Connect (Out_1, Node, "/speed");
+      Check (Strings.Readers (Out_1) = 0, "nobody reads it");
+      Strings.Connect (In_1, Node, "/speed");
+      Check (Strings.Readers (Out_1) = 1, "one reads it");
+      Crom.Set_Max_Age (In_1, Duration'Last);
+      --  The window of the speed of the frames.
+      Crom.TF.Create (Buffer, Node);
+      Crom.TF.Set_Extrapolation_Window (Buffer, Crom.To_Time_Span (Interfaces.Integer_64'(100_000_000)));
+      --  Parameters given from another component, served by a loop of its own.
+      Crom.Parameters.Create
+        (Speed, Node, "max_speed", 1.0, (Has_Range => True, Min => 0.0, Max => 2.0, others => <>));
+      Create (Asker, Dir, "asker");
+      M.Create (Asker, Timeout => 3.0);
+      Values.Insert ("max_speed", (Crom.Parameters.Float_Param, 0, 0.5));
+      M.Set_Parameters ("/robot/pilot", Values, Asked);
+      Begun := Ada.Calendar.Clock;
+      loop
+         Crom.Parameters.Serve_Parameters (Node);
+         Answer := Asked.Get_Outcome;
+         exit when Answer.Ended or else Ada.Calendar.Clock - Begun > 5.0;
+         delay 0.01;
+      end loop;
+      Check (Answer.Done, "given: " & To_String (Answer.Why));
+      Check (Crom.Parameters.Get_Float (Speed) = 0.5, "the new value");
+      Values.Replace ("max_speed", (Crom.Parameters.Float_Param, 0, 9.0));
+      M.Set_Parameters ("/robot/pilot", Values, Asked);
+      Begun := Ada.Calendar.Clock;
+      loop
+         Crom.Parameters.Serve_Parameters (Node);
+         Answer := Asked.Get_Outcome;
+         exit when Answer.Ended or else Ada.Calendar.Clock - Begun > 5.0;
+         delay 0.01;
+      end loop;
+      Check (Answer.Ended and then not Answer.Done, "out of its limits: refused");
+      Check (Crom.Parameters.Get_Float (Speed) = 0.5, "unchanged");
+      begin
+         M.Set_Parameters ("/robot/pilot", Crom.Parameters.Value_Maps.Empty_Map, Asked);
+         Check (False, "nothing to give");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Crom.Name (Never) = "" and then Crom.Namespace (Never) = "", "one not created has no name");
+      begin
+         Crom.Parameters.Serve_Parameters (Never);
+         Check (False, "a closed component served");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end The_Core_Checks_What_The_Binding_Did;
+
+   procedure T56 is new Test (Servers_Answer_What_They_Can);
+   procedure T57 is new Test (Single_Goal_Servers_Take_The_First_Wanted);
+   procedure T58 is new Test (Goals_Servers_Pursue_Several);
+   procedure T59 is new Test (Values_Are_Shared_Without_A_Copy);
+   procedure T60 is new Test (The_Core_Checks_What_The_Binding_Did);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -3996,6 +4529,11 @@ begin
    T53 ("several components run, each from its state");
    T54 ("an activity answers requests as they come");
    T55 ("a run of one step follows its component");
+   T56 ("servers answer what they can");
+   T57 ("a single-goal server takes the first goal wanted");
+   T58 ("a goals server pursues several");
+   T59 ("values are shared without a copy");
+   T60 ("the core checks what the binding did");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

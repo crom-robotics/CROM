@@ -26,19 +26,17 @@ Never the domain of the user, never one shared with another test: each ``Domain`
 own directory in ``/dev/shm`` and its own number, and takes them away when it ends.
 """
 
-import fcntl
-import itertools
+import ctypes
 import os
 import pathlib
 import shutil
 import signal
-import struct
 import subprocess
 import time
 
-__all__ = ['Domain', 'FakeDaemon', 'wait_until']
+from . import _lib
 
-_numbers = itertools.count()
+__all__ = ['Domain', 'FakeDaemon', 'wait_until']
 
 
 def wait_until(condition, what, timeout=10.0, every=0.02):
@@ -60,11 +58,11 @@ class Domain:
     the directory removed, when it ends (``with``, or ``close``)."""
 
     def __init__(self, number=None):
-        tag = f'{os.getpid()}-{next(_numbers)}'
-        self.dir = pathlib.Path(f'/dev/shm/crom-test-{tag}')
-        shutil.rmtree(self.dir, ignore_errors=True)
-        self.dir.mkdir(mode=0o700)
-        self.number = number if number is not None else 100 + (os.getpid() + next(_numbers)) % 100
+        # The directory and the number the core's own tests use (D-163).
+        made, given = ctypes.c_void_p(), ctypes.c_uint32()
+        _lib.check(_lib.lib.crom_testing_domain_create(ctypes.byref(made), ctypes.byref(given)))
+        self.dir = pathlib.Path(_lib.taken_text(made))
+        self.number = number if number is not None else given.value
         self.env = dict(os.environ)
         self.env.update(
             ROS_DOMAIN_ID=str(self.number), CROM_SHM_DIR=str(self.dir), CROM_AUTOSTART='0',
@@ -110,20 +108,23 @@ class Domain:
 
 class FakeDaemon:
     """A daemon of pretend: it holds the lock of the daemon of ``domain`` (as ``cromd``
-    does, an open file description lock), so that what needs one finds one (a pin of the
-    clock), without doing anything a daemon does."""
+    does), so that what needs one finds one (a pin of the clock), without doing anything a
+    daemon does. The core's own (D-163): a ``crom.Error`` if a daemon holds it already."""
 
     def __init__(self, domain):
-        self._path = pathlib.Path(domain.dir) / '.cromd.lock'
-        self._file = None
+        self._dir = _lib.text(str(domain.dir), 'the directory of the domain')
+        self._number = domain.number
+        self._held = None
 
     def __enter__(self):
-        self._file = open(self._path, 'a+')
-        lock = struct.pack('hhqqi', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
-        fcntl.fcntl(self._file, fcntl.F_OFD_SETLK, lock)
+        if self._held is None:
+            held = ctypes.c_void_p()
+            _lib.check(_lib.lib.crom_testing_fake_daemon_create(
+                self._dir, self._number, ctypes.byref(held)))
+            self._held = held
         return self
 
     def __exit__(self, *_):
-        if self._file is not None:
-            self._file.close()
-            self._file = None
+        held, self._held = self._held, None
+        if held is not None:
+            _lib.lib.crom_testing_fake_daemon_destroy(held)

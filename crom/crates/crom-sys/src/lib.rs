@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 12;
+pub const ABI_MINOR: u32 = 13;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1908,6 +1908,9 @@ pub const CROM_LIFECYCLE_SERVICES_BY_RULE: i32 = 0;
 pub const CROM_LIFECYCLE_SERVICES_OFFERED: i32 = 1;
 /// No services of a managed node: `crom lifecycle` still drives it.
 pub const CROM_LIFECYCLE_SERVICES_NOT_OFFERED: i32 = 2;
+/// (1.13, D-163) Offered unless it starts active, whatever `managed` says: a component
+/// written as a class, managed because it may have code for its transitions.
+pub const CROM_LIFECYCLE_SERVICES_BY_START: i32 = 3;
 
 /// A stuck step is said, once (D-104).
 pub const CROM_STUCK_WARN: i32 = 0;
@@ -2217,8 +2220,9 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         other => return Err(argument(&format!("schedule: {other} is not a way of asking for real time"))),
     };
     let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
-    let mut built = period
-        .map(Schedule::every)
+    // No period and no clock (D-163): the core's own look between wake-ups, not a copy of it.
+    let clockless = period_ns == 0 && c.run_flags & CROM_RUN_WITHOUT_CLOCK != 0;
+    let mut built = if clockless { Some(Schedule::on_triggers()) } else { period.map(Schedule::every) }
         .filter(|every| every.validate().is_ok())
         .ok_or_else(|| argument("schedule: the period must be more than zero and at most a day"))?
         .handle_signals(signals == 1);
@@ -2271,6 +2275,7 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         CROM_LIFECYCLE_SERVICES_BY_RULE => built,
         CROM_LIFECYCLE_SERVICES_OFFERED => built.lifecycle_services(true),
         CROM_LIFECYCLE_SERVICES_NOT_OFFERED => built.lifecycle_services(false),
+        CROM_LIFECYCLE_SERVICES_BY_START => built.lifecycle_services_by_start(),
         other => return Err(argument(&format!("schedule: {other} is not a choice of lifecycle services"))),
     };
     let flags = c.run_flags;
@@ -2971,6 +2976,83 @@ pub unsafe extern "C" fn crom_server_reply(
     })
 }
 
+/// The response being written by the code of crom_server_serve (1.13, D-163).
+pub struct crom_reply_t {
+    bytes: *mut Vec<u8>,
+}
+
+/// The code that answers one request in crom_server_serve: CROM_OK with the response set
+/// (crom_reply_set), CROM_ERR_MESSAGE if it could not read the request, another status if it
+/// failed. Called in the thread that called crom_server_serve.
+pub type crom_answer_fn =
+    unsafe extern "C" fn(user: *mut c_void, request: *const u8, len: usize, reply: *mut crom_reply_t) -> crom_status_t;
+
+/// Answers every request waiting, oldest first, with what `answer` sets (1.13, D-163): a
+/// request it could not read or on which it failed is not answered, the others are, and the
+/// first of those is the status returned (its reason in `error`); an error of the library
+/// ends it at once. `served` (may be NULL) gets how many were answered.
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_serve(
+    server: *mut crom_server_t,
+    answer: Option<crom_answer_fn>,
+    user: *mut c_void,
+    served: *mut usize,
+    error: *mut *mut c_char,
+) -> crom_status_t {
+    // SAFETY: the header's contract: a handle made by this library, `answer` the caller's code
+    // (called here, with a request valid for the call and a reply alive for it), `served` and
+    // `error` writable if not null.
+    let (told, status) = unsafe {
+        let told = Out::new(error);
+        let status = guard(|| {
+            let server = handle(server, "server")?;
+            let answer = answer.ok_or_else(|| argument("answer is null"))?;
+            let mut failed_with = CROM_OK;
+            let done = server.inner.serve_with(|request, response| {
+                let mut reply = crom_reply_t { bytes: response as *mut Vec<u8> };
+                match answer(user, request.as_ptr(), request.len(), &mut reply) {
+                    CROM_OK => crom::Answered::Replied,
+                    status => {
+                        if failed_with == CROM_OK {
+                            failed_with = status;
+                        }
+                        let why = if status == CROM_ERR_MESSAGE {
+                            "the request could not be read"
+                        } else {
+                            "its code failed"
+                        };
+                        crom::Answered::Failed(format!("{why} (status {status})"))
+                    }
+                }
+            })?;
+            put_maybe(Out::new(served), done.answered);
+            match done.failed {
+                Some(crom::Answered::Failed(why) | crom::Answered::Unreadable(why)) => Err(Fail(failed_with, why)),
+                _ => Ok(()),
+            }
+        });
+        (told, status)
+    };
+    tell(told, status)
+}
+
+/// Sets the response the code of crom_server_serve answers with (1.13): `len` bytes, a CDR
+/// message of the response type.
+#[no_mangle]
+pub unsafe extern "C" fn crom_reply_set(reply: *mut crom_reply_t, data: *const u8, len: usize) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a reply given to the code of crom_server_serve, alive while it runs (and the
+        // vector it points to outlives that call), and `len` readable bytes.
+        let (response, data) = unsafe {
+            let reply = handle(reply, "reply")?;
+            (reply.bytes.as_mut().ok_or_else(|| argument("reply is not alive"))?, bytes(data, len, "data")?)
+        };
+        response.clear();
+        response.extend_from_slice(data);
+        Ok(())
+    })
+}
+
 /// Makes requests to a service.
 #[no_mangle]
 pub unsafe extern "C" fn crom_client_create(
@@ -3627,6 +3709,63 @@ pub unsafe extern "C" fn crom_action_server_offer(
         goal.put(server.inner.offer()?);
         Ok(())
     })
+}
+
+/// The code that decides on a goal in crom_action_server_accept: CROM_OK with `take` set
+/// (true takes it), CROM_ERR_MESSAGE if it could not read it, another status if it failed
+/// (refused either way, and said at the end).
+pub type crom_decide_fn =
+    unsafe extern "C" fn(user: *mut c_void, goal: *const u8, len: usize, take: *mut bool) -> crom_status_t;
+
+/// While no goal is pursued, decides on the goals asked for, oldest first, until one is taken
+/// (1.13, D-163): with `decide` NULL the first is taken without being read. `taken` gets
+/// whether one was. A goal `decide` failed on is refused and the next offered; the first
+/// failure is the status returned, its reason in `error`. An error of the library ends it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_accept(
+    server: *mut crom_action_server_t,
+    decide: Option<crom_decide_fn>,
+    user: *mut c_void,
+    taken: *mut bool,
+    error: *mut *mut c_char,
+) -> crom_status_t {
+    // SAFETY: the header's contract: a handle made by this library, `decide` the caller's code
+    // (called here with a goal valid for the call), `taken` writable and `error` if not null.
+    let (told, status) = unsafe {
+        let told = Out::new(error);
+        let status = guard(|| {
+            let (server, mut taken) = (handle(server, "server")?, out(taken, "taken")?);
+            let mut failed_with = CROM_OK;
+            let done = server.inner.accept_with(|goal| match decide {
+                None => crom::Verdict::Take,
+                Some(code) => {
+                    let mut take = false;
+                    match code(user, goal.as_ptr(), goal.len(), &mut take) {
+                        CROM_OK if take => crom::Verdict::Take,
+                        CROM_OK => crom::Verdict::Refuse,
+                        status => {
+                            if failed_with == CROM_OK {
+                                failed_with = status;
+                            }
+                            let why = if status == CROM_ERR_MESSAGE {
+                                "a goal could not be read"
+                            } else {
+                                "deciding on a goal failed"
+                            };
+                            crom::Verdict::Failed(format!("{why} (status {status})"))
+                        }
+                    }
+                }
+            })?;
+            taken.put(done.taken);
+            match done.failed {
+                Some(why) => Err(Fail(failed_with, why)),
+                None => Ok(()),
+            }
+        });
+        (told, status)
+    };
+    tell(told, status)
 }
 
 /// Takes the goal that was offered, or tells whoever asked that it is not taken.
@@ -4823,6 +4962,33 @@ pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_
     })
 }
 
+/// Sets `at_most_ns` of `schedule` from a rate in cycles per second (1.13, D-163), checked
+/// as crom_schedule_hz checks a rate: the bindings no longer turn hertz into nanoseconds.
+#[no_mangle]
+pub unsafe extern "C" fn crom_schedule_at_most_hz(schedule: *mut crom_schedule_t, hz: f64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a readable and writable schedule that starts with its
+        // size; one of before 1.10 has no `at_most_ns` and is refused.
+        let (mut given, mut back) = unsafe {
+            if schedule.is_null() {
+                return Err(argument("schedule is null"));
+            }
+            if schedule.cast::<usize>().read() < std::mem::size_of::<crom_schedule_t>() {
+                return Err(argument("schedule: one of before 1.10 has no at_most_ns"));
+            }
+            let given = sized::read(schedule).map_err(|e| argument(&format!("schedule: {e}")))?;
+            (given, sized::Out::new(schedule).ok_or_else(|| argument("schedule is null"))?)
+        };
+        let rate = Schedule::hz(hz);
+        rate.validate().map_err(|_| {
+            argument(&format!("at most {hz} Hz: a positive number of hertz, from one cycle a day to 1e9"))
+        })?;
+        given.at_most_ns = i64::try_from(rate.period().as_nanos()).unwrap_or(i64::MAX);
+        back.put(&given).map_err(|e| argument(&format!("schedule: {e}")))?;
+        Ok(())
+    })
+}
+
 /// A schedule of one cycle every `period_ns`.
 #[no_mangle]
 pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom_schedule_t) -> crom_status_t {
@@ -4866,5 +5032,53 @@ mod tests {
         // A text with a NUL inside is still said, without it.
         remember("a\0b");
         assert_eq!(said(), "a b");
+    }
+}
+
+/// A daemon of pretend for tests (1.13, D-163): it holds the lock of the daemon of a domain.
+pub struct crom_fake_daemon_t {
+    _inner: crom::testing::FakeDaemon,
+}
+
+/// A domain of its own for a test (1.13, D-163), as the core's tests make them: its directory
+/// (made private; `dir` gets it, to free with crom_string_free, and the caller removes it)
+/// and its number (`id`).
+#[no_mangle]
+pub unsafe extern "C" fn crom_testing_domain_create(dir: *mut *mut c_char, id: *mut u32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: two writable outputs.
+        let (mut dir, mut id) = unsafe { (out(dir, "dir")?, out(id, "id")?) };
+        let (made, number) = crom::testing::TestDomain::new().keep();
+        let text = CString::new(made.to_string_lossy().as_bytes()).map_err(|_| argument("dir contains NUL"))?;
+        dir.put(text.into_raw());
+        id.put(number);
+        Ok(())
+    })
+}
+
+/// Holds the lock of the daemon of the domain at `dir` (number `id`), as cromd does, so that
+/// what needs a daemon finds one, without doing anything a daemon does (1.13, D-163).
+#[no_mangle]
+pub unsafe extern "C" fn crom_testing_fake_daemon_create(
+    dir: *const c_char,
+    id: u32,
+    daemon: *mut *mut crom_fake_daemon_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a NUL-terminated text and a writable output.
+        let (dir, mut daemon) = unsafe { (text(dir, "dir")?, out(daemon, "daemon")?) };
+        let domain = crom::Domain::with_dir(id, dir).map_err(crom::Error::Domain)?;
+        let inner = crom::testing::FakeDaemon::try_of(&domain)?;
+        daemon.put(Box::into_raw(Box::new(crom_fake_daemon_t { _inner: inner })));
+        Ok(())
+    })
+}
+
+/// Lets the lock of the daemon go.
+#[no_mangle]
+pub unsafe extern "C" fn crom_testing_fake_daemon_destroy(daemon: *mut crom_fake_daemon_t) {
+    if !daemon.is_null() {
+        // SAFETY: a non-null handle made by crom_testing_fake_daemon_create, not used again.
+        drop(unsafe { Box::from_raw(daemon) });
     }
 }

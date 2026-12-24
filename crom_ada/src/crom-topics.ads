@@ -61,6 +61,10 @@ package Crom.Topics is
    --  Largest encoded message the topic accepts.
    function Capacity (O : Output) return Natural;
 
+   --  How many inputs read it right now: those of this machine, and one for the gateway
+   --  while somebody outside asks for the topic. No system call.
+   function Readers (O : Output) return Natural;
+
    --  Moves the output to another topic name, while running. On failure nothing changes.
    procedure Remap (O : in out Output; Topic : String);
 

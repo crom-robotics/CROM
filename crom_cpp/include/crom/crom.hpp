@@ -157,6 +157,29 @@ inline void check(crom_status_t status)
   }
 }
 
+// The same, for a call that gives the text of its failure in `error` (freed here).
+inline void check(crom_status_t status, char * error)
+{
+  const std::string text = error != nullptr ? error : crom_last_error();
+  crom_string_free(error);
+  if (status != CROM_OK) {
+    throw Error(static_cast<Status>(status), text);
+  }
+}
+
+// What user code that failed tells the core: the status of a CROM error, else a failure.
+inline crom_status_t failed_status(const std::exception_ptr & thrown) noexcept
+{
+  try {
+    std::rethrow_exception(thrown);
+  } catch (const Error & e) {
+    const auto status = static_cast<crom_status_t>(e.status());
+    return status == CROM_OK ? CROM_ERR_ARGUMENT : status;
+  } catch (...) {
+    return CROM_ERR_ARGUMENT;
+  }
+}
+
 inline crom_options_t to_c(const Options & options)
 {
   crom_options_t c = options_default();
@@ -1017,12 +1040,10 @@ public:
 
   /// Publishes a copy of `size` bytes and returns its sequence number. They must be a CDR
   /// message of the type, header included: a message shorter than the header, or whose
-  /// header is not little-endian CDR, is refused (Status::Argument) and nothing is published.
+  /// header is not little-endian CDR, is refused by the core (Status::Argument) and nothing
+  /// is published.
   std::uint64_t set(const std::uint8_t * data, std::size_t size)
   {
-    if (data == nullptr || size < cdr::HEADER_SIZE || data[0] != 0x00 || data[1] != 0x01) {
-      throw Error(Status::Argument, "not a little-endian CDR message: " + topic());
-    }
     std::uint64_t seq = 0;
     detail::check(crom_out_set(live_(), data, size, &seq));
     return seq;
@@ -1214,40 +1235,52 @@ public:
   }
 
   /// Answers every request that arrived with `answer(const Request &) -> Response`, and
-  /// returns how many there were. A request that cannot be decoded, or for which
+  /// returns how many were answered. A request that cannot be decoded, or for which
   /// `answer` throws, gets no answer: the others are still answered and the first
-  /// exception is thrown at the end.
+  /// exception is thrown at the end. An error of the library is thrown at once.
   template<typename F>
   std::size_t serve(F && answer)
   {
-    std::size_t count = 0;
-    std::exception_ptr failure;
-    for (;; ) {
-      try {
-        auto request = take();
-        if (!request) {
-          break;
+    // The core goes through the requests (crom_server_serve); this decodes and encodes.
+    struct Call
+    {
+      std::remove_reference_t<F> & answer;
+      std::vector<std::uint8_t> & buffer;
+      std::exception_ptr thrown;
+    };
+    Call call{answer, buffer_, nullptr};
+    const crom_answer_fn each = [](void * user, const std::uint8_t * data, std::size_t size,
+      crom_reply_t * reply) noexcept -> crom_status_t {
+        auto & call = *static_cast<Call *>(user);
+        Request request;
+        try {
+          cdr::decode(data, size, request);
+        } catch (...) {
+          if (!call.thrown) {
+            call.thrown = std::current_exception();
+          }
+          return CROM_ERR_MESSAGE;
         }
-        reply(request->second, answer(static_cast<const Request &>(request->first)));
-        ++count;
-      } catch (const Error & e) {
-        // Only what one request did wrong lets the others go on.
-        if (e.status() != Status::Message) {
-          throw;
+        try {
+          detail::encode_into(call.answer(static_cast<const Request &>(request)), call.buffer);
+        } catch (...) {
+          const auto thrown = std::current_exception();
+          if (!call.thrown) {
+            call.thrown = thrown;
+          }
+          return detail::failed_status(thrown);
         }
-        if (!failure) {
-          failure = std::current_exception();
-        }
-      } catch (...) {
-        if (!failure) {
-          failure = std::current_exception();
-        }
-      }
+        return crom_reply_set(reply, call.buffer.data(), call.buffer.size());
+      };
+    std::size_t served = 0;
+    char * error = nullptr;
+    const auto code = crom_server_serve(live_(), each, &call, &served, &error);
+    if (call.thrown) {
+      crom_string_free(error);
+      std::rethrow_exception(call.thrown);
     }
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
-    return count;
+    detail::check(code, error);
+    return served;
   }
 
 private:
@@ -1513,29 +1546,60 @@ public:
   const Goal * goal()
   {
     detail::check(crom_action_server_poll(live_()));
+    // The core decides on the goals asked for (crom_action_server_accept); with accept_if()
+    // this decodes them for the filter, without it the first is taken unread.
+    struct Call
+    {
+      std::function<bool(const Goal &)> & accept;
+      std::exception_ptr thrown;
+    };
+    Call call{accept_, nullptr};
+    crom_decide_fn decide = nullptr;
+    if (accept_) {
+      decide = [](void * user, const std::uint8_t * data, std::size_t size, bool * take) noexcept
+        -> crom_status_t {
+          auto & call = *static_cast<Call *>(user);
+          Goal offered;
+          try {
+            cdr::decode(data, size, offered);
+          } catch (...) {
+            if (!call.thrown) {
+              call.thrown = std::current_exception();
+            }
+            return CROM_ERR_MESSAGE;
+          }
+          try {
+            *take = call.accept(static_cast<const Goal &>(offered));
+          } catch (...) {
+            const auto thrown = std::current_exception();
+            if (!call.thrown) {
+              call.thrown = thrown;
+            }
+            return detail::failed_status(thrown);
+          }
+          return CROM_OK;
+        };
+    }
+    bool taken = false;
+    char * error = nullptr;
+    const auto code = crom_action_server_accept(live_(), decide, decide ? &call : nullptr, &taken, &error);
+    if (!call.thrown) {
+      detail::check(code, error);
+    } else {
+      crom_string_free(error);
+    }
     const std::uint8_t * data = nullptr;
     std::size_t size = 0;
     bool available = false;
-    // The next goal this server takes; the ones it does not take are told so.
-    for (;; ) {
-      detail::check(crom_action_server_offer(live_(), &data, &size, &available));
-      if (!available) {
-        break;
-      }
-      bool wanted = false;
-      try {
-        Goal offered;
-        cdr::decode(data, size, offered);
-        wanted = !accept_ || accept_(offered);
-      } catch (...) {
-        // What is not a goal, or what the filter cannot judge, is not taken.
-      }
-      detail::check(crom_action_server_decide(live_(), wanted));
-      if (wanted) {
-        break;
-      }
-    }
     detail::check(crom_action_server_goal(live_(), &data, &size, &available, &started_));
+    if (call.thrown) {
+      // A goal taken after the one that failed: the next call says it started.
+      carry_started_ = available && (started_ || carry_started_);
+      goal_.reset();
+      std::rethrow_exception(call.thrown);
+    }
+    started_ = started_ || carry_started_;
+    carry_started_ = false;
     if (!available) {
       goal_.reset();
     } else if (started_ || !goal_) {
@@ -1597,6 +1661,8 @@ public:
   std::optional<Goal> goal_;
   std::function<bool(const Goal &)> accept_;
   bool started_ = false;
+  // Started in a call that threw for an earlier goal: said by the next call.
+  bool carry_started_ = false;
   // Its handle, or what to do when it is not connected (D-160).
   crom_action_server_t * live_() const
   {
@@ -1861,6 +1927,16 @@ public:
   /// and result() tells how.
   void stop() {detail::check(crom_action_client_stop(live_()));}
 
+  /// Sleeps until something may have happened to the goal it follows (news, its end), for
+  /// at most `timeout`; false on timeout. Refused inside a step (Status::WouldBlock), which
+  /// looks with feedback() and result() and does not wait.
+  bool wait(std::chrono::nanoseconds timeout)
+  {
+    bool happened = false;
+    detail::check(crom_action_client_wait(live_(), detail::to_ns(timeout), &happened));
+    return happened;
+  }
+
   /// Asks for a goal and waits until it ends, all in one: waits for a server if there is
   /// none yet, sends the goal, calls `on_news(const Feedback &)` with each piece of news,
   /// and returns how it ended. Within `timeout` in all; past it the server is asked to
@@ -2089,6 +2165,7 @@ struct StageCode;
 struct Runner;
 struct ActivityState;
 struct RunParts;
+Schedule no_clock();
 std::shared_ptr<ActivityState> make_activity(
   crom_component_t * component, const std::string & name, const Schedule & schedule,
   std::function<void(Cycle &)> step);
@@ -2262,10 +2339,8 @@ public:
   /// those of its clock: what comes sooner waits, and several that wait are one run.
   Schedule & at_most(double hz)
   {
-    if (!(hz > 0.0) || !std::isfinite(hz)) {
-      throw Error(Status::Argument, "at_most: a positive number of runs per second");
-    }
-    c_.at_most_ns = static_cast<std::int64_t>(1e9 / hz);
+    // The core checks the rate as it checks one of hz().
+    detail::check(crom_schedule_at_most_hz(&c_, hz));
     return *this;
   }
 
@@ -2300,6 +2375,7 @@ private:
   friend class Sequence;
   friend class Activity;
   friend struct detail::RunParts;
+  friend Schedule detail::no_clock();
   friend std::shared_ptr<detail::ActivityState> detail::make_activity(
     crom_component_t *, const std::string &, const Schedule &, std::function<void(Cycle &)>);
   Schedule() = default;
@@ -2341,8 +2417,12 @@ inline Schedule every(std::chrono::nanoseconds period) {return Schedule::every(p
 
 namespace detail
 {
-// How often a schedule with no clock looks at what is asked of it while nothing comes.
-inline constexpr std::chrono::milliseconds kNoClockLook{100};
+// No clock and no period: the core looks between wake-ups at a pace of its own.
+inline Schedule no_clock()
+{
+  Schedule schedule;
+  return schedule.without_clock();
+}
 }  // namespace detail
 
 /// Runs only when one of `inputs` has new data, with no clock (D-161):
@@ -2350,14 +2430,14 @@ inline constexpr std::chrono::milliseconds kNoClockLook{100};
 template<typename ... P>
 Schedule on_new_data(P & ... inputs)
 {
-  return Schedule::every(detail::kNoClockLook).without_clock().on_new_data(inputs ...);
+  return detail::no_clock().on_new_data(inputs ...);
 }
 
 /// Runs only when one of `servers` is asked, with no clock (D-161).
 template<typename ... S>
 Schedule on_request(S & ... servers)
 {
-  return Schedule::every(detail::kNoClockLook).without_clock().on_request(servers ...);
+  return detail::no_clock().on_request(servers ...);
 }
 
 /// Runs only when `trigger`, a trigger of its component, is raised, with no clock (D-161).
@@ -4270,9 +4350,9 @@ public:
   {
     crom_schedule_t own = own_schedule(schedule);
     own.managed = true;
+    // Managed because it may have code for its transitions: the core decides by its start.
     if (own.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
-      const bool active = own.start_state == 0 || own.start_state == CROM_STATE_ACTIVE;
-      own.lifecycle_services = active ? CROM_LIFECYCLE_SERVICES_NOT_OFFERED : CROM_LIFECYCLE_SERVICES_OFFERED;
+      own.lifecycle_services = CROM_LIFECYCLE_SERVICES_BY_START;
     }
     auto own_step = [this](Cycle & cycle) {step(cycle);};
     return run_cycles(
@@ -4605,7 +4685,7 @@ inline Schedule & Schedule::raises(const Trigger & trigger)
 
 inline Schedule on(const Trigger & trigger)
 {
-  return Schedule::every(detail::kNoClockLook).without_clock().on(trigger);
+  return detail::no_clock().on(trigger);
 }
 
 /// The most topics a trigger by data watches (D-156).
@@ -4691,9 +4771,12 @@ public:
   /// The same, by the name of the topic; false for a topic that is not one of its own.
   bool has_new(const std::string & topic) const
   {
-    const auto mine = topics();
-    const auto found = std::find(mine.begin(), mine.end(), topic);
-    return found != mine.end() && has_new(static_cast<std::size_t>(found - mine.begin()));
+    crom_trigger_t * live = state().live.load(std::memory_order_acquire);
+    bool has = false;
+    if (live != nullptr) {
+      detail::check(crom_trigger_has_new_topic(live, topic.c_str(), &has));
+    }
+    return has;
   }
 
   /// A step does not raise it: the core does, when its topics have new data.

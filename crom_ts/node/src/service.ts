@@ -16,7 +16,7 @@
 // a client asks and gets a Promise of the answer, waited for away from the thread of Node.
 
 import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
-import { check, copied, koffi, lib, toldError } from './lib.ts';
+import { check, copied, koffi, lib, lastError, toldError, waitNs } from './lib.ts';
 
 const Ticket = koffi.struct('crom_ticket_t', { client: 'uint64_t', seq: 'uint64_t' });
 export const SERVICE_LAYOUT: Record<string, unknown> = { crom_ticket_t: Ticket };
@@ -26,27 +26,28 @@ const serverDestroy = lib.func('void crom_server_destroy(void *)');
 const serverTake = lib.func('int crom_server_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_ticket_t *, _Out_ bool *)');
 const serverReply = lib.func('int crom_server_reply(void *, const crom_ticket_t *, const uint8_t *, size_t)');
 const serverWait = lib.func('int crom_server_wait(void *, int64_t, _Out_ bool *)');
+const AnswerFn = koffi.proto('int crom_answer_fn(void *user, const uint8_t *request, size_t len, void *reply)');
+const serverServe = lib.func('int crom_server_serve(void *, crom_answer_fn *, void *, _Out_ size_t *, _Out_ void **)');
+const replySet = lib.func('int crom_reply_set(void *, const uint8_t *, size_t)');
 const clientCreate = lib.func('int crom_client_create(void *, const char *, const char *, void *, _Out_ void **)');
 const clientDestroy = lib.func('void crom_client_destroy(void *)');
 const clientReady = lib.func('int crom_client_ready(void *, _Out_ bool *)');
-const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_t, void *)');
+const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_t, _Out_ uint64_t *)');
+const clientTake = lib.func('int crom_client_take(void *, _Out_ void **, _Out_ size_t *, _Out_ uint64_t *, _Out_ bool *)');
+const clientWait = lib.func('int crom_client_wait(void *, int64_t, _Out_ bool *)');
 const clientAnswer = lib.func('int crom_client_answer(void *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
 const serviceTimeoutNs = lib.func('int64_t crom_service_timeout()');
 const clientAsk = lib.func('int crom_client_ask(void *, const uint8_t *, size_t, int64_t, _Out_ void **, _Out_ size_t *, _Out_ void **)');
 
 
-// Seconds of a wait, as nanoseconds: a finite number, zero or more.
-/** @internal */
 /** Seconds a call to a service waits when no time is given, in every language (5). */
 export function serviceTimeout(): number {
   return Number(serviceTimeoutNs()) / 1e9;
 }
 
+/** @internal Seconds of a wait (D-118): 0 does not wait, Infinity has no limit. */
 export function waitNanos(seconds: unknown): bigint {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
-    throw new CromError(Status.Argument, `wait: ${String(seconds)} is not a number of seconds, zero or more`);
-  }
-  return BigInt(Math.round(seconds * 1e9));
+  return waitNs(seconds, 'wait');
 }
 
 /** A request a server took, and what its answer needs. */
@@ -62,6 +63,7 @@ export class Server<Req = Message, Res = Message> {
   private readonly request: Codec<Req>;
   private readonly response: Codec<Res>;
   private waiting = 0;
+  private serving = false;
 
   /** @internal */
   constructor(component: unknown, name: string, type: string, request: Codec<Req>, response: Codec<Res>) {
@@ -90,23 +92,46 @@ export class Server<Req = Message, Res = Message> {
     check(serverReply(this.open(), taken.ticket, bytes, bytes.length));
   }
 
-  /** Answers every request that arrived with `answer(request)`, and returns how many there
-   * were. A request for which `answer` throws gets no answer: the others are still answered
-   * and the first error is thrown at the end. */
+  /** Answers every request that arrived with `answer(request)`, and returns how many were
+   * answered. A request that cannot be read, or for which `answer` throws, gets no answer:
+   * the others are still answered (by the core, D-163) and the first error is thrown at the
+   * end. `answer` runs here, before serve returns; it must not use this server. */
   serve(answer: (request: Req) => Draft<Res>): number {
     if (typeof answer !== 'function') throw new CromError(Status.Argument, 'answer is not a function');
-    let count = 0;
-    let failed: unknown = undefined;
-    for (let taken = this.take(); taken !== undefined; taken = this.take()) {
+    const handle = this.open();
+    let thrown: unknown = undefined;
+    // Called back in this thread, while crom_server_serve lasts: no other thread calls it.
+    const code = koffi.register((_user: unknown, data: unknown, len: number | bigint, reply: unknown) => {
+      let request: Req;
       try {
-        this.reply(taken, answer(taken.request));
-        count++;
-      } catch (e) {
-        if (failed === undefined) failed = e;
+        request = this.request.decode(copied(data, len));
+      } catch {
+        return Status.Message;
       }
+      try {
+        const bytes = this.response.encode(answer(request));
+        const set = replySet(reply, bytes, bytes.length) as number;
+        if (set !== Status.Ok) throw new CromError(set as Status, lastError() ?? 'the response was refused');
+        return Status.Ok;
+      } catch (e) {
+        if (thrown === undefined) thrown = e ?? new Error('answer threw');
+        return Status.Argument;
+      }
+    }, koffi.pointer(AnswerFn));
+    const served = [0];
+    const said: unknown[] = [null];
+    let status: number;
+    this.serving = true;
+    try {
+      status = serverServe(handle, code, null, served, said) as number;
+    } finally {
+      this.serving = false;
+      koffi.unregister(code);
     }
-    if (failed !== undefined) throw failed;
-    return count;
+    const failed = status !== Status.Ok ? toldError(status, said[0]) : undefined;
+    if (thrown !== undefined) throw thrown;
+    if (failed) throw failed;
+    return Number(served[0]);
   }
 
   /** Resolves when a request is there (true), or after `seconds` (false), without holding up
@@ -146,6 +171,7 @@ export class Server<Req = Message, Res = Message> {
     if (!this.handle) throw new CromError(Status.Closed, `server of ${this.name} is closed`);
     // The wait uses the handle in another thread: one call at a time.
     if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: it waits for requests`);
+    if (this.serving) throw new CromError(Status.WouldBlock, `server of ${this.name}: used by the answer of its own serve`);
     return this.handle;
   }
 }
@@ -178,10 +204,51 @@ export class Client<Req = Message, Res = Message> {
     return out[0] === true;
   }
 
-  /** Sends a request without waiting: for a step, which looks at answer() in later cycles. */
-  call(request: Draft<Req>): void {
+  /** Sends a request without waiting: for a step, which looks at answer() or take() in later
+   * cycles. Its number, which take() gives with its answer. */
+  call(request: Draft<Req>): bigint {
     const bytes = this.request.encode(request);
-    check(clientCall(this.free('call'), bytes, bytes.length, null));
+    const seq = [0n];
+    check(clientCall(this.free('call'), bytes, bytes.length, seq));
+    return BigInt(seq[0] as number | bigint);
+  }
+
+  /** The next answer that arrived, with the number of the request it answers (what call()
+   * gave), or undefined: for several requests in flight. */
+  take(): [bigint, Res] | undefined {
+    const data: unknown[] = [null];
+    const len = [0];
+    const seq = [0n];
+    const available = [false];
+    check(clientTake(this.free('take'), data, len, seq, available));
+    if (!available[0]) return undefined;
+    return [BigInt(seq[0] as number | bigint), this.response.decode(copied(data[0], len[0] as number))];
+  }
+
+  /** Resolves when an answer may have arrived (true), or after `seconds` (false; 0 does not
+   * wait, Infinity has no limit), away from the thread of Node; take() or answer() then. Not
+   * for a step. Other calls on the client are refused meanwhile. */
+  wait(seconds: number): Promise<boolean> {
+    const ns = waitNs(seconds, 'wait');
+    const handle = this.free('wait');
+    this.asking++;
+    const waited = new Promise<boolean>((resolve, reject) => {
+      const arrived = [false];
+      clientWait.async(handle, ns, arrived, (error: unknown, code: number) => {
+        this.asking--;
+        if (this.closing && this.asking === 0) this.destroy();
+        if (error) return reject(error);
+        try {
+          check(code);
+          resolve(arrived[0] === true);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+    // An ask made meanwhile waits in line behind it: one call on the handle at a time.
+    this.line = waited.catch(() => undefined);
+    return waited;
   }
 
   /** The answer to the last request sent with call(), once, when it has arrived. */
@@ -198,23 +265,22 @@ export class Client<Req = Message, Res = Message> {
    * Status.Unanswered after). The wait is in a thread away from Node's; not for a step,
    * which uses call() and answer(). */
   ask(request: Draft<Req>, timeout = serviceTimeout()): Promise<Res> {
-    if (!(timeout > 0) || !Number.isFinite(timeout)) {
-      return Promise.reject(new CromError(Status.Argument, `timeout: ${timeout} is not a number of seconds`));
-    }
     let bytes: Uint8Array;
+    let ns: bigint;
     try {
+      ns = waitNs(timeout, 'timeout');
       this.open();
       bytes = this.request.encode(request);
     } catch (e) {
       return Promise.reject(e);
     }
-    const ns = BigInt(Math.round(timeout * 1e9));
     this.asking++;
-    const asked = this.line.then(() => this.once(bytes, ns));
-    this.line = asked.catch(() => undefined).finally(() => {
+    // Settled once the handle is free again: the next call is not refused as in flight.
+    const asked = this.line.then(() => this.once(bytes, ns)).finally(() => {
       this.asking--;
       if (this.closing && this.asking === 0) this.destroy();
     });
+    this.line = asked.catch(() => undefined);
     return asked;
   }
 

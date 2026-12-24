@@ -442,7 +442,7 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
                             // What the others said last goes into what this one says.
                             for input in &mut inputs {
                                 if let Some((bytes, info)) = input.latest().unwrap() {
-                                    let said = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+                                    let said = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
                                     state = state
                                         .wrapping_mul(31)
                                         .wrapping_add(said)
@@ -450,7 +450,8 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
                                 }
                             }
                             std::thread::sleep(Duration::from_micros((state ^ jitter) % 700));
-                            out.set(&state.to_le_bytes()).unwrap();
+                            // A CDR message: its header, then the state (D-163).
+                            out.set(&[&[0, 1, 0, 0][..], &state.to_le_bytes()].concat()).unwrap();
                             trace.lock().unwrap().push((name.clone(), tick.now.nanoseconds(), state));
                             cycle.end(&mut ());
                         }

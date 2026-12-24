@@ -3338,6 +3338,47 @@ sensor_data_.watch(crom::Inputs());
 - Triggers on names that are re-resolved: a name says nothing of which port moved.
 - Owning the inputs (`on_new_data`): see "Why".
 
+### 8.27 What the bindings did by themselves, in the core (D-163)
+
+**Status.** Approved by fmrico 2026-12-24 ("arregla todo para la 1.0"); implemented (ABI 1.13).
+
+**Why.** An audit of the bindings against the core-only rule found behaviour written in
+each language: four copies that had drifted into different results, and duplicated rules.
+For 1.0 each moves to one place in the core, reached through the C interface:
+
+| Was in the bindings | Now |
+|---|---|
+| A generic output refused bytes without a little-endian CDR header (C++, Python, Ada, TS); C and Rust published them | `BytesOut::set`/`set_with` refuse them (`Error::Argument`) for everyone |
+| The accept loop of a single-goal action server, with its filter: three behaviours | `crom_action_server_accept(server, decide, user, &taken, &error)`: without `decide` the goal is taken undecoded; `decide` returns `CROM_OK` with whether to take it, or the status of its failure (`CROM_ERR_MESSAGE`: it could not read it; refused, the first failure said at the end); it stops at the first goal taken |
+| `serve(answer)` of a service: three error policies | `crom_server_serve(server, answer, user, &served, &error)`: `answer` fills the response with `crom_reply_set`; a request it cannot read (`CROM_ERR_MESSAGE`) or code that failed is not answered, the others still are, and the first failure is said at the end; an error of the library ends it at once |
+| `at_most` in Hz turned into nanoseconds in each binding | `crom_schedule_at_most_hz(schedule, hz)`, checked by the core |
+| The period of an activity with no clock (100 ms) copied in each binding | `period_ns` 0 with `CROM_RUN_WITHOUT_CLOCK`: the core's own look |
+| `has_new` by a topic's name, looked up in each binding's list | `crom_trigger_has_new_topic(trigger, name, &has)`, on the core's list |
+| Whether a component written as a class offers the lifecycle services (C++, Python) | `CROM_LIFECYCLE_SERVICES_BY_START`: offered unless it starts active, whatever `managed` says |
+| `crom.testing` made domain directories and faked the daemon's lock by hand (Python) | `crom_testing_domain_create`, `crom_testing_fake_daemon_create`/`_destroy`: the core's `TestDomain` and `FakeDaemon` |
+
+Also in the bindings, without new C: TypeScript asks the core for names (`crom_in_topic`,
+`crom_out_topic`, `crom_component_name`) instead of keeping what the program gave, and
+takes 0 (do not wait) and `Infinity` (no limit) as the core does; Ada takes 0, allows 64
+inputs, and leaves periods to the core; Python waits in one call of the core.
+
+**And what was missing, for 1.0.** TypeScript: the server of several goals, `Rate`, a
+client's `take`/`wait` by sequence, an action client's `wait`, `serve_parameters`,
+`Param.given`, `Out.readers`. Ada: `GoalsServer`, `serve_parameters`, a client's
+`wait`/`take`/`call_wait`, remote parameters, the component's name, the zero-copy calls of
+shared states and mailboxes, `Rate` by period. C++ and Python: an action client's `wait`.
+
+**Found on the way, fixed in the core.**
+- The waits of inputs, servers and clients (`Sources::wait`) and of an action client did not
+  wake when the process was asked to stop; Python hid it waiting in slices. They look at
+  least every 50 ms and end with nothing new (test `stop_wakes.rs`).
+- A lone activity that did its cycles said `step`, not `max_cycles`.
+- In the bindings: a callback from C is at library level in Ada (`Crom.Glue`: a nested one
+  needs an executable stack); a handle in use by code the core runs (`serve`, `accept`)
+  refuses other calls (`WouldBlock`) in Python and TypeScript.
+
+**Rejected.** Keeping the checks in the bindings as well as in the core: they drift.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -13345,3 +13386,4 @@ When you add a decision, add its row.
 | D-160 | 15.16 Ports declared empty, connected later | 3.2, 15.15 |
 | D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
 | D-162 | 8.26 Waking on the data of ports a step does not own | 8.23, 8.25 |
+| D-163 | 8.27 What the bindings did by themselves, in the core | 8.25, 15.5 |

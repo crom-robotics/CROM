@@ -356,6 +356,10 @@ test('the arguments of an activity and of a run are checked', async () => {
     ['on not triggers', { on: ['t'] }, step],
     ['a trigger of another component', { hz: 10, raises: [theirs] }, step],
     ['atMost zero', { hz: 10, atMost: 0 }, step],
+    ['atMost negative', { hz: 10, atMost: -5 }, step],
+    ['atMost not a number', { hz: 10, atMost: Number.NaN }, step],
+    ['atMost without limit', { hz: 10, atMost: Number.POSITIVE_INFINITY }, step],
+    ['atMost not a number at all', { hz: 10, atMost: '5' }, step],
     ['maxCycles negative', { hz: 10, maxCycles: -1 }, step],
     ['maxCycles not whole', { hz: 10, maxCycles: 1.5 }, step],
     ['a deadline that cannot be', { hz: 10, deadline: -0.1 }, step],
@@ -392,4 +396,55 @@ test('the arguments of an activity and of a run are checked', async () => {
   assert.throws(() => node.activity('late', { hz: 10 }, step), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
   assert.throws(() => node.trigger('late'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
   await assert.rejects(run(node), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+});
+
+test('atMost limits the runs for data, by the core; a clockless activity is woken only by them', async () => {
+  const talker = new Component('ts_most_talker');
+  const listener = new Component('ts_most_listener');
+  const out = talker.connectOut('/ts_most', 'std_msgs/msg/String');
+  const input = listener.connectIn('/ts_most', 'std_msgs/msg/String');
+  let steps = 0;
+  const started = Date.now();
+  listener.activity('listen', { onNewData: [input], atMost: 10 }, (cycle) => {
+    input.get();
+    if (++steps === 5) cycle.stop();
+  });
+  // Data every 2 ms, far more than 10 runs a second allow.
+  const timer = setInterval(() => out.set({ data: 'x' }), 2);
+  const [report] = await run(listener, { handleSignals: false });
+  clearInterval(timer);
+  const took = Date.now() - started;
+  assert.equal(report!.steps, 5);
+  // Five runs at most 100 ms apart: at least 400 ms.
+  assert(took >= 380, `five runs took ${took} ms`);
+  talker.close();
+  listener.close();
+});
+
+test('onRequest wakes an activity when its server of several goals is asked', async () => {
+  const server = new Component('ts_goals_req_server');
+  const asker = new Component('ts_goals_req_client');
+  const goals = server.serveActionGoals('/ts_goals_req', 'example_interfaces/action/Fibonacci');
+  const client = asker.actionClient('/ts_goals_req', 'example_interfaces/action/Fibonacci');
+  let done = false;
+  // Woken by the goal, and by who asks for its result: each step looks at what arrived.
+  server.activity('pursue', { onRequest: [goals] }, (cycle) => {
+    goals.poll();
+    for (let asked = goals.takeGoal(); asked; asked = goals.takeGoal()) {
+      goals.accept(asked[0]);
+      goals.succeed(asked[0], { sequence: [0, 1, 1] });
+    }
+    if (done) cycle.stop();
+  });
+  const running = run(server, { handleSignals: false });
+  const outcome = await client.ask({ order: 2 }, { timeout: 10 });
+  done = true;
+  // One more request to wake it, so that it sees it is done.
+  client.send({ order: 1 });
+  const [report] = await running;
+  assert.equal(outcome.status, 'succeeded');
+  assert.deepEqual(outcome.result['sequence'], [0, 1, 1]);
+  assert(report!.steps >= 1 && report!.steps <= 10, `${report!.steps} steps`);
+  server.close();
+  asker.close();
 });

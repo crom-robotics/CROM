@@ -619,6 +619,29 @@ pub unsafe extern "C" fn crom_chain_trigger_on_ports(
     })
 }
 
+/// Whether the topic called `topic` of a trigger by data has data the stage whose step runs
+/// has not had (1.13, D-163): by its name on the core's list. False for a name it has not.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_has_new_topic(
+    trigger: *const crom_trigger_t,
+    topic: *const c_char,
+    has_new: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a non-null trigger is a handle made by this library, a NUL-terminated name
+        // and a writable `has_new`.
+        let (trigger, topic, mut has_new) = unsafe {
+            (
+                trigger.as_ref().ok_or_else(|| argument("trigger is null"))?,
+                text(topic, "topic")?,
+                out(has_new, "has_new")?,
+            )
+        };
+        has_new.put(trigger.inner.has_new_topic(topic));
+        Ok(())
+    })
+}
+
 /// Gives a trigger made by `crom_chain_trigger_on_ports` other inputs to watch, from any
 /// thread (D-162, 1.11): none (count 0) wakes nothing.
 #[no_mangle]

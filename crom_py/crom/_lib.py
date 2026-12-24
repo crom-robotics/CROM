@@ -19,8 +19,8 @@ import enum
 import math
 import os
 
-# The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 11
+# The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 13.
+ABI_MAJOR, ABI_MINOR = 1, 13
 
 
 class Status(enum.IntEnum):
@@ -230,6 +230,12 @@ RATE_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
 QUIET_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 DROP_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 STEP_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(CTick))
+# Answers one request of crom_server_serve (1.13, D-163): crom_answer_fn.
+ANSWER_FN = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+# Decides on one goal of crom_action_server_accept (1.13, D-163): crom_decide_fn.
+DECIDE_FN = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_bool))
 
 # Kinds of crom_port_t.
 PORT_IN, PORT_OUT = 1, 2
@@ -239,6 +245,8 @@ PORT_MAILBOX_RECEIVER, PORT_MAILBOX_SENDER = 5, 6
 PORT_SERVER, PORT_ACTION_SERVER, PORT_GOALS_SERVER = 7, 8, 9
 # crom_run_flag_t (1.10, D-161): when an activity runs besides its clock, and where.
 RUN_ON_NEW_DATA, RUN_ON_REQUEST, RUN_WITHOUT_CLOCK, RUN_IN_CALLING_THREAD = 1, 2, 4, 8
+# crom_lifecycle_services_t (1.8, D-157; BY_START 1.13, D-163).
+LIFECYCLE_SERVICES_OFFERED, LIFECYCLE_SERVICES_NOT_OFFERED, LIFECYCLE_SERVICES_BY_START = 1, 2, 3
 
 
 class CPort(ctypes.Structure):
@@ -402,6 +410,9 @@ def _declare(lib):
             c.POINTER(c.c_bool)]),
         'crom_server_reply': (c.c_int, [void_p, c.POINTER(CTicket), char_p, size_t]),
         'crom_server_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_server_serve': (c.c_int, [
+            void_p, ANSWER_FN, void_p, c.POINTER(size_t), c.POINTER(void_p)]),
+        'crom_reply_set': (c.c_int, [void_p, char_p, size_t]),
         'crom_client_create': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_client_destroy': (None, [void_p]),
         'crom_client_ready': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
@@ -427,6 +438,8 @@ def _declare(lib):
         'crom_action_server_offer': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
         'crom_action_server_decide': (c.c_int, [void_p, c.c_bool]),
+        'crom_action_server_accept': (c.c_int, [
+            void_p, DECIDE_FN, void_p, c.POINTER(c.c_bool), c.POINTER(void_p)]),
         'crom_action_server_goal': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool),
             c.POINTER(c.c_bool)]),
@@ -505,6 +518,7 @@ def _declare(lib):
         'crom_shutdown': (c.c_int, [char_p]),
         'crom_why': (c.c_int, [c.POINTER(c.c_int32), c.POINTER(c.c_int32), c.POINTER(void_p)]),
         'crom_schedule_hz': (c.c_int, [c.c_double, c.POINTER(CSchedule)]),
+        'crom_schedule_at_most_hz': (c.c_int, [c.POINTER(CSchedule), c.c_double]),
         'crom_schedule_every': (c.c_int, [c.c_int64, c.POINTER(CSchedule)]),
         'crom_schedule_check': (c.c_int, [c.POINTER(CSchedule)]),
         'crom_schedule_set': (c.c_int, [c.POINTER(CSchedule), c.c_int32, c.c_int64]),
@@ -529,6 +543,7 @@ def _declare(lib):
         'crom_trigger_watch': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
         'crom_trigger_fired': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_trigger_has_new': (c.c_int, [void_p, c.c_size_t, c.POINTER(c.c_bool)]),
+        'crom_trigger_has_new_topic': (c.c_int, [void_p, char_p, c.POINTER(c.c_bool)]),
         'crom_trigger_destroy': (None, [void_p]),
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
@@ -581,6 +596,9 @@ def _declare(lib):
         'crom_mailbox_destroy': (None, [void_p]),
         'crom_mailbox_sender_destroy': (None, [void_p]),
         'crom_mailbox_receiver_destroy': (None, [void_p]),
+        'crom_testing_domain_create': (c.c_int, [c.POINTER(void_p), c.POINTER(c.c_uint32)]),
+        'crom_testing_fake_daemon_create': (c.c_int, [char_p, c.c_uint32, out_ptr]),
+        'crom_testing_fake_daemon_destroy': (None, [void_p]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(lib, name)

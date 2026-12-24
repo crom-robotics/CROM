@@ -18,7 +18,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Component, CromError, Status, message } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-test-${process.pid}`;
@@ -203,13 +203,13 @@ test('a topic by the name of its type: CDR bytes in and out, checked by the core
   rawOut.set(bytes);
   assert.equal(typedIn.get()?.data, 'hello');
   assert.deepEqual(rawIn.drain().map(([b]) => b.length), [bytes.length]);
-  // Not CDR: too short, a big-endian or a wrong header, not bytes.
+  // Not CDR, refused by the core (D-163): too short, a big-endian or a wrong header; not bytes.
   const refused = (e: unknown) => e instanceof CromError && e.status === Status.Argument && /CDR/.test(e.message);
   for (const wrong of [new Uint8Array([0, 1]), new Uint8Array([0, 0, 0, 0, 1, 0, 0, 0]), new Uint8Array([7, 1, 0, 0])]) {
     assert.throws(() => rawOut.set(wrong), refused);
   }
   // @ts-expect-error a string is not bytes
-  assert.throws(() => rawOut.set('hello'), refused);
+  assert.throws(() => rawOut.set('hello'), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   // A type that is not installed, and another type than the topic has.
   const status = (s: Status) => (e: unknown) => e instanceof CromError && e.status === s;
   assert.throws(() => node.connectInGeneric('/ts_raw_none', 'no_such_pkg/msg/Nothing'), status(Status.Type));
@@ -495,4 +495,58 @@ test('the services of a managed node are offered as the run says (D-157)', async
   );
   offered.close();
   quiet.close();
+});
+
+const isStatus = (s: Status) => (e: unknown) => e instanceof CromError && e.status === s;
+
+test('names come from the core: fully qualified, after remaps; readers, mode epoch, parameters served', () => {
+  const node = new Component('ts_names', '/ts_space');
+  assert.equal(node.name, 'ts_names');
+  const input = node.connectIn('relative_in', 'std_msgs/msg/String');
+  const out = node.connectOut('relative_out', 'std_msgs/msg/String');
+  assert.equal(input.topic, '/ts_space/relative_in');
+  assert.equal(out.topic, '/ts_space/relative_out');
+  // Nobody reads it, then one input does.
+  assert.equal(out.readers, 0);
+  const reader = node.connectIn('relative_out', 'std_msgs/msg/String');
+  assert.equal(out.readers, 1);
+  reader.close();
+  input.remap('moved_in');
+  out.remap('moved_out');
+  assert.equal(input.topic, '/ts_space/moved_in');
+  assert.equal(out.topic, '/ts_space/moved_out');
+  assert.equal(typeof node.modeEpoch, 'number');
+  node.serveParameters();
+  const speed = node.param('speed', 1.5);
+  assert.equal(speed.given, false);
+  assert.equal(node.paramGiven('speed'), false);
+  assert.equal(node.paramGiven('never_declared'), false);
+  assert.throws(() => node.paramGiven('bad\0name'), isStatus(Status.Argument));
+  // Closed, what it was called is still said; what needs the core is refused.
+  input.close();
+  out.close();
+  assert.equal(input.topic, '/ts_space/moved_in');
+  assert.equal(out.topic, '/ts_space/moved_out');
+  assert.throws(() => out.readers, isStatus(Status.Closed));
+  node.close();
+  assert.equal(node.name, 'ts_names');
+  assert.throws(() => node.modeEpoch, isStatus(Status.Closed));
+  assert.throws(() => node.serveParameters(), isStatus(Status.Closed));
+  assert.throws(() => node.paramGiven('speed'), isStatus(Status.Closed));
+});
+
+test('names follow the remaps of the arguments, and given parameters are told', () => {
+  const code = `
+const crom = require('@crom/node');
+crom.init(['x', '--ros-args', '-r', '__node:=ts_renamed', '-r', 'chatter:=/ts_talk', '-p', 'speed:=2.5']);
+const node = new crom.Component('ts_original');
+const input = node.connectIn('chatter', 'std_msgs/msg/String');
+const out = node.connectOut('chatter', 'std_msgs/msg/String');
+const speed = node.param('speed', 1.0);
+console.log(JSON.stringify([node.name, input.topic, out.topic, speed.given, speed.get(), node.paramGiven('speed'), node.paramGiven('other')]));
+node.close();
+`;
+  const done = spawnSync(process.execPath, ['-e', code], { env: process.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(JSON.parse(done.stdout.trim()), ['ts_renamed', '/ts_talk', '/ts_talk', true, 2.5, true, false]);
 });

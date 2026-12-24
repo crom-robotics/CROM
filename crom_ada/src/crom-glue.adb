@@ -13,6 +13,8 @@
 --  limitations under the License.
 
 
+with System.Address_To_Access_Conversions;
+
 package body Crom.Glue is
 
    use type System.Address;
@@ -90,5 +92,106 @@ package body Crom.Glue is
       Crom.CDR.Open (R, Data, Natural (Len));
       Decode (M, R);
    end Decoded;
+
+   procedure Keep (Code : in out Callback_Code'Class; Error : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      if not Code.Failed then
+         Code.Failed := True;
+         Ada.Exceptions.Save_Occurrence (Code.Failure, Error);
+      end if;
+   end Keep;
+
+   procedure Reraise (Code : Callback_Code'Class) is
+   begin
+      if Code.Failed then
+         Ada.Exceptions.Reraise_Occurrence (Code.Failure);
+      end if;
+   end Reraise;
+
+   package Answer_Codes is new System.Address_To_Access_Conversions (Answer_Code'Class);
+   package Decide_Codes is new System.Address_To_Access_Conversions (Decide_Code'Class);
+
+   type Answer_Access is access function
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+      return Interfaces.C.int
+     with Convention => C;
+
+   type Decide_Access is access function
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Take : access Interfaces.C.C_bool)
+      return Interfaces.C.int
+     with Convention => C;
+
+   function Server_Serve
+     (Server : System.Address; Answer : Answer_Access; User : System.Address; Served : System.Address;
+      Error  : System.Address) return Interfaces.C.int
+     with Import, Convention => C, External_Name => "crom_server_serve";
+
+   function Action_Server_Accept
+     (Server : System.Address; Decide : Decide_Access; User : System.Address; Taken : access Interfaces.C.C_bool;
+      Error  : System.Address) return Interfaces.C.int
+     with Import, Convention => C, External_Name => "crom_action_server_accept";
+
+   function On_Answer_C
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+      return Interfaces.C.int
+     with Convention => C;
+
+   --  No exception crosses into C: one the code let out is a failure.
+   function On_Answer_C
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+      return Interfaces.C.int
+   is
+      Code : constant Answer_Codes.Object_Pointer := Answer_Codes.To_Pointer (User);
+   begin
+      return Code.Answer (Data, Len, Reply);
+   exception
+      when Error : others =>
+         Keep (Code.all, Error);
+         return Status_Failed;
+   end On_Answer_C;
+
+   function On_Decide_C
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Take : access Interfaces.C.C_bool)
+      return Interfaces.C.int
+     with Convention => C;
+
+   function On_Decide_C
+     (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Take : access Interfaces.C.C_bool)
+      return Interfaces.C.int
+   is
+      Code   : constant Decide_Codes.Object_Pointer := Decide_Codes.To_Pointer (User);
+      Wanted : Boolean := False;
+      Status : Interfaces.C.int;
+   begin
+      Status := Code.Decide (Data, Len, Wanted);
+      Take.all := Interfaces.C.C_bool (Wanted);
+      return Status;
+   exception
+      when Error : others =>
+         Keep (Code.all, Error);
+         return Status_Failed;
+   end On_Decide_C;
+
+   procedure Serve (Server : System.Address; Code : in out Answer_Code'Class) is
+      Status : constant Interfaces.C.int :=
+        Server_Serve (Server, On_Answer_C'Access, Code'Address, System.Null_Address, System.Null_Address);
+   begin
+      Reraise (Code);
+      Check (Integer (Status));
+   end Serve;
+
+   function Accept_Goal (Server : System.Address; Code : access Decide_Code'Class) return Boolean is
+      Taken  : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
+      Status : Interfaces.C.int;
+   begin
+      if Code = null then
+         Status := Action_Server_Accept (Server, null, System.Null_Address, Taken'Access, System.Null_Address);
+      else
+         Status := Action_Server_Accept (Server, On_Decide_C'Access, Code.all'Address, Taken'Access, System.Null_Address);
+         Reraise (Code.all);
+      end if;
+      Check (Integer (Status));
+      return Boolean (Taken);
+   end Accept_Goal;
 
 end Crom.Glue;

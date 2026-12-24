@@ -51,6 +51,15 @@ impl TestDomain {
         TestDomain { dir, id: 100 + (std::process::id() + n) % 100 }
     }
 
+    /// Its directory, made private, and its number, kept when it goes: for whoever removes
+    /// the directory (the bindings' tests, D-163).
+    pub fn keep(self) -> (PathBuf, u32) {
+        let _ = self.domain();
+        let kept = (self.dir.clone(), self.id);
+        std::mem::forget(self);
+        kept
+    }
+
     /// The domain, made private (its directory exists).
     pub fn domain(&self) -> Domain {
         let domain = Domain::with_dir(self.id, &self.dir).expect("a domain in /dev/shm");
@@ -94,6 +103,14 @@ pub struct FakeDaemon {
 }
 
 impl FakeDaemon {
+    /// Holds the lock of the daemon of `domain`, or says why it cannot (a daemon holds it).
+    pub fn try_of(domain: &Domain) -> Result<FakeDaemon, crate::Error> {
+        let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock())
+            .map_err(crate::Error::Io)?
+            .ok_or_else(|| crate::Error::Argument("a daemon holds the lock of this domain".into()))?;
+        Ok(FakeDaemon { _lock: lock })
+    }
+
     /// Holds the lock of the daemon of `domain`; panics if a daemon holds it already.
     pub fn of(domain: &Domain) -> FakeDaemon {
         let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock())

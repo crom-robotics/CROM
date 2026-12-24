@@ -320,7 +320,8 @@ def test_a_message_that_cannot_be_decoded_is_reported_once(domain):
     assert not reader.updated(), 'it counts as taken'
     assert reader.get().data is True, 'the value read before is still there'
     # In a drain, the good ones are delivered and the bad one is reported at the end.
-    _lib.check(_lib.lib.crom_out_set(raw._get(), garbage[:3], 3, ctypes.byref(ctypes.c_uint64())))
+    # A header and nothing more: CDR for the core, no Bool to decode.
+    _lib.check(_lib.lib.crom_out_set(raw._get(), garbage[:4], 4, ctypes.byref(ctypes.c_uint64())))
     good.set(Bool(data=False))
     seen = []
     assert status_of(reader.drain, lambda message, _info: seen.append(message.data)) == crom.Status.MESSAGE
@@ -3541,3 +3542,303 @@ def test_the_process_starts_where_it_says(monkeypatch):
         crom.start_in('active')
     assert status_of(crom.start_in, 'finalized') == crom.Status.ARGUMENT
     assert status_of(crom.start_in, 'asleep') == crom.Status.ARGUMENT
+
+
+# D-163: what the binding did by itself is the core's now.
+def test_a_generic_output_refuses_what_is_not_cdr_in_the_core(domain):
+    component = domain.component('bridge')
+    raw_out = component.connect_out_generic('/raw163', 'std_msgs/msg/String')
+    typed_in = component.connect_in(String, '/raw163')
+    for bad in (b'', b'\x00', b'\x00\x01\x00', b'\x00\x00\x00\x00abc', b'\x01\x00\x00\x00abc', bytearray(b'xy')):
+        with pytest.raises(crom.Error) as caught:
+            raw_out.set(bad)
+        assert caught.value.status == crom.Status.ARGUMENT and '/raw163' in str(caught.value), bad
+    assert not typed_in.updated(), 'nothing refused is published'
+    assert raw_out.set(bytearray(String(data='ok').encode())) == 1
+    assert typed_in.get().data == 'ok'
+
+
+def test_serve_answers_what_it_can_and_raises_the_first_failure_at_the_end(domain, monkeypatch):
+    node = domain.component('node')
+    server = node.serve(AddTwoInts, '/add163')
+    client = node.client(AddTwoInts, '/add163')
+
+    def answers(count):
+        got, deadline = {}, time.monotonic() + 10
+        while len(got) < count and time.monotonic() < deadline:
+            client.wait(1.0)
+            while (taken := client.take()) is not None:
+                got[taken[0]] = taken[1].sum
+        return got
+
+    def answer(request):
+        if request.a == 2:
+            raise ValueError('two')
+        if request.a == 3:
+            return 'not a response'
+        if request.a == 5:
+            raise KeyboardInterrupt
+        return add(request)
+
+    # Nothing asked: nothing answered.
+    assert server.serve(answer) == 0
+    numbers = [client.call(AddTwoInts.Request(a=a, b=10)) for a in (1, 2, 3, 4)]
+    assert server.wait(5)
+    with pytest.raises(ValueError, match='two'):
+        server.serve(answer)
+    assert answers(2) == {numbers[0]: 11, numbers[3]: 14}, 'the others are still answered'
+    assert not server.wait(0), 'the failed ones are taken, not answered'
+    # A response of another type is a failure of the code, said as itself.
+    client.call(AddTwoInts.Request(a=3, b=0))
+    assert server.wait(5)
+    assert status_of(server.serve, answer) == crom.Status.MESSAGE
+    # Not even Ctrl-C crosses the library: raised at the end, the others answered.
+    numbers = [client.call(AddTwoInts.Request(a=a, b=1)) for a in (5, 6)]
+    assert server.wait(5)
+    with pytest.raises(KeyboardInterrupt):
+        server.serve(answer)
+    assert answers(1) == {numbers[1]: 7}
+    # A request that cannot be read is not answered, and said by the core.
+    real = crom._decode
+
+    def unreadable(cls, data, *rest):
+        value = real(cls, data, *rest)
+        if cls is AddTwoInts.Request and value.a == 13:
+            raise crom.Error(crom.Status.MESSAGE, 'garbled')
+        return value
+
+    monkeypatch.setattr(crom, '_decode', unreadable)
+    numbers = [client.call(AddTwoInts.Request(a=a, b=1)) for a in (13, 7)]
+    assert server.wait(5)
+    with pytest.raises(crom.Error) as caught:
+        server.serve(add)
+    assert caught.value.status == crom.Status.MESSAGE and 'could not be read' in str(caught.value)
+    assert answers(1) == {numbers[1]: 8}
+    monkeypatch.undo()
+    # The answer cannot use or close its own server while the core serves.
+    client.call(AddTwoInts.Request(a=1, b=1))
+    assert server.wait(5)
+    assert status_of(server.serve, lambda request: server.take()) == crom.Status.WOULD_BLOCK
+    client.call(AddTwoInts.Request(a=1, b=1))
+    assert server.wait(5)
+    assert status_of(server.serve, lambda request: server.close()) == crom.Status.WOULD_BLOCK
+    # Still whole afterwards.
+    number = client.call(AddTwoInts.Request(a=20, b=22))
+    assert server.wait(5) and server.serve(add) == 1
+    assert answers(1) == {number: 42}
+    assert status_of(server.serve, 'answer') == crom.Status.ARGUMENT
+
+
+def test_the_filter_of_a_goal_runs_in_the_core_and_its_failure_is_raised(domain, monkeypatch):
+    node = domain.component('node')
+
+    def accept(goal):
+        if goal.order == 7:
+            raise ValueError('seven')
+        return goal.order >= 0
+
+    server = node.serve_action(Fibonacci, '/fib163', accept=accept, when_busy='queue')
+    clients = [node.action_client(Fibonacci, '/fib163') for _ in range(4)]
+    for client, order in zip(clients, (-1, 7, 2, 3)):
+        client.send(Fibonacci.Goal(order=order))
+    # Refused, refused on a failure, taken: the failure is raised once the goal is known...
+    with pytest.raises(ValueError, match='seven'):
+        server.goal()
+    # ...and the goal taken comes with the next call, as new.
+    goal = server.goal()
+    assert goal == Fibonacci.Goal(order=2) and server.started
+    assert server.goal() == goal and not server.started
+    assert status_of(clients[0].result) == crom.Status.UNANSWERED
+    assert status_of(clients[1].result) == crom.Status.UNANSWERED
+    server.succeed(Fibonacci.Result(sequence=[0, 1, 1, 2]))
+    assert server.goal() == Fibonacci.Goal(order=3) and server.started
+    server.succeed(Fibonacci.Result())
+    # A goal that cannot be read is refused, and said by the core.
+    real = crom._decode
+
+    def unreadable(cls, data, *rest):
+        value = real(cls, data, *rest)
+        if cls is Fibonacci.Goal and value.order == 9:
+            raise crom.Error(crom.Status.MESSAGE, 'garbled')
+        return value
+
+    monkeypatch.setattr(crom, '_decode', unreadable)
+    clients[0].send(Fibonacci.Goal(order=9))
+    with pytest.raises(crom.Error) as caught:
+        server.goal()
+    assert caught.value.status == crom.Status.MESSAGE and 'could not be read' in str(caught.value)
+    assert server.goal() is None and not server.started
+    monkeypatch.undo()
+    # The filter cannot use its own server meanwhile.
+    reentrant = node.serve_action(Fibonacci, '/fib163b', accept=lambda g: reentrant.goal())
+    other = node.action_client(Fibonacci, '/fib163b')
+    other.send(Fibonacci.Goal(order=1))
+    assert status_of(reentrant.goal) == crom.Status.WOULD_BLOCK
+    assert reentrant.goal() is None
+    # Without a filter the first goal is taken without being read by the binding.
+    plain = node.serve_action(Fibonacci, '/fib163c')
+    asker = node.action_client(Fibonacci, '/fib163c')
+    asker.send(Fibonacci.Goal(order=-5))
+    assert plain.goal() == Fibonacci.Goal(order=-5) and plain.started
+
+
+def test_an_action_client_waits_for_news_in_one_call_of_the_core(domain):
+    node = domain.component('node')
+    client = node.action_client(Fibonacci, '/fib163w')
+    # Nothing followed: nothing happens, and it waits its time.
+    assert client.wait(0) is False
+    start = time.monotonic()
+    assert client.wait(0.25) is False
+    assert 0.2 <= time.monotonic() - start < 2.0
+    for bad in (-1, '1', None, float('nan'), True):
+        assert status_of(client.wait, bad) == crom.Status.ARGUMENT, bad
+    stop = threading.Event()
+
+    def work():
+        with domain.component('server') as other:
+            server = other.serve_action(Fibonacci, '/fib163w')
+            sequence = []
+            while not stop.is_set():
+                fibonacci_step(server, sequence)
+                time.sleep(0.02)
+            server.close()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not client.server_ready() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        client.send(Fibonacci.Goal(order=3))
+        news, outcome = 0, None
+        while outcome is None and time.monotonic() < deadline:
+            assert client.wait(5), 'woken by what the server says'
+            news += client.feedback() is not None
+            outcome = client.result()
+        assert outcome == crom.Outcome('succeeded', Fibonacci.Result(sequence=[0, 1, 1, 2, 3]))
+        assert news >= 1
+    finally:
+        stop.set()
+        worker.join()
+
+
+def test_waits_are_one_call_of_the_core(domain):
+    import os
+    import signal
+    node = domain.component('node')
+    reader = node.connect_in(String, '/w163')
+    generic = node.connect_in_generic('/w163', 'std_msgs/msg/String')
+    server = node.serve(AddTwoInts, '/w163')
+    client = node.client(AddTwoInts, '/w163')
+    # Longer than the slices of before, and on time.
+    for wait in (reader.wait, generic.wait, server.wait, client.wait):
+        start = time.monotonic()
+        assert wait(0.25) is False
+        assert 0.2 <= time.monotonic() - start < 2.0, wait
+        assert wait(0) is False
+        for bad in (-1, '1', None, float('nan'), True):
+            assert status_of(wait, bad) == crom.Status.ARGUMENT, (wait, bad)
+    # Ctrl-C during a wait is raised as Python would, and the interpreter has its handlers.
+    before = signal.getsignal(signal.SIGINT)
+    for wait in (reader.wait, server.wait, client.wait):
+        threading.Timer(0.1, os.kill, (os.getpid(), signal.SIGINT)).start()
+        start = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            wait(1.0)
+        assert time.monotonic() - start < 3.0
+        assert signal.getsignal(signal.SIGINT) is before
+        assert crom.why() is None
+    # A stop the program asks for is no Ctrl-C: it stays, for crom.ok() to say.
+    threading.Timer(0.1, crom.shutdown, ('enough',)).start()
+    try:
+        assert reader.wait(0.5) is False
+        assert crom.why() == crom.Why('requested', 0, 'enough')
+    finally:
+        crom.clear_shutdown()
+    # Woken by what comes.
+    out = node.connect_out(String, '/w163')
+    threading.Timer(0.1, out.set, (String(data='now'),)).start()
+    start = time.monotonic()
+    assert reader.wait(20) and time.monotonic() - start < 5
+
+
+def test_rates_and_clockless_activities_are_the_cores(domain):
+    node = domain.component('node')
+    scan = node.connect_in(String, '/s163')
+    clockless = node.activity('listen', lambda cycle: None, on_new_data=[scan], at_most=50.0)
+    schedule = clockless._alive[1]
+    assert schedule.period_ns == 0, 'no period of the binding: the core looks at its own pace'
+    assert schedule.run_flags & crom._lib.RUN_WITHOUT_CLOCK
+    assert schedule.at_most_ns == 20_000_000
+    clocked = node.activity('tick', lambda cycle: None, hz=10.0, on_new_data=[scan])
+    assert clocked._alive[1].period_ns == 100_000_000
+    assert not clocked._alive[1].run_flags & crom._lib.RUN_WITHOUT_CLOCK
+    for bad in (0, -1.0, float('nan'), float('inf'), 1e12, True, '5'):
+        assert status_of(node.activity, 'bad', lambda cycle: None, on_new_data=[scan], at_most=bad) == \
+            crom.Status.ARGUMENT, bad
+        assert status_of(crom.Sequence().add, node, lambda cycle: None, period=1.0, at_most=bad) == \
+            crom.Status.ARGUMENT, bad
+    # A clockless activity with a deadline still holds together.
+    node.activity('late', lambda cycle: None, on_new_data=[scan], deadline=0.5)
+
+
+def test_has_new_by_name_asks_the_core(domain):
+    sequence = crom.Sequence()
+    data = sequence.trigger_on('data', ['/n163'])
+    assert data.has_new('/n163') is False and data.has_new(0) is False, 'nothing before it runs'
+    listener, writer = domain.component('listener'), domain.component('writer')
+    told = []
+
+    def listen(cycle):
+        if data.fired():
+            told.append((data.has_new('/n163'), data.has_new('/other'), data.has_new(''),
+                         data.has_new(True), data.has_new(1.5), data.has_new(-1)))
+
+    sequence.add(listener, listen, period=3600.0, on=[data], at_most=100.0)
+    thread, _out = _publish_later(writer, '/n163', 0.1)
+    sequence.run(period=0.15, max_cycles=3, handle_signals=False)
+    thread.join()
+    assert told == [(True, False, False, False, False, False)], told
+
+
+def test_a_class_offers_the_lifecycle_services_by_where_it_starts(domain):
+    unconfigured = _Governed(domain, 'unconfigured163')
+    unconfigured.start_in('unconfigured')
+    running = threading.Thread(
+        target=lambda: unconfigured.run(period=0.001, max_cycles=1, handle_signals=False))
+    running.start()
+    deadline = time.monotonic() + 5
+    while not _offers_lifecycle(domain, '/unconfigured163') and time.monotonic() < deadline:
+        time.sleep(0.001)
+    try:
+        assert _offers_lifecycle(domain, '/unconfigured163')
+    finally:
+        crom.shutdown()
+        running.join(10)
+        crom.clear_shutdown()
+    # Said by hand, it is what is said.
+    told = _Governed(domain, 'told163', stop_at=2)
+    told.run(period=0.001, handle_signals=False, lifecycle_services=False)
+    assert told.told == ['configure', 'activate']
+
+
+def test_the_testing_kit_takes_its_domain_and_daemon_from_the_core():
+    import stat
+    from crom import testing
+    with testing.Domain() as a, testing.Domain(number=42) as b:
+        assert str(a.dir).startswith('/dev/shm/crom-test-') and a.dir != b.dir
+        assert stat.S_IMODE(a.dir.stat().st_mode) == 0o700
+        assert 100 <= a.number < 200 and b.number == 42
+        assert a.env['ROS_DOMAIN_ID'] == str(a.number) and b.env['ROS_DOMAIN_ID'] == '42'
+        daemon = testing.FakeDaemon(a)
+        with daemon:
+            assert (a.dir / '.cromd.lock').exists()
+            # One daemon of a domain: a second one is refused.
+            with pytest.raises(crom.Error):
+                with testing.FakeDaemon(a):
+                    pass
+        # Let go: it can be taken again.
+        with testing.FakeDaemon(a):
+            pass
+        left = a.dir
+    assert not left.exists()

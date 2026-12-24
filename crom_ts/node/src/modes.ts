@@ -16,7 +16,7 @@
 // also in a step; how it went, looked at in later steps or waited for away from Node.
 
 import { CromError, Status } from '@crom/types';
-import { check, decodeList, koffi, lib, taken, text, toldError } from './lib.ts';
+import { check, decodeList, koffi, lib, taken, text, toldError, waitNs } from './lib.ts';
 
 const CStatus = koffi.struct('crom_mode_status_t', {
   size: 'size_t',
@@ -141,11 +141,10 @@ export class ModeRequest {
   /** Waits at most `timeout` seconds for how it ended, away from the thread of Node; a
    * CromError with Status.Mode if no answer came in time. Not for a step. */
   wait(timeout = 10): Promise<ModeOutcome> {
-    if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
-      return Promise.reject(new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`));
-    }
     let handle: unknown;
+    let ns: bigint;
     try {
+      ns = waitNs(timeout, 'timeout');
       handle = this.free();
     } catch (e) {
       return Promise.reject(e);
@@ -157,7 +156,7 @@ export class ModeRequest {
       const why: unknown[] = [null];
       const how = [0];
       const said: unknown[] = [null];
-      requestWait.async(handle, BigInt(Math.round(timeout * 1e9)), phase, now, why, how, said, (error: unknown, code: number) => {
+      requestWait.async(handle, ns, phase, now, why, how, said, (error: unknown, code: number) => {
         this.waiting = false;
         if (error) return reject(error);
         if (code !== Status.Ok) return reject(toldError(code, said[0]));

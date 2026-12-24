@@ -59,8 +59,11 @@ package Crom.Generic_Topics is
       Opt : Options := Default_Options);
 
    --  Publishes Data, a CDR message of the type with its header; its sequence number.
-   --  Argument_Error if it does not start with a little-endian CDR header.
+   --  Argument_Error (from the core) if it does not start with a little-endian CDR header.
    function Set (O : in out Generic_Output; Data : Ada.Streams.Stream_Element_Array) return Interfaces.Unsigned_64;
+
+   --  How many inputs read it right now (see Crom.Topics.Readers).
+   function Readers (O : Generic_Output) return Natural;
 
    procedure Close (O : in out Generic_Output);
 

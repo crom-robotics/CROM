@@ -12,7 +12,6 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
-with Ada.Unchecked_Deallocation;
 with Crom.Glue;
 with GNAT.Threads;
 with Interfaces.C;
@@ -374,7 +373,6 @@ package body Crom.Activities is
       Check (Status);
       Finalize (T);
       T.Handle := Handle;
-      T.Topics := new Topic_List'(Topics);
    end Create;
 
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Inputs : Input_Set) is
@@ -394,15 +392,13 @@ package body Crom.Activities is
             Interfaces.C.size_t (Inputs.Count), Handle'Access)));
       Finalize (T);
       T.Handle := Handle;
-      T.On_Inputs := True;
-      T.Watched.Set (Inputs.Items, Inputs.Count);
    end Create;
 
    procedure Watch (T : in out Trigger; Inputs : Input_Set) is
       Handles : array (1 .. Natural'Max (Inputs.Count, 1)) of System.Address := (others => System.Null_Address);
    begin
-      if not T.On_Inputs or else T.Handle = System.Null_Address then
-         raise Argument_Error with "only a trigger on inputs watches others";
+      if T.Handle = System.Null_Address then
+         raise Argument_Error with "this trigger was not created";
       end if;
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Inputs.Items (Index).Handle;
@@ -411,17 +407,7 @@ package body Crom.Activities is
         (Crom.C.Trigger_Watch
            (T.Handle, (if Inputs.Count = 0 then System.Null_Address else Handles'Address),
             Interfaces.C.size_t (Inputs.Count))));
-      T.Watched.Set (Inputs.Items, Inputs.Count);
    end Watch;
-
-   protected body Watched_Inputs is
-      procedure Set (Items : Input_List; Count : Natural) is
-      begin
-         List := (Items => Items, Count => Count);
-      end Set;
-
-      function Get return Watched_List is (List);
-   end Watched_Inputs;
 
    function Fired (T : Trigger) return Boolean is
       Result : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
@@ -442,26 +428,13 @@ package body Crom.Activities is
    end Has_New;
 
    function Has_New (T : Trigger; Topic : String) return Boolean is
-      use Ada.Strings.Unbounded;
+      Result : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
    begin
-      if T.Topics /= null then
-         for Index in T.Topics'Range loop
-            if To_String (T.Topics (Index)) = Topic then
-               return Has_New (T, Index - T.Topics'First + 1);
-            end if;
-         end loop;
+      if T.Handle /= System.Null_Address then
+         Check (Integer
+           (Crom.C.Trigger_Has_New_Topic (T.Handle, To_C (Topic, "the topic"), Result'Access)));
       end if;
-      --  Of a trigger on inputs: the topics they read now.
-      declare
-         Now : constant Watched_List := T.Watched.Get;
-      begin
-         for Index in 1 .. Now.Count loop
-            if Interfaces.C.Strings.Value (Crom.C.In_Topic (Now.Items (Index).Handle)) = Topic then
-               return Has_New (T, Index);
-            end if;
-         end loop;
-      end;
-      return False;
+      return Boolean (Result);
    end Has_New;
 
    procedure Raise_It (T : Trigger) is
@@ -473,12 +446,8 @@ package body Crom.Activities is
    end Raise_It;
 
    overriding procedure Finalize (T : in out Trigger) is
-      procedure Free is new Ada.Unchecked_Deallocation (Topic_List, Topic_List_Access);
       Handle : constant System.Address := T.Handle;
    begin
-      Free (T.Topics);
-      T.On_Inputs := False;
-      T.Watched.Set ((others => null), 0);
       T.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
          Crom.C.Trigger_Destroy (Handle);

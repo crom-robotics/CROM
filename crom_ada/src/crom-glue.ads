@@ -15,6 +15,7 @@
 
 --  What every package of this binding needs to talk to the C interface: one place for it.
 
+with Ada.Exceptions;
 with Ada.Streams;
 with Interfaces.C;
 with Interfaces.C.Strings;
@@ -47,5 +48,42 @@ private package Crom.Glue is
       type Message is private;
       with procedure Decode (M : out Message; R : in out Crom.CDR.Reader);
    procedure Decoded (Data : System.Address; Len : Interfaces.C.size_t; M : out Message);
+
+   --  Code the core calls back while it goes through requests or goals (D-163). The C
+   --  callbacks are here, at library level, and reach the code of a generic by dispatching:
+   --  a nested callback would need a trampoline, and an executable stack.
+
+   --  Statuses such code returns: it could not read the bytes, or it failed.
+   Status_Message : constant Interfaces.C.int := 7;
+   Status_Failed  : constant Interfaces.C.int := 10;
+
+   type Callback_Code is abstract tagged limited record
+      Failed  : Boolean := False;
+      Failure : Ada.Exceptions.Exception_Occurrence;
+   end record;
+
+   --  Keeps Error if it is the first; raises the one kept, if any.
+   procedure Keep (Code : in out Callback_Code'Class; Error : Ada.Exceptions.Exception_Occurrence);
+   procedure Reraise (Code : Callback_Code'Class);
+
+   --  Answers a request (crom_server_serve): reads it (Status_Message if it cannot) and sets
+   --  the response with crom_reply_set.
+   type Answer_Code is abstract new Callback_Code with null record;
+   function Answer
+     (Code : in out Answer_Code; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)
+      return Interfaces.C.int is abstract;
+
+   --  crom_server_serve with Code; the first exception of Code raised, then the status checked.
+   procedure Serve (Server : System.Address; Code : in out Answer_Code'Class);
+
+   --  Decides on a goal (crom_action_server_accept): reads it (Status_Message if it cannot).
+   type Decide_Code is abstract new Callback_Code with null record;
+   function Decide
+     (Code : in out Decide_Code; Data : System.Address; Len : Interfaces.C.size_t; Take : out Boolean)
+      return Interfaces.C.int is abstract;
+
+   --  crom_action_server_accept with Code, or without it (null: the first is taken unread):
+   --  whether one was taken.
+   function Accept_Goal (Server : System.Address; Code : access Decide_Code'Class) return Boolean;
 
 end Crom.Glue;

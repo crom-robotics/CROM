@@ -138,8 +138,8 @@ pub mod traces;
 pub mod types;
 
 pub use action::{
-    Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
-    BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy, ACTION_TIMEOUT,
+    Accepted, Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
+    BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, Verdict, WhenBusy, ACTION_TIMEOUT,
 };
 /// A schedule of `hz` cycles per second (D-161): [`Schedule::hz`], said shortly.
 pub fn hz(hz: f64) -> Schedule {
@@ -180,7 +180,7 @@ pub use run::{
     Sequence, SpanGuard, StageSetup, State, Stop, Tick, Transition, DAEMON_LOST_AFTER, DAEMON_LOST_AT_LEAST,
     MAX_MISS_WINDOW, TRANSITION_ERROR, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
-pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket, SERVICE_TIMEOUT};
+pub use service::{Answered, BytesClient, BytesServer, Client, Served, Server, Service, Ticket, SERVICE_TIMEOUT};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
 pub use throttle::Throttle;

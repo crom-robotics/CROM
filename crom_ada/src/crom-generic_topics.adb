@@ -21,8 +21,6 @@ package body Crom.Generic_Topics is
 
    use type System.Address;
    use type Interfaces.C.unsigned_char;
-   use type Ada.Streams.Stream_Element;
-   use type Ada.Streams.Stream_Element_Offset;
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
    function Type_Definition (Type_Name : String) return String is
@@ -118,15 +116,15 @@ package body Crom.Generic_Topics is
    function Set (O : in out Generic_Output; Data : Ada.Streams.Stream_Element_Array) return Interfaces.Unsigned_64 is
       Seq : aliased Interfaces.Unsigned_64 := 0;
    begin
-      if Data'Length < 4 or else Data (Data'First) /= 0 or else Data (Data'First + 1) /= 1 then
-         raise Argument_Error with "not a little-endian CDR message (its header)";
-      end if;
       Check
         (Integer
            (Crom.C.Out_Set
               (Checked (O.Handle, "output"), Data'Address, Interfaces.C.size_t (Data'Length), Seq'Access)));
       return Seq;
    end Set;
+
+   function Readers (O : Generic_Output) return Natural is
+     (Natural (Crom.C.Out_Readers (Checked (O.Handle, "output"))));
 
    procedure Close (O : in out Generic_Output) is
       Handle : constant System.Address := O.Handle;

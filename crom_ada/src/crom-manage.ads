@@ -26,6 +26,7 @@ with Ada.Containers.Vectors;
 with Ada.Finalization;
 with Ada.Strings.Unbounded;
 with Crom.Modes;
+with Crom.Parameters;
 with Interfaces;
 with System;
 
@@ -144,6 +145,11 @@ package Crom.Manage is
 
    --  Takes Node through T, never waiting: A follows it.
    procedure Transition (M : Manager; Node : String; T : Crom.Transition; A : in out Asked'Class);
+
+   --  Gives Node the parameters in Values (by name) in one request, never waiting: judged by
+   --  it as when given any other way. A follows it.
+   procedure Set_Parameters
+     (M : Manager; Node : String; Values : Crom.Parameters.Value_Maps.Map; A : in out Asked'Class);
 
    --  Asks what the function System_View gives, never waiting (D-151): A follows it, and its
    --  outcome has the text in Told. A step asks in one cycle and looks in a later one.

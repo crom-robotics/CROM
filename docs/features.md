@@ -295,7 +295,7 @@ answering them; a client sends a request and takes the answer when it is there. 
 request is served is decided by the schedule of the server, not by its clients. Every
 request is served once, in order, and every client gets its own answers. A server does not
 do what was asked before it started, and an answer is not lost because the server that
-gave it has left. In Rust, C++, Python and C.
+gave it has left. In Rust, C++, Python, Ada, TypeScript and C.
 
 They are meant to be easy to write. A server is one line in its step (`serve`, with what
 answers a request). A client is one call (`ask`): it waits for the server if it is not
@@ -325,8 +325,8 @@ ones it pursues are going, and how they end; it learns in the same step that one
 asked to stop. Several goals are pursued side by side by one loop, at the pace the
 schedule of the component sets, without a thread per goal. A client sends a goal and looks
 later at what happened to it. An action is what it is in ROS 2 (three services and two
-topics, with the same messages), so the two worlds ask each other. In Rust, C++, Python
-and C.
+topics, with the same messages), so the two worlds ask each other. In Rust, C++, Python,
+Ada, TypeScript and C.
 
 The usual server pursues one goal at a time, and for it there is nothing to keep track
 of: its step asks for the goal to work on (`goal()`), and says how it is going
@@ -681,7 +681,8 @@ makes and follows the life cycle of its component. `run` runs every activity of 
 components it is given, until Ctrl-C or until one of them ends, while the calling thread
 drives the life cycles; one activity may ask to run in that thread instead (a graphics
 toolkit). A component that only wants one step at a rate still has `run` with a schedule,
-like a ROS 2 timer. In Rust, C++, Python, Ada and C; not yet in TypeScript.
+like a ROS 2 timer. In Rust, C++, Python, Ada, TypeScript and C (in TypeScript every step
+runs in the thread of Node, handed over by the core; no chains).
 
 Several components can share a process and run one after the other, in an order the
 program gives, in every cycle: a **chain**, an activity with steps of several components in

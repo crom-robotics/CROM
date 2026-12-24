@@ -95,12 +95,22 @@ fn sample(
         false,
     );
     assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
-    available.then(|| (unsafe { std::slice::from_raw_parts(data, len) }.to_vec(), info))
+    // Its payload: the CDR header `set` puts in front is taken away.
+    available.then(|| (payload(unsafe { std::slice::from_raw_parts(data, len) }).to_vec(), info))
 }
 
+// The CDR header every message starts with (D-163: the core refuses bytes without it).
+const HEADER: [u8; 4] = [0, 1, 0, 0];
+
+fn payload(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&HEADER[..]).unwrap_or(bytes)
+}
+
+// Publishes `bytes` as the payload of a CDR message.
 fn set(out: *mut crom_out_t, bytes: &[u8]) -> u64 {
     let mut seq = 0;
-    assert_eq!(unsafe { crom_out_set(out, bytes.as_ptr(), bytes.len(), &mut seq) }, CROM_OK, "{}", last_error());
+    let message = [&HEADER[..], bytes].concat();
+    assert_eq!(unsafe { crom_out_set(out, message.as_ptr(), message.len(), &mut seq) }, CROM_OK, "{}", last_error());
     seq
 }
 
@@ -182,10 +192,14 @@ fn set_take_latest_and_drain() {
     assert_eq!(sample(crom_in_latest, input).unwrap().0, b"one");
     assert_eq!(unsafe { (crom_in_has_writer(input), crom_in_writers(input)) }, (true, 2));
 
-    // An empty message is a message; a null pointer is fine for it.
+    // No bytes are no CDR message (D-163): refused, a null pointer included.
     let mut seq = 0;
-    assert_eq!(unsafe { crom_out_set(out, null(), 0, &mut seq) }, CROM_OK);
-    assert_eq!(seq, 2);
+    assert_eq!(unsafe { crom_out_set(out, null(), 0, &mut seq) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("CDR"), "{}", last_error());
+    assert_eq!(unsafe { crom_out_set(out, b"one".as_ptr(), 3, &mut seq) }, CROM_ERR_ARGUMENT);
+    assert_eq!((seq, sample(crom_in_take, input)), (0, None), "nothing published");
+    // A header alone is a message with an empty payload.
+    assert_eq!(set(out, b""), 2);
     assert_eq!(sample(crom_in_take, input).unwrap().0, b"");
 
     // Two writers publish: drain hands out one each, oldest first, with who wrote it.
@@ -193,7 +207,7 @@ fn set_take_latest_and_drain() {
     set(other, b"from other");
     unsafe extern "C" fn collect(data: *const u8, len: usize, info: *const crom_sample_info_t, user: *mut c_void) {
         let seen = unsafe { &mut *user.cast::<Vec<(Vec<u8>, u64)>>() };
-        seen.push((unsafe { std::slice::from_raw_parts(data, len) }.to_vec(), unsafe { (*info).writer }));
+        seen.push((payload(unsafe { std::slice::from_raw_parts(data, len) }).to_vec(), unsafe { (*info).writer }));
     }
     let mut seen: Vec<(Vec<u8>, u64)> = Vec::new();
     let mut count = 99;
@@ -243,13 +257,18 @@ fn writing_in_place() {
         assert_eq!(capacity, 32);
         if wanted >= 0 {
             unsafe { std::ptr::write_bytes(buffer, 0x5a, (wanted as usize).min(capacity)) };
+            // A CDR message: its header first, where it fits.
+            if wanted >= 4 {
+                unsafe { std::ptr::copy_nonoverlapping(HEADER.as_ptr(), buffer, 4) };
+            }
         }
         wanted
     }
     let mut seq = 0;
     for (wanted, status, published) in [
         (10i64, CROM_OK, true),
-        (0, CROM_OK, true),
+        // Not even a header: no CDR message (D-163).
+        (0, CROM_ERR_MESSAGE, false),
         (32, CROM_OK, true),
         (33, CROM_ERR_TOO_LARGE, false),
         (-1, CROM_ERR_MESSAGE, false),
@@ -264,7 +283,7 @@ fn writing_in_place() {
         if published {
             assert_eq!(seq, before + 1, "{wanted}");
             let (bytes, _) = sample(crom_in_take, input).expect("published");
-            assert_eq!(bytes, vec![0x5a; wanted as usize]);
+            assert_eq!(bytes, vec![0x5a; wanted as usize - 4]);
         } else {
             assert_eq!(seq, before, "a failed call leaves its outputs untouched");
             assert_eq!(sample(crom_in_take, input), None, "nothing was published");
@@ -291,6 +310,7 @@ fn writing_in_place_into_an_elastic_output_grows_it() {
         *calls += 1;
         if *wanted as usize <= capacity {
             unsafe { std::ptr::write_bytes(buffer, 0x6b, *wanted as usize) };
+            unsafe { std::ptr::copy_nonoverlapping(HEADER.as_ptr(), buffer, 4) };
         }
         *wanted
     }
@@ -301,7 +321,7 @@ fn writing_in_place_into_an_elastic_output_grows_it() {
         assert_eq!(got, CROM_OK, "{wanted}: {}", last_error());
         assert_eq!(state.1, calls, "{wanted}: called again only to grow");
         let (bytes, _) = sample(crom_in_take, input).expect("published");
-        assert_eq!(bytes, vec![0x6b; wanted as usize]);
+        assert_eq!(bytes, vec![0x6b; wanted as usize - 4]);
     }
     assert_eq!(seq, 4, "numbered with no gap across the growth");
     assert!(unsafe { crom_out_capacity(out) } >= 5000);
@@ -614,7 +634,8 @@ fn type_clashes_and_full_topics() {
         assert_eq!(crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_ERR_SHM);
         assert!(last_error().contains("reader"), "{}", last_error());
         let mut seq = 9;
-        assert_eq!(crom_out_set(out, [0u8; 17].as_ptr(), 17, &mut seq), CROM_ERR_TOO_LARGE);
+        let big = [&HEADER[..], &[0u8; 13]].concat();
+        assert_eq!(crom_out_set(out, big.as_ptr(), 17, &mut seq), CROM_ERR_TOO_LARGE);
         assert_eq!(seq, 9);
         assert!(last_error().contains("17") && last_error().contains("16"), "{}", last_error());
         crom_in_destroy(first);
@@ -1118,4 +1139,71 @@ fn structs_are_read_and_written_no_further_than_their_size() {
     unsafe { crom_component_destroy(component) };
     // The versions: major.minor, as the header says.
     assert_eq!((crom_abi_major(), crom_abi_minor()), (ABI_MAJOR, ABI_MINOR));
+}
+
+#[test]
+fn the_core_refuses_bytes_that_are_no_cdr_message_for_every_language() {
+    // D-163: a generic output takes a CDR message of its type, header included.
+    let t = TestDir::new();
+    let component = t.component("writer");
+    let out = connect_out(component, "/raw_bytes", None);
+    let mut seq = 0;
+    unsafe {
+        assert_eq!(crom_out_set(out, b"hello".as_ptr(), 5, &mut seq), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("not a little-endian CDR message"), "{}", last_error());
+        assert_eq!(crom_out_set(out, [0u8, 1].as_ptr(), 2, &mut seq), CROM_ERR_ARGUMENT, "shorter than its header");
+        assert_eq!(crom_out_set(out, [1u8, 0, 0, 0].as_ptr(), 4, &mut seq), CROM_ERR_ARGUMENT, "big-endian");
+        let good = [0u8, 1, 0, 0, 1, 0, 0, 0, b'x', 0];
+        assert_eq!(crom_out_set(out, good.as_ptr(), good.len(), &mut seq), CROM_OK, "{}", last_error());
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn at_most_in_hertz_no_period_without_a_clock_and_services_by_start_are_the_cores() {
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
+    unsafe {
+        assert_eq!(crom_schedule_hz(10.0, &mut schedule), CROM_OK);
+        assert_eq!(crom_schedule_at_most_hz(&mut schedule, 50.0), CROM_OK);
+        assert_eq!(schedule.at_most_ns, 20_000_000);
+        assert_eq!(crom_schedule_at_most_hz(&mut schedule, 0.0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_schedule_at_most_hz(&mut schedule, 1e-30), CROM_ERR_ARGUMENT, "past a day");
+        assert_eq!(crom_schedule_at_most_hz(null_mut(), 5.0), CROM_ERR_ARGUMENT);
+        let mut old = crom_schedule_t { size: 64, ..Default::default() };
+        assert_eq!(crom_schedule_at_most_hz(&mut old, 5.0), CROM_ERR_ARGUMENT, "before 1.10");
+        // No period, no clock: valid; no period with a clock: not.
+        schedule.period_ns = 0;
+        assert_ne!(crom_schedule_check(&schedule), CROM_OK);
+        schedule.run_flags = CROM_RUN_WITHOUT_CLOCK | CROM_RUN_ON_NEW_DATA;
+        assert_eq!(crom_schedule_check(&schedule), CROM_OK, "{}", last_error());
+        schedule.lifecycle_services = CROM_LIFECYCLE_SERVICES_BY_START;
+        assert_eq!(crom_schedule_check(&schedule), CROM_OK);
+        schedule.lifecycle_services = 9;
+        assert_eq!(crom_schedule_check(&schedule), CROM_ERR_ARGUMENT);
+    }
+}
+
+#[test]
+fn a_test_domain_and_a_fake_daemon_come_from_the_core() {
+    let (mut dir, mut id) = (null_mut(), 0u32);
+    unsafe {
+        assert_eq!(crom_testing_domain_create(&mut dir, &mut id), CROM_OK);
+        let path = CStr::from_ptr(dir).to_string_lossy().into_owned();
+        crom_string_free(dir);
+        assert!(std::path::Path::new(&path).is_dir(), "{path}");
+        let c_dir = c(&path);
+        let mut daemon = null_mut();
+        assert_eq!(crom_testing_fake_daemon_create(c_dir.as_ptr(), id, &mut daemon), CROM_OK, "{}", last_error());
+        let mut second = null_mut();
+        assert_ne!(crom_testing_fake_daemon_create(c_dir.as_ptr(), id, &mut second), CROM_OK, "held");
+        crom_testing_fake_daemon_destroy(daemon);
+        let mut third = null_mut();
+        assert_eq!(crom_testing_fake_daemon_create(c_dir.as_ptr(), id, &mut third), CROM_OK);
+        crom_testing_fake_daemon_destroy(third);
+        crom_testing_fake_daemon_destroy(null_mut());
+        assert_eq!(crom_testing_domain_create(null_mut(), &mut id), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_testing_fake_daemon_create(null(), id, &mut third), CROM_ERR_ARGUMENT);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
 }
