@@ -458,3 +458,48 @@ fn the_calling_thread_is_asked_for_by_one_at_most() {
     let lone = telling(&viewer, "lone", every(5).in_calling_thread(), 3, &threads);
     assert!(matches!(crom::run(&viewer, vec![lone]), Err(Error::Argument(_))));
 }
+
+#[test]
+fn a_guarded_state_of_a_component_is_shared_by_its_activities_and_by_nobody_else() {
+    let t = TestDomain::new();
+    let (planner, other) = (t.component("planner"), t.component("other"));
+    let map = planner.guarded("map", 0u64).unwrap();
+    // Before a run, any thread may use it: to prepare the state.
+    map.with(|v| *v = 100).unwrap();
+    let steps = Arc::new(AtomicU64::new(0));
+    let mut activities = Vec::new();
+    for name in ["update", "use_it"] {
+        let mut activity = planner.activity(name, every(2)).unwrap();
+        let (map, steps) = (map.clone(), steps.clone());
+        activity
+            .step((), move |ctx, _| {
+                map.with(|v| *v += 1)?;
+                if steps.fetch_add(1, Ordering::SeqCst) + 1 >= 20 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+        activities.push(activity);
+    }
+    crom::run_components(&[&planner], activities, vec![]).unwrap();
+    let total = steps.load(Ordering::SeqCst);
+    assert_eq!(map.with(|v| *v).unwrap(), 100 + total, "every step of both reached it");
+    // An activity of another component of the run is not among its users.
+    let (map2, reached) = (map.clone(), Arc::new(AtomicBool::new(false)));
+    let mut stranger = other.activity("stranger", every(2)).unwrap();
+    let r = reached.clone();
+    stranger
+        .step((), move |_, _| {
+            r.store(true, Ordering::SeqCst);
+            map2.with(|v| *v += 1)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut owner = planner.activity("owner", every(2)).unwrap();
+    let m = map.clone();
+    owner.step((), move |_, _| m.with(|_| ()).map(|_| ())).unwrap();
+    let err = crom::run_components(&[&planner, &other], vec![owner, stranger], vec![]).unwrap_err();
+    assert!(matches!(err, Error::Activity { .. }), "{err}");
+    assert!(reached.load(Ordering::SeqCst));
+}

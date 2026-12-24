@@ -269,6 +269,7 @@ impl<S: Source> ComponentBuilder<S> {
             log: Mutex::new(None),
             run_life: Mutex::new(RunLife { start: crate::State::Active, code: None }),
             kept: Mutex::new(Vec::new()),
+            guarded: Mutex::new(Vec::new()),
         })
     }
 }
@@ -341,6 +342,8 @@ pub struct Component<S = ShareDirs> {
     run_life: Mutex<RunLife>,
     // The activities it keeps until a run takes them (D-161), in the order they were kept.
     kept: Mutex<Vec<KeptActivity>>,
+    // Its guarded states (D-161): a run shares them among its activities and chains.
+    guarded: Mutex<Vec<Box<dyn crate::guarded::Sharing>>>,
 }
 
 /// An activity a component keeps until a run takes it: emptied when it is taken, or when
@@ -460,6 +463,19 @@ impl<S: Source> Component<S> {
         list.retain(|k| k.lock().unwrap_or_else(PoisonError::into_inner).is_some());
         list.push(kept.clone());
         kept
+    }
+
+    // Registers a guarded state of it, for runs to share.
+    pub(crate) fn add_guarded(&self, guarded: Box<dyn crate::guarded::Sharing>) {
+        self.guarded.lock().unwrap_or_else(PoisonError::into_inner).push(guarded);
+    }
+
+    // Shares its guarded states among `users`: what runs of it in this run.
+    pub(crate) fn share_guarded(&self, users: &[&Arc<crate::Owner>]) -> Result<(), Error> {
+        for guarded in self.guarded.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            guarded.share_among(users)?;
+        }
+        Ok(())
     }
 
     // Every activity it keeps, taken out, in the order they were kept.

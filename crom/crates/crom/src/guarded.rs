@@ -378,6 +378,18 @@ impl<T> Guarded<T> {
     }
 }
 
+/// A guarded state of a component, whatever its value, as a run sees it: shared at its start
+/// among the activities and chains of the component (D-161).
+pub(crate) trait Sharing: Send + Sync + std::fmt::Debug {
+    fn share_among(&self, users: &[&Arc<Owner>]) -> Result<(), Error>;
+}
+
+impl<T: Send + std::fmt::Debug> Sharing for Guarded<T> {
+    fn share_among(&self, users: &[&Arc<Owner>]) -> Result<(), Error> {
+        self.share(users)
+    }
+}
+
 // Who shares it, for the description of the program (`--crom-describe`), if it is asked.
 fn described<'a>(name: &str, users: impl Iterator<Item = &'a Arc<Owner>>) {
     if crate::describe::requested() {

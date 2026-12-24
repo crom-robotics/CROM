@@ -356,6 +356,21 @@ impl<S: Source> Component<S> {
         Ok(crate::Trigger::shared(name))
     }
 
+    /// A guarded state of this component (D-98, D-161): large state its activities and the
+    /// steps of chains that are of it share, reached only inside [`crate::Guarded::with`],
+    /// behind a lock with priority inheritance. A run of the component
+    /// ([`run_components`]) shares it among them when it starts: the program lists no
+    /// users. Before and after a run, any thread may use it.
+    pub fn guarded<T: Send + std::fmt::Debug + 'static>(
+        &self,
+        name: &str,
+        value: T,
+    ) -> Result<crate::Guarded<T>, Error> {
+        let guarded = crate::Guarded::new(name, value, &[])?;
+        self.add_guarded(Box::new(guarded.clone()));
+        Ok(guarded)
+    }
+
     /// Keeps `activity`, made of this component and given its step, until a run of the
     /// component ([`run_components`]) takes it with every other activity it keeps, in the
     /// order they were kept (D-161): the run needs no list of them.
@@ -796,6 +811,18 @@ pub fn run_components<S: Source>(
                 }
             }),
         });
+    }
+    // Who shares the guarded states of each component: its activities, and the loops with a
+    // step of it (D-161).
+    for (component, name) in components.iter().zip(&names) {
+        let prefix = format!("{name}:");
+        let mut users: Vec<&Arc<Owner>> =
+            all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
+        users.extend(loops.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
+        if let Err(e) = component.share_guarded(&users) {
+            give_back(taken);
+            return Err(e);
+        }
     }
     let result = drive_all(drivers, names, all, loops);
     give_back(taken);
