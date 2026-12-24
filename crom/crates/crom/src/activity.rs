@@ -408,6 +408,47 @@ pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle
     Cycle::for_component(component, schedule)
 }
 
+// What one thread of a run does: an activity, or a loop (each with the lifetime of what it
+// was given: a loop does not let its own change).
+enum Work<'a, 'l> {
+    // Both move boxed: a cycle is large.
+    Activity(Box<(Arc<Owner>, Cycle, Steps<'a>)>),
+    Loop(Box<Loop<'l>>),
+}
+
+// What it did.
+enum Done {
+    Activity(RunReport),
+    Loop(SequenceReport),
+}
+
+impl Work<'_, '_> {
+    // Runs it in this thread until the run ends; `of` is the domain and the name of the
+    // component that drives the run, under which a loop is traced as a whole.
+    fn run(self, together: &Arc<AtomicBool>, of: Option<(&crom_core::domain::Domain, &str)>) -> Result<Done, Error> {
+        match self {
+            Work::Activity(activity) => {
+                let (owner, mut cycle, mut steps) = *activity;
+                cycle.end_with(together);
+                let _running = Running::enter(&owner);
+                steps(&mut cycle).map(Done::Activity)
+            }
+            Work::Loop(looped) => {
+                let Loop { owner, schedule, stages, triggers } = *looped;
+                let _running = Running::enter(&owner);
+                // The signals are for the thread that drives the run.
+                Sequence::from_loop(stages, triggers)
+                    .run_until(
+                        schedule.handle_signals(false),
+                        Some(together),
+                        Some(&crate::run::Looped { name: &owner.name, of }),
+                    )
+                    .map(Done::Loop)
+            }
+        }
+    }
+}
+
 /// Runs activities and loops with `driver` looking after the life cycle in this thread:
 /// what [`run_all`] does, for the bindings to other languages, which make the driver
 /// themselves ([`driver`]).
@@ -454,37 +495,18 @@ pub fn drive(
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
     std::thread::scope(|threads| {
-        let activity_threads: Vec<_> = ready
+        // One thread per piece of work, activities first and then loops, in the order given.
+        let work = ready
             .into_iter()
-            .map(|(owner, mut cycle, mut steps)| {
-                cycle.end_with(&together);
+            .map(|a| Work::Activity(Box::new(a)))
+            .chain(loops.into_iter().map(|l| Work::Loop(Box::new(l))));
+        let handles: Vec<_> = work
+            .map(|work| {
                 let together = together.clone();
                 threads.spawn(move || {
                     // However it ends, a panic included, the others are told (D-118).
-                    let _together = Together(together);
-                    let _running = Running::enter(&owner);
-                    steps(&mut cycle)
-                })
-            })
-            .collect();
-        let loop_threads: Vec<_> = loops
-            .into_iter()
-            .map(|each| {
-                let Loop { owner, schedule, stages, triggers } = each;
-                let together = together.clone();
-                threads.spawn(move || {
-                    let _running = Running::enter(&owner);
-                    // The signals are for the thread that drives the run.
-                    let result = Sequence::from_loop(stages, triggers).run_until(
-                        schedule.handle_signals(false),
-                        Some(&together),
-                        Some(&crate::run::Looped {
-                            name: &owner.name,
-                            of: run_domain.map(|domain| (domain, run_owner)),
-                        }),
-                    );
-                    drop(Together(together));
-                    result
+                    let _together = Together(together.clone());
+                    work.run(&together, run_domain.map(|domain| (domain, run_owner)))
                 })
             })
             .collect();
@@ -505,18 +527,10 @@ pub fn drive(
         together.store(true, Ordering::SeqCst);
         let mut first = driven.err();
         let mut reports = Reports { activities: Vec::new(), loops: Vec::new() };
-        for handle in activity_threads {
+        for handle in handles {
             match handle.join() {
-                Ok(Ok(report)) => reports.activities.push(report),
-                Ok(Err(e)) => {
-                    first.get_or_insert(e);
-                }
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        }
-        for handle in loop_threads {
-            match handle.join() {
-                Ok(Ok(report)) => reports.loops.push(report),
+                Ok(Ok(Done::Activity(report))) => reports.activities.push(report),
+                Ok(Ok(Done::Loop(report))) => reports.loops.push(report),
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
