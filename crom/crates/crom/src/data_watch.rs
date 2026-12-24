@@ -24,6 +24,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // One watched slot: of which trigger and topic, and its name.
+/// The most shared triggers a sequence sleeps on: more are looked at each time it wakes.
+const MOST_BELLS: usize = 16;
+
 #[derive(Debug)]
 struct Slot {
     trigger: usize,
@@ -55,6 +58,9 @@ pub(crate) struct DataWatch {
     followed: Option<u32>,
     // Slots that could not be watched (no place among their readers): said once each.
     refused: Vec<String>,
+    // The shared triggers its stages listen to (D-161), and how often each had been rung
+    // when it was last looked at.
+    bells: Vec<(Trigger, u32)>,
 }
 
 impl DataWatch {
@@ -66,9 +72,10 @@ impl DataWatch {
         triggers: &[Trigger],
         topics: &[Vec<String>],
         listeners: Vec<(usize, Vec<Trigger>)>,
+        bells: Vec<Trigger>,
     ) -> Result<Option<DataWatch>, crate::Error> {
         let data: Vec<Trigger> = triggers.iter().filter(|t| t.is_data()).cloned().collect();
-        if data.is_empty() {
+        if data.is_empty() && bells.is_empty() {
             return Ok(None);
         }
         let listeners: Vec<(usize, Vec<usize>)> = listeners
@@ -94,6 +101,13 @@ impl DataWatch {
             had,
             followed: None,
             refused: Vec::new(),
+            bells: bells
+                .into_iter()
+                .map(|t| {
+                    let rung = t.rung();
+                    (t, rung)
+                })
+                .collect(),
         }))
     }
 
@@ -206,11 +220,22 @@ impl DataWatch {
         }
     }
 
-    /// Sleeps until new data comes on a watched slot (`true`), the writers of the topics
-    /// change, or `until`. Between cycles: follows the slots first.
+    // Whether a shared trigger was raised since it was last looked at: it is looked at now.
+    fn rang(&mut self) -> bool {
+        let mut rang = false;
+        for (trigger, seen) in &mut self.bells {
+            let now = trigger.rung();
+            rang |= now != *seen;
+            *seen = now;
+        }
+        rang
+    }
+
+    /// Sleeps until new data comes on a watched slot (`true`), a shared trigger is raised,
+    /// the writers of the topics change, or `until`. Between cycles: follows the slots first.
     pub(crate) fn wait(&mut self, until: Instant) -> bool {
         self.follow();
-        if self.watchers.iter().zip(&self.seen).any(|(w, seen)| w.latest() != *seen) {
+        if self.watchers.iter().zip(&self.seen).any(|(w, seen)| w.latest() != *seen) || self.rang() {
             return true;
         }
         let timeout = until.saturating_duration_since(Instant::now());
@@ -218,8 +243,18 @@ impl DataWatch {
             return false;
         }
         let epoch = self.followed.map(|e| (self.dir.epoch(), e));
-        match Watcher::wait_any(&mut self.watchers, &self.seen, epoch, None, timeout) {
-            Ok(woke) => woke,
+        // Nothing reserved on the way (D-131): the bells go on the stack, beyond what it
+        // holds they are looked at when the wait ends.
+        static NONE: crom_shm::Bell = crom_shm::Bell::new();
+        let mut bells = [(&NONE, 0u32); MOST_BELLS];
+        let count = self.bells.len().min(MOST_BELLS);
+        for (slot, (trigger, seen)) in bells.iter_mut().zip(&self.bells) {
+            *slot = (trigger.bell(), *seen);
+        }
+        let woke = Watcher::wait_any(&mut self.watchers, &self.seen, epoch, None, &bells[..count], timeout);
+        let rang = self.rang();
+        match woke {
+            Ok(woke) => woke || rang,
             // Not followed whole: looked at again in a moment, not waited for.
             Err(_) => {
                 std::thread::sleep(timeout.min(Duration::from_millis(1)));

@@ -594,6 +594,13 @@ impl Schedule {
         Schedule { on_new_data: true, clock: false, ..Self::every(DATA_ONLY_LOOK) }
     }
 
+    /// Runs only when a trigger it runs on is raised, with no clock (D-161): each time, or
+    /// at most [`Schedule::at_most`] times per second. For an activity that runs on triggers
+    /// of its component ([`crate::Activity::on`]).
+    pub fn on_triggers() -> Self {
+        Schedule { clock: false, ..Self::every(DATA_ONLY_LOOK) }
+    }
+
     /// Runs only when a server among its own ports is asked, with no clock (D-161): each
     /// request, or at most [`Schedule::at_most`] times per second. With
     /// [`Schedule::on_new_data`] it also runs on the data of its inputs.
@@ -629,6 +636,11 @@ impl Schedule {
         self
     }
 
+    // At most how often it runs for what wakes it besides its clock.
+    pub(crate) fn at_most_gap(&self) -> Option<Duration> {
+        self.at_most
+    }
+
     // The schedule of the whole of a chain of one step made of an activity with this one:
     // the data is its step's, and the signals are the business of the thread that drives.
     pub(crate) fn for_whole_of_one(self) -> Schedule {
@@ -639,7 +651,13 @@ impl Schedule {
     // cycles the step asked for (max_cycles) are counted on the step, not on the whole,
     // whose cycles are also those that look at what is asked while no data comes.
     pub(crate) fn whole_of_one(self) -> Schedule {
-        Schedule { on_new_data: false, on_request: false, at_most: None, max_cycles: None, ..self }
+        // Without a clock, a run held back by at_most is taken in a look of the whole: they
+        // come at least that often, so it waits no longer than at_most says.
+        let period = match (self.clock, self.at_most) {
+            (false, Some(gap)) => self.period.min(gap),
+            _ => self.period,
+        };
+        Schedule { period, on_new_data: false, on_request: false, at_most: None, max_cycles: None, ..self }
     }
 
     // The most steps it runs, if it says so.
@@ -1192,6 +1210,9 @@ pub struct Cycle {
     on_inputs: bool,
     // It also runs as soon as a server among its ports is asked (D-161).
     on_requests: bool,
+    // The shared triggers it listens to (D-161), and how often each had been raised when
+    // it last ran.
+    rang: Vec<(crate::Trigger, u32)>,
     last_data_turn: Option<i64>,
     data: Option<std::sync::Arc<std::sync::Mutex<crate::data_watch::DataWatch>>>,
     by_data: bool,
@@ -1408,6 +1429,7 @@ impl Cycle {
             triggered: false,
             on_inputs: false,
             on_requests: false,
+            rang: Vec::new(),
             last_data_turn: None,
             data: None,
             by_data: false,
@@ -2674,11 +2696,15 @@ impl Cycle {
             return self.due((nominal, time));
         }
         let waited = std::mem::take(&mut self.pending);
-        let asked = waited || self.on.iter().any(crate::Trigger::raised);
+        // A shared trigger (D-161) by how often it was raised since its last run; the others
+        // by what was raised in this cycle.
+        let rung = self.rang.iter().any(|(trigger, seen)| trigger.rung() != *seen);
+        let asked = waited || rung || self.on.iter().any(|t| !t.is_shared() && t.raised());
         // By the clock first: its instants are where they were. Not in a cycle woken by data,
         // nor for one that runs only on data.
         if self.schedule.clock && !self.by_data && self.due((nominal, time)) {
             self.last_turn = Some(nominal);
+            self.took_rings();
             return true;
         }
         if !asked {
@@ -2687,7 +2713,9 @@ impl Cycle {
         // Its last turn was in this same time: when time is reset, the clock comes first. In a
         // cycle woken by data, at_most counts the turns for data only: they come besides
         // those of the clock (D-156).
-        let last = if self.by_data { self.last_data_turn } else { self.last_turn };
+        // Without a clock every run is one for data or a trigger, in whatever cycle it comes.
+        let for_data = self.by_data || !self.schedule.clock;
+        let last = if for_data { self.last_data_turn } else { self.last_turn };
         if let (Some(gap), Some(last)) = (self.least_gap, last) {
             if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
@@ -2700,12 +2728,25 @@ impl Cycle {
         let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
         self.pace = Some((nominal.saturating_add(period), time));
         self.last_turn = Some(nominal);
-        if self.by_data {
+        if for_data {
             self.last_data_turn = Some(nominal);
         }
         self.triggered = true;
         self.mark_trigger(true);
+        self.took_rings();
         true
+    }
+
+    // It runs now: what its shared triggers said until now is taken by this run.
+    fn took_rings(&mut self) {
+        for (trigger, seen) in &mut self.rang {
+            *seen = trigger.rung();
+        }
+    }
+
+    /// The triggers it raises and those it runs on, for what a run checks before it starts.
+    pub(crate) fn triggers(&self) -> (&[crate::Trigger], &[crate::Trigger]) {
+        (&self.raises, &self.on)
     }
 
     // In the trace of the stage: a cycle that runs for a trigger (`triggered`), or a trigger
@@ -3378,6 +3419,11 @@ impl StageSetup {
         self
     }
 
+    // The triggers it raises and those it runs on, for what a run checks before it starts.
+    pub(crate) fn triggers(&self) -> (&[crate::Trigger], &[crate::Trigger]) {
+        (&self.raises, &self.on)
+    }
+
     /// The component also runs in the cycles of the sequence in which a stage before it
     /// raised `trigger`, besides those of its own rate ([`StageSetup::hz`]). A cycle run
     /// for a trigger puts the next one by the clock a whole period away. Several triggers
@@ -3723,7 +3769,20 @@ impl<'a> Sequence<'a> {
                 cycle.least_gap = Some(schedule.period);
             }
         }
-        let data = if triggers.iter().any(crate::Trigger::is_data) {
+        // The shared triggers its stages listen to (D-161): each stage counts their raises, and
+        // the sequence sleeps on them too.
+        let mut bells: Vec<crate::Trigger> = Vec::new();
+        for (_, stage) in &mut stages {
+            let shared: Vec<crate::Trigger> = stage.cycle().on.iter().filter(|t| t.is_shared()).cloned().collect();
+            for trigger in shared {
+                if !bells.iter().any(|b| b.same(&trigger)) {
+                    bells.push(trigger.clone());
+                }
+                let rung = trigger.rung();
+                stage.cycle_mut().rang.push((trigger, rung));
+            }
+        }
+        let data = if triggers.iter().any(crate::Trigger::is_data) || !bells.is_empty() {
             let domain = stages.iter().find_map(|(_, stage)| stage.cycle().domain().cloned());
             let Some(domain) = domain else {
                 return Err(Error::Cycle {
@@ -3745,7 +3804,7 @@ impl<'a> Sequence<'a> {
                     topics.map_err(|e| Error::Cycle { name: trigger.name().to_string(), reason: e.to_string() })?,
                 );
             }
-            crate::data_watch::DataWatch::new(&domain, &triggers, &resolved, listeners)?
+            crate::data_watch::DataWatch::new(&domain, &triggers, &resolved, listeners, bells)?
                 .map(|watch| std::sync::Arc::new(std::sync::Mutex::new(watch)))
         } else {
             None
@@ -3992,7 +4051,10 @@ impl Cycle {
             match self.begin(ports)? {
                 Begin::Step(tick) => {
                     let ctx = Ctx { tick, period, stop: Cell::new(false), trace: self.trace.as_ref() };
+                    // Its triggers can be raised in its step, and only there (D-161).
+                    self.open_triggers(true);
                     let result = step(&ctx, ports);
+                    self.open_triggers(false);
                     let stop = ctx.stop.get();
                     self.end(ports);
                     result?;
@@ -4044,7 +4106,9 @@ fn check_triggers(
     period: Duration,
 ) -> Result<(), Error> {
     let wrong = |name: &str, reason: String| Err(Error::Cycle { name: name.to_string(), reason });
-    let own = |trigger: &crate::Trigger| triggers.iter().any(|t| t.same(trigger));
+    // A shared trigger is of a component, between threads (D-161): raised and listened to
+    // by whoever says so, as a run checks.
+    let own = |trigger: &crate::Trigger| trigger.is_shared() || triggers.iter().any(|t| t.same(trigger));
     let mut raised_so_far: Vec<&crate::Trigger> = Vec::new();
     let mut listened: Vec<&crate::Trigger> = Vec::new();
     for (name, stage) in stages {
@@ -4063,9 +4127,10 @@ fn check_triggers(
                 ),
             );
         }
-        let on_data = cycle.on.iter().any(crate::Trigger::is_data);
+        // At most counts the runs for data or for a shared trigger, besides those of the clock.
+        let on_data = cycle.on.iter().any(|t| t.is_data() || t.is_shared());
         for trigger in &cycle.on {
-            if !trigger.is_data() && !raised_so_far.iter().any(|t| t.same(trigger)) {
+            if !trigger.is_data() && !trigger.is_shared() && !raised_so_far.iter().any(|t| t.same(trigger)) {
                 return wrong(
                     name,
                     format!("it runs on the trigger '{}', which no stage before it raises", trigger.name()),

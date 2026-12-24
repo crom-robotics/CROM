@@ -200,7 +200,14 @@ impl<'a> Activity<'a> {
             return Err(e);
         }
         crate::describe::owns(cycle.described(), &mut ports);
-        self.engine = match schedule.data_wake() {
+        // On data, requests or triggers too: a chain of one step; by its clock only: direct.
+        let wake = match schedule.data_wake() {
+            None if !cycle.triggers().1.is_empty() => {
+                Some(crate::run::Wake { inputs: false, requests: false, at_most: schedule.at_most_gap() })
+            }
+            wake => wake,
+        };
+        self.engine = match wake {
             None => Engine::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step))),
             // On data too: a chain of one step, with the trigger by data of its inputs (D-156).
             Some(wake) => {
@@ -231,6 +238,42 @@ impl<'a> Activity<'a> {
 }
 
 impl Activity<'_> {
+    /// It also runs as soon as `trigger`, a trigger of its component
+    /// ([`Component::trigger`]), is raised by another activity or step, in whatever thread
+    /// (D-161): between the cycles of its clock, at most as often as its schedule's
+    /// `at_most` says. Said before its step is given.
+    pub fn on(&mut self, trigger: &crate::Trigger) -> Result<&mut Self, Error> {
+        self.waiting_cycle(trigger)?.on(trigger);
+        Ok(self)
+    }
+
+    /// Its step may raise `trigger`, a trigger of its component ([`Component::trigger`]):
+    /// the activities and steps that run on it wake (D-161). Said before its step is given.
+    pub fn raises(&mut self, trigger: &crate::Trigger) -> Result<&mut Self, Error> {
+        self.waiting_cycle(trigger)?.raises(trigger);
+        Ok(self)
+    }
+
+    // Its cycle, while it has no step yet, for a shared trigger.
+    fn waiting_cycle(&mut self, trigger: &crate::Trigger) -> Result<&mut Cycle, Error> {
+        if !trigger.is_shared() {
+            return Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: format!(
+                    "the trigger '{}' is of a sequence: an activity uses triggers of its component (Component::trigger)",
+                    trigger.name()
+                ),
+            });
+        }
+        match &mut self.engine {
+            Engine::Waiting(cycle, _) => Ok(cycle),
+            _ => Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: "its triggers are said before its step is given".into(),
+            }),
+        }
+    }
+
     // Made of its cycle, waiting for its step.
     fn waiting(name: &str, cycle: Cycle, schedule: Schedule) -> Self {
         Activity {
@@ -250,6 +293,19 @@ impl Activity<'_> {
 }
 
 impl<S: Source> Component<S> {
+    /// A trigger of this component, between its activities and the steps of chains that
+    /// are of it, each in its own thread (D-161): one raises it in its step
+    /// ([`Activity::raises`], [`StageSetup::raises`]) and the others that run on it
+    /// ([`Activity::on`], [`StageSetup::on`]) wake at once, wherever they wait. A run checks
+    /// that each one is raised by someone and run on by someone. Raising it costs one atomic
+    /// add, and a wake only while a listener sleeps.
+    pub fn trigger(&self, name: &str) -> Result<crate::Trigger, Error> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(Error::Argument(format!("{name:?} is not a name for a trigger: letters, digits and '_'")));
+        }
+        Ok(crate::Trigger::shared(name))
+    }
+
     /// Keeps `activity`, made of this component and given its step, until a run of the
     /// component ([`run_components`]) takes it with every other activity it keeps, in the
     /// order they were kept (D-161): the run needs no list of them.
@@ -712,6 +768,7 @@ fn drive_all(
             "activity {stranger} is not of {whose}: it runs with the component it was made of"
         )));
     }
+    check_shared_triggers(&ready, &loops)?;
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
     impl Drop for Together {
@@ -815,4 +872,40 @@ fn drive_several(whole: &mut Cycle, drivers: &mut [Driver<'_>]) -> Result<(), Er
             Begin::Stop(_) => return Ok(()),
         }
     }
+}
+
+// The shared triggers of a run (D-161): each one run on is raised by an activity or a step
+// of the run, and each one raised is run on by one; said before anything runs.
+fn check_shared_triggers(ready: &[(String, Work<'_, '_>)], loops: &[Loop<'_>]) -> Result<(), Error> {
+    let mut raised: Vec<crate::Trigger> = Vec::new();
+    let mut listened: Vec<crate::Trigger> = Vec::new();
+    let mut take = |(raises, on): (&[crate::Trigger], &[crate::Trigger])| {
+        raised.extend(raises.iter().filter(|t| t.is_shared()).cloned());
+        listened.extend(on.iter().filter(|t| t.is_shared()).cloned());
+    };
+    for (_, work) in ready {
+        match work {
+            Work::Activity(activity) => take(activity.1.triggers()),
+            Work::Chain(one) => take(one.stage.cycle().triggers()),
+            Work::Loop(_) => {}
+        }
+    }
+    for each in loops {
+        for (_, setup, _) in &each.stages {
+            take(setup.triggers());
+        }
+    }
+    if let Some(alone) = listened.iter().find(|t| !raised.iter().any(|r| r.same(t))) {
+        return Err(Error::Cycle {
+            name: alone.name().to_string(),
+            reason: "a trigger run on, which no activity or step of the run raises".into(),
+        });
+    }
+    if let Some(unheard) = raised.iter().find(|t| !listened.iter().any(|l| l.same(t))) {
+        return Err(Error::Cycle {
+            name: unheard.name().to_string(),
+            reason: "a trigger raised, which no activity or step of the run runs on".into(),
+        });
+    }
+    Ok(())
 }

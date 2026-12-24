@@ -1381,7 +1381,7 @@ fn a_stop_ends_a_wait_for_data_that_never_comes() {
     let waiter = std::thread::spawn(move || {
         let reader = Reader::connect(&path, "/s", &HASH).unwrap();
         let started = Instant::now();
-        let got = Reader::wait_any_or(&[&reader], None, Some(&s), Duration::from_secs(60)).unwrap();
+        let got = Reader::wait_any_or(&[&reader], None, Some(&s), &[], Duration::from_secs(60)).unwrap();
         (got, started.elapsed())
     });
     std::thread::sleep(Duration::from_millis(50));
@@ -1390,7 +1390,7 @@ fn a_stop_ends_a_wait_for_data_that_never_comes() {
     assert!(!got, "nothing new: stopped");
     assert!(took < Duration::from_secs(5), "{took:?}");
     // Stopped already: no wait at all; data is still said when there is some.
-    assert!(!Reader::wait_any_or(&[&reader], None, Some(&stop), Duration::from_secs(60)).unwrap());
+    assert!(!Reader::wait_any_or(&[&reader], None, Some(&stop), &[], Duration::from_secs(60)).unwrap());
     drop(reader);
     drop(writer);
 }

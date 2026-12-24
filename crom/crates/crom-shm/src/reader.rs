@@ -427,15 +427,17 @@ impl Reader {
     /// Sleeps in the kernel on every slot at once (Linux 5.16 or newer);
     /// otherwise it polls every millisecond.
     pub fn wait_any<R: AsRef<Reader>>(readers: &[R], epoch: Option<(&Epoch, u32)>, timeout: Duration) -> Result<bool> {
-        Self::wait_any_or(readers, epoch, None, timeout)
+        Self::wait_any_or(readers, epoch, None, &[], timeout)
     }
 
     /// [`Reader::wait_any`] that `stop` also ends (it returns `Ok(false)`): a thread that
-    /// waits for data without end is stopped at once (D-96).
+    /// waits for data without end is stopped at once (D-96). A bell of `bells` rung since
+    /// the count given with it wakes it as data does (`Ok(true)`, D-161).
     pub fn wait_any_or<R: AsRef<Reader>>(
         readers: &[R],
         epoch: Option<(&Epoch, u32)>,
         stop: Option<&crate::topic::Stop>,
+        bells: &[(&crate::topic::Bell, u32)],
         timeout: Duration,
     ) -> Result<bool> {
         // Nothing reserved on the way (the data path, D-131): what the kernel is given lives on
@@ -443,7 +445,8 @@ impl Reader {
         const MAX: usize = futex::WAIT_MANY_MAX;
         static UNUSED: AtomicU32 = AtomicU32::new(0);
         let start = Instant::now();
-        let updated = || readers.iter().any(|r| r.as_ref().updated());
+        let updated =
+            || readers.iter().any(|r| r.as_ref().updated()) || bells.iter().any(|(bell, seen)| bell.rung() != *seen);
         // Which were open when the wait began: one of them closing ends it. Beyond what the
         // kernel takes the wait is polled, and their closing is left to the caller.
         let mut was_open = [false; MAX];
@@ -454,7 +457,7 @@ impl Reader {
         let closed =
             || readers.iter().enumerate().any(|(i, r)| open(i) && r.as_ref().header().closed.load(SeqCst) != 0);
         // More words than the kernel waits on at once: polled, every slot looked at each time.
-        let polled = readers.len() + usize::from(epoch.is_some()) + usize::from(stop.is_some()) > MAX;
+        let polled = readers.len() + usize::from(epoch.is_some()) + usize::from(stop.is_some()) + bells.len() > MAX;
         loop {
             if updated() {
                 return Ok(true);
@@ -469,6 +472,9 @@ impl Reader {
                 if open(i) {
                     r.as_ref().waiting().store(1, SeqCst);
                 }
+            }
+            for (bell, _) in bells {
+                bell.sleeping(true);
             }
             protocol::barrier();
             // What to sleep on: each open slot as it is now, the epoch and the stop as the
@@ -494,6 +500,9 @@ impl Reader {
                 if let Some(stop) = stop {
                     add(stop.futex_word(), 0);
                 }
+                for (bell, seen) in bells {
+                    add(bell.futex_word(), *seen);
+                }
             }
             let slept = if updated() || closed() {
                 Ok(true)
@@ -509,6 +518,9 @@ impl Reader {
                 if open(i) {
                     protocol::finish_wait(r.as_ref().waiting());
                 }
+            }
+            for (bell, _) in bells {
+                bell.sleeping(false);
             }
             if !slept? {
                 std::thread::sleep(remaining.min(POLL_PERIOD));
@@ -697,11 +709,12 @@ impl Watcher {
         seen: &[u64],
         epoch: Option<(&Epoch, u32)>,
         stop: Option<&crate::topic::Stop>,
+        bells: &[(&crate::topic::Bell, u32)],
         timeout: Duration,
     ) -> Result<bool> {
         for (watcher, seq) in watchers.iter_mut().zip(seen) {
             watcher.0.last_seq = *seq;
         }
-        Reader::wait_any_or(watchers, epoch, stop, timeout)
+        Reader::wait_any_or(watchers, epoch, stop, bells, timeout)
     }
 }

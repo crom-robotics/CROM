@@ -53,16 +53,15 @@ fn a_watcher_sees_the_newest_sequence_and_is_not_a_reader() {
     assert!(format!("{watcher:?}").contains("latest: 2"));
     // At once when something is newer than what was seen; not when nothing is.
     let started = Instant::now();
-    assert!(Watcher::wait_any(std::slice::from_mut(&mut watcher), &[1], None, None, PROMPT).unwrap());
-    assert!(
-        !Watcher::wait_any(std::slice::from_mut(&mut watcher), &[2], None, None, Duration::from_millis(20)).unwrap()
-    );
+    assert!(Watcher::wait_any(std::slice::from_mut(&mut watcher), &[1], None, None, &[], PROMPT).unwrap());
+    assert!(!Watcher::wait_any(std::slice::from_mut(&mut watcher), &[2], None, None, &[], Duration::from_millis(20))
+        .unwrap());
     assert!(started.elapsed() < PROMPT);
     drop(other);
     // Its writer closes the slot: said, and a wait ends.
     drop(writer);
     assert!(watcher.closed());
-    assert!(!Watcher::wait_any(std::slice::from_mut(&mut watcher), &[2], None, None, PROMPT).unwrap());
+    assert!(!Watcher::wait_any(std::slice::from_mut(&mut watcher), &[2], None, None, &[], PROMPT).unwrap());
     assert!(Watcher::open(dir.path(), "/nowhere").is_err());
 }
 
@@ -76,7 +75,7 @@ fn the_writer_wakes_a_watcher_that_sleeps_on_several_slots() {
     let seen = [watchers[0].latest(), watchers[1].latest()];
     let sleeper = std::thread::spawn(move || {
         let started = Instant::now();
-        let woke = Watcher::wait_any(&mut watchers, &seen, None, None, Duration::from_secs(60)).unwrap();
+        let woke = Watcher::wait_any(&mut watchers, &seen, None, None, &[], Duration::from_secs(60)).unwrap();
         (woke, started.elapsed())
     });
     // Asleep in the kernel, then woken by the second slot's writer.
@@ -97,4 +96,31 @@ fn a_watcher_takes_a_place_of_the_readers() {
     let _writer = slot(&dir, 1);
     let _watcher = Watcher::open(dir.path(), SLOT).unwrap();
     assert!(Reader::connect(dir.path(), SLOT, &HASH).is_err(), "the only place is the watcher's");
+}
+
+#[test]
+fn a_bell_wakes_who_waits_on_it_and_a_ring_before_the_wait_is_not_lost() {
+    // D-161: a trigger raised in one thread for an activity that waits in another.
+    use crom_shm::{Bell, Reader};
+    let bell = std::sync::Arc::new(Bell::new());
+    let seen = bell.rung();
+    // Rung before the wait: seen at once.
+    bell.ring();
+    assert!(Reader::wait_any_or::<&Reader>(&[], None, None, &[(&bell, seen)], Duration::from_secs(60)).unwrap());
+    // Rung while it sleeps: it wakes.
+    let seen = bell.rung();
+    let ringer = {
+        let bell = bell.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            bell.ring();
+        })
+    };
+    let start = std::time::Instant::now();
+    assert!(Reader::wait_any_or::<&Reader>(&[], None, None, &[(&bell, seen)], Duration::from_secs(60)).unwrap());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    ringer.join().unwrap();
+    // Nobody rings: the wait ends at its timeout, saying nothing came.
+    let seen = bell.rung();
+    assert!(!Reader::wait_any_or::<&Reader>(&[], None, None, &[(&bell, seen)], Duration::from_millis(20)).unwrap());
 }

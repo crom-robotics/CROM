@@ -220,7 +220,7 @@ pub(crate) fn until_slots_change(base: &Path, stop: &Stop) {
     match Epoch::open(base) {
         Ok(epoch) => {
             let seen = epoch.value();
-            let _ = Reader::wait_any_or::<&Reader>(&[], Some((&epoch, seen)), Some(stop), WAIT);
+            let _ = Reader::wait_any_or::<&Reader>(&[], Some((&epoch, seen)), Some(stop), &[], WAIT);
         }
         Err(_) => std::thread::sleep(RETRY),
     }
@@ -472,7 +472,7 @@ fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, sto
         }
         let connected: Vec<&Reader> = readers.iter().flatten().map(SlotReader::reader).collect();
         // Until a reply, a change of the slots, or the stop.
-        let waited = Reader::wait_any_or(&connected, epoch.as_ref().zip(now), Some(stop), WAIT);
+        let waited = Reader::wait_any_or(&connected, epoch.as_ref().zip(now), Some(stop), &[], WAIT);
         drop(connected);
         let came = *waited.as_ref().unwrap_or(&false);
         for reader in readers.iter_mut() {
@@ -552,7 +552,7 @@ fn read_requests(
             continue;
         }
         let connected: Vec<&Reader> = readers.values().map(SlotReader::reader).collect();
-        let waited = Reader::wait_any_or(&connected, None, Some(stop), WAIT);
+        let waited = Reader::wait_any_or(&connected, None, Some(stop), &[], WAIT);
         drop(connected);
         let mut failed = Vec::new();
         for (slot, reader) in readers.iter_mut() {

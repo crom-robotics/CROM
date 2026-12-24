@@ -33,6 +33,10 @@ struct State {
     // Of a trigger by data (D-156): its topics, and which of them are new for the stage that
     // decides or runs now, a bit each.
     data: Option<(Vec<String>, AtomicU64)>,
+    // Of a component, between its activities and chains, each in its thread (D-161): every
+    // raise rings it, and a listener runs when it was rung since its last run.
+    shared: bool,
+    bell: crom_shm::Bell,
 }
 
 /// A trigger of a [`crate::Sequence`] or a [`crate::Loop`], made with their `trigger`.
@@ -53,7 +57,37 @@ impl Trigger {
             raised: AtomicBool::new(false),
             open: AtomicBool::new(false),
             data: None,
+            shared: false,
+            bell: crom_shm::Bell::new(),
         }))
+    }
+
+    // A trigger of a component, between its activities and the chains with a step of it,
+    // each in its own thread (D-161).
+    pub(crate) fn shared(name: &str) -> Self {
+        Trigger(Arc::new(State {
+            name: name.to_string(),
+            raised: AtomicBool::new(false),
+            open: AtomicBool::new(false),
+            data: None,
+            shared: true,
+            bell: crom_shm::Bell::new(),
+        }))
+    }
+
+    /// Whether it is a trigger of a component, between threads (D-161): one made with
+    /// [`crate::Component::trigger`].
+    pub fn is_shared(&self) -> bool {
+        self.0.shared
+    }
+
+    // How many times a shared trigger was raised (wrapping), and the bell that says it.
+    pub(crate) fn rung(&self) -> u32 {
+        self.0.bell.rung()
+    }
+
+    pub(crate) fn bell(&self) -> &crom_shm::Bell {
+        &self.0.bell
     }
 
     // A trigger the core raises when `topics` (full names, at most MOST_TOPICS) have new data.
@@ -63,6 +97,8 @@ impl Trigger {
             raised: AtomicBool::new(false),
             open: AtomicBool::new(false),
             data: Some((topics, AtomicU64::new(0))),
+            shared: false,
+            bell: crom_shm::Bell::new(),
         }))
     }
 
@@ -111,6 +147,10 @@ impl Trigger {
             });
         }
         self.0.raised.store(true, Ordering::Release);
+        // Between threads: its listeners wake, wherever they wait.
+        if self.0.shared {
+            self.0.bell.ring();
+        }
         Ok(())
     }
 

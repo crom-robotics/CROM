@@ -1865,7 +1865,8 @@ impl Forwarder {
                 continue;
             }
             // Until data comes, its writer closes, or the forwarder is stopped (D-96).
-            let came = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), FORWARD_WAIT).unwrap_or(false);
+            let came =
+                crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), &[], FORWARD_WAIT).unwrap_or(false);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
             let missed_before = r.missed();

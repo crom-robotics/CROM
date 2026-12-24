@@ -1,0 +1,234 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Triggers of a component between its activities and chains, each in its own thread
+//! (D-161): raised in the step of one, they wake the others that run on them at once.
+
+use crom::{Component, Domain, Error, Loop, Schedule, Sequence, Stop};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-shared-triggers-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let domain = Domain::with_dir(7, &self.dir).unwrap();
+        Component::builder(name).domain(domain).interfaces(MemorySource::new()).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).handle_signals(false)
+}
+
+// An activity that raises `trigger` in its steps `raise_at`, says when, and ends the run
+// after its last step.
+fn raiser<'a>(
+    planner: &Component<MemorySource>,
+    trigger: &crom::Trigger,
+    raise_at: &'static [u64],
+    raised: &Arc<Mutex<Vec<Instant>>>,
+) -> crom::Activity<'a> {
+    let mut plan = planner.activity("plan", every(20)).unwrap();
+    plan.raises(trigger).unwrap();
+    let (trigger, raised) = (trigger.clone(), raised.clone());
+    let last = *raise_at.last().unwrap();
+    let steps = AtomicU64::new(0);
+    plan.step((), move |ctx, _| {
+        let n = steps.fetch_add(1, Ordering::SeqCst) + 1;
+        if raise_at.contains(&n) {
+            raised.lock().unwrap().push(Instant::now());
+            trigger.raise()?;
+        }
+        // Long enough after the last raise for a run held back by at_most to be taken.
+        if n >= last + 15 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    plan
+}
+
+#[test]
+fn an_activity_runs_as_soon_as_another_one_raises_its_trigger() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    let path_ready = planner.trigger("path_ready").unwrap();
+    let raised = Arc::new(Mutex::new(Vec::new()));
+    let plan = raiser(&planner, &path_ready, &[3, 6, 9], &raised);
+    // Its clock is a second: what runs it in between is the trigger.
+    let follow_runs = Arc::new(Mutex::new(Vec::new()));
+    let mut follow = planner.activity("follow", every(1000)).unwrap();
+    follow.on(&path_ready).unwrap();
+    let r = follow_runs.clone();
+    follow
+        .step((), move |_, _| {
+            r.lock().unwrap().push(Instant::now());
+            Ok(())
+        })
+        .unwrap();
+    let reports = crom::run(&planner, vec![plan, follow]).unwrap();
+    let (raised, runs) = (raised.lock().unwrap().clone(), follow_runs.lock().unwrap().clone());
+    assert_eq!(raised.len(), 3, "{reports:?}");
+    for at in &raised {
+        let woke = runs.iter().find(|run| *run >= at).map(|run| *run - *at);
+        assert!(woke.is_some_and(|w| w < Duration::from_millis(20)), "woke {woke:?} after the raise ({runs:?})");
+    }
+    assert_eq!(reports[0].stop, Stop::Step);
+}
+
+#[test]
+fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    let path_ready = planner.trigger("path_ready").unwrap();
+    let raised = Arc::new(Mutex::new(Vec::new()));
+    let plan = raiser(&planner, &path_ready, &[2, 4, 6, 8], &raised);
+    let runs = Arc::new(AtomicU64::new(0));
+    let mut follow = planner.activity("follow", Schedule::on_triggers().handle_signals(false)).unwrap();
+    follow.on(&path_ready).unwrap();
+    let r = runs.clone();
+    follow
+        .step((), move |_, _| {
+            r.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    crom::run(&planner, vec![plan, follow]).unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_step_of_a_loop_raises_a_trigger_an_activity_runs_on() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    let mut sensors = t.component("sensors");
+    sensors.follow(&planner).unwrap();
+    let scan_done = planner.trigger("scan_done").unwrap();
+    let mut rt = Loop::new("rt", every(10));
+    let (trigger, steps) = (scan_done.clone(), Arc::new(AtomicU64::new(0)));
+    let s = steps.clone();
+    rt.add(&sensors, (), move |_, _| {
+        if s.fetch_add(1, Ordering::SeqCst) % 5 == 4 {
+            trigger.raise()?;
+        }
+        Ok(())
+    })
+    .unwrap()
+    .raises(&scan_done);
+    let runs = Arc::new(AtomicU64::new(0));
+    let mut react = planner.activity("react", Schedule::on_triggers().handle_signals(false)).unwrap();
+    react.on(&scan_done).unwrap();
+    let r = runs.clone();
+    react
+        .step((), move |ctx, _| {
+            if r.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let reports = crom::run_components(&[&planner, &sensors], vec![react], vec![rt]).unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 3, "{reports:?}");
+    assert!(steps.load(Ordering::SeqCst) >= 15);
+}
+
+#[test]
+fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    let burst = planner.trigger("burst").unwrap();
+    // Raised in five steps in a row, 20 ms apart; at most 10 runs per second for it.
+    let raised = Arc::new(Mutex::new(Vec::new()));
+    let plan = raiser(&planner, &burst, &[1, 2, 3, 4, 5], &raised);
+    let runs = Arc::new(Mutex::new(Vec::new()));
+    let mut follow = planner.activity("follow", Schedule::on_triggers().handle_signals(false).at_most(10.0)).unwrap();
+    follow.on(&burst).unwrap();
+    let r = runs.clone();
+    follow
+        .step((), move |_, _| {
+            r.lock().unwrap().push(Instant::now());
+            Ok(())
+        })
+        .unwrap();
+    crom::run(&planner, vec![plan, follow]).unwrap();
+    let runs = runs.lock().unwrap().clone();
+    assert!(runs.len() >= 2, "{runs:?}");
+    for pair in runs.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(95), "closer than at_most: {runs:?}");
+    }
+}
+
+#[test]
+fn what_cannot_work_with_triggers_between_threads_is_refused_before_anything_runs() {
+    let t = TestDomain::new();
+    let planner = t.component("planner");
+    assert!(planner.trigger("bad name").is_err());
+    assert!(planner.trigger("").is_err());
+    let lonely = planner.trigger("lonely").unwrap();
+    // Run on, raised by nobody.
+    let mut follow = planner.activity("follow", every(10)).unwrap();
+    follow.on(&lonely).unwrap();
+    follow.step((), |_, _| Ok(())).unwrap();
+    let mut idle = planner.activity("idle", every(10)).unwrap();
+    idle.step((), |ctx, _| {
+        ctx.stop();
+        Ok(())
+    })
+    .unwrap();
+    let err = crom::run(&planner, vec![follow, idle]).unwrap_err();
+    assert!(
+        matches!(err, Error::Cycle { ref name, ref reason } if name == "lonely" && reason.contains("raises")),
+        "{err}"
+    );
+    // Raised, run on by nobody.
+    let unheard = planner.trigger("unheard").unwrap();
+    let mut shout = planner.activity("shout", every(10)).unwrap();
+    shout.raises(&unheard).unwrap();
+    shout.step((), |_, _| Ok(())).unwrap();
+    let err = crom::run(&planner, vec![shout]).unwrap_err();
+    assert!(matches!(err, Error::Cycle { ref name, .. } if name == "unheard"), "{err}");
+    // A trigger of a sequence is not for an activity; triggers are said before the step.
+    let mut sequence = Sequence::new();
+    let of_sequence = sequence.trigger("of_sequence");
+    let mut late = planner.activity("late", every(10)).unwrap();
+    assert!(late.on(&of_sequence).is_err());
+    late.step((), |_, _| Ok(())).unwrap();
+    assert!(late.on(&lonely).is_err());
+    // Raised outside the step of an activity that declared it: an error, and nothing raised.
+    assert!(lonely.raise().is_err());
+}

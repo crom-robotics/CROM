@@ -315,6 +315,51 @@ impl Stop {
     }
 }
 
+/// A word that wakes the threads of this process that wait on it in the waits of CROM, as
+/// often as it is rung: a trigger raised in one thread for an activity that waits in
+/// another (D-161). Ringing costs one atomic add, and a wake only while somebody sleeps.
+#[derive(Debug, Default)]
+pub struct Bell {
+    rung: AtomicU32,
+    sleepers: AtomicU32,
+}
+
+impl Bell {
+    /// Not rung yet.
+    #[must_use]
+    pub const fn new() -> Bell {
+        Bell { rung: AtomicU32::new(0), sleepers: AtomicU32::new(0) }
+    }
+
+    /// Rings it, waking every thread that sleeps on it.
+    pub fn ring(&self) {
+        self.rung.fetch_add(1, SeqCst);
+        // A sleeper announces itself before it looks: it sees this ring, or is woken.
+        if self.sleepers.load(SeqCst) != 0 {
+            futex::wake_all(&self.rung);
+        }
+    }
+
+    /// How many times it was rung (wrapping): what a waiter compares with what it saw.
+    #[must_use]
+    pub fn rung(&self) -> u32 {
+        self.rung.load(SeqCst)
+    }
+
+    pub(crate) fn futex_word(&self) -> &AtomicU32 {
+        &self.rung
+    }
+
+    // A thread is about to sleep on it (`true`), or woke.
+    pub(crate) fn sleeping(&self, sleeping: bool) {
+        if sleeping {
+            self.sleepers.fetch_add(1, SeqCst);
+        } else {
+            self.sleepers.fetch_sub(1, SeqCst);
+        }
+    }
+}
+
 /// The last period a stage of an order finished, for the next stage of the same process
 /// to start at once (D-49 (2), relay): one write and one wake per period.
 #[derive(Debug, Default)]
