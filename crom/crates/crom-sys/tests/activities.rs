@@ -1591,3 +1591,31 @@ fn the_code_given_to_a_run_with_no_lists_refuses_and_is_asked_again() {
         crom_component_destroy(component);
     }
 }
+
+unsafe extern "C" fn rate_of_100(_user: *mut c_void) -> f64 {
+    100.0
+}
+
+#[test]
+fn an_activity_asks_its_rate_and_its_most_from_c() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    book.stop_after.store(3, Ordering::SeqCst);
+    // Its rate asked when its component becomes active; its schedule, the most often.
+    let mut given = stage(&book, &[]);
+    given.rate = Some(rate_of_100);
+    let a = activity(component, "asked", 1, &given);
+    let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(book.steps.load(Ordering::SeqCst), 3);
+    // The most often it runs for what wakes it, asked the same way.
+    let mut most = stage(&Book::default(), &[]);
+    most.at_most_rate = Some(rate_of_100);
+    let b = activity(component, "most", 1, &most);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}

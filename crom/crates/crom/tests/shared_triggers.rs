@@ -269,4 +269,9 @@ fn a_chain_is_not_woken_by_data_or_requests_of_its_own_schedule() {
     chain.add(&c, (), |_, _| Ok(())).unwrap();
     let err = chain.run_alone().unwrap_err();
     assert!(err.to_string().contains("on the steps of a chain"), "{err}");
+    // Nor by requests.
+    let mut chain = Chain::new("odd", every(10).on_request());
+    chain.add(&c, (), |_, _| Ok(())).unwrap();
+    let err = chain.run_alone().unwrap_err();
+    assert!(err.to_string().contains("on the steps of a chain"), "{err}");
 }

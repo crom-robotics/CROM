@@ -227,11 +227,11 @@ fn parse_body(package: &str, full: &str, text: &str, first_line: usize) -> Resul
             if spec.constants.iter().any(|c| c.name == name) {
                 return Err(err(format!("duplicate constant '{name}'")));
             }
-            let ty = parse_type(package, type_str).map_err(&err)?;
+            let ty = parse_type(package, type_str).map_err(err)?;
             if ty.arity != Arity::Single || matches!(ty.base, BaseType::Nested(_)) {
                 return Err(err(format!("constant '{name}' must be a primitive or a string")));
             }
-            let value = parse_const_value(&ty.base, value).map_err(&err)?;
+            let value = parse_const_value(&ty.base, value).map_err(err)?;
             spec.constants.push(Constant { name: name.to_string(), ty: ty.base, value });
         } else {
             let (name, default) = match split_first_token(rest) {
@@ -244,7 +244,7 @@ fn parse_body(package: &str, full: &str, text: &str, first_line: usize) -> Resul
             if spec.fields.iter().any(|f| f.name == name) {
                 return Err(err(format!("duplicate field '{name}'")));
             }
-            let ty = parse_type(package, type_str).map_err(&err)?;
+            let ty = parse_type(package, type_str).map_err(err)?;
             if !default.is_empty() && matches!(ty.base, BaseType::Nested(_)) {
                 return Err(err(format!("field '{name}' of nested type cannot have a default")));
             }
