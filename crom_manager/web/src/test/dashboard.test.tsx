@@ -26,7 +26,7 @@ const T0 = Date.UTC(2026, 11, 24, 10);
 
 function cycleOf(over: Partial<UsageCycle> = {}): UsageCycle {
   return {
-    node: '/lidar', role: 'loop rt', pid: 10, state: 'running', period: 0.1, deadline: 0.1, core: 1, rt_priority: 80,
+    node: '/lidar', role: 'chain rt', pid: 10, state: 'running', period: 0.1, deadline: 0.1, core: 1, rt_priority: 80,
     steps: 10, held: 0, deadline_misses: 0, skipped: 0, lock_waits: 0, allocations: 0, last_step: 2e-5, last_late: 4e-4,
     max_step: 3e-5, max_late: 5e-4, ...over,
   };

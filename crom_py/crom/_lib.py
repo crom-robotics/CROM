@@ -20,7 +20,7 @@ import math
 import os
 
 # The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 0.
-ABI_MAJOR, ABI_MINOR = 1, 10
+ABI_MAJOR, ABI_MINOR = 1, 11
 
 
 class Status(enum.IntEnum):
@@ -225,7 +225,7 @@ FILL_FN = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t, cty
 # One message, encoded: crom_bytes_fn.
 BytesFn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
-# The code of a step of a loop or an activity (D-87): crom_step_fn.
+# The code of a step of a chain or an activity (D-87): crom_step_fn.
 RATE_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
 QUIET_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 DROP_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
@@ -258,7 +258,7 @@ class CStage(Sized):
         ('step', STEP_FN),
         ('transition', TRANSITION_FN),
         ('user', ctypes.c_void_p),
-        # Triggers of its loop (1.2, D-144): those it may raise, those that make it run.
+        # Triggers of its chain (1.2, D-144): those it may raise, those that make it run.
         ('raises', ctypes.POINTER(ctypes.c_void_p)),
         ('raises_count', ctypes.c_size_t),
         ('on', ctypes.POINTER(ctypes.c_void_p)),
@@ -518,13 +518,14 @@ def _declare(lib):
         'crom_throttle_allow': (c.c_bool, [void_p]),
         'crom_throttle_destroy': (None, [void_p]),
         'crom_shutdown_clear': (None, []),
-        'crom_loop_create': (c.c_int, [char_p, c.POINTER(CSchedule), out_ptr]),
-        'crom_loop_add': (c.c_int, [void_p, c.POINTER(CStage)]),
-        'crom_loop_run': (c.c_int, [void_p, c.POINTER(CRunReport), c.POINTER(CRunReport), size_t]),
-        'crom_loop_destroy': (None, [void_p]),
-        'crom_loop_trigger': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_chain_create': (c.c_int, [char_p, c.POINTER(CSchedule), out_ptr]),
+        'crom_chain_add': (c.c_int, [void_p, c.POINTER(CStage)]),
+        'crom_chain_run': (c.c_int, [void_p, c.POINTER(CRunReport), c.POINTER(CRunReport), size_t]),
+        'crom_chain_destroy': (None, [void_p]),
+        'crom_chain_trigger': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_trigger_raise': (c.c_int, [void_p]),
-        'crom_loop_trigger_on': (c.c_int, [void_p, char_p, c.POINTER(char_p), c.c_size_t, out_ptr]),
+        'crom_chain_trigger_on': (c.c_int, [void_p, char_p, c.POINTER(char_p), c.c_size_t, out_ptr]),
+        'crom_chain_trigger_on_ports': (c.c_int, [void_p, char_p, c.POINTER(void_p), c.c_size_t, out_ptr]),
         'crom_trigger_fired': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_trigger_has_new': (c.c_int, [void_p, c.c_size_t, c.POINTER(c.c_bool)]),
         'crom_trigger_destroy': (None, [void_p]),

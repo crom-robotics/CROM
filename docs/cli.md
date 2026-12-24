@@ -155,13 +155,13 @@ what happened so far.
 | `skipped` | scheduled cycles that never started because the previous ones took too long |
 | `step` | how long the last step took, and the longest one |
 | `allocated in steps` | allocations made inside real-time steps, only where the process watches them (`crom::rt::Watching`, `libcrom_watch`); a real-time step must make none |
-| `[loop rt]` | at the end: the cycles are a stage of the loop `rt`, which runs in a thread of CROM next to the other loops and activities of a run |
-| `[drives the life cycle]` | at the end: the cycles of a run of activities and loops that make its transitions, with no step of any of them in progress |
+| `[chain rt]` | at the end: the cycles are a step of the chain `rt`, which runs in a thread of CROM next to the other chains and activities of a run |
+| `[drives the life cycle]` | at the end: the cycles of a run of activities and chains that make its transitions, with no step of any of them in progress |
 
 The component writes these figures in shared memory as it goes, without system calls;
 `crom ps` reads them without the component noticing. `--json` has them under `cycle`, in
 seconds, with `last_late` and `max_late` (how late a cycle started) besides, `role`
-(`loop rt`, `drives the life cycle`, or `null`), and `allocations` (`null` where the process
+(`chain rt`, `drives the life cycle`, or `null`), and `allocations` (`null` where the process
 does not watch them).
 
 ## `crom top`
@@ -705,7 +705,7 @@ the command line of a component: `true`, `3`, `1.5`, `[1, 2.5]`, and anything el
 text. `set` is refused, with the reason the node gives, if the value breaks what the node
 declared (another type, out of its range, a parameter that is read only). `--timeout S`
 (5 by default) is how long to wait for a node that does not answer. A component answers
-between its cycles; one whose cycles are all stages of loops, with no main cycle of its own, is
+between its cycles; one whose cycles are all steps of chains, with no main cycle of its own, is
 answered for by the component that leads its life cycle, never from a real-time loop.
 `describe` without names describes every parameter; with `--json`, every one with its value,
 type, description, read only and range (`ParamDescribeAnswer`), as a tool gets it through a
@@ -957,8 +957,8 @@ it marks inside its steps. `crom trace` reads those rings without the components
 | `record` | follows the system for `--seconds` (5 by default) and writes the trace to a file |
 
 A step is named after its component (`/relay`), a stretch inside it `/relay:work`, and a
-cycle that was held `/relay:held`. A loop of a run is there as a whole too, under the
-component that runs it: `/system:loop.rt` is each cycle of the loop `rt`, from its first
+cycle that was held `/relay:held`. A chain of a run is there as a whole too, under the
+component that runs it: `/system:chain.rt` is each cycle of the chain `rt`, from its first
 stage to its last, next to the steps of its stages. `--seconds S` keeps the last `S` seconds. `--file`
 analyses a trace recorded before, in the format of YAETS (`name start end` per line, in
 nanoseconds), whoever wrote it. `record --format perfetto` writes JSON trace events for

@@ -3334,6 +3334,42 @@ procedure Test_Api is
 
    procedure T45b is new Test (Runs_On_Data);
 
+   --  D-162: the same on an input the listener does not own, through a trigger on inputs.
+   procedure Runs_On_Data_Of_Inputs is
+      Dir      : constant String := New_Domain;
+      A, B     : Crom.Component;
+      Data     : aliased Crom.Activities.Trigger;
+      Out_Port : aliased Strings.Output;
+      In_Port  : aliased Strings.Input;
+      Watched  : Crom.Input_Set;
+      Writer   : aliased Publishes;
+      Listener : aliased Hears;
+      Q        : Crom.Activities.Sequence;
+      Own_A    : Crom.Activities.Port_Set;
+      None     : Crom.Activities.Port_Set;
+      Whole    : Crom.Run_Report;
+      Stages   : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (A, Dir, "a");
+      Create (B, Dir, "b");
+      Strings.Connect (Out_Port, A, "/news");
+      Strings.Connect (In_Port, B, "/news");
+      Q.Create ("on_inputs", Every (0.02, 10));
+      Crom.Watch (Watched, In_Port);
+      Data.Create (Q, "data", Watched);
+      Writer.Out_Port := Out_Port'Unchecked_Access;
+      Listener.Data := Data'Unchecked_Access;
+      Listener.In_Port := In_Port'Unchecked_Access;
+      Crom.Activities.Own (Own_A, Out_Port);
+      Q.Add (A, Own_A, Writer'Access);
+      Q.Add (B, None, Listener'Access, Period => 3600.0, On => (1 => Data'Unchecked_Access), At_Most => 0.001);
+      Q.Run (Whole, Stages);
+      Check (Listener.Fired = 2, "runs for data:" & Natural'Image (Listener.Fired));
+      Check (Listener.Told_Well, "told which input brought data, by place and by its topic");
+   end Runs_On_Data_Of_Inputs;
+
+   procedure T45c is new Test (Runs_On_Data_Of_Inputs);
+
    type Count_List is array (1 .. 4) of Interfaces.Unsigned_64;
 
    --  What each of four cycles of 20 ms sees; the second takes 65 ms.
@@ -3934,6 +3970,7 @@ begin
    T44 ("rates are asked and triggers raised");
    T45 ("triggers that cannot work are refused");
    T45b ("a stage on a trigger by data runs as soon as data comes");
+   T45c ("a stage on a trigger on inputs it does not own runs as soon as data comes");
    T46 ("a step sees what was counted so far");
    T47 ("a family of guarded states is declared");
    T48 ("a view of the system is asked in a step");

@@ -35,7 +35,7 @@ export const PS: PsAnswer = {
   version: 1,
   daemon: true,
   nodes: [
-    node('/controller', { cycle: cycle({ rt_priority: 80, deadline_misses: 3, allocations: 0, role: 'loop rt' }) }),
+    node('/controller', { cycle: cycle({ rt_priority: 80, deadline_misses: 3, allocations: 0, role: 'chain rt' }) }),
     node('/localizer', { cycle: cycle({ state: 'held', cause: 'deactivated: no scan' }) }),
     node('/planner', { alive: false }),
     node('/listener'),

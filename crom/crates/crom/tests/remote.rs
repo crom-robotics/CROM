@@ -683,3 +683,129 @@ fn a_chain_follows_the_topics_of_the_step_whose_input_moved_and_keeps_the_others
     let heard = heard.lock().unwrap();
     assert!(heard.len() >= 3 && heard.iter().all(|m| m.starts_with("moved")), "{heard:?}");
 }
+
+#[test]
+fn a_trigger_on_ports_follows_an_input_the_program_moves_and_never_owns_it() {
+    // D-162: the step reads its input where it keeps it, not as a port of the stage. The
+    // first message on /first wakes it and it moves the input to /moved; from then on data on
+    // /moved wakes it, long before the clock of 5 s would (which bounds the test if not).
+    let t = TestDomain::new();
+    let mut reader = t.component("reader");
+    let mut input = reader.connect_in::<Text>("/first").unwrap();
+    let mut chain = crom::Chain::new("reader", Schedule::every(Duration::from_secs(5)).handle_signals(false));
+    let data = chain.trigger_on_ports("data", &[&input]).unwrap();
+    assert_eq!(data.topics(), ["/first"]);
+    let (heard, follows) = (Arc::new(std::sync::Mutex::new(Vec::new())), data.clone());
+    let h = heard.clone();
+    chain
+        .add(&reader, (), move |ctx, _| {
+            let mut got = Vec::new();
+            input.drain(|message, _| got.push(message.0.clone()))?;
+            if got.iter().any(|m| m == "first") && input.topic() == "/first" {
+                input.remap("/moved")?;
+            }
+            let mut h = h.lock().unwrap();
+            h.extend(got.into_iter().filter(|m| m.starts_with("moved")));
+            if h.len() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("read")
+        .on(&data)
+        .at_most(200.0);
+    let mut writer = t.component("writer");
+    let mut first = writer.connect_out::<Text>("/first").unwrap();
+    let mut moved = writer.connect_out::<Text>("/moved").unwrap();
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        let reader = &reader;
+        let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
+        for n in 0..1000 {
+            if run.is_finished() {
+                break;
+            }
+            // The first message until it is heard and the input moved; then on /moved.
+            if heard.lock().unwrap().is_empty() && follows.topics() == ["/first"] {
+                first.set(&text("first")).unwrap();
+            }
+            moved.set(&text(&format!("moved {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run.join().unwrap().unwrap();
+    });
+    assert!(started.elapsed() < Duration::from_secs(4), "woken by the clock, not by data: {:?}", started.elapsed());
+    assert_eq!(follows.topics(), ["/moved"], "the trigger says the topic its input reads now");
+    assert!(heard.lock().unwrap().len() >= 3);
+}
+
+#[test]
+fn a_trigger_on_ports_follows_a_remap_from_outside_and_says_which_input_has_news() {
+    // Two inputs read by the step where it keeps them; /a is remapped to /moved from outside
+    // (`crom remap`): the trigger watches /moved, and says it of the first input.
+    let t = TestDomain::new();
+    let mut reader = t.component("pair");
+    let mut a = reader.connect_in::<Text>("/a").unwrap();
+    let mut b = reader.connect_in::<Text>("/b").unwrap();
+    let mut chain = crom::Chain::new("pair", Schedule::every(Duration::from_millis(50)).handle_signals(false));
+    let data = chain.trigger_on_ports("data", &[&a, &b]).unwrap();
+    let news = Arc::new(AtomicU32::new(0));
+    let (n, d) = (news.clone(), data.clone());
+    chain
+        .add(&reader, (), move |ctx, _| {
+            let mut moved = 0;
+            a.drain(|message, _| moved += u32::from(message.0.starts_with("moved")))?;
+            b.drain(|_, _| {})?;
+            if moved > 0 && d.has_new(0) && !d.has_new(1) && !d.has_new("/a") {
+                if n.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                    ctx.stop();
+                }
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("read")
+        .on(&data)
+        .at_most(200.0);
+    let mut writer = t.component("writer");
+    let mut moved = writer.connect_out::<Text>("/moved").unwrap();
+    std::thread::scope(|s| {
+        let reader = &reader;
+        let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match remote::remap(&t.domain(), "/pair", &[("/a", "/moved")], None, Duration::from_secs(2)) {
+                Ok(_) => break,
+                Err(e) => assert!(Instant::now() < deadline, "never took the remap: {e}"),
+            }
+        }
+        for n in 0..1000 {
+            if run.is_finished() {
+                break;
+            }
+            moved.set(&text(&format!("moved {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run.join().unwrap().unwrap();
+    });
+    assert!(news.load(Ordering::SeqCst) >= 3);
+    assert_eq!(data.topics(), ["/moved", "/b"]);
+    assert!(!data.has_new("/moved"), "outside a step nothing is new");
+}
+
+#[test]
+fn a_trigger_on_ports_refuses_no_ports_and_one_given_twice() {
+    let t = TestDomain::new();
+    let mut c = t.component("c");
+    let a = c.connect_in::<Text>("/a").unwrap();
+    let mut chain = crom::Chain::new("c", Schedule::hz(10.0).handle_signals(false));
+    let no = chain.trigger_on_ports("none", &[]).unwrap_err().to_string();
+    assert!(no.contains("one port at least"), "{no}");
+    let twice = chain.trigger_on_ports("twice", &[&a, &a]).unwrap_err().to_string();
+    assert!(twice.contains("given twice"), "{twice}");
+    let many: Vec<crom::In<Text>> = (0..65).map(|i| c.connect_in::<Text>(&format!("/many{i}")).unwrap()).collect();
+    let refs: Vec<&dyn crom::InputPort> = many.iter().map(|i| i as &dyn crom::InputPort).collect();
+    let more = chain.trigger_on_ports("more", &refs).unwrap_err().to_string();
+    assert!(more.contains("at most 64"), "{more}");
+}

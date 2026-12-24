@@ -667,6 +667,8 @@ pub(crate) struct RawIn {
     // monotonic time of this machine. Kept here, not asked of the slot: a writer that
     // stops or dies may take its slot with it, and its last message must still expire.
     expires_at: Option<u64>,
+    // The topic it reads now, for a trigger on its data in another thread (D-162).
+    now: Arc<crate::trigger::TopicNow>,
 }
 
 impl RawIn {
@@ -694,6 +696,7 @@ impl RawIn {
         }
         let file = crate::record::Announced::publish(&domain.endpoints_dir(), &record)?;
         let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Input);
+        let record_topic: Arc<str> = record.topic.as_str().into();
         Ok(RawIn {
             topic: record.topic.as_str().into(),
             endpoints: domain.endpoints_dir(),
@@ -706,6 +709,7 @@ impl RawIn {
             waiting: None,
             teller,
             expires_at: None,
+            now: Arc::new(crate::trigger::TopicNow::new(record_topic)),
         })
     }
 
@@ -721,6 +725,11 @@ impl RawIn {
     /// The topic name, shared: taking it costs no allocation.
     pub(crate) fn topic_shared(&self) -> std::sync::Arc<str> {
         self.topic.clone()
+    }
+
+    /// The topic it reads now, as another thread sees it (D-162).
+    pub(crate) fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
+        self.now.clone()
     }
 
     /// Points this reader at another topic of the same type. On error nothing changes.
@@ -767,6 +776,9 @@ impl RawIn {
         if let Some(control) = &self.control {
             control.moved(&self.record.topic);
         }
+        // Whoever watches its data looks at its topic again (D-162).
+        self.now.set(self.topic.clone());
+        crate::control::note_moved();
         Ok(())
     }
 
@@ -1497,6 +1509,13 @@ impl<T: Viewable> In<T> {
     }
 }
 
+impl<T> crate::trigger::sealed::Sealed for In<T> {}
+impl<T> crate::trigger::InputPort for In<T> {
+    fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
+        self.raw.topic_now()
+    }
+}
+
 impl<T: Message> Port for In<T> {
     fn port_kind(&self) -> &'static str {
         "input"
@@ -1741,6 +1760,13 @@ impl DynIn {
             self.cycle.pending = None;
             self.cycle.fresh = false;
         }
+    }
+}
+
+impl crate::trigger::sealed::Sealed for DynIn {}
+impl crate::trigger::InputPort for DynIn {
+    fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
+        self.raw.topic_now()
     }
 }
 
@@ -2001,6 +2027,13 @@ impl BytesIn {
             self.owed = false;
             self.cycle.fresh = false;
         }
+    }
+}
+
+impl crate::trigger::sealed::Sealed for BytesIn {}
+impl crate::trigger::InputPort for BytesIn {
+    fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
+        self.raw.topic_now()
     }
 }
 

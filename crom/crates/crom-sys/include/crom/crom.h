@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 10u
+#define CROM_ABI_MINOR 11u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -720,7 +720,7 @@ typedef enum crom_run_flag_t
   /* It has no clock: it runs only for data, requests or shared triggers. */
   CROM_RUN_WITHOUT_CLOCK = 4,
   /* It runs in the thread that calls the run, which makes the transitions between its
-   * steps; at most one activity or loop of a run. */
+   * steps; at most one activity or chain of a run. */
   CROM_RUN_IN_CALLING_THREAD = 8
 } crom_run_flag_t;
 
@@ -853,7 +853,7 @@ typedef struct crom_tick_t
    * after a change that failed back to the same mode. 0 otherwise. */
   int32_t mode_changed;
   /* (1.4) Cycles that ended after their deadline since the run started, before this one; and
-   * those that never started because the ones before took too long. Of its loop, in a stage. */
+   * those that never started because the ones before took too long. Of its chain, in a stage. */
   uint64_t deadline_misses;
   uint64_t skipped;
 } crom_tick_t;
@@ -916,7 +916,7 @@ crom_status_t crom_cycle_create(
   crom_component_t * component, const crom_schedule_t * schedule, crom_cycle_t ** cycle);
 
 /* Prepares cycles of `component` besides its main ones, with a name of their own (letters,
- * digits and '_'): a fast loop next to a slow one, each in its thread, with its rate and
+ * digits and '_'): a fast chain next to a slow one, each in its thread, with its rate and
  * its line in `crom ps` (/component:name). They follow the life cycle of the component,
  * which its main cycles drive: their step runs while the component is active. A component
  * has one cycle with each name at a time (and one main cycle). */
@@ -981,7 +981,7 @@ crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, s
 /* Accepts or refuses the transition the last crom_cycle_begin() handed out. Refused, the
  * component stays in the state it was in, and whoever asked for the transition is told. */
 crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
-/* Called from code for a transition (of a cycle, a loop, a run or a follower) that
+/* Called from code for a transition (of a cycle, a chain, a run or a follower) that
  * failed instead of refusing it, an exception for example, before it returns: the
  * transition is refused, and the run that drives it ends with this error (NULL: "an
  * error"). Refusing is returning false; failing is a fault. */
@@ -1404,7 +1404,7 @@ typedef struct crom_cycle_view_t
    * the library gives it, what it wrote of it. */
   size_t size;
   const char * name;         /* the component, or component:activity */
-  const char * role;         /* "loop rt", or empty */
+  const char * role;         /* "chain rt", or empty */
   int64_t period_ns;
   int64_t deadline_ns;
   uint64_t cycle;
@@ -1532,11 +1532,11 @@ void crom_asked_destroy(crom_asked_t * asked);
  * program has its own nodes); `crom ps`, `crom lifecycle` and the traces see it as any
  * component. One per process, kept until it ends. */
 
-/* ---- Activities and loops (D-87) ----
+/* ---- Activities and chains (D-87) ----
  *
  * The core runs the work of a component in threads of its own and calls the code of the
  * program back for each step and each transition. An activity is one way a component
- * runs (its schedule, its ports, its step); a loop runs several components one after the
+ * runs (its schedule, its ports, its step); a chain runs several components one after the
  * other in every cycle. crom_run() runs them all until one ends, the others with it,
  * while the thread that calls it drives the life cycle: no step of any of them is in
  * progress while a transition is made or parameters change (one that would start then is
@@ -1548,8 +1548,8 @@ void crom_asked_destroy(crom_asked_t * asked);
  * them all ready before it starts. The handles given must outlive the run, and only the
  * threads of the run use them while it lasts. The code is called from those threads. */
 
-typedef struct crom_loop_t crom_loop_t;
-/* A trigger of a loop (1.2, D-144): see crom_loop_trigger. */
+typedef struct crom_chain_t crom_chain_t;
+/* A trigger of a chain (1.2, D-144): see crom_chain_trigger. */
 typedef struct crom_trigger_t crom_trigger_t;
 typedef struct crom_activity_t crom_activity_t;
 /* What a step is given while it runs. */
@@ -1591,77 +1591,84 @@ typedef bool (*crom_transition_fn)(void * user, int32_t transition);
 /* (1.4) A rate, in cycles per second. */
 typedef double (*crom_rate_fn)(void * user);
 
-/* One component of a loop, or what an activity does. */
+/* One component of a chain, or what an activity does. */
 typedef struct crom_stage_t
 {
   /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
    * the library gives it, what it wrote of it. */
   size_t size;
-  /* Whose cycles they are (a loop; not used by an activity). */
+  /* Whose cycles they are (a chain; not used by an activity). */
   crom_component_t * component;
-  /* Not its main cycles but others with this name (a loop); NULL for the main ones. */
+  /* Not its main cycles but others with this name (a chain); NULL for the main ones. */
   const char * cycle;
-  /* Its own period (no shorter than the loop's); 0 for the loop's. */
+  /* Its own period (no shorter than the chain's); 0 for the chain's. */
   int64_t period_ns;
-  /* Its own deadline; 0 for the loop's. */
+  /* Its own deadline; 0 for the chain's. */
   int64_t deadline_ns;
-  /* The state it starts in (a crom_state_t); 0 for the loop's. */
+  /* The state it starts in (a crom_state_t); 0 for the chain's. */
   int32_t start_state;
-  /* Its ports: they become the loop's or the activity's. */
+  /* Its ports: they become the chain's or the activity's. */
   const crom_port_t * ports;
   size_t port_count;
   /* Its step. */
   crom_step_fn step;
-  /* Its code for transitions (a loop); NULL: they are simply made. */
+  /* Its code for transitions (a chain); NULL: they are simply made. */
   crom_transition_fn transition;
   /* Given back to `step` and `transition`. */
   void * user;
-  /* The triggers of its loop its step may raise with crom_trigger_raise (1.2); NULL: none. */
+  /* The triggers of its chain its step may raise with crom_trigger_raise (1.2); NULL: none. */
   crom_trigger_t * const * raises;
   size_t raises_count;
-  /* The triggers of its loop that make it run besides its own rate, when a stage before it
+  /* The triggers of its chain that make it run besides its own rate, when a stage before it
    * raises one (1.2); NULL: none. It needs a period of its own. */
   crom_trigger_t * const * on;
   size_t on_count;
   /* With triggers, the least time between two of its cycles: one that comes sooner waits
    * for the first cycle that is not (1.2); 0: none. No longer than its period, no shorter
-   * than the loop's. */
+   * than the chain's. */
   int64_t at_most_every_ns;
   /* (1.4) Its rate, instead of `period_ns`, and the most often it runs, instead of
    * `at_most_every_ns`; NULL: none. Called with `user` each time the component becomes
    * active, with no transition in progress and before its first step, in the thread of the
-   * loop (D-147): a rate that is part of the configuration. One that cannot be ends the run.
+   * chain (D-147): a rate that is part of the configuration. One that cannot be ends the run.
    * (1.10, D-161) Of an activity too: its schedule is then the most often it runs. */
   crom_rate_fn rate;
   crom_rate_fn at_most_rate;
   /* (1.9) It also runs as soon as one of its own inputs has new data, also between the
-   * cycles of its loop (D-156): a trigger by data on the topics of its ports, at most as
+   * cycles of its chain (D-156): a trigger by data on the topics of its ports, at most as
    * often as `at_most_every_ns` (or `at_most_rate`) for data, besides its own rate; without
-   * one, as many times for data as the loop has cycles. */
+   * one, as many times for data as the chain has cycles. */
   bool on_new_data;
 } crom_stage_t;
 
-/* A loop called `name` with the rate, deadline and real time of `schedule`. */
-crom_status_t crom_loop_create(const char * name, const crom_schedule_t * schedule, crom_loop_t ** loop);
-/* Adds a component at the end of the loop; its cycle is made now. */
-crom_status_t crom_loop_add(crom_loop_t * loop, const crom_stage_t * stage);
-/* A trigger of the loop (1.2, D-144), called `name` in what is said about it. A stage that
+/* A chain called `name` with the rate, deadline and real time of `schedule`. */
+crom_status_t crom_chain_create(const char * name, const crom_schedule_t * schedule, crom_chain_t ** chain);
+/* Adds a component at the end of the chain; its cycle is made now. */
+crom_status_t crom_chain_add(crom_chain_t * chain, const crom_stage_t * stage);
+/* A trigger of the chain (1.2, D-144), called `name` in what is said about it. A stage that
  * names it in `raises` raises it in its step, and the stages after it that name it in `on`
- * run in that same cycle of the loop, in their order, whatever their own rate says; their
+ * run in that same cycle of the chain, in their order, whatever their own rate says; their
  * next cycle by the clock is then a whole period later. Nothing else raises it. Made before
- * the stages that name it are added; crom_run and crom_loop_run refuse what cannot work (a
+ * the stages that name it are added; crom_run and crom_chain_run refuse what cannot work (a
  * stage that listens to what no stage before it raises, a trigger nobody raises or nobody
- * listens to). Destroyed after the loop has run. */
-crom_status_t crom_loop_trigger(crom_loop_t * loop, const char * name, crom_trigger_t ** trigger);
-/* (1.9) A trigger of the loop raised by the core when new data comes on `topics` (`count`
+ * listens to). Destroyed after the chain has run. */
+crom_status_t crom_chain_trigger(crom_chain_t * chain, const char * name, crom_trigger_t ** trigger);
+/* (1.9) A trigger of the chain raised by the core when new data comes on `topics` (`count`
  * names, at most 64, each once, a relative one as the component of the first stage that
  * names it in `on` resolves it; D-156): the stages that name it in `on` run as soon as
- * there is some, also between the cycles of the loop, which wakes up for them; a cycle woken
- * by data runs only the stages that listen, and the clock of the loop keeps its place. For
+ * there is some, also between the cycles of the chain, which wakes up for them; a cycle woken
+ * by data runs only the stages that listen, and the clock of the chain keeps its place. For
  * them `at_most_every_ns` bounds the runs for data, besides those of their own rate. No step
  * raises it (crom_trigger_raise refuses), and no stage names it in `raises`. */
-crom_status_t crom_loop_trigger_on(
-  crom_loop_t * loop, const char * name, const char * const * topics, size_t count, crom_trigger_t ** trigger);
+crom_status_t crom_chain_trigger_on(
+  crom_chain_t * chain, const char * name, const char * const * topics, size_t count, crom_trigger_t ** trigger);
+/* (1.11, D-162) The same, on what `inputs` read (`count` of them, at most 64, each once):
+ * it follows them when they move to another topic (crom remap, crom_in_remap), and does not
+ * own them, so they go on being read wherever they are. The places of crom_trigger_has_new
+ * are those of `inputs`. */
+crom_status_t crom_chain_trigger_on_ports(
+  crom_chain_t * chain, const char * name, const crom_in_t * const * inputs, size_t count,
+  crom_trigger_t ** trigger);
 /* (1.9) In the step of a stage that listens to a trigger by data: whether one of its topics
  * has data the stage has not had since its last run (`fired`), and whether the topic at
  * `index` of its list has (`has_new`; false for a place it has not). False for a trigger that
@@ -1672,11 +1679,11 @@ crom_status_t crom_trigger_has_new(const crom_trigger_t * trigger, size_t index,
  * (CROM_ERR_ARGUMENT anywhere else, and nothing is raised). One atomic write: never waits. */
 crom_status_t crom_trigger_raise(const crom_trigger_t * trigger);
 void crom_trigger_destroy(crom_trigger_t * trigger);
-/* Runs the loop in this thread until it is told to stop (a sequence on its own): its
- * report and one per stage, up to `stage_count`. The loop is used up. */
-crom_status_t crom_loop_run(
-  crom_loop_t * loop, crom_run_report_t * whole, crom_run_report_t * stages, size_t stage_count);
-void crom_loop_destroy(crom_loop_t * loop);
+/* Runs the chain in this thread until it is told to stop (a sequence on its own): its
+ * report and one per stage, up to `stage_count`. The chain is used up. */
+crom_status_t crom_chain_run(
+  crom_chain_t * chain, crom_run_report_t * whole, crom_run_report_t * stages, size_t stage_count);
+void crom_chain_destroy(crom_chain_t * chain);
 
 /* An activity of `component` called `name` (letters, digits and `_`), with its schedule,
  * its ports and its step (of `stage`, only `ports`, `port_count`, `step`, `user` and, since
@@ -1693,24 +1700,24 @@ crom_status_t crom_activity_create(
 crom_status_t crom_activity_set_step(crom_activity_t * activity, const crom_stage_t * stage);
 void crom_activity_destroy(crom_activity_t * activity);
 
-/* Runs activities and loops, each in a thread of its own, until one ends (the others end
+/* Runs activities and chains, each in a thread of its own, until one ends (the others end
  * with it: CROM_STOP_TOGETHER). This thread drives the life cycle of `component`: it
  * starts in `start_state` (0: active), and `transition` (NULL: they are simply made) is
  * called for each transition with no step of any of them in progress. SIGINT and SIGTERM
- * end the run. Reports: one per activity, then for each loop its whole and one per stage,
- * up to `report_count`. The activities and loops are used up; the first error of one is
+ * end the run. Reports: one per activity, then for each chain its whole and one per stage,
+ * up to `report_count`. The activities and chains are used up; the first error of one is
  * returned. */
-/* (`component` NULL: the component of the process.) With no activities and no loops (1.10,
+/* (`component` NULL: the component of the process.) With no activities and no chains (1.10,
  * D-161): every activity `component` keeps, which may be none (then the component stays
  * alive, answering its services, until the run is ended); a run of one activity runs it in
  * this thread. */
 crom_status_t crom_run(
   crom_component_t * component, int32_t start_state, crom_transition_fn transition, void * user,
-  crom_activity_t * const * activities, size_t activity_count, crom_loop_t * const * loops,
-  size_t loop_count, crom_run_report_t * reports, size_t report_count);
+  crom_activity_t * const * activities, size_t activity_count, crom_chain_t * const * chains,
+  size_t chain_count, crom_run_report_t * reports, size_t report_count);
 
 /* (1.10, D-161) Runs several components: every activity each keeps, then the activities and
- * loops given, each in a thread of its own (or the one whose schedule says
+ * chains given, each in a thread of its own (or the one whose schedule says
  * CROM_RUN_IN_CALLING_THREAD in this thread), until one ends. This thread drives the life
  * cycle of each component, from the state and with the code it was given
  * (`crom_component_start_in`, `crom_component_on_transition`); a follower is driven with its
@@ -1718,7 +1725,7 @@ crom_status_t crom_run(
  * `crom_run`. Each component is locked only while the run is made ready and when it ends. */
 crom_status_t crom_run_components(
   crom_component_t * const * components, size_t component_count, crom_activity_t * const * activities,
-  size_t activity_count, crom_loop_t * const * loops, size_t loop_count, crom_run_report_t * reports,
+  size_t activity_count, crom_chain_t * const * chains, size_t chain_count, crom_run_report_t * reports,
   size_t report_count);
 /* (1.10, D-161) The state a run of components starts it in: a CROM_STATE_ value, 0 active. */
 crom_status_t crom_component_start_in(crom_component_t * component, int32_t state);
@@ -1726,13 +1733,13 @@ crom_status_t crom_component_start_in(crom_component_t * component, int32_t stat
  * the thread that drives the run with no step of its activities in progress: whether it
  * accepts each. NULL: they are simply made. */
 crom_status_t crom_component_on_transition(crom_component_t * component, crom_transition_fn transition, void * user);
-/* (1.10, D-161) A trigger of the component between its activities and the steps of loops of
+/* (1.10, D-161) A trigger of the component between its activities and the steps of chains of
  * it, each in its own thread: named in `raises` and `on` of their stages; a run refuses one
  * run on and raised by nobody, or raised and run on by nobody. Destroyed with
  * crom_trigger_destroy after the runs that use it. */
 crom_status_t crom_component_trigger(crom_component_t * component, const char * name, crom_trigger_t ** trigger);
 /* (1.10, D-161) A guarded state of the component: a run of components shares it among its
- * activities and the loops with a step of it, with no list of users. Destroyed with
+ * activities and the chains with a step of it, with no list of users. Destroyed with
  * crom_guarded_destroy. */
 crom_status_t crom_component_guarded(crom_component_t * component, const char * name, crom_guarded_t ** guarded);
 
@@ -1798,7 +1805,7 @@ void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
 /* Large state shared by activities (D-98): the lock with priority inheritance, who may use
  * it and its measures; the state itself is the caller's, reached inside `body`. Any thread
  * and any activity may use it, at any time, until `crom_guarded_share` gives the activities
- * and loops that do, before they run; while they run, only them (said again only while none
+ * and chains that do, before they run; while they run, only them (said again only while none
  * of them runs). Before and after, any thread. `crom_guarded_with` calls `body(user)` holding it: CROM_ERR_ACTIVITY,
  * and `body` is not called, from an activity not declared, from another thread while they
  * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. */
@@ -1816,7 +1823,7 @@ typedef struct crom_guarded_stats_t
 crom_status_t crom_guarded_create(const char * name, crom_guarded_t ** guarded);
 crom_status_t crom_guarded_share(
   const crom_guarded_t * guarded, crom_activity_t * const * activities, size_t activity_count,
-  crom_loop_t * const * loops, size_t loop_count);
+  crom_chain_t * const * chains, size_t chain_count);
 crom_status_t crom_guarded_with(const crom_guarded_t * guarded, void (*body)(void * user), void * user);
 crom_status_t crom_guarded_stats(const crom_guarded_t * guarded, crom_guarded_stats_t * stats);
 /* The most any `crom_guarded_with` holds it (1.1, D-139), `most_ns` > 0, before its users

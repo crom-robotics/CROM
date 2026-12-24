@@ -474,8 +474,8 @@ What needs either is not offered, by design:
   of a TypeScript component in a critical chain.
 - **`Guarded`, `Shared`, `Mailbox`**: activities of one component share plain variables;
   their steps never run at once.
-- **Loops and sequences** (`Loop`, `Sequence`): their stages are called one after another
-  by a thread of CROM. In TypeScript each stage is a run of its own (`two_rates_ts`), and an
+- **Chains** (`crom::Activity` with steps in C++, `Chain` in Rust and Python): their steps are called one after another
+  by a thread of CROM. In TypeScript each step is a run of its own (`two_rates_ts`), and an
   order between components is declared in the system file (`ordered_ts`). The `pipeline`
   example has no TypeScript version.
   So neither are their triggers nor the rates given as a function (`hz`, `at_most`).

@@ -560,6 +560,24 @@ impl<'a> Chain<'a> {
         Ok(crate::DataTrigger::new(trigger))
     }
 
+    /// A trigger of this chain raised by the core when new data comes on what `ports` read,
+    /// as [`crate::Sequence::trigger_on_ports`]: it follows them when they move, and does not
+    /// own them (D-162).
+    ///
+    /// ```ignore
+    /// let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &imu])?;
+    /// rt.add(&sensors, (), move |_, _| { /* reads scan and imu where they are */ Ok(()) })?.on(&sensor_data);
+    /// ```
+    pub fn trigger_on_ports(
+        &mut self,
+        name: &str,
+        ports: &[&dyn crate::InputPort],
+    ) -> Result<crate::DataTrigger, crate::Error> {
+        let trigger = crate::trigger::on_ports(name, ports)?;
+        self.triggers.push(trigger.clone());
+        Ok(crate::DataTrigger::new(trigger))
+    }
+
     /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
     pub fn owner(&self) -> &Arc<Owner> {
         &self.owner
@@ -581,7 +599,7 @@ impl<'a> Chain<'a> {
         let Chain { owner, schedule, stages, triggers } = self;
         let _running = Running::enter(&owner);
         // Alone, a chain is a sequence: it belongs to no run.
-        Sequence::from_loop(stages, triggers).run_until(schedule, None, None)
+        Sequence::from_chain(stages, triggers).run_until(schedule, None, None)
     }
 
     /// Adds a component at the end of the chain, as [`Sequence::add`] does.
@@ -734,7 +752,7 @@ impl Work<'_, '_> {
                 let OneStep { owner, label, stage, schedule } = *one;
                 let _running = Running::enter(&owner);
                 let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
-                let done = Sequence::from_loop(vec![(label, StageSetup::default(), make)], Vec::new()).run_until(
+                let done = Sequence::from_chain(vec![(label, StageSetup::default(), make)], Vec::new()).run_until(
                     schedule.for_whole_of_one(),
                     Some(together),
                     None,
@@ -744,15 +762,15 @@ impl Work<'_, '_> {
                 report.stop = done.whole.stop;
                 Ok(Done::Activity(report))
             }
-            Work::Steps(looped) => {
-                let Chain { owner, schedule, stages, triggers } = *looped;
+            Work::Steps(chained) => {
+                let Chain { owner, schedule, stages, triggers } = *chained;
                 let _running = Running::enter(&owner);
                 // The signals are for the thread that drives the run.
-                Sequence::from_loop(stages, triggers)
+                Sequence::from_chain(stages, triggers)
                     .run_until(
                         schedule.handle_signals(false),
                         Some(together),
-                        Some(&crate::run::Looped { name: &owner.name, of }),
+                        Some(&crate::run::InChain { name: &owner.name, of }),
                     )
                     .map(Done::Steps)
             }
@@ -1039,7 +1057,7 @@ fn drive_all(
     }
     let here_at =
         ready.iter().position(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread()));
-    let loop_here_at = chains.iter().position(|l| l.schedule.calls_in_thread());
+    let chain_here_at = chains.iter().position(|l| l.schedule.calls_in_thread());
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
     impl Drop for Together {
@@ -1068,10 +1086,10 @@ fn drive_all(
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
     let activity_count = ready.len();
-    let loop_count = chains.len();
+    let chain_count = chains.len();
     let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
     let mut chains: Vec<Option<Chain<'_>>> = chains.into_iter().map(Some).collect();
-    let here = match (here_at, loop_here_at) {
+    let here = match (here_at, chain_here_at) {
         (Some(i), _) => ready[i].take().map(Here::Work),
         (None, Some(i)) => chains[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
@@ -1116,16 +1134,16 @@ fn drive_all(
         together.store(true, Ordering::SeqCst);
         let mut first = driven.err();
         let mut activities: Vec<Option<RunReport>> = vec![None; activity_count];
-        let mut looped: Vec<Option<ChainReport>> = vec![None; loop_count];
+        let mut chained: Vec<Option<ChainReport>> = vec![None; chain_count];
         match here_done {
             Some(Done::Activity(report)) => activities[here_at.unwrap_or(0)] = Some(report),
-            Some(Done::Steps(report)) => looped[loop_here_at.unwrap_or(0)] = Some(report),
+            Some(Done::Steps(report)) => chained[chain_here_at.unwrap_or(0)] = Some(report),
             None => {}
         }
         for (a, l, handle) in handles {
             match handle.join() {
                 Ok(Ok(Done::Activity(report))) => activities[a.unwrap_or(0)] = Some(report),
-                Ok(Ok(Done::Steps(report))) => looped[l.unwrap_or(0)] = Some(report),
+                Ok(Ok(Done::Steps(report))) => chained[l.unwrap_or(0)] = Some(report),
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
@@ -1136,7 +1154,7 @@ fn drive_all(
             Some(e) => Err(e),
             None => Ok(Reports {
                 activities: activities.into_iter().flatten().collect(),
-                chains: looped.into_iter().flatten().collect(),
+                chains: chained.into_iter().flatten().collect(),
             }),
         }
     })
@@ -1190,7 +1208,7 @@ fn drive_here(
             (name, StageSetup::default(), make)
         })
         .collect();
-    let (whole, triggers, looped_name, owner) = match here {
+    let (whole, triggers, chain_name, owner) = match here {
         Here::Work(Work::Chain(one)) => {
             let OneStep { owner, label, stage, schedule } = *one;
             let make: crate::run::MakeStage<'_> =
@@ -1199,8 +1217,8 @@ fn drive_here(
             (schedule.whole_of_one(), Vec::new(), None, owner)
         }
         Here::Work(_) => return Err(Error::Argument("only a chain runs in the calling thread".into())),
-        Here::Steps(looped) => {
-            let Chain { owner, schedule, stages: steps, triggers } = *looped;
+        Here::Steps(chained) => {
+            let Chain { owner, schedule, stages: steps, triggers } = *chained;
             for (name, setup, make) in steps {
                 let make: crate::run::MakeStage<'_> =
                     Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage>));
@@ -1211,10 +1229,10 @@ fn drive_here(
         }
     };
     let _running = Running::enter(&owner);
-    let looped = looped_name.as_deref().map(|name| crate::run::Looped { name, of });
-    let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), looped.as_ref())?;
+    let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
+    let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), chained.as_ref())?;
     let mut steps = done.stages.into_iter().skip(first);
-    Ok(match looped_name {
+    Ok(match chain_name {
         Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
         None => {
             let mut report = steps.next().map_or(done.whole, |(_, report)| report);

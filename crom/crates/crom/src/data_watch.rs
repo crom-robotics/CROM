@@ -154,7 +154,7 @@ impl DataWatch {
                             let stamp = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
-                            let text = format!("cannot watch {name}: {e}; its data is seen at the cycles of the loop");
+                            let text = format!("cannot watch {name}: {e}; its data is seen at the cycles of the chain");
                             let by = self.triggers[trigger].name();
                             eprintln!("{}", crate::log::console_line(crate::log::Level::Warn, stamp, by, &text));
                             self.refused.push(name.clone());

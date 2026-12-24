@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 thread_local! {
-    // How many real-time steps this thread is inside of (a stage of a loop is inside two).
+    // How many real-time steps this thread is inside of (a stage of a chain is inside two).
     static MARK: Cell<u32> = const { Cell::new(0) };
     // Allocations seen under the mark, ever, in this thread.
     static SEEN: Cell<u64> = const { Cell::new(0) };

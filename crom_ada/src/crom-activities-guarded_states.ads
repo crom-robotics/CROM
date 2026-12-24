@@ -50,7 +50,7 @@ package Crom.Activities.Guarded_States is
       Name       : String;
       Initial    : State;
       Activities : Activity_List := No_Activities;
-      Loops      : Sequence_List := No_Sequences);
+      Chains      : Sequence_List := No_Sequences);
 
    --  Calls W.On_State with the state, holding it. What On_State raises leaves here, once
    --  the state is given back.

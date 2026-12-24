@@ -126,7 +126,7 @@ not there.
 The inspector of a component (Components) also has:
 
 - **Life cycle**: its state and the transitions it allows from there (configure, activate,
-  deactivate, clean up, shut down). A stage of a loop follows its component and is not taken
+  deactivate, clean up, shut down). A step of a chain follows its component and is not taken
   through one alone.
 - **Parameters**: every parameter it has, with its type, value, limits and what it is for
   (`crom param describe --json`). **Change** asks for the new value, written as on a command

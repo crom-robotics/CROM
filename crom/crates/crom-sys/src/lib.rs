@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 10;
+pub const ABI_MINOR: u32 = 11;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -2015,7 +2015,7 @@ pub struct crom_tick_t {
     pub time_reset: i32,
     /// 1 if the system reached another mode since the step before (D-121), else 0.
     pub mode_changed: i32,
-    /// In a step the core calls: cycles of its loop (or its own) that ended after their
+    /// In a step the core calls: cycles of its chain (or its own) that ended after their
     /// deadline since the run started (1.4). 0 in a cycle of the caller's.
     pub deadline_misses: u64,
     /// The same, for those that never started because the ones before took too long (1.4).

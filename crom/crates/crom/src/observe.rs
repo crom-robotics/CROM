@@ -47,7 +47,7 @@ pub struct CycleView {
     pub name: String,
     /// What it is doing: rate, steps, held, late, the longest step, guarded waits (D-98).
     pub status: CycleStatus,
-    /// Its role (`loop rt`, an activity), if it says one.
+    /// Its role (`chain rt`, an activity), if it says one.
     pub role: String,
 }
 

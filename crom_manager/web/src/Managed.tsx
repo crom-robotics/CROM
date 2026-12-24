@@ -35,7 +35,7 @@ const WORDS: Record<TransitionName, string> = {
 export function LifeCycle({ node }: { node: PsNode }) {
   const [step, setStep] = useState<Step>({ phase: 'idle' });
   const state = node.cycle?.lifecycle ?? null;
-  // A stage of a loop follows the life of its component: it is not taken through one alone.
+  // A named cycle (a step of an activity or a chain) follows the life of its component: it is not taken through one alone.
   if (!node.cycle || node.node.includes(':') || node.where === 'ros2') {
     return <p className="small">{node.where === 'ros2' ? 'A ROS 2 node: its life cycle is not changed from here.' : 'It has no life cycle of its own here.'}</p>;
   }

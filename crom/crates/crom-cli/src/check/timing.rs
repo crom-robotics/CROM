@@ -44,10 +44,10 @@ impl Source {
     }
 }
 
-/// One real-time task: an activity, or a loop (its stages one after the other).
+/// One real-time task: an activity, or a chain (its stages one after the other).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Task {
-    /// The activity (`/component`, `/component:name`) or `loop <name> of <process>`.
+    /// The activity (`/component`, `/component:name`) or `chain <name> of <process>`.
     pub name: String,
     /// Its machine (empty: this computer).
     pub machine: String,
@@ -115,7 +115,7 @@ fn priority(deadline: Duration) -> i32 {
     crom::rt::priority_for(crom_shm::ns_of(deadline))
 }
 
-/// The real-time tasks of the components: one per activity, one per loop. `on` gives, for
+/// The real-time tasks of the components: one per activity, one per chain. `on` gives, for
 /// an activity woken by data, the topic that wakes it.
 pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>) -> Vec<Task> {
     let process_of = |c: &Component| {
@@ -123,7 +123,7 @@ pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
         machines.processes.get(&(c.machine.clone().unwrap_or_default(), process))
     };
     let mut out: Vec<Task> = Vec::new();
-    // Loops, by machine, process and name: one task whose cost is that of all its stages.
+    // Chains, by machine, process and name: one task whose cost is that of all its stages.
     let mut loops: BTreeMap<(String, String, String), Task> = BTreeMap::new();
     for c in cs {
         let machine = c.machine.clone().unwrap_or_default();
@@ -170,17 +170,17 @@ pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
                 blocking: Duration::ZERO,
                 blocking_unknown: Vec::new(),
             };
-            match &y.in_loop {
+            match &y.in_chain {
                 None => out.push(task),
                 Some(l) => {
                     let key = (machine.clone(), c.from.clone(), l.clone());
                     let process = c.from.strip_prefix("process ").unwrap_or(&c.from).to_string();
                     let whole = loops.entry(key).or_insert_with(|| Task {
-                        name: format!("loop {l} of {process}"),
+                        name: format!("chain {l} of {process}"),
                         cost: Some((Duration::ZERO, Source::File)),
                         ..task.clone()
                     });
-                    // The loop runs at its fastest stage, by the deadline of its strictest;
+                    // The chain runs at its fastest stage, by the deadline of its strictest;
                     // every stage counted in every cycle: a bound that holds.
                     whole.period = whole.period.min(task.period);
                     whole.deadline = whole.deadline.min(task.deadline);

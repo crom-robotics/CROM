@@ -1047,7 +1047,7 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
 
 TEST(Run, a_component_that_reads_no_inputs_says_none)
 {
-  // No crom::Inputs() to write when there are none (D-136): run, run_as, a sequence, a loop
+  // No crom::Inputs() to write when there are none (D-136): run, run_as, a sequence, a chain
   // and an activity.
   Domain domain;
   auto component = domain.component("plain");
@@ -2717,7 +2717,7 @@ TEST(Action, asking_and_waiting_all_in_one_but_never_in_a_step)
 
 
 // Activities and loops (D-87): the core runs them in its threads and calls the steps back.
-TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
+TEST(Activities, run_with_a_chain_a_shared_state_and_a_mailbox)
 {
   Domain domain;
   auto system = domain.component("system");
@@ -2875,7 +2875,48 @@ TEST(Triggers, a_stage_on_a_topic_trigger_runs_as_soon_as_data_comes)
   EXPECT_FALSE(runs[0].other || runs[0].nowhere || runs[0].far);
   // Seen at once, not at the next cycle of the clock (up to 200 ms later).
   EXPECT_LT(runs[0].when - published, 100ms);
-  EXPECT_THROW(sequence.trigger("empty", {}), crom::Error);
+  EXPECT_THROW(sequence.trigger("empty", std::vector<std::string>{}), crom::Error);
+}
+
+// D-162: a trigger on inputs the stage does not own follows them when they move.
+TEST(Triggers, a_trigger_on_inputs_follows_an_input_that_moves)
+{
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto listener = domain.component("listener");
+  auto news_out = writer.connect_out<String>("/news");
+  auto moved_out = writer.connect_out<String>("/moved");
+  auto news = listener.connect_in<String>("/news");
+  crom::Sequence sequence;
+  const crom::TopicTrigger data = sequence.trigger_on_ports("data", crom::Inputs(news));
+  EXPECT_EQ(data.topics(), (std::vector<std::string>{"/news"}));
+  std::vector<std::pair<bool, bool>> fired;
+  sequence.add(
+    listener, [&](crom::Cycle &) {
+      if (data.fired()) {
+        fired.emplace_back(data.has_new(0), data.has_new("/moved"));
+      }
+      const bool heard = news.updated();
+      // The first message moves the input, as a program may.
+      if (heard && news.topic() == "/news") {
+        news.remap("/moved");
+      }
+    }).every(std::chrono::hours(1)).on(data).at_most(100.0);
+  std::thread publisher([&] {
+      String message;
+      message.data = "x";
+      std::this_thread::sleep_for(250ms);
+      news_out.set(message);
+      std::this_thread::sleep_for(250ms);
+      moved_out.set(message);
+    });
+  sequence.run(every(300ms).max_cycles(3));
+  publisher.join();
+  ASSERT_EQ(fired.size(), 2u);
+  EXPECT_TRUE(fired[0].first && !fired[0].second);
+  EXPECT_TRUE(fired[1].first && fired[1].second) << "the trigger watches /moved now";
+  EXPECT_EQ(data.topics(), (std::vector<std::string>{"/moved"}));
+  EXPECT_THROW(sequence.trigger_on_ports("none", crom::Inputs()), crom::Error);
 }
 
 TEST(Triggers, a_stage_runs_on_the_data_of_its_own_inputs)
@@ -2886,8 +2927,8 @@ TEST(Triggers, a_stage_runs_on_the_data_of_its_own_inputs)
   auto out = writer.connect_out<String>("/scan");
   auto scan = listener.connect_in<String>("/scan");
   int got = 0;
-  crom::Sequence loop;
-  loop.add(
+  crom::Sequence chain;
+  chain.add(
     listener, crom::Inputs(scan), [&](crom::Cycle &) {
       if (scan.updated()) {
         ++got;
@@ -2899,7 +2940,7 @@ TEST(Triggers, a_stage_runs_on_the_data_of_its_own_inputs)
       message.data = "scan";
       out.set(message);
     });
-  loop.run(every(200ms).max_cycles(4));
+  chain.run(every(200ms).max_cycles(4));
   publisher.join();
   EXPECT_EQ(got, 1);
 }
@@ -2997,7 +3038,7 @@ TEST(Triggers, what_cannot_work_is_said_before_anything_runs)
   EXPECT_THROW(sequence.add(a, [](crom::Cycle &) {}).at_most(0.0), crom::Error);
 }
 
-TEST(Quiet, a_component_configures_itself_again_with_new_rates_and_its_loops_go_on)
+TEST(Quiet, a_component_configures_itself_again_with_new_rates_and_its_chains_go_on)
 {
   Domain domain;
   auto system = domain.component("system");
@@ -3063,7 +3104,7 @@ TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
   EXPECT_EQ(kept.use_count(), 1) << "work nobody did was not freed";
 }
 
-TEST(Quiet, a_step_sees_what_its_loop_counts_so_far)
+TEST(Quiet, a_step_sees_what_its_chain_counts_so_far)
 {
   Domain domain;
   auto a = domain.component("a");
@@ -3137,7 +3178,7 @@ TEST(Quiet, the_most_often_can_be_asked_too)
   EXPECT_LE(ran, 11);
 }
 
-TEST(Triggers, a_loop_of_a_run_has_them_and_a_sequence_can_run_again)
+TEST(Triggers, a_chain_of_a_run_has_them_and_a_sequence_can_run_again)
 {
   Domain domain;
   auto system = domain.component("system");
@@ -3652,7 +3693,7 @@ TEST(Generic, waiting_sleeps_until_a_writer_publishes_and_again_once_drained)
   out.set(bytes.data(), bytes.size());
   EXPECT_TRUE(in.wait(1s));
   EXPECT_EQ(in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {}), 1u);
-  // Drained: it sleeps again (no busy loop), until the next one.
+  // Drained: it sleeps again (no busy chain), until the next one.
   EXPECT_FALSE(in.wait(50ms));
   std::thread later([&] {
       std::this_thread::sleep_for(30ms);
@@ -4088,7 +4129,7 @@ TEST(Inheritance, a_component_without_its_step_says_so)
   EXPECT_EQ(status_of([&] {plain.run(every(1ms).max_cycles(3));}), crom::Status::Argument);
 }
 
-TEST(Inheritance, classes_and_lambdas_share_a_loop_of_the_process)
+TEST(Inheritance, classes_and_lambdas_share_a_chain_of_the_process)
 {
   const Domain & domain = process_domain();
   setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
@@ -4115,7 +4156,7 @@ TEST(Inheritance, classes_and_lambdas_share_a_loop_of_the_process)
   EXPECT_LE(slow.steps, 22);
   EXPECT_GE(by_lambda, 39);
   {
-    // Its own code made its transitions, also in a loop.
+    // Its own code made its transitions, also in a chain.
     std::lock_guard<std::mutex> lock(slow.mutex);
     EXPECT_EQ(slow.told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate}));
   }

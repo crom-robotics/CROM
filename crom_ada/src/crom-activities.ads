@@ -127,6 +127,11 @@ package Crom.Activities is
    --  runs for data, besides those of its own rate.
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Topics : Topic_List);
 
+   --  The same on what Inputs read (at most 64), not on names (D-162): it follows them when
+   --  they move to another topic (Remap, crom remap), and does not own them, so they go on
+   --  being read wherever they are. The places of Has_New are those of Inputs.
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Inputs : Input_Set);
+
    --  In the step of a component that listens to a trigger by data: whether one of its topics
    --  has data the component has not had since its last run, and whether the topic at Index
    --  of its list (from 1), or called Topic, has. Never waiting; False outside such a step.
@@ -261,6 +266,9 @@ private
       Handle : System.Address := System.Null_Address;
       --  Of a trigger by data: its topics, to find one by its name.
       Topics : Topic_List_Access := null;
+      --  Of a trigger on inputs: they say their topics now (D-162).
+      Inputs : Input_List := (others => null);
+      Input_Count : Natural := 0;
    end record;
 
    overriding procedure Finalize (T : in out Trigger);

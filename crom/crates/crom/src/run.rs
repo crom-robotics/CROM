@@ -631,7 +631,7 @@ impl Schedule {
 
     /// It runs in the thread that calls the run, not in one of CROM's (D-161): for a step
     /// that must run in the main thread (a graphics toolkit, some drivers). That thread also
-    /// makes the transitions of the run, between its steps; at most one activity or loop of
+    /// makes the transitions of the run, between its steps; at most one activity or chain of
     /// a run asks for it. It may be real time, as a run of a component is.
     pub fn in_calling_thread(mut self) -> Self {
         self.in_calling_thread = true;
@@ -993,13 +993,13 @@ impl Ctx<'_> {
     }
 
     /// How many cycles ended after their deadline since the run started, before this one:
-    /// of the loop or sequence, for the step of one of its stages (D-147).
+    /// of the chain or sequence, for the step of one of its stages (D-147).
     pub fn deadline_misses(&self) -> u64 {
         self.tick.deadline_misses
     }
 
     /// How many cycles never started because the ones before took too long, since the run
-    /// started: of the loop or sequence, for the step of one of its stages.
+    /// started: of the chain or sequence, for the step of one of its stages.
     pub fn skipped(&self) -> u64 {
         self.tick.skipped
     }
@@ -1521,7 +1521,7 @@ impl Cycle {
     }
 
     /// Like [`Cycle::for_component`], for cycles of `component` besides its main ones,
-    /// with a name of their own (letters, digits and `_`): a fast loop next to a slow
+    /// with a name of their own (letters, digits and `_`): a fast chain next to a slow
     /// one, each with its rate, its thread and its line in `crom ps`
     /// (`/component:name`).
     ///
@@ -2389,7 +2389,7 @@ impl Cycle {
             Some(life) => {
                 params.poll_quiet(&mut |apply| life.quiet(&self.label, apply));
                 // Whoever leads a life cycle serves those of its followers that have no main
-                // cycle to do it: a component whose cycles are all stages of loops.
+                // cycle to do it: a component whose cycles are all stages of chains.
                 if !self.follows {
                     life.each_follower_without_main_cycle(&mut |theirs| {
                         theirs.poll_quiet(&mut |apply| life.quiet(&self.label, apply));
@@ -2443,7 +2443,7 @@ impl Cycle {
         self.described
     }
 
-    /// Says what these cycles are in their process, for `crom ps`: `loop rt`, `drives the
+    /// Says what these cycles are in their process, for `crom ps`: `chain rt`, `drives the
     /// life cycle`.
     pub(crate) fn set_role(&self, role: &str) {
         if let Some(status) = &self.status {
@@ -3528,7 +3528,7 @@ impl StageSetup {
 }
 
 pub(crate) type MakeStage<'a> = Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
-// The same for a loop, which goes to a thread of its own.
+// The same for a chain, which goes to a thread of its own.
 pub(crate) type MakeSendStage<'a> =
     Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + Send + 'a>, Error> + Send + 'a>;
 
@@ -3650,6 +3650,16 @@ impl<'a> Sequence<'a> {
         Ok(crate::DataTrigger::new(trigger))
     }
 
+    /// A trigger of this sequence that the core raises when new data comes on what `ports`
+    /// read (at most 64), as [`Sequence::trigger_on`] but by ports, not names (D-162): it
+    /// follows them when they move to another topic, and it does not own them, so they go on
+    /// being read wherever they are.
+    pub fn trigger_on_ports(&mut self, name: &str, ports: &[&dyn crate::InputPort]) -> Result<crate::DataTrigger, Error> {
+        let trigger = crate::trigger::on_ports(name, ports)?;
+        self.triggers.push(trigger.clone());
+        Ok(crate::DataTrigger::new(trigger))
+    }
+
     /// Adds a component at the end of the sequence, with its ports and its step, as in
     /// [`Component::run`]. What it returns says more about it: [`StageSetup`].
     pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, mut step: F) -> Result<&mut StageSetup, Error>
@@ -3717,13 +3727,13 @@ impl<'a> Sequence<'a> {
         self.stages.push((name.to_string(), StageSetup::default(), make));
     }
 
-    // A sequence of what a loop made in the thread that owns it.
+    // A sequence of what a chain made in the thread that owns it.
     // A sequence of the stages given, as they are (the chain of the calling thread, D-161).
     pub(crate) fn of_stages(stages: Vec<(String, StageSetup, MakeStage<'a>)>, triggers: Vec<crate::Trigger>) -> Self {
         Sequence { stages, triggers }
     }
 
-    pub(crate) fn from_loop(
+    pub(crate) fn from_chain(
         stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
         triggers: Vec<crate::Trigger>,
     ) -> Self {
@@ -3758,16 +3768,16 @@ impl<'a> Sequence<'a> {
         self.run_until(schedule, None, None)
     }
 
-    // Runs it, also until `together` is set: the other activities and loops of a run.
+    // Runs it, also until `together` is set: the other activities and chains of a run.
     pub(crate) fn run_until(
         self,
         schedule: Schedule,
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
-        looped: Option<&Looped<'_>>,
+        chained: Option<&InChain<'_>>,
     ) -> Result<ChainReport, Error> {
         if schedule.on_new_data || schedule.on_request {
             return Err(Error::Cycle {
-                name: looped.map_or("sequence", |l| l.name).to_string(),
+                name: chained.map_or("sequence", |l| l.name).to_string(),
                 reason: "on_new_data and on_request are said on the steps of a chain (StageSetup::on_new_data): it wakes for those that listen"
                     .to_string(),
             });
@@ -3846,6 +3856,8 @@ impl<'a> Sequence<'a> {
             // A relative name, as the component of the first stage that listens resolves it.
             let mut resolved = Vec::new();
             for trigger in triggers.iter().filter(|t| t.is_data()) {
+                // A trigger on ports watches what they read when the sequence starts (D-162).
+                let _ = trigger.ports_moved();
                 let first = stages.iter().find(|(_, s)| s.cycle().on.iter().any(|t| t.same(trigger)));
                 let component = first.map_or("/", |(name, _)| crom_core::names::Activity::component_of(name));
                 let (namespace, node) = crom_core::names::split_fqn(component).unwrap_or(("/", "crom"));
@@ -3865,18 +3877,18 @@ impl<'a> Sequence<'a> {
             whole.end_with(together);
         }
         whole.data = data.clone();
-        // What it says is of the loop, or of a sequence known by its first stage.
+        // What it says is of the chain, or of a sequence known by its first stage.
         let first = stages.first().map_or("", |(name, _)| crom_core::names::Activity::component_of(name));
-        whole.label = match looped {
-            Some(Looped { name, of }) => loop_trace_name(of.as_ref().map_or(first, |(_, component)| component), name),
-            None => loop_trace_name(first, "sequence"),
+        whole.label = match chained {
+            Some(InChain { name, of }) => chain_trace_name(of.as_ref().map_or(first, |(_, component)| component), name),
+            None => chain_trace_name(first, "sequence"),
         };
-        // The loop as a whole in `crom trace`, next to its stages: each of its cycles, from
+        // The chain as a whole in `crom trace`, next to its stages: each of its cycles, from
         // the first stage to the last, with its lateness (D-143).
-        if let Some(Looped { name, of: Some((domain, component)) }) = looped {
+        if let Some(InChain { name, of: Some((domain, component)) }) = chained {
             let trace = TraceWriter::create(
                 &domain.trace_dir(),
-                &loop_trace_name(component, name),
+                &chain_trace_name(component, name),
                 crom_shm::DEFAULT_TRACE_CAPACITY,
             );
             whole.trace = Some(trace.map_err(Error::Shm)?);
@@ -3889,10 +3901,10 @@ impl<'a> Sequence<'a> {
                 let cycle = stage.cycle();
                 crate::describe::triggers(cycle.described, names(&cycle.raises), names(&cycle.on), cycle.least_gap);
             }
-            // A loop of a run (D-87): what `crom ps` and the description say of each stage.
-            if let Some(Looped { name, .. }) = looped {
-                stage.cycle().set_role(&format!("loop {name}"));
-                crate::describe::in_loop(stage.cycle().described, name);
+            // A chain of a run (D-87): what `crom ps` and the description say of each stage.
+            if let Some(InChain { name, .. }) = chained {
+                stage.cycle().set_role(&format!("chain {name}"));
+                crate::describe::in_chain(stage.cycle().described, name);
                 let mut owned = Vec::new();
                 stage.each_port(&mut |port| owned.push(crate::describe::port_line(port)));
                 crate::describe::owned(stage.cycle().described, owned);
@@ -3928,16 +3940,23 @@ impl<'a> Sequence<'a> {
                     }
                 }
                 Begin::Rest => {
-                    // Only a sequence with a watch rests: a port of it moved (`crom remap`), and
-                    // the watch follows the topics of its stages now.
+                    // Only a sequence with a watch rests: a port moved (`crom remap`, or the
+                    // program), and the watch follows the topics of its stages and of its
+                    // triggers on ports now (D-162).
                     for data in data.iter() {
+                        let mut watch = data.lock().unwrap_or_else(|e| e.into_inner());
                         for (index, trigger, topics) in &mut own {
                             let cycle = stages[*index].1.cycle();
                             let (inputs, requests) = (cycle.on_inputs, cycle.on_requests);
                             let (now, _) = own_topics(stages[*index].1.as_mut(), inputs, requests);
                             if now != *topics {
-                                data.lock().unwrap_or_else(|e| e.into_inner()).retopic(trigger, now.clone());
+                                watch.retopic(trigger, now.clone());
                                 *topics = now;
+                            }
+                        }
+                        for trigger in &triggers {
+                            if let Some(now) = trigger.ports_moved() {
+                                watch.retopic(trigger, now);
                             }
                         }
                     }
@@ -4158,7 +4177,7 @@ fn check_triggers(
             listened.push(trigger);
         }
         // A stage that already runs in every cycle may listen too: a trigger changes nothing
-        // for it, and a program need not know which of its stages are slower than their loop.
+        // for it, and a program need not know which of its stages are slower than their chain.
         if let Some(gap) = cycle.least_gap {
             if cycle.on.is_empty() {
                 return wrong(name, "at_most without a trigger to run on".to_string());
@@ -4186,7 +4205,7 @@ fn check_triggers(
     Ok(())
 }
 
-/// A sequence that is a loop of a run: its name and, to trace it as a whole, the domain
+/// A sequence that is a chain of a run: its name and, to trace it as a whole, the domain
 /// and the component that runs it.
 // Counts the steps of a chain of one step and ends it after the last one it asked for
 // (max_cycles), which the whole cannot count: some of its cycles only look while no data
@@ -4224,13 +4243,11 @@ impl Counted<'_, '_> {
     }
 }
 
-pub(crate) struct Looped<'a> {
+pub(crate) struct InChain<'a> {
     pub name: &'a str,
     pub of: Option<(&'a crom_core::domain::Domain, &'a str)>,
 }
 
-/// The name a loop has in `crom trace`, as a whole: `/system:loop.rt` for the loop `rt` of
-/// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 // The topics a stage that runs on its own data or requests watches: of its inputs, of the
 // requests to its servers, as its ports say them now; and how many servers it has.
 fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Vec<String>, usize) {
@@ -4255,6 +4272,8 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
     (topics, servers)
 }
 
-pub(crate) fn loop_trace_name(component: &str, name: &str) -> String {
-    format!("{component}:loop.{name}")
+/// The name a chain has in `crom trace`, as a whole: `/system:chain.rt` for the chain `rt` of
+/// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
+pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
+    format!("{component}:chain.{name}")
 }

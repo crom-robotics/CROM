@@ -93,9 +93,9 @@ pub fn components(view: &View) -> Vec<Component> {
                 period,
                 deadline: if deadline.is_zero() { period } else { deadline },
                 realtime: info.status.rt_priority > 0,
-                // What crom ps shows: the loop of a stage. What each cycle owns is only in
+                // What crom ps shows: the chain of a stage. What each cycle owns is only in
                 // descriptions.
-                in_loop: info.role.strip_prefix("loop ").map(str::to_string),
+                in_chain: info.role.strip_prefix("chain ").map(str::to_string),
                 owns: Vec::new(),
                 // What it has taken at most so far: a measure, not a guarantee (D-99).
                 measured: Some(Duration::from_nanos(info.status.max_step_ns)).filter(|d| !d.is_zero()),

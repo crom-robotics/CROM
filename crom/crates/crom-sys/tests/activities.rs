@@ -256,13 +256,13 @@ fn an_output_given_to_an_activity_is_written_only_from_its_step() {
     }
 }
 
-fn add_named(looped: *mut crom_loop_t, component: *mut crom_component_t, book: &(Book, &str), cycle: Option<&CStr>) {
+fn add_named(chained: *mut crom_chain_t, component: *mut crom_component_t, book: &(Book, &str), cycle: Option<&CStr>) {
     let mut s = stage(&book.0, &[]);
     s.component = component;
     s.step = Some(named_step);
     s.user = book as *const (Book, &str) as *mut c_void;
     s.cycle = cycle.map_or(null(), CStr::as_ptr);
-    assert_eq!(unsafe { crom_loop_add(looped, &s) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(chained, &s) }, CROM_OK, "{}", last_error());
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     let mut limited = every_ms(2);
     limited.max_cycles = 10;
     let mut alone = null_mut();
-    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &limited, &mut alone) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &limited, &mut alone) }, CROM_OK);
     add_named(alone, first, &books[0], None);
     add_named(alone, second, &books[1], None);
     // A stage faster than its loop, or without a component: refused.
@@ -283,20 +283,20 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     fast.component = first;
     fast.period_ns = 1_000_000;
     fast.cycle = b"other\0".as_ptr().cast();
-    assert_eq!(unsafe { crom_loop_add(alone, &fast) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(alone, &fast) }, CROM_ERR_ARGUMENT);
     let mut orphan = stage(&books[0].0, &[]);
     orphan.component = null_mut();
-    assert_eq!(unsafe { crom_loop_add(alone, &orphan) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(alone, &orphan) }, CROM_ERR_ARGUMENT);
     let mut whole = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
     let mut stages = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 2];
-    assert_eq!(unsafe { crom_loop_run(alone, &mut whole, stages.as_mut_ptr(), 2) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(alone, &mut whole, stages.as_mut_ptr(), 2) }, CROM_OK, "{}", last_error());
     assert_eq!((whole.stop, whole.steps, stages[0].steps, stages[1].steps), (CROM_STOP_MAX_CYCLES, 10, 10, 10));
     // In each cycle, a and then b.
     let (a, b) = (books[0].0.order.lock().unwrap().clone(), books[1].0.order.lock().unwrap().clone());
     assert_eq!((a.len(), b.len()), (10, 10));
     // Used up: it runs once.
-    assert_eq!(unsafe { crom_loop_run(alone, null_mut(), null_mut(), 0) }, CROM_ERR_ARGUMENT);
-    unsafe { crom_loop_destroy(alone) };
+    assert_eq!(unsafe { crom_chain_run(alone, null_mut(), null_mut(), 0) }, CROM_ERR_ARGUMENT);
+    unsafe { crom_chain_destroy(alone) };
 
     // In a run driven by a leader, which a follower follows, next to an activity that ends
     // it (new components: these two are active already).
@@ -306,17 +306,17 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     }
     let (first, second) = (t.component("leader"), t.component("follower"));
     assert_eq!(unsafe { crom_component_follow(second, first) }, CROM_OK, "{}", last_error());
-    let mut looped = null_mut();
-    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &every_ms(2), &mut looped) }, CROM_OK);
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &every_ms(2), &mut chained) }, CROM_OK);
     let cycle = c("pair");
-    add_named(looped, first, &books[0], Some(&cycle));
-    add_named(looped, second, &books[1], Some(&cycle));
+    add_named(chained, first, &books[0], Some(&cycle));
+    add_named(chained, second, &books[1], Some(&cycle));
     let stopper = Book::default();
     stopper.stop_after.store(10, Ordering::SeqCst);
     let act = activity(first, "stopper", 3, &stage(&stopper, &[]));
     let mut reports = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 4];
     let status = unsafe {
-        crom_run(first, 0, None, null_mut(), [act].as_ptr(), 1, [looped].as_ptr(), 1, reports.as_mut_ptr(), 4)
+        crom_run(first, 0, None, null_mut(), [act].as_ptr(), 1, [chained].as_ptr(), 1, reports.as_mut_ptr(), 4)
     };
     assert_eq!(status, CROM_OK, "{}", last_error());
     assert_eq!((reports[0].stop, reports[1].stop), (CROM_STOP_STEP, CROM_STOP_TOGETHER));
@@ -326,7 +326,7 @@ fn loops_run_components_in_order_alone_or_in_a_run() {
     assert!(books[1].0.order.lock().unwrap().len() > 15, "second ran in the loop");
     unsafe {
         crom_activity_destroy(act);
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_component_destroy(second);
         crom_component_destroy(first);
     }
@@ -369,10 +369,10 @@ fn triggered_from_c(raise_in: &[u64], cycles: u64, at_most_every_ns: i64, declar
     let mut schedule = every_ms(10);
     schedule.max_cycles = cycles;
     let (name, news) = (c("triggered"), c("news"));
-    let mut looped = null_mut();
-    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
     let mut trigger = null_mut();
-    assert_eq!(unsafe { crom_loop_trigger(looped, news.as_ptr(), &mut trigger) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_trigger(chained, news.as_ptr(), &mut trigger) }, CROM_OK, "{}", last_error());
     let raiser =
         Raiser { trigger, in_cycles: raise_in.to_vec(), now: AtomicU64::new(0), statuses: Mutex::new(Vec::new()) };
     let listener: (&Raiser, Mutex<Vec<u64>>) = (&raiser, Mutex::new(Vec::new()));
@@ -388,14 +388,14 @@ fn triggered_from_c(raise_in: &[u64], cycles: u64, at_most_every_ns: i64, declar
         first.raises = triggers.as_ptr();
         first.raises_count = 1;
     }
-    assert_eq!(unsafe { crom_loop_add(looped, &first) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(chained, &first) }, CROM_OK, "{}", last_error());
     if !declares {
         let mut other = stage(&book, &[]);
         other.component = a;
         other.cycle = b"other\0".as_ptr().cast();
         other.raises = triggers.as_ptr();
         other.raises_count = 1;
-        assert_eq!(unsafe { crom_loop_add(looped, &other) }, CROM_OK, "{}", last_error());
+        assert_eq!(unsafe { crom_chain_add(chained, &other) }, CROM_OK, "{}", last_error());
     }
     let mut second = stage(&book, &[]);
     second.component = b;
@@ -405,13 +405,13 @@ fn triggered_from_c(raise_in: &[u64], cycles: u64, at_most_every_ns: i64, declar
     second.on = triggers.as_ptr();
     second.on_count = 1;
     second.at_most_every_ns = at_most_every_ns;
-    assert_eq!(unsafe { crom_loop_add(looped, &second) }, CROM_OK, "{}", last_error());
-    assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(chained, &second) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
     // Outside a step: refused, and so is a null one.
     assert_eq!(unsafe { crom_trigger_raise(trigger) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_trigger_raise(null()) }, CROM_ERR_ARGUMENT);
     unsafe {
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_trigger_destroy(trigger);
         crom_trigger_destroy(null_mut());
         crom_component_destroy(b);
@@ -423,7 +423,7 @@ fn triggered_from_c(raise_in: &[u64], cycles: u64, at_most_every_ns: i64, declar
 }
 
 #[test]
-fn a_stage_of_a_loop_runs_when_a_stage_before_it_raises_its_trigger_from_c() {
+fn a_step_of_a_chain_runs_when_a_step_before_it_raises_its_trigger_from_c() {
     // By the clock alone, its first cycle; then in each cycle the trigger is raised in.
     assert_eq!(triggered_from_c(&[], 10, 0, true).0, [1]);
     let (ran, raised) = triggered_from_c(&[4, 5, 9], 12, 0, true);
@@ -447,26 +447,26 @@ fn triggers_from_c_refuse_what_is_not_valid() {
     let mut schedule = every_ms(2);
     schedule.max_cycles = 3;
     let make = || {
-        let mut looped = null_mut();
-        assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
-        looped
+        let mut chained = null_mut();
+        assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
+        chained
     };
     // Null arguments.
-    let looped = make();
+    let chained = make();
     let mut trigger = null_mut();
-    assert_eq!(unsafe { crom_loop_trigger(null_mut(), news.as_ptr(), &mut trigger) }, CROM_ERR_ARGUMENT);
-    assert_eq!(unsafe { crom_loop_trigger(looped, null(), &mut trigger) }, CROM_ERR_ARGUMENT);
-    assert_eq!(unsafe { crom_loop_trigger(looped, news.as_ptr(), null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_trigger(null_mut(), news.as_ptr(), &mut trigger) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_trigger(chained, null(), &mut trigger) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_trigger(chained, news.as_ptr(), null_mut()) }, CROM_ERR_ARGUMENT);
     assert!(trigger.is_null(), "nothing made on failure");
-    assert_eq!(unsafe { crom_loop_trigger(looped, news.as_ptr(), &mut trigger) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_trigger(chained, news.as_ptr(), &mut trigger) }, CROM_OK);
     // A list of triggers that says more than it has, or with a null in it.
     let mut bad = stage(&book, &[]);
     bad.component = a;
     bad.raises_count = 1;
-    assert_eq!(unsafe { crom_loop_add(looped, &bad) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(chained, &bad) }, CROM_ERR_ARGUMENT);
     let with_null: [*mut crom_trigger_t; 1] = [null_mut()];
     bad.raises = with_null.as_ptr();
-    assert_eq!(unsafe { crom_loop_add(looped, &bad) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(chained, &bad) }, CROM_ERR_ARGUMENT);
     // A negative least time.
     let triggers = [trigger];
     let mut negative = stage(&book, &[]);
@@ -474,19 +474,19 @@ fn triggers_from_c_refuse_what_is_not_valid() {
     negative.on = triggers.as_ptr();
     negative.on_count = 1;
     negative.at_most_every_ns = -1;
-    assert_eq!(unsafe { crom_loop_add(looped, &negative) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(chained, &negative) }, CROM_ERR_ARGUMENT);
     // A trigger nobody raises: the loop does not run.
     let mut only = stage(&book, &[]);
     only.component = a;
-    assert_eq!(unsafe { crom_loop_add(looped, &only) }, CROM_OK, "{}", last_error());
-    assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(chained, &only) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("a trigger no stage raises"), "{}", last_error());
     unsafe {
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_trigger_destroy(trigger);
     }
     // A stage as a program built for 1.1 gives it: it stops before the triggers, and has none.
-    let looped = make();
+    let chained = make();
     let mut old = stage(&book, &[]);
     old.component = b;
     old.size = std::ptr::addr_of!(old.raises) as usize - std::ptr::addr_of!(old) as usize;
@@ -495,11 +495,11 @@ fn triggers_from_c_refuse_what_is_not_valid() {
     old.on_count = usize::MAX;
     old.at_most_every_ns = -7;
     old.rate = Some(no_rate);
-    assert_eq!(unsafe { crom_loop_add(looped, &old) }, CROM_OK, "{}", last_error());
-    assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(chained, &old) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
     assert_eq!(book.steps.load(Ordering::SeqCst), 3);
     unsafe {
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_component_destroy(b);
         crom_component_destroy(a);
     }
@@ -868,7 +868,7 @@ unsafe extern "C" fn trace_unnamed(_: *mut c_void, step: *mut crom_step_t, _: *c
 // that may be null are; code that refuses a transition refuses the run.
 // Verifies SR-39, SR-42.
 #[test]
-fn activities_and_loops_refuse_what_is_not_valid_and_take_null_outputs() {
+fn activities_and_chains_refuse_what_is_not_valid_and_take_null_outputs() {
     let t = TestDir::new();
     let component = t.component("robot");
     let book = Book::default();
@@ -898,29 +898,29 @@ fn activities_and_loops_refuse_what_is_not_valid_and_take_null_outputs() {
     // Code of a stage of a loop that refuses to activate: the stage sits out, the loop runs.
     let refusing = Book::default();
     refusing.refuse.store(3, Ordering::SeqCst);
-    let (picky_name, mut picky_loop) = (c("picky"), null_mut());
+    let (picky_name, mut picky_chain) = (c("picky"), null_mut());
     let mut three = every_ms(2);
     three.max_cycles = 3;
-    assert_eq!(unsafe { crom_loop_create(picky_name.as_ptr(), &three, &mut picky_loop) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_create(picky_name.as_ptr(), &three, &mut picky_chain) }, CROM_OK);
     let picky_component = t.component("picky");
     // Its step and its transitions share one user: the book that refuses.
     let mut picky = stage(&refusing, &[]);
     picky.component = picky_component;
     picky.transition = Some(record_transition);
-    assert_eq!(unsafe { crom_loop_add(picky_loop, &picky) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(picky_chain, &picky) }, CROM_OK, "{}", last_error());
     let mut stage_report = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }];
-    let status = unsafe { crom_loop_run(picky_loop, null_mut(), stage_report.as_mut_ptr(), 1) };
+    let status = unsafe { crom_chain_run(picky_chain, null_mut(), stage_report.as_mut_ptr(), 1) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     assert!(refusing.transitions.lock().unwrap().contains(&3), "it was asked to activate");
     assert_eq!(refusing.steps.load(Ordering::SeqCst), 0, "refused: it sat out");
     unsafe {
-        crom_loop_destroy(picky_loop);
+        crom_chain_destroy(picky_chain);
         crom_component_destroy(picky_component);
     }
     // Null and null-free destructions.
     unsafe {
         crom_activity_destroy(null_mut());
-        crom_loop_destroy(null_mut());
+        crom_chain_destroy(null_mut());
         crom_activity_destroy(a);
     }
     // A loop alone in a run (no activity), its reports not asked for, in a namespace; its
@@ -928,35 +928,35 @@ fn activities_and_loops_refuse_what_is_not_valid_and_take_null_outputs() {
     let (ns_name, ns) = (c("inner"), c("/ns"));
     let (dir, mut nsed) = (c(t.0.to_str().unwrap()), null_mut());
     assert_eq!(unsafe { crom_component_create_in(ns_name.as_ptr(), ns.as_ptr(), 5, dir.as_ptr(), &mut nsed) }, CROM_OK);
-    let (loop_name, mut looped) = (c("alone"), null_mut());
+    let (chain_name, mut chained) = (c("alone"), null_mut());
     let mut bounded = every_ms(2);
     bounded.max_cycles = 3;
-    assert_eq!(unsafe { crom_loop_create(loop_name.as_ptr(), &bounded, &mut looped) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_create(chain_name.as_ptr(), &bounded, &mut chained) }, CROM_OK);
     let mut backwards = stage(&book, &[]);
     backwards.component = nsed;
     backwards.period_ns = -1;
-    assert_eq!(unsafe { crom_loop_add(looped, &backwards) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_chain_add(chained, &backwards) }, CROM_ERR_ARGUMENT);
     // A cycle of its own: the main one is the run's, which drives the life cycle.
-    let in_loop = c("in_loop");
+    let in_chain = c("in_chain");
     let mut s = stage(&book, &[]);
     s.component = nsed;
-    s.cycle = in_loop.as_ptr();
+    s.cycle = in_chain.as_ptr();
     s.step = Some(trace_unnamed);
-    assert_eq!(unsafe { crom_loop_add(looped, &s) }, CROM_OK, "{}", last_error());
-    let status = unsafe { crom_run(nsed, 0, None, null_mut(), null(), 0, [looped].as_ptr(), 1, null_mut(), 3) };
+    assert_eq!(unsafe { crom_chain_add(chained, &s) }, CROM_OK, "{}", last_error());
+    let status = unsafe { crom_run(nsed, 0, None, null_mut(), null(), 0, [chained].as_ptr(), 1, null_mut(), 3) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     // A loop run alone, with no report asked for.
     let (again, mut second) = (c("again"), null_mut());
     let mut limited = every_ms(2);
     limited.max_cycles = 2;
-    assert_eq!(unsafe { crom_loop_create(again.as_ptr(), &limited, &mut second) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_create(again.as_ptr(), &limited, &mut second) }, CROM_OK);
     let mut s = stage(&book, &[]);
     s.component = component;
-    assert_eq!(unsafe { crom_loop_add(second, &s) }, CROM_OK, "{}", last_error());
-    assert_eq!(unsafe { crom_loop_run(second, null_mut(), null_mut(), 1) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(second, &s) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(second, null_mut(), null_mut(), 1) }, CROM_OK, "{}", last_error());
     unsafe {
-        crom_loop_destroy(looped);
-        crom_loop_destroy(second);
+        crom_chain_destroy(chained);
+        crom_chain_destroy(second);
         crom_component_destroy(nsed);
         crom_component_destroy(component);
     }
@@ -1012,31 +1012,31 @@ fn a_rate_is_asked_from_c_once_and_not_given_twice() {
     for (rate, works) in [(rate_250 as crom_rate_fn, true), (no_rate as crom_rate_fn, false)] {
         let dir = TestDir::new();
         let (component, book) = (dir.component("asker"), Book::default());
-        let (name, mut looped) = (c("rt"), null_mut());
+        let (name, mut chained) = (c("rt"), null_mut());
         let mut schedule = every_ms(4);
         schedule.max_cycles = 20;
-        assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+        assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
         let mut given = stage(&book, &[]);
         given.component = component;
         given.rate = Some(rate);
         given.period_ns = 8_000_000;
-        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_ERR_ARGUMENT);
+        assert_eq!(unsafe { crom_chain_add(chained, &given) }, CROM_ERR_ARGUMENT);
         assert!(last_error().contains("given twice"), "{}", last_error());
         given.period_ns = 0;
         given.at_most_rate = Some(rate);
         given.at_most_every_ns = 8_000_000;
-        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_ERR_ARGUMENT);
+        assert_eq!(unsafe { crom_chain_add(chained, &given) }, CROM_ERR_ARGUMENT);
         // Asked, and not given too: taken (and refused by the loop without a trigger, below).
         given.at_most_every_ns = 0;
         let mut other = null_mut();
-        assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut other) }, CROM_OK);
-        assert_eq!(unsafe { crom_loop_add(other, &given) }, CROM_OK, "{}", last_error());
-        assert_ne!(unsafe { crom_loop_run(other, null_mut(), null_mut(), 0) }, CROM_OK);
+        assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut other) }, CROM_OK);
+        assert_eq!(unsafe { crom_chain_add(other, &given) }, CROM_OK, "{}", last_error());
+        assert_ne!(unsafe { crom_chain_run(other, null_mut(), null_mut(), 0) }, CROM_OK);
         assert!(last_error().contains("at_most without a trigger"), "{}", last_error());
-        unsafe { crom_loop_destroy(other) };
+        unsafe { crom_chain_destroy(other) };
         (given.at_most_rate, given.at_most_every_ns) = (None, 0);
-        assert_eq!(unsafe { crom_loop_add(looped, &given) }, CROM_OK, "{}", last_error());
-        let status = unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) };
+        assert_eq!(unsafe { crom_chain_add(chained, &given) }, CROM_OK, "{}", last_error());
+        let status = unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) };
         if works {
             assert_eq!((status, book.steps.load(Ordering::SeqCst)), (CROM_OK, 20), "{}", last_error());
             assert_eq!(book.order.lock().unwrap().len(), 1);
@@ -1045,7 +1045,7 @@ fn a_rate_is_asked_from_c_once_and_not_given_twice() {
             assert!(last_error().contains("NaN is not a rate for a stage"), "{}", last_error());
         }
         unsafe {
-            crom_loop_destroy(looped);
+            crom_chain_destroy(chained);
             crom_component_destroy(component);
         }
     }
@@ -1092,16 +1092,16 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
         // And one with nothing to free.
         assert_eq!(leave(Some(down_and_up), None), CROM_OK);
         let book = Book::default();
-        let (name, mut looped) = (c("rt"), null_mut());
+        let (name, mut chained) = (c("rt"), null_mut());
         let mut schedule = every_ms(2);
         schedule.max_cycles = 30;
         let mut stage = stage(&book, &[]);
         let cycle = c("rt");
         (stage.component, stage.cycle) = (component, cycle.as_ptr());
         let status = unsafe {
-            assert_eq!(crom_loop_create(name.as_ptr(), &schedule, &mut looped), CROM_OK);
-            assert_eq!(crom_loop_add(looped, &stage), CROM_OK, "{}", last_error());
-            crom_run(component, CROM_STATE_ACTIVE, None, null_mut(), null(), 0, &looped, 1, null_mut(), 0)
+            assert_eq!(crom_chain_create(name.as_ptr(), &schedule, &mut chained), CROM_OK);
+            assert_eq!(crom_chain_add(chained, &stage), CROM_OK, "{}", last_error());
+            crom_run(component, CROM_STATE_ACTIVE, None, null_mut(), null(), 0, &chained, 1, null_mut(), 0)
         };
         let done = given.done.load(Ordering::SeqCst);
         if answer == CROM_OK {
@@ -1113,7 +1113,7 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
         }
         assert_eq!(given.freed.load(Ordering::SeqCst), 2);
         unsafe {
-            crom_loop_destroy(looped);
+            crom_chain_destroy(chained);
             crom_component_destroy(component);
         }
     }
@@ -1143,7 +1143,7 @@ unsafe extern "C" fn on_data_step(
 }
 
 #[test]
-fn a_stage_of_a_loop_runs_on_new_data_from_c() {
+fn a_stage_of_a_chain_runs_on_new_data_from_c() {
     let t = TestDir::new();
     let (writer, listener) = (t.component("writer"), t.component("listener"));
     let (topic, ty) = (c("/news"), c(TYPE));
@@ -1152,13 +1152,13 @@ fn a_stage_of_a_loop_runs_on_new_data_from_c() {
     let mut schedule = every_ms(100);
     schedule.max_cycles = 8;
     let name = c("on_data");
-    let mut looped = null_mut();
-    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
     let (news, other) = (c("/news"), c("/other"));
     let topics = [news.as_ptr(), other.as_ptr()];
     let mut trigger = null_mut();
     let data = c("data");
-    let made = unsafe { crom_loop_trigger_on(looped, data.as_ptr(), topics.as_ptr(), 2, &mut trigger) };
+    let made = unsafe { crom_chain_trigger_on(chained, data.as_ptr(), topics.as_ptr(), 2, &mut trigger) };
     assert_eq!(made, CROM_OK, "{}", last_error());
     // No step raises it.
     assert_eq!(unsafe { crom_trigger_raise(trigger) }, CROM_ERR_ARGUMENT);
@@ -1173,7 +1173,7 @@ fn a_stage_of_a_loop_runs_on_new_data_from_c() {
     stage.on = triggers.as_ptr();
     stage.on_count = 1;
     stage.at_most_every_ns = 10_000_000;
-    assert_eq!(unsafe { crom_loop_add(looped, &stage) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_add(chained, &stage) }, CROM_OK, "{}", last_error());
     // Two publications between cycles, from another thread.
     let out_address = out as usize;
     let publisher = std::thread::spawn(move || {
@@ -1184,7 +1184,7 @@ fn a_stage_of_a_loop_runs_on_new_data_from_c() {
             assert_eq!(status, CROM_OK);
         }
     });
-    assert_eq!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
     publisher.join().unwrap();
     let told = on.told.lock().unwrap().clone();
     // Its first run by the clock, and one for each publication: told which topic brought it.
@@ -1200,9 +1200,95 @@ fn a_stage_of_a_loop_runs_on_new_data_from_c() {
         assert_eq!(crom_trigger_fired(trigger, null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_trigger_has_new(null(), 0, &mut has), CROM_ERR_ARGUMENT);
         assert_eq!(crom_trigger_has_new(trigger, 0, null_mut()), CROM_ERR_ARGUMENT);
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_trigger_destroy(trigger);
         crom_out_destroy(out);
+        crom_component_destroy(listener);
+        crom_component_destroy(writer);
+    }
+}
+
+#[test]
+fn a_trigger_on_ports_from_c_follows_an_input_that_moves_and_never_owns_it() {
+    // D-162: two inputs the stage does not own; the first moves from /news to /moved between
+    // two publications, and the trigger wakes the chain for both, on the first input.
+    let t = TestDir::new();
+    let (writer, listener) = (t.component("writer"), t.component("listener"));
+    let ty = c(TYPE);
+    let (news, moved_topic, other) = (c("/news"), c("/moved"), c("/other"));
+    let (mut out_news, mut out_moved) = (null_mut(), null_mut());
+    let (mut first_in, mut other_in) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_connect_out(writer, news.as_ptr(), ty.as_ptr(), null(), &mut out_news), CROM_OK);
+        assert_eq!(crom_connect_out(writer, moved_topic.as_ptr(), ty.as_ptr(), null(), &mut out_moved), CROM_OK);
+        assert_eq!(crom_connect_in(listener, news.as_ptr(), ty.as_ptr(), null(), &mut first_in), CROM_OK);
+        assert_eq!(crom_connect_in(listener, other.as_ptr(), ty.as_ptr(), null(), &mut other_in), CROM_OK);
+    }
+    let mut schedule = every_ms(100);
+    schedule.max_cycles = 8;
+    let name = c("on_ports");
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
+    let data = c("data");
+    let mut trigger = null_mut();
+    let inputs = [first_in as *const crom_in_t, other_in as *const crom_in_t];
+    let made = unsafe { crom_chain_trigger_on_ports(chained, data.as_ptr(), inputs.as_ptr(), 2, &mut trigger) };
+    assert_eq!(made, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_trigger_raise(trigger) }, CROM_ERR_ARGUMENT, "no step raises it");
+    let on = OnData { trigger, told: Mutex::new(Vec::new()) };
+    let book = Book::default();
+    let triggers = [trigger];
+    let mut stage = stage(&book, &[]);
+    stage.component = listener;
+    stage.step = Some(on_data_step);
+    stage.user = &on as *const OnData as *mut c_void;
+    stage.period_ns = 3_600_000_000_000;
+    stage.on = triggers.as_ptr();
+    stage.on_count = 1;
+    stage.at_most_every_ns = 10_000_000;
+    assert_eq!(unsafe { crom_chain_add(chained, &stage) }, CROM_OK, "{}", last_error());
+    // A publication on /news, the input moved to /moved by its program, one on /moved.
+    let (n, m, input) = (out_news as usize, out_moved as usize, first_in as usize);
+    let publisher = std::thread::spawn(move || {
+        let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert_eq!(unsafe { crom_out_set(n as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (to, mut switched) = (c("/moved"), false);
+        assert_eq!(unsafe { crom_in_remap(input as *mut crom_in_t, to.as_ptr(), CROM_REMAP_AT_ONCE, &mut switched) }, CROM_OK);
+        assert!(switched);
+        std::thread::sleep(std::time::Duration::from_millis(130));
+        assert_eq!(unsafe { crom_out_set(m as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+    });
+    assert_eq!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK, "{}", last_error());
+    publisher.join().unwrap();
+    let told = on.told.lock().unwrap().clone();
+    assert_eq!(told.iter().filter(|t| t.0).count(), 2, "{told:?}");
+    assert!(told.iter().all(|(fired, first, second, far)| fired == first && !second && !far), "{told:?}");
+    unsafe {
+        let mut refused = null_mut();
+        let one = [first_in as *const crom_in_t];
+        assert_eq!(crom_chain_trigger_on_ports(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        let fresh = c("fresh");
+        let mut again = null_mut();
+        assert_eq!(crom_chain_create(fresh.as_ptr(), &schedule, &mut again), CROM_OK);
+        assert_eq!(crom_chain_trigger_on_ports(again, null(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), null(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), one.as_ptr(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), [null()].as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        let twice = [first_in as *const crom_in_t, first_in as *const crom_in_t];
+        assert_ne!(crom_chain_trigger_on_ports(again, data.as_ptr(), twice.as_ptr(), 2, &mut refused), CROM_OK);
+        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
+        assert!(refused.is_null(), "nothing made on failure");
+        // A chain that already ran makes no more triggers.
+        assert_eq!(crom_chain_trigger_on_ports(chained, data.as_ptr(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        crom_chain_destroy(again);
+        crom_chain_destroy(chained);
+        crom_trigger_destroy(trigger);
+        crom_in_destroy(first_in);
+        crom_in_destroy(other_in);
+        crom_out_destroy(out_news);
+        crom_out_destroy(out_moved);
         crom_component_destroy(listener);
         crom_component_destroy(writer);
     }
@@ -1216,33 +1302,33 @@ fn triggers_by_data_from_c_refuse_what_is_not_valid() {
     let name = c("refusing_data");
     let mut schedule = every_ms(2);
     schedule.max_cycles = 2;
-    let mut looped = null_mut();
-    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &schedule, &mut looped) }, CROM_OK);
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &schedule, &mut chained) }, CROM_OK);
     let (data, scan, relative) = (c("data"), c("/scan"), c("sc an"));
     let mut trigger = null_mut();
     let one = [scan.as_ptr()];
     unsafe {
-        assert_eq!(crom_loop_trigger_on(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_loop_trigger_on(looped, null(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), null(), 1, &mut trigger), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), one.as_ptr(), 0, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(chained, null(), one.as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), null(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), one.as_ptr(), 0, &mut trigger), CROM_ERR_ARGUMENT);
         assert_eq!(
-            crom_loop_trigger_on(looped, data.as_ptr(), [relative.as_ptr()].as_ptr(), 1, &mut trigger),
+            crom_chain_trigger_on(chained, data.as_ptr(), [relative.as_ptr()].as_ptr(), 1, &mut trigger),
             CROM_ERR_ARGUMENT
         );
-        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), [null()].as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_loop_trigger_on(looped, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), [null()].as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
         assert!(trigger.is_null(), "nothing made on failure");
     }
-    // A stage on the data of its inputs that has none: refused when the loop runs.
+    // A stage on the data of its inputs that has none: refused when the chain runs.
     let mut lonely = stage(&book, &[]);
     lonely.component = a;
     lonely.on_new_data = true;
-    assert_eq!(unsafe { crom_loop_add(looped, &lonely) }, CROM_OK, "{}", last_error());
-    assert_ne!(unsafe { crom_loop_run(looped, null_mut(), null_mut(), 0) }, CROM_OK);
+    assert_eq!(unsafe { crom_chain_add(chained, &lonely) }, CROM_OK, "{}", last_error());
+    assert_ne!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK);
     assert!(last_error().contains("no input"), "{}", last_error());
     unsafe {
-        crom_loop_destroy(looped);
+        crom_chain_destroy(chained);
         crom_component_destroy(a);
     }
 }

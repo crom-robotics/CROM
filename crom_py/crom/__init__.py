@@ -2548,7 +2548,7 @@ class Cycle:
         #: computed for the mode before (a plan, a window of measures) is of another mode.
         self.mode_changed = bool(tick.mode_changed)
         #: Cycles that ended after their deadline since the run started, before this one: of
-        #: the loop or sequence, for the step of one of its stages.
+        #: the chain or sequence, for the step of one of its stages.
         self.deadline_misses = tick.deadline_misses
         #: Cycles that never started because the ones before took too long, likewise.
         self.skipped = tick.skipped
@@ -2850,7 +2850,7 @@ def _handles(step, inputs):
     return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
 
 
-# What may be given to a loop or an activity as one of its ports.
+# What may be given to a chain or an activity as one of its ports.
 _PORT_CLASSES = ()
 
 
@@ -3040,6 +3040,20 @@ class Sequence:
         self._triggers.append(trigger)
         return trigger
 
+    def trigger_on_ports(self, name, inputs):
+        """Make a trigger of this sequence that the core raises when new data comes on what
+        ``inputs`` read (at most 64), as :meth:`trigger_on` but by inputs, not names (D-162):
+        it follows them when they move to another topic, and does not own them, so they go
+        on being read wherever they are.
+        """
+        _lib.text(name, 'the name of the trigger')
+        inputs = tuple(inputs)
+        if not inputs or not all(isinstance(i, (In, GenericIn)) for i in inputs):
+            raise Error(Status.ARGUMENT, 'a trigger by data on ports takes one input at least')
+        trigger = DataTrigger(name, (), inputs)
+        self._triggers.append(trigger)
+        return trigger
+
     def add(self, component, step=None, inputs=(), *, cycle=None, hz=None, period=None,
             deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None,
             on_new_data=False):
@@ -3127,13 +3141,13 @@ class Sequence:
     def __len__(self):
         return len(self._stages)
 
-    def _loop(self, name, schedule, runner):
+    def _chain(self, name, schedule, runner):
         # Made in the core with each stage; what the core calls back is kept by `runner`.
         pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_loop_create(
-            _lib.text(name, 'the name of the loop'), ctypes.byref(schedule), ctypes.byref(pointer)))
+        _lib.check(_lib.lib.crom_chain_create(
+            _lib.text(name, 'the name of the chain'), ctypes.byref(schedule), ctypes.byref(pointer)))
         try:
-            # Its triggers, made again for this run: those of a run before are of a loop
+            # Its triggers, made again for this run: those of a run before are of a chain
             # that is gone.
             for trigger in self._triggers:
                 trigger._make(pointer)
@@ -3161,9 +3175,9 @@ class Sequence:
                 stage.step = runner.step(step)
                 stage.transition = runner.transition(on_transition)
                 runner.keep_alive(stage, ports)
-                _lib.check(_lib.lib.crom_loop_add(pointer, ctypes.byref(stage)))
+                _lib.check(_lib.lib.crom_chain_add(pointer, ctypes.byref(stage)))
         except BaseException:
-            _lib.lib.crom_loop_destroy(pointer)
+            _lib.lib.crom_chain_destroy(pointer)
             raise
         return pointer
 
@@ -3178,13 +3192,13 @@ class Sequence:
     def _run(self, name, schedule, handle_signals):
         runner = _Runner()
         with _Signals(schedule, handle_signals):
-            pointer = self._loop(name, schedule, runner)
+            pointer = self._chain(name, schedule, runner)
             try:
                 whole = _lib.CRunReport()
                 each = _lib.sized_array(_lib.CRunReport, max(len(self._stages), 1))
-                status = _lib.lib.crom_loop_run(pointer, ctypes.byref(whole), each, len(self._stages))
+                status = _lib.lib.crom_chain_run(pointer, ctypes.byref(whole), each, len(self._stages))
             finally:
-                _lib.lib.crom_loop_destroy(pointer)
+                _lib.lib.crom_chain_destroy(pointer)
         runner.finish(status)
         return _report_from(whole), [_report_from(each[i]) for i in range(len(self._stages))]
 
@@ -3312,12 +3326,12 @@ class Trigger:
                 f"trigger '{self._name}': raised only in the step of a stage that declared it")
         _lib.check(_lib.lib.crom_trigger_raise(self._made))
 
-    def _make(self, loop):
-        # The one of the loop that is about to run.
+    def _make(self, chain):
+        # The one of the chain that is about to run.
         self._destroy()
         made = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_loop_trigger(
-            loop, _lib.text(self._name, 'the name of the trigger'), ctypes.byref(made)))
+        _lib.check(_lib.lib.crom_chain_trigger(
+            chain, _lib.text(self._name, 'the name of the trigger'), ctypes.byref(made)))
         self._made = made
 
     def _destroy(self):
@@ -3351,14 +3365,17 @@ class DataTrigger(Trigger):
     there is data the stage has not had since its last run.
     """
 
-    def __init__(self, name, topics):
+    def __init__(self, name, topics, inputs=()):
         super().__init__(name)
-        self._topics = tuple(topics)
+        self._given = tuple(topics)
+        self._inputs = tuple(inputs)
 
     @property
     def topics(self):
-        """Its topics, in the order given."""
-        return self._topics
+        """Its topics, in the order given; of a trigger on inputs, those they read now."""
+        if self._inputs:
+            return tuple(i.topic for i in self._inputs)
+        return self._given
 
     def raise_(self):
         """Refused: the core raises it, when its topics have new data."""
@@ -3379,23 +3396,28 @@ class DataTrigger(Trigger):
         """In the step of a stage that listens: whether ``topic`` (its name, or its place in
         the list) has data the stage has not had since its last run."""
         if isinstance(topic, str):
-            if topic not in self._topics:
+            topics = self.topics
+            if topic not in topics:
                 return False
-            topic = self._topics.index(topic)
+            topic = topics.index(topic)
         if self._made is None or not isinstance(topic, int) or topic < 0:
             return False
         has = ctypes.c_bool()
         _lib.check(_lib.lib.crom_trigger_has_new(self._made, topic, ctypes.byref(has)))
         return has.value
 
-    def _make(self, loop):
-        # The one of the loop that is about to run.
+    def _make(self, chain):
+        # The one of the chain that is about to run.
         self._destroy()
         made = ctypes.c_void_p()
-        topics = (ctypes.c_char_p * len(self._topics))(*[t.encode() for t in self._topics])
-        _lib.check(_lib.lib.crom_loop_trigger_on(
-            loop, _lib.text(self._name, 'the name of the trigger'), topics, len(self._topics),
-            ctypes.byref(made)))
+        name = _lib.text(self._name, 'the name of the trigger')
+        if self._inputs:
+            handles = (ctypes.c_void_p * len(self._inputs))(*[i._get() for i in self._inputs])
+            _lib.check(_lib.lib.crom_chain_trigger_on_ports(
+                chain, name, handles, len(self._inputs), ctypes.byref(made)))
+        else:
+            topics = (ctypes.c_char_p * len(self._given))(*[t.encode() for t in self._given])
+            _lib.check(_lib.lib.crom_chain_trigger_on(chain, name, topics, len(self._given), ctypes.byref(made)))
         self._made = made
 
 
@@ -3531,7 +3553,7 @@ class Activity:
 
 class Chain:
     """Steps of several components, one after the other, in a fixed order, in one thread
-    CROM makes (D-161; what Loop was), run with :func:`crom.run` next to the activities::
+    CROM makes (D-161), run with :func:`crom.run` next to the activities::
 
         fast = crom.Chain('fast', hz=200.0)
         fast.add(localizer, predict, inputs=[odom])
@@ -3567,6 +3589,14 @@ class Chain:
     def trigger_on(self, name, topics):
         """Make a trigger by data of this chain, as :meth:`Sequence.trigger_on` does."""
         return self._stages.trigger_on(name, topics)
+
+    def trigger_on_ports(self, name, inputs):
+        """Make a trigger by data of this chain on what ``inputs`` read, following them when
+        they move (D-162), as :meth:`Sequence.trigger_on_ports` does::
+
+            sensor_data = rt.trigger_on_ports('sensor_data', [scan, imu])
+        """
+        return self._stages.trigger_on_ports(name, inputs)
 
     def __len__(self):
         return len(self._stages)
@@ -3617,7 +3647,7 @@ def run(*things):
     kept = [a for c in components for a in c.__dict__.get('_activities', []) if not a._ran]
     for each in (*kept, *given):
         each._runner = runner
-    made_loops = []
+    made_chains = []
     previous = {}
     if not _taken and threading.current_thread() is threading.main_thread():
         previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
@@ -3627,24 +3657,24 @@ def run(*things):
             component._transitions = runner.transition(code)
             _lib.check(_lib.lib.crom_component_on_transition(component._get(), component._transitions, None))
         for chain in chains:
-            made_loops.append(chain._stages._loop(chain._name, chain._schedule, runner))
+            made_chains.append(chain._stages._chain(chain._name, chain._schedule, runner))
         room = len(kept) + len(given) + sum(1 + len(chain) for chain in chains)
         reports = _lib.sized_array(_lib.CRunReport, max(room, 1))
         acts = (ctypes.c_void_p * max(len(given), 1))(*[a._made for a in given])
-        loops = (ctypes.c_void_p * max(len(made_loops), 1))(*made_loops)
+        chain_handles = (ctypes.c_void_p * max(len(made_chains), 1))(*made_chains)
         if components:
             handles = (ctypes.c_void_p * len(components))(*[c._get() for c in components])
             status = _lib.lib.crom_run_components(
-                handles, len(components), acts, len(given), loops, len(made_loops), reports, room)
+                handles, len(components), acts, len(given), chain_handles, len(made_chains), reports, room)
         else:
             status = _lib.lib.crom_run(
-                None, _process_start, runner.transition(_process_transitions), None, acts, len(given), loops, len(made_loops),
+                None, _process_start, runner.transition(_process_transitions), None, acts, len(given), chain_handles, len(made_chains),
                 reports, room)
     finally:
         for each in (*kept, *given):
             each._ran = True
-        for pointer in made_loops:
-            _lib.lib.crom_loop_destroy(pointer)
+        for pointer in made_chains:
+            _lib.lib.crom_chain_destroy(pointer)
         # The run took SIGINT and SIGTERM; the interpreter gets them back.
         for number, handler in previous.items():
             if handler is not None:

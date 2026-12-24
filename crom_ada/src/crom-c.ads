@@ -442,7 +442,7 @@ private package Crom.C is
    procedure String_Free (Text : Strings.chars_ptr)
      with Import, Convention => C, External_Name => "crom_string_free";
 
-   --  Activities and loops (D-87).
+   --  Activities and chains (D-87).
    type Port is record
       Kind   : Integer_32;
       Handle : System.Address;
@@ -483,27 +483,36 @@ private package Crom.C is
    end record
      with Convention => C;
 
-   function Loop_Create (Name : char_array; S : access constant Schedule; Handle : access System.Address) return int
-     with Import, Convention => C, External_Name => "crom_loop_create";
+   function Chain_Create (Name : char_array; S : access constant Schedule; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_chain_create";
 
-   function Loop_Add (Handle : System.Address; S : access constant Stage) return int
-     with Import, Convention => C, External_Name => "crom_loop_add";
+   function Chain_Add (Handle : System.Address; S : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_chain_add";
 
-   --  (1.2) A trigger of a loop (D-144).
-   function Loop_Trigger (Handle : System.Address; Name : char_array; Trigger : access System.Address) return int
-     with Import, Convention => C, External_Name => "crom_loop_trigger";
+   --  (1.2) A trigger of a chain (D-144).
+   function Chain_Trigger (Handle : System.Address; Name : char_array; Trigger : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_chain_trigger";
 
    function Trigger_Raise (Trigger : System.Address) return int
      with Import, Convention => C, External_Name => "crom_trigger_raise";
 
-   --  (1.9) A trigger by data of a loop, and what it says in a step (D-156).
-   function Loop_Trigger_On
+   --  (1.9) A trigger by data of a chain, and what it says in a step (D-156).
+   function Chain_Trigger_On
      (Handle : System.Address;
       Name    : char_array;
       Topics  : System.Address;
       Count   : size_t;
       Trigger : access System.Address) return int
-     with Import, Convention => C, External_Name => "crom_loop_trigger_on";
+     with Import, Convention => C, External_Name => "crom_chain_trigger_on";
+
+   --  (1.11) The same, on what some inputs read, following them when they move (D-162).
+   function Chain_Trigger_On_Ports
+     (Handle  : System.Address;
+      Name    : char_array;
+      Inputs  : System.Address;
+      Count   : size_t;
+      Trigger : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_chain_trigger_on_ports";
 
    function Trigger_Fired (Trigger : System.Address; Fired : access C_bool) return int
      with Import, Convention => C, External_Name => "crom_trigger_fired";
@@ -514,12 +523,12 @@ private package Crom.C is
    procedure Trigger_Destroy (Trigger : System.Address)
      with Import, Convention => C, External_Name => "crom_trigger_destroy";
 
-   function Loop_Run
+   function Chain_Run
      (Handle : System.Address; Whole : access Run_Report; Stages : System.Address; Count : size_t) return int
-     with Import, Convention => C, External_Name => "crom_loop_run";
+     with Import, Convention => C, External_Name => "crom_chain_run";
 
-   procedure Loop_Destroy (Handle : System.Address)
-     with Import, Convention => C, External_Name => "crom_loop_destroy";
+   procedure Chain_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_chain_destroy";
 
    function Activity_Create
      (Component : System.Address;
@@ -695,8 +704,8 @@ private package Crom.C is
      (Guarded        : System.Address;
       Activities     : System.Address;
       Activity_Count : size_t;
-      Loops          : System.Address;
-      Loop_Count     : size_t) return int
+      Chains          : System.Address;
+      Chain_Count     : size_t) return int
      with Import, Convention => C, External_Name => "crom_guarded_share";
 
    function Guarded_With (Guarded : System.Address; Work : Guarded_Body; User : System.Address) return int
@@ -718,8 +727,8 @@ private package Crom.C is
       User           : System.Address;
       Activities     : System.Address;
       Activity_Count : size_t;
-      Loops          : System.Address;
-      Loop_Count     : size_t;
+      Chains          : System.Address;
+      Chain_Count     : size_t;
       Reports        : System.Address;
       Report_Count   : size_t) return int
      with Import, Convention => C, External_Name => "crom_run";
@@ -730,8 +739,8 @@ private package Crom.C is
       Component_Count : size_t;
       Activities      : System.Address;
       Activity_Count  : size_t;
-      Loops           : System.Address;
-      Loop_Count      : size_t;
+      Chains           : System.Address;
+      Chain_Count      : size_t;
       Reports         : System.Address;
       Report_Count    : size_t) return int
      with Import, Convention => C, External_Name => "crom_run_components";

@@ -872,9 +872,9 @@ line of `crom ps` has its own rate, its own counters, and the chain it runs in (
 ```
 COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
 /controller       local  2203454  alive  0   1    5    0      running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 2 us) [drives the life cycle]
-/controller:fast  local  2203454  alive  0   0    0    0      running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [loop fast]
+/controller:fast  local  2203454  alive  0   0    0    0      running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [chain fast]
 /controller:plan  local  2203454  alive  0   0    0    0      running: 5.0 Hz, 10 steps, 0 held, 0 late, 0 skipped, step 19 us (max 55 us)
-/sensor           local  2203454  alive  0   0    0    0      running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [loop fast]
+/sensor           local  2203454  alive  0   0    0    0      running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [chain fast]
 ```
 
 A rate of its own is kept without drift whatever the two rates are: thirty times per

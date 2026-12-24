@@ -95,13 +95,13 @@ pub struct Cycle {
     pub deadline: Duration,
     /// It runs under real-time scheduling, with the priority its deadline gives.
     pub realtime: bool,
-    /// The loop it is a stage of (D-87).
-    pub in_loop: Option<String>,
-    /// The ports given to it as its own (an activity, a stage of a loop): `output /cmd`.
+    /// The chain it is a stage of (D-87).
+    pub in_chain: Option<String>,
+    /// The ports given to it as its own (an activity, a stage of a chain): `output /cmd`.
     pub owns: Vec<String>,
     /// The guarded states it shares with other activities of its program (D-98).
     pub shares: Vec<String>,
-    /// The triggers of its loop or sequence it may raise in its step (D-144).
+    /// The triggers of its chain or sequence it may raise in its step (D-144).
     pub raises: Vec<String>,
     /// The triggers that make it run besides its rate.
     pub on: Vec<String>,
@@ -188,7 +188,7 @@ fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, 
 fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
     let (mut period, mut deadline, mut realtime) = (None, None, false);
     let (mut cpu, mut budget) = (None, None);
-    let (mut in_loop, mut owns, mut shares) = (None, Vec::new(), Vec::new());
+    let (mut in_chain, mut owns, mut shares) = (None, Vec::new(), Vec::new());
     let mut holds = BTreeMap::new();
     let (mut raises, mut on, mut at_most) = (Vec::new(), Vec::new(), None);
     for (key, value) in map(node, at, errors) {
@@ -233,7 +233,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         }
         let text = scalar(value);
         match (key.as_str(), text) {
-            ("loop", Some(t)) => in_loop = Some(t),
+            ("chain", Some(t)) => in_chain = Some(t),
             ("rate", Some(t)) => match t.parse::<f64>() {
                 Ok(hz) if hz.is_finite() && hz > 0.0 && hz <= 1e9 => period = Some(Duration::from_secs_f64(1.0 / hz)),
                 _ => errors.push(format!("{at}.rate: '{t}' is not a rate in hertz")),
@@ -268,7 +268,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         period,
         deadline: deadline.unwrap_or(period),
         realtime,
-        in_loop,
+        in_chain,
         owns,
         shares,
         raises,
@@ -788,7 +788,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                 for reader in &users {
                     let Some(age) = reader.ports[use_][name].max_age else { continue };
                     for writer in &owners {
-                        // The cycle that owns the output (an activity, a stage of a loop) is the
+                        // The cycle that owns the output (an activity, a stage of a chain) is the
                         // one that writes it; otherwise, any of the component's.
                         let output = format!("output {name}");
                         let owning: Vec<&Cycle> = writer.cycles.iter().filter(|c| c.owns.contains(&output)).collect();
@@ -915,8 +915,8 @@ fn loops(cs: &[Component]) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for group in strongly_connected(&next) {
-        let looped = group.len() > 1 || next[group[0]].contains(&group[0]);
-        if looped && group.iter().all(|&i| cs[i].cycles.is_empty()) {
+        let cyclic = group.len() > 1 || next[group[0]].contains(&group[0]);
+        if cyclic && group.iter().all(|&i| cs[i].cycles.is_empty()) {
             let mut names: Vec<&str> = group.iter().map(|&i| cs[i].fqn.as_str()).collect();
             names.sort_unstable();
             out.push(warning(format!(

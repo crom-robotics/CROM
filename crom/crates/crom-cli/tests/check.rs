@@ -66,7 +66,7 @@ fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
         period: MS(period_ms),
         deadline: MS(deadline_ms),
         realtime: false,
-        in_loop: None,
+        in_chain: None,
         owns: Vec::new(),
         ..Cycle::default()
     });
@@ -158,7 +158,7 @@ crom__describe:
       slow:
         rate: 0.5
         start: inactive
-        loop: background
+        chain: background
         on: [news, more]
         at_most: 2.0
         owns: [output /status, shared writer plan]
@@ -212,7 +212,7 @@ fn a_description_is_read_whole() {
                 period: MS(10),
                 deadline: MS(5),
                 realtime: true,
-                in_loop: None,
+                in_chain: None,
                 owns: vec![],
                 shares: vec![],
                 raises: vec!["news".into()],
@@ -230,7 +230,7 @@ fn a_description_is_read_whole() {
                 period: MS(2000),
                 deadline: MS(2000),
                 realtime: false,
-                in_loop: Some("background".into()),
+                in_chain: Some("background".into()),
                 owns: vec!["output /status".into(), "shared writer plan".into()],
                 on: vec!["news".into(), "more".into()],
                 at_most: Some(MS(500)),

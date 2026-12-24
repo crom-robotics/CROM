@@ -110,7 +110,7 @@ describe('Components', () => {
     expect(fact('Real time')).toBe('priority 80');
     expect(fact('Period, rate')).toBe('10 ms (100 Hz)');
     expect(fact('Last step, longest')).toBe('24 µs, 34 µs (observed, not a proven worst case)');
-    expect(fact('Role')).toBe('loop rt');
+    expect(fact('Role')).toBe('chain rt');
     expect(fact('Allocations in steps')).toBe('0');
     expect(fact('Cause')).toBe('—');
     expect(rows()[0]?.className).toBe('chosen');

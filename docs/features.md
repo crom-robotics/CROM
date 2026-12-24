@@ -542,7 +542,7 @@ The same laptop with the `PREEMPT_RT` kernel of Ubuntu 26.04 (`linux-realtime` 7
 The late start of a cycle is the latency of the machine: CROM adds nothing measurable to
 it. Idle is worse than loaded because idle cores sleep deep and wake late; a robot that
 needs less limits the sleep states of its processor (`intel_idle.max_cstate=1`, or
-`/dev/cpu_dma_latency`) and keeps the cores of its loops for them (`isolcpus`). What counts
+`/dev/cpu_dma_latency`) and keeps the cores of its real-time activities for them (`isolcpus`). What counts
 in the end is the figure on the robot itself, with its own load: `crom_bench_wcet rt 60`
 there.
 
@@ -705,7 +705,7 @@ said before anything runs (a stage that listens to what nobody before it raises,
 nobody raises), and `crom trace` marks each cycle run for a trigger (`triggered`) and each
 trigger that had to wait (`deferred`).
 What a program declares about them is in its description (`--crom-describe`: `raises`, `on`
-and `at_most` of each cycle), and `crom check` needs nothing more for its timing: a loop is
+and `at_most` of each cycle), and `crom check` needs nothing more for its timing: a chain is
 counted with every stage in every one of its cycles, which a stage run for a trigger never
 exceeds.
 
@@ -718,7 +718,7 @@ the group goes down. In every language.
 
 A program configures itself again without ending its run: it asks for work to be done with no
 step of the group in progress (`when_quiet`), and in it goes down, changes its parameters and
-comes up, while its loops and threads stay as they were. A rate that is part of the
+comes up, while its activities, chains and threads stay as they were. A rate that is part of the
 configuration is given as a function and asked again each time the component becomes active.
 What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Python and Ada
 (the example `reconfigure`).
@@ -754,7 +754,7 @@ the schedule may make it fault or stop the run (`on_alloc`).
 
 Every step is traced without asking, in a ring of shared memory that costs the component
 a few words per step and no system call; a step can mark stretches of its own with a name.
-A chain of a run is traced as a whole besides its stages (`/system:loop.rt`): how long each
+A chain of a run is traced as a whole besides its stages (`/system:chain.rt`): how long each
 of its cycles takes from the first stage to the last, and how late it starts.
 `crom trace` turns that into figures, a picture along time and histograms, and records it
 in the format of YAETS or for Perfetto.
@@ -812,7 +812,7 @@ crom__describe:
 (`program:` under `crom__describe` names the executable, `python3.12` for Python.)
 
 An activity, or a stage of a chain, says under its cycle what is its own and where it
-runs: `owns: ["output /wheels/command", "shared reader speed"]` and `loop: "rt"`. `crom
+runs: `owns: ["output /wheels/command", "shared reader speed"]` and `chain: "rt"`. `crom
 check` judges the freshness of an input by the cycle that owns the output it reads, not by
 the fastest of its component.
 

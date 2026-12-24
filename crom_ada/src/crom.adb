@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 10;
+   ABI_Minor : constant := 11;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -637,7 +637,7 @@ package body Crom is
    function Call_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool is
       use type Interfaces.Integer_32;
       Code    : constant Code_Pointers.Object_Pointer := Code_Pointers.To_Pointer (Context);
-      --  It may come from a thread the core made (a loop): one the Ada run time knows.
+      --  It may come from a thread the core made (a chain): one the Ada run time knows.
       Ignored : constant System.Address := GNAT.Threads.Register_Thread;
    begin
       for Kind in Transition loop

@@ -314,7 +314,7 @@ pub struct CycleRow {
     pub stalled: bool,
     /// Why a reaction took it out of work (deadlines missed, an input stale); empty if none.
     pub cause: String,
-    /// What the cycles are in their process (`loop rt`, `drives the life cycle`); empty if
+    /// What the cycles are in their process (`chain rt`, `drives the life cycle`); empty if
     /// nothing particular.
     pub role: String,
 }
@@ -341,7 +341,7 @@ impl CycleRow {
         self
     }
 
-    /// With its role in its process (a loop, an activity).
+    /// With its role in its process (a chain, an activity).
     pub fn with_role(mut self, role: &str) -> Self {
         self.role = role.to_string();
         self

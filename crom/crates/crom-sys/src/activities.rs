@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Activities, loops and what they share without locks, through the C interface (D-87):
+//! Activities, chains and what they share without locks, through the C interface (D-87):
 //! the core runs them, and calls the code of each language back for each step and each
 //! transition. The handles a run is given must outlive it and are used only by the
 //! threads of the run while it lasts, as the header says.
@@ -74,37 +74,37 @@ pub type crom_rate_fn = unsafe extern "C" fn(user: *mut c_void) -> f64;
 /// The code of a transition: whether it accepts it (a `crom_transition_t`).
 pub type crom_transition_fn = unsafe extern "C" fn(user: *mut c_void, transition: i32) -> bool;
 
-/// One component in a loop, or what an activity does.
+/// One component in a chain, or what an activity does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct crom_stage_t {
     /// Its size in bytes, as whoever made it knows it (Aud-23): `CROM_STAGE_INIT` sets it.
     pub size: usize,
-    /// Whose cycles they are (a loop); ignored for an activity.
+    /// Whose cycles they are (a chain); ignored for an activity.
     pub component: *mut crom_component_t,
-    /// Not its main cycles but others with this name (a loop); NULL for the main ones.
+    /// Not its main cycles but others with this name (a chain); NULL for the main ones.
     pub cycle: *const c_char,
-    /// Its own period (no shorter than the loop's); 0 for the loop's.
+    /// Its own period (no shorter than the chain's); 0 for the chain's.
     pub period_ns: i64,
-    /// Its own deadline; 0 for the loop's.
+    /// Its own deadline; 0 for the chain's.
     pub deadline_ns: i64,
-    /// The state it starts in (a `crom_state_t`); 0 for the loop's.
+    /// The state it starts in (a `crom_state_t`); 0 for the chain's.
     pub start_state: i32,
-    /// Its ports: they become the loop's or the activity's.
+    /// Its ports: they become the chain's or the activity's.
     pub ports: *const crom_port_t,
     /// How many.
     pub port_count: usize,
     /// Its step.
     pub step: Option<crom_step_fn>,
-    /// Its code for the transitions (a loop); NULL: they are simply made.
+    /// Its code for the transitions (a chain); NULL: they are simply made.
     pub transition: Option<crom_transition_fn>,
     /// Given back to `step` and `transition`.
     pub user: *mut c_void,
-    /// The triggers of its loop its step may raise (1.2, D-144); NULL: none.
+    /// The triggers of its chain its step may raise (1.2, D-144); NULL: none.
     pub raises: *const *mut crom_trigger_t,
     /// How many.
     pub raises_count: usize,
-    /// The triggers of its loop that make it run besides its own rate (1.2); NULL: none.
+    /// The triggers of its chain that make it run besides its own rate (1.2); NULL: none.
     pub on: *const *mut crom_trigger_t,
     /// How many.
     pub on_count: usize,
@@ -119,12 +119,12 @@ pub struct crom_stage_t {
     pub on_new_data: bool,
 }
 
-/// A loop: components one after the other, in a thread of its own.
-pub struct crom_loop_t {
+/// A chain: components one after the other, in a thread of its own.
+pub struct crom_chain_t {
     inner: Option<Chain<'static>>,
 }
 
-/// A trigger of a loop (D-144): a stage raises it in its step, and the stages after it that
+/// A trigger of a chain (D-144): a stage raises it in its step, and the stages after it that
 /// listen to it run in that same cycle.
 pub struct crom_trigger_t {
     inner: crom::Trigger,
@@ -304,7 +304,7 @@ struct AskedRate {
 }
 
 // SAFETY: as the code of a stage (`Code`): the caller lets it be called from the thread of
-// the loop (the header says so).
+// the chain (the header says so).
 unsafe impl Send for AskedRate {}
 
 impl AskedRate {
@@ -388,9 +388,9 @@ struct Stage<'a> {
     ports: Vec<RawPort>,
 }
 
-// A stage of a loop (`in_loop`: its component and cycle too) or of an activity, checked in
+// A stage of a chain (`in_chain`: its component and cycle too) or of an activity, checked in
 // the order the header lists its fields.
-unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_loop: bool) -> Result<Stage<'a>, Fail> {
+unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_chain: bool) -> Result<Stage<'a>, Fail> {
     // SAFETY: a non-null stage is readable, its component a handle made by this library, its
     // cycle a NUL-terminated text and its ports `port_count` of them, as the header requires.
     unsafe {
@@ -398,7 +398,7 @@ unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_loop: bool) -> Result<Stag
             return Err(argument("stage is null"));
         }
         let given = crate::sized::read(stage).map_err(|e| argument(&format!("stage: {e}")))?;
-        let (component, cycle) = if in_loop {
+        let (component, cycle) = if in_chain {
             (Some(shared(given.component, "stage: component")?), maybe_text(given.cycle, "stage: cycle")?)
         } else {
             (None, None)
@@ -428,31 +428,31 @@ fn duration_of(ns: i64, what: &str) -> Result<Option<Duration>, Fail> {
     }
 }
 
-/// Makes a loop called `name` with the rate, deadline and real time of `schedule`.
+/// Makes a chain called `name` with the rate, deadline and real time of `schedule`.
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_create(
+pub unsafe extern "C" fn crom_chain_create(
     name: *const c_char,
     schedule: *const crate::crom_schedule_t,
-    created: *mut *mut crom_loop_t,
+    created: *mut *mut crom_chain_t,
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a NUL-terminated text, a readable schedule and a
         // writable `created`.
         let (mut created, name, schedule) =
-            unsafe { (out(created, "loop")?, text(name, "name")?, schedule_of(schedule)?) };
+            unsafe { (out(created, "chain")?, text(name, "name")?, schedule_of(schedule)?) };
         let inner = Chain::new(name, schedule);
-        created.put(Box::into_raw(Box::new(crom_loop_t { inner: Some(inner) })));
+        created.put(Box::into_raw(Box::new(crom_chain_t { inner: Some(inner) })));
         Ok(())
     })
 }
 
-/// Adds a component at the end of a loop.
+/// Adds a component at the end of a chain.
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const crom_stage_t) -> crom_status_t {
+pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *const crom_stage_t) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a readable stage.
-        let (looped, stage) = unsafe { (handle(looped, "loop")?, stage_of(stage, true)) };
-        let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
+        let (chained, stage) = unsafe { (handle(chained, "chain")?, stage_of(stage, true)) };
+        let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
         let Stage { given, component, cycle: cycle_name, step, ports: list } = stage?;
         let component = component.ok_or_else(|| argument("stage: component is null"))?;
         let schedule = inner
@@ -478,7 +478,7 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
         };
         let mut cycle = cycle;
         // SAFETY: the header's contract: each list has as many handles made by this library
-        // as its count says, alive until the loop has run.
+        // as its count says, alive until the chain has run.
         unsafe {
             for trigger in handles(given.raises, given.raises_count)? {
                 cycle.raises(&(**trigger).inner);
@@ -508,28 +508,28 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
     })
 }
 
-/// Makes a trigger of a loop, called `name` in what is said about it.
+/// Makes a trigger of a chain, called `name` in what is said about it.
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_trigger(
-    looped: *mut crom_loop_t,
+pub unsafe extern "C" fn crom_chain_trigger(
+    chained: *mut crom_chain_t,
     name: *const c_char,
     created: *mut *mut crom_trigger_t,
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
         // and a writable `created`.
-        let (looped, name, mut created) =
-            unsafe { (handle(looped, "loop")?, text(name, "name")?, out(created, "trigger")?) };
-        let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
+        let (chained, name, mut created) =
+            unsafe { (handle(chained, "chain")?, text(name, "name")?, out(created, "trigger")?) };
+        let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
         created.put(Box::into_raw(Box::new(crom_trigger_t { inner: inner.trigger(name) })));
         Ok(())
     })
 }
 
-/// Makes a trigger of a loop raised by the core when new data comes on `topics` (D-156, 1.9).
+/// Makes a trigger of a chain raised by the core when new data comes on `topics` (D-156, 1.9).
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_trigger_on(
-    looped: *mut crom_loop_t,
+pub unsafe extern "C" fn crom_chain_trigger_on(
+    chained: *mut crom_chain_t,
     name: *const c_char,
     topics: *const *const c_char,
     count: usize,
@@ -538,13 +538,41 @@ pub unsafe extern "C" fn crom_loop_trigger_on(
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
         // (`count` of them in `topics`) and a writable `created`.
-        let (looped, name, topics, mut created) = unsafe {
+        let (chained, name, topics, mut created) = unsafe {
             let topics: Result<Vec<&str>, Fail> =
                 crate::array(topics, count, "topics")?.iter().map(|t| text(*t, "a topic")).collect();
-            (handle(looped, "loop")?, text(name, "name")?, topics?, out(created, "trigger")?)
+            (handle(chained, "chain")?, text(name, "name")?, topics?, out(created, "trigger")?)
         };
-        let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
+        let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
         let data = inner.trigger_on(name, &topics)?;
+        created.put(Box::into_raw(Box::new(crom_trigger_t { inner: data.trigger().clone() })));
+        Ok(())
+    })
+}
+
+/// Makes a trigger of a chain raised by the core when new data comes on what `inputs` read
+/// (D-162, 1.11): it follows them when they move to another topic and does not own them.
+#[no_mangle]
+pub unsafe extern "C" fn crom_chain_trigger_on_ports(
+    chained: *mut crom_chain_t,
+    name: *const c_char,
+    inputs: *const *const crom_in_t,
+    count: usize,
+    created: *mut *mut crom_trigger_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library (`count` of them in
+        // `inputs`), a NUL-terminated name and a writable `created`.
+        let (chained, name, inputs, mut created) = unsafe {
+            let inputs: Result<Vec<&crom_in_t>, Fail> = crate::array(inputs, count, "inputs")?
+                .iter()
+                .map(|i| i.as_ref().ok_or_else(|| argument("an input is null")))
+                .collect();
+            (handle(chained, "chain")?, text(name, "name")?, inputs?, out(created, "trigger")?)
+        };
+        let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
+        let ports: Vec<&dyn crom::InputPort> = inputs.iter().map(|i| &i.inner as &dyn crom::InputPort).collect();
+        let data = inner.trigger_on_ports(name, &ports)?;
         created.put(Box::into_raw(Box::new(crom_trigger_t { inner: data.trigger().clone() })));
         Ok(())
     })
@@ -580,7 +608,7 @@ pub unsafe extern "C" fn crom_trigger_has_new(
     })
 }
 
-/// Raises a trigger for the cycle of its loop in progress: only in the step of a stage that
+/// Raises a trigger for the cycle of its chain in progress: only in the step of a stage that
 /// declared it, an error anywhere else. Never waits, nothing allocated.
 #[no_mangle]
 pub unsafe extern "C" fn crom_trigger_raise(trigger: *const crom_trigger_t) -> crom_status_t {
@@ -592,11 +620,11 @@ pub unsafe extern "C" fn crom_trigger_raise(trigger: *const crom_trigger_t) -> c
     })
 }
 
-/// Destroys a trigger: after its loop has run, or was destroyed.
+/// Destroys a trigger: after its chain has run, or was destroyed.
 #[no_mangle]
 pub unsafe extern "C" fn crom_trigger_destroy(trigger: *mut crom_trigger_t) {
     if !trigger.is_null() {
-        // SAFETY: a non-null handle was created by crom_loop_trigger and is not used again.
+        // SAFETY: a non-null handle was created by crom_chain_trigger and is not used again.
         drop(unsafe { Box::from_raw(trigger) });
     }
 }
@@ -607,11 +635,11 @@ fn crom_core_name(component: &crom::Component) -> Result<String, Fail> {
     Ok(if ns == "/" { format!("/{name}") } else { format!("{ns}/{name}") })
 }
 
-/// Runs a loop in this thread until it is told to stop: its report, and one per stage (up
-/// to `stage_count`, in the order they were added). The loop is used up.
+/// Runs a chain in this thread until it is told to stop: its report, and one per stage (up
+/// to `stage_count`, in the order they were added). The chain is used up.
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_run(
-    looped: *mut crom_loop_t,
+pub unsafe extern "C" fn crom_chain_run(
+    chained: *mut crom_chain_t,
     whole: *mut crom_run_report_t,
     stages: *mut crom_run_report_t,
     stage_count: usize,
@@ -619,11 +647,11 @@ pub unsafe extern "C" fn crom_loop_run(
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library, a writable `whole` if
         // not null and `stage_count` writable reports at `stages` if not null.
-        let (looped, whole, stages) = unsafe {
-            (handle(looped, "loop")?, crate::sized::Out::new(whole), crate::sized::OutList::new(stages, stage_count))
+        let (chained, whole, stages) = unsafe {
+            (handle(chained, "chain")?, crate::sized::Out::new(whole), crate::sized::OutList::new(stages, stage_count))
         };
         let mut stages = stages.map_err(|e| argument(&format!("stages: {e}")))?;
-        let inner = looped.inner.take().ok_or_else(|| argument("the loop already ran"))?;
+        let inner = chained.inner.take().ok_or_else(|| argument("the chain already ran"))?;
         let report = inner.run_alone()?;
         if let Some(mut whole) = whole {
             whole.put(&report_c(&report.whole)).map_err(|e| argument(&format!("whole: {e}")))?;
@@ -637,12 +665,12 @@ pub unsafe extern "C" fn crom_loop_run(
     })
 }
 
-/// Destroys a loop (one that ran, or never did).
+/// Destroys a chain (one that ran, or never did).
 #[no_mangle]
-pub unsafe extern "C" fn crom_loop_destroy(looped: *mut crom_loop_t) {
-    if !looped.is_null() {
-        // SAFETY: a non-null handle was created by crom_loop_create and is not used again.
-        drop(unsafe { Box::from_raw(looped) });
+pub unsafe extern "C" fn crom_chain_destroy(chained: *mut crom_chain_t) {
+    if !chained.is_null() {
+        // SAFETY: a non-null handle was created by crom_chain_create and is not used again.
+        drop(unsafe { Box::from_raw(chained) });
     }
 }
 
@@ -725,11 +753,11 @@ pub unsafe extern "C" fn crom_activity_set_step(
     })
 }
 
-/// Runs activities and loops, each in a thread of its own, until one of them ends; this
+/// Runs activities and chains, each in a thread of its own, until one of them ends; this
 /// thread drives the life cycle of `component`, which starts in `start_state` (0: active),
 /// calling `transition` for each transition (NULL: they are simply made). Reports go to
-/// `reports`: one per activity, then for each loop its whole and one per stage, up to
-/// `report_count`. The activities and loops are used up.
+/// `reports`: one per activity, then for each chain its whole and one per stage, up to
+/// `report_count`. The activities and chains are used up.
 #[no_mangle]
 pub unsafe extern "C" fn crom_run(
     component: *mut crom_component_t,
@@ -738,8 +766,8 @@ pub unsafe extern "C" fn crom_run(
     user: *mut c_void,
     activities: *const *mut crom_activity_t,
     activity_count: usize,
-    loops: *const *mut crom_loop_t,
-    loop_count: usize,
+    chains: *const *mut crom_chain_t,
+    chain_count: usize,
     reports: *mut crom_run_report_t,
     report_count: usize,
 ) -> crom_status_t {
@@ -748,26 +776,26 @@ pub unsafe extern "C" fn crom_run(
         // Each handle of the lists is borrowed only while it is taken: one repeated is found
         // already taken.
         // SAFETY: the header's contract: handles made by this library, `activity_count` and
-        // `loop_count` of them in the lists, and `report_count` writable reports at `reports`
+        // `chain_count` of them in the lists, and `report_count` writable reports at `reports`
         // if not null.
-        let (component, start, taken_activities, taken_loops, reports) = unsafe {
+        let (component, start, taken_activities, taken_chains, reports) = unsafe {
             let component = if component.is_null() { crate::process()? } else { shared(component, "component")? };
             let start = start?.unwrap_or(State::Active);
-            let (activity_list, loop_list) = (handles(activities, activity_count)?, handles(loops, loop_count)?);
+            let (activity_list, chain_list) = (handles(activities, activity_count)?, handles(chains, chain_count)?);
             let taken_activities = activity_list
                 .iter()
                 .map(|p| shared(*p, "activity")?.take().ok_or_else(|| argument("an activity already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
-            let taken_loops = loop_list
+            let taken_chains = chain_list
                 .iter()
-                .map(|p| handle(*p, "loop")?.inner.take().ok_or_else(|| argument("a loop already ran")))
+                .map(|p| handle(*p, "chain")?.inner.take().ok_or_else(|| argument("a chain already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
-            (component, start, taken_activities, taken_loops, crate::sized::OutList::new(reports, report_count))
+            (component, start, taken_activities, taken_chains, crate::sized::OutList::new(reports, report_count))
         };
         let mut reports = reports.map_err(|e| argument(&format!("reports: {e}")))?;
         // No lists (1.10, D-161): every activity the component keeps, with the start state
         // and the code for the transitions given here.
-        if taken_activities.is_empty() && taken_loops.is_empty() {
+        if taken_activities.is_empty() && taken_chains.is_empty() {
             {
                 let locked = component.locked();
                 locked.start_in(start);
@@ -790,14 +818,14 @@ pub unsafe extern "C" fn crom_run(
                 _ => Ok(()),
             },
             taken_activities,
-            taken_loops,
+            taken_chains,
         )?;
         put_reports(&done, reports.as_mut(), report_count);
         Ok(())
     })
 }
 
-// Each activity; then each loop, as a whole and then each of its stages: as many as fit.
+// Each activity; then each chain, as a whole and then each of its stages: as many as fit.
 fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutList<crom_run_report_t>>, count: usize) {
     let all = done
         .activities
@@ -816,7 +844,7 @@ fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutL
 fn run_of_components(
     components: &[&crom_component_t],
     activities: Vec<Activity<'static>>,
-    loops: Vec<crom::Chain<'static>>,
+    chains: Vec<crom::Chain<'static>>,
 ) -> Result<crom::Reports, Fail> {
     for (i, a) in components.iter().enumerate() {
         if components[..i].iter().any(|b| std::ptr::eq(*a, *b)) {
@@ -826,7 +854,7 @@ fn run_of_components(
     let planned = {
         let locked: Vec<_> = components.iter().map(|c| c.locked()).collect();
         let refs: Vec<&crom::Component> = locked.iter().map(|guard| &**guard).collect();
-        crom::plan_run(&refs, activities, loops)?
+        crom::plan_run(&refs, activities, chains)?
     };
     let (result, codes) = planned.run();
     let locked: Vec<_> = components.iter().map(|c| c.locked()).collect();
@@ -836,7 +864,7 @@ fn run_of_components(
 }
 
 /// Runs several components (1.10, D-161): every activity each keeps, the activities and
-/// loops given, each in a thread of its own (or one in this thread, if its schedule says
+/// chains given, each in a thread of its own (or one in this thread, if its schedule says
 /// so), until one of them ends; this thread drives the life cycle of each component, from
 /// the state and with the code it was given (`crom_component_start_in`,
 /// `crom_component_on_transition`). Reports as `crom_run`: kept activities first.
@@ -846,15 +874,15 @@ pub unsafe extern "C" fn crom_run_components(
     component_count: usize,
     activities: *const *mut crom_activity_t,
     activity_count: usize,
-    loops: *const *mut crom_loop_t,
-    loop_count: usize,
+    chains: *const *mut crom_chain_t,
+    chain_count: usize,
     reports: *mut crom_run_report_t,
     report_count: usize,
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: handles made by this library, as many as each count
         // says, and `report_count` writable reports at `reports` if not null.
-        let (components, taken_activities, taken_loops, reports) = unsafe {
+        let (components, taken_activities, taken_chains, reports) = unsafe {
             let components = handles(components, component_count)?
                 .iter()
                 .map(|p| shared(*p, "component"))
@@ -863,14 +891,14 @@ pub unsafe extern "C" fn crom_run_components(
                 .iter()
                 .map(|p| shared(*p, "activity")?.take().ok_or_else(|| argument("an activity already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
-            let taken_loops = handles(loops, loop_count)?
+            let taken_chains = handles(chains, chain_count)?
                 .iter()
-                .map(|p| handle(*p, "loop")?.inner.take().ok_or_else(|| argument("a loop already ran")))
+                .map(|p| handle(*p, "chain")?.inner.take().ok_or_else(|| argument("a chain already ran")))
                 .collect::<Result<Vec<_>, _>>()?;
-            (components, taken_activities, taken_loops, crate::sized::OutList::new(reports, report_count))
+            (components, taken_activities, taken_chains, crate::sized::OutList::new(reports, report_count))
         };
         let mut reports = reports.map_err(|e| argument(&format!("reports: {e}")))?;
-        let done = run_of_components(&components, taken_activities, taken_loops)?;
+        let done = run_of_components(&components, taken_activities, taken_chains)?;
         put_reports(&done, reports.as_mut(), report_count);
         Ok(())
     })
@@ -934,7 +962,7 @@ pub unsafe extern "C" fn crom_component_on_transition(
     })
 }
 
-/// A trigger of this component between its activities and the steps of loops that are of
+/// A trigger of this component between its activities and the steps of chains that are of
 /// it, each in its own thread (1.10, D-161): named in `raises` and `on` of their stages.
 /// Destroyed with `crom_trigger_destroy`, after the runs that use it.
 #[no_mangle]
@@ -955,7 +983,7 @@ pub unsafe extern "C" fn crom_component_trigger(
 }
 
 /// A guarded state of this component (1.10, D-161): a run of components shares it among
-/// the activities of the component and the loops with a step of it, with no list of users.
+/// the activities of the component and the chains with a step of it, with no list of users.
 /// Destroyed with `crom_guarded_destroy`.
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_guarded(
@@ -1132,22 +1160,22 @@ pub unsafe extern "C" fn crom_guarded_create(name: *const c_char, created: *mut 
     })
 }
 
-/// The activities and loops that use it, before they run: from then on, while they run,
+/// The activities and chains that use it, before they run: from then on, while they run,
 /// only them. Said again only while none of those it had runs.
 #[no_mangle]
 pub unsafe extern "C" fn crom_guarded_share(
     guarded: *const crom_guarded_t,
     activities: *const *mut crom_activity_t,
     activity_count: usize,
-    loops: *const *mut crom_loop_t,
-    loop_count: usize,
+    chains: *const *mut crom_chain_t,
+    chain_count: usize,
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: handles made by this library, `activity_count` and
-        // `loop_count` of them in the lists (as `crom_run` takes them).
+        // `chain_count` of them in the lists (as `crom_run` takes them).
         let (guarded, users) = unsafe {
-            let ran = || argument("an activity or a loop that already ran shares nothing any more");
-            let mut users = Vec::with_capacity(activity_count.saturating_add(loop_count).min(64));
+            let ran = || argument("an activity or a chain that already ran shares nothing any more");
+            let mut users = Vec::with_capacity(activity_count.saturating_add(chain_count).min(64));
             for p in handles(activities, activity_count)? {
                 let activity = shared(*p, "activity")?;
                 if activity.kept.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
@@ -1155,8 +1183,8 @@ pub unsafe extern "C" fn crom_guarded_share(
                 }
                 users.push(&activity.owner);
             }
-            for p in handles(loops, loop_count)? {
-                users.push(shared(*p, "loop")?.inner.as_ref().ok_or_else(ran)?.owner());
+            for p in handles(chains, chain_count)? {
+                users.push(shared(*p, "chain")?.inner.as_ref().ok_or_else(ran)?.owner());
             }
             (shared(guarded, "guarded")?, users)
         };

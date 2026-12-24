@@ -22,14 +22,14 @@
 # raised 2026-12-21: Aud-23: the sized module reads and writes the growable C structs no further than the caller's size, and steps lists by it
 # raised 2026-12-22: ABI 1.1 (approved by fmrico 2026-12-22): crom_guarded_set_max_hold (D-139) and crom_bridge_trace (D-120), two each
 # raised 2026-12-22: Aud-4 (approved by fmrico 2026-12-22): crom-shm watch.rs, the allocator Watching over System (one impl, four functions, four forwarded calls)
-# raised 2026-12-22: triggers of a loop in the C interface (D-144): crom_loop_trigger, crom_trigger_raise, crom_trigger_destroy and the lists of triggers of crom_stage_t; approved by fmrico on 2026-12-22
+# raised 2026-12-22: triggers of a loop in the C interface (D-144): crom_chain_trigger, crom_trigger_raise, crom_trigger_destroy and the lists of triggers of crom_stage_t; approved by fmrico on 2026-12-22
 # raised 2026-12-22: crom-sys 506 -> 520: D-145, shared states and mailboxes whose values the program keeps, of any type (7 functions of the C interface: crom_shared_begin/commit/pin, crom_mailbox_claim/commit/next/release), approved by fmrico on 2026-12-22
 # raised 2026-12-23: crom-sys 520 -> 526: D-146, the whole configuration of a component and its freezing (crom_component_parameter_names, crom_param_find, crom_component_freeze_parameters), approved by fmrico on 2026-12-23
 # raised 2026-12-23: crom-sys 526 -> 536: D-147, configuring again without ending the run (crom_component_when_quiet, whose work and context are the caller's, and the rates of a stage asked with a function), approved by fmrico on 2026-12-23
 # raised 2026-12-23: D-149 (fmrico OK 2026-12-23): crom_remote_check and crom_system_watch_graph, what a remap would do and the map with its rates, for Crom Manager and every language (crom-sys 536 -> 540)
 # raised 2026-12-23: crom-sys 540 -> 542: D-151, a view of the system asked without waiting (crom_manager_system_view), approved by fmrico on 2026-12-23
 # raised 2026-12-23: D-154 (fmrico OK 2026-12-23): crom_system_watch_usage, what each machine, process and cycle costs, for Crom Manager and every language (crom-sys 542 -> 544)
-# raised 2026-12-23: D-156 (fmrico OK 2026-12-23): crom_loop_trigger_on, crom_trigger_fired, crom_trigger_has_new, triggers by data for C and every language (crom-sys 544 -> 550)
+# raised 2026-12-23: D-156 (fmrico OK 2026-12-23): crom_chain_trigger_on, crom_trigger_fired, crom_trigger_has_new, triggers by data for C and every language (crom-sys 544 -> 550)
 # raised 2026-12-24: D-161 (fmrico 2026-12-24): crom_activity_set_step, crom_run_components, crom_component_start_in/on_transition/trigger/guarded (one unsafe fn and one block each), the C code for transitions sent to the thread that drives the run, the shared triggers of a stage read in one block
 crom 0
 crom-cli 0

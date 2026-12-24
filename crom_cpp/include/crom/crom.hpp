@@ -2370,7 +2370,7 @@ public:
   Inputs() = default;
 
   /// The ports given: inputs, outputs, and the ends of shared states and mailboxes. Given
-  /// to a loop or an activity, they become its own (D-87): its outputs are written only
+  /// to a chain or an activity, they become its own (D-87): its outputs are written only
   /// from its step while it runs, and one in real time has them all ready before it starts.
   template<typename ... P>
   explicit Inputs(P & ... ports)
@@ -2402,12 +2402,12 @@ private:
   {
     ports_.push_back(end.port_());
   }
-  // The inputs, for a cycle run here; every port, for a loop or an activity of the core.
+  // The inputs, for a cycle run here; every port, for a chain or an activity of the core.
   std::vector<crom_in_t *> handles_;
   std::vector<crom_port_t> ports_;
 };
 
-/// The ports of a loop or an activity: the same as Inputs, by a name that says so.
+/// The ports of a chain or an activity: the same as Inputs, by a name that says so.
 using Ports = Inputs;
 
 template<typename ... P>
@@ -2559,10 +2559,10 @@ public:
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
 
   /// How many cycles ended after their deadline since the run started, before this one: of
-  /// the loop or sequence, for the step of one of its stages.
+  /// the chain or sequence, for the step of one of its stages.
   std::uint64_t deadline_misses() const {return tick_.deadline_misses;}
   /// How many cycles never started because the ones before took too long, since the run
-  /// started: of the loop or sequence, for the step of one of its stages.
+  /// started: of the chain or sequence, for the step of one of its stages.
   std::uint64_t skipped() const {return tick_.skipped;}
 
   /// Makes this cycle the last one.
@@ -2577,7 +2577,7 @@ private:
   friend struct detail::StageCode;
   Cycle(crom_cycle_t * handle, const crom_tick_t & tick)
   : handle_(handle), tick_(tick) {}
-  // A step the core runs: a loop or an activity.
+  // A step the core runs: a chain or an activity.
   Cycle(crom_step_t * step, const crom_tick_t & tick)
   : handle_(nullptr), step_(step), tick_(tick) {}
 
@@ -3035,7 +3035,7 @@ private:
 struct CycleView
 {
   std::string name;   ///< the component, or component:activity
-  std::string role;   ///< "loop rt", or empty
+  std::string role;   ///< "chain rt", or empty
   std::chrono::nanoseconds period{0};
   std::chrono::nanoseconds deadline{0};
   std::uint64_t cycle = 0;
@@ -3566,7 +3566,7 @@ public:
   const std::string & why() const {return why_;}
 
   /// Takes in the transforms that arrived. run() does it when each cycle begins: this is
-  /// for a program with a loop of its own.
+  /// for a program with a chain of its own.
   void update() {detail::check(crom_tf_update(live_()));}
 
   /// How far ahead of the latest transform a lookup is still answered at least (50 ms);
@@ -3751,7 +3751,7 @@ public:
   }
 
   /// The step of a component written as a class (D-157): what run(schedule) and
-  /// Loop::add(component) call in each cycle. Override it:
+  /// Chain::add(component) call in each cycle. Override it:
   ///
   ///     class Motor : public crom::Component
   ///     {
@@ -4488,7 +4488,7 @@ struct ChainReport
   std::vector<RunReport> stages;
 };
 
-/// A trigger of a sequence or a loop, made with their trigger(): what a stage raises in its
+/// A trigger of a sequence or a chain, made with their trigger(): what a stage raises in its
 /// step for the stages after it to run in that same cycle, whatever their own rate says.
 ///
 ///     auto news = rt.trigger("news");
@@ -4541,10 +4541,13 @@ protected:
     std::string name;
     // Of a trigger by data (D-156): its topics; none for one a step raises.
     std::vector<std::string> topics;
+    // Of a trigger on inputs (D-162): the inputs whose topics it watches, now and after
+    // they move; it does not own them.
+    std::vector<crom_in_t *> inputs;
     // Of a component, between its activities and the steps of chains of it (D-161): made
     // once, by its component, and never made again.
     bool shared{false};
-    // The one of the loop that runs it now; made again for each run.
+    // The one of the chain that runs it now; made again for each run.
     crom_trigger_t * made{nullptr};
     std::atomic<crom_trigger_t *> live{nullptr};
   };
@@ -4603,7 +4606,7 @@ inline Schedule on(const Trigger & trigger)
 inline constexpr std::size_t kMostTopics = 64;
 
 /// A trigger the core raises when new data comes on its topics (D-156), made with
-/// Sequence::trigger(name, topics) or Loop::trigger(name, topics):
+/// Sequence::trigger(name, topics) or Chain::trigger(name, topics):
 ///
 ///     const crom::TopicTrigger data = rt.trigger("sensor_data", {"/scan", "/imu"});
 ///     rt.add(sensors, step).on(data).at_most(200.0);
@@ -4622,8 +4625,19 @@ public:
   /// Nothing yet (D-160): made later with the trigger(name, topics) of a chain.
   TopicTrigger() = default;
 
-  /// Its topics, in the order given.
-  const std::vector<std::string> & topics() const {return state().topics;}
+  /// Its topics, in the order given; of a trigger on inputs, those they read now (ask
+  /// where the inputs are used: they are not looked at from another thread).
+  std::vector<std::string> topics() const
+  {
+    if (state().inputs.empty()) {
+      return state().topics;
+    }
+    std::vector<std::string> now;
+    for (crom_in_t * input : state().inputs) {
+      now.emplace_back(crom_in_topic(input));
+    }
+    return now;
+  }
 
   /// In the step of a stage that listens: whether one of its topics has data the stage has
   /// not had since its last run. Never waits.
@@ -4652,7 +4666,7 @@ public:
   /// The same, by the name of the topic; false for a topic that is not one of its own.
   bool has_new(const std::string & topic) const
   {
-    const auto & mine = state().topics;
+    const auto mine = topics();
     const auto found = std::find(mine.begin(), mine.end(), topic);
     return found != mine.end() && has_new(static_cast<std::size_t>(found - mine.begin()));
   }
@@ -4664,6 +4678,11 @@ private:
   friend class Sequence;
   explicit TopicTrigger(std::string name, std::vector<std::string> topics)
   : Trigger(std::move(name), std::move(topics)) {}
+  TopicTrigger(std::string name, std::vector<crom_in_t *> inputs)
+  : Trigger(std::move(name))
+  {
+    state().inputs = std::move(inputs);
+  }
 };
 
 /// The engine of a chain (D-161): programs write a chain, crom::Activity(name, schedule) with
@@ -4714,7 +4733,7 @@ public:
     /// progress and before the first step of that activation; one that cannot be ends the
     /// run. In between it costs nothing.
     ///
-    ///     loop.add(planner, step).hz([&] {return planner.frequency();});
+    ///     chain.add(planner, step).hz([&] {return planner.frequency();});
     template<typename Rate, typename = std::enable_if_t<std::is_invocable_r_v<double, Rate &>>>
     Stage & hz(Rate && rate)
     {
@@ -4942,6 +4961,20 @@ private:
     return made;
   }
 
+  /// A trigger of this sequence that the core raises when new data comes on what `inputs`
+  /// read (at most 64), as trigger(name, topics) but by inputs, not names (D-162): it
+  /// follows them when they move to another topic, and does not own them, so they go on
+  /// being read wherever they are.
+  TopicTrigger trigger_on_ports(const std::string & name, const Inputs & inputs)
+  {
+    if (inputs.handles_.empty()) {
+      throw Error(Status::Argument, "trigger '" + name + "': a trigger by data needs one input at least");
+    }
+    TopicTrigger made(name, inputs.handles_);
+    triggers_.push_back(made);
+    return made;
+  }
+
   /// Runs the sequence at the rate of `schedule` until it is told to stop, as
   /// Component::run() does. An exception of a step ends the cycle where it happens and
   /// leaves run(). The state `schedule` starts in is the one its components start in; the
@@ -4950,8 +4983,8 @@ private:
 
 private:
   friend struct detail::RunParts;
-  // A loop of the core with these stages, their code kept in `codes` (D-87).
-  static crom_loop_t * make_loop(
+  // A chain of the core with these stages, their code kept in `codes` (D-87).
+  static crom_chain_t * make_chain(
     const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
     std::vector<Trigger> & triggers, std::deque<detail::StageCode> & codes, detail::Runner & runner);
 
@@ -5055,9 +5088,9 @@ struct StageCode
   }
 };
 
-struct LoopDeleter
+struct ChainDeleter
 {
-  void operator()(crom_loop_t * handle) const noexcept {crom_loop_destroy(handle);}
+  void operator()(crom_chain_t * handle) const noexcept {crom_chain_destroy(handle);}
 };
 
 struct ActivityDeleter
@@ -5067,14 +5100,14 @@ struct ActivityDeleter
 
 }  // namespace detail
 
-inline crom_loop_t * Sequence::make_loop(
+inline crom_chain_t * Sequence::make_chain(
   const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
   std::vector<Trigger> & triggers, std::deque<detail::StageCode> & codes, detail::Runner & runner)
 {
-  crom_loop_t * made = nullptr;
-  detail::check(crom_loop_create(name.c_str(), &schedule, &made));
-  std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(made);
-  // Its triggers, made again for this run: those of a run before are of a loop that is gone.
+  crom_chain_t * made = nullptr;
+  detail::check(crom_chain_create(name.c_str(), &schedule, &made));
+  std::unique_ptr<crom_chain_t, detail::ChainDeleter> chained(made);
+  // Its triggers, made again for this run: those of a run before are of a chain that is gone.
   for (auto & trigger : triggers) {
     auto & state = *trigger.state_;
     // One of a component is its component's, made once (D-161).
@@ -5084,20 +5117,24 @@ inline crom_loop_t * Sequence::make_loop(
     state.live.store(nullptr, std::memory_order_release);
     crom_trigger_destroy(state.made);
     state.made = nullptr;
-    if (state.topics.empty()) {
-      detail::check(crom_loop_trigger(looped.get(), state.name.c_str(), &state.made));
+    if (!state.inputs.empty()) {
+      std::vector<const crom_in_t *> inputs(state.inputs.begin(), state.inputs.end());
+      detail::check(
+        crom_chain_trigger_on_ports(chained.get(), state.name.c_str(), inputs.data(), inputs.size(), &state.made));
+    } else if (state.topics.empty()) {
+      detail::check(crom_chain_trigger(chained.get(), state.name.c_str(), &state.made));
     } else {
       std::vector<const char *> topics;
       for (const auto & topic : state.topics) {
         topics.push_back(topic.c_str());
       }
       detail::check(
-        crom_loop_trigger_on(looped.get(), state.name.c_str(), topics.data(), topics.size(), &state.made));
+        crom_chain_trigger_on(chained.get(), state.name.c_str(), topics.data(), topics.size(), &state.made));
     }
     state.live.store(state.made, std::memory_order_release);
   }
   // The handles of the triggers a stage names: only those of this sequence have one of
-  // this loop.
+  // this chain.
   const auto handles_of = [&triggers](const std::vector<Trigger> & named) {
       std::vector<crom_trigger_t *> handles;
       for (const auto & trigger : named) {
@@ -5140,21 +5177,21 @@ inline crom_loop_t * Sequence::make_loop(
     c.rate = stage.rate_ ? &detail::StageCode::rate_fn : nullptr;
     c.at_most_rate = stage.at_most_rate_ ? &detail::StageCode::at_most_rate_fn : nullptr;
     c.on_new_data = stage.on_new_data_;
-    detail::check(crom_loop_add(looped.get(), &c));
+    detail::check(crom_chain_add(chained.get(), &c));
   }
-  return looped.release();
+  return chained.release();
 }
 
 inline ChainReport Sequence::run(const Schedule & schedule)
 {
-  // The core runs the sequence and calls each step back (D-87): the same engine as a loop.
+  // The core runs the sequence and calls each step back (D-87): the same engine as a chain.
   detail::Runner runner;
   std::deque<detail::StageCode> codes;
-  std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(
-    make_loop("sequence", schedule.c_, stages_, triggers_, codes, runner));
+  std::unique_ptr<crom_chain_t, detail::ChainDeleter> chained(
+    make_chain("sequence", schedule.c_, stages_, triggers_, codes, runner));
   crom_run_report_t whole = CROM_RUN_REPORT_INIT;
   std::vector<crom_run_report_t> each(stages_.size(), CROM_RUN_REPORT_INIT);
-  const crom_status_t status = crom_loop_run(looped.get(), &whole, each.data(), each.size());
+  const crom_status_t status = crom_chain_run(chained.get(), &whole, each.data(), each.size());
   runner.finish(status);
   ChainReport report;
   report.whole = Component::report_from(whole);
@@ -5239,7 +5276,7 @@ struct ChainState
 ///     lambda) and when it runs. Its component keeps it: keeping this handle is optional;
 ///   - an activity of the process (D-124), for a program of ROS 2 without a CROM component:
 ///     `crom::Activity control("control", crom::every(2ms), step)`;
-///   - a chain: steps of several components, in order, in one thread (what Loop and
+///   - a chain: steps of several components, in order, in one thread (what Chain and
 ///     Sequence were): `crom::Activity rt("rt", schedule); rt.add(sensors, &Sensors::read)`.
 ///
 /// Run with crom::run(). Copies are the same activity.
@@ -5353,6 +5390,13 @@ public:
   TopicTrigger trigger(const std::string & name, std::vector<std::string> topics)
   {
     return steps().trigger(name, std::move(topics));
+  }
+
+  /// A trigger by data of this chain on what `inputs` read, following them when they move
+  /// (D-162): `rt.trigger_on_ports("sensor_data", crom::Inputs(scan, imu))`.
+  TopicTrigger trigger_on_ports(const std::string & name, const Inputs & inputs)
+  {
+    return steps().trigger_on_ports(name, inputs);
   }
 
   /// Runs this chain alone, in this thread, until it is told to stop.
@@ -5565,14 +5609,14 @@ inline RunReports RunParts::run()
     given.push_back(state->handle.get());
   }
   std::deque<StageCode> codes;
-  std::vector<std::unique_ptr<crom_loop_t, LoopDeleter>> made_loops;
-  std::vector<crom_loop_t *> loops;
+  std::vector<std::unique_ptr<crom_chain_t, ChainDeleter>> made_chains;
+  std::vector<crom_chain_t *> chain_handles;
   std::size_t room = kept.size() + given.size();
   for (auto & chain : chains) {
-    made_loops.emplace_back(
-      Sequence::make_loop(
+    made_chains.emplace_back(
+      Sequence::make_chain(
         chain->name, chain->schedule.c_, chain->steps.stages_, chain->steps.triggers_, codes, runner));
-    loops.push_back(made_loops.back().get());
+    chain_handles.push_back(made_chains.back().get());
     room += 1 + chain->steps.size();
   }
   std::vector<crom_run_report_t> reports(room, CROM_RUN_REPORT_INIT);
@@ -5583,7 +5627,7 @@ inline RunReports RunParts::run()
       handles.push_back(component->handle_.get());
     }
     status = crom_run_components(
-      handles.data(), handles.size(), given.data(), given.size(), loops.data(), loops.size(), reports.data(),
+      handles.data(), handles.size(), given.data(), given.size(), chain_handles.data(), chain_handles.size(), reports.data(),
       reports.size());
   } else {
     // Activities and chains of the process (D-124); none given, what it keeps.
@@ -5592,7 +5636,7 @@ inline RunReports RunParts::run()
     code.on_transition = process_transitions();
     status = crom_run(
       nullptr, process_start(), code.on_transition ? &StageCode::transition_fn : nullptr, &code, given.data(), given.size(),
-      loops.data(), loops.size(), reports.data(), reports.size());
+      chain_handles.data(), chain_handles.size(), reports.data(), reports.size());
   }
   for (ActivityState * state : kept) {
     state->ran = true;

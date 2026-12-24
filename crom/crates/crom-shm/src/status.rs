@@ -66,7 +66,7 @@ const OFF_CAUSE_LEN: usize = 584;
 const OFF_CAUSE: usize = 592;
 /// Longest cause a status keeps.
 pub const MAX_CAUSE: usize = 512;
-// What the cycles are in their process (a stage of a loop, what drives the life cycle):
+// What the cycles are in their process (a stage of a chain, what drives the life cycle):
 // in room the earlier versions left at zero, so an old page reads as no role.
 const OFF_ROLE_SEQ: usize = 1104;
 const OFF_ROLE_LEN: usize = 1112;
@@ -291,7 +291,7 @@ impl StatusWriter {
         self.word64(OFF_STUCK).store(ns, SeqCst);
     }
 
-    /// Says what these cycles are in their process: `loop <name>` for a stage of a loop,
+    /// Says what these cycles are in their process: `chain <name>` for a stage of a chain,
     /// `drives the life cycle` for the cycles of a run of activities that do. Empty: none.
     pub fn set_role(&self, role: &str) {
         self.set_text(TextField::ROLE, role);
@@ -561,7 +561,7 @@ pub struct StatusInfo {
     pub status: CycleStatus,
     /// Why a reaction took it out of work (a deadline missed, an input stale); empty if none.
     pub cause: String,
-    /// What the cycles are in their process (`loop <name>`, `drives the life cycle`);
+    /// What the cycles are in their process (`chain <name>`, `drives the life cycle`);
     /// empty if nothing particular.
     pub role: String,
     /// Its step is stuck, and had run this long when it was said; `None` if it is not.
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn a_text_is_read_whole_or_given_up() {
         let field = TextField::ROLE;
-        let text = u64::from_le_bytes(*b"loop rt\0");
+        let text = u64::from_le_bytes(*b"chain rt");
         let busy = |offset: usize| if offset == field.seq { 3 } else { 0 };
         assert_eq!(read_text(&busy, field), "");
         let looks = Cell::new(0u64);
@@ -812,11 +812,11 @@ mod tests {
                     4
                 }
             }
-            o if o == field.len => 7,
+            o if o == field.len => 8,
             o if o == field.text => text,
             _ => 0,
         };
-        assert_eq!(read_text(&moving, field), "loop rt");
+        assert_eq!(read_text(&moving, field), "chain rt");
         assert!(looks.get() >= 3, "copied again: {}", looks.get());
     }
 }

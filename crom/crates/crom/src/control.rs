@@ -195,6 +195,12 @@ pub(crate) fn moved() -> u64 {
     MOVED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// A port moved to another topic without being asked from outside (`remap` in the program):
+/// what watches topics looks again too (D-162).
+pub(crate) fn note_moved() {
+    MOVED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The answer code for the outcome of a remap.
 pub(crate) fn code_of(result: &Result<(), crate::Error>) -> (u64, String) {
     use crom_shm::control::{REMAP_FAILED, REMAP_NAME, REMAP_OK, REMAP_TYPE};

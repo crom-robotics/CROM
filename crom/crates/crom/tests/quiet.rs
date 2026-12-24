@@ -93,7 +93,7 @@ fn reason(e: Error) -> String {
 }
 
 #[test]
-fn work_runs_with_no_step_in_progress_in_any_loop() {
+fn work_runs_with_no_step_in_progress_in_any_chain() {
     let t = TestDomain::new();
     let system = Arc::new(t.component("system"));
     let mut other = t.component("other");
@@ -527,7 +527,7 @@ fn work_nobody_did_is_dropped_with_the_run_and_transitions_stay_refused_outside_
 }
 
 #[test]
-fn a_step_sees_what_its_loop_counts_so_far() {
+fn a_step_sees_what_its_chain_counts_so_far() {
     let t = TestDomain::new();
     let (a, b) = (t.component("a"), t.component("b"));
     let seen = Arc::new(Mutex::new(Vec::new()));

@@ -2031,7 +2031,7 @@ def test_ctrl_c_ends_a_wait_in_the_library_at_once(domain):
     assert caught.value.status == crom.Status.UNANSWERED
 
 
-def test_run_with_an_activity_a_loop_a_shared_value_and_a_mailbox(domain):
+def test_run_with_an_activity_a_chain_a_shared_value_and_a_mailbox(domain):
     system, worker = domain.component('system'), domain.component('worker')
     speed = crom.Shared('speed', String, capacity=64)
     notices = crom.Mailbox('notices', String, 4, size=64)
@@ -2062,10 +2062,10 @@ def test_run_with_an_activity_a_loop_a_shared_value_and_a_mailbox(domain):
 
     planner = system.activity('plan', plan, period=0.005, inputs=[writer, sender])
     assert planner.name == 'plan'
-    loop = crom.Chain('control', period=0.001).add(worker, control, [reader, receiver])
-    assert (loop.name, len(loop)) == ('control', 1)
+    chain = crom.Chain('control', period=0.001).add(worker, control, [reader, receiver])
+    assert (chain.name, len(chain)) == ('control', 1)
     system.on_transition = lambda t: transitions.append(t)
-    reports = crom.run(system, loop)
+    reports = crom.run(system, chain)
     assert [r.stop for r in reports.activities] == [crom.Stop.STEP]
     (whole, stages), = reports.chains
     assert whole.stop == crom.Stop.TOGETHER and len(stages) == 1
@@ -2116,23 +2116,23 @@ def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
     assert status_of(component.activity, 'x', lambda c: None, hz=1.0, inputs=[3]) == crom.Status.ARGUMENT
 
 
-def test_a_loop_runs_alone_and_sequences_go_through_the_core(domain):
+def test_a_chain_runs_alone_and_sequences_go_through_the_core(domain):
     a, b = domain.component('a'), domain.component('b')
     order = []
-    loop = crom.Chain('pair', period=0.001, max_cycles=5)
-    loop.add(a, lambda cycle: order.append(('a', cycle.number)))
-    loop.add(b, lambda cycle: order.append(('b', cycle.number)), hz=500.0)
-    whole, stages = loop.run_alone(handle_signals=False)
+    chain = crom.Chain('pair', period=0.001, max_cycles=5)
+    chain.add(a, lambda cycle: order.append(('a', cycle.number)))
+    chain.add(b, lambda cycle: order.append(('b', cycle.number)), hz=500.0)
+    whole, stages = chain.run_alone(handle_signals=False)
     assert (whole.stop, whole.steps) == (crom.Stop.MAX_CYCLES, 5)
     assert [s.steps for s in stages] == [5, 3]
     assert order[:3] == [('a', 1), ('b', 1), ('a', 2)]
-    # A loop takes a name and a schedule.
+    # A chain takes a name and a schedule.
     assert status_of(crom.Chain, 3, hz=1.0) == crom.Status.ARGUMENT
     assert status_of(crom.Chain, 'fine') == crom.Status.ARGUMENT
     # Alone, an empty chain runs its cycles like an empty sequence; crom.run refuses it.
     assert crom.Chain('empty', hz=1000.0, max_cycles=3).run_alone(handle_signals=False)[0].steps == 3
     assert status_of(crom.run, a, crom.Chain('empty', hz=1.0)) == crom.Status.ARGUMENT
-    assert status_of(loop.add, 'a', lambda c: None) == crom.Status.ARGUMENT
+    assert status_of(chain.add, 'a', lambda c: None) == crom.Status.ARGUMENT
 
 
 def _triggered_cycles(domain, raise_in, cycles, at_most=None):
@@ -2214,23 +2214,54 @@ def test_a_stage_runs_as_soon_as_data_comes_on_a_trigger_by_data(domain):
     assert when - published < 0.1, when - published
 
 
+# D-162: a trigger on inputs the stage does not own follows them when they move.
+def test_a_trigger_on_ports_follows_an_input_that_moves(domain):
+    writer, listener = domain.component('writer'), domain.component('listener')
+    news = listener.connect_in(String, '/news')
+    chain = crom.Chain('ports', period=0.3, max_cycles=3)
+    data = chain.trigger_on_ports('data', [news])
+    assert isinstance(data, crom.DataTrigger) and data.topics == ('/news',)
+    fired = []
+
+    def listen(cycle):
+        if data.fired():
+            fired.append((data.has_new(0), data.has_new('/moved')))
+        # The first message moves the input, as a program may.
+        if news.updated() and news.topic == '/news':
+            news.remap('/moved')
+
+    chain.add(listener, listen, period=3600.0, on=[data], at_most=100.0)
+    first, _a = _publish_later(writer, '/news', 0.25)
+    second, _b = _publish_later(writer, '/moved', 0.5)
+    chain.run_alone(handle_signals=False)
+    first.join()
+    second.join()
+    assert fired == [(True, False), (True, True)], fired
+    assert data.topics == ('/moved',)
+    assert status_of(crom.Sequence().trigger_on_ports, 'none', []) == crom.Status.ARGUMENT
+    assert status_of(crom.Sequence().trigger_on_ports, 'names', ['/a']) == crom.Status.ARGUMENT
+    twice = crom.Chain('twice', period=0.1, max_cycles=1)
+    twice.add(listener, lambda cycle: None, period=3600.0, on=[twice.trigger_on_ports('t', [news, news])])
+    assert status_of(twice.run_alone, handle_signals=False) == crom.Status.ARGUMENT
+
+
 def test_a_stage_runs_on_the_data_of_its_own_inputs(domain):
     writer, listener = domain.component('writer'), domain.component('listener')
     scan = listener.connect_in(String, '/scan')
     got = []
-    loop = crom.Chain('own', period=0.2, max_cycles=4)
-    loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
+    chain = crom.Chain('own', period=0.2, max_cycles=4)
+    chain.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
              on_new_data=True)
-    assert loop.trigger_on('other', ['/x']).name == 'other'
+    assert chain.trigger_on('other', ['/x']).name == 'other'
     thread, _out = _publish_later(writer, '/scan', 0.25)
-    # The other trigger is listened to by nobody: refused when the loop runs.
-    assert status_of(loop.run_alone, handle_signals=False) == crom.Status.ARGUMENT
+    # The other trigger is listened to by nobody: refused when the chain runs.
+    assert status_of(chain.run_alone, handle_signals=False) == crom.Status.ARGUMENT
     thread.join()
-    loop = crom.Chain('own', period=0.2, max_cycles=4)
-    loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
+    chain = crom.Chain('own', period=0.2, max_cycles=4)
+    chain.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
              on_new_data=True)
     thread, _out = _publish_later(writer, '/scan', 0.25)
-    loop.run_alone(handle_signals=False)
+    chain.run_alone(handle_signals=False)
     thread.join()
     assert got.count(True) >= 1, got
     # A list of topics that is not one.
@@ -2256,7 +2287,7 @@ def test_a_trigger_is_raised_only_in_the_step_of_a_stage_that_declared_it(domain
     assert status_of(news.raise_) == crom.Status.ARGUMENT
 
 
-def test_a_component_configures_itself_again_and_its_loops_go_on(domain):
+def test_a_component_configures_itself_again_and_its_chains_go_on(domain):
     system, planner = domain.component('system'), domain.component('planner')
     planned = []
     planner.follow_with(system, planned.append)
@@ -2312,7 +2343,7 @@ def test_work_that_raises_ends_the_run_and_what_is_left_is_let_go(domain):
     assert not crom._work_left
 
 
-def test_a_step_sees_what_its_loop_counts_so_far(domain):
+def test_a_step_sees_what_its_chain_counts_so_far(domain):
     a = domain.component('a')
     seen = []
 
@@ -2405,7 +2436,7 @@ def test_triggers_that_cannot_work_are_refused(domain):
     assert len(sequence) == 0
 
 
-def test_a_loop_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(domain):
+def test_a_chain_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(domain):
     system, a, b = (domain.component(n) for n in ('system', 'a', 'b'))
     now, ran = [0], []
     fast = crom.Chain('fast', period=0.002)
@@ -3265,11 +3296,11 @@ def test_a_component_without_its_step_says_so(domain):
         plain.run(hz=100, max_cycles=1, handle_signals=False)
     assert caught.value.status == crom.Status.ARGUMENT
     assert "component 'plain' has no step" in str(caught.value)
-    loop = crom.Chain('loop', period=0.001)
-    assert status_of(loop.add, plain) == crom.Status.ARGUMENT
+    chain = crom.Chain('rt', period=0.001)
+    assert status_of(chain.add, plain) == crom.Status.ARGUMENT
 
 
-def test_classes_and_functions_share_a_loop_of_the_process(monkeypatch):
+def test_classes_and_functions_share_a_chain_of_the_process(monkeypatch):
     domain = _PROCESS_DOMAIN
     monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
     monkeypatch.setenv('ROS_DOMAIN_ID', '8')

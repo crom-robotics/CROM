@@ -33,7 +33,7 @@ pub struct crom_cycle_view_t {
     pub size: usize,
     /// The name of its page: the component, or `component:activity`.
     pub name: *const c_char,
-    /// Its role (`loop rt`), empty if none.
+    /// Its role (`chain rt`), empty if none.
     pub role: *const c_char,
     /// Time between two cycles.
     pub period_ns: i64,

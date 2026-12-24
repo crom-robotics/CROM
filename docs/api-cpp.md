@@ -692,7 +692,7 @@ otherwise. What a chain is given becomes its own, as with an activity, and its s
 the life cycles of their components. `crom::run(rt).chains.at(0)` runs it alone and gives
 its report (`rt.run_alone()` too, in the calling thread); next to activities in `crom::run` it runs in a thread of its own, or in
 the calling thread with `in_calling_thread()`. `crom trace` shows a chain as a whole too, as
-`/component:loop.name`, next to its steps. The components and their inputs must outlive the
+`/component:chain.name`, next to its steps. The components and their inputs must outlive the
 run. `pipeline.cpp` (a chain run alone), `two_rates.cpp` and `reconfigure.cpp` in
 `crom_examples` are complete programs.
 

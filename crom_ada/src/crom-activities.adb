@@ -333,7 +333,7 @@ package body Crom.Activities is
       Settings : aliased constant Crom.C.Schedule := To_C (S);
       Handle   : aliased System.Address := System.Null_Address;
    begin
-      Check (Integer (Crom.C.Loop_Create (To_C (Name, "the name of the sequence"), Settings'Access, Handle'Access)));
+      Check (Integer (Crom.C.Chain_Create (To_C (Name, "the name of the sequence"), Settings'Access, Handle'Access)));
       Finalize (Q);
       Q.Handle := Handle;
       Q.Count := 0;
@@ -345,7 +345,7 @@ package body Crom.Activities is
       if Q.Handle = System.Null_Address then
          raise Argument_Error with "this sequence was not created, or already ran";
       end if;
-      Check (Integer (Crom.C.Loop_Trigger (Q.Handle, To_C (Name, "the name of the trigger"), Handle'Access)));
+      Check (Integer (Crom.C.Chain_Trigger (Q.Handle, To_C (Name, "the name of the trigger"), Handle'Access)));
       Finalize (T);
       T.Handle := Handle;
    end Create;
@@ -364,7 +364,7 @@ package body Crom.Activities is
          Given (Index - Topics'First + 1) := Interfaces.C.Strings.New_String (To_String (Topics (Index)));
       end loop;
       Status := Integer
-        (Crom.C.Loop_Trigger_On
+        (Crom.C.Chain_Trigger_On
            (Q.Handle, To_C (Name, "the name of the trigger"),
             (if Given'Length = 0 then System.Null_Address else Given'Address),
             Interfaces.C.size_t (Given'Length), Handle'Access));
@@ -375,6 +375,27 @@ package body Crom.Activities is
       Finalize (T);
       T.Handle := Handle;
       T.Topics := new Topic_List'(Topics);
+   end Create;
+
+   procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Inputs : Input_Set) is
+      Handle  : aliased System.Address := System.Null_Address;
+      Handles : array (1 .. Natural'Max (Inputs.Count, 1)) of System.Address := (others => System.Null_Address);
+   begin
+      if Q.Handle = System.Null_Address then
+         raise Argument_Error with "this sequence was not created, or already ran";
+      end if;
+      for Index in 1 .. Inputs.Count loop
+         Handles (Index) := Inputs.Items (Index).Handle;
+      end loop;
+      Check (Integer
+        (Crom.C.Chain_Trigger_On_Ports
+           (Q.Handle, To_C (Name, "the name of the trigger"),
+            (if Inputs.Count = 0 then System.Null_Address else Handles'Address),
+            Interfaces.C.size_t (Inputs.Count), Handle'Access)));
+      Finalize (T);
+      T.Handle := Handle;
+      T.Inputs := Inputs.Items;
+      T.Input_Count := Inputs.Count;
    end Create;
 
    function Fired (T : Trigger) return Boolean is
@@ -405,6 +426,12 @@ package body Crom.Activities is
             end if;
          end loop;
       end if;
+      --  Of a trigger on inputs: the topics they read now.
+      for Index in 1 .. T.Input_Count loop
+         if Interfaces.C.Strings.Value (Crom.C.In_Topic (T.Inputs (Index).Handle)) = Topic then
+            return Has_New (T, Index);
+         end if;
+      end loop;
       return False;
    end Has_New;
 
@@ -421,6 +448,7 @@ package body Crom.Activities is
       Handle : constant System.Address := T.Handle;
    begin
       Free (T.Topics);
+      T.Input_Count := 0;
       T.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
          Crom.C.Trigger_Destroy (Handle);
@@ -475,7 +503,7 @@ package body Crom.Activities is
       Stage.On_Count := Heard'Length;
       Stage.At_Most_Every_Ns := To_Ns (At_Most);
       Stage.On_New_Data := Interfaces.C.C_bool (On_New_Data);
-      Check (Integer (Crom.C.Loop_Add (Q.Handle, Stage'Access)));
+      Check (Integer (Crom.C.Chain_Add (Q.Handle, Stage'Access)));
       Q.Count := Q.Count + 1;
    end Add;
 
@@ -490,7 +518,7 @@ package body Crom.Activities is
       if Q.Handle = System.Null_Address then
          raise Argument_Error with "this sequence was not created, or already ran";
       end if;
-      Status := Crom.C.Loop_Run (Q.Handle, Total'Access, Each'Address, Interfaces.C.size_t (Q.Count));
+      Status := Crom.C.Chain_Run (Q.Handle, Total'Access, Each'Address, Interfaces.C.size_t (Q.Count));
       for Index in 1 .. Q.Count loop
          Reraise (Q.Codes (Index));
       end loop;
@@ -507,7 +535,7 @@ package body Crom.Activities is
    begin
       Q.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
-         Crom.C.Loop_Destroy (Handle);
+         Crom.C.Chain_Destroy (Handle);
       end if;
    end Finalize;
 

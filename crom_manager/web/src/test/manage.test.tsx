@@ -144,7 +144,7 @@ describe('the life cycle of a component', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Shut down: refused: /robot is shutting down');
   });
 
-  it('a stage of a loop, a node of ROS 2 and one without a cycle are not taken through it', () => {
+  it('a named cycle, a node of ROS 2 and one without a cycle are not taken through it', () => {
     const { rerender } = render(<LifeCycle node={node('/robot:plan', { cycle: cycle() })} />);
     expect(screen.getByText('It has no life cycle of its own here.')).toBeTruthy();
     rerender(<LifeCycle node={node('/rviz', { where: 'ros2', cycle: cycle() })} />);

@@ -118,11 +118,11 @@ fn the_role_and_the_cause_are_texts_of_their_own() {
     let writer = StatusWriter::create(dir.path(), "/robot/controller:rt").unwrap();
     let read = || read_status(writer.path()).unwrap().unwrap();
     assert_eq!((read().role.as_str(), read().cause.as_str()), ("", ""), "none until said");
-    writer.set_role("loop rt");
+    writer.set_role("chain rt");
     writer.set_cause("stale /scan");
-    assert_eq!((read().role.as_str(), read().cause.as_str()), ("loop rt", "stale /scan"));
+    assert_eq!((read().role.as_str(), read().cause.as_str()), ("chain rt", "stale /scan"));
     writer.write(&all(3));
-    assert_eq!(read().role, "loop rt", "the counters do not touch it");
+    assert_eq!(read().role, "chain rt", "the counters do not touch it");
     // Too long: cut, never past a character.
     writer.set_role(&"ñ".repeat(100));
     let role = read().role;

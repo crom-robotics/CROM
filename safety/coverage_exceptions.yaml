@@ -746,7 +746,7 @@ CE-118:
   never: "true"
   kind: outside
   reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
-  shown_by: ["crom/crates/crom/tests/describe.rs::activities_and_loops_say_what_is_their_own"]
+  shown_by: ["crom/crates/crom/tests/describe.rs::activities_and_chains_say_what_is_their_own"]
 CE-119:
   file: "crom/crates/crom/src/run.rs"
   condition: "if !self.rates_owed() || self.enter_step() != Entry::Entered {"

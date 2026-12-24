@@ -35,7 +35,7 @@ fn comp(fqn: &str, machine: &str, activities: &[(Option<&str>, u64, u64, &[&str]
             period: ms(*period),
             deadline: ms(*deadline),
             realtime: false,
-            in_loop: None,
+            in_chain: None,
             owns: owns.iter().map(|s| s.to_string()).collect(),
             ..Cycle::default()
         });

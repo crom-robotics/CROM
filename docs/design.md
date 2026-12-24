@@ -2264,7 +2264,7 @@ Measured values that support the design: with a 1 kHz cycle on a desktop kernel,
 
 ### 8.4 The state of every cycle is visible from outside (D-46)
 
-Each run writes what its cycles do into `<domain>/status/<pid>-<n>.status` through `crom_shm::StatusWriter`: atomic words protected by a counter that is odd while being written (a seqlock), with **no system call per cycle**. `crom ps` reads the page without the component taking part. The `CYCLE` column says `running`, `held` or `stalled` (no cycle finished in three periods **and** at least one second; with D-104, `stuck 3.2 s`), followed by rate, steps, held, late and skipped cycles and step times; `crom ps --json` gives everything. The page also carries the life-cycle state and its request mailbox (D-42, D-108), the cause of a reaction (D-82), the role of the cycle (`[loop rt]`, `[drives the life cycle]`, `[order control #2, +3 ms]`, `[on /goals]`), and the lock statistics of `Guarded` (D-98). `cromd` deletes the page of a dead process.
+Each run writes what its cycles do into `<domain>/status/<pid>-<n>.status` through `crom_shm::StatusWriter`: atomic words protected by a counter that is odd while being written (a seqlock), with **no system call per cycle**. `crom ps` reads the page without the component taking part. The `CYCLE` column says `running`, `held` or `stalled` (no cycle finished in three periods **and** at least one second; with D-104, `stuck 3.2 s`), followed by rate, steps, held, late and skipped cycles and step times; `crom ps --json` gives everything. The page also carries the life-cycle state and its request mailbox (D-42, D-108), the cause of a reaction (D-82), the role of the cycle (`[chain rt]`, `[drives the life cycle]`, `[order control #2, +3 ms]`, `[on /goals]`), and the lock statistics of `Guarded` (D-98). `cromd` deletes the page of a dead process.
 
 The page has a version (6 at the time of writing, 18 words). A change of protocol or layout is a new version, and components and tools must be of the same version, as for all shared memory (see D-114). The picture exchanged between machines carries 18 numbers and still accepts 15 from older machines.
 
@@ -2326,7 +2326,7 @@ A component with real-time work and slow work (a localizer that predicts at 50 H
 6. **Cooperation between activities** without locks: `Shared` and `Mailbox` (section 8.8), and `Guarded` for large state (D-98).
 7. **Visibility**: the self-description (`--crom-describe`) lists activities with their schedule and ports (`owns`, `loop`); `crom ps` shows their role; `crom check` judges each activity's rate against its loop and warns precisely about real-time readers of elastic writers.
 
-Entry points in Rust: `crom::run(&component, activities)`; `crom::run_managed(&component, start, on_transition, activities)` for a component with transition code; `crom::run_all(&component, start, on_transition, activities, loops)` when there are loops too. In C++ `crom::run(base, {&control, &plan}, {&rt})` with optional start state and transition code; in Python `crom.run(base, [control, plan], [fast], start=..., on_transition=...)`; in Ada `Crom.Activities` with `Port_Set`, `Step_Handler`, `Activity`, `Sequence` and `Run`; in C `crom_activity_create`, `crom_loop_create`/`crom_loop_add` with a `crom_stage_t`, and `crom_run(component, initial state, transitions, activities, loops, reports)`.
+Entry points in Rust: `crom::run(&component, activities)`; `crom::run_managed(&component, start, on_transition, activities)` for a component with transition code; `crom::run_all(&component, start, on_transition, activities, loops)` when there are loops too. In C++ `crom::run(base, {&control, &plan}, {&rt})` with optional start state and transition code; in Python `crom.run(base, [control, plan], [fast], start=..., on_transition=...)`; in Ada `Crom.Activities` with `Port_Set`, `Step_Handler`, `Activity`, `Sequence` and `Run`; in C `crom_activity_create`, `crom_chain_create`/`crom_chain_add` with a `crom_stage_t`, and `crom_run(component, initial state, transitions, activities, loops, reports)`.
 
 How it is built:
 
@@ -2564,7 +2564,7 @@ Every cycle of every component is traced by the core with no instrumentation: wh
 - **No perturbation.** The component writes into a shared-memory ring, `<domain>/trace/<pid>-<n>.trace` (`crom_shm::TraceWriter`/`TraceReader`): 16384 spans of 32 bytes and a table of 256 names. The writer overwrites the oldest and **never waits**; no system call, no allocation. Each reader keeps its own position and counts what it lost. The file is written by another process, `crom trace record`.
 - **Analysis.** `crom trace stats|hist|gantt|record`; export to the YAETS format and to trace JSON for Perfetto; `--file` reads a YAETS file; `crom trace --machine` reads another machine's trace (D-95). The reading and writing of these formats lives in the crate `crom-formats` (D-125).
 - The trace also carries the longest lock wait of each step (`wait:<name>`, D-98) and mode changes (`/crom/modes`, D-105), and it is the basis of the black box (D-109).
-- **A loop of a run is traced as a whole (D-143).** In a loop of `crom::run` each stage was traced (`/sensors_node:rt`), but the cycle that keeps the time of the loop belongs to no component: how long a whole cycle takes and how late it starts were only in the final report (`ChainReport::whole`). That cycle now has a trace of its own, `<component>:loop.<loop>` (`/system_node:loop.rt`), where the component is the one of the run (the one that leads the life cycle). Each cycle of the loop is one step of that trace, from before its first stage to after its last, with its due instant, so `crom trace stats|gantt|hist|record` give its duration, period and lateness as for any step. No cycle can take that name (a cycle name has no dot). A sequence that is not a loop of a run (`Sequence::run`, `Loop::run_alone`) has no name to say it with and keeps no trace of its own. It lives only in the core (`Sequence::run_until`, `activity::drive`), so every language has it, at the cost of one record per cycle of the loop. What a loop or a sequence says (its warnings) also carries its name.
+- **A loop of a run is traced as a whole (D-143).** In a loop of `crom::run` each stage was traced (`/sensors_node:rt`), but the cycle that keeps the time of the loop belongs to no component: how long a whole cycle takes and how late it starts were only in the final report (`ChainReport::whole`). That cycle now has a trace of its own, `<component>:chain.<loop>` (`/system_node:chain.rt`), where the component is the one of the run (the one that leads the life cycle). Each cycle of the loop is one step of that trace, from before its first stage to after its last, with its due instant, so `crom trace stats|gantt|hist|record` give its duration, period and lateness as for any step. No cycle can take that name (a cycle name has no dot). A sequence that is not a loop of a run (`Sequence::run`, `Loop::run_alone`) has no name to say it with and keeps no trace of its own. It lives only in the core (`Sequence::run_until`, `activity::drive`), so every language has it, at the cost of one record per cycle of the loop. What a loop or a sequence says (its warnings) also carries its name.
 - **Traces as answers of the core.** `crom::system::answer` gives `trace stats` (the figures of `crom trace stats`, made in the core) and `trace spans` (the newest 20 000 spans, to draw), following the traces for the time asked (1 s by default, at most 30 s): what a tool such as Crom Manager reads. Both give the last of the traces, not what the rings held before, as `audit` and `blackbox` give the last of what they keep.
 
 **Why.** Tracing that must be added by hand is missing exactly when it is needed. Because the core runs every cycle, it can trace all of them at the cost of a few words per step.
@@ -2832,7 +2832,7 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
    ps` counts the data cycles of a loop, `--crom-describe` says the topics of each trigger.
 10. **Languages.** Rust: `Sequence::trigger_on` and `Loop::trigger_on` give a `DataTrigger`
     (`fired`, `has_new`), `StageSetup::on` takes either kind and `on_new_data`. C (ABI 1.9):
-    `crom_loop_trigger_on` (name and topics), in
+    `crom_chain_trigger_on` (name and topics), in
     `crom_stage_t` a flag for the inputs of the stage (a field at the end, sized), and
     `crom_trigger_fired`, `crom_trigger_has_new`; C++, Python and Ada over it. TypeScript has
     no loops of threads (8.21), so no triggers by data either.
@@ -2864,7 +2864,7 @@ its 0 branches not covered (`tools/coverage_core.sh`).
 **Status.** Rust core done (2026-12-23): `crom_shm::Watcher`, `crom::data_watch`, data cycles
 in `Cycle`, the checks; tests of the core (`data_triggers`: a publication seen within 30 ms in
 a loop of 10 Hz whose clock keeps its place, two topics, at_most, `on_new_data` with a writer
-that comes later, what is refused) and of the watcher. Then C 1.9 (`crom_loop_trigger_on`,
+that comes later, what is refused) and of the watcher. Then C 1.9 (`crom_chain_trigger_on`,
 `crom_trigger_fired`, `crom_trigger_has_new`, `crom_stage_t.on_new_data`; unsafe of crom-sys
 544 -> 550, approved), Python (`trigger_on`, `DataTrigger`, `on_new_data=`), C++
 (`trigger(name, topics)` gives a `TopicTrigger` without `raise()`, `Stage::on_new_data()`) and
@@ -3072,13 +3072,13 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 | 7 | `Activity::step(this, &C::m)` (D-157) | `activity(name, schedule, &C::m)` | 1 |
 | 8 | `crom::run(c, {acts}, {loops}, start, on_transition)` / `crom.run(c, acts, loops, ...)` / `run`, `run_managed`, `run_all` / `Activities.Run` / - / `crom_run` | `crom::run(c, ...)`: every activity of each component given | 1, 9, 10 |
 | 9 | activities and loops of the process (D-124): `crom::run({&a})`, `crom::run(loop)` / `crom.run([...])` / `crom::process` / `Run (Activities, ...)` / `run()` without a component / `crom_run(NULL, ...)` | `crom::Activity name(...)` + `crom::run(a, b)` | 13 |
-| 10 | `crom::Sequence` + `run(schedule)` / `Sequence` / `Sequence::run` / `Sequence` + `Run_Alone` / - / `crom_loop_create` + `crom_loop_run` | a chain (`crom::Activity` with `add()`), alone or `in_calling_thread()` | 9, 18 |
-| 11 | `crom::Loop` + `run()` or in `crom::run` / `Loop` / `Loop::new`, `run_alone` / `Sequence` / - / `crom_loop_*` | a chain | 9 |
+| 10 | `crom::Sequence` + `run(schedule)` / `Sequence` / `Sequence::run` / `Sequence` + `Run_Alone` / - / `crom_chain_create` + `crom_chain_run` | a chain (`crom::Activity` with `add()`), alone or `in_calling_thread()` | 9, 18 |
+| 11 | `crom::Loop` + `run()` or in `crom::run` / `Loop` / `Loop::new`, `run_alone` / `Sequence` / - / `crom_chain_*` | a chain | 9 |
 | 12 | `add(c, [inputs,] step[, on_transition])`, `add_managed`, `add(c, &C::m)`, `add(c, obj, &C::m)` | `chain.add(...)`, the same forms | 9 |
 | 13 | stage `hz()`, `hz(lambda)`, `every()`, `hz_from`, `rates_from` / `Hz_From` | `.hz()` of a chain step; `crom::hz(lambda)` of an activity | 9, 14 |
 | 14 | stage `deadline()`, `start_in()`, `cycle(name)` / `Cycle_Name` / `crom_stage_t.cycle` | the same on a chain step | 9 |
-| 15 | `Trigger`: `raises()`, `on()`, `at_most()`, `at_most(lambda)`, `at_most_from` / `Raises`, `On`, `At_Most` / `crom_loop_trigger` | the same in a chain, and between activities (new between threads) | 6, 9 |
-| 16 | `TopicTrigger` (`trigger(name, topics)`, `trigger_on`), `fired()`, `has_new()` / `crom_loop_trigger_on`, `crom_trigger_fired`, `crom_trigger_has_new` | `crom::on_new_data("/topic", ...)`, `cycle.fired()`, `cycle.has_new(...)` | 3 |
+| 15 | `Trigger`: `raises()`, `on()`, `at_most()`, `at_most(lambda)`, `at_most_from` / `Raises`, `On`, `At_Most` / `crom_chain_trigger` | the same in a chain, and between activities (new between threads) | 6, 9 |
+| 16 | `TopicTrigger` (`trigger(name, topics)`, `trigger_on`), `fired()`, `has_new()` / `crom_chain_trigger_on`, `crom_trigger_fired`, `crom_trigger_has_new` | `crom::on_new_data("/topic", ...)`, `cycle.fired()`, `cycle.has_new(...)` | 3 |
 | 17 | stage `on_new_data()` / `On_New_Data` / `crom_stage_t.on_new_data` | `crom::on_new_data(inputs...)` of an activity; `.on_new_data()` of a chain step | 2, 3, 9 |
 | 18 | `Schedule::hz`, `every` / `hz=`, `period=` / `period_ns` | `crom::hz()`, `crom::every()` | 1 |
 | 19 | `deadline`, `realtime`, `cpu`, `budget` / `deadline_ns`, `realtime`, `cpu`, `pin_cpu`, `budget_ns` | the same in `Schedule` | 5 |
@@ -3221,7 +3221,7 @@ and checked by whoever reads them, as before.
 
 ```cpp
 // C++: a trigger of the chain on the inputs of the sensors, whatever topics they read now.
-sensor_data_ = rt.trigger("sensor_data", sensors.inputs());   // crom::Ports, not owned
+sensor_data_ = rt.trigger_on_ports("sensor_data", sensors.inputs());   // crom::Inputs, not owned
 rt.add(sensors, *this, &SystemNode::sense_rt).on(sensor_data_);
 ```
 
@@ -3246,8 +3246,8 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
   chain reads it without touching the port, which belongs to another thread.
 - The data watch of the sequence holds those cells for a trigger on ports, and takes their
   topics again when the counter of moved ports changes (`Begin::Rest`, D-161).
-- C interface, ABI 1.11: `crom_loop_trigger_on_ports(chain, name, ports, count, &trigger)`, next to
-  `crom_loop_trigger_on` (both renamed if the removal of "loop" reaches the C names) and
+- C interface, ABI 1.11: `crom_chain_trigger_on_ports(chain, name, ports, count, &trigger)`, next to
+  `crom_chain_trigger_on` (the C names lost "loop" in 1.11 too, see below), and
   the flag `CROM_RUN_ON_NEW_DATA_OF` with the ports of the stage marked as not owned. The
   ports list reuses the checked list of `crom_port_t` of stages: no new `unsafe` expected
   beyond reading that list, to be measured.
@@ -3258,6 +3258,35 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
 - Bindings: the trigger on ports and `on_new_data_of` in Rust, C, C++, Python and Ada.
 - EasyNav: `SensorsNode::inputs()` (the inputs of its perception handlers) and one line in
   `SystemNode::add_rt_steps`; `input_topics()` and the check of `kMostTopics` go.
+
+**Amendment (2026-12-24, for review): ports given later.** Found while porting EasyNav:
+its sensor inputs are made by the perception handlers when the sensors node configures, and
+destroyed when it cleans up, while the chain and its triggers are made before anything is
+configured. A trigger that takes its ports when it is made cannot be made then, and after a
+reconfiguration it would watch inputs that are gone. So a trigger on ports may be made with
+none and be given them later, and given others whenever they change:
+
+```cpp
+sensor_data_ = rt.trigger_on_ports("sensor_data", crom::Inputs());  // nothing watched yet
+rt.add(sensors, *this, &SystemNode::sense_rt).on(sensor_data_);
+// in the transition that configures the sensors, and again after each reconfiguration:
+sensor_data_.watch(sensors.inputs());
+// in cleanup:
+sensor_data_.watch(crom::Inputs());
+```
+
+- `watch(ports)` replaces the ports, from any thread, between or during cycles: the list is
+  swapped under the trigger's lock and the counter of moved ports is raised, so the chain
+  takes the new topics between its cycles (the same path as a remap, D-161). Places of
+  `has_new` are those of the last list given.
+- A trigger with no ports wakes nothing; it is not an error (a robot with no sensors).
+- An input that is destroyed while watched only stops being followed: the trigger keeps its
+  topic cell (shared), never the input. The program gives the new list, or an empty one.
+- Rust `DataTrigger::watch(&[&dyn InputPort])`, C `crom_trigger_watch(trigger, inputs,
+  count)` (on a trigger made by `crom_chain_trigger_on_ports`, also with count 0), C++
+  `TopicTrigger::watch(Inputs)`, Python `trigger.watch([...])`, Ada `Watch (T, Inputs)`.
+- Not offered: `watch` on a trigger by names (its topics are its names) or on one a step
+  raises.
 
 **Rejected.**
 - Triggers on names that are re-resolved: a name says nothing of which port moved.
@@ -4079,8 +4108,8 @@ Per component, under `crom:`:
 
 - `cycle` (the main cycle) and `cycles` (named cycles and activities), each with its rate,
   deadline, real-time request, starting state and, when declared, `budget` (D-99). An
-  activity or a stage of a loop also says what is its own and where it runs:
-  `owns: ["output /wheels/command", "shared reader speed"]` and `loop: "rt"` (D-87), and
+  activity or a step of a chain also says what is its own and where it runs:
+  `owns: ["output /wheels/command", "shared reader speed"]` and `chain: "rt"` (D-87, key renamed with D-162), and
   which guarded states it uses: `shares: [costmap]` (D-98).
 - `inputs` and `outputs` with `type`, `hash`, and where they apply `max_age`, `local`
   (D-77), `fixed: true` (a fixed slot shape, D-85), `integrity: true` (D-110). Each output

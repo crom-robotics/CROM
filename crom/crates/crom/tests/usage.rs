@@ -156,7 +156,7 @@ fn a_machine_read_from_kept_files() {
     let s = Scratch::new("read");
     a_machine(&s);
     let mut view = empty_view(&s);
-    view.cycles.push(cycle(4242, "/node", "loop rt", CycleStatus::default()));
+    view.cycles.push(cycle(4242, "/node", "chain rt", CycleStatus::default()));
     // A cycle of a process that is gone: no process for it.
     view.cycles.push(cycle(5151, "/gone", "", CycleStatus::default()));
     // Shared memory: a file, and one inside a directory.
@@ -222,7 +222,7 @@ fn reading(mono_ns: u64, cpu: (u64, u64), net: (u64, u64), proc_: (u32, u64, u64
         updated_mono_ns: mono_ns,
         ..CycleStatus::default()
     };
-    view.cycles.push(cycle(proc_.0, "/node", "loop rt", st));
+    view.cycles.push(cycle(proc_.0, "/node", "chain rt", st));
     let mut r = usage::read("lab", &usage::Seen::of_view(&view), usage::shm_taken(&s.0), &s.0);
     r.mono_ns = mono_ns;
     r.network = Some(net);
@@ -248,7 +248,7 @@ fn rates_come_from_two_readings_and_never_go_negative() {
     assert_eq!(num(p, "faults"), Some(0.0));
     let c = &m.get("cycles").and_then(Value::as_list).unwrap()[0];
     assert_eq!((num(c, "steps"), num(c, "allocations"), num(c, "core")), (Some(100.0), Some(0.0), Some(0.0)));
-    assert_eq!(c.get("role").and_then(Value::as_str), Some("loop rt"));
+    assert_eq!(c.get("role").and_then(Value::as_str), Some("chain rt"));
 
     // The process restarted (another start): no rate across the two runs.
     let restarted = reading(3_000_000_000, (600, 2000), (4000, 2000), (7, 6, 300), 200);
@@ -311,7 +311,7 @@ fn the_terminal_shows_bars_and_marks() {
         "1.5 GB of 2.0 GB",
         "5.0 MB/s",
         "50 °C",
-        "/node (loop rt) running",
+        "/node (chain rt) running",
         "steps 100/s",
         "crom@robot: no answer (no answer in 2 s)",
     ] {

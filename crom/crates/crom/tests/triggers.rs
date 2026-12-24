@@ -649,7 +649,7 @@ fn the_cycles_run_for_a_trigger_and_those_that_waited_are_marked_in_the_trace() 
 }
 
 #[test]
-fn a_loop_of_a_run_has_triggers_as_a_sequence_does() {
+fn a_chain_of_a_run_has_triggers_as_a_sequence_does() {
     // In its own thread, with the life cycle of a run: the same rules.
     let t = TestDomain::new();
     let system = t.component("system");

@@ -561,7 +561,7 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
 }
 
 #[test]
-fn what_a_loop_is_given_is_its_own() {
+fn what_a_chain_is_given_is_its_own() {
     let t = TestDomain::new();
     let mut c = t.component("robot");
     let out = Arc::new(Mutex::new(c.connect_out::<Text>("/news").unwrap()));
@@ -578,9 +578,9 @@ fn what_a_loop_is_given_is_its_own() {
 }
 
 #[test]
-fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
+fn a_chain_is_traced_as_a_whole_next_to_its_steps() {
     // `crom trace` shows each cycle of a loop of a run, from its first stage to its last,
-    // under `<component>:loop.<name>` (D-143): what the stages take together, and how late
+    // under `<component>:chain.<name>` (D-143): what the stages take together, and how late
     // the loop itself starts. Read while it runs, from the traces of the domain.
     let t = TestDomain::new();
     let (system, sense, act) = (t.component("system"), t.component("sense"), t.component("act"));
@@ -615,14 +615,14 @@ fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
     let after = crom::monotonic_now_ns();
     let seen = seen.lock().unwrap();
     let names: Vec<&str> = seen.keys().map(String::as_str).collect();
-    assert_eq!(names, ["/act", "/sense", "/system", "/system:loop.fast", "/system:loop.slow", "/system:watch"]);
+    assert_eq!(names, ["/act", "/sense", "/system", "/system:chain.fast", "/system:chain.slow", "/system:watch"]);
 
     let steps = |owner: &str| -> Spans { seen[owner].iter().filter(|s| s.0 == "step").cloned().collect() };
-    let (whole, first, last) = (steps("/system:loop.fast"), steps("/sense"), steps("/act"));
+    let (whole, first, last) = (steps("/system:chain.fast"), steps("/sense"), steps("/act"));
     // Read from the last stage of cycle 12: the eleven whole cycles before it, the twelve
     // steps of the first stage and the eleven of the last.
     assert_eq!((whole.len(), first.len(), last.len()), (11, 12, 11), "{seen:?}");
-    assert!(seen["/system:loop.fast"].iter().all(|s| s.0 == "step"), "nothing but its cycles: {seen:?}");
+    assert!(seen["/system:chain.fast"].iter().all(|s| s.0 == "step"), "nothing but its cycles: {seen:?}");
     for (i, (_, start, end, scheduled)) in whole.iter().enumerate() {
         assert!(before <= *scheduled && scheduled <= start && start < end && *end <= after, "{whole:?}");
         // A cycle of the loop holds the steps of its stages, one after the other.
@@ -631,14 +631,14 @@ fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
     }
     // Whole periods apart: the schedule of the loop, of which the stages are part.
     assert!(whole.windows(2).all(|w| w[1].3 > w[0].3 && (w[1].3 - w[0].3) % 10_000_000 == 0), "{whole:?}");
-    assert!(!steps("/system:loop.slow").is_empty() || reports.chains[1].whole.steps <= 1, "{seen:?}");
+    assert!(!steps("/system:chain.slow").is_empty() || reports.chains[1].whole.steps <= 1, "{seen:?}");
     assert_eq!(reports.chains[0].whole.steps, 12);
     // Nothing is left behind.
     assert!(crom_shm::scan_traces(&trace_dir).unwrap().is_empty());
 }
 
 #[test]
-fn a_sequence_that_is_no_loop_of_a_run_has_no_trace_of_its_own() {
+fn a_sequence_that_is_no_chain_of_a_run_has_no_trace_of_its_own() {
     // It has no name to be told by: only its components are traced, as before.
     let t = TestDomain::new();
     let (a, b) = (t.component("a"), t.component("b"));
@@ -660,8 +660,8 @@ fn a_sequence_that_is_no_loop_of_a_run_has_no_trace_of_its_own() {
 }
 
 #[test]
-fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
-    // What `crom ps` shows of a run: `[loop rt]` next to each stage, `[drives the life
+fn crom_ps_tells_the_chain_of_each_step_and_who_drives_the_life_cycle() {
+    // What `crom ps` shows of a run: `[chain rt]` next to each stage, `[drives the life
     // cycle]` next to the cycles that do; read while it runs, from the status pages.
     let t = TestDomain::new();
     let (system, sensor) = (t.component("system"), t.component("sensor"));
@@ -675,7 +675,7 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
         roles.sort();
         // The page of a stage is there a moment before its loop starts and says whose it is:
         // what is read is the run once it is under way, or what there is after a second.
-        let started = roles.iter().any(|(_, role)| role.starts_with("loop "));
+        let started = roles.iter().any(|(_, role)| role.starts_with("chain "));
         if roles.len() >= 3 && (started || ctx.number() >= 200) {
             *seen.lock().unwrap() = roles;
             ctx.stop();
@@ -687,7 +687,7 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
     assert_eq!(
         *seen.lock().unwrap(),
         [
-            ("/sensor:rt".to_string(), "loop rt".to_string()),
+            ("/sensor:rt".to_string(), "chain rt".to_string()),
             ("/system".to_string(), "drives the life cycle".to_string()),
             ("/system:idle".to_string(), String::new()),
         ]

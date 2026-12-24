@@ -30,12 +30,12 @@ package body Crom.Activities.Guarded_States is
       Name       : String;
       Initial    : State;
       Activities : Activity_List := No_Activities;
-      Loops      : Sequence_List := No_Sequences)
+      Chains      : Sequence_List := No_Sequences)
    is
       Handle           : aliased System.Address := System.Null_Address;
       Activity_Handles : array (1 .. Natural'Max (Activities'Length, 1)) of System.Address :=
         (others => System.Null_Address);
-      Loop_Handles     : array (1 .. Natural'Max (Loops'Length, 1)) of System.Address :=
+      Chain_Handles     : array (1 .. Natural'Max (Chains'Length, 1)) of System.Address :=
         (others => System.Null_Address);
    begin
       if G.Handle /= System.Null_Address then
@@ -52,11 +52,11 @@ package body Crom.Activities.Guarded_States is
          end if;
          Activity_Handles (Index - Activities'First + 1) := Activities (Index).Handle;
       end loop;
-      for Index in Loops'Range loop
-         if Loops (Index) = null or else Loops (Index).Handle = System.Null_Address then
+      for Index in Chains'Range loop
+         if Chains (Index) = null or else Chains (Index).Handle = System.Null_Address then
             raise Argument_Error with "a sequence of " & Name & " is null, not created or already ran";
          end if;
-         Loop_Handles (Index - Loops'First + 1) := Loops (Index).Handle;
+         Chain_Handles (Index - Chains'First + 1) := Chains (Index).Handle;
       end loop;
       Check (Integer (Crom.C.Guarded_Create (Interfaces.C.To_C (Name), Handle'Access)));
       G.Handle := Handle;
@@ -64,8 +64,8 @@ package body Crom.Activities.Guarded_States is
       Check
         (Integer
            (Crom.C.Guarded_Share
-              (G.Handle, Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Loop_Handles'Address,
-               Interfaces.C.size_t (Loops'Length))));
+              (G.Handle, Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Chain_Handles'Address,
+               Interfaces.C.size_t (Chains'Length))));
    end Create;
 
    procedure Use_State (G : Guarded; W : in out Work'Class) is

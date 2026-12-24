@@ -120,7 +120,7 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             watched: 1,
         },
         cause: "deadline\tmissed".into(),
-        role: "loop rt".into(),
+        role: "chain rt".into(),
     });
     p.alive.insert(42);
     let back = Picture::decode(&p.encode()).unwrap();

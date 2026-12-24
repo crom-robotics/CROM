@@ -456,7 +456,7 @@ fn late_together_program() {
 
 // Verifies SR-26.
 #[test]
-fn a_loop_and_a_sequence_that_are_late_say_who_they_are() {
+fn a_chain_and_a_sequence_that_are_late_say_who_they_are() {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
         .env("CROM_TEST_PROGRAM", "late_together")
@@ -464,7 +464,7 @@ fn a_loop_and_a_sequence_that_are_late_say_who_they_are() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    for who in ["[/first:loop.sequence]: ", "[/first:loop.rt]: "] {
+    for who in ["[/first:chain.sequence]: ", "[/first:chain.rt]: "] {
         assert!(err.lines().any(|l| l.contains(who) && l.contains("over their deadline")), "{who} in {err}");
     }
     assert!(!err.contains("[]"), "{err}");

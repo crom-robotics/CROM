@@ -92,10 +92,10 @@ struct CycleEntry {
     // It started; or it starts when another cycle does (a stage of a sequence).
     started: bool,
     led: bool,
-    // The ports given to it as its own (an activity, a stage of a loop): "output /cmd".
+    // The ports given to it as its own (an activity, a stage of a chain): "output /cmd".
     owns: Vec<String>,
-    // The loop it is a stage of.
-    in_loop: Option<String>,
+    // The chain it is a stage of.
+    in_chain: Option<String>,
     // The triggers of its sequence (D-144): those it may raise, those it runs on besides its
     // rate, and the least time between two of its cycles.
     raises: Vec<String>,
@@ -208,7 +208,7 @@ pub(crate) fn cycle(schedule: Schedule) -> usize {
         started: false,
         led: false,
         owns: Vec::new(),
-        in_loop: None,
+        in_chain: None,
         raises: Vec::new(),
         on: Vec::new(),
         at_most: None,
@@ -236,7 +236,7 @@ pub(crate) fn port_line(port: &dyn crate::run::Port) -> String {
     }
 }
 
-/// The ports given to the cycle `index` as its own: an activity, a stage of a loop of a run.
+/// The ports given to the cycle `index` as its own: an activity, a stage of a chain of a run.
 pub(crate) fn owns<P: crate::run::Ports + ?Sized>(index: Option<usize>, ports: &mut P) {
     if index.is_none() {
         return;
@@ -256,12 +256,12 @@ pub(crate) fn owned(index: Option<usize>, said: Vec<String>) {
     touch(&mut r);
 }
 
-/// The cycle `index` is a stage of the loop `name`.
-pub(crate) fn in_loop(index: Option<usize>, name: &str) {
+/// The cycle `index` is a stage of the chain `name`.
+pub(crate) fn in_chain(index: Option<usize>, name: &str) {
     let Some(index) = index else { return };
     let mut r = registry();
     if let Some(c) = r.cycles.get_mut(index) {
-        c.in_loop = Some(name.to_string());
+        c.in_chain = Some(name.to_string());
     }
 }
 
@@ -501,7 +501,7 @@ fn text(r: &Registry) -> String {
         // Its cycles: the main one, and those with a name.
         let cycles: Vec<(usize, &CycleEntry)> =
             r.cycles.iter().enumerate().filter(|(_, c)| c.component.as_deref() == Some(fqn)).collect();
-        // The guarded states a cycle shares: as an activity, or as a stage of a loop.
+        // The guarded states a cycle shares: as an activity, or as a stage of a chain.
         let shares = |index: usize, c: &CycleEntry| -> Vec<String> {
             use crate::activity::Described;
             r.guarded
@@ -514,7 +514,7 @@ fn text(r: &Registry) -> String {
                     users.is_empty()
                         || users.iter().any(|u| match u {
                             Described::Cycle(i) => *i == Some(index),
-                            Described::Chain(name) => c.in_loop.as_deref() == Some(name.as_str()),
+                            Described::Chain(name) => c.in_chain.as_deref() == Some(name.as_str()),
                         })
                 })
                 .map(|(name, _)| name.clone())
@@ -536,8 +536,8 @@ fn text(r: &Registry) -> String {
             if s.start_state() != State::Active {
                 let _ = writeln!(out, "{indent}start: {}", s.start_state().name().to_lowercase());
             }
-            if let Some(name) = &c.in_loop {
-                let _ = writeln!(out, "{indent}loop: {}", crate::param_file::quoted(name));
+            if let Some(name) = &c.in_chain {
+                let _ = writeln!(out, "{indent}chain: {}", crate::param_file::quoted(name));
             }
             for (key, names) in [("raises", &c.raises), ("on", &c.on)] {
                 if !names.is_empty() {

@@ -414,7 +414,7 @@ fn one_activity_of_several_runs_in_the_calling_thread_when_it_says_so() {
 }
 
 #[test]
-fn a_loop_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
+fn a_chain_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
     let t = TestDomain::new();
     let robot = t.component("robot");
     let mut wheels = t.component("wheels");

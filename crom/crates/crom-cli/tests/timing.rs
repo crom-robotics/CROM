@@ -199,14 +199,14 @@ fn the_cost_comes_from_the_file_then_the_code_then_what_was_measured() {
 }
 
 #[test]
-fn a_loop_is_one_task_with_the_cost_of_all_its_stages() {
+fn a_chain_is_one_task_with_the_cost_of_all_its_steps() {
     let mut s = setup(&[A("/sensor", 10, 10, Some(1), Some(3)), A("/ctrl:rt", 20, 10, Some(2), Some(3))], Some(4));
     for c in &mut s.components {
-        c.cycles[0].in_loop = Some("rt".into());
+        c.cycles[0].in_chain = Some("rt".into());
     }
     let n = notes(&s);
     assert!(n.contains("processor 3 of robot: 1 real-time activity, utilization 0.30"), "{n}");
-    assert!(n.contains("loop rt of p  C 3ms (budget), T 10ms, D 10ms: R 3ms"), "{n}");
+    assert!(n.contains("chain rt of p  C 3ms (budget), T 10ms, D 10ms: R 3ms"), "{n}");
 }
 
 #[test]

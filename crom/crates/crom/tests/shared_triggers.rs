@@ -135,7 +135,7 @@ fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() 
 }
 
 #[test]
-fn a_step_of_a_loop_raises_a_trigger_an_activity_runs_on() {
+fn a_step_of_a_chain_raises_a_trigger_an_activity_runs_on() {
     let t = TestDomain::new();
     let planner = t.component("planner");
     let mut sensors = t.component("sensors");

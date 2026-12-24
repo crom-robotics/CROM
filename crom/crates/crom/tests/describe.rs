@@ -134,7 +134,7 @@ fn run_program(which: &str) {
         "own_loop" => {
             // A loop of its own, as a beginner writes it: no cycle of CROM.
             let mut c = component("looper");
-            let mut out = text_out(&mut c, "/looped");
+            let mut out = text_out(&mut c, "/chained");
             let value = crom::Value::Struct(vec![crom::Value::String("tick".into())]);
             loop {
                 out.set(&value).unwrap();
@@ -395,7 +395,7 @@ fn every_component_of_the_process_is_there_also_one_made_after_the_first_started
 }
 
 #[test]
-fn activities_and_loops_say_what_is_their_own() {
+fn activities_and_chains_say_what_is_their_own() {
     let d = describe("activities", &[("CROM_DESCRIBE", "1")], &[]);
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     let text = d.stdout();
@@ -407,7 +407,7 @@ fn activities_and_loops_say_what_is_their_own() {
         other => panic!("{path:?}: {other:?} in {text}"),
     };
     assert_eq!(owns(&["/base", "crom", "cycles", "control", "owns"]), ["output /cmd", "shared reader speed"]);
-    assert_eq!(crom::yaml::unquoted(scalar(&y, &["/sensor", "crom", "cycles", "rt", "loop"])), "rt");
+    assert_eq!(crom::yaml::unquoted(scalar(&y, &["/sensor", "crom", "cycles", "rt", "chain"])), "rt");
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "owns"]), ["output /scan"]);
     // The triggers of the loop: who may raise them, who runs on them and how often at most.
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "raises"]), ["news"]);
@@ -540,7 +540,7 @@ fn a_program_with_a_loop_of_its_own_is_described_once_it_is_quiet_and_stopped() 
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     assert!(d.took >= Duration::from_secs(3) && d.took < Duration::from_secs(8), "{:?}", d.took);
     let y = description(&d.stdout());
-    assert_eq!(keys(&y, &["/looper", "crom", "outputs"]), ["/looped"]);
+    assert_eq!(keys(&y, &["/looper", "crom", "outputs"]), ["/chained"]);
     assert!(get(&y, &["/looper", "crom", "cycle"]).is_none());
     // It ran meanwhile, in its own domain, and stopped there.
     let before = &d.stdout()[..d.stdout().find("# What this program declares").unwrap()];
