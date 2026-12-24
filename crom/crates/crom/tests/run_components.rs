@@ -284,3 +284,64 @@ fn what_cannot_be_run_together_is_refused_before_anything_starts() {
     assert!(matches!(refused, Err(Error::Argument(ref e)) if e.contains("/robot:stranger")), "{refused:?}");
     assert_eq!(steps.load(Ordering::SeqCst), 0);
 }
+
+// An activity of `component` that counts its steps and ends the run after `steps` of them.
+fn ending_after<'a>(
+    component: &Component<MemorySource>,
+    name: &str,
+    steps: u64,
+    done: &Arc<AtomicU64>,
+) -> crom::Activity<'a> {
+    let mut activity = component.activity(name, every(1)).unwrap();
+    let done = done.clone();
+    activity
+        .step((), move |ctx, _| {
+            if done.fetch_add(1, Ordering::SeqCst) + 1 >= steps {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    activity
+}
+
+#[test]
+fn a_run_takes_every_activity_its_components_keep() {
+    let t = TestDomain::new();
+    let (camera, detector) = (t.component("camera"), t.component("detector"));
+    let (grabbed, detected, given) =
+        (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let stop = Arc::new(AtomicBool::new(false));
+    camera.keep(counting(&camera, "grab", &grabbed, &stop)).unwrap();
+    detector.keep(counting(&detector, "detect", &detected, &stop)).unwrap();
+    // What is given goes with what is kept, after it.
+    let extra = ending_after(&camera, "extra", 20, &given);
+    let reports = crom::run_components(&[&camera, &detector], vec![extra], vec![]).unwrap();
+    assert_eq!(reports.activities.len(), 3, "{reports:?}");
+    assert!(grabbed.load(Ordering::SeqCst) > 0 && detected.load(Ordering::SeqCst) > 0);
+    assert_eq!(reports.activities[2].stop, Stop::Step, "the given one ended the run: {reports:?}");
+    // Taken by the run: a later run does not run them again.
+    let g = grabbed.load(Ordering::SeqCst);
+    let again = ending_after(&camera, "again", 5, &given);
+    let reports = crom::run_components(&[&camera], vec![again], vec![]).unwrap();
+    assert_eq!(reports.activities.len(), 1);
+    assert_eq!(grabbed.load(Ordering::SeqCst), g);
+}
+
+#[test]
+fn a_component_keeps_only_its_own_activities_with_their_step() {
+    let t = TestDomain::new();
+    let (camera, detector) = (t.component("camera"), t.component("detector"));
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+    let theirs = counting(&detector, "detect", &steps, &stop);
+    assert!(matches!(camera.keep(theirs), Err(Error::Argument(ref e)) if e.contains("/detector:detect")));
+    let stepless = camera.activity("lazy", every(1)).unwrap();
+    assert!(matches!(camera.keep(stepless), Err(Error::Cycle { .. })));
+    // One emptied by its maker before the run (a destroyed C handle) does not run.
+    let slot = camera.keep_shared(counting(&camera, "gone", &steps, &stop)).unwrap();
+    drop(slot.lock().unwrap().take());
+    let done = Arc::new(AtomicU64::new(0));
+    let reports = crom::run_components(&[&camera], vec![ending_after(&camera, "real", 3, &done)], vec![]).unwrap();
+    assert_eq!(reports.activities.len(), 1, "{reports:?}");
+    assert_eq!(steps.load(Ordering::SeqCst), 0);
+}

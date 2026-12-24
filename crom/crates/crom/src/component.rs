@@ -268,6 +268,7 @@ impl<S: Source> ComponentBuilder<S> {
             hidden: self.hidden,
             log: Mutex::new(None),
             run_life: Mutex::new(RunLife { start: crate::State::Active, code: None }),
+            kept: Mutex::new(Vec::new()),
         })
     }
 }
@@ -338,7 +339,13 @@ pub struct Component<S = ShareDirs> {
     // What a run that drives its life cycle starts it in, and its code for the transitions
     // (D-161): see `start_in` and `on_transition`.
     run_life: Mutex<RunLife>,
+    // The activities it keeps until a run takes them (D-161), in the order they were kept.
+    kept: Mutex<Vec<KeptActivity>>,
 }
+
+/// An activity a component keeps until a run takes it: emptied when it is taken, or when
+/// whoever made it (the C interface) destroys it first.
+pub type KeptActivity = Arc<Mutex<Option<crate::Activity<'static>>>>;
 
 /// Code of a component for the transitions of its life cycle: an error refuses one.
 pub(crate) type TransitionCode = Box<dyn FnMut(crate::Transition) -> Result<(), Error> + Send>;
@@ -443,6 +450,24 @@ impl<S: Source> Component<S> {
 
     pub(crate) fn params(&self) -> &Arc<ParamShared> {
         &self.params
+    }
+
+    // Keeps `activity` until a run takes it, and gives the place it is kept in.
+    pub(crate) fn keep_activity(&self, activity: crate::Activity<'static>) -> KeptActivity {
+        let kept: KeptActivity = Arc::new(Mutex::new(Some(activity)));
+        let mut list = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        // What was taken or destroyed is no longer kept.
+        list.retain(|k| k.lock().unwrap_or_else(PoisonError::into_inner).is_some());
+        list.push(kept.clone());
+        kept
+    }
+
+    // Every activity it keeps, taken out, in the order they were kept.
+    pub(crate) fn take_kept_activities(&self) -> Vec<crate::Activity<'static>> {
+        let mut list = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = list.iter().filter_map(|k| k.lock().unwrap_or_else(PoisonError::into_inner).take()).collect();
+        list.clear();
+        taken
     }
 
     pub(crate) fn life(&self) -> &Arc<Life> {

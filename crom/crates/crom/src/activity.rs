@@ -197,6 +197,33 @@ impl Activity<'_> {
 }
 
 impl<S: Source> Component<S> {
+    /// Keeps `activity`, made of this component and given its step, until a run of the
+    /// component ([`run_components`]) takes it with every other activity it keeps, in the
+    /// order they were kept (D-161): the run needs no list of them.
+    pub fn keep(&self, activity: Activity<'static>) -> Result<(), Error> {
+        self.keep_shared(activity).map(|_| ())
+    }
+
+    /// Like [`Component::keep`], giving the place it is kept in, which its maker may empty
+    /// before a run takes it (the C interface, when the activity is destroyed).
+    #[doc(hidden)]
+    pub fn keep_shared(&self, activity: Activity<'static>) -> Result<crate::component::KeptActivity, Error> {
+        let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
+        if !activity.cycle.label().starts_with(&format!("{fqn}:")) {
+            return Err(Error::Argument(format!(
+                "activity {} is not of {fqn}: a component keeps only its own activities",
+                activity.cycle.label()
+            )));
+        }
+        if activity.steps.is_none() {
+            return Err(Error::Cycle {
+                name: activity.cycle.label().to_string(),
+                reason: "it has no step: give it its step before the component keeps it".into(),
+            });
+        }
+        Ok(self.keep_activity(activity))
+    }
+
     /// An activity of this component, named with letters, digits and `_`: its line in
     /// `crom ps` is `/component:name`. It follows the life cycle of the component, which
     /// [`run`] drives: its step runs while the component is active.
@@ -553,7 +580,10 @@ pub fn run_components<S: Source>(
             }),
         });
     }
-    let result = drive_all(drivers, names, activities, loops);
+    // What the components keep runs first, in the order they were kept; then what was given.
+    let mut all: Vec<Activity<'_>> = components.iter().flat_map(|c| c.take_kept_activities()).collect();
+    all.extend(activities);
+    let result = drive_all(drivers, names, all, loops);
     give_back(taken);
     result
 }
