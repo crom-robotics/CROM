@@ -2879,6 +2879,259 @@ median 1.11 ms (mean 1.64, max 4.1), and to the controller from 3.64 to 1.24 ms;
 the goal, also in safety mode. The longest stays: a scan that comes as a cycle begins waits for
 that cycle. A loop that is idle wakes in about 0.1 ms (`on_data`).
 
+### 8.24 Running a component: every activity it made (D-159)
+
+**Status.** Merged into D-161 (8.25): `crom::run(node)` runs every activity the component
+made, as part of the execution model there.
+
+### 8.25 One execution model: components, activities, `crom::run` (D-161)
+
+**Status.** Approved, not implemented yet. It replaces D-159 and the first draft of D-161.
+The use cases were written with fmrico in `crom_ws/proposal_execution.cpp`.
+
+**Why.** CROM had six ways to run code with its scheduling, `component.run`, `run_as`,
+`Sequence`, `Loop`, activities with `crom::run(component, activities, loops)` and the run
+of the process, plus the program's own loop. They overlap: an activity, a loop and a
+sequence are the same idea, a thread with a schedule that runs steps. One rule made it
+worse, because some features belonged to one way only. The trigger by data, for instance,
+was an option of a stage, so a single component that wanted to wake on its data had to be
+put in a loop of one stage. The model below keeps every feature (see the table at the end)
+with three concepts.
+
+**The model.**
+
+1. **A component** has names, ports, parameters and one life cycle. It runs nothing by
+   itself.
+2. **An activity** is a step, a member function or a lambda, plus **when** it runs: its
+   `Schedule`. It runs in a thread CROM makes and follows the life cycle of its component. An
+   activity can also have steps of several components, run in order in one thread: a
+   **chain**, which is what `Sequence` and `Loop` were.
+3. **A `Schedule`** says when the activity runs and how:
+   - when: by the clock (`crom::hz(10.0)`, `crom::every(1s)`), on new data of its inputs,
+     on a trigger raised by another activity, on a request to a server it owns, or a mix of
+     them;
+   - how: deadline, real time, processor, budget, reactions, limits.
+4. **`crom::run(...)`** runs every activity of the components and activities it is given,
+   until Ctrl-C or until one of them ends. The calling thread drives the life cycles and
+   runs no step, unless one activity asks for it (use case 18).
+
+Leaving the API: `Sequence`, `Loop`, `run_as` (Python `run(cycle=)`), the lists of
+`crom::run(component, {activities}, {loops})`, and `start`/`on_transition` as arguments of a
+run.
+Staying:
+- `node.run(schedule)` with the virtual `step()` (D-157), a component with one activity;
+- the program's own loop with `crom::ok()`, `In::wait()`, `Rate` and `Throttle`;
+- the cycle driven by the program (`crom_cycle_begin`/`end` in C, `Cycle::begin`/`end` in
+  Rust), the layer the bindings and the TypeScript bridge are built on.
+
+**The use cases** (C++; every language has them in its idiom):
+
+```cpp
+// 1. A component with activities. The component keeps what it made (D-159):
+//    keeping an activity as a member is optional, only to refer to it later.
+MyNode() : crom::Component("my_node")
+{
+  activity("count", crom::hz(10.0), &MyNode::count);
+  activity("report", crom::every(1s), &MyNode::report);
+  activity("inform", crom::every(20s), [this](crom::Cycle &) {inform_now();});
+}
+...
+MyNode node;
+crom::run(node);   // three threads, one life cycle; Ctrl-C stops them in order
+
+// 2-3. On new data of its inputs (D-156): the thread sleeps until data comes.
+activity("process", crom::on_new_data(chatter_), &Listener::process);
+activity("process",
+  crom::on_new_data(chatter_1_, chatter_2_).at_most(100.0).every(1s),   // and a clock
+  &Listener::process);        // in the step: cycle.has_new(chatter_1_)
+// On topics it does not read (what TopicTrigger did): crom::on_new_data("/scan", "/imu")
+
+// 4. Periodic, on a picture of its inputs taken when each cycle begins.
+activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);
+
+// 5. Real time, and what to do when it goes wrong.
+activity("control", crom::every(2ms).deadline(1ms).realtime(crom::Realtime::Required).cpu(2)
+  .budget(400us).on_miss(crom::Miss::Deactivate, 3, 10).on_stale(crom::Miss::Hold)
+  .on_stuck(50ms, crom::Stuck::Fault).on_alloc(crom::Miss::Fault)
+  .on_daemon_lost(crom::Miss::Deactivate, 3s), &Motor::control);
+
+// 6. Triggers between activities (new between threads; D-144 was inside one loop).
+crom::Trigger path_ready = trigger("path_ready");        // plan() calls path_ready.raise()
+activity("plan", crom::hz(2.0), &Planner::plan);
+activity("follow", crom::hz(20.0).on(path_ready).at_most(50.0), &Planner::follow);
+
+// 7. Serving (new: woken by a request, as by data).
+activity("answer", crom::on_request(sum_), &Server::answer);
+activity("work", crom::hz(5.0).on_request(fibonacci_), &Server::work);
+
+// 8. Code for the life cycle and its start state.
+start_in(crom::State::Unconfigured);
+bool on_transition(crom::Transition t) override;        // or on_transition(lambda)
+wheels.follow(base);                                     // one life cycle for both (D-68)
+
+// 9. A chain: steps of several components, in order, in one thread (was Loop / Sequence).
+crom::Activity rt("rt", crom::every(10ms).deadline(5ms).realtime(crom::Realtime::Required));
+rt.add(sensors, &Sensors::read)
+  .add(sensors, *this, &System::sense_rt)               // a method of another object
+  .add(localizer, &Localizer::predict).inputs(odom).cycle("rt")
+  .add(localizer, &Localizer::correct).hz(5.0)          // its own rate
+  .add(controller, &Controller::compute).on_new_data();
+crom::run(sensors, localizer, controller, rt);
+
+// 10-11. Several components in one process; components without a class.
+crom::run(camera, detector, tracker);
+robot.activity("drive", crom::hz(20.0).inputs(scan), [&](crom::Cycle &) {...});
+
+// 12. The simplest, like a ROS 2 timer (D-157): override step() and
+node.run(crom::hz(10.0));
+
+// 13. A ROS 2 program with CROM's scheduling, without a CROM component (D-124).
+crom::Activity control("control", crom::every(2ms).deadline(1ms), [&](crom::Cycle &) {...});
+crom::Activity ros("ros", crom::hz(100.0), [&](crom::Cycle &) {rclcpp::spin_some(node);});
+crom::run(control, ros);
+
+// 14. A rate read each time the component becomes active (D-147).
+activity("plan", crom::hz([this] {return frequency_.get();}), &Planner::plan);
+
+// 15. Ending and reports.
+auto reports = crom::run(node);   // per activity; a chain as a whole and each step
+std::cout << reports;             // cycle.stop(), max_cycles(n), handle_signals(false)
+
+// 16. TF in an activity: taken in when its cycle begins.
+// 17. Without scheduling: while (crom::ok()) {...} with wait(), Rate or Throttle.
+
+// 18. In the calling thread: a run with one activity runs it here (no thread is made);
+//     with several, at most one says so.
+activity("draw", crom::hz(30.0).inputs(image_).in_calling_thread(), &Viewer::draw);
+activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread of CROM
+```
+
+**Rules.**
+
+1. **The ports of an activity are known before it runs.** A real-time activity prepares
+   all its ports first (fixed outputs, deferred discovery of inputs, 8.7), and `crom check`
+   judges what each activity reads and writes. So an activity names its ports:
+   - those in `inputs()`, `on_new_data()` and `on_request()`;
+   - the outputs it writes, with `outputs()`.
+
+   A component with a single activity names nothing: every port of the component is that
+   activity's, as today. With several, writing an output that no activity named is
+   `Error::Activity`, and the error says which activity should name it.
+2. **One writer, one thread; no `std::thread`; one life cycle per component with its
+   barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of
+   their components.
+3. **The calling thread.** It drives the life cycles. It also runs a step when the run has
+   a single activity, or the one activity marked `in_calling_thread()`; two marked are
+   refused before anything runs. Then the transitions happen between its steps, as with
+   `component.run` today, and it may be real time as it is today.
+4. **A component with no activity** stays alive until Ctrl-C: in the graph and in `crom ps`,
+   answering its parameter and life-cycle services.
+5. **One mechanism in the core.**
+   - An activity of one step is a chain of one step. The core has one runner for both:
+     today `drive` takes two lists, activities and loops.
+   - The trigger by data, the trigger raised by a step and the wake on a request are one
+     wait (`futex_waitv` on the words of the slots, the triggers and the servers), whatever
+     the activity.
+   - Who shares a `Guarded` is gathered by the core when the steps are given.
+   - The calling thread drives the life cycles of every component in the run: this is the
+     main new work in the core.
+6. **Bare numbers are not schedules.** `crom::hz(10.0)` and `crom::every(1s)`
+   (`std::chrono`), in place of a `Schedule(10.0)` whose unit a reader must guess.
+
+**In the other languages.**
+
+| Language | Idiom |
+|---|---|
+| Rust | `node.activity("count", crom::hz(10.0), \|cycle\| ...)?; crom::run(&[&node])?`; a chain borrows its components |
+| Python | `self.activity('count', self.count, hz=10.0)`; `crom.run(node)`; `on_new_data=[...]`, `inputs=[...]`, `outputs=[...]`, `on=[...]` |
+| Ada | `Count.Create (Node, "count", Crom.Hz (10.0), Handler'Access); Crom.Run (Node)`; a chain keeps the name `Sequence` (`loop` is reserved) |
+| TypeScript | `this.activity('count', { hz: 10 }, (c) => this.count(c)); await crom.run(node)`; every step in the event loop of Node, so `in_calling_thread` adds nothing |
+| C | `crom_activity_create` with a null stage and `crom_activity_set_step`, `crom_run(component, ...)` with empty lists: every activity it made; the new schedule and stage fields in ABI 1.10 |
+
+**Equivalence: every feature of the API before D-161, and where it is now.**
+
+| # | Before D-161 (C++ / Python / Rust / Ada / TypeScript / C) | Under D-161 | Use case |
+|---|---|---|---|
+| 1 | `component.run(schedule, [inputs,] step)` / `run(step, hz=...)` / `Component::run` / `Run (Node, S, Inputs, Report)` / `run({hz}, step)` / `crom_cycle_create` + loop | `node.run(schedule)` (one activity, calling thread), or `activity(...)` + `crom::run` | 12, 18 |
+| 2 | `run(..., on_transition)` / `on_transition=` / `run_managed` / `On_Transition` / `onTransition` / `crom_stage_t.transition`, `crom_run(..., transition)` | virtual `on_transition()` or `component.on_transition(lambda)` | 8 |
+| 3 | `Schedule::start_in`, `start=` / `start_in` / `Start` / `start` / `start_state` | `component.start_in(state)` | 8 |
+| 4 | `Schedule::lifecycle_services`, `managed` (Rust) / `lifecycle_services=` / ... | the same, on the component (D-136 rule unchanged) | 8 |
+| 5 | `run_as(name, ...)` / `run(cycle=)` / `Component::run_as` / - / `run({name})` / `crom_cycle_create_named` | `activity(name, schedule, step)` | 1 |
+| 6 | `component.activity(name, schedule)` + `step(ports, fn)` / `activity(name, step, ...)` / `Component::activity` + `Activity::step` / `Activities.Create` / - / `crom_activity_create` | `activity(name, schedule, step)` with `inputs()`/`outputs()` | 1, 4, rule 1 |
+| 7 | `Activity::step(this, &C::m)` (D-157) | `activity(name, schedule, &C::m)` | 1 |
+| 8 | `crom::run(c, {acts}, {loops}, start, on_transition)` / `crom.run(c, acts, loops, ...)` / `run`, `run_managed`, `run_all` / `Activities.Run` / - / `crom_run` | `crom::run(c, ...)`: every activity of each component given | 1, 9, 10 |
+| 9 | activities and loops of the process (D-124): `crom::run({&a})`, `crom::run(loop)` / `crom.run([...])` / `crom::process` / `Run (Activities, ...)` / `run()` without a component / `crom_run(NULL, ...)` | `crom::Activity name(...)` + `crom::run(a, b)` | 13 |
+| 10 | `crom::Sequence` + `run(schedule)` / `Sequence` / `Sequence::run` / `Sequence` + `Run_Alone` / - / `crom_loop_create` + `crom_loop_run` | a chain (`crom::Activity` with `add()`), alone or `in_calling_thread()` | 9, 18 |
+| 11 | `crom::Loop` + `run()` or in `crom::run` / `Loop` / `Loop::new`, `run_alone` / `Sequence` / - / `crom_loop_*` | a chain | 9 |
+| 12 | `add(c, [inputs,] step[, on_transition])`, `add_managed`, `add(c, &C::m)`, `add(c, obj, &C::m)` | `chain.add(...)`, the same forms | 9 |
+| 13 | stage `hz()`, `hz(lambda)`, `every()`, `hz_from`, `rates_from` / `Hz_From` | `.hz()` of a chain step; `crom::hz(lambda)` of an activity | 9, 14 |
+| 14 | stage `deadline()`, `start_in()`, `cycle(name)` / `Cycle_Name` / `crom_stage_t.cycle` | the same on a chain step | 9 |
+| 15 | `Trigger`: `raises()`, `on()`, `at_most()`, `at_most(lambda)`, `at_most_from` / `Raises`, `On`, `At_Most` / `crom_loop_trigger` | the same in a chain, and between activities (new between threads) | 6, 9 |
+| 16 | `TopicTrigger` (`trigger(name, topics)`, `trigger_on`), `fired()`, `has_new()` / `crom_loop_trigger_on`, `crom_trigger_fired`, `crom_trigger_has_new` | `crom::on_new_data("/topic", ...)`, `cycle.fired()`, `cycle.has_new(...)` | 3 |
+| 17 | stage `on_new_data()` / `On_New_Data` / `crom_stage_t.on_new_data` | `crom::on_new_data(inputs...)` of an activity; `.on_new_data()` of a chain step | 2, 3, 9 |
+| 18 | `Schedule::hz`, `every` / `hz=`, `period=` / `period_ns` | `crom::hz()`, `crom::every()` | 1 |
+| 19 | `deadline`, `realtime`, `cpu`, `budget` / `deadline_ns`, `realtime`, `cpu`, `pin_cpu`, `budget_ns` | the same in `Schedule` | 5 |
+| 20 | `on_miss`, `on_stale`, `on_stuck`, `on_alloc`, `on_daemon_lost` | the same | 5 |
+| 21 | `max_cycles`, `handle_signals` / `maxCycles`, `handleSignals` | the same | 15 |
+| 22 | `Inputs(...)` (picture when a cycle begins) / `inputs=` / `Ports` / `Input_Set` / `inputs` | `.inputs(...)` | 4 |
+| 23 | `In::max_age`, `Options::valid_for` | unchanged | 4 |
+| 24 | ports owned by an activity through `step(ports, ...)` | `inputs()`, `outputs()`, `on_new_data()`, `on_request()`; all of the component with a single activity | rule 1 |
+| 25 | `component.follow(leader)` | unchanged | 8 |
+| 26 | `Shared`, `Mailbox`, `Guarded` (`share`, `set_max_hold`) | unchanged; who shares a `Guarded` is gathered by the core | 6 |
+| 27 | `when_quiet()`, parameters applied under the barrier | unchanged | 14 |
+| 28 | `RunReport`, `SequenceReport` (whole and stages), `RunReports`, `operator<<` | a report per activity; a chain as a whole and each step | 15 |
+| 29 | `Stop::Together`, `cycle.stop()`, an exception of a step ends the run | unchanged | 15 |
+| 30 | `Cycle`: `number`, `now`, `span`, `late`, `skipped`, `deadline_misses`, `mode_changed`, `transition_done` | unchanged | all |
+| 31 | `component.tf(cycle)`, transforms taken in when a cycle begins | per activity | 16 |
+| 32 | a server answered in a periodic step or in the program's own loop (`wait()` + `serve()`) | the same, and `crom::on_request(server)` (new) | 7 |
+| 33 | virtual `step()` + `node.run(schedule)`, `add(node)` (D-157) | unchanged | 12, 9 |
+| 34 | the calling thread runs the step (`component.run`, `sequence.run`, `loop.run`) | one activity, or `in_calling_thread()` | 18 |
+| 35 | `while (crom::ok())` with `wait()`, `drain()`, `Rate`, `Throttle` | unchanged | 17 |
+| 36 | the cycle driven by the program: `crom_cycle_begin`/`end`, Rust `Cycle::begin`/`end` | unchanged (the layer of the bindings and the bridge) | 17 |
+
+No row is left without a place: nothing that could be done before D-161 is lost. Four
+things are new:
+- triggers between activities of different threads;
+- waking on a request;
+- `in_calling_thread()` with several activities;
+- an output owned by an activity without being passed to a step.
+
+**Rejected.**
+- `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
+  chain is an activity with several steps.
+- "The first activity that writes an output owns it": it is known too late for real time
+  and for `crom check`.
+- Removing `node.run(schedule)`: it is the first thing a beginner writes, a ROS 2 timer.
+- Keeping `Sequence` or `Loop` as aliases: two names stay in documents and answers.
+
+**Cost.**
+- **API.** It changes in C++, Python, Rust and Ada, and TypeScript gets activities. The
+  examples with activities, loops and sequences change in the five languages, and so do
+  their tests.
+- **EasyNav.** After D-160 and D-161 the port is reviewed as a whole, to read as a clear
+  CROM example:
+  - the `SystemNode` builds its three chains (`rt`, `main`, `slow`) without the
+    `crom::Loop` objects and the lists of `crom::run`;
+  - plugins and nodes declare their ports without `std::optional` (D-160);
+  - tests move from `run_as` to activities.
+
+  Only scheduling, ports and life cycle are touched, never the algorithms.
+- **Core.**
+  - one runner for activities and chains;
+  - the calling thread driving several life cycles;
+  - triggers between threads;
+  - the wake on a request;
+  - the sharing of `Guarded`.
+- **C interface (ABI 1.10).**
+  - a null stage and `crom_activity_set_step`;
+  - `crom_run` with empty lists;
+  - schedule fields `on_new_data`, `at_most_ns`, `in_calling_thread`, and the inputs,
+    outputs and servers of an activity.
+
+  It adds new `unsafe` blocks in `crom-sys`, to be counted and approved before the budget
+  is raised.
+- **Documents.** api-*.md and the book.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -7053,6 +7306,80 @@ also refer to the object.
 
 **Status.** Implemented in C++ and Python, `lifecycle_services` in the five languages, the
 examples in the five.
+
+### 15.16 Ports declared empty, connected later (D-160)
+
+**Status.** Approved, not implemented yet: to be done after D-159.
+
+**What.** In C++ an input, an output and the other handles of a component can be members
+declared empty and connected later, as a ROS 2 programmer does with
+`rclcpp::Subscription<T>::SharedPtr`:
+
+```cpp
+class Listener : public crom::Component
+{
+public:
+  Listener()
+  : crom::Component("listener")
+  {
+    chatter_ = connect_in<String>("/chatter");     // today: does not compile
+  }
+
+private:
+  crom::In<String> chatter_;
+};
+```
+
+Today `crom::In<T>` has no default constructor: it only exists connected. A port that
+cannot be connected in the member initializer list has to be kept as `std::optional` and
+filled with `emplace()`. That is the case of every EasyNav plugin, because its component is
+only given at `initialize()`. The port of EasyNav has 31 such members (`In`, `Out`,
+`TfBroadcaster`, `Tf`, `Server`, `Manager`...), used with `->` and `*`. That is a workaround
+forced by the API, not something the programmer wants.
+
+**How.**
+
+1. **Default constructors.** `In`, `Out`, `GenericIn`, `GenericOut`, `Param`, `Server`,
+   `Client`, `ActionServer`, `GoalsServer`, `ActionClient`, `Tf`, `TfBroadcaster`,
+   `TopicWatch`, `SystemWatch`, `ModeRequest`, `AskedRequest`, `Manager` and `Modes` get a
+   public default constructor that makes them *not connected*. This is the same state a
+   moved-from handle has today: a null handle. They stay move-only.
+2. **Using one that is not connected is an error that names it, never undefined
+   behaviour.** The C interface already refuses a null handle (`CROM_ERR_ARGUMENT`, `input is
+   null`), and the functions that return text give an empty string for one. C++ checks
+   first and throws `crom::Error` with `Status::Argument` and a message that says what to
+   do: `an input that is not connected: connect it with connect_in() before using it`. The
+   check is one comparison of a pointer, in C++, with no new code in the core: the state and
+   its refusal are already the core's.
+3. **Asking.** `connected()` (and `explicit operator bool`) says whether it is connected,
+   as `if (sub_)` does in ROS 2.
+4. **Before running.** `crom::Inputs(...)`, `Activity::step(ports, ...)` and the stages of a
+   sequence or loop refuse a port that is not connected when they are given it: the error
+   comes when the program is put together, not at the first step.
+5. **Other languages.** Nothing changes. In Python, Ada and TypeScript a member can start as
+   `None`, `null` or a default record without anything from CROM. Rust keeps
+   `Option<In<T>>`, which is the language's own way of saying "maybe not there", and costs
+   nothing to read.
+6. **EasyNav.** After it, the plugins and nodes of the port of EasyNav declare their ports
+   directly and drop `std::optional`. Only the ports are touched, nothing of the
+   algorithms.
+
+**Why.** The way a ROS 2 programmer writes a node should work (3.2, D-157), and the port of
+EasyNav should read like a clear CROM example. The not-connected state already exists (a
+moved-from handle); this makes it a documented state with a clear error, instead of a state
+that can be reached only by moving.
+
+**Rejected.**
+- Keeping `std::optional` as the way: it is longer, and `->` hides that the port may not
+  be there.
+- A two-phase API (`declare_in<T>()` and then `connect()`): more names for the same thing.
+- Connecting lazily on first use: the topic and its QoS would be decided in the middle of a
+  step, maybe a real-time one.
+
+**Cost.** C++ only: one constructor and one check per handle class, and tests of every
+handle used while not connected, of a move into a declared member, and of `Inputs` with one
+that is not connected. The example `listener_class` and the port of EasyNav change. No C
+interface change, no new `unsafe`.
 
 ## 16. How the code is kept coherent
 
@@ -12807,3 +13134,6 @@ When you add a decision, add its row.
 | D-156 | 8.23 Triggers by data: a stage runs as soon as new data comes | 8.21, 8.10 |
 | D-157 | 15.15 Components written as classes | 3.2, 8.11, 9.3, 15.14 |
 | D-158 | 19.19 The picture of a machine, look after look | 19.18, 18.5, 19.15 |
+| D-159 | 8.24 Running a component: every activity it made (merged into D-161) | 8.25 |
+| D-160 | 15.16 Ports declared empty, connected later (proposed) | 3.2, 15.15 |
+| D-161 | 8.25 One execution model: components, activities, `crom::run` (approved) | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
