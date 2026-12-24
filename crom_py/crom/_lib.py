@@ -526,6 +526,7 @@ def _declare(lib):
         'crom_trigger_raise': (c.c_int, [void_p]),
         'crom_chain_trigger_on': (c.c_int, [void_p, char_p, c.POINTER(char_p), c.c_size_t, out_ptr]),
         'crom_chain_trigger_on_ports': (c.c_int, [void_p, char_p, c.POINTER(void_p), c.c_size_t, out_ptr]),
+        'crom_trigger_watch': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
         'crom_trigger_fired': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_trigger_has_new': (c.c_int, [void_p, c.c_size_t, c.POINTER(c.c_bool)]),
         'crom_trigger_destroy': (None, [void_p]),

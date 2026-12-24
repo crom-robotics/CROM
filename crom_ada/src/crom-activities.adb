@@ -394,9 +394,34 @@ package body Crom.Activities is
             Interfaces.C.size_t (Inputs.Count), Handle'Access)));
       Finalize (T);
       T.Handle := Handle;
-      T.Inputs := Inputs.Items;
-      T.Input_Count := Inputs.Count;
+      T.On_Inputs := True;
+      T.Watched.Set (Inputs.Items, Inputs.Count);
    end Create;
+
+   procedure Watch (T : in out Trigger; Inputs : Input_Set) is
+      Handles : array (1 .. Natural'Max (Inputs.Count, 1)) of System.Address := (others => System.Null_Address);
+   begin
+      if not T.On_Inputs or else T.Handle = System.Null_Address then
+         raise Argument_Error with "only a trigger on inputs watches others";
+      end if;
+      for Index in 1 .. Inputs.Count loop
+         Handles (Index) := Inputs.Items (Index).Handle;
+      end loop;
+      Check (Integer
+        (Crom.C.Trigger_Watch
+           (T.Handle, (if Inputs.Count = 0 then System.Null_Address else Handles'Address),
+            Interfaces.C.size_t (Inputs.Count))));
+      T.Watched.Set (Inputs.Items, Inputs.Count);
+   end Watch;
+
+   protected body Watched_Inputs is
+      procedure Set (Items : Input_List; Count : Natural) is
+      begin
+         List := (Items => Items, Count => Count);
+      end Set;
+
+      function Get return Watched_List is (List);
+   end Watched_Inputs;
 
    function Fired (T : Trigger) return Boolean is
       Result : aliased Interfaces.C.C_bool := Interfaces.C.C_bool (False);
@@ -427,11 +452,15 @@ package body Crom.Activities is
          end loop;
       end if;
       --  Of a trigger on inputs: the topics they read now.
-      for Index in 1 .. T.Input_Count loop
-         if Interfaces.C.Strings.Value (Crom.C.In_Topic (T.Inputs (Index).Handle)) = Topic then
-            return Has_New (T, Index);
-         end if;
-      end loop;
+      declare
+         Now : constant Watched_List := T.Watched.Get;
+      begin
+         for Index in 1 .. Now.Count loop
+            if Interfaces.C.Strings.Value (Crom.C.In_Topic (Now.Items (Index).Handle)) = Topic then
+               return Has_New (T, Index);
+            end if;
+         end loop;
+      end;
       return False;
    end Has_New;
 
@@ -448,7 +477,8 @@ package body Crom.Activities is
       Handle : constant System.Address := T.Handle;
    begin
       Free (T.Topics);
-      T.Input_Count := 0;
+      T.On_Inputs := False;
+      T.Watched.Set ((others => null), 0);
       T.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
          Crom.C.Trigger_Destroy (Handle);

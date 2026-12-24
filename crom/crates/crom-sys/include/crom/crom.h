@@ -1662,13 +1662,20 @@ crom_status_t crom_chain_trigger(crom_chain_t * chain, const char * name, crom_t
  * raises it (crom_trigger_raise refuses), and no stage names it in `raises`. */
 crom_status_t crom_chain_trigger_on(
   crom_chain_t * chain, const char * name, const char * const * topics, size_t count, crom_trigger_t ** trigger);
-/* (1.11, D-162) The same, on what `inputs` read (`count` of them, at most 64, each once):
+/* (1.11, D-162) The same, on what `inputs` read (`count` of them, at most 64, each once;
+ * none yet is allowed, given later with crom_trigger_watch):
  * it follows them when they move to another topic (crom remap, crom_in_remap), and does not
  * own them, so they go on being read wherever they are. The places of crom_trigger_has_new
  * are those of `inputs`. */
 crom_status_t crom_chain_trigger_on_ports(
   crom_chain_t * chain, const char * name, const crom_in_t * const * inputs, size_t count,
   crom_trigger_t ** trigger);
+/* (1.11, D-162) Gives a trigger made by crom_chain_trigger_on_ports other inputs to watch
+ * from now on (`count` of them, at most 64, each once; none wakes nothing), from any thread:
+ * for inputs made later than the trigger, as a component that makes them when it
+ * configures. Its chain takes their topics between its cycles; the places of
+ * crom_trigger_has_new are those of the last list. Refused for another trigger. */
+crom_status_t crom_trigger_watch(const crom_trigger_t * trigger, const crom_in_t * const * inputs, size_t count);
 /* (1.9) In the step of a stage that listens to a trigger by data: whether one of its topics
  * has data the stage has not had since its last run (`fired`), and whether the topic at
  * `index` of its list has (`has_new`; false for a place it has not). False for a trigger that

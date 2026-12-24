@@ -3366,6 +3366,21 @@ procedure Test_Api is
       Q.Run (Whole, Stages);
       Check (Listener.Fired = 2, "runs for data:" & Natural'Image (Listener.Fired));
       Check (Listener.Told_Well, "told which input brought data, by place and by its topic");
+      --  Watch: none, then the input again; refused for a trigger by names.
+      declare
+         Empty  : Crom.Input_Set;
+         Names  : Crom.Activities.Trigger;
+         Other  : Crom.Activities.Sequence;
+      begin
+         Data.Watch (Empty);
+         Data.Watch (Watched);
+         Other.Create ("names", Every (0.02, 1));
+         Names.Create (Other, "names", (1 => To_Unbounded_String ("/n")));
+         Names.Watch (Watched);
+         Check (False, "a trigger by names watches no inputs");
+      exception
+         when Crom.Argument_Error => null;
+      end;
    end Runs_On_Data_Of_Inputs;
 
    procedure T45c is new Test (Runs_On_Data_Of_Inputs);

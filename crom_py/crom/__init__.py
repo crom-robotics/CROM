@@ -3047,10 +3047,8 @@ class Sequence:
         on being read wherever they are.
         """
         _lib.text(name, 'the name of the trigger')
-        inputs = tuple(inputs)
-        if not inputs or not all(isinstance(i, (In, GenericIn)) for i in inputs):
-            raise Error(Status.ARGUMENT, 'a trigger by data on ports takes one input at least')
-        trigger = DataTrigger(name, (), inputs)
+        inputs = _watched(inputs)
+        trigger = DataTrigger(name, (), inputs, on_inputs=True)
         self._triggers.append(trigger)
         return trigger
 
@@ -3346,6 +3344,14 @@ class Trigger:
             pass
 
 
+def _watched(inputs):
+    # The inputs a trigger on ports is given, checked (D-162).
+    inputs = tuple(inputs)
+    if not all(isinstance(i, (In, GenericIn)) for i in inputs):
+        raise Error(Status.ARGUMENT, 'a trigger on ports watches inputs')
+    return inputs
+
+
 class DataTrigger(Trigger):
     """A trigger the core raises when new data comes on its topics (D-156), made with
     :meth:`Sequence.trigger_on` or :meth:`Chain.trigger_on`::
@@ -3365,17 +3371,35 @@ class DataTrigger(Trigger):
     there is data the stage has not had since its last run.
     """
 
-    def __init__(self, name, topics, inputs=()):
+    def __init__(self, name, topics, inputs=(), on_inputs=False):
         super().__init__(name)
         self._given = tuple(topics)
         self._inputs = tuple(inputs)
+        self._on_inputs = on_inputs
+        self._lock = threading.Lock()
 
     @property
     def topics(self):
         """Its topics, in the order given; of a trigger on inputs, those they read now."""
-        if self._inputs:
-            return tuple(i.topic for i in self._inputs)
+        if self._on_inputs:
+            with self._lock:
+                return tuple(i.topic for i in self._inputs)
         return self._given
+
+    def watch(self, inputs):
+        """Of a trigger on inputs (:meth:`Chain.trigger_on_ports`): watch these from now on
+        instead, from any thread (D-162). For inputs made later than the trigger, as a
+        component that makes them when it configures: given them then, other ones after a new
+        configuration, and none when they go. Its chain takes their topics between its
+        cycles."""
+        if not self._on_inputs:
+            raise Error(Status.ARGUMENT, f"trigger '{self._name}': only a trigger on inputs watches others")
+        inputs = _watched(inputs)
+        with self._lock:
+            if self._made is not None:
+                handles = (ctypes.c_void_p * max(len(inputs), 1))(*[i._get() for i in inputs])
+                _lib.check(_lib.lib.crom_trigger_watch(self._made, handles, len(inputs)))
+            self._inputs = inputs
 
     def raise_(self):
         """Refused: the core raises it, when its topics have new data."""
@@ -3411,13 +3435,15 @@ class DataTrigger(Trigger):
         self._destroy()
         made = ctypes.c_void_p()
         name = _lib.text(self._name, 'the name of the trigger')
-        if self._inputs:
-            handles = (ctypes.c_void_p * len(self._inputs))(*[i._get() for i in self._inputs])
-            _lib.check(_lib.lib.crom_chain_trigger_on_ports(
-                chain, name, handles, len(self._inputs), ctypes.byref(made)))
-        else:
-            topics = (ctypes.c_char_p * len(self._given))(*[t.encode() for t in self._given])
-            _lib.check(_lib.lib.crom_chain_trigger_on(chain, name, topics, len(self._given), ctypes.byref(made)))
+        if self._on_inputs:
+            with self._lock:
+                handles = (ctypes.c_void_p * max(len(self._inputs), 1))(*[i._get() for i in self._inputs])
+                _lib.check(_lib.lib.crom_chain_trigger_on_ports(
+                    chain, name, handles, len(self._inputs), ctypes.byref(made)))
+                self._made = made
+            return
+        topics = (ctypes.c_char_p * len(self._given))(*[t.encode() for t in self._given])
+        _lib.check(_lib.lib.crom_chain_trigger_on(chain, name, topics, len(self._given), ctypes.byref(made)))
         self._made = made
 
 

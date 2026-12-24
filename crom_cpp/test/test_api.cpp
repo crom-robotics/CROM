@@ -2916,7 +2916,39 @@ TEST(Triggers, a_trigger_on_inputs_follows_an_input_that_moves)
   EXPECT_TRUE(fired[0].first && !fired[0].second);
   EXPECT_TRUE(fired[1].first && fired[1].second) << "the trigger watches /moved now";
   EXPECT_EQ(data.topics(), (std::vector<std::string>{"/moved"}));
-  EXPECT_THROW(sequence.trigger_on_ports("none", crom::Inputs()), crom::Error);
+  EXPECT_THROW(sequence.trigger("names", {"/n"}).watch(crom::Inputs(news)), crom::Error);
+}
+
+// D-162: a trigger on inputs made with none watches what it is given later.
+TEST(Triggers, a_trigger_on_inputs_made_empty_watches_what_it_is_given_later)
+{
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto listener = domain.component("listener");
+  auto out = writer.connect_out<String>("/late");
+  auto late = listener.connect_in<String>("/late");
+  crom::Sequence sequence;
+  const crom::TopicTrigger data = sequence.trigger_on_ports("data", crom::Inputs());
+  EXPECT_TRUE(data.topics().empty());
+  std::atomic<int> fired{0};
+  sequence.add(
+    listener, [&](crom::Cycle &) {
+      if (data.fired()) {
+        ++fired;
+      }
+    }).every(std::chrono::hours(1)).on(data).at_most(100.0);
+  std::thread publisher([&] {
+      String message;
+      message.data = "x";
+      std::this_thread::sleep_for(250ms);
+      data.watch(crom::Inputs(late));
+      std::this_thread::sleep_for(100ms);
+      out.set(message);
+    });
+  sequence.run(every(250ms).max_cycles(3));
+  publisher.join();
+  EXPECT_EQ(fired.load(), 1);
+  EXPECT_EQ(data.topics(), (std::vector<std::string>{"/late"}));
 }
 
 TEST(Triggers, a_stage_runs_on_the_data_of_its_own_inputs)

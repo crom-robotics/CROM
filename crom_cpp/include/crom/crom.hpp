@@ -2378,11 +2378,8 @@ public:
     (add(ports), ...);
   }
 
-private:
-  friend class Component;
-  friend class Sequence;
-  friend class Activity;
-  friend class Schedule;
+  /// Adds one more port, for a list made piece by piece (each part of a program adds its
+  /// own): `inputs.add(scan)`.
   template<typename T>
   void add(In<T> & input)
   {
@@ -2402,6 +2399,13 @@ private:
   {
     ports_.push_back(end.port_());
   }
+
+private:
+  friend class Component;
+  friend class Sequence;
+  friend class Activity;
+  friend class Schedule;
+  friend class TopicTrigger;
   // The inputs, for a cycle run here; every port, for a chain or an activity of the core.
   std::vector<crom_in_t *> handles_;
   std::vector<crom_port_t> ports_;
@@ -4542,8 +4546,10 @@ protected:
     // Of a trigger by data (D-156): its topics; none for one a step raises.
     std::vector<std::string> topics;
     // Of a trigger on inputs (D-162): the inputs whose topics it watches, now and after
-    // they move; it does not own them.
+    // they move; it does not own them. Changed by watch() from any thread, under the lock.
+    bool on_inputs{false};
     std::vector<crom_in_t *> inputs;
+    mutable std::mutex inputs_lock;
     // Of a component, between its activities and the steps of chains of it (D-161): made
     // once, by its component, and never made again.
     bool shared{false};
@@ -4629,14 +4635,33 @@ public:
   /// where the inputs are used: they are not looked at from another thread).
   std::vector<std::string> topics() const
   {
-    if (state().inputs.empty()) {
+    if (!state().on_inputs) {
       return state().topics;
     }
     std::vector<std::string> now;
+    const std::lock_guard<std::mutex> held(state().inputs_lock);
     for (crom_in_t * input : state().inputs) {
       now.emplace_back(crom_in_topic(input));
     }
     return now;
+  }
+
+  /// Of a trigger on inputs (trigger_on_ports()): watches these from now on instead, from
+  /// any thread (D-162). For inputs made later than the trigger, as a component that makes
+  /// them when it configures: given them then, other ones after a new configuration, and
+  /// none (crom::Inputs()) when they go. Its chain takes their topics between its cycles.
+  void watch(const Inputs & inputs) const
+  {
+    if (!state().on_inputs) {
+      throw Error(Status::Argument, "trigger '" + state().name + "': only a trigger on inputs watches others");
+    }
+    const std::lock_guard<std::mutex> held(state().inputs_lock);
+    crom_trigger_t * live = state().live.load(std::memory_order_acquire);
+    if (live != nullptr) {
+      std::vector<const crom_in_t *> given(inputs.handles_.begin(), inputs.handles_.end());
+      detail::check(crom_trigger_watch(live, given.data(), given.size()));
+    }
+    state().inputs = inputs.handles_;
   }
 
   /// In the step of a stage that listens: whether one of its topics has data the stage has
@@ -4681,6 +4706,7 @@ private:
   TopicTrigger(std::string name, std::vector<crom_in_t *> inputs)
   : Trigger(std::move(name))
   {
+    state().on_inputs = true;
     state().inputs = std::move(inputs);
   }
 };
@@ -4965,11 +4991,9 @@ private:
   /// read (at most 64), as trigger(name, topics) but by inputs, not names (D-162): it
   /// follows them when they move to another topic, and does not own them, so they go on
   /// being read wherever they are.
+  /// None yet is allowed: TopicTrigger::watch() gives them later.
   TopicTrigger trigger_on_ports(const std::string & name, const Inputs & inputs)
   {
-    if (inputs.handles_.empty()) {
-      throw Error(Status::Argument, "trigger '" + name + "': a trigger by data needs one input at least");
-    }
     TopicTrigger made(name, inputs.handles_);
     triggers_.push_back(made);
     return made;
@@ -5117,10 +5141,13 @@ inline crom_chain_t * Sequence::make_chain(
     state.live.store(nullptr, std::memory_order_release);
     crom_trigger_destroy(state.made);
     state.made = nullptr;
-    if (!state.inputs.empty()) {
+    if (state.on_inputs) {
+      const std::lock_guard<std::mutex> held(state.inputs_lock);
       std::vector<const crom_in_t *> inputs(state.inputs.begin(), state.inputs.end());
       detail::check(
         crom_chain_trigger_on_ports(chained.get(), state.name.c_str(), inputs.data(), inputs.size(), &state.made));
+      // Inside the lock: a watch() from now on goes to this one too.
+      state.live.store(state.made, std::memory_order_release);
     } else if (state.topics.empty()) {
       detail::check(crom_chain_trigger(chained.get(), state.name.c_str(), &state.made));
     } else {

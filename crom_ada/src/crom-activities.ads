@@ -132,6 +132,12 @@ package Crom.Activities is
    --  being read wherever they are. The places of Has_New are those of Inputs.
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String; Inputs : Input_Set);
 
+   --  Of a trigger on inputs: watches Inputs from now on instead, from any task (D-162). For
+   --  inputs made later than the trigger, as a component that makes them when it configures:
+   --  given them then, other ones after a new configuration, and none when they go. Its
+   --  sequence takes their topics between its cycles. Argument_Error for another trigger.
+   procedure Watch (T : in out Trigger; Inputs : Input_Set);
+
    --  In the step of a component that listens to a trigger by data: whether one of its topics
    --  has data the component has not had since its last run, and whether the topic at Index
    --  of its list (from 1), or called Topic, has. Never waiting; False outside such a step.
@@ -262,13 +268,26 @@ private
 
    type Topic_List_Access is access Topic_List;
 
+   --  The inputs a trigger watches, changed by Watch from any task: read whole.
+   type Watched_List is record
+      Items : Input_List := (others => null);
+      Count : Natural := 0;
+   end record;
+
+   protected type Watched_Inputs is
+      procedure Set (Items : Input_List; Count : Natural);
+      function Get return Watched_List;
+   private
+      List : Watched_List;
+   end Watched_Inputs;
+
    type Trigger is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
       --  Of a trigger by data: its topics, to find one by its name.
       Topics : Topic_List_Access := null;
       --  Of a trigger on inputs: they say their topics now (D-162).
-      Inputs : Input_List := (others => null);
-      Input_Count : Natural := 0;
+      On_Inputs : Boolean := False;
+      Watched   : Watched_Inputs;
    end record;
 
    overriding procedure Finalize (T : in out Trigger);

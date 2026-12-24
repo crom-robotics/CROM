@@ -612,6 +612,21 @@ since its last run. The topics are watched without reading them: a watcher in th
 table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
 `crom_examples` is a complete program.
 
+**On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they
+move to another topic (`crom remap`, or the program), and does not own them: they go on
+being read wherever the program keeps them. It may be made with none and be given them
+later, from any thread, with `watch`: for inputs made when a component configures, given
+them then, other ones after a new configuration, and none when they go. Its chain takes
+their topics between its cycles; the places of `has_new` are those of the last list.
+
+```rust
+let sensor_data = rt.trigger_on_ports("sensor_data", &[])?;    // none yet
+// when the inputs are made (configure):
+sensor_data.watch(&[&scan, &imu])?;
+// before they go (cleanup):
+sensor_data.watch(&[])?;
+```
+
 ### Configuring again without ending the run
 
 A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work

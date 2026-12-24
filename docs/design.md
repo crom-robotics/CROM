@@ -3194,7 +3194,7 @@ things are new:
 
 ### 8.26 Waking on the data of ports a step does not own (D-162)
 
-**Status.** Proposed (2026-12-24), for fmrico to review. Not implemented.
+**Status.** Implemented (2026-12-24), with the amendment below; accepted by fmrico.
 
 **Why.** EasyNav wakes the step of its sensors as soon as any sensor has new data: a trigger
 by data of its real-time chain (D-156) on the topics the parameters name
@@ -3259,7 +3259,7 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
 - EasyNav: `SensorsNode::inputs()` (the inputs of its perception handlers) and one line in
   `SystemNode::add_rt_steps`; `input_topics()` and the check of `kMostTopics` go.
 
-**Amendment (2026-12-24, for review): ports given later.** Found while porting EasyNav:
+**Amendment (2026-12-24, accepted): ports given later.** Found while porting EasyNav:
 its sensor inputs are made by the perception handlers when the sensors node configures, and
 destroyed when it cleans up, while the chain and its triggers are made before anything is
 configured. A trigger that takes its ports when it is made cannot be made then, and after a
@@ -3287,6 +3287,25 @@ sensor_data_.watch(crom::Inputs());
   `TopicTrigger::watch(Inputs)`, Python `trigger.watch([...])`, Ada `Watch (T, Inputs)`.
 - Not offered: `watch` on a trigger by names (its topics are its names) or on one a step
   raises.
+
+**As implemented.**
+- Rust `Chain::trigger_on_ports` / `Sequence::trigger_on_ports(name, &[&dyn InputPort])`
+  and `DataTrigger::watch`; `InputPort` (sealed) is `In`, `DynIn` and `BytesIn`. Each input
+  keeps its topic in a `TopicNow` cell (a lock taken only when it moves or is read between
+  cycles); a move by the program bumps the counter of moved ports too, so the watch follows
+  `In::remap` as well as `crom remap`.
+- C `crom_chain_trigger_on_ports(chain, name, inputs, count, &trigger)` takes `crom_in_t`
+  handles (not `crom_port_t`: only inputs make sense) and `crom_trigger_watch`; ABI 1.11.
+- C++ `trigger_on_ports(name, crom::Inputs(...))` (not an overload of `trigger`: with a
+  braced list of names it would be ambiguous) and `TopicTrigger::watch(Inputs)`;
+  `Inputs::add` is public, for a list made piece by piece. Python `trigger_on_ports` and
+  `DataTrigger.watch`; Ada `Create (T, Q, Name, Inputs : Input_Set)` and `Watch`.
+- With the rename of D-162 the C names lost "loop": `crom_chain_t`, `crom_chain_*`; `crom
+  ps` says `[chain rt]`, traces `/component:chain.rt`, the description `chain:`.
+- EasyNav: `SensorsNode::inputs()` (each perception handler adds its own,
+  `PerceptionHandler::add_inputs`); SystemNode makes the trigger with the inputs there are
+  and watches the new ones after each configure, none before cleanup or shutdown.
+  `input_topics()` and the check of `kMostTopics` are gone.
 
 **Rejected.**
 - Triggers on names that are re-resolved: a name says nothing of which port moved.
@@ -13298,4 +13317,4 @@ When you add a decision, add its row.
 | D-159 | 8.24 Running a component: every activity it made (merged into D-161) | 8.25 |
 | D-160 | 15.16 Ports declared empty, connected later | 3.2, 15.15 |
 | D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
-| D-162 | 8.26 Waking on the data of ports a step does not own (proposed) | 8.23, 8.25 |
+| D-162 | 8.26 Waking on the data of ports a step does not own | 8.23, 8.25 |

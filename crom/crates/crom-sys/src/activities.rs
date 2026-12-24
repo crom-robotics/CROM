@@ -563,17 +563,41 @@ pub unsafe extern "C" fn crom_chain_trigger_on_ports(
     guard(|| {
         // SAFETY: the header's contract: handles made by this library (`count` of them in
         // `inputs`), a NUL-terminated name and a writable `created`.
-        let (chained, name, inputs, mut created) = unsafe {
-            let inputs: Result<Vec<&crom_in_t>, Fail> = crate::array(inputs, count, "inputs")?
-                .iter()
-                .map(|i| i.as_ref().ok_or_else(|| argument("an input is null")))
-                .collect();
-            (handle(chained, "chain")?, text(name, "name")?, inputs?, out(created, "trigger")?)
-        };
+        let (chained, name, inputs, mut created) =
+            unsafe { (handle(chained, "chain")?, text(name, "name")?, input_list(inputs, count)?, out(created, "trigger")?) };
         let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
         let ports: Vec<&dyn crom::InputPort> = inputs.iter().map(|i| &i.inner as &dyn crom::InputPort).collect();
         let data = inner.trigger_on_ports(name, &ports)?;
         created.put(Box::into_raw(Box::new(crom_trigger_t { inner: data.trigger().clone() })));
+        Ok(())
+    })
+}
+
+// `count` inputs at `inputs`, each a handle of this library; null only for none.
+unsafe fn input_list<'a>(inputs: *const *const crom_in_t, count: usize) -> Result<Vec<&'a crom_in_t>, Fail> {
+    // SAFETY: the caller's contract: `count` readable handles made by this library, or none.
+    unsafe { crate::array(inputs, count, "inputs")? }
+        .iter()
+        // SAFETY: a non-null handle was made by this library and is alive.
+        .map(|i| unsafe { i.as_ref() }.ok_or_else(|| argument("an input is null")))
+        .collect()
+}
+
+/// Gives a trigger made by `crom_chain_trigger_on_ports` other inputs to watch, from any
+/// thread (D-162, 1.11): none (count 0) wakes nothing.
+#[no_mangle]
+pub unsafe extern "C" fn crom_trigger_watch(
+    trigger: *const crom_trigger_t,
+    inputs: *const *const crom_in_t,
+    count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: a non-null trigger is a handle made by this library; `inputs` as above.
+        let (trigger, inputs) = unsafe {
+            (trigger.as_ref().ok_or_else(|| argument("trigger is null"))?, input_list(inputs, count)?)
+        };
+        let ports: Vec<&dyn crom::InputPort> = inputs.iter().map(|i| &i.inner as &dyn crom::InputPort).collect();
+        trigger.inner.watch(&ports)?;
         Ok(())
     })
 }

@@ -2214,6 +2214,29 @@ def test_a_stage_runs_as_soon_as_data_comes_on_a_trigger_by_data(domain):
     assert when - published < 0.1, when - published
 
 
+# D-162: a trigger on inputs made with none watches what it is given later.
+def test_a_trigger_on_ports_made_empty_watches_what_it_is_given_later(domain):
+    writer, listener = domain.component('writer'), domain.component('listener')
+    late = listener.connect_in(String, '/late')
+    chain = crom.Chain('late', period=0.25, max_cycles=3)
+    data = chain.trigger_on_ports('data', [])
+    fired = []
+    chain.add(listener, lambda cycle: fired.append(data.fired()), period=3600.0, on=[data], at_most=100.0)
+
+    def give_later():
+        time.sleep(0.25)
+        data.watch([late])
+
+    giver = threading.Thread(target=give_later)
+    giver.start()
+    thread, _out = _publish_later(writer, '/late', 0.35)
+    chain.run_alone(handle_signals=False)
+    giver.join()
+    thread.join()
+    assert fired.count(True) == 1, fired
+    assert data.topics == ('/late',)
+
+
 # D-162: a trigger on inputs the stage does not own follows them when they move.
 def test_a_trigger_on_ports_follows_an_input_that_moves(domain):
     writer, listener = domain.component('writer'), domain.component('listener')
@@ -2238,7 +2261,8 @@ def test_a_trigger_on_ports_follows_an_input_that_moves(domain):
     second.join()
     assert fired == [(True, False), (True, True)], fired
     assert data.topics == ('/moved',)
-    assert status_of(crom.Sequence().trigger_on_ports, 'none', []) == crom.Status.ARGUMENT
+    assert crom.Sequence().trigger_on_ports('none yet', []).topics == ()
+    assert status_of(crom.Sequence().trigger_on('names', ['/n']).watch, [news]) == crom.Status.ARGUMENT
     assert status_of(crom.Sequence().trigger_on_ports, 'names', ['/a']) == crom.Status.ARGUMENT
     twice = crom.Chain('twice', period=0.1, max_cycles=1)
     twice.add(listener, lambda cycle: None, period=3600.0, on=[twice.trigger_on_ports('t', [news, news])])

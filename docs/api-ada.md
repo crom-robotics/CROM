@@ -500,6 +500,19 @@ since its last run. The topics are watched without reading them: a watcher in th
 table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
 `crom_examples` is a complete program.
 
+**On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they
+move to another topic (`crom remap`, or the program), and does not own them: they go on
+being read wherever the program keeps them. It may be made with none and be given them
+later, from any thread, with `Watch`: for inputs made when a component configures, given
+them then, other ones after a new configuration, and none when they go. Its chain takes
+their topics between its cycles; the places of `Has_New` are those of the last list.
+
+```ada
+Crom.Watch (Inputs, Scan);  Crom.Watch (Inputs, Imu);
+Sensor_Data.Create (Fast, "sensor_data", Inputs);   --  on these inputs, not on names
+Sensor_Data.Watch (Others);                          --  other ones, from any task
+```
+
 ### Configuring again without ending the run
 
 ```ada

@@ -1274,16 +1274,27 @@ fn a_trigger_on_ports_from_c_follows_an_input_that_moves_and_never_owns_it() {
         assert_eq!(crom_chain_create(fresh.as_ptr(), &schedule, &mut again), CROM_OK);
         assert_eq!(crom_chain_trigger_on_ports(again, null(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
         assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), null(), 1, &mut refused), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), one.as_ptr(), 0, &mut refused), CROM_ERR_ARGUMENT);
         assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), [null()].as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
         let twice = [first_in as *const crom_in_t, first_in as *const crom_in_t];
         assert_ne!(crom_chain_trigger_on_ports(again, data.as_ptr(), twice.as_ptr(), 2, &mut refused), CROM_OK);
         assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
         assert!(refused.is_null(), "nothing made on failure");
+        // Watch: other inputs, none, or a list that is not one; never on a trigger by names.
+        assert_eq!(crom_trigger_watch(trigger, one.as_ptr(), 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_trigger_watch(trigger, null(), 0), CROM_OK);
+        assert_eq!(crom_trigger_watch(null(), one.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_trigger_watch(trigger, null(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_trigger_watch(trigger, [null()].as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_ne!(crom_trigger_watch(trigger, twice.as_ptr(), 2), CROM_OK);
+        let (names, topic) = (c("names"), c("/n"));
+        let mut by_names = null_mut();
+        assert_eq!(crom_chain_trigger_on(again, names.as_ptr(), [topic.as_ptr()].as_ptr(), 1, &mut by_names), CROM_OK);
+        assert_ne!(crom_trigger_watch(by_names, one.as_ptr(), 1), CROM_OK);
         // A chain that already ran makes no more triggers.
         assert_eq!(crom_chain_trigger_on_ports(chained, data.as_ptr(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
         crom_chain_destroy(again);
         crom_chain_destroy(chained);
+        crom_trigger_destroy(by_names);
         crom_trigger_destroy(trigger);
         crom_in_destroy(first_in);
         crom_in_destroy(other_in);

@@ -46,8 +46,9 @@ struct Data {
     topics: Mutex<Vec<String>>,
     // Which of them are new for the stage that decides or runs now, a bit each.
     new: AtomicU64,
-    // Of a trigger on ports: the topic each reads now, in the order given.
-    ports: Vec<Arc<TopicNow>>,
+    // Of a trigger on ports (D-162): the topic each reads now, in the order given; changed
+    // by `watch`, from any thread.
+    ports: Option<Mutex<Vec<Arc<TopicNow>>>>,
 }
 
 /// The topic an input reads now, as other threads see it (D-162): set when it moves.
@@ -134,12 +135,12 @@ impl Trigger {
 
     // A trigger the core raises when `topics` (at most MOST_TOPICS) have new data; of
     // `ports`, if given, whose topics they are now.
-    pub(crate) fn by_data(name: &str, topics: Vec<String>, ports: Vec<Arc<TopicNow>>) -> Self {
+    pub(crate) fn by_data(name: &str, topics: Vec<String>, ports: Option<Vec<Arc<TopicNow>>>) -> Self {
         Trigger(Arc::new(State {
             name: name.to_string(),
             raised: AtomicBool::new(false),
             open: AtomicBool::new(false),
-            data: Some(Data { topics: Mutex::new(topics), new: AtomicU64::new(0), ports }),
+            data: Some(Data { topics: Mutex::new(topics), new: AtomicU64::new(0), ports: ports.map(Mutex::new) }),
             shared: false,
             bell: crom_shm::Bell::new(),
         }))
@@ -162,14 +163,30 @@ impl Trigger {
 
     // Of a trigger on ports: the topics they read now, if they are not those it has (D-162).
     pub(crate) fn ports_moved(&self) -> Option<Vec<String>> {
-        let data = self.0.data.as_ref().filter(|d| !d.ports.is_empty())?;
-        let now: Vec<String> = data.ports.iter().map(|p| p.get().to_string()).collect();
+        let data = self.0.data.as_ref()?;
+        let ports = data.ports.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let now: Vec<String> = ports.iter().map(|p| p.get().to_string()).collect();
         let mut held = data.topics.lock().unwrap_or_else(|e| e.into_inner());
         if *held == now {
             return None;
         }
         held.clone_from(&now);
         Some(now)
+    }
+
+    /// Of a trigger on ports: watches these from now on instead (D-162), from any thread; its
+    /// chain takes their topics between its cycles. None: it wakes nothing. For the bindings;
+    /// programs call [`DataTrigger::watch`].
+    #[doc(hidden)]
+    pub fn watch(&self, ports: &[&dyn InputPort]) -> Result<(), Error> {
+        let wrong = |reason: String| Err(Error::Cycle { name: self.0.name.clone(), reason });
+        let Some(held) = self.0.data.as_ref().and_then(|d| d.ports.as_ref()) else {
+            return wrong("only a trigger on ports is given other ports to watch".into());
+        };
+        let cells = cells_of(&self.0.name, ports)?;
+        *held.lock().unwrap_or_else(|e| e.into_inner()) = cells;
+        crate::control::note_moved();
+        Ok(())
     }
 
     // Which of its topics are new for the stage that decides or runs now (a bit each).
@@ -260,16 +277,21 @@ pub(crate) fn on_topics(name: &str, topics: &[&str]) -> Result<Trigger, Error> {
         }
         named.push((*topic).to_string());
     }
-    Ok(Trigger::by_data(name, named, Vec::new()))
+    Ok(Trigger::by_data(name, named, None))
 }
 
 /// A trigger by data called `name` on the topics `ports` read, now and after they move
-/// (D-162): one port at least, at most [`MOST_TOPICS`], each once. It does not own them.
+/// (D-162): at most [`MOST_TOPICS`], each once; none yet is allowed, given later with
+/// `watch`. It does not own them.
 pub(crate) fn on_ports(name: &str, ports: &[&dyn InputPort]) -> Result<Trigger, Error> {
+    let cells = cells_of(name, ports)?;
+    let topics = cells.iter().map(|c| c.get().to_string()).collect();
+    Ok(Trigger::by_data(name, topics, Some(cells)))
+}
+
+// The topic cells of `ports`, checked: at most MOST_TOPICS, each once.
+fn cells_of(name: &str, ports: &[&dyn InputPort]) -> Result<Vec<Arc<TopicNow>>, Error> {
     let wrong = |reason: String| Err(Error::Cycle { name: name.to_string(), reason });
-    if ports.is_empty() {
-        return wrong("a trigger by data needs one port at least".into());
-    }
     if ports.len() > MOST_TOPICS {
         return wrong(format!("a trigger by data watches at most {MOST_TOPICS} ports, not {}", ports.len()));
     }
@@ -281,8 +303,7 @@ pub(crate) fn on_ports(name: &str, ports: &[&dyn InputPort]) -> Result<Trigger, 
         }
         cells.push(cell);
     }
-    let topics = cells.iter().map(|c| c.get().to_string()).collect();
-    Ok(Trigger::by_data(name, topics, cells))
+    Ok(cells)
 }
 
 impl AsRef<Trigger> for Trigger {
@@ -353,6 +374,21 @@ impl DataTrigger {
         // Nothing allocated: the topics are looked at where they are.
         let place = self.0.topics_held().and_then(|topics| topic.place(&topics));
         place.is_some_and(|i| self.0.new_bits() & (1 << i) != 0)
+    }
+
+    /// Of a trigger on ports ([`crate::Chain::trigger_on_ports`]): watches these from now on
+    /// instead, from any thread (D-162). For inputs made later than the trigger, as a
+    /// component that makes them when it configures: given them then, and other ones after a
+    /// new configuration, or none when they go. Its chain takes their topics between its
+    /// cycles; places of [`DataTrigger::has_new`] are those of the last list.
+    ///
+    /// ```ignore
+    /// let sensor_data = rt.trigger_on_ports("sensor_data", &[])?; // nothing yet
+    /// // when the inputs are made:
+    /// sensor_data.watch(&[&scan, &imu])?;
+    /// ```
+    pub fn watch(&self, ports: &[&dyn InputPort]) -> Result<(), Error> {
+        self.0.watch(ports)
     }
 
     /// The trigger itself, as stages listen to it.

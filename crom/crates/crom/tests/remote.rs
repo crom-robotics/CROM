@@ -795,17 +795,76 @@ fn a_trigger_on_ports_follows_a_remap_from_outside_and_says_which_input_has_news
 }
 
 #[test]
-fn a_trigger_on_ports_refuses_no_ports_and_one_given_twice() {
+fn a_trigger_on_ports_takes_none_yet_and_refuses_one_given_twice_or_too_many() {
     let t = TestDomain::new();
     let mut c = t.component("c");
     let a = c.connect_in::<Text>("/a").unwrap();
     let mut chain = crom::Chain::new("c", Schedule::hz(10.0).handle_signals(false));
-    let no = chain.trigger_on_ports("none", &[]).unwrap_err().to_string();
-    assert!(no.contains("one port at least"), "{no}");
+    assert!(chain.trigger_on_ports("none yet", &[]).is_ok(), "given later with watch");
     let twice = chain.trigger_on_ports("twice", &[&a, &a]).unwrap_err().to_string();
     assert!(twice.contains("given twice"), "{twice}");
     let many: Vec<crom::In<Text>> = (0..65).map(|i| c.connect_in::<Text>(&format!("/many{i}")).unwrap()).collect();
     let refs: Vec<&dyn crom::InputPort> = many.iter().map(|i| i as &dyn crom::InputPort).collect();
     let more = chain.trigger_on_ports("more", &refs).unwrap_err().to_string();
     assert!(more.contains("at most 64"), "{more}");
+}
+
+#[test]
+fn a_trigger_on_ports_made_empty_watches_what_it_is_given_later_and_then_nothing() {
+    // D-162: as a component that makes its inputs when it configures. The trigger is made
+    // with none; given the input from another thread, data wakes the chain; given none
+    // again, the clock alone (5 s) would: the test ends first.
+    let t = TestDomain::new();
+    let mut reader = t.component("late");
+    let mut input = reader.connect_in::<Text>("/late").unwrap();
+    let mut chain = crom::Chain::new("late", Schedule::every(Duration::from_secs(5)).handle_signals(false));
+    let data = chain.trigger_on_ports("data", &[]).unwrap();
+    assert!(data.topics().is_empty());
+    let heard = Arc::new(AtomicU32::new(0));
+    let h = heard.clone();
+    let given = data.clone();
+    // The input lives where the program keeps it: here, behind a lock the step also takes.
+    let watched = Arc::new(std::sync::Mutex::new(None::<crom::In<Text>>));
+    let w = watched.clone();
+    chain
+        .add(&reader, (), move |ctx, _| {
+            if let Some(input) = w.lock().unwrap().as_mut() {
+                let mut got = 0;
+                input.drain(|_, _| got += 1)?;
+                if got > 0 && h.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                    ctx.stop();
+                }
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("read")
+        .on(&data)
+        .at_most(200.0);
+    let mut writer = t.component("writer");
+    let mut out = writer.connect_out::<Text>("/late").unwrap();
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        let reader = &reader;
+        let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
+        std::thread::sleep(Duration::from_millis(100));
+        given.watch(&[&input]).unwrap();
+        input.drain(|_, _| {}).unwrap();
+        *watched.lock().unwrap() = Some(input);
+        for n in 0..300 {
+            if run.is_finished() {
+                break;
+            }
+            out.set(&text(&format!("late {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run.join().unwrap().unwrap();
+    });
+    assert!(started.elapsed() < Duration::from_secs(4), "woken by the clock, not by data: {:?}", started.elapsed());
+    assert_eq!(data.topics(), ["/late"]);
+    given.watch(&[]).unwrap();
+    let mut by_names = crom::Chain::new("names", Schedule::hz(10.0).handle_signals(false));
+    let names = by_names.trigger_on("names", &["/x"]).unwrap();
+    let watch_names = names.watch(&[]).unwrap_err().to_string();
+    assert!(watch_names.contains("only a trigger on ports"), "{watch_names}");
 }

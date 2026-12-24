@@ -514,6 +514,9 @@ private package Crom.C is
       Trigger : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_chain_trigger_on_ports";
 
+   function Trigger_Watch (Trigger : System.Address; Inputs : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_trigger_watch";
+
    function Trigger_Fired (Trigger : System.Address; Fired : access C_bool) return int
      with Import, Convention => C, External_Name => "crom_trigger_fired";
 
