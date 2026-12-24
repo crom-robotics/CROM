@@ -324,10 +324,13 @@ fn late_program() {
     let grid = Guarded::new("grid", vec![0u64; 64], &[map.owner(), control.owner()]).unwrap();
     // Declared shorter than map holds it: every hold of map is over it (D-139).
     grid.max_hold(Duration::from_millis(5)).unwrap();
+    // The holds of map, counted by its steps: a skipped cycle moves its number, not its steps.
+    let holds = Arc::new(AtomicU64::new(0));
     {
-        let grid = grid.clone();
+        let (grid, holds) = (grid.clone(), holds.clone());
         map.step((), move |ctx, _| {
             grid.with(|_| std::thread::sleep(Duration::from_millis(12)))?;
+            holds.fetch_add(1, Ordering::SeqCst);
             if ctx.number() >= 15 {
                 ctx.stop();
             }
@@ -358,7 +361,8 @@ fn late_program() {
     assert!(status.lock_max_hold_ns > 0, "{status:?}");
     let stats = grid.stats();
     assert!(stats.waits >= 3 && stats.max_hold >= Duration::from_millis(12), "{stats:?}");
-    assert!(stats.hold_overruns >= 15, "{stats:?}");
+    let holds = holds.load(Ordering::SeqCst);
+    assert!(holds >= 10 && stats.hold_overruns >= holds, "{holds} holds, {stats:?}");
 }
 
 // Verifies SR-45.
