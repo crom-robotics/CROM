@@ -180,6 +180,15 @@ impl DataWatch {
         self.followed = complete.then_some(epoch);
     }
 
+    /// The topics of `trigger` are these now (its stage's ports moved, D-161): it looks for
+    /// their writers again.
+    pub(crate) fn retopic(&mut self, trigger: &Trigger, topics: Vec<String>) {
+        if let Some(at) = self.triggers.iter().position(|t| t.same(trigger)) {
+            self.topics[at] = topics;
+            self.followed = None;
+        }
+    }
+
     /// A cycle of the sequence begins: what each slot has now is what its stages are told of.
     pub(crate) fn begin_cycle(&mut self) {
         for (now, watcher) in self.now.iter_mut().zip(&self.watchers) {

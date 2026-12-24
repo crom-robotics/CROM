@@ -821,6 +821,9 @@ macro_rules! service_port {
 
             fn between_cycles(&mut self) {
                 self.parts().0.between_cycles();
+                // What is asked from outside is done between cycles too: a server that sleeps
+                // until it is asked would otherwise never take it (D-161).
+                self.outside();
             }
 
             fn prepare_realtime(&mut self) -> Result<(), Error> {

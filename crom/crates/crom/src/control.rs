@@ -174,6 +174,9 @@ impl ControlPort {
     /// Answers what it was asked; `false` if whoever asked gave up meanwhile (what was
     /// done must be undone).
     pub(crate) fn answer(&self, taken: &Taken, code: u64, message: &str) -> bool {
+        if code == crom_shm::control::REMAP_OK {
+            MOVED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.page.answer(taken.seq, taken.rule, code, message)
     }
 }
@@ -182,6 +185,14 @@ impl Drop for ControlPort {
     fn drop(&mut self) {
         self.page.remove_port(self.index);
     }
+}
+
+// How many ports of this process moved to another topic: what watches topics by name looks
+// again when it changes (D-161). One load to know nothing moved.
+static MOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn moved() -> u64 {
+    MOVED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The answer code for the outcome of a remap.

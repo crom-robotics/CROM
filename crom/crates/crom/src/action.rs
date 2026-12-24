@@ -1696,6 +1696,8 @@ macro_rules! action_port {
 
             fn between_cycles(&mut self) {
                 self.each_part(&mut |port| port.between_cycles());
+                // What is asked from outside is done between cycles too (D-161).
+                self.outside();
             }
 
             fn prepare_realtime(&mut self) -> Result<(), Error> {

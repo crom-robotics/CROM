@@ -928,7 +928,7 @@ pub unsafe extern "C" fn crom_component_on_transition(
                 let code = CTransitions { code, user };
                 component.locked().on_transition(move |t| code.call(t));
             }
-            None => component.locked().on_transition(|_| Ok(())),
+            None => component.locked().no_transition_code(),
         }
         Ok(())
     })

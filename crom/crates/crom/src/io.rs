@@ -1525,6 +1525,9 @@ impl<T: Message> Port for In<T> {
 
     fn between_cycles(&mut self) {
         self.raw.between_cycles();
+        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
+        // that sleeps until data comes would otherwise never take it.
+        self.outside();
     }
 
     fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
@@ -1769,6 +1772,9 @@ impl Port for DynIn {
 
     fn between_cycles(&mut self) {
         self.raw.between_cycles();
+        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
+        // that sleeps until data comes would otherwise never take it.
+        self.outside();
     }
 }
 
@@ -2032,6 +2038,9 @@ impl Port for BytesIn {
 
     fn between_cycles(&mut self) {
         self.raw.between_cycles();
+        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
+        // that sleeps until data comes would otherwise never take it.
+        self.outside();
     }
 
     fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
@@ -2065,6 +2074,11 @@ impl<T: Message> Port for Out<T> {
     fn port_topic(&self) -> &str {
         self.raw.topic()
     }
+
+    fn between_cycles(&mut self) {
+        // What is asked from outside is taken between cycles too, not only when it writes.
+        self.raw.outside();
+    }
 }
 
 impl Port for DynOut {
@@ -2092,6 +2106,11 @@ impl Port for DynOut {
     fn port_topic(&self) -> &str {
         self.raw.topic()
     }
+
+    fn between_cycles(&mut self) {
+        // What is asked from outside is taken between cycles too, not only when it writes.
+        self.raw.outside();
+    }
 }
 
 impl Port for BytesOut {
@@ -2118,6 +2137,11 @@ impl Port for BytesOut {
 
     fn port_topic(&self) -> &str {
         self.raw.topic()
+    }
+
+    fn between_cycles(&mut self) {
+        // What is asked from outside is taken between cycles too, not only when it writes.
+        self.raw.outside();
     }
 }
 

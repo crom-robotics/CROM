@@ -677,12 +677,19 @@ const DRIVE_PERIOD: Duration = Duration::from_millis(10);
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    driver_every(component, start, DRIVE_PERIOD)
+    driver_every(component, start, DRIVE_PERIOD, true)
 }
 
-// The same, at the pace of what runs in the calling thread (D-161).
-fn driver_every<S: Source>(component: &Component<S>, start: State, period: Duration) -> Result<Cycle, Error> {
-    let schedule = Schedule::every(period).managed(true).start_in(start);
+// The same, at the pace of what runs in the calling thread (D-161); `managed` when the
+// component has code for its transitions: only then is it told of them, and only then (or
+// when it does not start active) it offers the services of a managed node of ROS 2 (D-136).
+fn driver_every<S: Source>(
+    component: &Component<S>,
+    start: State,
+    period: Duration,
+    managed: bool,
+) -> Result<Cycle, Error> {
+    let schedule = Schedule::every(period).managed(managed).start_in(start);
     Cycle::for_component(component, schedule)
 }
 
@@ -936,7 +943,7 @@ pub fn plan_run<'a, 'l, S: Source>(
         let had = code.is_some();
         let code: HeldCode = Arc::new(Mutex::new(code));
         codes.0.push(Some((code.clone(), had)));
-        let cycle = match driver_every(component, start, pace) {
+        let cycle = match driver_every(component, start, pace, had) {
             Ok(cycle) => cycle,
             Err(e) => {
                 codes.give_back(components);

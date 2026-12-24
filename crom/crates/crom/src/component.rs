@@ -509,6 +509,13 @@ impl<S: Source> Component<S> {
         self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = Some(Box::new(code));
     }
 
+    /// No code of its own for the transitions any more: they are simply made, for the C
+    /// interface (`crom_component_on_transition` with NULL).
+    #[doc(hidden)]
+    pub fn no_transition_code(&self) {
+        self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = None;
+    }
+
     // The state a run starts it in, and its code for the transitions, which the run takes
     // and gives back when it ends.
     pub(crate) fn take_run_life(&self) -> (crate::State, Option<TransitionCode>) {

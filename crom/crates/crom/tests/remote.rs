@@ -590,3 +590,48 @@ fn an_input_of_values_out_of_cycles_takes_a_remap_from_outside() {
     }
     drop(busy);
 }
+
+#[test]
+fn an_activity_that_sleeps_until_data_comes_takes_a_remap_and_hears_its_new_topic() {
+    // D-161: its thread sleeps on the data of /quiet, where nobody writes; remapped to
+    // /busy, it takes it between cycles and wakes for the data there.
+    let t = TestDomain::new();
+    let mut listener = t.component("sleeper");
+    let quiet = listener.connect_in::<Text>("/quiet").unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut listen = listener.activity("listen", Schedule::on_data().handle_signals(false)).unwrap();
+    let h = heard.clone();
+    listen
+        .step(quiet, move |ctx, quiet| {
+            quiet.drain(|message, _| h.lock().unwrap().push(message.0.clone()))?;
+            if h.lock().unwrap().len() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut writer = t.component("writer");
+    let mut busy = writer.connect_out::<Text>("/busy").unwrap();
+    std::thread::scope(|s| {
+        let listener = &listener;
+        let run = s.spawn(move || crom::run(&[listener], vec![listen], vec![]));
+        // Remapped while it sleeps: it answers without any data on /quiet.
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match remote::remap(&t.domain(), "/sleeper", &[("/quiet", "/busy")], None, Duration::from_secs(2)) {
+                Ok(_) => break,
+                Err(e) => assert!(Instant::now() < deadline, "never took the remap: {e}"),
+            }
+        }
+        for n in 0..50 {
+            busy.set(&text(&format!("on busy {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            if run.is_finished() {
+                break;
+            }
+        }
+        run.join().unwrap().unwrap();
+    });
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() >= 3 && heard.iter().all(|m| m.starts_with("on busy")), "{heard:?}");
+}

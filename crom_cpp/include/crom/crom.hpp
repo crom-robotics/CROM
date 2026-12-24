@@ -5484,11 +5484,19 @@ namespace detail
 struct RunParts
 {
   std::vector<Component *> components;
+  // Of each component: whether its class overrides on_transition() (D-157).
+  std::vector<bool> overrides;
   std::vector<std::shared_ptr<ActivityState>> activities;
   std::vector<std::shared_ptr<ChainState>> chains;
   std::vector<std::shared_ptr<ActivityState>> of_components;
 
-  void take(Component & component) {components.push_back(&component);}
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  void take(C & component)
+  {
+    components.push_back(&component);
+    // Known here, from the type: a class that does not override it has no code of its own.
+    overrides.push_back(!std::is_same_v<decltype(&C::on_transition), bool (Component::*)(Transition)>);
+  }
   void take(Activity & activity)
   {
     if (activity.one_ && activity.one_->component != nullptr) {
@@ -5525,14 +5533,22 @@ inline RunReports RunParts::run()
   // The activities the components keep run first, in the order they were made; then the
   // activities given.
   std::vector<ActivityState *> kept;
-  for (Component * component : components) {
+  for (std::size_t i = 0; i < components.size(); ++i) {
+    Component * component = components[i];
     for (auto & state : component->activities_) {
       if (!state->ran) {
         state->code.runner = &runner;
         kept.push_back(state.get());
       }
     }
-    // Its code for the transitions: what it was given, or its on_transition().
+    // Its code for the transitions, if it has some: what it was given, or the on_transition()
+    // of its class. Without code they are simply made, and it offers the services of a
+    // managed node only if it does not start active (D-136, D-157).
+    if (!component->transition_code_ && !overrides[i]) {
+      component->transitions_.reset();
+      check(crom_component_on_transition(component->handle_.get(), nullptr, nullptr));
+      continue;
+    }
     component->transitions_ = std::make_shared<StageCode>();
     component->transitions_->runner = &runner;
     component->transitions_->on_transition = [component](Transition transition) {

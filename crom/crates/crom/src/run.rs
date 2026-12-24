@@ -1253,6 +1253,8 @@ pub struct Cycle {
     rang: Vec<(crate::Trigger, u32)>,
     last_data_turn: Option<i64>,
     data: Option<std::sync::Arc<std::sync::Mutex<crate::data_watch::DataWatch>>>,
+    // How many ports had moved when it last looked: a port that moves changes what it waits on.
+    moves_seen: u64,
     by_data: bool,
     data_started: Instant,
     data_cycles: u64,
@@ -1470,6 +1472,7 @@ impl Cycle {
             rang: Vec::new(),
             last_data_turn: None,
             data: None,
+            moves_seen: crate::control::moved(),
             by_data: false,
             data_started: Instant::now(),
             data_cycles: 0,
@@ -2107,6 +2110,13 @@ impl Cycle {
                 // Data on a topic of a trigger by data wakes it: a cycle for the stages that
                 // listen, its next instant where it was (D-156).
                 if let Some(data) = self.data.clone() {
+                    // A port moved to another topic (`crom remap`): back to the sequence, which
+                    // tells the watch the topics of its stages now.
+                    let moves = crate::control::moved();
+                    if moves != self.moves_seen {
+                        self.moves_seen = moves;
+                        return Ok(Begin::Rest);
+                    }
                     let until = Instant::now() + left.min(SLEEP_SLICE);
                     if data.lock().unwrap_or_else(|e| e.into_inner()).wait(until) {
                         self.by_data = true;
@@ -3770,29 +3780,14 @@ impl<'a> Sequence<'a> {
         let mut triggers = self.triggers;
         // A stage on the data of its own inputs, or on the requests to its servers: a trigger
         // by data on their topics (D-156, D-161).
-        for (name, stage) in &mut stages {
+        // Which stage each of these triggers is of, to follow its ports when they move.
+        let mut own: Vec<(usize, crate::Trigger, Vec<String>)> = Vec::new();
+        for (index, (name, stage)) in stages.iter_mut().enumerate() {
             let (inputs, requests) = (stage.cycle().on_inputs, stage.cycle().on_requests);
             if !inputs && !requests {
                 continue;
             }
-            let mut topics: Vec<String> = Vec::new();
-            let mut servers = 0;
-            stage.each_port(&mut |port| {
-                let mut found = Vec::new();
-                if inputs && port.port_kind() == "input" {
-                    found.push(port.port_topic().to_string());
-                }
-                if requests {
-                    let before = found.len();
-                    port.request_topics(&mut found);
-                    servers += usize::from(found.len() > before);
-                }
-                for topic in found {
-                    if !topics.contains(&topic) {
-                        topics.push(topic);
-                    }
-                }
-            });
+            let (topics, servers) = own_topics(stage.as_mut(), inputs, requests);
             if requests && servers == 0 {
                 return Err(Error::Cycle {
                     name: name.clone(),
@@ -3808,6 +3803,7 @@ impl<'a> Sequence<'a> {
             let named: Vec<&str> = topics.iter().map(String::as_str).collect();
             let trigger = crate::trigger::on_topics(&format!("{name}:inputs"), &named)?;
             stage.cycle_mut().on(&trigger);
+            own.push((index, trigger.clone(), topics));
             triggers.push(trigger);
         }
         check_triggers(&triggers, &stages, schedule.period)?;
@@ -3931,7 +3927,21 @@ impl<'a> Sequence<'a> {
                         whole.stop();
                     }
                 }
-                Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
+                Begin::Rest => {
+                    // Its ports may have moved: the watch follows their topics now.
+                    if let Some(data) = &data {
+                        for (index, trigger, topics) in &mut own {
+                            let cycle = stages[*index].1.cycle();
+                            let (inputs, requests) = (cycle.on_inputs, cycle.on_requests);
+                            let (now, _) = own_topics(stages[*index].1.as_mut(), inputs, requests);
+                            if now != *topics && !now.is_empty() {
+                                data.lock().unwrap_or_else(|e| e.into_inner()).retopic(trigger, now.clone());
+                                *topics = now;
+                            }
+                        }
+                    }
+                }
+                Begin::Held(_) | Begin::Transition(_) => {}
                 Begin::Stop(_) => break,
             }
         }
@@ -4220,6 +4230,30 @@ pub(crate) struct Looped<'a> {
 
 /// The name a loop has in `crom trace`, as a whole: `/system:loop.rt` for the loop `rt` of
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
+// The topics a stage that runs on its own data or requests watches: of its inputs, of the
+// requests to its servers, as its ports say them now; and how many servers it has.
+fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Vec<String>, usize) {
+    let mut topics: Vec<String> = Vec::new();
+    let mut servers = 0;
+    stage.each_port(&mut |port| {
+        let mut found = Vec::new();
+        if inputs && port.port_kind() == "input" {
+            found.push(port.port_topic().to_string());
+        }
+        if requests {
+            let before = found.len();
+            port.request_topics(&mut found);
+            servers += usize::from(found.len() > before);
+        }
+        for topic in found {
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+    });
+    (topics, servers)
+}
+
 pub(crate) fn loop_trace_name(component: &str, name: &str) -> String {
     format!("{component}:loop.{name}")
 }
