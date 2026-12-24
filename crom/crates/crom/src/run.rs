@@ -412,6 +412,9 @@ pub struct Schedule {
     clock: bool,
     // The step also runs as soon as a server among its ports is asked (D-161).
     on_request: bool,
+    // It runs in the thread that calls the run, which makes the transitions between its
+    // steps (D-161).
+    in_calling_thread: bool,
 }
 
 /// What wakes a step besides its clock (D-161): data on its inputs, requests to its servers,
@@ -584,6 +587,7 @@ impl Schedule {
             at_most: None,
             clock: true,
             on_request: false,
+            in_calling_thread: false,
         }
     }
 
@@ -623,6 +627,20 @@ impl Schedule {
     pub fn on_request(mut self) -> Self {
         self.on_request = true;
         self
+    }
+
+    /// It runs in the thread that calls the run, not in one of CROM's (D-161): for a step
+    /// that must run in the main thread (a graphics toolkit, some drivers). That thread also
+    /// makes the transitions of the run, between its steps; at most one activity or loop of
+    /// a run asks for it. It may be real time, as a run of a component is.
+    pub fn in_calling_thread(mut self) -> Self {
+        self.in_calling_thread = true;
+        self
+    }
+
+    // Whether it runs in the calling thread.
+    pub(crate) fn calls_in_thread(&self) -> bool {
+        self.in_calling_thread
     }
 
     /// With [`Schedule::on_new_data`], the most runs for data per second, besides those of
@@ -3468,7 +3486,7 @@ impl StageSetup {
     }
 }
 
-type MakeStage<'a> = Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
+pub(crate) type MakeStage<'a> = Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
 // The same for a loop, which goes to a thread of its own.
 pub(crate) type MakeSendStage<'a> =
     Box<dyn FnOnce(Schedule, &mut StageSetup) -> Result<Box<dyn Stage + Send + 'a>, Error> + Send + 'a>;
@@ -3658,6 +3676,11 @@ impl<'a> Sequence<'a> {
     }
 
     // A sequence of what a loop made in the thread that owns it.
+    // A sequence of the stages given, as they are (the chain of the calling thread, D-161).
+    pub(crate) fn of_stages(stages: Vec<(String, StageSetup, MakeStage<'a>)>, triggers: Vec<crate::Trigger>) -> Self {
+        Sequence { stages, triggers }
+    }
+
     pub(crate) fn from_loop(
         stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
         triggers: Vec<crate::Trigger>,

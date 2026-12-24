@@ -15,7 +15,7 @@
 //! A run of several components (D-161): the calling thread drives the life cycle of each
 //! one, from the state it says and with its own code for the transitions.
 
-use crom::{Component, Domain, Error, Schedule, State, Stop, Transition, TRANSITION_OK};
+use crom::{Component, Domain, Error, Loop, Schedule, State, Stop, Transition, TRANSITION_OK};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -344,4 +344,117 @@ fn a_component_keeps_only_its_own_activities_with_their_step() {
     let reports = crom::run_components(&[&camera], vec![ending_after(&camera, "real", 3, &done)], vec![]).unwrap();
     assert_eq!(reports.activities.len(), 1, "{reports:?}");
     assert_eq!(steps.load(Ordering::SeqCst), 0);
+}
+
+// An activity that says in which thread each step ran, and ends the run after `steps`.
+fn telling<'a>(
+    component: &Component<MemorySource>,
+    name: &str,
+    schedule: Schedule,
+    steps: u64,
+    threads: &Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>,
+) -> crom::Activity<'a> {
+    let mut activity = component.activity(name, schedule).unwrap();
+    let threads = threads.clone();
+    let count = AtomicU64::new(0);
+    activity
+        .step((), move |ctx, _| {
+            threads.lock().unwrap().push(std::thread::current().id());
+            if count.fetch_add(1, Ordering::SeqCst) + 1 >= steps {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    activity
+}
+
+#[test]
+fn a_run_of_one_activity_runs_it_in_the_calling_thread_with_its_transitions() {
+    let t = TestDomain::new();
+    let viewer = t.component("viewer");
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // 30 Hz: slower than the drivers would be on their own, which keep its pace.
+    let draw = telling(&viewer, "draw", Schedule::hz(30.0).handle_signals(false), 40, &threads);
+    let asked = std::thread::scope(|s| {
+        let t = &t;
+        let asker = s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let off = t.ask("/viewer", Transition::Deactivate);
+            let state = t.state_of("/viewer");
+            let on = t.ask("/viewer", Transition::Activate);
+            (off, state, on)
+        });
+        let reports = crom::run_components(&[&viewer], vec![draw], vec![]).unwrap();
+        assert_eq!(reports.activities.len(), 1);
+        assert_eq!(reports.activities[0].stop, Stop::Step, "{reports:?}");
+        asker.join().unwrap()
+    });
+    assert_eq!(asked, (TRANSITION_OK, Some(State::Inactive), TRANSITION_OK));
+    let threads = threads.lock().unwrap();
+    assert_eq!(threads.len(), 40);
+    assert!(threads.iter().all(|id| *id == std::thread::current().id()), "a step ran outside the calling thread");
+}
+
+#[test]
+fn one_activity_of_several_runs_in_the_calling_thread_when_it_says_so() {
+    let t = TestDomain::new();
+    let viewer = t.component("viewer");
+    let (drawn, recorded) = (Arc::new(std::sync::Mutex::new(Vec::new())), Arc::new(std::sync::Mutex::new(Vec::new())));
+    let draw = telling(&viewer, "draw", every(5).in_calling_thread(), 20, &drawn);
+    let record = telling(&viewer, "record", every(5), 1_000_000, &recorded);
+    let reports = crom::run_components(&[&viewer], vec![record, draw], vec![]).unwrap();
+    // The reports keep the order given: record, then draw.
+    assert_eq!(reports.activities.len(), 2);
+    assert_eq!((reports.activities[0].stop, reports.activities[1].stop), (Stop::Together, Stop::Step), "{reports:?}");
+    let me = std::thread::current().id();
+    assert!(drawn.lock().unwrap().iter().all(|id| *id == me));
+    let recorded = recorded.lock().unwrap();
+    assert!(!recorded.is_empty() && recorded.iter().all(|id| *id != me));
+}
+
+#[test]
+fn a_loop_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
+    let t = TestDomain::new();
+    let robot = t.component("robot");
+    let mut wheels = t.component("wheels");
+    wheels.follow(&robot).unwrap();
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut rt = Loop::new("rt", every(5).in_calling_thread());
+    for (component, name) in [(&robot, "robot"), (&wheels, "wheels")] {
+        let order = order.clone();
+        // Cycles of their own, named: the main cycle of the robot drives its life cycle.
+        rt.add(component, (), move |ctx, _| {
+            let mut order = order.lock().unwrap();
+            order.push((name, std::thread::current().id()));
+            if order.len() >= 20 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("rt");
+    }
+    let reports = crom::run_components(&[&robot, &wheels], vec![], vec![rt]).unwrap();
+    assert_eq!(reports.loops.len(), 1);
+    assert_eq!(reports.loops[0].stages.len(), 2, "the drivers are not steps of the report: {reports:?}");
+    let order = order.lock().unwrap();
+    let me = std::thread::current().id();
+    assert!(order.iter().all(|(_, id)| *id == me));
+    assert!(order.chunks(2).all(|pair| pair[0].0 == "robot" && pair.get(1).is_none_or(|p| p.0 == "wheels")));
+}
+
+#[test]
+fn the_calling_thread_is_asked_for_by_one_at_most() {
+    let t = TestDomain::new();
+    let viewer = t.component("viewer");
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let one = telling(&viewer, "one", every(5).in_calling_thread(), 3, &threads);
+    let two = telling(&viewer, "two", every(5).in_calling_thread(), 3, &threads);
+    let err = crom::run_components(&[&viewer], vec![one, two], vec![]).unwrap_err();
+    assert!(matches!(err, Error::Argument(ref e) if e.contains("at most one")), "{err}");
+    assert!(threads.lock().unwrap().is_empty(), "nothing ran");
+    // The run of before: not for it.
+    let lone = telling(&viewer, "lone", every(5).in_calling_thread(), 3, &threads);
+    assert!(matches!(crom::run(&viewer, vec![lone]), Err(Error::Argument(_))));
 }

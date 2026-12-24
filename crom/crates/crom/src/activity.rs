@@ -149,10 +149,31 @@ pub struct Activity<'a> {
 enum Engine<'a> {
     // Made, still without its step.
     Waiting(Box<Cycle>, Schedule),
-    Direct(Box<Cycle>, Steps<'a>),
-    Chain(Box<dyn Stage + Send + 'a>, Schedule),
+    // Given its step: built when the run starts, as a cycle of its own or as a step of a
+    // chain, as the run says where it runs.
+    Ready(Ready<'a>),
     // Between two of the above, while its step is given.
     Moving,
+}
+
+// An activity with its step, waiting for the run to say how it runs.
+struct Ready<'a> {
+    build: Build<'a>,
+    schedule: Schedule,
+    // On data, requests or triggers: it runs as a chain of one step, wherever it runs.
+    woken: bool,
+    // The triggers it raises and runs on, for what the run checks first.
+    raises: Vec<crate::Trigger>,
+    on: Vec<crate::Trigger>,
+}
+
+// Builds an activity as a cycle of its own (`false`) or as a step of a chain (`true`).
+type Build<'a> = Box<dyn FnOnce(bool) -> Built<'a> + Send + 'a>;
+
+// What an activity is built as.
+enum Built<'a> {
+    Direct(Box<Cycle>, Steps<'a>),
+    Stage(Box<dyn Stage + Send + 'a>),
 }
 
 impl std::fmt::Debug for Activity<'_> {
@@ -200,17 +221,20 @@ impl<'a> Activity<'a> {
             return Err(e);
         }
         crate::describe::owns(cycle.described(), &mut ports);
-        // On data, requests or triggers too: a chain of one step; by its clock only: direct.
+        // On data, requests or triggers too: a chain of one step; by its clock only: direct,
+        // unless it runs in the calling thread, as a step of the chain of that thread.
+        let (raises, on) = (cycle.triggers().0.to_vec(), cycle.triggers().1.to_vec());
         let wake = match schedule.data_wake() {
-            None if !cycle.triggers().1.is_empty() => {
+            None if !on.is_empty() => {
                 Some(crate::run::Wake { inputs: false, requests: false, at_most: schedule.at_most_gap() })
             }
             wake => wake,
         };
-        self.engine = match wake {
-            None => Engine::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step))),
-            // On data too: a chain of one step, with the trigger by data of its inputs (D-156).
-            Some(wake) => {
+        let build: Build<'a> = Box::new(move |as_stage: bool| {
+            if !as_stage {
+                return Built::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step)));
+            }
+            if let Some(wake) = wake {
                 if wake.inputs {
                     cycle.on_new_data();
                 }
@@ -220,20 +244,46 @@ impl<'a> Activity<'a> {
                 if let Some(gap) = wake.at_most {
                     cycle.at_most_every(gap);
                 }
-                // Its steps are counted on it (max_cycles): see `Schedule::whole_of_one`.
-                let mut steps = crate::run::StepCount::new(schedule.most_steps());
-                let stage = crate::run::StageOf::new(*cycle, ports, move |event: Event<'_, '_>, ports: &mut P| {
+            }
+            // Its steps are counted on it (max_cycles): see `Schedule::whole_of_one`.
+            let mut steps = crate::run::StepCount::new(schedule.most_steps());
+            Built::Stage(Box::new(crate::run::StageOf::new(
+                *cycle,
+                ports,
+                move |event: Event<'_, '_>, ports: &mut P| {
                     let counted = steps.count(&event);
                     if let Event::Step(ctx) = event {
                         step(ctx, ports)?;
                     }
                     counted.stop_if_last();
                     Ok(())
-                });
-                Engine::Chain(Box::new(stage), schedule)
-            }
-        };
+                },
+            )))
+        });
+        self.engine = Engine::Ready(Ready { build, schedule, woken: wake.is_some(), raises, on });
         Ok(self)
+    }
+}
+
+impl Activity<'static> {
+    // The same activity, for a run whose other activities borrow for less long: what a
+    // component keeps runs with what the run is given.
+    fn for_less_long<'b>(self) -> Activity<'b> {
+        let engine = match self.engine {
+            Engine::Waiting(cycle, schedule) => Engine::Waiting(cycle, schedule),
+            Engine::Moving => Engine::Moving,
+            Engine::Ready(Ready { build, schedule, woken, raises, on }) => Engine::Ready(Ready {
+                build: Box::new(move |as_stage| match build(as_stage) {
+                    Built::Direct(cycle, steps) => Built::Direct(cycle, steps),
+                    Built::Stage(stage) => Built::Stage(stage),
+                }),
+                schedule,
+                woken,
+                raises,
+                on,
+            }),
+        };
+        Activity { owner: self.owner, label: self.label, engine }
     }
 }
 
@@ -540,9 +590,17 @@ pub fn run_all<S: Source>(
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    let schedule = Schedule::every(DRIVE_PERIOD).managed(true).start_in(start);
+    driver_every(component, start, DRIVE_PERIOD)
+}
+
+// The same, at the pace of what runs in the calling thread (D-161).
+fn driver_every<S: Source>(component: &Component<S>, start: State, period: Duration) -> Result<Cycle, Error> {
+    let schedule = Schedule::every(period).managed(true).start_in(start);
     Cycle::for_component(component, schedule)
 }
+
+// An activity of a run, built, with its label and the triggers it raises and runs on.
+type ReadyWork<'a, 'l> = (String, Work<'a, 'l>, (Vec<crate::Trigger>, Vec<crate::Trigger>));
 
 // What one thread of a run does: an activity, or a loop (each with the lifetime of what it
 // was given: a loop does not let its own change).
@@ -618,6 +676,12 @@ pub fn drive(
     activities: Vec<Activity<'_>>,
     loops: Vec<Loop<'_>>,
 ) -> Result<Reports, Error> {
+    let asks = |a: &Activity<'_>| matches!(&a.engine, Engine::Ready(r) if r.schedule.calls_in_thread());
+    if activities.iter().any(asks) || loops.iter().any(|l| l.schedule.calls_in_thread()) {
+        return Err(Error::Argument(
+            "in_calling_thread is for a run of components (run_components), whose drivers keep its pace".into(),
+        ));
+    }
     let names = vec![driver.label().to_string()];
     drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, loops)
 }
@@ -688,6 +752,27 @@ pub fn run_components<S: Source>(
             )));
         }
     }
+    // What the components keep runs first, in the order they were kept; then what was given.
+    let mut all: Vec<Activity<'_>> =
+        components.iter().flat_map(|c| c.take_kept_activities()).map(Activity::for_less_long).collect();
+    all.extend(activities);
+    // A run of one activity runs it in this thread, as a run of a component does (D-161).
+    if all.len() == 1 && loops.is_empty() {
+        if let Some(Activity { engine: Engine::Ready(ready), .. }) = all.first_mut() {
+            ready.schedule = ready.schedule.in_calling_thread();
+        }
+    }
+    // What runs in this thread sets the pace of its drivers: a step of a chain is never
+    // more often than its chain.
+    let here = all
+        .iter()
+        .filter_map(|a| match &a.engine {
+            Engine::Ready(r) if r.schedule.calls_in_thread() => Some(r.schedule.period()),
+            _ => None,
+        })
+        .chain(loops.iter().filter(|l| l.schedule.calls_in_thread()).map(|l| l.schedule.period()))
+        .max();
+    let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
     let mut drivers = Vec::with_capacity(leaders.len());
     let mut taken = Vec::with_capacity(leaders.len());
     for leader in &leaders {
@@ -695,7 +780,7 @@ pub fn run_components<S: Source>(
         let had = code.is_some();
         let code: HeldCode = Arc::new(Mutex::new(code));
         taken.push((*leader, code.clone(), had));
-        let cycle = match driver(leader, start) {
+        let cycle = match driver_every(leader, start, pace) {
             Ok(cycle) => cycle,
             Err(e) => {
                 give_back(taken);
@@ -712,9 +797,6 @@ pub fn run_components<S: Source>(
             }),
         });
     }
-    // What the components keep runs first, in the order they were kept; then what was given.
-    let mut all: Vec<Activity<'_>> = components.iter().flat_map(|c| c.take_kept_activities()).collect();
-    all.extend(activities);
     let result = drive_all(drivers, names, all, loops);
     give_back(taken);
     result
@@ -745,9 +827,15 @@ fn drive_all(
     let mut ready = Vec::with_capacity(activities.len());
     for Activity { owner, label, engine } in activities {
         match engine {
-            Engine::Direct(cycle, steps) => ready.push((label, Work::Activity(Box::new((owner, *cycle, steps))))),
-            Engine::Chain(stage, schedule) => {
-                ready.push((label.clone(), Work::Chain(Box::new(OneStep { owner, label, stage, schedule }))))
+            Engine::Ready(Ready { build, schedule, woken, raises, on }) => {
+                let here = schedule.calls_in_thread();
+                let work = match build(woken || here) {
+                    Built::Direct(cycle, steps) => Work::Activity(Box::new((owner, *cycle, steps))),
+                    Built::Stage(stage) => {
+                        Work::Chain(Box::new(OneStep { owner, label: label.clone(), stage, schedule }))
+                    }
+                };
+                ready.push((label, work, (raises, on)));
             }
             Engine::Waiting(..) | Engine::Moving => {
                 return Err(Error::Cycle { name: label, reason: "it has no step".into() })
@@ -761,7 +849,7 @@ fn drive_all(
     // cycle that is not its own (the component of the process included, D-124).
     let owner = names.first().cloned().unwrap_or_default();
     let of_the_run = |label: &str| names.iter().any(|name| label.starts_with(&format!("{name}:")));
-    if let Some((stranger, _)) = ready.iter().find(|(label, _)| !of_the_run(label)) {
+    if let Some((stranger, ..)) = ready.iter().find(|(label, ..)| !of_the_run(label)) {
         let whose =
             if names.len() == 1 { owner.clone() } else { format!("the components of the run ({})", names.join(", ")) };
         return Err(Error::Argument(format!(
@@ -769,6 +857,18 @@ fn drive_all(
         )));
     }
     check_shared_triggers(&ready, &loops)?;
+    // What runs in this thread, if one activity or loop says so (D-161): at most one.
+    let asking =
+        ready.iter().filter(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread())).count()
+            + loops.iter().filter(|l| l.schedule.calls_in_thread()).count();
+    if asking > 1 {
+        return Err(Error::Argument(format!(
+            "{asking} activities or loops ask for the calling thread (in_calling_thread): at most one of a run"
+        )));
+    }
+    let here_at =
+        ready.iter().position(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread()));
+    let loop_here_at = loops.iter().position(|l| l.schedule.calls_in_thread());
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
     impl Drop for Together {
@@ -796,33 +896,65 @@ fn drive_all(
     let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned());
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
+    let activity_count = ready.len();
+    let loop_count = loops.len();
+    let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
+    let mut loops: Vec<Option<Loop<'_>>> = loops.into_iter().map(Some).collect();
+    let here = match (here_at, loop_here_at) {
+        (Some(i), _) => ready[i].take().map(Here::Work),
+        (None, Some(i)) => loops[i].take().map(|l| Here::Loop(Box::new(l))),
+        _ => None,
+    };
     std::thread::scope(|threads| {
-        // One thread per piece of work, activities first and then loops, in the order given.
-        let work = ready.into_iter().map(|(_, work)| work).chain(loops.into_iter().map(|l| Work::Loop(Box::new(l))));
+        // One thread per piece of work, activities first and then loops, in the order given;
+        // what runs here keeps its place in the reports.
+        let work = ready.into_iter().enumerate().filter_map(|(i, w)| w.map(|w| (Some(i), None, w))).chain(
+            loops.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Loop(Box::new(l))))),
+        );
         let handles: Vec<_> = work
-            .map(|work| {
+            .map(|(a, l, work)| {
                 let together = together.clone();
-                threads.spawn(move || {
-                    // However it ends, a panic included, the others are told (D-118).
-                    let _together = Together(together.clone());
-                    work.run(&together, run_domain.map(|domain| (domain, run_owner)))
-                })
+                (
+                    a,
+                    l,
+                    threads.spawn(move || {
+                        // However it ends, a panic included, the others are told (D-118).
+                        let _together = Together(together.clone());
+                        work.run(&together, run_domain.map(|domain| (domain, run_owner)))
+                    }),
+                )
             })
             .collect();
-        // This thread drives the life cycle: nothing else, so a transition never waits
-        // for a step of its own.
-        let driven = match whole.as_mut() {
+        // This thread drives the life cycles: nothing else, so a transition never waits for
+        // a step of its own; or, with the activity or loop that runs here, between its steps.
+        let mut here_done = None;
+        let driven = match (here, whole.as_mut()) {
+            (Some(here), _) => {
+                match drive_here(here, &mut drivers, &together, run_domain.map(|domain| (domain, run_owner))) {
+                    Ok(done) => {
+                        here_done = Some(done);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             // One component: its main cycle drives it.
-            None => drive_one(&mut drivers[0]),
-            Some(whole) => drive_several(whole, &mut drivers),
+            (None, None) => drive_one(&mut drivers[0]),
+            (None, Some(whole)) => drive_several(whole, &mut drivers),
         };
         together.store(true, Ordering::SeqCst);
         let mut first = driven.err();
-        let mut reports = Reports { activities: Vec::new(), loops: Vec::new() };
-        for handle in handles {
+        let mut activities: Vec<Option<RunReport>> = vec![None; activity_count];
+        let mut looped: Vec<Option<SequenceReport>> = vec![None; loop_count];
+        match here_done {
+            Some(Done::Activity(report)) => activities[here_at.unwrap_or(0)] = Some(report),
+            Some(Done::Loop(report)) => looped[loop_here_at.unwrap_or(0)] = Some(report),
+            None => {}
+        }
+        for (a, l, handle) in handles {
             match handle.join() {
-                Ok(Ok(Done::Activity(report))) => reports.activities.push(report),
-                Ok(Ok(Done::Loop(report))) => reports.loops.push(report),
+                Ok(Ok(Done::Activity(report))) => activities[a.unwrap_or(0)] = Some(report),
+                Ok(Ok(Done::Loop(report))) => looped[l.unwrap_or(0)] = Some(report),
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
@@ -831,7 +963,92 @@ fn drive_all(
         }
         match first {
             Some(e) => Err(e),
-            None => Ok(reports),
+            None => Ok(Reports {
+                activities: activities.into_iter().flatten().collect(),
+                loops: looped.into_iter().flatten().collect(),
+            }),
+        }
+    })
+}
+
+// What runs in the calling thread (D-161): an activity as a chain of one step, or a loop.
+enum Here<'a, 'l> {
+    Work(Work<'a, 'l>),
+    Loop(Box<Loop<'l>>),
+}
+
+// The main cycle of a component as a step of the chain of the calling thread: it makes
+// the transitions of its component between the steps that run there.
+struct DriverStage<'d, 'c>(&'d mut Driver<'c>);
+
+impl Stage for DriverStage<'_, '_> {
+    fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error> {
+        Ok(matches!(self.0.once_within(whole)?, Drove::Stopped))
+    }
+
+    fn report(&self) -> RunReport {
+        self.0.cycle.report()
+    }
+
+    fn cycle(&self) -> &Cycle {
+        &self.0.cycle
+    }
+
+    fn cycle_mut(&mut self) -> &mut Cycle {
+        &mut self.0.cycle
+    }
+
+    fn each_port(&mut self, _f: &mut dyn FnMut(&mut dyn crate::run::Port)) {}
+}
+
+// Runs `here` in this thread, with the life cycles of the run made between its steps: the
+// drivers first, each a step of the same chain, then what runs here.
+fn drive_here(
+    here: Here<'_, '_>,
+    drivers: &mut [Driver<'_>],
+    together: &Arc<AtomicBool>,
+    of: Option<(&crom_core::domain::Domain, &str)>,
+) -> Result<Done, Error> {
+    let first = drivers.len();
+    let mut stages: Vec<(String, StageSetup, crate::run::MakeStage<'_>)> = drivers
+        .iter_mut()
+        .map(|driver| {
+            let name = driver.cycle.label().to_string();
+            let make: crate::run::MakeStage<'_> =
+                Box::new(move |_: Schedule, _: &mut StageSetup| Ok(Box::new(DriverStage(driver)) as Box<dyn Stage>));
+            (name, StageSetup::default(), make)
+        })
+        .collect();
+    let (whole, triggers, looped_name, owner) = match here {
+        Here::Work(Work::Chain(one)) => {
+            let OneStep { owner, label, stage, schedule } = *one;
+            let make: crate::run::MakeStage<'_> =
+                Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage as Box<dyn Stage>));
+            stages.push((label, StageSetup::default(), make));
+            (schedule.whole_of_one(), Vec::new(), None, owner)
+        }
+        Here::Work(_) => return Err(Error::Argument("only a chain runs in the calling thread".into())),
+        Here::Loop(looped) => {
+            let Loop { owner, schedule, stages: steps, triggers } = *looped;
+            for (name, setup, make) in steps {
+                let make: crate::run::MakeStage<'_> =
+                    Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage>));
+                stages.push((name, setup, make));
+            }
+            let name = owner.name.clone();
+            (schedule, triggers, Some(name), owner)
+        }
+    };
+    let _running = Running::enter(&owner);
+    let looped = looped_name.as_deref().map(|name| crate::run::Looped { name, of });
+    let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), looped.as_ref())?;
+    let mut steps = done.stages.into_iter().skip(first);
+    Ok(match looped_name {
+        Some(_) => Done::Loop(SequenceReport { whole: done.whole, stages: steps.collect() }),
+        None => {
+            let mut report = steps.next().map_or(done.whole, |(_, report)| report);
+            report.stop = done.whole.stop;
+            Done::Activity(report)
         }
     })
 }
@@ -876,19 +1093,15 @@ fn drive_several(whole: &mut Cycle, drivers: &mut [Driver<'_>]) -> Result<(), Er
 
 // The shared triggers of a run (D-161): each one run on is raised by an activity or a step
 // of the run, and each one raised is run on by one; said before anything runs.
-fn check_shared_triggers(ready: &[(String, Work<'_, '_>)], loops: &[Loop<'_>]) -> Result<(), Error> {
+fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], loops: &[Loop<'_>]) -> Result<(), Error> {
     let mut raised: Vec<crate::Trigger> = Vec::new();
     let mut listened: Vec<crate::Trigger> = Vec::new();
     let mut take = |(raises, on): (&[crate::Trigger], &[crate::Trigger])| {
         raised.extend(raises.iter().filter(|t| t.is_shared()).cloned());
         listened.extend(on.iter().filter(|t| t.is_shared()).cloned());
     };
-    for (_, work) in ready {
-        match work {
-            Work::Activity(activity) => take(activity.1.triggers()),
-            Work::Chain(one) => take(one.stage.cycle().triggers()),
-            Work::Loop(_) => {}
-        }
+    for (_, _, (raises, on)) in ready {
+        take((raises, on));
     }
     for each in loops {
         for (_, setup, _) in &each.stages {
