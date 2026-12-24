@@ -20,7 +20,7 @@
 use crate::component::Component;
 use crate::error::Error;
 use crate::run::{
-    stage_maker, Begin, Ctx, Cycle, Event, MakeSendStage, Ports, RunReport, Schedule, Sequence, ChainReport, Stage,
+    stage_maker, Begin, ChainReport, Ctx, Cycle, Event, MakeSendStage, Ports, RunReport, Schedule, Sequence, Stage,
     StageSetup, State, Transition,
 };
 use crom_idl::Source;
