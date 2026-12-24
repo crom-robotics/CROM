@@ -15,6 +15,7 @@
 """The Python API: components that read and write topics through shared memory."""
 
 import atexit
+import inspect
 import itertools
 import os
 import shutil
@@ -693,57 +694,34 @@ def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
     assert (whole.steps, stages) == (3, [])
 
 
-def test_a_component_has_cycles_with_a_name_besides_its_main_ones(domain):
+def test_a_component_has_activities_at_their_own_rates(domain):
     component = domain.component('robot')
     counts = {'fast': 0, 'slow': 0}
-    stop = threading.Event()
-    reports = {}
 
     def fast(cycle):
         counts['fast'] += 1
-        if stop.is_set():
-            cycle.stop()
-
-    def run_fast():
-        reports['fast'] = component.run(fast, period=0.001, cycle='fast')
-
-    thread = threading.Thread(target=run_fast)
-    thread.start()
-    # Until the main cycles take the component somewhere, nothing runs.
-    time.sleep(0.02)
-    assert counts['fast'] == 0
 
     def slow(cycle):
         counts['slow'] += 1
+        if counts['slow'] == 10:
+            cycle.stop()
 
-    report = component.run(slow, period=0.005, max_cycles=10, handle_signals=False)
-    stop.set()
-    thread.join(20)
-    assert not thread.is_alive()
-    assert report.steps == 10 and reports['fast'].stop == crom.Stop.STEP
+    component.activity('fast', fast, period=0.001)
+    component.activity('slow', slow, period=0.005)
+    reports = crom.run(component)
+    assert [r.steps for r in reports.activities][1] == 10
     assert counts['fast'] >= 3 * counts['slow']
+    # A component runs no cycles with a name of its own any more (D-161): chains have them.
+    assert 'cycle' not in inspect.signature(component.run).parameters
 
-    # One with each name at a time, names a person can type, and the life cycle is not theirs.
-    for bad in ('', 'two words', 'a:b', 'a/b'):
-        assert status_of(component.run, slow, period=0.001, cycle=bad) == crom.Status.ARGUMENT
-    assert status_of(component.run, slow, period=0.001, cycle=7) == crom.Status.ARGUMENT
-    assert status_of(component.run, slow, period=0.001, cycle='x', start='inactive') == crom.Status.ARGUMENT
-    assert status_of(
-        component.run, slow, period=0.001, cycle='x', on_transition=lambda name: True) == crom.Status.ARGUMENT
-
-    def twice(cycle):
-        assert status_of(component.run, slow, period=0.001, cycle='again') == crom.Status.ARGUMENT
-
-    component.run(twice, period=0.001, max_cycles=2, cycle='again')
-
-    # Each of its cycles has its own picture of the frames.
+    # Each stage with a name has its own picture of the frames.
     told = domain.component('teller').tf_broadcaster()
     main_tf, fast_tf = component.tf(), component.tf('fast')
     told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
     seen = []
-    component.run(
-        lambda cycle: seen.append((fast_tf.latest('odom', 'base'), main_tf.latest('odom', 'base'))),
-        period=0.001, max_cycles=1, cycle='fast')
+    crom.Chain('see', period=0.001, max_cycles=1).add(
+        component, lambda cycle: seen.append((fast_tf.latest('odom', 'base'), main_tf.latest('odom', 'base'))),
+        cycle='fast').run_alone(handle_signals=False)
     assert seen[0][0] is not None and seen[0][1] is None
     assert status_of(component.tf, '') == crom.Status.ARGUMENT
     assert status_of(component.tf, 7) == crom.Status.ARGUMENT
@@ -2081,11 +2059,12 @@ def test_run_with_an_activity_a_loop_a_shared_value_and_a_mailbox(domain):
 
     planner = system.activity('plan', plan, period=0.005, inputs=[writer, sender])
     assert planner.name == 'plan'
-    loop = crom.Loop('control', period=0.001).add(worker, control, [reader, receiver])
+    loop = crom.Chain('control', period=0.001).add(worker, control, [reader, receiver])
     assert (loop.name, len(loop)) == ('control', 1)
-    reports = crom.run(system, [planner], [loop], on_transition=lambda t: transitions.append(t))
+    system.on_transition = lambda t: transitions.append(t)
+    reports = crom.run(system, loop)
     assert [r.stop for r in reports.activities] == [crom.Stop.STEP]
-    (whole, stages), = reports.loops
+    (whole, stages), = reports.chains
     assert whole.stop == crom.Stop.TOGETHER and len(stages) == 1
     assert stages[0].steps == counts['controlled'] > 30
     assert counts['planned'] == 30 and counts['braked'] == 1
@@ -2109,7 +2088,8 @@ def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
             cycle.stop()
 
     owner = component.activity('owner', lambda c: out.set(String(data='mine')), period=0.001, inputs=[out])
-    crom.run(component, [owner, component.activity('other', other, period=0.002)])
+    component.activity('other', other, period=0.002)
+    crom.run(component)
     assert refused == [crom.Status.ACTIVITY] * 3
 
     # What a step raises ends the run and leaves it as it was raised.
@@ -2117,18 +2097,17 @@ def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
         raise LookupError('on purpose')
 
     with pytest.raises(LookupError, match='on purpose'):
-        crom.run(component, [component.activity('failing', failing, period=0.001)])
+        component.activity('failing', failing, period=0.001)
+        crom.run(component)
 
-    # What is not an activity or a loop: refused. (Nothing at all runs what the component
-    # keeps, D-161.)
-    assert status_of(crom.run, component, [owner, 'owner']) == crom.Status.ARGUMENT
-    assert status_of(crom.run, component, loops=[owner]) == crom.Status.ARGUMENT
-    assert status_of(crom.run, 'robot', [owner]) == crom.Status.ARGUMENT
-    assert status_of(crom.run, component, [owner], start='running') == crom.Status.ARGUMENT
-    assert status_of(crom.run, component, [owner], on_transition=3) == crom.Status.ARGUMENT
-    # A name the core does not take is said when the run starts; the rest when it is made.
-    assert status_of(crom.run, component, [component.activity('no spaces', lambda c: None, hz=1.0)]) == \
-        crom.Status.ARGUMENT
+    # What is not a component, an activity or a chain: refused, and so is nothing at all.
+    assert status_of(crom.run, component, 'owner') == crom.Status.ARGUMENT
+    assert status_of(crom.run, 'robot') == crom.Status.ARGUMENT
+    assert status_of(crom.run) == crom.Status.ARGUMENT
+    # An activity of a component runs with its component (D-161).
+    assert status_of(crom.run, owner) == crom.Status.ARGUMENT
+    # What makes no sense is said when the activity is made.
+    assert status_of(component.activity, 'no spaces', lambda c: None, hz=1.0) == crom.Status.ARGUMENT
     assert status_of(component.activity, 'x', 'not callable', hz=1.0) == crom.Status.ARGUMENT
     assert status_of(component.activity, 'x', lambda c: None) == crom.Status.ARGUMENT
     assert status_of(component.activity, 'x', lambda c: None, hz=1.0, inputs=[3]) == crom.Status.ARGUMENT
@@ -2137,19 +2116,19 @@ def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
 def test_a_loop_runs_alone_and_sequences_go_through_the_core(domain):
     a, b = domain.component('a'), domain.component('b')
     order = []
-    loop = crom.Loop('pair', period=0.001, max_cycles=5)
+    loop = crom.Chain('pair', period=0.001, max_cycles=5)
     loop.add(a, lambda cycle: order.append(('a', cycle.number)))
     loop.add(b, lambda cycle: order.append(('b', cycle.number)), hz=500.0)
-    whole, stages = loop.run(handle_signals=False)
+    whole, stages = loop.run_alone(handle_signals=False)
     assert (whole.stop, whole.steps) == (crom.Stop.MAX_CYCLES, 5)
     assert [s.steps for s in stages] == [5, 3]
     assert order[:3] == [('a', 1), ('b', 1), ('a', 2)]
     # A loop takes a name and a schedule.
-    assert status_of(crom.Loop, 3, hz=1.0) == crom.Status.ARGUMENT
-    assert status_of(crom.Loop, 'fine') == crom.Status.ARGUMENT
-    # Alone, an empty loop runs its cycles like an empty sequence; crom.run refuses it.
-    assert crom.Loop('empty', hz=1000.0, max_cycles=3).run(handle_signals=False)[0].steps == 3
-    assert status_of(crom.run, a, loops=[crom.Loop('empty', hz=1.0)]) == crom.Status.ARGUMENT
+    assert status_of(crom.Chain, 3, hz=1.0) == crom.Status.ARGUMENT
+    assert status_of(crom.Chain, 'fine') == crom.Status.ARGUMENT
+    # Alone, an empty chain runs its cycles like an empty sequence; crom.run refuses it.
+    assert crom.Chain('empty', hz=1000.0, max_cycles=3).run_alone(handle_signals=False)[0].steps == 3
+    assert status_of(crom.run, a, crom.Chain('empty', hz=1.0)) == crom.Status.ARGUMENT
     assert status_of(loop.add, 'a', lambda c: None) == crom.Status.ARGUMENT
 
 
@@ -2236,19 +2215,19 @@ def test_a_stage_runs_on_the_data_of_its_own_inputs(domain):
     writer, listener = domain.component('writer'), domain.component('listener')
     scan = listener.connect_in(String, '/scan')
     got = []
-    loop = crom.Loop('own', period=0.2, max_cycles=4)
+    loop = crom.Chain('own', period=0.2, max_cycles=4)
     loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
              on_new_data=True)
     assert loop.trigger_on('other', ['/x']).name == 'other'
     thread, _out = _publish_later(writer, '/scan', 0.25)
     # The other trigger is listened to by nobody: refused when the loop runs.
-    assert status_of(loop.run, handle_signals=False) == crom.Status.ARGUMENT
+    assert status_of(loop.run_alone, handle_signals=False) == crom.Status.ARGUMENT
     thread.join()
-    loop = crom.Loop('own', period=0.2, max_cycles=4)
+    loop = crom.Chain('own', period=0.2, max_cycles=4)
     loop.add(listener, lambda cycle: got.append(scan.updated()), inputs=[scan], period=3600.0,
              on_new_data=True)
     thread, _out = _publish_later(writer, '/scan', 0.25)
-    loop.run(handle_signals=False)
+    loop.run_alone(handle_signals=False)
     thread.join()
     assert got.count(True) >= 1, got
     # A list of topics that is not one.
@@ -2299,10 +2278,10 @@ def test_a_component_configures_itself_again_and_its_loops_go_on(domain):
         asked.append(rate.get())
         return asked[-1]
 
-    rt = crom.Loop('rt', period=0.002)
+    rt = crom.Chain('rt', period=0.002)
     rt.add(system, lead, cycle='rt')
     rt.add(planner, lambda cycle: (fast if changed else slow).append(cycle.number), hz=ask)
-    crom.run(system, loops=[rt])
+    crom.run(system, rt)
     assert asked == [20.0, 100.0]
     assert 3 <= len(slow) <= 6 and 14 <= len(fast) <= 22, (slow, fast)
     at = planned.index('deactivate')
@@ -2322,10 +2301,10 @@ def test_work_that_raises_ends_the_run_and_what_is_left_is_let_go(domain):
             node.when_quiet(gone)
             node.when_quiet(lambda: done.append(True))
 
-    rt = crom.Loop('rt', period=0.002)
+    rt = crom.Chain('rt', period=0.002)
     rt.add(node, step, cycle='rt')
     with pytest.raises(crom.Error, match='the device is gone'):
-        crom.run(node, loops=[rt])
+        crom.run(node, rt)
     assert not done
     assert not crom._work_left
 
@@ -2426,7 +2405,7 @@ def test_triggers_that_cannot_work_are_refused(domain):
 def test_a_loop_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(domain):
     system, a, b = (domain.component(n) for n in ('system', 'a', 'b'))
     now, ran = [0], []
-    fast = crom.Loop('fast', period=0.002)
+    fast = crom.Chain('fast', period=0.002)
     news = fast.trigger('news')
 
     def raising(cycle):
@@ -2438,7 +2417,7 @@ def test_a_loop_of_a_run_has_triggers_and_a_sequence_runs_again_with_its_own(dom
 
     fast.add(a, raising, raises=[news])
     fast.add(b, lambda cycle: ran.append(now[0]), period=3600.0, on=[news])
-    crom.run(system, loops=[fast])
+    crom.run(system, fast)
     assert ran == [1, 5, 10, 15, 20]
 
     # A sequence run twice: its triggers are of the run in progress each time.
@@ -2570,7 +2549,8 @@ def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain)
 
     started = time.monotonic()
     with pytest.raises(LookupError, match='no map'):
-        crom.run(component, [work], on_transition=no_map)
+        component.on_transition = no_map
+        crom.run(component)
     assert time.monotonic() - started < 5 and steps == []
     assert component.state == 'unconfigured'
 
@@ -2779,8 +2759,8 @@ def test_activities_of_the_process_without_a_component(monkeypatch):
 
     activity = crom.activity('tick', tick, period=0.002)
     reports = []
-    running = threading.Thread(target=lambda: reports.append(
-        crom.run([activity], on_transition=lambda t: transitions.append(t) or True)))
+    crom.set_on_transition(lambda t: transitions.append(t) or True)
+    running = threading.Thread(target=lambda: reports.append(crom.run(activity)))
     running.start()
     watcher = domain.component('watcher')
     names = []
@@ -2800,10 +2780,11 @@ def test_activities_of_the_process_without_a_component(monkeypatch):
     assert transitions == ['configure', 'activate']
     # An activity of the process does not run with a component, nor the other way round.
     loose = crom.activity('loose', lambda c: None, period=0.001)
-    assert status_of(crom.run, watcher, [loose]) == crom.Status.ARGUMENT
+    assert status_of(crom.run, watcher, loose) == crom.Status.ARGUMENT
     owned = watcher.activity('owned', lambda c: None, period=0.001)
-    assert status_of(crom.run, [owned]) == crom.Status.ARGUMENT
-    assert status_of(crom.run, [loose], [owned]) == crom.Status.ARGUMENT
+    assert status_of(crom.run, owned) == crom.Status.ARGUMENT
+    assert status_of(crom.run, loose, owned) == crom.Status.ARGUMENT
+    crom.set_on_transition(None)
 
 
 # D-128: big fields are not copied while the message is built; they go once into the topic.
@@ -3281,7 +3262,7 @@ def test_a_component_without_its_step_says_so(domain):
         plain.run(hz=100, max_cycles=1, handle_signals=False)
     assert caught.value.status == crom.Status.ARGUMENT
     assert "component 'plain' has no step" in str(caught.value)
-    loop = crom.Loop('loop', period=0.001)
+    loop = crom.Chain('loop', period=0.001)
     assert status_of(loop.add, plain) == crom.Status.ARGUMENT
 
 
@@ -3295,21 +3276,21 @@ def test_classes_and_functions_share_a_loop_of_the_process(monkeypatch):
     slow = _Governed(domain, f'slow{n}')
     plain = domain.component(f'plain{n}')
     by_function = []
-    main_loop = crom.Loop('main_loop', period=0.002)
+    main_loop = crom.Chain('main_loop', period=0.002)
     main_loop.add(fast)
     main_loop.add(slow, hz=250.0)
     main_loop.add(plain, lambda cycle: by_function.append(cycle.number))
     reports = crom.run(main_loop)
-    (whole, stages), = reports.loops
+    (whole, stages), = reports.chains
     assert stages[0].steps == fast.steps == 40
     assert 18 <= slow.steps <= 22
     assert len(by_function) >= 39
     assert slow.told == ['configure', 'activate']
-    # A list of the process may mix activities and loops.
-    again = crom.Loop('again', period=0.001)
+    # A chain alone runs too.
+    again = crom.Chain('again', period=0.001)
     counter = _Counter(domain, f'again{n}', stop_at=3)
     again.add(counter)
-    assert crom.run([again]).loops[0][1][0].steps == 3
+    assert crom.run(again).chains[0][1][0].steps == 3
 
 
 def test_a_sequence_takes_classes_too(domain):
@@ -3321,3 +3302,150 @@ def test_a_sequence_takes_classes_too(domain):
     sequence.run(period=0.001, handle_signals=False)
     assert (first.steps, second.steps) == (5, 5)
     assert second.told == ['configure', 'activate']
+
+
+# D-161: activities wake on new data, on requests and on triggers of their component.
+def test_an_activity_runs_on_new_data_without_a_clock(domain):
+    writer, listener = domain.component('writer'), domain.component('listener')
+    scan = listener.connect_in(String, '/scan161')
+    got = []
+
+    def listen(cycle):
+        got.append((time.monotonic(), scan.get().data))
+        cycle.stop()
+
+    listener.activity('listen', listen, on_new_data=[scan])
+    thread, _out = _publish_later(writer, '/scan161', 0.2)
+    published = time.monotonic() + 0.2
+    started = time.monotonic()
+    reports = crom.run(listener)
+    thread.join()
+    assert [data for _, data in got] == ['news']
+    assert got[0][0] - published < 0.1 and got[0][0] - started >= 0.15
+    assert reports.activities[0].steps == 1
+    # Inputs, not names of topics.
+    assert status_of(listener.activity, 'x', listen, on_new_data=['/scan161']) == crom.Status.ARGUMENT
+
+
+def test_an_activity_answers_requests_as_they_come(domain):
+    node, asker = domain.component('server'), domain.component('asker')
+    server = node.serve(AddTwoInts, '/add161')
+    served = []
+
+    def answer(cycle):
+        served.append(server.serve(add))
+
+    node.activity('answer', answer, on_request=[server])
+    client = asker.client(AddTwoInts, '/add161')
+    answers = []
+
+    def ask():
+        for n in (1, 2, 3):
+            answers.append(client.ask(AddTwoInts.Request(a=n, b=1), timeout=5.0).sum)
+        crom.shutdown()
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    crom.run(node)
+    asking.join(10)
+    crom.clear_shutdown()
+    assert answers == [2, 3, 4]
+    assert sum(served) == 3
+    assert status_of(node.activity, 'x', answer, on_request=[client]) == crom.Status.ARGUMENT
+
+
+def test_activities_of_a_component_share_its_triggers_across_threads(domain):
+    component = domain.component('robot')
+    news = component.trigger('news')
+    raised, woken = [], []
+
+    def raising(cycle):
+        if cycle.number % 5 == 0:
+            raised.append(time.monotonic())
+            news.raise_()
+        if cycle.number == 20:
+            cycle.stop()
+
+    def woke(cycle):
+        woken.append((time.monotonic(), threading.get_ident()))
+
+    component.activity('raising', raising, period=0.002, raises=[news])
+    component.activity('woke', woke, on=[news])
+    crom.run(component)
+    assert 3 <= len(woken) <= len(raised) == 4
+    # Each wake comes soon after its raise, and in a thread of its own.
+    assert all(any(0 <= w - r < 0.05 for r in raised) for w, _ in woken)
+    assert threading.get_ident() not in {t for _, t in woken}
+    # A trigger of another component is not one of its own.
+    foreign = domain.component('other').trigger('theirs')
+    component.activity('x', woke, on=[foreign])
+    assert status_of(crom.run, component) == crom.Status.ARGUMENT
+    assert status_of(component.trigger, 3) == crom.Status.ARGUMENT
+
+
+def test_an_activity_runs_in_the_calling_thread_when_it_says_so(domain):
+    component = domain.component('robot')
+    here, there = [], []
+
+    def mine(cycle):
+        here.append(threading.get_ident())
+        if cycle.number == 5:
+            cycle.stop()
+
+    component.activity('mine', mine, period=0.002, in_calling_thread=True)
+    component.activity('theirs', lambda cycle: there.append(threading.get_ident()), period=0.002)
+    reports = crom.run(component)
+    assert set(here) == {threading.get_ident()} and len(here) == 5
+    assert there and threading.get_ident() not in set(there)
+    assert reports.activities[0].steps == 5
+    # One at most asks for this thread.
+    twice = domain.component('twice')
+    twice.activity('one', mine, period=0.002, in_calling_thread=True)
+    twice.activity('two', mine, period=0.002, in_calling_thread=True)
+    assert status_of(crom.run, twice) == crom.Status.ARGUMENT
+    # Alone, an activity runs here by itself.
+    alone = domain.component('alone')
+    seen = []
+    alone.activity('only', lambda c: seen.append(threading.get_ident()) or c.stop(), period=0.001)
+    crom.run(alone)
+    assert seen == [threading.get_ident()]
+
+
+def test_a_component_starts_where_it_says_and_runs_its_activities_once(domain):
+    component = domain.component('robot')
+    told, steps = [], []
+    component.on_transition = told.append
+    component.start_in('inactive')
+
+    def step(cycle):
+        steps.append(cycle.number)
+        cycle.stop()
+
+    component.activity('work', step, period=0.002)
+    running = threading.Thread(target=lambda: crom.run(component))
+    running.start()
+    deadline = time.monotonic() + 5
+    while not _offers_lifecycle(domain, '/robot') and time.monotonic() < deadline:
+        time.sleep(0.001)
+    offered = _offers_lifecycle(domain, '/robot')
+    while component.state != 'inactive' and time.monotonic() < deadline:
+        time.sleep(0.001)
+    done = domain.component('tool').manager(timeout=3).transition('/robot', 'activate').wait(5).done
+    if not done:
+        crom.shutdown()
+    running.join(10)
+    crom.clear_shutdown()
+    assert offered and done
+    assert told == ['configure', 'activate'] and steps == [1]
+    assert status_of(component.start_in, 'running') == crom.Status.ARGUMENT
+    # A component with no activity (or whose activities ran) lives until the run is
+    # stopped, as a node that only spins: here, until shutdown.
+    left = []
+    living = threading.Thread(target=lambda: left.append(crom.run(component)))
+    living.start()
+    time.sleep(0.1)
+    assert living.is_alive()
+    crom.shutdown()
+    living.join(10)
+    crom.clear_shutdown()
+    assert left and left[0].activities == []

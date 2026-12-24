@@ -235,6 +235,10 @@ STEP_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctype
 PORT_IN, PORT_OUT = 1, 2
 PORT_SHARED_READER, PORT_SHARED_WRITER = 3, 4
 PORT_MAILBOX_RECEIVER, PORT_MAILBOX_SENDER = 5, 6
+# Servers as ports of an activity on requests (1.10, D-161).
+PORT_SERVER, PORT_ACTION_SERVER, PORT_GOALS_SERVER = 7, 8, 9
+# crom_run_flag_t (1.10, D-161): when an activity runs besides its clock, and where.
+RUN_ON_NEW_DATA, RUN_ON_REQUEST, RUN_WITHOUT_CLOCK, RUN_IN_CALLING_THREAD = 1, 2, 4, 8
 
 
 class CPort(ctypes.Structure):
@@ -530,6 +534,13 @@ def _declare(lib):
         'crom_run': (c.c_int, [
             void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,
             c.POINTER(void_p), size_t, c.POINTER(CRunReport), size_t]),
+        'crom_run_components': (c.c_int, [
+            c.POINTER(void_p), size_t, c.POINTER(void_p), size_t, c.POINTER(void_p), size_t,
+            c.POINTER(CRunReport), size_t]),
+        'crom_component_start_in': (c.c_int, [void_p, c.c_int32]),
+        'crom_component_on_transition': (c.c_int, [void_p, TRANSITION_FN, void_p]),
+        'crom_component_trigger': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_component_guarded': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_step_stop': (c.c_int, [void_p]),
         'crom_component_when_quiet': (c.c_int, [void_p, QUIET_FN, DROP_FN, void_p]),
         'crom_transition_fail': (c.c_int, [char_p]),

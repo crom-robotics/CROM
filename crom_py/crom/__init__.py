@@ -59,13 +59,13 @@ __all__ = [
     'BytesView',
     'Action', 'ActionClient', 'ActionServer', 'Activity', 'Client', 'Component',
     'Duration', 'Time',
-    'GenericIn', 'GenericOut', 'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
+    'GenericIn', 'GenericOut', 'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Chain', 'Mailbox', 'MailboxReceiver',
     'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'run', 'Why',
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform', 'Trigger', 'DataTrigger',
-    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
+    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service', 'set_on_transition',
     'service_timeout', 'shutdown',
     'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
 ]
@@ -671,6 +671,10 @@ class GoalsServer(_Handle):
                 fibonacci.feedback(goal_id, news)
     """
 
+    # A port of an activity on requests (D-161).
+    _PORT = _lib.PORT_GOALS_SERVER
+
+
     _destroy = _lib.lib.crom_goals_server_destroy
 
     def __init__(self, pointer, action_type):
@@ -790,6 +794,10 @@ class ActionServer(_Handle):
             else:
                 fibonacci.feedback(news)
     """
+
+    # A port of an activity on requests (D-161).
+    _PORT = _lib.PORT_ACTION_SERVER
+
 
     _destroy = _lib.lib.crom_action_server_destroy
 
@@ -1635,6 +1643,10 @@ class Server(_Handle):
         add.serve(lambda request: AddTwoInts.Response(sum=request.a + request.b))
     """
 
+    # A port of an activity on requests (D-161).
+    _PORT = _lib.PORT_SERVER
+
+
     _destroy = _lib.lib.crom_server_destroy
 
     def __init__(self, pointer, service_type):
@@ -2098,8 +2110,8 @@ class Component(_Handle):
     def tf(self, cycle=None):
         """Return the transforms between frames, to ask where things are: a :class:`Tf`.
 
-        With ``cycle``, as the cycles of this component with that name see them
-        (``run(..., cycle=name)``): they keep the picture up to date, and it holds still
+        With ``cycle``, as the stages of this component with that name see them
+        (``Chain.add(..., cycle=name)``): they keep the picture up to date, and it holds still
         during their steps.
         """
         pointer = ctypes.c_void_p()
@@ -2285,7 +2297,7 @@ class Component(_Handle):
         return wrapper(pointer, found)
 
     def run(self, step=None, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True, on_transition=None, start='active', cycle=None,
+            handle_signals=True, on_transition=None, start='active',
             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
             lifecycle_services=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
@@ -2334,26 +2346,16 @@ class Component(_Handle):
         ``'deactivate'``, ``'cleanup'`` or ``'shutdown'`` when the component is asked to
         change state, and ``'error'`` after a fault; returning ``False`` refuses the change.
 
-        ``cycle`` is a name (letters, digits and ``_``) for cycles of this component besides
-        its main ones: a fast loop next to a slow one, each in its thread, with its rate
-        and its line in ``crom ps`` (``/component:name``). They follow the life cycle of
-        the component, which its main cycles drive: their step runs while the component is
-        active, and they take neither ``start`` nor ``on_transition``.
         """
-        if cycle is not None and (on_transition is not None or start != 'active'):
-            raise Error(
-                Status.ARGUMENT,
-                'cycles with a name follow the life cycle of the component: it is the main '
-                'ones that take start and on_transition')
         if step is None:
             step = self._own_step()
-            if on_transition is None and cycle is None:
+            if on_transition is None:
                 on_transition = getattr(self, 'on_transition', None)
                 if on_transition is not None and lifecycle_services is None:
                     lifecycle_services = start != 'active'
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
+            on_transition, start, None, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
             lifecycle_services)
 
     def _own_step(self):
@@ -2365,22 +2367,49 @@ class Component(_Handle):
                 f'component {self.name!r} has no step: define step(self, cycle), or give run() one')
         return step
 
-    def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
+    def activity(self, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
+                 on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
                  max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
                  on_daemon_lost=None):
-        """An activity of this component (D-87): one way it runs, in a thread CROM makes.
+        """An activity of this component (D-161): a step, ``step(cycle)``, and when it runs.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
-        (``/component:name``); the rest is as in :meth:`run`. ``inputs`` are its ports
-        (topics, :class:`Shared` readers and writers, :class:`Mailbox` senders and
-        receivers): while it runs they are its own. Run it with :func:`crom.run`::
+        (``/component:name``). It runs by its clock (``hz`` or ``period``) and, besides, as
+        soon as one of ``on_new_data`` has new data, one of the servers in ``on_request`` is
+        asked or one of the triggers of the component in ``on`` is raised (with no clock, only
+        then), at most ``at_most`` times per second for them. ``inputs`` (whose picture each
+        cycle takes) and ``outputs`` are its own ports; ``raises`` the triggers its step may
+        raise; ``in_calling_thread`` runs it in the thread that calls :func:`crom.run`. The
+        component keeps it, and ``crom.run(component)`` runs every activity it made::
 
-            control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
-            crom.run(robot, [control])
+            self.activity('count', self.count, hz=10.0)
+            self.activity('listen', self.listen, on_new_data=[chatter])
         """
-        return _activity(self, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
+        made = _activity(self, name, step, hz=hz, period=period, inputs=inputs, outputs=outputs,
+                         on_new_data=on_new_data, on_request=on_request, on=on, raises=raises,
+                         at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline,
                          max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
                          on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
+        self.__dict__.setdefault('_activities', []).append(made)
+        return made
+
+    def trigger(self, name):
+        """A trigger of this component (D-161): an activity whose ``raises`` names it raises it
+        in its step, and the activities and steps of chains whose ``on`` names it wake at once,
+        whatever thread they are in."""
+        made = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_component_trigger(
+            self._get(), _lib.text(name, 'the name of the trigger'), ctypes.byref(made)))
+        trigger = Trigger(name)
+        trigger._made, trigger._shared = made, True
+        return trigger
+
+    def start_in(self, state):
+        """The state a run starts this component in: ``'active'`` by default; one that starts
+        ``'unconfigured'`` or ``'inactive'`` waits to be taken further (``crom lifecycle set``)."""
+        if state not in _STATES:
+            raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
+        _lib.check(_lib.lib.crom_component_start_in(self._get(), _STATES[state]))
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -2973,7 +3002,7 @@ class Sequence:
     components before it published in this very cycle. Each one keeps its own freshness
     contracts (its step is held if they do not hold; the others still run), its counters,
     and its line in ``crom ps`` and ``crom trace``. The core runs it and calls each step
-    back (D-87): the same engine as a :class:`Loop`.
+    back (D-87): the same engine as a :class:`Chain`.
     """
 
     def __init__(self):
@@ -3054,7 +3083,7 @@ class Sequence:
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
         if step is None:
             step = component._own_step()
-            if on_transition is None and cycle is None:
+            if on_transition is None:
                 on_transition = getattr(component, 'on_transition', None)
         raises, on = tuple(raises), tuple(on)
         for trigger in raises + on:
@@ -3241,7 +3270,7 @@ def _trigger_list(triggers):
 
 
 class Trigger:
-    """A trigger of a :class:`Sequence` or a :class:`Loop`, made with their ``trigger``::
+    """A trigger of a :class:`Sequence` or a :class:`Chain`, made with their ``trigger``::
 
         news = fast.trigger('news')
 
@@ -3301,7 +3330,7 @@ class Trigger:
 
 class DataTrigger(Trigger):
     """A trigger the core raises when new data comes on its topics (D-156), made with
-    :meth:`Sequence.trigger_on` or :meth:`Loop.trigger_on`::
+    :meth:`Sequence.trigger_on` or :meth:`Chain.trigger_on`::
 
         scans = fast.trigger_on('scans', ['/scan', '/imu'])
 
@@ -3366,79 +3395,65 @@ class DataTrigger(Trigger):
         self._made = made
 
 
-class Loop:
-    """Several components that run one after the other, in a fixed order, in every cycle,
-    in a thread CROM makes (D-87): a :class:`Sequence` that :func:`crom.run` runs next to
-    the activities, with one life cycle::
-
-        fast = crom.Loop('fast', hz=200.0)
-        fast.add(localizer, predict, inputs=[odom])
-        fast.add(controller, follow, inputs=[pose, cmd], hz=100.0)
-        crom.run(robot, loops=[fast])
-
-    The arguments of the loop are those of :meth:`Sequence.run`, and those of ``add``
-    those of :meth:`Sequence.add`. What its stages are given becomes the loop's own.
-    """
-
-    def __init__(self, name, *, hz=None, period=None, deadline=None, max_cycles=None):
-        self._name = name
-        _lib.text(name, 'the name of the loop')
-        self._schedule = _schedule(hz, period, deadline, max_cycles)
-        self._stages = Sequence()
-
-    @property
-    def name(self):
-        """Its name."""
-        return self._name
-
-    def add(self, component, step=None, inputs=(), **stage):
-        """Add a component at the end of the loop, as :meth:`Sequence.add` does."""
-        self._stages.add(component, step, inputs, **stage)
-        return self
-
-    def trigger(self, name):
-        """Make a trigger of this loop, as :meth:`Sequence.trigger` does."""
-        return self._stages.trigger(name)
-
-    def trigger_on(self, name, topics):
-        """Make a trigger by data of this loop, as :meth:`Sequence.trigger_on` does."""
-        return self._stages.trigger_on(name, topics)
-
-    def __len__(self):
-        return len(self._stages)
-
-    def run(self, *, handle_signals=True):
-        """Run it alone, in this thread, as :meth:`Sequence.run` does."""
-        schedule = _lib.CSchedule.from_buffer_copy(self._schedule)
-        return self._stages._run(self._name, schedule, handle_signals)
-
-
-def _activity(component, name, step, *, hz, period, inputs, deadline, max_cycles, on_miss, on_stale,
-              budget, on_stuck, on_daemon_lost=None):
+def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
+              on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
+              max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
+              on_daemon_lost=None):
     _lib.text(name, 'the name of the activity')
-    ports, count = _ports(step, inputs)
+    on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
+    woken = bool(on_new_data or on_request or on)
+    clockless = hz is None and period is None and woken
+    if clockless:
+        period = 0.1
+    ports, count = _ports(step, (*inputs, *outputs, *on_new_data, *on_request))
     schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
         schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
+    flags = 0
+    if on_new_data:
+        flags |= _lib.RUN_ON_NEW_DATA
+    if on_request:
+        flags |= _lib.RUN_ON_REQUEST
+    if clockless:
+        flags |= _lib.RUN_WITHOUT_CLOCK
+    if in_calling_thread:
+        flags |= _lib.RUN_IN_CALLING_THREAD
+    schedule.run_flags = flags
+    if at_most is not None:
+        if isinstance(at_most, bool) or not isinstance(at_most, (int, float)) or not at_most > 0:
+            raise Error(Status.ARGUMENT, 'at_most is a positive number of runs per second')
+        schedule.at_most_ns = int(1e9 / at_most)
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
-    return Activity(component, name, step, schedule, ports, count)
+    for trigger in (*on, *raises):
+        if not getattr(trigger, '_shared', False):
+            raise Error(Status.ARGUMENT, 'an activity takes triggers of its component (Component.trigger)')
+    return Activity(component, name, step, schedule, ports, count, on, raises)
 
 
-def activity(name, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None):
+def activity(name, step, **schedule):
     """An activity of the component of the process (D-124): for a program of ROS 2 that takes
     from CROM a schedule, a deadline, reactions and ``crom ps`` without making a component.
     The component of the process is called as the program and ROS 2 does not see it; CROM
-    does (``/program:name``). As :meth:`Component.activity`; run it with ``crom.run([...])``::
+    does (``/program:name``). As :meth:`Component.activity`; run it with ``crom.run(...)``::
 
         control = crom.activity('control', follow, hz=100.0, inputs=[order_reader])
-        crom.run([control])
+        crom.run(control)
     """
-    return _activity(None, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
-                     max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
-                     on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
+    return _activity(None, name, step, **schedule)
+
+
+_process_transitions = None
+
+
+def set_on_transition(code):
+    """Code for the transitions of the component of the process (D-124), in a run of its
+    activities and chains: ``code(name)`` returns whether it accepts each."""
+    global _process_transitions
+    if code is not None and not callable(code):
+        raise Error(Status.ARGUMENT, 'on_transition must be callable')
+    _process_transitions = code
 
 
 def now():
@@ -3450,97 +3465,167 @@ def now():
 
 
 class Activity:
-    """One way a component runs (D-87): its schedule, its ports and its step, in a thread
-    CROM makes. Made with :meth:`Component.activity`, or :func:`crom.activity` for the
-    component of the process; run with :func:`crom.run`."""
+    """One way a component runs (D-161): a step and when it runs, in a thread CROM makes.
+    Made with :meth:`Component.activity`, which keeps it in its component, or with
+    :func:`crom.activity` for the component of the process; run with :func:`crom.run`."""
 
-    def __init__(self, component, name, step, schedule, ports, count):
-        self._component, self._name, self._step = component, name, step
-        self._schedule, self._ports, self._count = schedule, ports, count
+    def __init__(self, component, name, step, schedule, ports, count, on=(), raises=()):
+        self._component, self._name, self._ran, self._runner = component, name, False, None
+        activity = self
+
+        def call(_user, pointer, tick):
+            # Nothing may be raised through the C interface: what a step raises leaves the run.
+            runner = activity._runner
+            if runner is None or runner._first is not None:
+                return Status.INTERNAL
+            try:
+                step(_StepCycle(pointer, tick.contents))
+                return 0
+            except BaseException as error:  # noqa: B902 - raised when the run is over
+                runner._keep(error)
+                return Status.INTERNAL
+
+        self._call = _lib.STEP_FN(call)
+        stage = _lib.CStage()
+        stage.ports, stage.port_count = ports, count
+        stage.step = self._call
+        stage.raises, stage.raises_count = _trigger_list(raises)
+        stage.on, stage.on_count = _trigger_list(on)
+        self._alive = (ports, schedule, stage, on, raises)
+        made = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_activity_create(
+            None if component is None else component._get(), _lib.text(name, 'the name of the activity'),
+            ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
+        self._made = made
 
     @property
     def name(self):
         """Its name."""
         return self._name
 
+    def __del__(self):
+        try:
+            if getattr(self, '_made', None) is not None:
+                _lib.lib.crom_activity_destroy(self._made)
+                self._made = None
+        except Exception:
+            pass
+
+
+class Chain:
+    """Steps of several components, one after the other, in a fixed order, in one thread
+    CROM makes (D-161; what Loop was), run with :func:`crom.run` next to the activities::
+
+        fast = crom.Chain('fast', hz=200.0)
+        fast.add(localizer, predict, inputs=[odom])
+        fast.add(controller, follow, inputs=[pose, cmd], hz=100.0)
+        crom.run(robot, fast)
+
+    The arguments of the chain are those of :meth:`Sequence.run`, and those of ``add``
+    those of :meth:`Sequence.add`. What its steps are given becomes the chain's own.
+    """
+
+    def __init__(self, name, *, hz=None, period=None, deadline=None, max_cycles=None, in_calling_thread=False):
+        self._name = name
+        _lib.text(name, 'the name of the chain')
+        self._schedule = _schedule(hz, period, deadline, max_cycles)
+        if in_calling_thread:
+            self._schedule.run_flags = _lib.RUN_IN_CALLING_THREAD
+        self._stages = Sequence()
+
+    @property
+    def name(self):
+        """Its name."""
+        return self._name
+
+    def add(self, component, step=None, inputs=(), **stage):
+        """Add a step of a component at the end of the chain, as :meth:`Sequence.add` does."""
+        self._stages.add(component, step, inputs, **stage)
+        return self
+
+    def trigger(self, name):
+        """Make a trigger of this chain, as :meth:`Sequence.trigger` does."""
+        return self._stages.trigger(name)
+
+    def trigger_on(self, name, topics):
+        """Make a trigger by data of this chain, as :meth:`Sequence.trigger_on` does."""
+        return self._stages.trigger_on(name, topics)
+
+    def __len__(self):
+        return len(self._stages)
+
+    def run_alone(self, *, handle_signals=True):
+        """Run it alone, in this thread, as :meth:`Sequence.run` does."""
+        schedule = _lib.CSchedule.from_buffer_copy(self._schedule)
+        return self._stages._run(self._name, schedule, handle_signals)
+
 
 @dataclasses.dataclass(frozen=True)
 class RunReports:
-    """What a run of activities and loops did, in the order they were given."""
+    """What a run did: one report per activity (those its components kept first, in the order
+    they were made, then those given), and one per chain."""
 
     #: One report per activity.
     activities: list
-    #: One per loop: its report as a whole and one per stage, ``(whole, stages)``.
-    loops: list
+    #: One per chain: its report as a whole and one per step, ``(whole, stages)``.
+    chains: list
 
 
-def run(component, activities=(), loops=(), *, start='active', on_transition=None):
-    """Run ``activities`` and ``loops``, each in a thread CROM makes, until one ends.
+def run(*things):
+    """Run what it is given until one of its activities ends, or until SIGINT or SIGTERM
+    (D-161): components (every activity each one made), activities of the process
+    (:func:`crom.activity`) and chains, each in a thread CROM makes, or the one that says
+    ``in_calling_thread`` in this thread (a run of one activity runs it here). This thread
+    drives the life cycle of each component, from the state it says
+    (:meth:`Component.start_in`) and with its ``on_transition(name)``, if it has one. An
+    exception of a step ends the run, and leaves ``run`` once everything stopped::
 
-    The others end with it (``Stop.TOGETHER``). This thread drives the life cycle of
-    ``component``: it starts in ``start``, and ``on_transition(name)`` is called for each
-    transition with no step of any of them in progress (returning ``False`` refuses it).
-    SIGINT and SIGTERM end the run. An exception of a step ends the run, and leaves
-    ``run`` once everything stopped. Returns a :class:`RunReports`::
-
-        control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
-        plan = robot.activity('plan', replan, hz=2.0, inputs=[goal, path])
-        reports = crom.run(robot, [control, plan])
-
-    ``crom.run([control, plan])``, without a component, runs activities of the process
-    (:func:`crom.activity`, D-124): this thread drives the life cycle of the component of the
-    process, which ``crom lifecycle set /program ...`` takes through it too. Loops go there
-    as well: ``crom.run(main_loop)`` or ``crom.run([control, main_loop])`` (D-157).
+        crom.run(node)
+        crom.run(sensors, localizer, controller, rt)
     """
-    if isinstance(component, Loop):
-        component = [component]
-    if isinstance(component, (list, tuple)):
-        if activities or loops:
-            raise Error(Status.ARGUMENT, 'a run of the process takes its activities and loops alone')
-        given = tuple(component)
-        component = None
-        activities = tuple(a for a in given if not isinstance(a, Loop))
-        loops = tuple(looped for looped in given if isinstance(looped, Loop))
-    elif not isinstance(component, Component):
-        raise Error(Status.ARGUMENT, 'a run belongs to a crom.Component, or to the process')
-    activities, loops = tuple(activities), tuple(loops)
-    if not all(isinstance(a, Activity) for a in activities):
-        raise Error(Status.ARGUMENT, 'the activities of a run are made with Component.activity()')
-    if not all(isinstance(looped, Loop) for looped in loops):
-        raise Error(Status.ARGUMENT, 'the loops of a run are crom.Loop objects')
-    if start not in _STATES:
-        raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
-    if on_transition is not None and not callable(on_transition):
-        raise Error(Status.ARGUMENT, 'on_transition must be callable')
+    if not things:
+        raise Error(Status.ARGUMENT, 'crom.run(): what it runs')
+    components = [t for t in things if isinstance(t, Component)]
+    activities = [t for t in things if isinstance(t, Activity)]
+    chains = [t for t in things if isinstance(t, Chain)]
+    if len(components) + len(activities) + len(chains) != len(things):
+        raise Error(Status.ARGUMENT, 'a run takes components, activities and chains')
+    given = []
+    for each in activities:
+        if each._component is None:
+            given.append(each)
+        elif not any(each._component is c for c in components):
+            raise Error(Status.ARGUMENT, f"activity '{each.name}' is run by its component: give the component")
     runner = _Runner()
-    made_activities, made_loops = [], []
+    kept = [a for c in components for a in c.__dict__.get('_activities', []) if not a._ran]
+    for each in (*kept, *given):
+        each._runner = runner
+    made_loops = []
     previous = {}
     if not _taken and threading.current_thread() is threading.main_thread():
         previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
-        for activity in activities:
-            stage = _lib.CStage()
-            stage.ports, stage.port_count = activity._ports, activity._count
-            stage.step = runner.step(activity._step)
-            runner.keep_alive(stage, activity._ports)
-            pointer = ctypes.c_void_p()
-            _lib.check(_lib.lib.crom_activity_create(
-                None if activity._component is None else activity._component._get(),
-                _lib.text(activity._name, 'the name of the activity'),
-                ctypes.byref(activity._schedule), ctypes.byref(stage), ctypes.byref(pointer)))
-            made_activities.append(pointer)
-        for looped in loops:
-            made_loops.append(looped._stages._loop(looped._name, looped._schedule, runner))
-        room = len(activities) + sum(1 + len(looped) for looped in loops)
+        for component in components:
+            code = getattr(component, 'on_transition', None)
+            component._transitions = runner.transition(code)
+            _lib.check(_lib.lib.crom_component_on_transition(component._get(), component._transitions, None))
+        for chain in chains:
+            made_loops.append(chain._stages._loop(chain._name, chain._schedule, runner))
+        room = len(kept) + len(given) + sum(1 + len(chain) for chain in chains)
         reports = _lib.sized_array(_lib.CRunReport, max(room, 1))
-        status = _lib.lib.crom_run(
-            None if component is None else component._get(), _STATES[start], runner.transition(on_transition), None,
-            (ctypes.c_void_p * max(len(made_activities), 1))(*made_activities), len(made_activities),
-            (ctypes.c_void_p * max(len(made_loops), 1))(*made_loops), len(made_loops),
-            reports, room)
+        acts = (ctypes.c_void_p * max(len(given), 1))(*[a._made for a in given])
+        loops = (ctypes.c_void_p * max(len(made_loops), 1))(*made_loops)
+        if components:
+            handles = (ctypes.c_void_p * len(components))(*[c._get() for c in components])
+            status = _lib.lib.crom_run_components(
+                handles, len(components), acts, len(given), loops, len(made_loops), reports, room)
+        else:
+            status = _lib.lib.crom_run(
+                None, 0, runner.transition(_process_transitions), None, acts, len(given), loops, len(made_loops),
+                reports, room)
     finally:
-        for pointer in made_activities:
-            _lib.lib.crom_activity_destroy(pointer)
+        for each in (*kept, *given):
+            each._ran = True
         for pointer in made_loops:
             _lib.lib.crom_loop_destroy(pointer)
         # The run took SIGINT and SIGTERM; the interpreter gets them back.
@@ -3548,13 +3633,13 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
             if handler is not None:
                 signal.signal(number, handler)
     runner.finish(status)
-    at = len(activities)
+    at = len(kept) + len(given)
     out = RunReports([_report_from(reports[i]) for i in range(at)], [])
-    for looped in loops:
+    for chain in chains:
         whole = _report_from(reports[at])
-        stages = [_report_from(reports[at + 1 + i]) for i in range(len(looped))]
-        out.loops.append((whole, stages))
-        at += 1 + len(looped)
+        stages = [_report_from(reports[at + 1 + i]) for i in range(len(chain))]
+        out.chains.append((whole, stages))
+        at += 1 + len(chain)
     return out
 
 
@@ -3814,7 +3899,7 @@ class MailboxReceiver(_Handle):
         return len(taken) if receive is not None else taken
 
 
-_PORT_CLASSES = (In, Out, SharedReader, SharedWriter, MailboxReceiver, MailboxSender)
+_PORT_CLASSES = (In, Out, SharedReader, SharedWriter, MailboxReceiver, MailboxSender, Server, ActionServer, GoalsServer)
 
 
 class Rate:
