@@ -3834,6 +3834,27 @@ TEST(Activities, of_the_process_without_a_component)
   // One of a component runs with its component.
   auto owned = watcher.activity("owned", every(1ms), [](crom::Cycle &) {});
   EXPECT_EQ(status_of([&] {crom::run(owned);}), crom::Status::Argument);
+  // The process starts where it says (D-161): inactive, its activity waits.
+  crom::start_in(crom::State::Inactive);
+  std::atomic<int> waited{0};
+  crom::Activity waits("waits", every(2ms), [&](crom::Cycle &) {++waited;});
+  std::thread starting([&] {crom::run(waits);});
+  bool inactive = false;
+  for (int i = 0; i < 500 && !inactive; ++i) {
+    try {
+      inactive = watcher.observe("/test_api").state == crom::State::Inactive;
+    } catch (const crom::Error &) {
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  std::this_thread::sleep_for(50ms);
+  crom::shutdown();
+  starting.join();
+  crom::clear_shutdown();
+  crom::start_in(crom::State::Active);
+  EXPECT_TRUE(inactive);
+  EXPECT_EQ(waited.load(), 0);
+  EXPECT_EQ(status_of([] {crom::start_in(crom::State::Finalized);}), crom::Status::Argument);
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
   unsetenv("CROM_AUTOSTART");

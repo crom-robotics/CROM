@@ -523,6 +523,17 @@ package body Crom.Activities is
       Process_Code.Transition := (if Handler = null then null else Handler.all'Unchecked_Access);
    end Set_On_Transition;
 
+   --  The state the runs of the process start in (crom_state_t); 0: active.
+   Process_Start : Interfaces.Integer_32 := 0;
+
+   procedure Start_In (State : Lifecycle_State) is
+   begin
+      if State = Finalized then
+         raise Argument_Error with "the process starts unconfigured, inactive or active";
+      end if;
+      Process_Start := Lifecycle_State'Pos (State) + 1;
+   end Start_In;
+
    type Address_List is array (Positive range <>) of aliased System.Address with Convention => C;
 
    --  Runs them: the components of Nodes (none: the component of the process, D-124) with
@@ -570,7 +581,7 @@ package body Crom.Activities is
       else
          Status :=
            Crom.C.Run
-             (System.Null_Address, 0,
+             (System.Null_Address, Process_Start,
               (if Process_Code.Transition = null then null else On_Transition_C'Access), Process_Code'Address,
               Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Chain_Handles'Address,
               Interfaces.C.size_t (Chains'Length), Each'Address, Interfaces.C.size_t (Reports'Length));

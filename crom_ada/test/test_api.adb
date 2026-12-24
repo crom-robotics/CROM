@@ -1699,6 +1699,13 @@ procedure Test_Api is
          when Crom.Argument_Error =>
             null;
       end;
+      --  The process starts unconfigured, inactive or active (D-161).
+      begin
+         Crom.Activities.Start_In (Crom.Finalized);
+         Check (False, "the process started finalized");
+      exception
+         when Crom.Argument_Error => null;
+      end;
       Ada.Environment_Variables.Clear ("CROM_AUTOSTART");
    end Activities_Of_The_Process;
 

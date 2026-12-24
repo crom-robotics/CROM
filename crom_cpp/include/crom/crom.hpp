@@ -5420,6 +5420,13 @@ inline std::function<bool(Transition)> & process_transitions()
   static std::function<bool(Transition)> code;
   return code;
 }
+
+// The state a run of the activities of the process starts it in; 0: active.
+inline std::int32_t & process_start()
+{
+  static std::int32_t state = 0;
+  return state;
+}
 }  // namespace detail
 
 /// Code for the transitions of the component of the process (D-124), in a run of its
@@ -5427,6 +5434,17 @@ inline std::function<bool(Transition)> & process_transitions()
 inline void set_on_transition(std::function<bool(Transition)> code)
 {
   detail::process_transitions() = std::move(code);
+}
+
+/// The state a run of the activities of the process starts it in (D-124, D-161): active
+/// unless said. One that starts unconfigured or inactive waits to be taken further
+/// (`crom lifecycle set /program ...`).
+inline void start_in(State state)
+{
+  if (state == State::Finalized) {
+    throw Error(Status::Argument, "the process starts unconfigured, inactive or active");
+  }
+  detail::process_start() = static_cast<std::int32_t>(state);
 }
 
 namespace detail
@@ -5526,7 +5544,7 @@ inline RunReports RunParts::run()
     code.runner = &runner;
     code.on_transition = process_transitions();
     status = crom_run(
-      nullptr, 0, code.on_transition ? &StageCode::transition_fn : nullptr, &code, given.data(), given.size(),
+      nullptr, process_start(), code.on_transition ? &StageCode::transition_fn : nullptr, &code, given.data(), given.size(),
       loops.data(), loops.size(), reports.data(), reports.size());
   }
   for (ActivityState * state : kept) {

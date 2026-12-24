@@ -208,6 +208,10 @@ package Crom.Activities is
    --  are simply made. Handler must outlive them.
    procedure Set_On_Transition (Handler : access Transition_Handler'Class);
 
+   --  The state the runs of the process start its component in: Active unless said; one that
+   --  starts Unconfigured or Inactive waits to be taken further (`crom lifecycle set`).
+   procedure Start_In (State : Lifecycle_State);
+
 private
 
    Max_Ports  : constant := 32;

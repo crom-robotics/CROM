@@ -65,7 +65,8 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform', 'Trigger', 'DataTrigger',
-    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service', 'set_on_transition',
+    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
+    'set_on_transition', 'start_in',
     'service_timeout', 'shutdown',
     'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
 ]
@@ -3445,6 +3446,17 @@ def activity(name, step, **schedule):
 
 
 _process_transitions = None
+_process_start = 0
+
+
+def start_in(state):
+    """The state a run of the activities of the process starts it in (D-124, D-161):
+    ``'active'`` unless said; one that starts ``'unconfigured'`` or ``'inactive'`` waits to be
+    taken further (``crom lifecycle set /program ...``)."""
+    global _process_start
+    if state not in _STATES or state == 'finalized':
+        raise Error(Status.ARGUMENT, 'the process starts unconfigured, inactive or active')
+    _process_start = _STATES[state]
 
 
 def set_on_transition(code):
@@ -3623,7 +3635,7 @@ def run(*things):
                 handles, len(components), acts, len(given), loops, len(made_loops), reports, room)
         else:
             status = _lib.lib.crom_run(
-                None, 0, runner.transition(_process_transitions), None, acts, len(given), loops, len(made_loops),
+                None, _process_start, runner.transition(_process_transitions), None, acts, len(given), loops, len(made_loops),
                 reports, room)
     finally:
         for each in (*kept, *given):

@@ -3449,3 +3449,37 @@ def test_a_component_starts_where_it_says_and_runs_its_activities_once(domain):
     living.join(10)
     crom.clear_shutdown()
     assert left and left[0].activities == []
+
+
+def test_the_process_starts_where_it_says(monkeypatch):
+    # D-124, D-161: activities of the process start it inactive when it says so.
+    domain = _PROCESS_DOMAIN
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    monkeypatch.setenv('CROM_AUTOSTART', '0')
+    steps = []
+    crom.start_in('inactive')
+    try:
+        work = crom.activity('waits', lambda cycle: steps.append(cycle.number) or cycle.stop(), period=0.002)
+        running = threading.Thread(target=lambda: crom.run(work))
+        running.start()
+        watcher = domain.component('starter')
+        deadline = time.monotonic() + 10
+        state = None
+        while state != 'inactive' and time.monotonic() < deadline:
+            try:
+                state = watcher.observe('/pytest').state
+            except crom.Error:
+                pass
+            time.sleep(0.01)
+        assert state == 'inactive' and steps == []
+        done = watcher.manager(timeout=3).transition('/pytest', 'activate').wait(5).done
+        if not done:
+            crom.shutdown()
+        running.join(10)
+        crom.clear_shutdown()
+        assert done and steps == [1]
+    finally:
+        crom.start_in('active')
+    assert status_of(crom.start_in, 'finalized') == crom.Status.ARGUMENT
+    assert status_of(crom.start_in, 'asleep') == crom.Status.ARGUMENT
