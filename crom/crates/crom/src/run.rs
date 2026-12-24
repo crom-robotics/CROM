@@ -3654,7 +3654,11 @@ impl<'a> Sequence<'a> {
     /// read (at most 64), as [`Sequence::trigger_on`] but by ports, not names (D-162): it
     /// follows them when they move to another topic, and it does not own them, so they go on
     /// being read wherever they are.
-    pub fn trigger_on_ports(&mut self, name: &str, ports: &[&dyn crate::InputPort]) -> Result<crate::DataTrigger, Error> {
+    pub fn trigger_on_ports(
+        &mut self,
+        name: &str,
+        ports: &[&dyn crate::InputPort],
+    ) -> Result<crate::DataTrigger, Error> {
         let trigger = crate::trigger::on_ports(name, ports)?;
         self.triggers.push(trigger.clone());
         Ok(crate::DataTrigger::new(trigger))

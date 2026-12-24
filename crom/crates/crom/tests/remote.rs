@@ -757,10 +757,9 @@ fn a_trigger_on_ports_follows_a_remap_from_outside_and_says_which_input_has_news
             let mut moved = 0;
             a.drain(|message, _| moved += u32::from(message.0.starts_with("moved")))?;
             b.drain(|_, _| {})?;
-            if moved > 0 && d.has_new(0) && !d.has_new(1) && !d.has_new("/a") {
-                if n.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
-                    ctx.stop();
-                }
+            let told_well = moved > 0 && d.has_new(0) && !d.has_new(1) && !d.has_new("/a");
+            if told_well && n.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                ctx.stop();
             }
             Ok(())
         })

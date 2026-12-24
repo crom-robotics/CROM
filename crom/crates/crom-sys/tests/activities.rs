@@ -1255,7 +1255,10 @@ fn a_trigger_on_ports_from_c_follows_an_input_that_moves_and_never_owns_it() {
         assert_eq!(unsafe { crom_out_set(n as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
         std::thread::sleep(std::time::Duration::from_millis(100));
         let (to, mut switched) = (c("/moved"), false);
-        assert_eq!(unsafe { crom_in_remap(input as *mut crom_in_t, to.as_ptr(), CROM_REMAP_AT_ONCE, &mut switched) }, CROM_OK);
+        assert_eq!(
+            unsafe { crom_in_remap(input as *mut crom_in_t, to.as_ptr(), CROM_REMAP_AT_ONCE, &mut switched) },
+            CROM_OK
+        );
         assert!(switched);
         std::thread::sleep(std::time::Duration::from_millis(130));
         assert_eq!(unsafe { crom_out_set(m as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
@@ -1268,13 +1271,19 @@ fn a_trigger_on_ports_from_c_follows_an_input_that_moves_and_never_owns_it() {
     unsafe {
         let mut refused = null_mut();
         let one = [first_in as *const crom_in_t];
-        assert_eq!(crom_chain_trigger_on_ports(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_chain_trigger_on_ports(null_mut(), data.as_ptr(), one.as_ptr(), 1, &mut refused),
+            CROM_ERR_ARGUMENT
+        );
         let fresh = c("fresh");
         let mut again = null_mut();
         assert_eq!(crom_chain_create(fresh.as_ptr(), &schedule, &mut again), CROM_OK);
         assert_eq!(crom_chain_trigger_on_ports(again, null(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
         assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), null(), 1, &mut refused), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), [null()].as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_chain_trigger_on_ports(again, data.as_ptr(), [null()].as_ptr(), 1, &mut refused),
+            CROM_ERR_ARGUMENT
+        );
         let twice = [first_in as *const crom_in_t, first_in as *const crom_in_t];
         assert_ne!(crom_chain_trigger_on_ports(again, data.as_ptr(), twice.as_ptr(), 2, &mut refused), CROM_OK);
         assert_eq!(crom_chain_trigger_on_ports(again, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
@@ -1291,7 +1300,10 @@ fn a_trigger_on_ports_from_c_follows_an_input_that_moves_and_never_owns_it() {
         assert_eq!(crom_chain_trigger_on(again, names.as_ptr(), [topic.as_ptr()].as_ptr(), 1, &mut by_names), CROM_OK);
         assert_ne!(crom_trigger_watch(by_names, one.as_ptr(), 1), CROM_OK);
         // A chain that already ran makes no more triggers.
-        assert_eq!(crom_chain_trigger_on_ports(chained, data.as_ptr(), one.as_ptr(), 1, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_chain_trigger_on_ports(chained, data.as_ptr(), one.as_ptr(), 1, &mut refused),
+            CROM_ERR_ARGUMENT
+        );
         crom_chain_destroy(again);
         crom_chain_destroy(chained);
         crom_trigger_destroy(by_names);
@@ -1327,7 +1339,10 @@ fn triggers_by_data_from_c_refuse_what_is_not_valid() {
             crom_chain_trigger_on(chained, data.as_ptr(), [relative.as_ptr()].as_ptr(), 1, &mut trigger),
             CROM_ERR_ARGUMENT
         );
-        assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), [null()].as_ptr(), 1, &mut trigger), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_chain_trigger_on(chained, data.as_ptr(), [null()].as_ptr(), 1, &mut trigger),
+            CROM_ERR_ARGUMENT
+        );
         assert_eq!(crom_chain_trigger_on(chained, data.as_ptr(), one.as_ptr(), 1, null_mut()), CROM_ERR_ARGUMENT);
         assert!(trigger.is_null(), "nothing made on failure");
     }
