@@ -2886,8 +2886,10 @@ made, as part of the execution model there.
 
 ### 8.25 One execution model: components, activities, `crom::run` (D-161)
 
-**Status.** Approved, not implemented yet. It replaces D-159 and the first draft of D-161.
-The use cases were written with fmrico in `crom_ws/proposal_execution.cpp`.
+**Status.** Implemented (2026-12-24) in the core, the C interface (ABI 1.10), C++, Python
+and Ada, with the examples and their tests in those languages; TypeScript is pending (see
+"As implemented" below). It replaces D-159 and the first draft of D-161. The use cases
+were written with fmrico in `crom_ws/proposal_execution.cpp`.
 
 **Why.** CROM had six ways to run code with its scheduling, `component.run`, `run_as`,
 `Sequence`, `Loop`, activities with `crom::run(component, activities, loops)` and the run
@@ -3104,6 +3106,36 @@ things are new:
 - waking on a request;
 - `in_calling_thread()` with several activities;
 - an output owned by an activity without being passed to a step.
+
+**As implemented.** Where the code differs from the text above, and why:
+- **Rust.** A chain keeps a type of its own, `Chain` (the former `Loop`), and
+  `crom::run(&[&c], activities, chains)` takes the components, the activities of the
+  process and the chains as three lists: Rust has no variadic functions. `run_as`, the free
+  `run_managed` and `run_all` are gone; `Sequence` stays, hidden, as the engine of a chain.
+- **C++.** The code for the transitions of a component is given with
+  `component.set_on_transition(code)`: `on_transition` is the virtual of a class (D-157), and
+  one name for both made `&C::on_transition` ambiguous. The process has
+  `crom::set_on_transition(code)`.
+- **Python.** A component's `on_transition`, a method or an attribute, is what a run calls;
+  `crom.set_on_transition(code)` for the process, also usable as a decorator.
+  `Component.run(cycle=...)` is gone.
+- **Ada.** `Crom.Activities.Run` is overloaded (a component, several, the process); a list
+  written in place is qualified (`Activity_List'(...)`, `Component_List'(...)`). The
+  schedules without a clock are `Crom.On_New_Data`, `Crom.On_Request` and `Crom.On_Trigger`;
+  a server is a port, so an activity can own it. The exception of a step of an activity a
+  component keeps leaves `Run` as it was raised.
+- **C.** `CROM_RUN_ON_NEW_DATA` wakes an activity on every input among its ports: the C
+  interface does not tell `inputs` from `on_new_data`; the bindings give it both lists as
+  ports.
+- **A component with nothing to run.** A run of a component with no activity (or whose
+  activities ran) lives until it is stopped, as a node that only spins.
+- **A fix found on the way.** The runs of a chain step for data or a trigger were counted
+  against the clock of the chain, late, since D-156: they are counted from when they
+  started.
+- **TypeScript (pending).** Its steps run in the event loop of Node through the bridge of a
+  cycle (`crom_bridge_*`). Activities need a bridge per activity in `crom-sys`: a step of
+  the core that hands its turn to JavaScript and waits for it. That is a new part of the C
+  interface (ABI 1.11) and more `unsafe`; it is proposed to fmrico before it is written.
 
 **Rejected.**
 - `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
@@ -7318,7 +7350,8 @@ examples in the five.
 
 ### 15.16 Ports declared empty, connected later (D-160)
 
-**Status.** Approved, not implemented yet: to be done after D-159.
+**Status.** Implemented in C++ (2026-12-24). The EasyNav port declares its ports without
+`std::optional`.
 
 **What.** In C++ an input, an output and the other handles of a component can be members
 declared empty and connected later, as a ROS 2 programmer does with
@@ -13144,5 +13177,5 @@ When you add a decision, add its row.
 | D-157 | 15.15 Components written as classes | 3.2, 8.11, 9.3, 15.14 |
 | D-158 | 19.19 The picture of a machine, look after look | 19.18, 18.5, 19.15 |
 | D-159 | 8.24 Running a component: every activity it made (merged into D-161) | 8.25 |
-| D-160 | 15.16 Ports declared empty, connected later (proposed) | 3.2, 15.15 |
-| D-161 | 8.25 One execution model: components, activities, `crom::run` (approved) | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
+| D-160 | 15.16 Ports declared empty, connected later | 3.2, 15.15 |
+| D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |

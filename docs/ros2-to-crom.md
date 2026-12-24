@@ -9,14 +9,14 @@ languages use the same names ([C++](api-cpp.md), [Python](api-python.md),
 |---|---|---|
 | node | **component** (`Component::new("talker")`) | It is a ROS 2 node for every ROS 2 tool, while `cromd` and a Zenoh router run |
 | publisher | **output** (`connect_out`, `set`) | Through shared memory on one machine |
-| subscription | **input** (`connect_in`, `get`, `drain`) | No callback: the program reads it when it wants. It holds the latest value; `drain` gives every new one |
+| subscription | **input** (`connect_in`, `get`, `drain`) | No callback: the program reads it when it wants, or an activity wakes on its new data (`Schedule::on_data`). It holds the latest value; `drain` gives every new one |
 | queue depth (QoS history) | `history` of an output | Without it a topic holds its latest value, which is what state needs |
 | QoS deadline, lifespan | **freshness contract** (`set_max_age`), `valid_for` | Checked by CROM: a step does not run on data older than declared |
-| timer and its callback | **cycle** and its **step** (`component.run(schedule, ...)`) | CROM runs the loop at the rate of a `Schedule`, and says how late each step started |
-| executor | `crom::run`, **sequence**, **loop**, **activity** | Components run in a fixed order the program gives, never in the order threads wake up |
-| component container | several components in one process (`Sequence`) | Each one is still a node, with its own counters and contracts |
-| managed (lifecycle) node | every component (`run_managed` for code of its own) | `crom lifecycle` and `ros2 lifecycle` drive it |
-| service server, client | `serve` in the step; `ask`, or `call` then `answer` | No callback: the server answers in its step. `ask` waits; in a step, `call` and look later |
+| timer and its callback | **cycle** and its **step** (`component.run(schedule, ...)`, or an activity) | CROM runs the loop at the rate of a `Schedule`, and says how late each step started |
+| executor | `crom::run` and **activities** (`activity`), **chains** (`Chain`) | Each activity has its schedule and a thread CROM makes; a chain runs components in a fixed order the program gives, never in the order threads wake up |
+| component container | several components in one process (`crom::run(&[&a, &b], ...)`) | Each one is still a node, with its own counters and contracts |
+| managed (lifecycle) node | every component (`on_transition` and `start_in` for code of its own) | `crom lifecycle` and `ros2 lifecycle` drive it |
+| service server, client | `serve` in the step; `ask`, or `call` then `answer` | No callback: the server answers in its step, which can wake on each request (`Schedule::on_requests`). `ask` waits; in a step, `call` and look later |
 | action server, client | `goal`, `feedback`, `succeed`, `canceled` in the step; `ask` | No goal handles, no callbacks |
 | parameter | declared parameter (`param`, `param_with` and `ParamOptions`) | Type and limits are checked before a value reaches the component; no callback |
 | `tf2` buffer and listener | `component.tf()`, `tf.at(...)` | A lookup never waits; "now" is a little ahead, said as a guess |

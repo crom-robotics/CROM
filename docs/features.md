@@ -458,7 +458,7 @@ nothing else: not on the load of the machine, nor on which process woke up first
 `crom bag play --lockstep` plays a recording that way, as fast as the components can
 follow or as slowly as they need, and every replay is the same replay. A component that
 does not answer is named, and time does not go on without it. (Who takes part: the
-components that hand their loop to CROM, on their own or several in a `Sequence`, which
+components that hand their loop to CROM, on their own or several in a chain, which
 takes one turn for all of them. A program with a loop of its own still goes by itself.)
 
 ## Recording and playing back
@@ -673,20 +673,33 @@ example is a teleop whose operator lets go, and a driver that stops.
 
 ## More than one component in a process
 
-Several components can share a process and run one after the other, in an order the
-program gives, in every cycle (`Sequence`, in Rust, C++ and Python). A component takes the
-picture of its inputs right before its own step, so data crosses the whole sequence in one
-cycle, and the order of execution never depends on which thread wakes up first. Each
-component keeps its own contracts, counters and traces. A component of a sequence can go at
-a rate of its own (thirty times per second in a sequence at fifty), kept without drift and
-shown as such, and can have code for the transitions of its life cycle.
+One execution model runs everything (D-161). A **component** has names, ports, parameters
+and one life cycle, and runs nothing by itself. An **activity** is a step and when it runs,
+its schedule: by the clock, on new data of its inputs, on a request to a server it owns, on
+a trigger another activity raises, or a mix of them. Each activity runs in a thread CROM
+makes and follows the life cycle of its component. `run` runs every activity of the
+components it is given, until Ctrl-C or until one of them ends, while the calling thread
+drives the life cycles; one activity may ask to run in that thread instead (a graphics
+toolkit). A component that only wants one step at a rate still has `run` with a schedule,
+like a ROS 2 timer. In Rust, C++, Python, Ada and C; not yet in TypeScript.
 
-A component of a sequence can also run because another one asks, besides its rate: a
-*trigger* of the sequence, which a stage raises in its step (a new reading arrived) and
+Several components can share a process and run one after the other, in an order the
+program gives, in every cycle: a **chain**, an activity with steps of several components in
+one thread. A component takes the picture of its inputs right before its own step, so data
+crosses the whole chain in one cycle, and the order of execution never depends on which
+thread wakes up first. Each component keeps its own contracts, counters and traces. A
+component of a chain can go at a rate of its own (thirty times per second in a chain at
+fifty), kept without drift and shown as such, and can have code for the transitions of its
+life cycle.
+
+Activities of one component can wake one another: a *trigger* of the component, raised in
+the step of one, wakes those that run on it at once, whatever thread they are in. A
+component of a chain can also run because another one asks, besides its rate: a
+*trigger* of the chain, which a stage raises in its step (a new reading arrived) and
 which makes the stages after it that listen to it run in that same cycle, in their order.
 Nothing else raises it: a stage that merely runs or publishes triggers nobody. A stage
 says how often at most it runs for triggers; one that comes too soon waits for the first
-cycle that is not, so a fast sensor never drags the whole sequence to its rate. A cycle
+cycle that is not, so a fast sensor never drags the whole chain to its rate. A cycle
 run for a trigger puts the next one by the clock a whole period away. What cannot work is
 said before anything runs (a stage that listens to what nobody before it raises, a trigger
 nobody raises), and `crom trace` marks each cycle run for a trigger (`triggered`) and each
@@ -713,17 +726,17 @@ What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Py
 A step knows how its cycles went so far: how many ended late and how many never started. A
 program lowers its own load before the schedule has to stop it.
 
-A component can have a fast loop and a slow one: other cycles besides its main ones, each
-with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
-follow the one life cycle of the component.
+A component can have a fast part and a slow one: several activities, or a step in a chain
+in cycles besides its main ones, each with a name, its rate, its thread and its line in
+`crom ps` (`/controller:fast`). They follow the one life cycle of the component.
 
 Activities share what they decide without locks: `Shared` for the latest value of
 something, `Mailbox` for notices. In C++ and Python they hold values of any type, as they
 are, with nothing encoded and no size to declare: the core says which value is the latest
 and which ones are being looked at, and a reader looks at its value in place. State too large to copy in every cycle, that one activity
 changes in parts and another looks at (a costmap, a particle filter), is `Guarded`: reached
-only inside `with`, which holds it, by the activities declared when it is made, never one
-inside another (so two of them never lock each other). Its lock inherits priority: an
+only inside `with`, which holds it, by the activities of its component and the chains with
+a step of it, or by those named when it is made, never one inside another (so two of them never lock each other). Its lock inherits priority: an
 activity that waits for it raises the holder to its own priority until it lets go, so a
 real-time step waits for the section of the other, never for whatever else runs. Free, it
 costs one atomic operation and no system call. `crom ps` shows, for each activity, how often
@@ -741,7 +754,7 @@ the schedule may make it fault or stop the run (`on_alloc`).
 
 Every step is traced without asking, in a ring of shared memory that costs the component
 a few words per step and no system call; a step can mark stretches of its own with a name.
-A loop of a run is traced as a whole besides its stages (`/system:loop.rt`): how long each
+A chain of a run is traced as a whole besides its stages (`/system:loop.rt`): how long each
 of its cycles takes from the first stage to the last, and how late it starts.
 `crom trace` turns that into figures, a picture along time and histograms, and records it
 in the format of YAETS or for Perfetto.
@@ -798,7 +811,7 @@ crom__describe:
 
 (`program:` under `crom__describe` names the executable, `python3.12` for Python.)
 
-An activity, or a stage of a loop, says under its cycle what is its own and where it
+An activity, or a stage of a chain, says under its cycle what is its own and where it
 runs: `owns: ["output /wheels/command", "shared reader speed"]` and `loop: "rt"`. `crom
 check` judges the freshness of an input by the cycle that owns the output it reads, not by
 the fastest of its component.

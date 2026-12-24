@@ -811,7 +811,8 @@ trace.txt` reads it back, as it reads the traces YAETS writes. The second one op
 
 `pipeline` has three components in one process: a sensor that publishes a reading, a
 filter that passes it on and a controller that works on it, ten times per second. They run
-one after the other, in the order the program gives:
+one after the other, in the order the program gives, as the steps of one **chain** (an
+activity with steps of several components, in one thread):
 
 ```bash
 ros2 run crom_examples pipeline
@@ -850,8 +851,8 @@ cycles it runs.
 
 ### Each one at its rate, and a component with two
 
-A component of a sequence does not have to run in every cycle, and a component can have a
-fast loop and a slow one. `two_rates` has a controller that plans five times per second and
+A component of a chain does not have to run in every cycle, and a component can have a
+fast part and a slow one. `two_rates` has a controller that plans five times per second and
 commands fifty times per second, on what a sensor reads a hundred times per second:
 
 ```bash
@@ -862,11 +863,11 @@ Plan 11: 100 commands on 200 readings so far
 Plan 12: 110 commands on 220 readings so far
 ```
 
-Nobody writes a thread: the fast part is a **loop** (a sequence in a thread CROM makes)
-with the sensor and, every other cycle, the cycles `fast` of the controller; the slow part
-is an **activity** of the controller, `plan`. `crom::run` starts both, and when one ends
-the other ends with it. Each line of `crom ps` has its own rate, its own counters, and the
-loop it runs in:
+Nobody writes a thread: the fast part is a **chain** (steps of several components, in
+order, in a thread CROM makes) with the sensor and, every other cycle, the cycles `fast` of
+the controller; the slow part is an **activity** of the controller, `plan`.
+`crom::run(controller, fast)` starts both, and when one ends the other ends with it. Each
+line of `crom ps` has its own rate, its own counters, and the chain it runs in (`loop`):
 
 ```
 COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
@@ -877,8 +878,8 @@ COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
 ```
 
 A rate of its own is kept without drift whatever the two rates are: thirty times per
-second in a loop at fifty is thirty times per second. The controller is still one
-component, with one life cycle, driven by `crom::run`: deactivate it and both the loop and
+second in a chain at fifty is thirty times per second. The controller is still one
+component, with one life cycle, driven by `crom::run`: deactivate it and both the chain and
 the activity stop, with no step in progress while it happens.
 `two_rates_cpp` and `two_rates_py` are the same program.
 

@@ -279,7 +279,7 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   looks at the topic.) A set holds at most 32 inputs, which must outlive it.
 - **Freshness as a contract.** An input with `Set_Max_Age` must have a value that recent,
   or the step does not run in that cycle: the cycle is *held* and counted.
-- **A fixed schedule.** `Crom.Hz (Rate)`, or a `Crom.Schedule` aggregate with `Period`,
+- **A fixed schedule.** `Crom.Hz (Rate)`, `Crom.Every (Period)`, or a `Crom.Schedule` aggregate with `Period`,
   `Deadline`, `Max_Cycles` and `Handle_Signals`. The first cycle starts at once and the
   next ones at fixed instants, without drift. Cycles that a long step ran over are
   skipped, not replayed.
@@ -338,26 +338,24 @@ saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`.
 errors).
 
 An Ada component has the same life cycle as the others, and `crom lifecycle` drives it from
-outside. Its code for the transitions goes to `Crom.Activities.Run` (`On_Transition`), to a
-component of a sequence (`Add ... On_Transition`) or to the followers of a group
-(`Follow_With`); several components in a fixed order in one process are a
-`Crom.Activities.Sequence`, run alone with `Sequence.Run` (`pipeline_ada`) or next to
-activities (`two_rates_ada`), below.
-
-Without a component: `Create (A, Name, S, Ports, Handler)` (no `Node`) makes an activity of
-the component of the process, the `Run` that takes no `Node` runs them, and `Crom.Now` is the
-clock of the domain. That component is one per process, called as the program; CROM sees
-it, ROS 2 does not.
+outside. Its code for the transitions goes to `Crom.Set_On_Transition` (in a run of its
+activities, below), to a component of a chain (`Add ... On_Transition`) or to the followers
+of a group (`Follow_With`).
 
 A step sees what its cycles have counted so far, before the one in progress, in
-`Crom.Deadline_Misses (Cycle)` and `Crom.Skipped (Cycle)` (those of its sequence, for a
+`Crom.Deadline_Misses (Cycle)` and `Crom.Skipped (Cycle)` (those of its chain, for a
 component of one).
 
 `Crom.Time_Reset (Cycle)` is true in the first step after the time of the domain started
 again (another source, or a jump back: a simulator that restarts, a recording played from
 its start): what the step keeps with stamps of the time before is of another time.
 
-## Activities and sequences: tasks CROM makes
+## Activities: tasks CROM makes
+
+A component can run more than one step, each at its own pace, in tasks CROM makes. Each one
+is an **activity**: a step (a `Step_Handler`), its ports and when it runs, its `Schedule`.
+The component keeps every activity made for it, and `Crom.Activities.Run (Node, Reports)`
+runs them all (D-161):
 
 ```ada
 with Crom.Activities;
@@ -366,31 +364,105 @@ type Follow is new Crom.Activities.Step_Handler with null record;
 overriding procedure On_Step (H : in out Follow; C : in out Crom.Cycle);
 
 Follower : aliased Follow;
-Control  : aliased Crom.Activities.Activity;
-Fast     : aliased Crom.Activities.Sequence;
+Planner  : aliased Plan_Step;
+Control  : Crom.Activities.Activity;
+Plan     : Crom.Activities.Activity;
 Ports    : Crom.Activities.Port_Set;
-Reports  : Crom.Activities.Report_List (1 .. 3);
+None     : Crom.Activities.Port_Set;
+Reports  : Crom.Activities.Report_List (1 .. 2);
 ...
-Crom.Activities.Own (Ports, Pose);       --  inputs, outputs, ends of shared values and mailboxes
+Crom.Activities.Own (Ports, Pose);       --  inputs, outputs, servers, ends of shared values and mailboxes
 Crom.Activities.Own (Ports, Motors);
 Control.Create (Base, "control", Crom.Hz (500.0), Ports, Follower'Access);
-Fast.Create ("fast", Crom.Hz (200.0));   --  a sequence (a loop: `loop` is a word of Ada)
-Fast.Add (Localizer, Odom_Ports, Predictor'Access, Period => 0.01);
-Crom.Activities.Run (Base, (1 => Control'Unchecked_Access), (1 => Fast'Unchecked_Access), Reports);
+Plan.Create (Base, "plan", Crom.Hz (10.0), None, Planner'Access);
+Crom.Activities.Run (Base, Reports);
 ```
 
-An activity is one way a component runs: its schedule, its ports and its step (a
-`Step_Handler`), in a task CROM makes; a `Sequence` runs several components one after the
-other in every cycle, the same way. The ports given become its own: while it runs, its
-outputs are written from its steps only (`Crom.Activity_Error` otherwise). `Run` runs them
-until one ends (the others with `By_Together`), while the calling task drives the life cycle
-(`On_Transition`, if given) with no step in progress. An exception of a step ends the run and
-is raised by `Run` once everything stopped. `Report_Count` says how many reports a run gives:
-one per activity, then for each sequence its whole and one per component. The handlers, the
-ports and the activities and sequences must outlive the run. `Sequence.Run` runs one alone,
-in the calling task. `activities.adb` in `crom_examples` is a complete program.
+Nobody writes a task, a lock or a barrier. The ports given become the activity's own: while
+it runs, its outputs are written from its step only (`Crom.Activity_Error` otherwise), and
+its inputs show during each step what their topics held when its cycle began. `Run` runs
+them until one ends (the others with `By_Together`); an exception of a step ends the run and
+is raised by `Run` once everything stopped. `Reports` gets one report per activity, in the
+order they were made, then for each chain its whole and one per step, as many as fit. A
+component with no activity lives until the run is stopped, answering its services. The
+handlers, the ports and the activities and chains must outlive the run.
+`activities.adb` in `crom_examples` is a complete program.
 
-### A component of a sequence that also runs when another one asks: triggers
+The task that calls `Run` drives the life cycle of the component, with no step of it in
+progress. Before the run, `Crom.Start_In (Base, Crom.Unconfigured)` says the state it starts
+in (active by default) and `Crom.Set_On_Transition (Base, Handler'Access)` its code for the
+transitions (a `Crom.Transition_Handler`: `False` refuses, an exception fails and ends the
+run). Several components run in one task with `Run (Nodes, Chains, Reports)`; a list
+written in place is qualified:
+
+```ada
+Crom.Activities.Run
+  (Crom.Activities.Component_List'(Camera'Unchecked_Access, Detector'Unchecked_Access),
+   Crom.Activities.No_Sequences, Reports);
+```
+
+Each one keeps its own life cycle, or they share one with `Follow` (the leader must be in the
+run too).
+
+**Waking on data, on requests and on triggers.** An activity runs by its clock, and can also
+run as soon as something happens; its task sleeps until then. `Crom.On_New_Data`,
+`Crom.On_Request` and `Crom.On_Trigger` are schedules without a clock; the fields
+`On_New_Data`, `On_Request` and `Without_Clock` of a schedule say the same next to a clock,
+and `At_Most` is the least time between two runs for them:
+
+```ada
+Crom.Activities.Own (Inputs, Node.Chatter);
+Node.Listen.Create (Node, "listen", Crom.On_New_Data, Inputs, Node.Listening'Access);
+Crom.Activities.Own (Servers, Node.Service);
+Node.Answer.Create (Node, "answer", Crom.On_Request, Servers, Node.Answering'Access);
+```
+
+A trigger of a component wakes one activity when another raises it, in any task:
+
+```ada
+Node.Path_Ready.Create (Node, "path_ready");      --  a Crom.Activities.Trigger of the component
+Node.Plan.Create
+  (Node, "plan", Crom.Hz (10.0), None, Node.Planning'Access, Raises => (1 => Node.Path_Ready'Unchecked_Access));
+Node.Follow.Create
+  (Node, "follow", Crom.On_Trigger, None, Node.Following'Access, On => (1 => Node.Path_Ready'Unchecked_Access));
+...   --  in the step of plan:
+H.Node.Path_Ready.Raise_It;
+```
+
+Only a step made with the trigger in `Raises` raises it (`Crom.Argument_Error` anywhere
+else); `Run` refuses a trigger that nobody raises or nobody runs on. A component of a chain
+can raise a trigger of its component too (`Add ... Raises`), and an activity run on it.
+`listener_class_trigger_ada`, `add_two_ints_server_class_ada` and `trigger_between_ada` in
+`crom_examples` are complete programs.
+
+**In the calling task.** `In_Calling_Thread => True` in the schedule runs the activity in
+the task that calls `Run`, which makes the transitions between its steps: for a step that
+must run there. A run of a single activity runs it there without asking; two that say it
+are refused (`calling_thread_ada`).
+
+**Chains.** A chain runs steps of several components one after the other in every cycle, in
+one task; its type keeps the name `Sequence` (`loop` is a word of Ada):
+
+```ada
+Fast : aliased Crom.Activities.Sequence;
+...
+Fast.Create ("fast", Crom.Hz (200.0));
+Fast.Add (Localizer, Odom_Ports, Predictor'Access, Period => 0.01);
+Crom.Activities.Run (Base, (1 => Fast'Unchecked_Access), Reports);
+```
+
+`Fast.Run (Whole, Stages)` runs one alone, in the calling task. The run drives the main
+cycles of the components it is given, so a step of one of them in a chain runs in cycles
+with a name (`Cycle_Name`; `two_rates_ada`).
+
+**Without a component.** `Create (A, Name, S, Ports, Handler)` (no `Node`) makes an activity
+of the component of the process, `Run (Activity_List'(Control'Unchecked_Access, Ros'Unchecked_Access),
+Reports)` runs them, `Crom.Activities.Set_On_Transition (Handler'Access)` is the code of that
+component for its transitions, `Crom.Activities.Start_In (Crom.Inactive)` (before the run;
+`Finalized` is refused) the state it starts in, and `Crom.Now` is the clock of the domain. That component is
+one per process, called as the program; CROM sees it, ROS 2 does not (`motor_ada`).
+
+### A component of a chain that also runs when another one asks: triggers
 
 ```ada
 Fast.Create ("fast", Crom.Hz (200.0));
@@ -402,7 +474,7 @@ Fast.Add (Localizer, Odom_Ports, Predictor'Access, Period => 0.02,
 News.Raise_It;                            --  `raise` is a word of Ada
 ```
 
-A component of a sequence runs by its rate, or in the cycle in which one before it raises a
+A component of a chain runs by its rate, or in the cycle in which one before it raises a
 trigger it listens to (`On`): in the same cycle, in order, with its next cycle by the clock
 a whole period later. `Raise_It` outside the step of a component added with it in `Raises`
 is `Crom.Argument_Error`. `At_Most` is the least time between two of its cycles: a trigger
@@ -418,11 +490,11 @@ if Scans.Has_New ("/scan") then ...       --  or Has_New (1), Fired
 ```
 
 A stage can also run **as soon as new data comes** (D-156), also between the cycles of its
-sequence, which wakes up for it: a trigger the core raises when a sample arrives on its
+chain, which wakes up for it: a trigger the core raises when a sample arrives on its
 topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
 that listen; the others wait for the clock, whose instants stay where they were. For data,
 `At_Most` bounds the runs for data, besides those of the clock (so it may be more often than
-the sequence); without it, as many runs for data as the sequence has cycles. In the step,
+the chain); without it, as many runs for data as the chain has cycles. In the step,
 `Fired` and `Has_New` say whether, and on which topic, there is data the stage has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
 table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
@@ -454,7 +526,7 @@ raises `Crom.Argument_Error` with it in the message. The work must live until it
 the run ends. A rate that is part of the configuration is a `Rate_Source`, whose `Hertz` is
 asked each time the component becomes active, before its first step: `Hz_From` instead of
 `Period`, and `At_Most_From` (in hertz) instead of `At_Most`. One that cannot be ends the run.
-The rate of a sequence itself does not change while it runs.
+The rate of a chain itself does not change while it runs.
 
 Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`,
 as large as the largest message of the type, or with a capacity in bytes for a type without
@@ -477,7 +549,7 @@ overriding procedure On_State (W : in out Paint; S : in out Costmap);
 ```
 
 `Use_State` calls `On_State` holding the state; what it raises leaves `Use_State` once the
-state is given back. Only the activities and sequences given (created, before they run) use
+state is given back. Only the activities and chains given (created, before they run) use
 it while they run (`Crom.Activity_Error` from anywhere else); before and after, any task. A
 `Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
 other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
@@ -552,7 +624,9 @@ Reply := Adders.Ask (Client, (a => 2, b => 3));   --  Crom.Service_Timeout (5 s)
 
 There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ticket` of a
 request goes with its answer); `Answer_All` answers all, in order; a server with no rate of its own waits for its requests
-with `Wait (Server, 1.0)` (`True` when one is there). `Ready` says whether a
+with `Wait (Server, 1.0)` (`True` when one is there), and an activity that owns the server
+(`Own (Ports, Service)`) with `Crom.On_Request` as its schedule runs as soon as it is asked
+(`add_two_ints_server_class_ada`). `Ready` says whether a
 server is there. `Ask` waits for a server and for the answer, at most `Timeout`
 (`Unanswered_Error` after) and is refused inside a step (`Would_Block_Error`): a step uses
 `Call` and `Answer`. With `crom_ada_add_executable`, give the parts of the service in `TYPES`

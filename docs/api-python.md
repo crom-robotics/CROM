@@ -295,13 +295,13 @@ its leader ends with it). The run ends with `crom.Stop.FINALIZED` when the compo
 
 A component with `on_transition`, or with a `start` other than `'active'`, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
-`lifecycle_services=True` or `False` says it outright, either way.
+`lifecycle_services=True` or `False` says it outright, either way. A component run with
+`crom.run` says the same with `component.start_in(state)` and its `on_transition` (below).
 
 ### A component written as a class
 
 A subclass of `crom.Component` defines `step(self, cycle)` and, if it wants,
-`on_transition(self, name)` (D-157); `run`, `Loop.add` and `Sequence.add` take it without a
-step, and `crom.run(loop)` runs loops of the process:
+`on_transition(self, name)` (D-157); `run` and `Chain.add` take it without a step:
 
 ```python
 class Motor(crom.Component):
@@ -320,8 +320,7 @@ Motor().run(hz=10)
 
 A class always takes part in its transitions, and offers the services of a ROS 2 managed
 node only with `lifecycle_services=True` or a `start` other than `'active'`, as in C++. One
-without `step` is told so. The steps of activities can be methods:
-`self.activity('count', self.count, hz=10)`. `inheritance_py`, `inheritance_lifecycle_py` and
+without `step` is told so. `inheritance_py`, `inheritance_lifecycle_py` and
 `inheritance_activities_py` in `crom_examples` are complete programs.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
@@ -344,75 +343,195 @@ hand, with no cycle of the group running: `system.transition('configure', on_tra
 for programs without cycles and for tests. A run goes on from where the component is.
 `group_py` in `crom_examples` is a complete program.
 
-### Several components in a fixed order: `crom.Sequence`
+### Activities and `crom.run`
+
+A component can run more than one step, each at its own pace, in threads CROM makes. Each
+one is an **activity**: a step and when it runs. `crom.run` runs every activity of the
+components it is given (D-161):
 
 ```python
-sequence = crom.Sequence()
-sequence.add(sensor, read)
-sequence.add(filter_, pass_on, inputs=[raw_in])
-sequence.add(controller, decide, inputs=[filtered_in])
-whole, stages = sequence.run(hz=20.0)
+class MyNode(crom.Component):
+    def __init__(self):
+        super().__init__('my_node')
+        self.activity('count', self.count, hz=10.0)
+        self.activity('report', self.report, period=1.0)
+
+    def count(self, cycle):
+        ...
+
+    def report(self, cycle):
+        ...
+
+reports = crom.run(MyNode())   # two threads, one life cycle; Ctrl-C stops them in order
 ```
 
-Every cycle runs the step of each component in the order they were added. A component
-takes the picture of its inputs right before its own step: it works on what the components
-before it published in this same cycle. Each one keeps its freshness contracts (its step is
-held if they do not hold; the others still run), its counters (`stages`, in order) and its
-line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
-the same ways. `pipeline.py` in `crom_examples` is a complete program.
+The component keeps every activity it makes: keeping what `activity` returns is optional.
+The step is any callable that takes the cycle; a component that is not a class makes them
+the same way: `robot.activity('drive', drive, hz=20.0, inputs=[scan])`. Nobody writes a
+thread, a lock or a barrier.
 
-`add` says more about a component with keywords:
+The ports of an activity are known before it runs. `inputs=[...]` are those whose picture
+each cycle takes when it begins (topics, `Shared` readers, `Mailbox` receivers), and
+`outputs=[...]` those its step writes (outputs, `Shared` writers, `Mailbox` senders); both
+become the activity's own. While it runs, its outputs are written from its step only
+(`crom.Status.ACTIVITY` otherwise), and its inputs show, during each step, what their topics
+held when its cycle began.
+
+`crom.run(*things)` takes components, activities of the process and chains. It runs them
+until one ends (`cycle.stop()`, an exception, the component shut down, Ctrl-C): the others
+end with it (`crom.Stop.TOGETHER`), and an exception of a step leaves `crom.run` as it was
+raised, once everything stopped. A component with no activity stays alive until the run is
+ended: in the graph, answering its services. `reports.activities` has one report per
+activity (those the components kept first, in the order they were made), and
+`reports.chains` one `(whole, stages)` per chain. `activities.py` in `crom_examples` is a
+complete program.
+
+The thread that calls `crom.run` drives the life cycle of each component and applies its
+parameters, with no step in progress. A component says the state it starts in and its code
+for the transitions before the run:
 
 ```python
-sequence.add(controller, command, inputs=[scan], hz=30.0)             # its own rate
-sequence.add(planner, plan, inputs=[map_], period=0.5, deadline=0.2)
-sequence.add(driver, work, on_transition=ready, start='inactive')
+camera.start_in('unconfigured')                # 'active' by default
+camera.on_transition = lambda name: name != 'configure' or open_the_device()
+crom.run(camera, detector, tracker)            # several components, each with its life cycle
 ```
 
-A component with a rate of its own (`hz` or `period`) runs in the first cycle of the
-sequence at or after each of its own instants, without drift, instead of in every one:
-thirty times per second in a sequence at fifty is thirty times per second. It cannot be more
-often than the sequence. `deadline` is how long after the start of the cycle of the sequence
-it may end (by default, the deadline of the sequence). With `on_transition`, in a cycle of
-the sequence a component is first taken through the transitions asked of it, and then its
-step runs, if it is active.
+A class defines `on_transition(self, name)` instead. `False` refuses a transition; an
+exception fails it and leaves the run. Several components run in one `crom.run`, each with
+its own life cycle, or one for all of them with `follow` (the leader must be in the run
+too). An activity given to the run must be of one of its components.
 
-### A fast loop and a slow one in one component
+Without a component, for a program of ROS 2 (`rclpy`) that only wants schedules and
+deadlines for some of its code: `crom.activity('control', step, period=0.002)` makes an
+activity of the component of the process (it takes the keywords of `Component.activity`),
+`crom.run(control, plan)` runs them, `crom.set_on_transition(code)` (also a decorator) is
+the code of that component for its transitions, `crom.start_in('inactive')` (before the
+run; `'finalized'` is refused) the state it starts in, and `crom.now()` is the clock of the
+domain. A run takes either components or activities of the process: mixing them is
+`crom.Status.ARGUMENT`. That component is one per process, called as the script (`/motor_bridge` for
+`motor_bridge.py`); CROM sees it, ROS 2 does not. `motor.py` and `ros2_with_crom.py` in
+`crom_examples` are complete programs.
+
+### Waking on data, on requests and on triggers
+
+An activity runs by its clock (`hz` or `period`), and can also run as soon as something
+happens. Its thread sleeps until then:
 
 ```python
-threading.Thread(target=lambda: component.run(balance, hz=500.0, inputs=[imu], cycle='fast')).start()
-component.run(plan, hz=10.0, inputs=[map_])
-# Or as a stage of another sequence:
-fast_sequence.add(controller, command, inputs=[scan], cycle='fast', hz=50.0)
+self.activity('listen', self.listen, on_new_data=[self.chatter])          # no clock
+self.activity('control', self.control, hz=10.0, on_new_data=[self.scan], at_most=100.0)
+self.activity('answer', self.answer, on_request=[self.service])           # no clock
 ```
 
-A component can have other cycles besides its main ones, each with a name, its rate and its
-thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
-its main cycles take it through it, and the others follow (their step runs while the
-component is active, and they take neither `start` nor `on_transition`). The parameters are
-served by the main cycles. `component.tf('fast')` is the picture of the frames those cycles
-keep. `two_rates.py` in `crom_examples` is a complete program.
-
-### A stage that also runs when another one asks: triggers
+- **On new data** of the inputs in `on_new_data` (D-156); they become the activity's own.
+- **On a request** to a server in `on_request` (a service or an action server).
+- **On a trigger** another activity raises, in any thread: a trigger of the component.
 
 ```python
-news = fast.trigger('news')                      # of a crom.Loop or a crom.Sequence
+class Planner(crom.Component):
+    def __init__(self):
+        super().__init__('planner')
+        self.path_ready = self.trigger('path_ready')
+        self.activity('plan', self.plan, hz=2.0, raises=[self.path_ready])
+        self.activity('follow', self.follow, on=[self.path_ready])
+
+    def plan(self, cycle):
+        if new_path():
+            self.path_ready.raise_()
+
+    def follow(self, cycle):
+        ...
+```
+
+With no `hz` or `period`, an activity runs only for what wakes it; with one, also by its
+clock, whose instants stay where they were. Only a step that names a trigger in `raises`
+raises it (`crom.Status.ARGUMENT` anywhere else); the run refuses a trigger that nobody
+raises or nobody runs on. A step of a chain can raise a trigger of its component too
+(`raises=[...]` of `Chain.add`), and an activity run on it. `at_most` (hertz) is the most
+runs per second for what wakes it, besides those of the clock: what comes sooner waits, and
+several that wait are one run. `listener_class_trigger_py`, `add_two_ints_server_class_py`
+and `trigger_between_py` in `crom_examples` are complete programs.
+
+### In the calling thread
+
+A step that must run in the main thread (a graphics toolkit) says so:
+
+```python
+self.activity('draw', self.draw, hz=30.0, in_calling_thread=True)
+self.activity('record', self.record, hz=5.0)        # a thread of CROM
+```
+
+The thread that calls `crom.run` then runs its steps, and makes the transitions between
+them. A run of a single activity runs it there without asking. At most one activity or chain
+of a run says it: two are refused before anything runs. `calling_thread_py` in
+`crom_examples` is a complete program.
+
+### Chains: steps of several components in one thread
+
+```python
+chain = crom.Chain('pipeline', hz=20.0)
+chain.add(sensor, read)
+chain.add(filter_, pass_on, inputs=[raw_in])
+chain.add(controller, decide, inputs=[filtered_in])
+whole, stages = chain.run_alone()                   # or crom.run(system, chain)
+```
+
+A chain is an activity with steps of several components, run in the order they were added,
+in one thread. A component takes the picture of its inputs right before its own step: it
+works on what the components before it published in this same cycle. Each one keeps its
+freshness contracts (its step is held if they do not hold; the others still run), its
+counters (`stages`, in order) and its line in `crom ps` and `crom trace`. `crom.Chain` takes
+`hz` or `period`, `deadline`, `max_cycles` and `in_calling_thread`; `add` returns the chain,
+so calls can follow one another. What a chain is given becomes its own. `run_alone()` runs it
+in the calling thread, with nothing else; in `crom.run` it runs in a thread of its own next
+to the activities, with the same life cycles and the same end. `pipeline.py` (a chain run
+alone), `two_rates.py` and `reconfigure.py` in `crom_examples` are complete programs.
+
+`add` says more about a step with keywords:
+
+```python
+chain.add(controller, command, inputs=[scan], hz=30.0)             # its own rate
+chain.add(planner, plan, inputs=[map_], period=0.5, deadline=0.2)
+chain.add(controller, command, inputs=[scan], cycle='fast', hz=50.0)
+chain.add(driver, work, on_transition=ready, start='inactive')
+```
+
+A component with a rate of its own (`hz` or `period`) runs in the first cycle of the chain
+at or after each of its own instants, without drift, instead of in every one: thirty times
+per second in a chain at fifty is thirty times per second. It cannot be more often than the
+chain. `deadline` is how long after the start of the cycle of the chain it may end (by
+default, the deadline of the chain). With `on_transition`, in a cycle of the chain a
+component is first taken through the transitions asked of it, and then its step runs, if it
+is active.
+
+`cycle` runs the step in cycles of the component besides its main ones, each with a name,
+its rate and its thread: `/component:name` in `crom ps` and `crom trace`. So a component has
+a fast part in a chain and a slow one in an activity. The run drives the main cycles of the
+components it is given, so a step of one of them runs in cycles with a name. The component
+has one life cycle: its main cycles take it through it, and the others follow. The
+parameters are served by the main cycles. `component.tf('fast')` is the picture of the
+frames those cycles keep.
+
+A step also runs when a step before it asks, with a trigger of the chain:
+
+```python
+news = fast.trigger('news')
 
 def read(cycle):
     if scan.updated():
-        news.raise_()                            # only in the step of a stage that declared it
+        news.raise_()                            # only in the step that declared it
 
 fast.add(sensors, read, [scan], raises=[news])
 fast.add(localizer, predict, hz=50.0, on=[news], at_most=100.0)
 ```
 
-A stage runs by its rate, or in the cycle in which a stage before it raises a trigger it
+A step runs by its rate, or in the cycle in which a step before it raises a trigger it
 listens to (`on`): in the same cycle, in order, with its next cycle by the clock a whole
-period later. Nothing else raises a trigger, and `raise_()` outside the step of a stage that
-declared it (`raises`) is `crom.Status.ARGUMENT`. `at_most` (hertz) is the most often the
-stage runs: a trigger that comes sooner waits for the first cycle that is not. What cannot
-work is refused when the stage is added or when the loop runs. In `crom trace`, a cycle run
-for a trigger is marked `triggered` and a trigger that waited `deferred`.
+period later. Nothing else raises a trigger, and `raise_()` outside the step that declared
+it (`raises`) is `crom.Status.ARGUMENT`. `at_most` (hertz) is the most often the step runs:
+a trigger that comes sooner waits for the first cycle that is not. What cannot work is
+refused when the step is added or when the chain runs. In `crom trace`, a cycle run for a
+trigger is marked `triggered` and a trigger that waited `deferred`.
 
 ```python
 scans = fast.trigger_on('scans', ['/scan', '/imu'])  # a crom.DataTrigger, raised by the core
@@ -425,16 +544,18 @@ fast.add(perception, perceive, [scan], on=[scans], at_most=50.0)
 fast.add(sensors, read, [scan, imu], on_new_data=True)   # on its own inputs
 ```
 
-A stage can also run **as soon as new data comes** (D-156), also between the cycles of its
-sequence, which wakes up for it: a trigger the core raises when a sample arrives on its
-topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
+A step can also run **as soon as new data comes** (D-156), also between the cycles of its
+chain, which wakes up for it: a trigger the core raises when a sample arrives on its
+topics, or the data of the step's own inputs. A cycle woken by data runs only the steps
 that listen; the others wait for the clock, whose instants stay where they were. For data,
 `at_most` bounds the runs for data, besides those of the clock (so it may be more often than
-the sequence); without it, as many runs for data as the sequence has cycles. In the step,
-`fired` and `has_new` say whether, and on which topic, there is data the stage has not had
+the chain); without it, as many runs for data as the chain has cycles. In the step,
+`fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
 table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
 `crom_examples` is a complete program.
+
+### Configuring again without ending the run
 
 A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work
 to be done a moment later by the thread that drives the life cycle, with no step in progress
@@ -442,9 +563,10 @@ in any cycle of the component or of its group, and never waits: it can be asked 
 Inside, the transitions of the group are made by hand and parameters set; what is asked from
 outside meanwhile (`crom lifecycle set`) waits for it, and nothing is lost. An error of the
 work ends the run. A rate that is part of the configuration is given as a function:
-`hz=f` and `at_most=f` are asked each time the component becomes active, before its first
-step, and one that cannot be ends the run. The rate of a loop itself does not change while it
-runs. A step sees what its loop has counted so far in `cycle.deadline_misses` and `cycle.skipped`.
+`hz=f` and `at_most=f` of a step of a chain are asked each time the component becomes active,
+before its first step, and one that cannot be ends the run. The rate of a chain itself does
+not change while it runs. A step sees what its chain has counted so far in
+`cycle.deadline_misses` and `cycle.skipped`.
 
 ```python
 rt.add(planner, plan, hz=planner_rate.get)
@@ -457,35 +579,9 @@ def configure_again():
 robot.when_quiet(configure_again)
 ```
 
-### Activities and loops: threads CROM makes
+`reconfigure.py` in `crom_examples` is a complete program.
 
-```python
-control = base.activity('control', follow, period=0.002, inputs=[pose, motors])
-plan = base.activity('plan', replan, hz=10.0, inputs=[goal, path])
-fast = crom.Loop('fast', hz=200.0).add(localizer, predict, [odom]).add(controller, command, [pose], hz=100.0)
-reports = crom.run(base, [control, plan], [fast])     # start=..., on_transition=...
-```
-
-An activity is one way a component runs: its schedule, its ports (`inputs`) and its step, in
-a thread CROM makes; a `crom.Loop` is a `Sequence` with a name and its schedule, run the same
-way. The ports given become the activity's or the loop's own: while it runs, its outputs are
-written from its steps only (`crom.Status.ACTIVITY` otherwise), and its inputs show, during
-each step, what their topics held when its cycle began. `crom.run` runs them until one ends:
-the others end with it (`crom.Stop.TOGETHER`). The thread that calls it looks after the life
-cycle and the parameters, with no step in progress. An exception of a step ends the run and
-leaves `crom.run` as it was raised, once everything stopped. `reports.activities` has one
-report per activity, and `reports.loops` one `(whole, stages)` per loop. `activities.py` in
-`crom_examples` is a complete program. `Sequence.run` goes through the same engine, and its
-stages accept the same ports.
-
-Without a component, for a program of ROS 2 (`rclpy`) that only wants schedules and
-deadlines for some of its code: `crom.activity('control', step, period=0.002)` makes an
-activity of the component of the process, `crom.run([control, plan])` runs them, and
-`crom.now()` is the clock of the domain. That component is one per process, called as the
-script (`/motor_bridge` for `motor_bridge.py`); CROM sees it, ROS 2 does not. Mixing
-activities of the process and of a component in one run is refused.
-
-Between activities, without locks:
+### Between activities, without locks
 
 ```python
 speed = crom.Shared('speed')                            # the latest value, of anything
@@ -707,7 +803,9 @@ asked to nobody, and a server does not do what was asked before it started. Ever
 gets only its own answers. `Options.capacity` is the largest request and the largest
 response. A server with no rate of its own waits for its requests:
 `while crom.ok(): if service.wait(1.0): service.serve(add)` (refused inside a step, which
-looks with `serve`). `add_two_ints_server.py` and `add_two_ints_client.py` in `crom_examples` are
+looks with `serve`). An activity that only serves wakes when it is asked:
+`self.activity('answer', self.answer, on_request=[self.service])`.
+`add_two_ints_server.py`, `add_two_ints_server_class.py` and `add_two_ints_client.py` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom.remote`

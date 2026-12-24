@@ -329,7 +329,8 @@ const auto report = component.run(
   (`drain` still looks at the topic.)
 - **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
   or the step does not run in that cycle: the cycle is *held* and counted.
-- **A fixed schedule.** `Schedule::hz(f)` or `Schedule::every(period)`. The first cycle
+- **A fixed schedule.** `Schedule::hz(f)` or `Schedule::every(period)` (`crom::hz(f)` and
+  `crom::every(period)` say the same, shortly). The first cycle
   starts at once and the next ones at fixed instants, without drift. Cycles that a long
   step ran over are skipped, not replayed, and the schedule keeps its phase.
 - **Monitors.** `.deadline(d)` says how long a cycle may take (by default, the period). The
@@ -423,12 +424,14 @@ down. `heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
-`Schedule::lifecycle_services(bool)` says it outright, either way.
+`Schedule::lifecycle_services(bool)` says it outright, either way. A component run with
+`crom::run` says the same with `component.start_in(state)` and
+`component.set_on_transition(code)`, or overrides `on_transition()` (below).
 
 ### A component written as a class
 
 A class derived from `crom::Component` overrides `step()` and, if it wants, `on_transition()`
-(D-157). `run`, `Loop::add` and `Sequence::add` take it without a closure:
+(D-157). `run` takes it without a closure, and so does `add` of a chain:
 
 ```cpp
 class Motor : public crom::Component
@@ -440,24 +443,40 @@ public:
 };
 
 Motor motor;
-motor.run(crom::Schedule::hz(10.0));          // or run(schedule, crom::Inputs(...))
-
-crom::Loop main_loop("main_loop", crom::Schedule::hz(500.0));
-main_loop.add(motor).hz(100.0);               // add(motor, crom::Inputs(...)) with ports
-crom::run(main_loop);                         // loops of the process, no component needed
+motor.run(crom::hz(10.0));                    // or run(schedule, crom::Inputs(...))
 ```
 
-`add()` does not compile a class without `step()`; `run()` of one throws `component 'x' has
-no step`. A class always takes part in its transitions, and offers the services of a ROS 2
-managed node only when its schedule says so (`lifecycle_services(true)`) or it does not start
-active; in a loop or sequence, when it overrides `on_transition()`. The step of an activity
-can be a method: `count_.step(this, &MyNode::count)`. So can the step of a stage, which
-suits a component with several steps in several loops: `rt.add(controller,
-&Controller::cycle_rt)`, `main.add(node, crom::Inputs(abort), &Node::follow_goals)`, or a
-method of another object for that component, `rt.add(sensors, *this, &System::sense_rt)`
-(the stage is still the component's). `std::cout << report` prints a report
-in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and `inheritance_activities_cpp`
-in `crom_examples` are complete programs.
+`run()` of a class without `step()` throws `component 'x' has no step`, and `add()` of one
+does not compile. A class always takes part in its transitions, and offers the services of a
+ROS 2 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not
+start active; in a chain, when it overrides `on_transition()`. `std::cout << report` prints a
+report in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and
+`inheritance_activities_cpp` in `crom_examples` are complete programs.
+
+**Ports declared empty** (D-160). An input, an output and the other handles of a component
+(`In`, `Out`, `Param`, `Server`, `Client`, `ActionServer`, `GoalsServer`, `ActionClient`,
+`Tf`, `TfBroadcaster`...) can be members declared empty and connected later, as
+`rclcpp::Subscription<T>::SharedPtr` is in ROS 2:
+
+```cpp
+class Listener : public crom::Component
+{
+public:
+  Listener() : crom::Component("listener")
+  {
+    chatter_ = connect_in<String>("/chatter");
+  }
+
+private:
+  crom::In<String> chatter_;      // not connected until then
+};
+```
+
+`connected()` (and `explicit operator bool`, as `if (sub_)` in ROS 2) says whether it is
+connected. Using one that is not throws `crom::Error` with `Status::Argument` and says what
+to do (`an input that is not connected: connect it with connect_in() before using it`),
+never undefined behaviour. No `std::optional` is needed. `listener_class_cpp` in
+`crom_examples` is a complete program.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
@@ -482,86 +501,231 @@ once. A transition can also be made by hand, with no cycle of the group running:
 for tests. A run goes on from where the component is. `group_cpp` in `crom_examples` is a
 complete program.
 
-### Several components in a fixed order: `crom::Sequence`
+### Activities and `crom::run`
+
+A component can run more than one step, each at its own pace, in threads CROM makes. Each
+one is an **activity**: a step (a method or a lambda) and when it runs, its `Schedule`.
+`crom::run` runs every activity of the components it is given (D-161):
 
 ```cpp
-crom::Sequence sequence;
-sequence.add(sensor, [&](crom::Cycle & cycle) {raw.set(read(cycle));});
-sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {/* ... */});
-sequence.add(controller, crom::Inputs(filtered_in), [&](crom::Cycle &) {/* ... */});
-const auto report = sequence.run(crom::Schedule::hz(100.0));
+class MyNode : public crom::Component
+{
+public:
+  MyNode() : crom::Component("my_node")
+  {
+    activity("count", crom::hz(10.0), &MyNode::count);
+    activity("report", crom::every(1s), &MyNode::report);
+    activity("inform", crom::every(20s), [this](crom::Cycle &) {inform_now();});
+  }
+
+private:
+  void count(crom::Cycle & cycle);
+  void report(crom::Cycle & cycle);
+};
+
+MyNode node;
+const auto reports = crom::run(node);   // three threads, one life cycle; Ctrl-C stops them in order
 ```
 
-Every cycle runs the step of each component in the order they were added, in one thread.
-A component takes the picture of its inputs right before its own step: it works on what
-the components before it published in this same cycle. Each one keeps its freshness
-contracts (its step is held if they do not hold; the others still run), its counters
-(`report.stages`, in order), and its line in `crom ps` and `crom trace`. The real-time
-scheduling and the end of the run are those of the sequence (`report.whole`), and so are the
-rate and the deadline unless a component says otherwise. The components and their inputs
-must outlive the run. `pipeline.cpp` in `crom_examples` is a complete program.
+The component keeps every activity it makes: keeping the `crom::Activity` that `activity()`
+returns is optional, only to refer to it later. The step is a method of the class
+(`&MyNode::count`), a method of another object (`activity(name, schedule, object,
+&Other::method)`, which must outlive the run), or a lambda with the cycle or without it. A
+component that is not a class makes them the same way:
+`robot.activity("drive", crom::hz(20.0).inputs(scan), [&](crom::Cycle &) {...})`.
+Nobody writes a thread, a lock or a barrier.
 
-What `add` returns says more about a component:
+The ports of an activity are known before it runs. `inputs(...)` names the inputs (and shared
+readers and mailbox receivers) whose picture each cycle takes when it begins, and `outputs(...)` the outputs, shared writers and
+mailbox senders its step writes; both become the activity's own:
 
 ```cpp
-sequence.add(controller, crom::Inputs(scan), command).hz(30.0);          // its own rate
-sequence.add(planner, crom::Inputs(map), plan).every(500ms).deadline(200ms);
-sequence.add(driver, work, [&](crom::Transition transition) {return ready(transition);});
+activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);
 ```
 
-- **A rate of its own.** `.hz(f)` or `.every(period)`: the component runs in the first
-  cycle of the sequence at or after each of its own instants, without drift, instead of in
-  every one. Thirty times per second in a sequence at fifty is thirty times per second.
-  It cannot be more often than the sequence. `crom ps` shows each component at its rate.
-- **Its deadline.** `.deadline(d)` is how long after the start of the cycle of the sequence
-  the component may end; by default, the deadline of the sequence.
-- **Code for its transitions.** A fourth argument to `add`, as in `Component::run`: in a
-  cycle of the sequence a component is first taken through the transitions asked of it,
-  and then its step runs, if it is active. `.start_in(state)` is where it starts.
+While it runs, an output of an activity is written from its step only
+(`crom::Status::Activity` otherwise), and an input shows, during each step, what its topic
+held when its cycle began. A component with a single activity names nothing: every port is
+that activity's. With several, writing an output no activity named is refused, and the error
+says which activity should name it. A real-time activity has its own ports ready before it
+starts.
 
-### A fast loop and a slow one in one component
+`crom::run(things...)` takes components, activities of the process and chains. It runs them
+until one ends (`cycle.stop()`, an exception, the component shut down, Ctrl-C): the others
+end with it (`crom::Stop::Together`), and what a step throws leaves `run` once everything
+stopped. A component with no activity stays alive until the run is ended: in the graph,
+answering its services. `RunReports` has one report per activity (`reports.activities`, those
+the components kept first, in the order they were made) and, per chain, its whole and its
+steps (`reports.chains`); `std::cout << reports` prints them. `activities.cpp` in
+`crom_examples` is a complete program.
 
-A component can have other cycles besides its main ones, each with a name, its rate and
-its thread:
+The thread that calls `crom::run` drives the life cycle of each component and applies its
+parameters, with no step of any activity in progress: an activity that would start a step
+meanwhile holds that cycle, so one in real time never waits. A component says the state it
+starts in and its code for the transitions before the run:
 
 ```cpp
-// On its own:
-std::thread fast([&] {component.run_as("fast", crom::Schedule::hz(500.0), crom::Inputs(imu), balance);});
-component.run(crom::Schedule::hz(10.0), crom::Inputs(map), plan);
-
-// Or as a stage of another sequence:
-fast_sequence.add(controller, crom::Inputs(scan), command).cycle("fast").hz(50.0);
-slow_sequence.add(controller, crom::Inputs(map), plan);
+camera.start_in(crom::State::Unconfigured);     // active by default
+camera.set_on_transition([&](crom::Transition t) {return t != crom::Transition::Configure || open();});
+crom::run(camera, detector, tracker);           // several components, each with its life cycle
 ```
 
-`crom ps` and `crom trace` show them as `/component:name`. The component has one life
-cycle: its main cycles take it through it, and the others follow (their step runs while the
-component is active). The parameters are served by the main cycles, between their steps; a
-step of the others that needs one value from start to end reads it once.
-`component.tf("fast")` is the picture of the frames those cycles keep. A component has one
-cycle with each name at a time, and one main cycle. `two_rates.cpp` in `crom_examples` is a
-complete program.
+A class overrides `on_transition()` instead. Returning `false` refuses a transition; an
+exception fails it and ends the run. Several components run in one `crom::run`, each with
+its own life cycle, or one for all of them with `follow` (the leader must be in the run
+too). An activity given to the run must be of one of its components.
 
-### A stage that also runs when another one asks: triggers
+**Without a component.** A program of ROS 2 that only wants a schedule, a deadline,
+reactions, real time and `crom ps` for some of its code does not need to make a component:
 
 ```cpp
-auto news = rt.trigger("news");                  // of a crom::Loop or a crom::Sequence
+crom::Activity control(
+  "control", crom::every(2ms).deadline(1ms).realtime(crom::Realtime::IfPermitted).inputs(order_reader),
+  [&](crom::Cycle & cycle) {/* ... */});
+crom::Activity ros("ros", crom::hz(100.0).outputs(order_writer), [&] {executor.spin_some(0ms);});
+crom::start_in(crom::State::Inactive);                  // optional: active by default
+crom::set_on_transition([&](crom::Transition t) {return t != crom::Transition::Deactivate || brake();});
+const auto reports = crom::run(control, ros);
+const crom::Time now = crom::now();                  // the clock of the domain, outside a step
+```
+
+These activities are of the component of the process: one per process, made when first
+needed, called as the program (`/ros2_with_crom`), in the domain of the environment. CROM
+sees it as any component (`crom ps`, `crom trace`, `crom lifecycle set /ros2_with_crom
+deactivate`, which `crom::set_on_transition` answers); ROS 2 does not see it at all: it
+offers no services and no topics, and the program has its own nodes. `crom::start_in(state)`,
+before the run, is the state it starts in (`Finalized` is refused). A run takes either
+components or activities of the process: mixing them throws (`Status::Argument`). `ros2_with_crom` in
+`crom_examples` is a complete program.
+
+### Waking on data, on requests and on triggers
+
+An activity runs by its clock, and can also run as soon as something happens. Its thread
+sleeps until then, with no CPU while it waits:
+
+```cpp
+activity("process", crom::on_new_data(chatter_), &Listener::process);       // no clock
+activity("fuse", crom::on_new_data(left_, right_).at_most(100.0), &Fusion::fuse);   // in the step: left_.updated()
+activity("control", crom::hz(10.0).on_new_data(scan_), &Robot::control);           // and a clock
+activity("answer", crom::on_request(sum_), &Server::answer);                // no clock
+activity("work", crom::hz(5.0).on_request(fibonacci_), &Server::work);
+```
+
+- **On new data** of its inputs (D-156): `crom::on_new_data(inputs...)` has no clock;
+  `.on_new_data(inputs...)` adds it to a clock, whose instants stay where they were. The
+  inputs become the activity's own.
+- **On a request** to a server (`Server`, `ActionServer`, `GoalsServer`):
+  `crom::on_request(servers...)` has no clock; `.on_request(servers...)` adds it to a clock.
+- **On a trigger** another activity raises, in any thread: a trigger of the component.
+
+```cpp
+class Planner : public crom::Component
+{
+public:
+  Planner() : crom::Component("planner"), path_ready_(trigger("path_ready"))
+  {
+    activity("plan", crom::hz(2.0).raises(path_ready_), &Planner::plan);   // plan() calls path_ready_.raise()
+    activity("follow", crom::hz(20.0).on(path_ready_).at_most(50.0), &Planner::follow);
+  }
+
+private:
+  void plan(crom::Cycle &);
+  void follow(crom::Cycle &);
+  crom::Trigger path_ready_;
+};
+```
+
+`crom::on(trigger)` runs only on the trigger, with no clock. Only a step whose schedule says
+`raises(trigger)` raises it (anywhere else `raise()` throws); the run refuses a trigger
+that nobody raises or nobody runs on. Raising it costs one atomic add, and a wake only while
+a listener sleeps. A step of a chain can raise a trigger of its component too
+(`.raises(path_ready_)` of the step), and an activity run on it.
+
+`at_most(hz)` is the most runs per second for what wakes it, besides those of the clock:
+what comes sooner waits, and several that wait are one run. `listener_class_trigger_cpp`,
+`add_two_ints_server_class_cpp` and `trigger_between_cpp` in `crom_examples` are complete
+programs.
+
+### In the calling thread
+
+A step that must run in the main thread (a graphics toolkit, some drivers) says so:
+
+```cpp
+activity("draw", crom::hz(30.0).inputs(image_).in_calling_thread(), &Viewer::draw);
+activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread of CROM
+```
+
+The thread that calls `crom::run` then runs its steps, and makes the transitions between
+them; it may be real time. A run of a single activity runs it there without asking. At most
+one activity or chain of a run says it: two are refused before anything runs.
+`calling_thread_cpp` in `crom_examples` is a complete program.
+
+### Chains: steps of several components in one thread
+
+A **chain** is an activity with steps of several components, run in order in one thread. It
+is a `crom::Activity` made with a name and a schedule, and given its steps with `add`:
+
+```cpp
+crom::Activity rt("rt", crom::every(10ms).deadline(5ms).realtime(crom::Realtime::Required));
+rt.add(sensors, &Sensors::read);
+rt.add(sensors, *this, &System::sense_rt);                       // a method of another object
+rt.add(localizer, crom::Inputs(odom), &Localizer::predict).cycle("rt");
+rt.add(controller, [&](crom::Cycle & cycle) {/* ... */}).hz(50.0);   // its own rate
+crom::run(localizer, rt);
+```
+
+Each step takes the picture of its inputs right before it runs: it works on what the steps
+before it published in this same cycle. Each one keeps its freshness contracts (its step is
+held if they do not hold; the others still run), its counters (`reports.chains[i].stages`,
+in order), and its line in `crom ps` and `crom trace`. The real-time scheduling and the end
+are those of the chain (`whole`), and so are the rate and the deadline unless a step says
+otherwise. What a chain is given becomes its own, as with an activity, and its steps follow
+the life cycles of their components. `crom::run(rt).chains.at(0)` runs it alone and gives
+its report (`rt.run_alone()` too, in the calling thread); next to activities in `crom::run` it runs in a thread of its own, or in
+the calling thread with `in_calling_thread()`. `crom trace` shows a chain as a whole too, as
+`/component:loop.name`, next to its steps. The components and their inputs must outlive the
+run. `pipeline.cpp` (a chain run alone), `two_rates.cpp` and `reconfigure.cpp` in
+`crom_examples` are complete programs.
+
+What `add` returns says more about a step:
+
+- **A rate of its own.** `.hz(f)` or `.every(period)`: the step runs in the first cycle of
+  the chain at or after each of its own instants, without drift, instead of in every one.
+  Thirty times per second in a chain at fifty is thirty times per second. It cannot be
+  more often than the chain. `crom ps` shows each step at its rate.
+- **Its deadline.** `.deadline(d)` is how long after the start of the cycle of the chain the
+  step may end; by default, the deadline of the chain.
+- **Other cycles of its component.** `.cycle(name)` runs it in cycles of the component
+  besides its main ones, `/component:name` in `crom ps`: so a component has a fast part in a
+  chain and a slow one in an activity. The run drives the main cycles of the components it
+  is given, so a step of one of them runs in cycles with a name. The component has one life
+  cycle: its main cycles take it through it, and the others follow. A component has one
+  cycle with each name at a time; `component.tf("rt")` is the picture of the frames those
+  cycles keep.
+- **Code for its transitions.** A last argument to `add`, as in `Component::run`: in a cycle
+  of the chain a component is first taken through the transitions asked of it, and then its
+  step runs, if it is active. `.start_in(state)` is where it starts.
+
+A step also runs when a step before it asks, with a trigger of the chain:
+
+```cpp
+auto news = rt.trigger("news");
 rt.add(sensors, crom::Inputs(scan), [&](crom::Cycle &) {
-    if (scan.updated()) {news.raise();}          // only in the step of a stage that declared it
+    if (scan.updated()) {news.raise();}          // only in the step that declared it
   }).raises(news);
 rt.add(localizer, ports, step).hz(50.0).on(news).at_most(100.0);
 ```
 
-A stage runs by its rate, or in the cycle in which a stage before it raises a trigger it
+A step runs by its rate, or in the cycle in which a step before it raises a trigger it
 listens to (`on`): in the same cycle, in order, with its next cycle by the clock a whole
-period later. Nothing else raises a trigger: a stage that merely runs or publishes triggers
-nobody, and `raise()` outside the step of a stage that declared it (`raises`) throws.
-`at_most(hz)` is the most often the stage runs: a trigger that comes sooner waits for the
-first cycle that is not, and several that wait are one, so a fast sensor never drags a loop
-to its rate. `run` refuses what cannot work: `on` for a trigger no stage before raises, a
-trigger nobody raises or nobody listens to, an `at_most` below its rate or above the
-loop's. A stage that already runs in every cycle may listen too: nothing changes for it. In `crom trace`, a cycle run for a trigger is marked
-`triggered` and a trigger that waited `deferred`.
+period later. Nothing else raises a trigger: a step that merely runs or publishes triggers
+nobody, and `raise()` outside the step that declared it (`raises`) throws. `at_most(hz)` is
+the most often the step runs: a trigger that comes sooner waits for the first cycle that is
+not, and several that wait are one, so a fast sensor never drags a chain to its rate. The
+run refuses what cannot work: `on` for a trigger no step before raises, a trigger nobody
+raises or nobody listens to, an `at_most` below its rate or above the chain's. A step that
+already runs in every cycle may listen too: nothing changes for it. In `crom trace`, a cycle
+run for a trigger is marked `triggered` and a trigger that waited `deferred`.
 
 ```cpp
 const crom::TopicTrigger scans = rt.trigger("scans", {"/scan", "/imu"});  // raised by the core
@@ -571,16 +735,18 @@ rt.add(perception, crom::Inputs(scan), [&](crom::Cycle &) {
 rt.add(sensors, crom::Inputs(scan, imu), step).on_new_data();             // on its own inputs
 ```
 
-A stage can also run **as soon as new data comes** (D-156), also between the cycles of its
-sequence, which wakes up for it: a trigger the core raises when a sample arrives on its
-topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
+A step can also run **as soon as new data comes** (D-156), also between the cycles of its
+chain, which wakes up for it: a trigger the core raises when a sample arrives on its
+topics, or the data of the step's own inputs. A cycle woken by data runs only the steps
 that listen; the others wait for the clock, whose instants stay where they were. For data,
 `at_most` bounds the runs for data, besides those of the clock (so it may be more often than
-the sequence); without it, as many runs for data as the sequence has cycles. In the step,
-`fired` and `has_new` say whether, and on which topic, there is data the stage has not had
+the chain); without it, as many runs for data as the chain has cycles. In the step,
+`fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
 table of readers, which the writer wakes and nobody counts as a reader. `TopicTrigger` has no `raise()`. `on_data` in
 `crom_examples` is a complete program.
+
+### Configuring again without ending the run
 
 A component that configures itself again does not end its run. `component.when_quiet(work)` leaves work
 to be done a moment later by the thread that drives the life cycle, with no step in progress
@@ -589,8 +755,9 @@ Inside, the transitions of the group are made by hand and parameters set; what i
 outside meanwhile (`crom lifecycle set`) waits for it, and nothing is lost. An error of the
 work ends the run. A rate that is part of the configuration is given as a function:
 `hz([&] {...})` and `at_most([&] {...})` are asked each time the component becomes active, before its first
-step, and one that cannot be ends the run. The rate of a loop itself does not change while it
-runs. A step sees what its loop has counted so far in `cycle.deadline_misses()` and `cycle.skipped()`.
+step, and one that cannot be ends the run. The rate of a chain itself does not change while
+it runs. A step sees what its chain has counted so far
+in `cycle.deadline_misses()` and `cycle.skipped()`.
 
 ```cpp
 rt.add(planner, ports, plan).hz([&] {return planner_rate.get();});
@@ -601,53 +768,9 @@ robot.when_quiet([&] {
 });
 ```
 
-### Activities and loops: threads CROM makes
+`reconfigure.cpp` in `crom_examples` is a complete program.
 
-```cpp
-auto control = base.activity("control", crom::Schedule::every(2ms).realtime(crom::Realtime::IfPermitted));
-control.step(crom::Ports(encoders, motors), [&](crom::Cycle & cycle) {/* ... */});
-auto plan = base.activity("plan", crom::Schedule::hz(10.0));
-plan.step(crom::Ports(cmd_vel), [&](crom::Cycle & cycle) {/* ... */});
-crom::Loop rt("rt", crom::Schedule::hz(200.0));
-rt.add(localizer, crom::Inputs(odom), [&](crom::Cycle & c) {localizer.predict(c);});
-const auto reports = crom::run(base, {&control, &plan}, {&rt});  // optional: start state, on_transition
-```
-
-An activity is one way a component runs: its schedule, its ports and its step, in a thread
-CROM makes, prioritizes and stops; a `crom::Loop` is a `Sequence` with a name and its
-schedule, run the same way. Nobody writes a thread, a lock or a barrier. The ports given
-become the activity's or the loop's own: while it runs, its outputs are written from its
-steps only (`crom::Status::Activity` otherwise), and its inputs show, during each step, what
-their topics held when its cycle began. `crom::run` runs them until one ends: the others end
-with it (`crom::Stop::Together`). The thread that calls it looks after the life cycle (with
-`on_transition`, if given) and the parameters, with no step of any of them in progress: one
-that would start meanwhile holds its cycle, so one in real time never waits. What a step
-throws ends the run, and leaves `run` once everything stopped. `RunReports` has one report
-per activity and, per loop, its whole and its stages. `crom trace` shows each loop as a
-whole too, as `/component:loop.name`, next to its stages. `activities.cpp` in `crom_examples` is a
-complete program.
-
-**Without a component.** A program of ROS 2 that only wants a schedule, a deadline,
-reactions, real time and `crom ps` for some of its code does not need to make a component:
-
-```cpp
-crom::Activity control("control", crom::Schedule::every(2ms).deadline(1ms).realtime(crom::Realtime::IfPermitted));
-control.step(crom::Ports(order_reader), [&](crom::Cycle & cycle) {/* ... */});
-crom::Activity ros("ros", crom::Schedule::hz(100.0));
-ros.step(crom::Ports(order_writer), [&](crom::Cycle &) {executor.spin_some(0ms);});
-const auto reports = crom::run({&control, &ros});   // optional: start state, on_transition
-const crom::Time now = crom::now();                  // the clock of the domain, outside a step
-```
-
-These activities are of the component of the process: one per process, made when first
-needed, called as the program (`/ros2_with_crom`), in the domain of the environment. CROM
-sees it as any component (`crom ps`, `crom trace`, `crom lifecycle set /ros2_with_crom
-deactivate`); ROS 2 does not see it at all: it offers no services and no topics, and the
-program has its own nodes. An activity of the process runs with `crom::run(activities)`, and
-one of a component with `crom::run(component, ...)`: mixing them is refused.
-`ros2_with_crom` in `crom_examples` is a complete program.
-
-Between activities, without locks:
+### Between activities, without locks
 
 ```cpp
 crom::Shared<Costmap> map("map");            // the latest value, of any type that can be copied
@@ -678,16 +801,18 @@ State too large to copy in every cycle, that one activity changes in parts and a
 at, is a `crom::Guarded`:
 
 ```cpp
-crom::Guarded<Costmap> costmap("costmap", Costmap(2000, 2000), {&map, &control});
+auto costmap = base.guarded("costmap", Costmap(2000, 2000));          // shared by its activities
 costmap.with([&](Costmap & c) {c.paint(cell);});                     // in map's step
 const double cost = costmap.with([&](Costmap & c) {return c.at(cell);});  // in control's
 ```
 
 It is reached only inside `with`, which holds it and returns what the function returns (a
 value: the state is not reached outside); what the function throws leaves `with` once the
-state is given back. Only the activities and loops given use it while they run
-(`crom::Status::Activity` from anywhere else); before and after, any thread. One made with
-no users is anybody's at any time (a blackboard the whole program shares): the description
+state is given back. One made with `component.guarded(name, value)` is shared, when a run
+starts, by the activities of that component and the chains with a step of it: nobody lists
+its users. Only they use it while they run (`crom::Status::Activity` from anywhere else);
+before and after, any thread. One made with `crom::Guarded<T>(name, value)`, of no
+component, is anybody's at any time (a blackboard the whole program shares): the description
 of the program gives it to every one of its cycles, and `crom check` counts the most it is
 held (`max_hold`) as what any of them may wait. A `with` inside
 another one throws too: guarded states never lock each other. Its lock inherits priority,
@@ -923,7 +1048,10 @@ asked to nobody, and a server does not do what was asked before it started. Ever
 gets only its own answers. `Options::capacity` is the largest request and the largest
 response. A server with no rate of its own waits for its requests:
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
-step, which looks with `serve`). `add_two_ints_server.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
+step, which looks with `serve`). An activity that only serves wakes when it is asked, and
+sleeps otherwise: `activity("answer", crom::on_request(service_), &Adder::answer)` (see
+Waking on data, on requests and on triggers). `add_two_ints_server.cpp`,
+`add_two_ints_server_class.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom::remote`
@@ -1004,7 +1132,7 @@ their `Component` is destroyed.
 
 As in rclcpp, the classes have the names of their pointers: `SharedPtr`, `ConstSharedPtr`,
 `WeakPtr`, `ConstWeakPtr` and `UniquePtr`, and `make_shared(...)` and `make_unique(...)`,
-which take the arguments of a constructor. That holds for `Component`, `Sequence`, `Rate`,
+which take the arguments of a constructor. That holds for `Component`, `Rate`,
 `Throttle`, `Tf`, `TfBroadcaster`, `In<T>`, `Out<T>`, `Param<T>`, `Server<S>`, `Client<S>`,
 `ActionServer<A>` and `ActionClient<A>`. What a component gives is made shared from itself:
 
