@@ -274,4 +274,20 @@ fn a_hidden_node_is_left_out_of_the_map_unless_every_topic_is_asked_for() {
     // What it writes is written all the same: nobody is said to be missing.
     assert!(!plain.iter().any(|b| b.contains("nobody")), "{plain:?}");
     assert!(ids(true).iter().any(|b| b.contains("_crom_lab")));
+    // A component of its own with such a name, as the supervisor of the modes is: the same.
+    let mut supervisor = t.component("_crom_me");
+    let _watch = supervisor.connect_in::<StdString>("/scan").unwrap();
+    let _says = supervisor.connect_out::<StdString>("/crom/mode").unwrap();
+    let view = View::take(&t.domain()).unwrap();
+    let ids = |all: bool| model(None, &view, all).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+    let links =
+        |all: bool| model(None, &view, all).links.iter().map(|l| format!("{}->{}", l.from, l.to)).collect::<Vec<_>>();
+    assert!(!ids(false).iter().any(|b| b.contains("_crom_me")), "{:?}", ids(false));
+    assert!(!links(false).iter().any(|l| l.contains("_crom_me")), "{:?}", links(false));
+    assert!(!ids(false).iter().any(|b| b.contains("nobody")), "{:?}", ids(false));
+    assert!(
+        ids(true).iter().any(|b| b == "/_crom_me") && links(true).iter().any(|l| l == "/here->/_crom_me"),
+        "{:?}",
+        links(true)
+    );
 }

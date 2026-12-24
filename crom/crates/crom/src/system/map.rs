@@ -563,11 +563,15 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
 
     let mut links = merge(links);
 
-    // A node ROS 2 hides is not drawn, nor its links, unless every topic is asked for; what it
-    // writes still counts as written (no "nobody writes" for it).
+    // A node ROS 2 hides is not drawn, nor its links, unless every topic is asked for: a node of
+    // ROS 2 or a component (the supervisor of the modes in each daemon is one). What it writes
+    // still counts as written (no "nobody writes" for it).
     if !all {
-        let hidden: BTreeSet<String> =
-            now.outside_entries().iter().filter(|e| hidden_node(&e.node)).map(monitor::outside_label).collect();
+        let hidden: BTreeSet<String> = boxes
+            .values()
+            .filter(|b| b.kind != BoxKind::Nobody && b.lines.first().is_some_and(|n| hidden_node(n)))
+            .map(|b| b.id.clone())
+            .collect();
         links.retain(|l| !hidden.contains(&l.from) && !hidden.contains(&l.to));
         boxes.retain(|id, _| !hidden.contains(id));
     }
