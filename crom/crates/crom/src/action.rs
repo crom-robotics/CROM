@@ -1690,6 +1690,10 @@ macro_rules! action_port {
                 self.name()
             }
 
+            fn request_topics(&self, topics: &mut Vec<String>) {
+                self.asked_on(topics);
+            }
+
             fn between_cycles(&mut self) {
                 self.each_part(&mut |port| port.between_cycles());
             }
@@ -1722,6 +1726,10 @@ macro_rules! wrapped_action_port {
                 self.name()
             }
 
+            fn request_topics(&self, topics: &mut Vec<String>) {
+                self.raw.request_topics(topics);
+            }
+
             fn between_cycles(&mut self) {
                 self.raw.between_cycles();
             }
@@ -1734,6 +1742,13 @@ macro_rules! wrapped_action_port {
 }
 
 impl BytesActionServer {
+    // Where it is asked: its goals, its cancels and the requests of a result (D-161).
+    fn asked_on(&self, topics: &mut Vec<String>) {
+        self.send_goal.request_topics(topics);
+        self.cancel_goal.request_topics(topics);
+        self.get_result.request_topics(topics);
+    }
+
     // The services and topics it is made of.
     fn each_part(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
         f(&mut self.send_goal);
@@ -1745,6 +1760,9 @@ impl BytesActionServer {
 }
 
 impl BytesActionClient {
+    // A client is asked nothing: it asks.
+    fn asked_on(&self, _topics: &mut Vec<String>) {}
+
     // The services and topics it is made of.
     fn each_part(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
         f(&mut self.send_goal);

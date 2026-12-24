@@ -1145,3 +1145,20 @@ fn servers_and_clients_of_actions_take_their_memory_before_a_real_time_cycle() {
         .unwrap();
     assert_eq!(report.steps, 3);
 }
+
+#[test]
+fn an_action_server_is_asked_on_its_goals_cancels_and_results_and_a_client_on_nothing() {
+    // What a run on requests watches (D-161).
+    use crom::Port;
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let goals = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
+    let mut topics = Vec::new();
+    goals.request_topics(&mut topics);
+    assert_eq!(topics.len(), 3, "{topics:?}");
+    assert!(topics.iter().all(|topic| topic.starts_with("/fibonacci/_action/")), "{topics:?}");
+    let client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    let mut none = Vec::new();
+    client.request_topics(&mut none);
+    assert!(none.is_empty(), "{none:?}");
+}

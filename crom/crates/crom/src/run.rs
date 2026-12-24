@@ -147,6 +147,11 @@ pub trait Port {
         Ok(())
     }
 
+    /// The topics on which what this port is asked arrives: the requests of a server (of a
+    /// service, its request topic; of an action, its goals, cancels and requests of a
+    /// result). What a run on requests watches (D-161). None by default.
+    fn request_topics(&self, _topics: &mut Vec<String>) {}
+
     /// Makes the port belong to an activity (D-87): an output is then written only by the
     /// thread of that activity while it runs, or it is [`Error::Activity`]. Nothing by
     /// default: inputs are read by whoever holds them.
@@ -182,6 +187,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_kind(&self) -> &'static str {
         (**self).port_kind()
+    }
+
+    fn request_topics(&self, topics: &mut Vec<String>) {
+        (**self).request_topics(topics);
     }
 
     fn between_cycles(&mut self) {
@@ -401,6 +410,17 @@ pub struct Schedule {
     at_most: Option<Duration>,
     // Whether it also runs by its clock: not when it runs only on data (Schedule::on_data).
     clock: bool,
+    // The step also runs as soon as a server among its ports is asked (D-161).
+    on_request: bool,
+}
+
+/// What wakes a step besides its clock (D-161): data on its inputs, requests to its servers,
+/// and at most how often for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wake {
+    pub(crate) inputs: bool,
+    pub(crate) requests: bool,
+    pub(crate) at_most: Option<Duration>,
 }
 
 /// How often a run that has no clock looks at what is asked of it (its life cycle, its
@@ -563,6 +583,7 @@ impl Schedule {
             on_new_data: false,
             at_most: None,
             clock: true,
+            on_request: false,
         }
     }
 
@@ -573,12 +594,27 @@ impl Schedule {
         Schedule { on_new_data: true, clock: false, ..Self::every(DATA_ONLY_LOOK) }
     }
 
+    /// Runs only when a server among its own ports is asked, with no clock (D-161): each
+    /// request, or at most [`Schedule::at_most`] times per second. With
+    /// [`Schedule::on_new_data`] it also runs on the data of its inputs.
+    pub fn on_requests() -> Self {
+        Schedule { on_request: true, clock: false, ..Self::every(DATA_ONLY_LOOK) }
+    }
+
     /// The step also runs as soon as one of its own inputs has new data, between the cycles
     /// of its clock, which keeps its instants (D-156, D-161). For an activity and for a run
     /// of a component; a step of a chain says it on its own ([`StageSetup::on_new_data`]).
     /// The thread sleeps until data comes or its clock is due: no CPU while waiting.
     pub fn on_new_data(mut self) -> Self {
         self.on_new_data = true;
+        self
+    }
+
+    /// The step also runs as soon as a server among its own ports (a service or an action)
+    /// is asked, between the cycles of its clock (D-161): requests wake it as data does,
+    /// with [`Schedule::at_most`] for both. [`Schedule::on_requests`] has no clock.
+    pub fn on_request(mut self) -> Self {
+        self.on_request = true;
         self
     }
 
@@ -603,7 +639,7 @@ impl Schedule {
     // cycles the step asked for (max_cycles) are counted on the step, not on the whole,
     // whose cycles are also those that look at what is asked while no data comes.
     pub(crate) fn whole_of_one(self) -> Schedule {
-        Schedule { on_new_data: false, at_most: None, max_cycles: None, ..self }
+        Schedule { on_new_data: false, on_request: false, at_most: None, max_cycles: None, ..self }
     }
 
     // The most steps it runs, if it says so.
@@ -611,9 +647,13 @@ impl Schedule {
         self.max_cycles
     }
 
-    // Whether the step also runs on new data of its inputs, and at most how often for it.
-    pub(crate) fn data_wake(&self) -> Option<Option<Duration>> {
-        self.on_new_data.then_some(self.at_most)
+    // What wakes the step besides its clock, if anything does (D-161).
+    pub(crate) fn data_wake(&self) -> Option<Wake> {
+        (self.on_new_data || self.on_request).then_some(Wake {
+            inputs: self.on_new_data,
+            requests: self.on_request,
+            at_most: self.at_most,
+        })
     }
 
     /// How long a cycle may take, counted from the moment it had to start, before it
@@ -812,6 +852,7 @@ impl Schedule {
             start: start.unwrap_or(self.start),
             managed,
             on_new_data: false,
+            on_request: false,
             at_most: None,
             ..self
         })
@@ -1149,6 +1190,8 @@ pub struct Cycle {
     // the cycle in progress was woken by data (it runs only the stages that listen, and its
     // next instant stays where it was), when it began, and how many there were.
     on_inputs: bool,
+    // It also runs as soon as a server among its ports is asked (D-161).
+    on_requests: bool,
     last_data_turn: Option<i64>,
     data: Option<std::sync::Arc<std::sync::Mutex<crate::data_watch::DataWatch>>>,
     by_data: bool,
@@ -1364,6 +1407,7 @@ impl Cycle {
             last_turn: None,
             triggered: false,
             on_inputs: false,
+            on_requests: false,
             last_data_turn: None,
             data: None,
             by_data: false,
@@ -2689,6 +2733,12 @@ impl Cycle {
         self.on_inputs = true;
     }
 
+    /// It also runs as soon as a server among its ports is asked. See [`StageSetup::on_request`].
+    #[doc(hidden)]
+    pub fn on_request(&mut self) {
+        self.on_requests = true;
+    }
+
     /// A trigger that makes this stage run. See [`StageSetup::on`].
     #[doc(hidden)]
     pub fn on(&mut self, trigger: &crate::Trigger) {
@@ -3144,6 +3194,10 @@ impl Port for OutsideTheStep<'_> {
         self.0.port_kind()
     }
 
+    fn request_topics(&self, topics: &mut Vec<String>) {
+        self.0.request_topics(topics);
+    }
+
     fn between_cycles(&mut self) {
         self.0.between_cycles();
     }
@@ -3235,8 +3289,10 @@ pub struct StageSetup {
     start: Option<State>,
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
-    // It also runs on the data of its own inputs (D-156).
+    // It also runs on the data of its own inputs (D-156), and when a server among its ports
+    // is asked (D-161).
     on_new_data: bool,
+    on_request: bool,
     at_most: Option<Result<Duration, f64>>,
     own_from: Option<RateFn>,
     most_from: Option<RateFn>,
@@ -3337,6 +3393,14 @@ impl StageSetup {
     /// without one, at most at the rate of its sequence.
     pub fn on_new_data(&mut self) -> &mut Self {
         self.on_new_data = true;
+        self
+    }
+
+    /// The component also runs as soon as a server among its own ports (a service or an
+    /// action) is asked, also between the cycles of its sequence (D-161): as
+    /// [`StageSetup::on_new_data`], on the topics its requests arrive on.
+    pub fn on_request(&mut self) -> &mut Self {
+        self.on_request = true;
         self
     }
 
@@ -3449,6 +3513,7 @@ where
         }
         cycle.rates_from(setup.own_from.take(), setup.most_from.take());
         cycle.on_inputs = setup.on_new_data;
+        cycle.on_requests = setup.on_request;
         Ok(Box::new(StageOf { cycle, ports, on_event }))
     }
 }
@@ -3589,10 +3654,10 @@ impl<'a> Sequence<'a> {
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
         looped: Option<&Looped<'_>>,
     ) -> Result<SequenceReport, Error> {
-        if schedule.on_new_data {
+        if schedule.on_new_data || schedule.on_request {
             return Err(Error::Cycle {
                 name: looped.map_or("sequence", |l| l.name).to_string(),
-                reason: "on_new_data is said on the steps of a chain (StageSetup::on_new_data): it wakes for those that listen"
+                reason: "on_new_data and on_request are said on the steps of a chain (StageSetup::on_new_data): it wakes for those that listen"
                     .to_string(),
             });
         }
@@ -3602,17 +3667,37 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &mut setup)?));
         }
         let mut triggers = self.triggers;
-        // A stage on the data of its own inputs: a trigger by data on their topics (D-156).
+        // A stage on the data of its own inputs, or on the requests to its servers: a trigger
+        // by data on their topics (D-156, D-161).
         for (name, stage) in &mut stages {
-            if !stage.cycle().on_inputs {
+            let (inputs, requests) = (stage.cycle().on_inputs, stage.cycle().on_requests);
+            if !inputs && !requests {
                 continue;
             }
             let mut topics: Vec<String> = Vec::new();
+            let mut servers = 0;
             stage.each_port(&mut |port| {
-                if port.port_kind() == "input" && !topics.iter().any(|t| t == port.port_topic()) {
-                    topics.push(port.port_topic().to_string());
+                let mut found = Vec::new();
+                if inputs && port.port_kind() == "input" {
+                    found.push(port.port_topic().to_string());
+                }
+                if requests {
+                    let before = found.len();
+                    port.request_topics(&mut found);
+                    servers += usize::from(found.len() > before);
+                }
+                for topic in found {
+                    if !topics.contains(&topic) {
+                        topics.push(topic);
+                    }
                 }
             });
+            if requests && servers == 0 {
+                return Err(Error::Cycle {
+                    name: name.clone(),
+                    reason: "on_request, but the stage was given no server".to_string(),
+                });
+            }
             if topics.is_empty() {
                 return Err(Error::Cycle {
                     name: name.clone(),
@@ -3824,7 +3909,7 @@ impl<S: Source> Component<S> {
         mut on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
         // On data too (D-161): a chain of one step in this thread, on the machinery of D-156.
-        if let Some(at_most) = schedule.data_wake() {
+        if let Some(wake) = schedule.data_wake() {
             let mut steps = StepCount::new(schedule.most_steps());
             let mut sequence = Sequence::new();
             let setup = sequence.push(self, ports, schedule.managed, move |event, ports: &mut P| {
@@ -3833,8 +3918,9 @@ impl<S: Source> Component<S> {
                 counted.stop_if_last();
                 Ok(())
             })?;
-            setup.on_new_data = true;
-            setup.at_most = at_most.map(Ok);
+            setup.on_new_data = wake.inputs;
+            setup.on_request = wake.requests;
+            setup.at_most = wake.at_most.map(Ok);
             let done = sequence.run_until(schedule.whole_of_one(), None, None)?;
             let mut report = done.stages.into_iter().next().map_or(done.whole, |(_, report)| report);
             report.stop = done.whole.stop;

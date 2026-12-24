@@ -14,7 +14,7 @@
 
 //! Services: requests that reach the server, answers that reach who asked, and nobody else.
 
-use crom::{Component, Domain, Error, Message, MessageError, Options, Service};
+use crom::{Component, Domain, Error, Message, MessageError, Options, Schedule, Service};
 use crom_core::endpoint::{is_internal, scan, Direction};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -821,4 +821,84 @@ fn a_client_too_many_is_told_who_decides_how_many_and_more_are_served_if_asked()
     for (n, c) in many.iter_mut().enumerate() {
         assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(n as i64 + 100));
     }
+}
+
+// A client in a thread of its own that asks `n` times, `gap` apart, and says how long each
+// answer took to come back.
+fn ask_in_turn(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle<Vec<Duration>> {
+    let mut asking = t.component("asking");
+    std::thread::spawn(move || {
+        let mut client = asking.client::<Add>("/add").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !client.server_ready() {
+            assert!(Instant::now() < deadline, "the server never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let mut took = Vec::new();
+        for a in 0..n {
+            std::thread::sleep(gap);
+            let asked = Instant::now();
+            let id = client.call(&AddRequest { a, b: 1 }).unwrap();
+            loop {
+                if let Some((got, answer)) = client.take().unwrap() {
+                    assert_eq!((got, answer.sum), (id, a + 1));
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no answer to {a}");
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            took.push(asked.elapsed());
+        }
+        took
+    })
+}
+
+#[test]
+fn an_activity_on_requests_runs_when_it_is_asked_and_never_by_a_clock() {
+    // D-161: a request to a server of the activity wakes it, as data does.
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let mut answer = side.activity("answer", Schedule::on_requests().handle_signals(false).max_cycles(4)).unwrap();
+    answer
+        .step(server, |_, server| {
+            assert_eq!(server.serve(add)?, 1, "each run has one request to answer");
+            Ok(())
+        })
+        .unwrap();
+    let asking = ask_in_turn(&t, 4, Duration::from_millis(80));
+    let reports = crom::run(&side, vec![answer]).unwrap();
+    let took = asking.join().unwrap();
+    assert_eq!(reports[0].steps, 4, "{reports:?}");
+    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+}
+
+#[test]
+fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let served = Arc::new(AtomicU32::new(0));
+    let s = served.clone();
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
+    // A clock of a second, and its requests answered as they come.
+    let schedule = Schedule::every(Duration::from_secs(1)).handle_signals(false).on_request().at_most(100.0);
+    side.run(schedule, server, move |ctx, server| {
+        let n = server.serve(add)?;
+        if s.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::SeqCst) + u32::try_from(n).unwrap_or(0) >= 3 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let took = asking.join().unwrap();
+    assert_eq!(served.load(Ordering::SeqCst), 3);
+    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+    // On requests with no server among its ports: said before anything runs.
+    let lone = t.component("lone");
+    let mut nothing = lone.activity("nothing", Schedule::on_requests().handle_signals(false)).unwrap();
+    nothing.step((), |_, _| Ok(())).unwrap();
+    let err = crom::run(&lone, vec![nothing]).unwrap_err();
+    assert!(err.to_string().contains("no server"), "{err}");
 }

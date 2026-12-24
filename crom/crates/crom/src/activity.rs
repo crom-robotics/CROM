@@ -203,9 +203,14 @@ impl<'a> Activity<'a> {
         self.engine = match schedule.data_wake() {
             None => Engine::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step))),
             // On data too: a chain of one step, with the trigger by data of its inputs (D-156).
-            Some(at_most) => {
-                cycle.on_new_data();
-                if let Some(gap) = at_most {
+            Some(wake) => {
+                if wake.inputs {
+                    cycle.on_new_data();
+                }
+                if wake.requests {
+                    cycle.on_request();
+                }
+                if let Some(gap) = wake.at_most {
                     cycle.at_most_every(gap);
                 }
                 // Its steps are counted on it (max_cycles): see `Schedule::whole_of_one`.

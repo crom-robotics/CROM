@@ -815,6 +815,10 @@ macro_rules! service_port {
                 self.name()
             }
 
+            fn request_topics(&self, topics: &mut Vec<String>) {
+                self.asked_on(topics);
+            }
+
             fn between_cycles(&mut self) {
                 self.parts().0.between_cycles();
             }
@@ -843,6 +847,10 @@ macro_rules! typed_service_port {
                 self.name()
             }
 
+            fn request_topics(&self, topics: &mut Vec<String>) {
+                self.raw.request_topics(topics);
+            }
+
             fn between_cycles(&mut self) {
                 self.raw.between_cycles();
             }
@@ -855,6 +863,11 @@ macro_rules! typed_service_port {
 }
 
 impl BytesServer {
+    // Where it is asked: its request topic (D-161).
+    fn asked_on(&self, topics: &mut Vec<String>) {
+        topics.push(request_topic(self.name()));
+    }
+
     // The input and the output it is made of: what it is asked, and what it answers.
     fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
         (&mut self.requests, &mut self.replies)
@@ -866,6 +879,11 @@ impl BytesClient {
     fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
         (&mut self.replies, &mut self.requests)
     }
+}
+
+// A client is asked nothing: it asks.
+impl BytesClient {
+    fn asked_on(&self, _topics: &mut Vec<String>) {}
 }
 
 service_port!(BytesServer);
