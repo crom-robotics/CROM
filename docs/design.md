@@ -3127,6 +3127,10 @@ things are new:
 - **C.** `CROM_RUN_ON_NEW_DATA` wakes an activity on every input among its ports: the C
   interface does not tell `inputs` from `on_new_data`; the bindings give it both lists as
   ports.
+- **The process.** Its code for transitions and its starting state are given before the run:
+  `crom::set_on_transition` and `crom::start_in` (C++), `crom.set_on_transition` and
+  `crom.start_in` (Python), `Crom.Activities.Set_On_Transition` and `Start_In` (Ada); a run
+  does not mix components with activities of the process.
 - **A component with nothing to run.** A run of a component with no activity (or whose
   activities ran) lives until it is stopped, as a node that only spins.
 - **A fix found on the way.** The runs of a chain step for data or a trigger were counted
