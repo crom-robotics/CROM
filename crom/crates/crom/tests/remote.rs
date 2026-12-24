@@ -635,3 +635,51 @@ fn an_activity_that_sleeps_until_data_comes_takes_a_remap_and_hears_its_new_topi
     let heard = heard.lock().unwrap();
     assert!(heard.len() >= 3 && heard.iter().all(|m| m.starts_with("on busy")), "{heard:?}");
 }
+
+#[test]
+fn a_chain_follows_the_topics_of_the_step_whose_input_moved_and_keeps_the_others() {
+    // Two steps of a chain that run on the data of their inputs: /first is remapped to
+    // /moved while the chain sleeps, /second stays; the first hears /moved from then on.
+    let t = TestDomain::new();
+    let mut pair = t.component("pair");
+    let first = pair.connect_in::<Text>("/first").unwrap();
+    let second = pair.connect_in::<Text>("/second").unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut chain = crom::Chain::new("pair", Schedule::every(Duration::from_millis(50)).handle_signals(false));
+    let h = heard.clone();
+    chain
+        .add(&pair, first, move |ctx, first| {
+            first.drain(|message, _| h.lock().unwrap().push(message.0.clone()))?;
+            if h.lock().unwrap().len() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("first")
+        .on_new_data();
+    chain.add(&pair, second, |_, second| second.drain(|_, _| {}).map(|_| ())).unwrap().cycle("second").on_new_data();
+    let mut writer = t.component("writer");
+    let mut moved = writer.connect_out::<Text>("/moved").unwrap();
+    std::thread::scope(|s| {
+        let pair = &pair;
+        let run = s.spawn(move || crom::run(&[pair], vec![], vec![chain]));
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match remote::remap(&t.domain(), "/pair", &[("/first", "/moved")], None, Duration::from_secs(2)) {
+                Ok(_) => break,
+                Err(e) => assert!(Instant::now() < deadline, "never took the remap: {e}"),
+            }
+        }
+        for n in 0..100 {
+            moved.set(&text(&format!("moved {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            if run.is_finished() {
+                break;
+            }
+        }
+        run.join().unwrap().unwrap();
+    });
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() >= 3 && heard.iter().all(|m| m.starts_with("moved")), "{heard:?}");
+}

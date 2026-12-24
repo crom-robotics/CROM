@@ -129,8 +129,8 @@ mod tests {
         std::fs::remove_file(d.join("units/robot-cromd.service")).unwrap();
         std::fs::write(d.join("extra"), "x").unwrap();
         let p = check(&d, &m);
-        assert!(p.contains(&"units/robot-cromd.service is missing".to_string()), "{p:?}");
-        assert!(p.contains(&"extra is not in the manifest".to_string()), "{p:?}");
+        assert!(p.iter().any(|line| line == "units/robot-cromd.service is missing"), "{p:?}");
+        assert!(p.iter().any(|line| line == "extra is not in the manifest"), "{p:?}");
         assert!(check(&d, "nonsense\n")[0].contains("is not a line of a manifest"));
         let _ = std::fs::remove_dir_all(&d);
     }

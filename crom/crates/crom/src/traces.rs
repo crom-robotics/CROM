@@ -182,7 +182,7 @@ pub fn stats_json(recs: &[Rec]) -> String {
     let spans = span_stats(recs)
         .into_iter()
         .map(|s| {
-            let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then(|| 1e9 / mean));
+            let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then_some(1e9 / mean));
             Value::obj(vec![
                 ("span", Value::Str(s.row.to_string())),
                 ("count", int(s.count as u64)),

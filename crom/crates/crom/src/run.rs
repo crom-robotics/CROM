@@ -3928,13 +3928,14 @@ impl<'a> Sequence<'a> {
                     }
                 }
                 Begin::Rest => {
-                    // Its ports may have moved: the watch follows their topics now.
-                    if let Some(data) = &data {
+                    // Only a sequence with a watch rests: a port of it moved (`crom remap`), and
+                    // the watch follows the topics of its stages now.
+                    for data in data.iter() {
                         for (index, trigger, topics) in &mut own {
                             let cycle = stages[*index].1.cycle();
                             let (inputs, requests) = (cycle.on_inputs, cycle.on_requests);
                             let (now, _) = own_topics(stages[*index].1.as_mut(), inputs, requests);
-                            if now != *topics && !now.is_empty() {
+                            if now != *topics {
                                 data.lock().unwrap_or_else(|e| e.into_inner()).retopic(trigger, now.clone());
                                 *topics = now;
                             }

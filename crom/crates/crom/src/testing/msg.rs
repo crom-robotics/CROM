@@ -104,98 +104,6 @@ string_message!(
     "example_interfaces/msg/String"
 );
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crom_idl::cdr::{Codec, Value};
-    use crom_idl::{MemorySource, Registry};
-
-    fn codec(ros_type: &str) -> Codec {
-        let mut s = MemorySource::new();
-        s.insert(ros_type, "string data");
-        Codec::new(&mut Registry::new(s), ros_type).unwrap()
-    }
-
-    // The hand-written encoding must be exactly what the generic CDR codec produces.
-    #[test]
-    fn same_bytes_as_the_generic_codec() {
-        for text in ["", "a", "Hello World: 3", "ñandú €", "with\nnewline", &"x".repeat(1000)] {
-            let mut bytes = Vec::new();
-            StdString::new(text).encode(&mut bytes).unwrap();
-            let expected = codec(StdString::TYPE).encode(&Value::Struct(vec![Value::String(text.into())])).unwrap();
-            assert_eq!(bytes, expected, "{text:?}");
-            assert_eq!(StdString::decode(&bytes).unwrap().data, text);
-            assert_eq!(ExampleString::decode(&bytes).unwrap(), ExampleString::new(text));
-        }
-        assert_eq!(StdString::default().data, "");
-        assert_ne!(StdString::TYPE, ExampleString::TYPE);
-    }
-
-    #[test]
-    fn bytes_from_a_ros_talker_decode() {
-        let wire = [
-            0x00, 0x01, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x57, 0x6f, 0x72, 0x6c,
-            0x64, 0x3a, 0x20, 0x33, 0x00,
-        ];
-        assert_eq!(ExampleString::decode(&wire).unwrap().data, "Hello World: 3");
-        // Bytes after the message are ignored, as ROS leaves some.
-        let mut padded = wire.to_vec();
-        padded.extend_from_slice(&[0xaa; 5]);
-        assert_eq!(ExampleString::decode(&padded).unwrap().data, "Hello World: 3");
-    }
-
-    #[test]
-    fn malformed_input_is_an_error_not_a_panic() {
-        let mut good = Vec::new();
-        StdString::new("abc").encode(&mut good).unwrap();
-        for cut in 0..good.len() {
-            assert!(StdString::decode(&good[..cut]).is_err(), "cut at {cut}");
-        }
-        let with = |i: usize, v: u8| {
-            let mut b = good.clone();
-            b[i] = v;
-            StdString::decode(&b)
-        };
-        assert!(with(0, 1).is_err(), "bad header");
-        assert!(with(1, 0).is_err(), "big-endian is not handled here");
-        assert!(with(11, b'x').is_err(), "missing terminator");
-        assert!(with(8, 0xff).is_err(), "not UTF-8");
-        assert!(with(7, 0xff).is_err(), "length beyond the buffer");
-        let huge = [0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff];
-        assert!(StdString::decode(&huge).is_err());
-        // Length zero: an empty string with no terminator.
-        assert_eq!(StdString::decode(&[0, 1, 0, 0, 0, 0, 0, 0]).unwrap().data, "");
-    }
-
-    // Encoding into a buffer gives the same bytes, and reports the size when it does not fit.
-    #[test]
-    fn in_place_encoding() {
-        for text in ["", "a", "Hello World: 3", "ñandú €"] {
-            let m = StdString::new(text);
-            let mut expected = Vec::new();
-            m.encode(&mut expected).unwrap();
-            let mut buf = vec![0xaa; expected.len() + 3];
-            assert_eq!(m.encode_into(&mut buf), Ok(expected.len()));
-            assert_eq!(buf[..expected.len()], expected[..]);
-            assert_eq!(buf[expected.len()..], [0xaa; 3], "bytes past the message are untouched");
-            // Every shorter buffer: the needed size comes back and nothing overflows.
-            for short in 0..expected.len() {
-                let mut small = vec![0u8; short];
-                assert_eq!(m.encode_into(&mut small), Ok(expected.len()), "{text:?} into {short}");
-            }
-        }
-        assert!(StdString::new("a\0").encode_into(&mut [0u8; 32]).is_err());
-        const _: () = assert!(StdString::IN_PLACE && ExampleString::IN_PLACE);
-    }
-
-    #[test]
-    fn text_with_nul_is_refused() {
-        let mut out = Vec::new();
-        assert!(StdString::new("a\0b").encode(&mut out).is_err());
-        assert!(out.is_empty(), "nothing is written for a refused message");
-    }
-}
-
 /// What `example_interfaces/srv/AddTwoInts` asks: two numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AddTwoIntsRequest {
@@ -335,4 +243,96 @@ impl crate::Action for Fibonacci {
     type Goal = FibonacciGoal;
     type Result = FibonacciResult;
     type Feedback = FibonacciFeedback;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom_idl::cdr::{Codec, Value};
+    use crom_idl::{MemorySource, Registry};
+
+    fn codec(ros_type: &str) -> Codec {
+        let mut s = MemorySource::new();
+        s.insert(ros_type, "string data");
+        Codec::new(&mut Registry::new(s), ros_type).unwrap()
+    }
+
+    // The hand-written encoding must be exactly what the generic CDR codec produces.
+    #[test]
+    fn same_bytes_as_the_generic_codec() {
+        for text in ["", "a", "Hello World: 3", "ñandú €", "with\nnewline", &"x".repeat(1000)] {
+            let mut bytes = Vec::new();
+            StdString::new(text).encode(&mut bytes).unwrap();
+            let expected = codec(StdString::TYPE).encode(&Value::Struct(vec![Value::String(text.into())])).unwrap();
+            assert_eq!(bytes, expected, "{text:?}");
+            assert_eq!(StdString::decode(&bytes).unwrap().data, text);
+            assert_eq!(ExampleString::decode(&bytes).unwrap(), ExampleString::new(text));
+        }
+        assert_eq!(StdString::default().data, "");
+        assert_ne!(StdString::TYPE, ExampleString::TYPE);
+    }
+
+    #[test]
+    fn bytes_from_a_ros_talker_decode() {
+        let wire = [
+            0x00, 0x01, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x57, 0x6f, 0x72, 0x6c,
+            0x64, 0x3a, 0x20, 0x33, 0x00,
+        ];
+        assert_eq!(ExampleString::decode(&wire).unwrap().data, "Hello World: 3");
+        // Bytes after the message are ignored, as ROS leaves some.
+        let mut padded = wire.to_vec();
+        padded.extend_from_slice(&[0xaa; 5]);
+        assert_eq!(ExampleString::decode(&padded).unwrap().data, "Hello World: 3");
+    }
+
+    #[test]
+    fn malformed_input_is_an_error_not_a_panic() {
+        let mut good = Vec::new();
+        StdString::new("abc").encode(&mut good).unwrap();
+        for cut in 0..good.len() {
+            assert!(StdString::decode(&good[..cut]).is_err(), "cut at {cut}");
+        }
+        let with = |i: usize, v: u8| {
+            let mut b = good.clone();
+            b[i] = v;
+            StdString::decode(&b)
+        };
+        assert!(with(0, 1).is_err(), "bad header");
+        assert!(with(1, 0).is_err(), "big-endian is not handled here");
+        assert!(with(11, b'x').is_err(), "missing terminator");
+        assert!(with(8, 0xff).is_err(), "not UTF-8");
+        assert!(with(7, 0xff).is_err(), "length beyond the buffer");
+        let huge = [0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff];
+        assert!(StdString::decode(&huge).is_err());
+        // Length zero: an empty string with no terminator.
+        assert_eq!(StdString::decode(&[0, 1, 0, 0, 0, 0, 0, 0]).unwrap().data, "");
+    }
+
+    // Encoding into a buffer gives the same bytes, and reports the size when it does not fit.
+    #[test]
+    fn in_place_encoding() {
+        for text in ["", "a", "Hello World: 3", "ñandú €"] {
+            let m = StdString::new(text);
+            let mut expected = Vec::new();
+            m.encode(&mut expected).unwrap();
+            let mut buf = vec![0xaa; expected.len() + 3];
+            assert_eq!(m.encode_into(&mut buf), Ok(expected.len()));
+            assert_eq!(buf[..expected.len()], expected[..]);
+            assert_eq!(buf[expected.len()..], [0xaa; 3], "bytes past the message are untouched");
+            // Every shorter buffer: the needed size comes back and nothing overflows.
+            for short in 0..expected.len() {
+                let mut small = vec![0u8; short];
+                assert_eq!(m.encode_into(&mut small), Ok(expected.len()), "{text:?} into {short}");
+            }
+        }
+        assert!(StdString::new("a\0").encode_into(&mut [0u8; 32]).is_err());
+        const _: () = assert!(StdString::IN_PLACE && ExampleString::IN_PLACE);
+    }
+
+    #[test]
+    fn text_with_nul_is_refused() {
+        let mut out = Vec::new();
+        assert!(StdString::new("a\0b").encode(&mut out).is_err());
+        assert!(out.is_empty(), "nothing is written for a refused message");
+    }
 }
