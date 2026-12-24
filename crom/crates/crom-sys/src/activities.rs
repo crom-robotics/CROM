@@ -838,9 +838,6 @@ pub unsafe extern "C" fn crom_activity_set_step(
     })
 }
 
-// The stack of the thread of a run of turns: the core's, not the caller's.
-const RUN_STACK: usize = 16 << 20;
-
 /// Turns of a run whose steps and transitions are made by the caller, outside the threads
 /// of CROM (1.12, D-161): a program of Node. See crom_turns_next.
 pub struct crom_turns_t {
@@ -998,23 +995,33 @@ pub unsafe extern "C" fn crom_turns_run(
         let told = crate::Out::new(error);
         let status = match shared(turns, "turns") {
             Ok(turns) => {
-                // In a thread of CROM with the stack the core needs, not in the caller's: a
-                // thread of the pool of Node has a small one. This one waits for it.
+                // In a thread of CROM, with the stack the core's threads have, not in the
+                // caller's: a thread of the pool of Node has a small one. This one waits for it
+                // (dropping the worker joins its thread).
                 let inner = turns.inner.clone();
                 let (list, room) = (components as usize, reports as usize);
-                let ran = std::thread::Builder::new().name("crom-run".into()).stack_size(RUN_STACK).spawn(move || {
+                let said = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let told = said.clone();
+                let ran = crom::Worker::spawn("crom-run", move |_| {
                     let none = (std::ptr::null(), std::ptr::null());
                     let (list, room) = (list as *const *mut crom_component_t, room as *mut crom_run_report_t);
                     let status = crom_run_components(list, count, none.0, 0, none.1, 0, room, report_count);
                     inner.end();
-                    (status, std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned())
+                    let text = std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned();
+                    *told.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, text));
                 });
-                match ran.map(|thread| thread.join()) {
-                    Ok(Ok((status, said))) => {
-                        crate::remember(&said);
-                        status
+                match ran {
+                    Ok(worker) => {
+                        drop(worker);
+                        let done = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                        match done {
+                            Some((status, text)) => {
+                                crate::remember(&text);
+                                status
+                            }
+                            None => guard(|| Err(argument("the thread of the run panicked"))),
+                        }
                     }
-                    Ok(Err(_)) => guard(|| Err(argument("the thread of the run panicked"))),
                     Err(e) => {
                         turns.inner.end();
                         guard(|| Err(Fail::from(crom::Error::Io(e))))

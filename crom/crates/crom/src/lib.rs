@@ -161,6 +161,9 @@ pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
 pub use crom_shm::rt;
+/// A thread of CROM working in the background (for the C interface).
+#[doc(hidden)]
+pub use crom_shm::Worker;
 pub use lifetime::{init, init_with, ok, shutdown, why, Why};
 /// Signals to other processes: what a tool that starts programs needs to end them.
 pub mod signals {
