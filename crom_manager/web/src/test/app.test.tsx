@@ -36,7 +36,7 @@ describe('App', () => {
     media(false);
     render(<App />);
     const source = FakeSource.last as FakeSource;
-    expect(source.url).toBe('/api/v1/events');
+    expect(source.url).toBe('/api/v1/events?usage=1');
     expect(screen.getByRole('status').textContent).toBe('Connecting');
     act(() => source.emit('manager', INFO));
     expect(screen.getByRole('status').textContent).toBe('Live');
@@ -94,6 +94,42 @@ describe('App', () => {
     });
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Topics');
     expect(document.querySelectorAll('tbody tr')).toHaveLength(3 + 1);
+  });
+
+  it('the Dashboard goes on while another view is shown, and a pause or another domain is honoured', () => {
+    media(false);
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    render(<App />);
+    const source = FakeSource.last as FakeSource;
+    act(() => source.emit('manager', INFO));
+    const go = (view: string) =>
+      act(() => {
+        window.location.hash = `#${view}`;
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+    const t0 = Date.UTC(2026, 11, 24, 10);
+    const lab = (cpu: number) => ({
+      machine: 'lab', local: true, interval: 1, cpu, cores: [], processes: [], cycles: [], temperature: null,
+      memory: { total: null, available: null, shm: null, crom: null }, network: { in: null, out: null },
+    });
+    const usage = (t: number, cpu: number) =>
+      source.emit('sample', { version: 1, command: 'usage', taken_ms: t, answer: { version: 1, machines: [lab(cpu)], silent: [] }, error: null });
+    act(() => usage(t0, 0.2));
+    act(() => usage(t0 + 1000, 0.4));
+    go('dashboard');
+    expect(screen.getByText('30 % avg')).toBeTruthy();
+    go('overview');
+    act(() => usage(t0 + 2000, 0.6));
+    go('dashboard');
+    expect(screen.getByText('40 % avg')).toBeTruthy();
+    act(() => screen.getByRole('button', { name: 'Pause' }).click());
+    act(() => usage(t0 + 3000, 1));
+    expect(screen.getByText('40 % avg')).toBeTruthy();
+    act(() => screen.getByRole('button', { name: 'Resume' }).click());
+    expect(screen.getByText('55 % avg')).toBeTruthy();
+    act(() => source.emit('manager', { ...INFO, domain: 7 }));
+    expect(screen.getByText('Reading what the system costs…')).toBeTruthy();
+    go('overview');
   });
 
   it('the address can choose a component: its details open, with its ports', async () => {
@@ -179,16 +215,16 @@ describe('App, the map with every topic', () => {
     window.location.hash = '#graph';
     render(<App />);
     const first = FakeSource.last as FakeSource;
-    expect(first.url).toBe('/api/v1/events');
+    expect(first.url).toBe('/api/v1/events?usage=1');
     act(() => screen.getByRole('button', { name: 'All topics' }).click());
     const second = FakeSource.last as FakeSource;
-    expect(second.url).toBe('/api/v1/events?all=1');
+    expect(second.url).toBe('/api/v1/events?all=1&usage=1');
     expect(first.closed).toBe(true);
     act(() => second.emit('sample', { ...sample('graph', GRAPH), command: 'graph-all' }));
     expect(document.querySelector('.react-flow')).toBeTruthy();
     act(() => screen.getByRole('button', { name: 'Pause' }).click());
     expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
     act(() => screen.getByRole('button', { name: 'All topics' }).click());
-    expect((FakeSource.last as FakeSource).url).toBe('/api/v1/events');
+    expect((FakeSource.last as FakeSource).url).toBe('/api/v1/events?usage=1');
   });
 });

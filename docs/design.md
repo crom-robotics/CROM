@@ -9880,16 +9880,17 @@ component that is opened.
 - **Honest across restarts.** A process that restarted (another pid, or counters that went
   back) starts a new line: never a negative rate, never a line joining two runs. A process
   that ended leaves its line where it ended.
-- **Only while looked at.** Crom Manager starts the watch when a page shows the Dashboard (the
-  page asks its stream of events for it, `/api/v1/events?usage=1`, as the Graph asks for every
+- **Only while looked at.** Crom Manager starts the watch when a page of it is open (the page
+  asks its stream of events for it, `/api/v1/events?usage=1`, as the Graph asks for every
   topic with `all=1`: one mechanism of looks asked on demand in the server for both) and
-  stops it when no page shows it: one look a second, never two at a time, as the other looks
+  stops it when no page is open: one look a second, never two at a time, as the other looks
   (19.15). The traces of a component are followed only while its detail is open. Nothing is
   asked of the components: their status pages are read from shared memory, so no real-time
   step waits for, or notices, the dashboard.
 - **No history.** The page keeps the last ten minutes of each series (600 points at 1 Hz) and
-  shows one, five or ten; leaving the page or reloading it starts again. The robot and the
-  server keep nothing.
+  shows one, five or ten. It keeps them while another view is shown, so that coming back to
+  the Dashboard shows what happened meanwhile; reloading the page, or another domain, starts
+  again. The robot and the server keep nothing.
 
 **The Dashboard view: charts, not numbers.**
 - **The style of the original design (its Overview, "Resources").** Every chart is a small

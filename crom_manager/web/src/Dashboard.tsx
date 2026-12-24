@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // What the system costs, live, on every machine (D-154): each machine, CROM as a whole and
-// each component, drawn as charts that share one time axis. What the server reads is asked
-// only while this view is shown; the page keeps the last ten minutes, and nothing else does.
+// each component, drawn as charts that share one time axis. The page asks for it while it is
+// open and keeps the last ten minutes, also while another view is shown; nothing else keeps it.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { AuditAnswer, TraceStatsAnswer } from '../../server/src/protocol';
@@ -35,18 +35,20 @@ export const WINDOWS = [
 /** Above this many cores, one strip instead of a chart each. */
 export const MOST_CORE_CHARTS = 16;
 
-/** The looks of a command while the view is shown, the newest last, ten minutes at most. */
-export function useHistory(sample: Sample | null): Sample[] {
-  const [history, setHistory] = useState<Sample[]>([]);
+/** The looks of a command, the newest last, ten minutes at most; another `of` (a domain)
+ * starts again. */
+export function useHistory(sample: Sample | null, of: unknown = null): Sample[] {
+  const [kept, setKept] = useState<{ of: unknown; looks: Sample[] }>({ of, looks: [] });
   useEffect(() => {
     if (!sample || sample.answer === null) return;
-    setHistory((h) => {
-      if (h.length > 0 && (h[h.length - 1] as Sample).taken_ms >= sample.taken_ms) return h;
+    setKept((k) => {
+      const h = k.of === of ? k.looks : [];
+      if (h.length > 0 && (h[h.length - 1] as Sample).taken_ms >= sample.taken_ms) return k;
       const since = sample.taken_ms - KEEP_MS;
-      return [...h.filter((s) => s.taken_ms >= since), sample];
+      return { of, looks: [...h.filter((s) => s.taken_ms >= since), sample] };
     });
-  }, [sample]);
-  return history;
+  }, [sample, of]);
+  return kept.of === of ? kept.looks : [];
 }
 
 // A series of the history: what `of` says of each look (null: not known then).
@@ -383,9 +385,9 @@ function ComponentDetail({
 
 const RANK = { bad: 0, warn: 1, ok: 2 } as const;
 
-export function Dashboard({ usage, top, paused }: { usage: Sample | null; top: Sample | null; paused: boolean }) {
-  const history = useHistory(usage);
-  const topHistory = useHistory(top);
+/** `usage` and `top`: what was kept of each (useHistory); `error`: why the last look of usage
+ * has no answer. */
+export function Dashboard({ usage: history, top: topHistory, error, paused }: { usage: Sample[]; top: Sample[]; error: string | null; paused: boolean }) {
   const [span, setSpan] = useState<number>(WINDOWS[0].ms);
   const [cursor, setCursor] = useState<number | null>(null);
   const [onMachine, setOnMachine] = useState<string>('');
@@ -432,13 +434,12 @@ export function Dashboard({ usage, top, paused }: { usage: Sample | null; top: S
     }
     return [...seen.values()].sort((a, b) => RANK[a.health] - RANK[b.health] || a.name.localeCompare(b.name));
   }, [history, to, span, onMachine]);
-  const error = usage && usage.answer === null ? usage.error : null;
   return (
     <section aria-labelledby="dashboard-title" className="dashboard">
       <h1 id="dashboard-title">Dashboard</h1>
       <p className="small">
-        What each machine, CROM and each component cost, live (crom usage). Read only while this view is shown; the page
-        keeps the last ten minutes.
+        What each machine, CROM and each component cost, live (crom usage). Read while this page is open; it keeps the
+        last ten minutes, also while another view is shown.
       </p>
       <div className="dash-controls">
         <span role="group" aria-label="Window">

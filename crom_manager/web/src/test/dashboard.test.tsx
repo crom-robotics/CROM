@@ -51,6 +51,13 @@ function machineOf(name: string, over: Partial<UsageMachine> = {}, cores = 4): U
 const usageAt = (t: number, answer: UsageAnswer | null, error: string | null = null): Sample =>
   ({ version: 1, command: 'usage', taken_ms: t, answer, error }) as Sample;
 
+// The Dashboard as App feeds it: what was kept of each look, and why the last has no answer.
+function Fed({ usage, top, paused }: { usage: Sample | null; top: Sample | null; paused: boolean }) {
+  const kept = { usage: useHistory(usage), top: useHistory(top) };
+  const error = usage && usage.answer === null ? usage.error : null;
+  return <Dashboard usage={kept.usage} top={kept.top} error={error} paused={paused} />;
+}
+
 const answer = (machines: UsageMachine[], silent: UsageAnswer['silent'] = []): UsageAnswer => ({ version: 1, machines, silent });
 
 beforeEach(() => {
@@ -203,6 +210,18 @@ describe('the history and the health', () => {
     expect(result.current.map((s) => s.taken_ms)).toEqual([T0 + KEEP_MS + 1]);
   });
 
+  it('another domain starts again, even before its first look', () => {
+    const { result, rerender } = renderHook(({ s, of }: { s: Sample | null; of: number }) => useHistory(s, of), {
+      initialProps: { s: usageAt(T0, answer([])) as Sample | null, of: 1 },
+    });
+    rerender({ s: usageAt(T0 + 1000, answer([])), of: 1 });
+    expect(result.current).toHaveLength(2);
+    rerender({ s: null, of: 2 });
+    expect(result.current).toEqual([]);
+    rerender({ s: usageAt(T0 + 500, answer([])), of: 2 });
+    expect(result.current.map((s) => s.taken_ms)).toEqual([T0 + 500]);
+  });
+
   it('trouble, held or well', () => {
     expect(healthOf([[cycleOf()]])).toBe('ok');
     expect(healthOf([[cycleOf({ held: 2 })]])).toBe('warn');
@@ -216,9 +235,9 @@ describe('the history and the health', () => {
 
 describe('Dashboard', () => {
   it('before the first look, and when it cannot be known', () => {
-    const { rerender } = render(<Dashboard usage={null} top={null} paused={false} />);
+    const { rerender } = render(<Fed usage={null} top={null} paused={false} />);
     expect(screen.getByText('Reading what the system costs…')).toBeTruthy();
-    rerender(<Dashboard usage={usageAt(T0, null, 'no daemon')} top={null} paused={true} />);
+    rerender(<Fed usage={usageAt(T0, null, 'no daemon')} top={null} paused={true} />);
     expect(screen.getByText('Not known: no daemon')).toBeTruthy();
     expect(screen.getByText('Paused: the charts do not move.')).toBeTruthy();
   });
@@ -248,8 +267,8 @@ describe('Dashboard', () => {
     ];
     const top = { ...sample('top', TOP), taken_ms: T0 + 1000 };
     const noRates = { ...sample('top', { ...TOP, topics: TOP.topics.map((t) => ({ ...t, hz: null })), machines: [] }), taken_ms: T0 };
-    const { rerender, container } = render(<Dashboard usage={looks[0] as Sample} top={noRates} paused={false} />);
-    rerender(<Dashboard usage={looks[1] as Sample} top={top} paused={false} />);
+    const { rerender, container } = render(<Fed usage={looks[0] as Sample} top={noRates} paused={false} />);
+    rerender(<Fed usage={looks[1] as Sample} top={top} paused={false} />);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10));
     });
@@ -289,7 +308,7 @@ describe('Dashboard', () => {
 
   it('a component opened: large charts, and its cycles from their traces, read while it is open', async () => {
     const lab = machineOf('lab');
-    render(<Dashboard usage={usageAt(Date.now(), answer([lab]))} top={null} paused={false} />);
+    render(<Fed usage={usageAt(Date.now(), answer([lab]))} top={null} paused={false} />);
     expect(screen.queryByRole('region', { name: /^Opened/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open /lidar' }));
     expect(screen.getByRole('region', { name: 'Opened: /lidar' })).toBeTruthy();
@@ -318,7 +337,7 @@ describe('Dashboard', () => {
       processes: [processOf({ pid: 77, nodes: [], cpu: null, memory: null, switches: null })],
       cycles: [cycleOf({ pid: 77, node: '/quiet', role: 'drives the life cycle', period: 0, deadline: 0 })],
     });
-    const { rerender } = render(<Dashboard usage={usageAt(Date.now(), answer([odd]))} top={null} paused={false} />);
+    const { rerender } = render(<Fed usage={usageAt(Date.now(), answer([odd]))} top={null} paused={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Open pid 77' }));
     expect(screen.getByRole('region', { name: 'Opened: pid 77' })).toBeTruthy();
     await act(async () => {
@@ -330,13 +349,13 @@ describe('Dashboard', () => {
     expect(screen.getByText(/p99 not known · max not known/)).toBeTruthy();
     expect(screen.getByRole('img', { name: 'How late /quiet starts' }).querySelector('line.reference')).toBeNull();
     // The process is gone in the next look: what it was is not known any more.
-    rerender(<Dashboard usage={usageAt(Date.now() + 1000, answer([machineOf('lab', { processes: [], cycles: [] })]))} top={null} paused={false} />);
+    rerender(<Fed usage={usageAt(Date.now() + 1000, answer([machineOf('lab', { processes: [], cycles: [] })]))} top={null} paused={false} />);
     expect(screen.getByRole('region', { name: 'Opened: pid 77' })).toBeTruthy();
   });
 
   it('with no CROM process, says so', () => {
     const bare = machineOf('lab', { processes: [], cycles: [], temperature: null });
-    render(<Dashboard usage={usageAt(T0, answer([bare]))} top={null} paused={false} />);
+    render(<Fed usage={usageAt(T0, answer([bare]))} top={null} paused={false} />);
     expect(screen.getByText('No CROM process.')).toBeTruthy();
     expect(screen.getByText('0, all running')).toBeTruthy();
   });

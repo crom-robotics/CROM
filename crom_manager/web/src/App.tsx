@@ -16,13 +16,13 @@
 
 import { useState } from 'react';
 import { Components } from './Components';
-import { Dashboard } from './Dashboard';
+import { Dashboard, useHistory } from './Dashboard';
 import { Deployments } from './Deployments';
 import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
 import { Machines } from './Machines';
 import { Audit, Blackbox, Modes } from './Journal';
-import type { Connection, Live } from './live';
+import type { Connection, Live, Sample } from './live';
 import { useLive } from './live';
 import { Overview } from './Overview';
 import { topOf } from './system';
@@ -50,13 +50,16 @@ export function App() {
   // The map with every topic (`a`): asked of the server only while it is shown.
   const [all, setAll] = useState(false);
   const { view, select } = useView();
-  // What is asked of the server only while it is shown: the map with every topic, and what
-  // the system costs (the Dashboard).
-  const asked = [all && view === 'graph' ? 'all=1' : '', view === 'dashboard' ? 'usage=1' : ''].filter(Boolean);
-  const live = useLive(asked.length ? `/api/v1/events?${asked.join('&')}` : '/api/v1/events');
+  // The map with every topic is asked of the server only while it is shown; what the system
+  // costs, while the page is open, so that the Dashboard shows what happened while away.
+  const live = useLive(all && view === 'graph' ? '/api/v1/events?all=1&usage=1' : '/api/v1/events?usage=1');
+  const domain = live.info?.domain ?? -1;
+  const kept = { usage: useHistory(live.usage, domain), top: useHistory(live.top, domain) };
   // Paused: what is shown stays as it was; the connection goes on underneath.
-  const [frozen, setFrozen] = useState<{ at: number; live: Live } | null>(null);
+  const [frozen, setFrozen] = useState<{ at: number; live: Live; kept: { usage: Sample[]; top: Sample[] } } | null>(null);
   const shown = frozen?.live ?? live;
+  const shownKept = frozen?.kept ?? kept;
+  const pause = () => setFrozen(frozen ? null : { at: Date.now(), live, kept });
   return (
     <div className="shell">
       <header className="top">
@@ -71,7 +74,7 @@ export function App() {
           type="button"
           className={`pause${frozen ? ' on' : ''}`}
           aria-pressed={frozen !== null}
-          onClick={() => setFrozen(frozen ? null : { at: Date.now(), live })}
+          onClick={pause}
         >
           {frozen ? 'Resume' : 'Pause'}
         </button>
@@ -100,21 +103,27 @@ export function App() {
             ps={shown.ps}
             top={topOf(shown.top)}
             paused={frozen !== null}
-            onPause={() => setFrozen(frozen ? null : { at: Date.now(), live })}
+            onPause={pause}
             all={all}
             onAll={() => setAll(!all)}
           />
         )}
         {view === 'dashboard' && (
-          <Dashboard key={live.info?.domain ?? -1} usage={shown.usage} top={shown.top} paused={frozen !== null} />
+          <Dashboard
+            key={domain}
+            usage={shownKept.usage}
+            top={shownKept.top}
+            error={shown.usage && shown.usage.answer === null ? shown.usage.error : null}
+            paused={frozen !== null}
+          />
         )}
         {view === 'machines' && <Machines ps={shown.ps} graph={shown.graph} top={shown.top} />}
         {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
         {view === 'topics' && <Topics sample={shown.top} />}
-        {view === 'modes' && <Modes key={live.info?.domain ?? -1} />}
-        {view === 'traces' && <Traces key={live.info?.domain ?? -1} />}
-        {view === 'audit' && <Audit key={live.info?.domain ?? -1} />}
-        {view === 'blackbox' && <Blackbox key={live.info?.domain ?? -1} />}
+        {view === 'modes' && <Modes key={domain} />}
+        {view === 'traces' && <Traces key={domain} />}
+        {view === 'audit' && <Audit key={domain} />}
+        {view === 'blackbox' && <Blackbox key={domain} />}
         {view === 'deployments' && <Deployments />}
       </main>
     </div>
