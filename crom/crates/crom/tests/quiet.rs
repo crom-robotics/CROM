@@ -15,7 +15,7 @@
 //! A program that configures itself again without ending its run (D-147): work done with no
 //! step of the group in progress, and rates that are asked each time the group is active.
 
-use crom::{Component, Domain, Error, Loop, Schedule, Sequence, State, Stop, Transition};
+use crom::{Chain, Component, Domain, Error, Schedule, Sequence, State, Stop, Transition};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
@@ -103,7 +103,7 @@ fn work_runs_with_no_step_in_progress_in_any_loop() {
     let mut loops = Vec::new();
     for (name, node) in [("one", &*system), ("two", &other)] {
         let inside = inside.clone();
-        let mut each = Loop::new(name, every(1));
+        let mut each = Chain::new(name, every(1));
         each.add(node, (), move |_, ()| {
             inside.fetch_add(1, SeqCst);
             std::thread::sleep(Duration::from_micros(300));
@@ -114,7 +114,7 @@ fn work_runs_with_no_step_in_progress_in_any_loop() {
         .cycle(name);
         loops.push(each);
     }
-    let mut asking = Loop::new("asking", every(5));
+    let mut asking = Chain::new("asking", every(5));
     {
         let (inside, overlaps, done, from) = (inside.clone(), overlaps.clone(), done.clone(), system.clone());
         asking
@@ -138,10 +138,10 @@ fn work_runs_with_no_step_in_progress_in_any_loop() {
             .cycle("asking");
     }
     loops.push(asking);
-    let reports = crom::run_all(&*system, State::Active, |_| Ok(()), vec![], loops).unwrap();
+    let reports = crom::run(&[&*system], vec![], loops).unwrap();
     assert_eq!(overlaps.load(SeqCst), 0, "a step ran during the work");
     assert!(done.load(SeqCst) >= 5, "{}", done.load(SeqCst));
-    assert!(reports.loops[0].whole.steps > 5);
+    assert!(reports.chains[0].whole.steps > 5);
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
     let rate = Rate::new(20.0);
     let ran: Arc<Mutex<Vec<Instant>>> = Arc::default();
     let changed: Arc<Mutex<Option<Instant>>> = Arc::default();
-    let mut rt = Loop::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2));
     {
         let (from, rate, changed) = (system.clone(), rate.clone(), changed.clone());
         rt.add(&system, (), move |ctx, ()| {
@@ -191,7 +191,7 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
         .unwrap()
         .hz_from(rate.function());
     }
-    crom::run_all(&*system, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    crom::run(&[&*system], vec![], vec![rt]).unwrap();
     use Transition::{Activate, Cleanup, Configure, Deactivate};
     let hooks = hooks.lock().unwrap();
     let at = hooks.iter().position(|t| *t == Deactivate).expect("it never went down");
@@ -347,7 +347,7 @@ fn the_last_rate_given_is_the_one_it_has() {
 fn what_is_asked_from_outside_during_the_work_waits_and_is_made() {
     let t = TestDomain::new();
     let (c, working) = (Arc::new(t.component("c")), Arc::new(AtomicBool::new(false)));
-    let mut rt = Loop::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2));
     let (from, flag) = (c.clone(), working.clone());
     rt.add(&c, (), move |ctx, ()| {
         if ctx.number() == 5 {
@@ -370,7 +370,7 @@ fn what_is_asked_from_outside_during_the_work_waits_and_is_made() {
         std::thread::sleep(Duration::from_millis(20));
         crom::manage::transition(&domain, "/c", Transition::Shutdown, Duration::from_secs(5))
     });
-    crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    crom::run(&[&*c], vec![], vec![rt]).unwrap();
     assert!(asker.join().unwrap().is_ok(), "the shutdown was lost");
     assert_eq!(c.state(), State::Finalized);
 }
@@ -380,7 +380,7 @@ fn work_that_fails_or_panics_ends_the_run() {
     let run = |work: fn() -> Result<(), Error>| {
         let t = TestDomain::new();
         let c = Arc::new(t.component("c"));
-        let mut rt = Loop::new("rt", every(2).max_cycles(2000));
+        let mut rt = Chain::new("rt", every(2).max_cycles(2000));
         let from = c.clone();
         rt.add(&c, (), move |ctx, ()| {
             if ctx.number() == 3 {
@@ -390,7 +390,7 @@ fn work_that_fails_or_panics_ends_the_run() {
         })
         .unwrap()
         .cycle("rt");
-        crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]).map(|_| ()).map_err(reason)
+        crom::run(&[&*c], vec![], vec![rt]).map(|_| ()).map_err(reason)
     };
     let failed = run(|| Err(crom::refuse("the device is gone"))).unwrap_err();
     assert!(failed.contains("its work between cycles failed") && failed.contains("the device is gone"), "{failed}");
@@ -403,7 +403,7 @@ fn work_can_shut_the_component_down() {
     let t = TestDomain::new();
     let c = Arc::new(t.component("c"));
     let after = Arc::new(AtomicBool::new(false));
-    let mut rt = Loop::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2));
     let (from, later) = (c.clone(), after.clone());
     rt.add(&c, (), move |ctx, ()| {
         if ctx.number() == 3 {
@@ -418,9 +418,9 @@ fn work_can_shut_the_component_down() {
     })
     .unwrap()
     .cycle("rt");
-    let reports = crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    let reports = crom::run(&[&*c], vec![], vec![rt]).unwrap();
     // The loop ends with the one that drives the run.
-    assert_eq!((c.state(), reports.loops[0].whole.stop), (State::Finalized, Stop::Together));
+    assert_eq!((c.state(), reports.chains[0].whole.stop), (State::Finalized, Stop::Together));
     assert!(!after.load(SeqCst), "work was done after the component was finalized");
 }
 
@@ -429,14 +429,12 @@ fn work_left_before_a_shutdown_from_outside_is_not_done_over_it() {
     let t = TestDomain::new();
     let c = Arc::new(t.component("c"));
     let (asked, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let mut rt = Loop::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2));
     rt.add(&c, (), |_, ()| Ok(())).unwrap().cycle("rt");
     let (from, flag, done) = (c.clone(), asked.clone(), after.clone());
     // The code of the shutdown leaves work: whatever it was for, the component is over.
-    crom::run_all(
-        &*c,
-        State::Active,
-        move |t| {
+    {
+        c.on_transition(move |t| {
             if t == Transition::Shutdown {
                 let done = done.clone();
                 from.when_quiet(move || {
@@ -446,17 +444,20 @@ fn work_left_before_a_shutdown_from_outside_is_not_done_over_it() {
             }
             flag.store(true, SeqCst);
             Ok(())
-        },
-        vec![],
-        vec![{
-            let domain = t.domain();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
-                crom::manage::transition(&domain, "/c", Transition::Shutdown, Duration::from_secs(5)).unwrap();
-            });
-            rt
-        }],
-    )
+        });
+        crom::run(
+            &[&*c],
+            vec![],
+            vec![{
+                let domain = t.domain();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    crom::manage::transition(&domain, "/c", Transition::Shutdown, Duration::from_secs(5)).unwrap();
+                });
+                rt
+            }],
+        )
+    }
     .unwrap();
     assert!(asked.load(SeqCst) && !after.load(SeqCst), "work was done over a component that was shut down");
     assert_eq!(c.state(), State::Finalized);
@@ -488,9 +489,9 @@ fn work_is_done_in_its_order_and_may_leave_more() {
         first()
     });
     c.when_quiet(note(4));
-    let mut rt = Loop::new("rt", every(2).max_cycles(20));
+    let mut rt = Chain::new("rt", every(2).max_cycles(20));
     rt.add(&c, (), |_, ()| Ok(())).unwrap().cycle("rt");
-    crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    crom::run(&[&*c], vec![], vec![rt]).unwrap();
     assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4, 5]);
 }
 
@@ -499,7 +500,7 @@ fn work_nobody_did_is_dropped_with_the_run_and_transitions_stay_refused_outside_
     let t = TestDomain::new();
     let c = Arc::new(t.component("c"));
     let held = Arc::new(());
-    let mut rt = Loop::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2));
     let (from, kept, refused) = (c.clone(), held.clone(), Arc::new(Mutex::new(None)));
     let said = refused.clone();
     rt.add(&c, (), move |ctx, ()| {
@@ -516,13 +517,13 @@ fn work_nobody_did_is_dropped_with_the_run_and_transitions_stay_refused_outside_
     })
     .unwrap()
     .cycle("rt");
-    let _ = crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]);
+    let _ = crom::run(&[&*c], vec![], vec![rt]);
     assert!(refused.lock().unwrap().as_ref().is_some_and(|r| r.contains("cycles of its group exist")), "{refused:?}");
     assert_eq!(Arc::strong_count(&held), 1, "work that nobody did is still kept");
     // And it is not done in a later run.
-    let mut rt = Loop::new("rt", every(2).max_cycles(10));
+    let mut rt = Chain::new("rt", every(2).max_cycles(10));
     rt.add(&c, (), |_, ()| Ok(())).unwrap().cycle("rt");
-    crom::run_all(&*c, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    crom::run(&[&*c], vec![], vec![rt]).unwrap();
 }
 
 #[test]

@@ -198,14 +198,14 @@ fn the_parameters_of_a_follower_whose_cycles_are_all_stages_are_served_by_its_le
     let running = std::thread::spawn(move || {
         let limits = crom::ParamOptions::new().range(0.0, 2.0);
         let mut max_speed = motor.param_with("max_speed", 1.0, limits).unwrap();
-        let mut rt = crom::Loop::new("rt", Schedule::hz(200.0).handle_signals(false));
+        let mut rt = crom::Chain::new("rt", Schedule::hz(200.0).handle_signals(false));
         rt.add(&motor, (), move |_, ()| {
             *seen.lock().unwrap() = *max_speed.get();
             Ok(())
         })
         .unwrap()
         .cycle("rt");
-        let _ = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![rt]);
+        let _ = crom::run(&[&system], vec![], vec![rt]);
     });
     let domain = t.domain();
     eventually("the motor", || component(&domain, "/motor:rt").ok().filter(|v| v.state == Some(State::Active)));

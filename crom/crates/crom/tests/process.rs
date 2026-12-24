@@ -39,7 +39,7 @@ fn the_component_of_the_process_is_one_and_runs_its_activities() {
         Ok(())
     })
     .unwrap();
-    let reports = crom::run(me, vec![tick]).unwrap();
+    let reports = crom::run(&[me], vec![tick], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(reports[0].steps, 5);
     assert_eq!(reports[0].stop, Stop::Step);
     // Nothing of it on record for ROS 2: no services, no topics.

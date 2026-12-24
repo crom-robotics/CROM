@@ -3533,6 +3533,7 @@ pub(crate) type MakeSendStage<'a> =
 /// sequence, and so are the rate and the deadline unless a component says otherwise
 /// ([`StageSetup`]).
 #[derive(Default)]
+#[doc(hidden)]
 pub struct Sequence<'a> {
     stages: Vec<(String, StageSetup, MakeStage<'a>)>,
     triggers: Vec<crate::Trigger>,
@@ -3554,7 +3555,7 @@ pub struct SequenceReport {
 }
 
 // What makes the stage of `component` once the schedule of its sequence is known: for a
-// `Sequence` and for a `crate::Loop` alike.
+// `Sequence` and for a `crate::Chain` alike.
 pub(crate) fn stage_maker<'a, S, P, F>(
     component: &'a Component<S>,
     label: String,
@@ -4052,38 +4053,11 @@ impl<S: Source> Component<S> {
             }
         }
     }
-
-    /// Runs other cycles of this component besides its main ones, with a name of their
-    /// own: a fast loop next to a slow one, each in its thread, with its rate and its line
-    /// in `crom ps` (`/component:name`).
-    ///
-    /// ```ignore
-    /// std::thread::scope(|threads| {
-    ///     threads.spawn(|| component.run_as("fast", Schedule::hz(500.0), &mut imu, |ctx, imu| { ... }));
-    ///     component.run(Schedule::hz(10.0), &mut map, |ctx, map| { ... })
-    /// })?;
-    /// ```
-    ///
-    /// They follow the life cycle of the component, which its main cycle drives: the step
-    /// runs while the component is active, and the run ends when it is shut down. The
-    /// parameters are served by the main cycle, between its own steps: one read here may
-    /// change between two steps of these cycles at any moment, so a step that needs one
-    /// value from start to end reads it once.
-    pub fn run_as<P: Ports>(
-        &self,
-        name: &str,
-        schedule: Schedule,
-        mut ports: P,
-        mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
-    ) -> Result<RunReport, Error> {
-        let mut cycle = Cycle::for_component_as(self, name, schedule.managed(false))?;
-        cycle.run_steps(&mut ports, &mut step)
-    }
 }
 
 impl Cycle {
     // The cycles of a step that follows the life cycle of its component, until they end:
-    // what `run_as` and an activity do.
+    // what an activity does.
     pub(crate) fn run_steps<P: Ports + ?Sized>(
         &mut self,
         ports: &mut P,

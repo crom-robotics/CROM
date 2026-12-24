@@ -173,7 +173,7 @@ fn the_activities_declared_share_it_and_the_others_may_not_while_they_run() {
             })
             .unwrap();
     }
-    crom::run(&c, vec![map, control, other]).unwrap();
+    crom::run(&[&c], vec![map, control, other], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(torn.load(Ordering::SeqCst), 0, "a reader saw a state half written");
     assert!(refused.load(Ordering::SeqCst) >= 3);
     // After the run, anybody reads what is left: the last cycle of map painted it.
@@ -233,7 +233,7 @@ fn a_state_nobody_was_declared_for_is_anybodys_also_while_activities_run() {
             looks
         })
     };
-    crom::run(&c, vec![writer, reader]).unwrap();
+    crom::run(&[&c], vec![writer, reader], vec![]).map(|r| r.activities).unwrap();
     stop.store(true, Ordering::SeqCst);
     assert!(outside.join().unwrap() > 0);
     assert_eq!(torn.load(Ordering::SeqCst), 0, "somebody saw the state half written");
@@ -302,7 +302,7 @@ fn the_most_it_is_held_is_declared_and_every_longer_hold_counted() {
         })
         .unwrap();
     }
-    crom::run(&c, vec![user]).unwrap();
+    crom::run(&[&c], vec![user], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(refused.load(Ordering::SeqCst), 3);
     assert_eq!(g.declared_hold(), Some(Duration::from_millis(20)));
 }
@@ -351,7 +351,7 @@ fn late_program() {
             })
             .unwrap();
     }
-    crom::run(&c, vec![map, control]).unwrap();
+    crom::run(&[&c], vec![map, control], vec![]).map(|r| r.activities).unwrap();
     let status = page.lock().unwrap().expect("the page of control");
     assert!(status.lock_waits >= 3, "{status:?}");
     assert!(status.lock_max_wait_ns >= 2_000_000, "{status:?}");

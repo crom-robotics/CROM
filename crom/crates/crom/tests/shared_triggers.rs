@@ -15,7 +15,7 @@
 //! Triggers of a component between its activities and chains, each in its own thread
 //! (D-161): raised in the step of one, they wake the others that run on them at once.
 
-use crom::{Component, Domain, Error, Loop, Schedule, Sequence, Stop};
+use crom::{Chain, Component, Domain, Error, Schedule, Sequence, Stop};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -101,7 +101,7 @@ fn an_activity_runs_as_soon_as_another_one_raises_its_trigger() {
             Ok(())
         })
         .unwrap();
-    let reports = crom::run(&planner, vec![plan, follow]).unwrap();
+    let reports = crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     let (raised, runs) = (raised.lock().unwrap().clone(), follow_runs.lock().unwrap().clone());
     assert_eq!(raised.len(), 3, "{reports:?}");
     for at in &raised {
@@ -128,7 +128,7 @@ fn an_activity_on_triggers_only_runs_once_for_each_raise_and_never_by_a_clock() 
             Ok(())
         })
         .unwrap();
-    crom::run(&planner, vec![plan, follow]).unwrap();
+    crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 4);
 }
 
@@ -139,7 +139,7 @@ fn a_step_of_a_loop_raises_a_trigger_an_activity_runs_on() {
     let mut sensors = t.component("sensors");
     sensors.follow(&planner).unwrap();
     let scan_done = planner.trigger("scan_done").unwrap();
-    let mut rt = Loop::new("rt", every(10));
+    let mut rt = Chain::new("rt", every(10));
     let (trigger, steps) = (scan_done.clone(), Arc::new(AtomicU64::new(0)));
     let s = steps.clone();
     rt.add(&sensors, (), move |_, _| {
@@ -162,7 +162,7 @@ fn a_step_of_a_loop_raises_a_trigger_an_activity_runs_on() {
             Ok(())
         })
         .unwrap();
-    let reports = crom::run_components(&[&planner, &sensors], vec![react], vec![rt]).unwrap();
+    let reports = crom::run(&[&planner, &sensors], vec![react], vec![rt]).unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 3, "{reports:?}");
     assert!(steps.load(Ordering::SeqCst) >= 15);
 }
@@ -185,7 +185,7 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
             Ok(())
         })
         .unwrap();
-    crom::run(&planner, vec![plan, follow]).unwrap();
+    crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     let runs = runs.lock().unwrap().clone();
     assert!(runs.len() >= 2, "{runs:?}");
     for pair in runs.windows(2) {
@@ -210,7 +210,7 @@ fn what_cannot_work_with_triggers_between_threads_is_refused_before_anything_run
         Ok(())
     })
     .unwrap();
-    let err = crom::run(&planner, vec![follow, idle]).unwrap_err();
+    let err = crom::run(&[&planner], vec![follow, idle], vec![]).map(|r| r.activities).unwrap_err();
     assert!(
         matches!(err, Error::Cycle { ref name, ref reason } if name == "lonely" && reason.contains("raises")),
         "{err}"
@@ -220,7 +220,7 @@ fn what_cannot_work_with_triggers_between_threads_is_refused_before_anything_run
     let mut shout = planner.activity("shout", every(10)).unwrap();
     shout.raises(&unheard).unwrap();
     shout.step((), |_, _| Ok(())).unwrap();
-    let err = crom::run(&planner, vec![shout]).unwrap_err();
+    let err = crom::run(&[&planner], vec![shout], vec![]).map(|r| r.activities).unwrap_err();
     assert!(matches!(err, Error::Cycle { ref name, .. } if name == "unheard"), "{err}");
     // A trigger of a sequence is not for an activity; triggers are said before the step.
     let mut sequence = Sequence::new();

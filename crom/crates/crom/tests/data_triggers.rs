@@ -422,7 +422,7 @@ fn an_activity_on_new_data_runs_as_soon_as_it_comes_between_the_cycles_of_its_cl
             Ok(())
         })
         .unwrap();
-    let reports = crom::run(&listener, vec![activity]).unwrap();
+    let reports = crom::run(&[&listener], vec![activity], vec![]).map(|r| r.activities).unwrap();
     let published = talker.times();
     drop(talker);
     let got = got.lock().unwrap().clone();
@@ -460,7 +460,7 @@ fn an_activity_on_new_data_is_held_to_at_most_and_loses_no_notice() {
             Ok(())
         })
         .unwrap();
-    crom::run(&listener, vec![activity]).unwrap();
+    crom::run(&[&listener], vec![activity], vec![]).map(|r| r.activities).unwrap();
     drop(talker);
     let runs = runs.lock().unwrap().clone();
     assert!(runs.len() >= 2, "{runs:?}");
@@ -499,7 +499,7 @@ fn an_activity_on_data_only_runs_only_when_data_comes() {
         })
         .unwrap();
     // It ends after its third step: max_cycles counts its steps, not the looks in between.
-    let reports = crom::run(&listener, vec![activity]).unwrap();
+    let reports = crom::run(&[&listener], vec![activity], vec![]).map(|r| r.activities).unwrap();
     let published = talker.times();
     drop(talker);
     let got = got.lock().unwrap().clone();
@@ -534,7 +534,7 @@ fn a_run_of_a_component_on_data_counts_its_steps_and_needs_inputs() {
     let lone = t.component("lone");
     let mut refused = lone.activity("nothing", data_only()).unwrap();
     refused.step((), |_, _| Ok(())).unwrap();
-    let err = crom::run(&lone, vec![refused]).unwrap_err();
+    let err = crom::run(&[&lone], vec![refused], vec![]).map(|r| r.activities).unwrap_err();
     assert!(err.to_string().contains("no input"), "{err}");
 }
 

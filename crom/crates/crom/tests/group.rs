@@ -388,18 +388,15 @@ fn code_of_a_run_of_activities_that_fails_ends_the_run() {
     let mut idle = c.activity("idle", every(1)).unwrap();
     idle.step((), |_, ()| Ok(())).unwrap();
     let started = Instant::now();
-    let failed = crom::run_all(
-        &c,
-        State::Active,
-        |transition| {
+    let failed = {
+        c.on_transition(|transition| {
             if transition == Transition::Configure {
                 crom::fail_transition("no map");
             }
             Ok(())
-        },
-        vec![idle],
-        vec![],
-    );
+        });
+        crom::run(&[&c], vec![idle], vec![])
+    };
     assert!(started.elapsed() < Duration::from_secs(5), "it waited");
     assert!(wrong(failed).contains("its code for configure failed: no map"));
     assert_eq!(c.state(), State::Unconfigured);

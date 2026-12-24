@@ -60,7 +60,7 @@ pub(crate) enum Described {
     /// The cycle of an activity, by its number there.
     Cycle(Option<usize>),
     /// A loop: every stage of it.
-    Loop(String),
+    Chain(String),
 }
 
 impl Owner {
@@ -427,7 +427,7 @@ impl<S: Source> Component<S> {
     /// A guarded state of this component (D-98, D-161): large state its activities and the
     /// steps of chains that are of it share, reached only inside [`crate::Guarded::with`],
     /// behind a lock with priority inheritance. A run of the component
-    /// ([`run_components`]) shares it among them when it starts: the program lists no
+    /// ([`run`]) shares it among them when it starts: the program lists no
     /// users. Before and after a run, any thread may use it.
     pub fn guarded<T: Send + std::fmt::Debug + 'static>(
         &self,
@@ -440,7 +440,7 @@ impl<S: Source> Component<S> {
     }
 
     /// Keeps `activity`, made of this component and given its step, until a run of the
-    /// component ([`run_components`]) takes it with every other activity it keeps, in the
+    /// component ([`run`]) takes it with every other activity it keeps, in the
     /// order they were kept (D-161): the run needs no list of them.
     pub fn keep(&self, activity: Activity<'static>) -> Result<(), Error> {
         self.keep_shared(activity).map(|_| ())
@@ -494,25 +494,25 @@ impl<S: Source> Component<S> {
 /// a thread CROM makes: a [`Sequence`] that [`run_all`] runs next to the activities, with
 /// the same life cycle, barrier and end. What a loop is given becomes its own, as for an
 /// activity.
-pub struct Loop<'a> {
+pub struct Chain<'a> {
     owner: Arc<Owner>,
     schedule: Schedule,
     stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
     triggers: Vec<crate::Trigger>,
 }
 
-impl std::fmt::Debug for Loop<'_> {
+impl std::fmt::Debug for Chain<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Loop").field("name", &self.owner.name).field("stages", &self.stages.len()).finish()
+        f.debug_struct("Chain").field("name", &self.owner.name).field("stages", &self.stages.len()).finish()
     }
 }
 
-impl<'a> Loop<'a> {
+impl<'a> Chain<'a> {
     /// A loop called `name` (what errors say) with the rate, deadline and real time of
     /// `schedule`.
     pub fn new(name: &str, schedule: Schedule) -> Self {
-        Loop {
-            owner: Owner::new(name, Described::Loop(name.to_string())),
+        Chain {
+            owner: Owner::new(name, Described::Chain(name.to_string())),
             schedule,
             stages: Vec::new(),
             triggers: Vec::new(),
@@ -553,7 +553,7 @@ impl<'a> Loop<'a> {
     /// Runs it in this thread until it is told to stop, as [`Sequence::run`] does, with
     /// what it was given as its own.
     pub fn run_alone(self) -> Result<SequenceReport, Error> {
-        let Loop { owner, schedule, stages, triggers } = self;
+        let Chain { owner, schedule, stages, triggers } = self;
         let _running = Running::enter(&owner);
         // Alone, a loop is a sequence: it belongs to no run.
         Sequence::from_loop(stages, triggers).run_until(schedule, None, None)
@@ -572,7 +572,7 @@ impl<'a> Loop<'a> {
         })
     }
 
-    /// Like [`Loop::add`], with code for the transitions, as [`Sequence::add_managed`].
+    /// Like [`Chain::add`], with code for the transitions, as [`Sequence::add_managed`].
     pub fn add_managed<S, P, F>(
         &mut self,
         component: &'a Component<S>,
@@ -642,48 +642,12 @@ impl<'a> Loop<'a> {
 pub struct Reports {
     /// Each activity.
     pub activities: Vec<RunReport>,
-    /// Each loop.
-    pub loops: Vec<SequenceReport>,
+    /// Each chain.
+    pub chains: Vec<SequenceReport>,
 }
 
 /// How often the thread that drives the life cycle looks at what is asked from outside.
 const DRIVE_PERIOD: Duration = Duration::from_millis(10);
-
-/// Runs the activities of `component`, each in a thread of its own, until one of them
-/// ends: the others end with it ([`crate::Stop::Together`]), in order. The life cycle and
-/// the parameters are looked after by the thread that calls it, which is not a real-time
-/// one: the component starts active, and SIGINT or SIGTERM end the run. Returns the
-/// report of each activity, in the order given, or the first error of one.
-pub fn run<S: Source>(component: &Component<S>, activities: Vec<Activity<'_>>) -> Result<Vec<RunReport>, Error> {
-    run_managed(component, State::Active, |_| Ok(()), activities)
-}
-
-/// Like [`run`], for a component with code of its own for its transitions: it starts in
-/// `start`, and `on_transition` is called for each one, with no step of any activity in
-/// progress; an error refuses it.
-pub fn run_managed<S: Source>(
-    component: &Component<S>,
-    start: State,
-    on_transition: impl FnMut(Transition) -> Result<(), Error>,
-    activities: Vec<Activity<'_>>,
-) -> Result<Vec<RunReport>, Error> {
-    run_all(component, start, on_transition, activities, Vec::new()).map(|reports| reports.activities)
-}
-
-/// Like [`run_managed`], with loops too: each [`Loop`] runs in a thread of its own, its
-/// stages following the life cycle of their components (which follow `component`).
-pub fn run_all<S: Source>(
-    component: &Component<S>,
-    start: State,
-    on_transition: impl FnMut(Transition) -> Result<(), Error>,
-    activities: Vec<Activity<'_>>,
-    loops: Vec<Loop<'_>>,
-) -> Result<Reports, Error> {
-    if activities.is_empty() && loops.is_empty() {
-        return Err(Error::Argument("a run needs at least one activity or loop".into()));
-    }
-    drive(driver(component, start)?, on_transition, activities, loops)
-}
 
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
@@ -706,7 +670,7 @@ enum Work<'a, 'l> {
     // All move boxed: a cycle is large.
     Activity(Box<(Arc<Owner>, Cycle, Steps<'a>)>),
     Chain(Box<OneStep<'a>>),
-    Loop(Box<Loop<'l>>),
+    Steps(Box<Chain<'l>>),
 }
 
 // An activity run as a chain of one step (D-161).
@@ -720,7 +684,7 @@ struct OneStep<'a> {
 // What it did.
 enum Done {
     Activity(RunReport),
-    Loop(SequenceReport),
+    Steps(SequenceReport),
 }
 
 impl Work<'_, '_> {
@@ -748,8 +712,8 @@ impl Work<'_, '_> {
                 report.stop = done.whole.stop;
                 Ok(Done::Activity(report))
             }
-            Work::Loop(looped) => {
-                let Loop { owner, schedule, stages, triggers } = *looped;
+            Work::Steps(looped) => {
+                let Chain { owner, schedule, stages, triggers } = *looped;
                 let _running = Running::enter(&owner);
                 // The signals are for the thread that drives the run.
                 Sequence::from_loop(stages, triggers)
@@ -758,7 +722,7 @@ impl Work<'_, '_> {
                         Some(together),
                         Some(&crate::run::Looped { name: &owner.name, of }),
                     )
-                    .map(Done::Loop)
+                    .map(Done::Steps)
             }
         }
     }
@@ -772,12 +736,13 @@ pub fn drive(
     driver: Cycle,
     on_transition: impl FnMut(Transition) -> Result<(), Error>,
     activities: Vec<Activity<'_>>,
-    loops: Vec<Loop<'_>>,
+    loops: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
     let asks = |a: &Activity<'_>| matches!(&a.engine, Engine::Ready(r) if r.schedule.calls_in_thread());
     if activities.iter().any(asks) || loops.iter().any(|l| l.schedule.calls_in_thread()) {
         return Err(Error::Argument(
-            "in_calling_thread is for a run of components (run_components), whose drivers keep its pace".into(),
+            "in_calling_thread is for a run of components (crom::run of components), whose drivers keep its pace"
+                .into(),
         ));
     }
     let names = vec![driver.label().to_string()];
@@ -824,11 +789,10 @@ impl Driver<'_> {
 /// transitions ([`Component::on_transition`]); a follower is driven by its leader, which must
 /// be in the run too. A component finalized ends the run. A run with no activity and no loop
 /// keeps the components alive (in the graph, answering their services) until it is ended.
-#[doc(hidden)]
-pub fn run_components<S: Source>(
+pub fn run<S: Source>(
     components: &[&Component<S>],
     activities: Vec<Activity<'_>>,
-    loops: Vec<Loop<'_>>,
+    loops: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
     let planned = plan_run(components, activities, loops)?;
     let (result, codes) = planned.run();
@@ -840,13 +804,13 @@ pub fn run_components<S: Source>(
 /// activities, their start states and code for the transitions, the sharing of their
 /// guarded states) was taken, and the run no longer needs them until their code is given
 /// back. For the bindings, which hold their components behind a lock: see
-/// [`run_components`].
+/// [`run`].
 #[doc(hidden)]
 pub struct Planned<'a, 'l> {
     drivers: Vec<Driver<'static>>,
     names: Vec<String>,
     activities: Vec<Activity<'a>>,
-    loops: Vec<Loop<'l>>,
+    loops: Vec<Chain<'l>>,
     codes: CodesBack,
 }
 
@@ -881,7 +845,7 @@ impl CodesBack {
 }
 
 impl Planned<'_, '_> {
-    /// Runs it: see [`run_components`]. What it ends with, and the code to give back.
+    /// Runs it: see [`run`]. What it ends with, and the code to give back.
     pub fn run(self) -> (Result<Reports, Error>, CodesBack) {
         let Planned { drivers, names, activities, loops, codes } = self;
         (drive_all(drivers, names, activities, loops), codes)
@@ -893,7 +857,7 @@ impl Planned<'_, '_> {
 pub fn plan_run<'a, 'l, S: Source>(
     components: &[&Component<S>],
     activities: Vec<Activity<'a>>,
-    loops: Vec<Loop<'l>>,
+    loops: Vec<Chain<'l>>,
 ) -> Result<Planned<'a, 'l>, Error> {
     if components.is_empty() {
         return Err(Error::Argument("a run of components needs one at least".into()));
@@ -996,7 +960,7 @@ fn drive_all(
     mut drivers: Vec<Driver<'_>>,
     names: Vec<String>,
     activities: Vec<Activity<'_>>,
-    loops: Vec<Loop<'_>>,
+    loops: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
     // Each with its step: one without is an error, and the rest go on with theirs.
     let mut ready = Vec::with_capacity(activities.len());
@@ -1074,17 +1038,17 @@ fn drive_all(
     let activity_count = ready.len();
     let loop_count = loops.len();
     let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
-    let mut loops: Vec<Option<Loop<'_>>> = loops.into_iter().map(Some).collect();
+    let mut loops: Vec<Option<Chain<'_>>> = loops.into_iter().map(Some).collect();
     let here = match (here_at, loop_here_at) {
         (Some(i), _) => ready[i].take().map(Here::Work),
-        (None, Some(i)) => loops[i].take().map(|l| Here::Loop(Box::new(l))),
+        (None, Some(i)) => loops[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
     };
     std::thread::scope(|threads| {
         // One thread per piece of work, activities first and then loops, in the order given;
         // what runs here keeps its place in the reports.
         let work = ready.into_iter().enumerate().filter_map(|(i, w)| w.map(|w| (Some(i), None, w))).chain(
-            loops.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Loop(Box::new(l))))),
+            loops.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Steps(Box::new(l))))),
         );
         let handles: Vec<_> = work
             .map(|(a, l, work)| {
@@ -1123,13 +1087,13 @@ fn drive_all(
         let mut looped: Vec<Option<SequenceReport>> = vec![None; loop_count];
         match here_done {
             Some(Done::Activity(report)) => activities[here_at.unwrap_or(0)] = Some(report),
-            Some(Done::Loop(report)) => looped[loop_here_at.unwrap_or(0)] = Some(report),
+            Some(Done::Steps(report)) => looped[loop_here_at.unwrap_or(0)] = Some(report),
             None => {}
         }
         for (a, l, handle) in handles {
             match handle.join() {
                 Ok(Ok(Done::Activity(report))) => activities[a.unwrap_or(0)] = Some(report),
-                Ok(Ok(Done::Loop(report))) => looped[l.unwrap_or(0)] = Some(report),
+                Ok(Ok(Done::Steps(report))) => looped[l.unwrap_or(0)] = Some(report),
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
@@ -1140,7 +1104,7 @@ fn drive_all(
             Some(e) => Err(e),
             None => Ok(Reports {
                 activities: activities.into_iter().flatten().collect(),
-                loops: looped.into_iter().flatten().collect(),
+                chains: looped.into_iter().flatten().collect(),
             }),
         }
     })
@@ -1149,7 +1113,7 @@ fn drive_all(
 // What runs in the calling thread (D-161): an activity as a chain of one step, or a loop.
 enum Here<'a, 'l> {
     Work(Work<'a, 'l>),
-    Loop(Box<Loop<'l>>),
+    Steps(Box<Chain<'l>>),
 }
 
 // The main cycle of a component as a step of the chain of the calling thread: it makes
@@ -1203,8 +1167,8 @@ fn drive_here(
             (schedule.whole_of_one(), Vec::new(), None, owner)
         }
         Here::Work(_) => return Err(Error::Argument("only a chain runs in the calling thread".into())),
-        Here::Loop(looped) => {
-            let Loop { owner, schedule, stages: steps, triggers } = *looped;
+        Here::Steps(looped) => {
+            let Chain { owner, schedule, stages: steps, triggers } = *looped;
             for (name, setup, make) in steps {
                 let make: crate::run::MakeStage<'_> =
                     Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage>));
@@ -1219,7 +1183,7 @@ fn drive_here(
     let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), looped.as_ref())?;
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match looped_name {
-        Some(_) => Done::Loop(SequenceReport { whole: done.whole, stages: steps.collect() }),
+        Some(_) => Done::Steps(SequenceReport { whole: done.whole, stages: steps.collect() }),
         None => {
             let mut report = steps.next().map_or(done.whole, |(_, report)| report);
             report.stop = done.whole.stop;
@@ -1268,7 +1232,7 @@ fn drive_several(whole: &mut Cycle, drivers: &mut [Driver<'_>]) -> Result<(), Er
 
 // The shared triggers of a run (D-161): each one run on is raised by an activity or a step
 // of the run, and each one raised is run on by one; said before anything runs.
-fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], loops: &[Loop<'_>]) -> Result<(), Error> {
+fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], loops: &[Chain<'_>]) -> Result<(), Error> {
     let mut raised: Vec<crate::Trigger> = Vec::new();
     let mut listened: Vec<crate::Trigger> = Vec::new();
     let mut take = |(raises, on): (&[crate::Trigger], &[crate::Trigger])| {

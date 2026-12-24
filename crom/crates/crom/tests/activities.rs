@@ -16,7 +16,7 @@
 //! one life cycle that never overlaps a step of any of them.
 
 use crom::{
-    Component, Domain, Error, Loop, Message, MessageError, Port, Ports, Schedule, State, Stop, Transition,
+    Chain, Component, Domain, Error, Message, MessageError, Port, Ports, Schedule, State, Stop, Transition,
     TRANSITION_OK,
 };
 use crom_idl::MemorySource;
@@ -162,7 +162,7 @@ fn activities_run_in_their_own_threads_and_end_together() {
     }
     // A step is given once.
     assert!(matches!(b.step((), |_, _| Ok(())), Err(Error::Cycle { .. })));
-    let reports = crom::run(&c, vec![a, b]).unwrap();
+    let reports = crom::run(&[&c], vec![a, b], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(reports.len(), 2);
     assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
     assert_eq!(reports[1].steps, 5, "{reports:?}");
@@ -179,16 +179,16 @@ fn activities_run_in_their_own_threads_and_end_together() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(crom::run(&c, vec![again]).unwrap()[0].stop, Stop::Step);
+    assert_eq!(crom::run(&[&c], vec![again], vec![]).map(|r| r.activities).unwrap()[0].stop, Stop::Step);
 }
 
 #[test]
 fn what_cannot_run_is_refused_before_anything_starts() {
     let t = TestDomain::new();
     let c = t.component("robot");
-    assert!(matches!(crom::run(&c, vec![]), Err(Error::Argument(_))));
+    // (Nothing at all: a run of what the component keeps, D-161.)
     let lazy = c.activity("lazy", every(1)).unwrap();
-    assert!(matches!(crom::run(&c, vec![lazy]), Err(Error::Cycle { .. })));
+    assert!(matches!(crom::run(&[&c], vec![lazy], vec![]).map(|r| r.activities), Err(Error::Cycle { .. })));
     // Names: letters, digits and '_', and one activity with each name at a time.
     assert!(c.activity("bad name", every(1)).is_err());
     let held = c.activity("twice", every(1)).unwrap();
@@ -212,7 +212,7 @@ fn the_first_error_of_an_activity_ends_the_run_and_is_returned() {
     })
     .unwrap();
     let started = Instant::now();
-    match crom::run(&c, vec![good, bad]) {
+    match crom::run(&[&c], vec![good, bad], vec![]).map(|r| r.activities) {
         Err(Error::Argument(text)) => assert_eq!(text, "the step failed on purpose"),
         other => panic!("{other:?}"),
     }
@@ -236,7 +236,9 @@ fn an_activity_that_panics_ends_the_run_instead_of_hanging_it() {
     })
     .unwrap();
     let started = Instant::now();
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crom::run(&c, vec![good, bad])));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crom::run(&[&c], vec![good, bad], vec![]).map(|r| r.activities)
+    }));
     assert!(started.elapsed() < Duration::from_secs(5), "the run hung");
     assert!(!matches!(ended, Ok(Ok(_))), "it ended as if all went well: {ended:?}");
 }
@@ -290,7 +292,7 @@ fn an_output_is_written_only_by_its_activity_while_it_runs() {
     let report = std::thread::scope(|s| {
         let (out, from_outside) = (out.clone(), from_outside.clone());
         let c = &c;
-        let run = s.spawn(move || crom::run(c, vec![writer, other]));
+        let run = s.spawn(move || crom::run(&[c], vec![writer, other], vec![]).map(|r| r.activities));
         wait_for("the writer to write", || written.load(Ordering::SeqCst) > 3);
         *from_outside.lock().unwrap() = Some(out.lock().unwrap().set(&Text("from outside".into())));
         run.join().unwrap()
@@ -356,10 +358,8 @@ fn no_step_of_any_activity_runs_during_a_transition() {
         let (inside, transitioning, made, busy_inside) =
             (inside.clone(), transitioning.clone(), made.clone(), busy_inside.clone());
         let run = s.spawn(move || {
-            crom::run_managed(
-                c,
-                State::Active,
-                move |transition| {
+            {
+                c.on_transition(move |transition| {
                     transitioning.store(true, Ordering::SeqCst);
                     if inside.load(Ordering::SeqCst) != 0 {
                         busy_inside.fetch_add(1, Ordering::SeqCst);
@@ -369,9 +369,9 @@ fn no_step_of_any_activity_runs_during_a_transition() {
                     made.lock().unwrap().push(transition);
                     transitioning.store(false, Ordering::SeqCst);
                     Ok(())
-                },
-                activities,
-            )
+                });
+                crom::run(&[c], activities, vec![]).map(|r| r.activities)
+            }
         });
         // Up from the start: configure and activate, then a hundred down and up.
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
@@ -417,15 +417,11 @@ fn a_refused_transition_leaves_every_activity_working() {
     std::thread::scope(|s| {
         let c = &c;
         let run = s.spawn(move || {
-            crom::run_managed(
-                c,
-                State::Active,
-                |transition| match transition {
-                    Transition::Deactivate => Err(crom::refuse("not now")),
-                    _ => Ok(()),
-                },
-                vec![worker],
-            )
+            c.on_transition(|transition| match transition {
+                Transition::Deactivate => Err(crom::refuse("not now")),
+                _ => Ok(()),
+            });
+            crom::run(&[c], vec![worker], vec![]).map(|r| r.activities)
         });
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 5);
         assert_ne!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
@@ -457,7 +453,7 @@ fn shutting_the_component_down_ends_every_activity() {
     }
     let reports = std::thread::scope(|s| {
         let c = &c;
-        let run = s.spawn(move || crom::run(c, activities));
+        let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         wait_for("the steps", || started.load(Ordering::SeqCst) > 4);
         assert_eq!(t.ask("/robot", Transition::Shutdown), TRANSITION_OK);
         run.join().unwrap()
@@ -479,7 +475,7 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     let transitioning = Arc::new(AtomicBool::new(false));
     let overlaps = Arc::new(AtomicU64::new(0));
     let threads = Arc::new(Mutex::new(Vec::new()));
-    let mut fast = Loop::new("fast", every(2));
+    let mut fast = Chain::new("fast", every(2));
     assert_eq!(fast.name(), "fast");
     {
         let (order, transitioning, overlaps, threads) =
@@ -517,19 +513,14 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
         let system = &system;
         let (transitioning, made) = (transitioning.clone(), made.clone());
         let run = s.spawn(move || {
-            crom::run_all(
-                system,
-                State::Active,
-                move |_| {
-                    transitioning.store(true, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(3));
-                    made.fetch_add(1, Ordering::SeqCst);
-                    transitioning.store(false, Ordering::SeqCst);
-                    Ok(())
-                },
-                vec![watcher],
-                vec![fast],
-            )
+            system.on_transition(move |_| {
+                transitioning.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(3));
+                made.fetch_add(1, Ordering::SeqCst);
+                transitioning.store(false, Ordering::SeqCst);
+                Ok(())
+            });
+            crom::run(&[system], vec![watcher], vec![fast])
         });
         wait_for("the loop", || order.lock().unwrap().len() > 20);
         for _ in 0..10 {
@@ -545,7 +536,7 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     // A transition that begins between the two holds a (it would start during it) and not b
     // (it starts after): then b runs on what a published before, as when a contract holds a.
     let order = order.lock().unwrap();
-    let a_held = reports.loops[0].stages[0].1.held;
+    let a_held = reports.chains[0].stages[0].1.held;
     let mut after_a_held = 0;
     for (i, entry) in order.iter().enumerate() {
         if let Some(rest) = entry.strip_prefix('b') {
@@ -564,9 +555,9 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     let threads = threads.lock().unwrap();
     assert!(threads.iter().all(|id| *id == threads[0]) && threads[0] != std::thread::current().id());
     // The loop ended; the activity ended with it.
-    assert_eq!(reports.loops.len(), 1);
+    assert_eq!(reports.chains.len(), 1);
     assert_eq!(reports.activities[0].stop, Stop::Together);
-    assert_eq!(reports.loops[0].stages.len(), 2);
+    assert_eq!(reports.chains[0].stages.len(), 2);
 }
 
 #[test]
@@ -574,17 +565,16 @@ fn what_a_loop_is_given_is_its_own() {
     let t = TestDomain::new();
     let mut c = t.component("robot");
     let out = Arc::new(Mutex::new(c.connect_out::<Text>("/news").unwrap()));
-    let mut owner = Loop::new("owner", every(2));
+    let mut owner = Chain::new("owner", every(2));
     owner.add(&c, Shared(out.clone()), |_, _| Ok(())).unwrap();
     // The same output to a second loop: refused, saying whose it is.
-    let mut other = Loop::new("other", every(2));
+    let mut other = Chain::new("other", every(2));
     match other.add(&c, Shared(out.clone()), |_, _| Ok(())) {
         Err(Error::Activity { what, .. }) => assert!(what.contains("'owner'"), "{what}"),
         other => panic!("{other:?}"),
     }
-    let empty = Loop::new("empty", every(2));
-    assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![empty]), Err(Error::Cycle { .. })));
-    assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![]), Err(Error::Argument(_))));
+    let empty = Chain::new("empty", every(2));
+    assert!(matches!(crom::run(&[&c], vec![], vec![empty]), Err(Error::Cycle { .. })));
 }
 
 #[test]
@@ -598,7 +588,7 @@ fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
     type Spans = Vec<(String, u64, u64, u64)>;
     let seen: Mutex<std::collections::BTreeMap<String, Spans>> = Mutex::new(Default::default());
     let before = crom::monotonic_now_ns();
-    let mut fast = Loop::new("fast", every(10));
+    let mut fast = Chain::new("fast", every(10));
     fast.add(&sense, (), |_, ()| {
         std::thread::sleep(Duration::from_millis(1));
         Ok(())
@@ -619,9 +609,9 @@ fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
     })
     .unwrap();
     // A second loop of the same run has a trace of its own.
-    let mut slow = Loop::new("slow", every(20));
+    let mut slow = Chain::new("slow", every(20));
     slow.add(&system, (), |_, ()| Ok(())).unwrap().cycle("watch");
-    let reports = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![fast, slow]).unwrap();
+    let reports = crom::run(&[&system], vec![], vec![fast, slow]).unwrap();
     let after = crom::monotonic_now_ns();
     let seen = seen.lock().unwrap();
     let names: Vec<&str> = seen.keys().map(String::as_str).collect();
@@ -641,8 +631,8 @@ fn a_loop_is_traced_as_a_whole_next_to_its_stages() {
     }
     // Whole periods apart: the schedule of the loop, of which the stages are part.
     assert!(whole.windows(2).all(|w| w[1].3 > w[0].3 && (w[1].3 - w[0].3) % 10_000_000 == 0), "{whole:?}");
-    assert!(!steps("/system:loop.slow").is_empty() || reports.loops[1].whole.steps <= 1, "{seen:?}");
-    assert_eq!(reports.loops[0].whole.steps, 12);
+    assert!(!steps("/system:loop.slow").is_empty() || reports.chains[1].whole.steps <= 1, "{seen:?}");
+    assert_eq!(reports.chains[0].whole.steps, 12);
     // Nothing is left behind.
     assert!(crom_shm::scan_traces(&trace_dir).unwrap().is_empty());
 }
@@ -654,7 +644,7 @@ fn a_sequence_that_is_no_loop_of_a_run_has_no_trace_of_its_own() {
     let (a, b) = (t.component("a"), t.component("b"));
     let trace_dir = t.domain().trace_dir();
     let owners: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut alone = Loop::new("alone", every(2).max_cycles(5));
+    let mut alone = Chain::new("alone", every(2).max_cycles(5));
     alone.add(&a, (), |_, ()| Ok(())).unwrap();
     alone
         .add(&b, (), |_, ()| {
@@ -676,7 +666,7 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
     let t = TestDomain::new();
     let (system, sensor) = (t.component("system"), t.component("sensor"));
     let seen: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    let mut rt = Loop::new("rt", every(1));
+    let mut rt = Chain::new("rt", every(1));
     rt.add(&sensor, (), |_, ()| Ok(())).unwrap().cycle("rt");
     let mut idle = system.activity("idle", every(5)).unwrap();
     idle.step((), |ctx, ()| {
@@ -693,7 +683,7 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
         Ok(())
     })
     .unwrap();
-    crom::run_all(&system, State::Active, |_| Ok(()), vec![idle], vec![rt]).unwrap();
+    crom::run(&[&system], vec![idle], vec![rt]).unwrap();
     assert_eq!(
         *seen.lock().unwrap(),
         [
@@ -733,12 +723,12 @@ fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() 
         (writer, other, writes)
     };
     let (writer, other, writes) = make(&c, false);
-    let err = crom::run_components(&[&c], vec![writer, other], vec![]).unwrap_err();
+    let err = crom::run(&[&c], vec![writer, other], vec![]).unwrap_err();
     assert!(matches!(err, Error::Activity { ref what, .. } if what.contains("/robot:writer")), "{err}");
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     // Named by the one that writes it: written.
     let (writer, other, writes) = make(&c, true);
-    crom::run_components(&[&c], vec![writer, other], vec![]).unwrap();
+    crom::run(&[&c], vec![writer, other], vec![]).unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 5);
     // A component with one activity names nothing: it writes what it reaches.
     let mut lone = t.component("lone");
@@ -754,5 +744,5 @@ fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() 
             Ok(())
         })
         .unwrap();
-    crom::run_components(&[&lone], vec![single], vec![]).unwrap();
+    crom::run(&[&lone], vec![single], vec![]).unwrap();
 }

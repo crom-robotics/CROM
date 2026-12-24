@@ -181,7 +181,7 @@ fn run_program(which: &str) {
             let mut sensor = component("sensor");
             let scan = text_out(&mut sensor, "/scan");
             let filter = component("filter");
-            let mut rt = crom::Loop::new("rt", hz(200.0));
+            let mut rt = crom::Chain::new("rt", hz(200.0));
             // A stage that runs on a trigger the one before it may raise (D-144).
             let news = rt.trigger("news");
             rt.add(&sensor, scan, never).unwrap().cycle("rt").raises(&news);
@@ -196,7 +196,7 @@ fn run_program(which: &str) {
             let states = crom::Guarded::new("state*", 0u8, &[]).unwrap();
             states.max_hold(std::time::Duration::from_micros(700)).unwrap();
             let _pose = crom::Guarded::new("state_pose", 0u8, &[]).unwrap();
-            crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
+            crom::run(&[&base], vec![control], vec![rt]).unwrap();
         }
         "asked_rates" => {
             // Stages whose rates are asked (D-147): one that can be, and one that cannot yet.

@@ -868,7 +868,7 @@ fn an_activity_on_requests_runs_when_it_is_asked_and_never_by_a_clock() {
         })
         .unwrap();
     let asking = ask_in_turn(&t, 4, Duration::from_millis(80));
-    let reports = crom::run(&side, vec![answer]).unwrap();
+    let reports = crom::run(&[&side], vec![answer], vec![]).map(|r| r.activities).unwrap();
     let took = asking.join().unwrap();
     assert_eq!(reports[0].steps, 4, "{reports:?}");
     assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
@@ -899,6 +899,6 @@ fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
     let lone = t.component("lone");
     let mut nothing = lone.activity("nothing", Schedule::on_requests().handle_signals(false)).unwrap();
     nothing.step((), |_, _| Ok(())).unwrap();
-    let err = crom::run(&lone, vec![nothing]).unwrap_err();
+    let err = crom::run(&[&lone], vec![nothing], vec![]).map(|r| r.activities).unwrap_err();
     assert!(err.to_string().contains("no server"), "{err}");
 }

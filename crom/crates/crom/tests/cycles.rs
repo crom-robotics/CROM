@@ -166,13 +166,21 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
         // An assertion that fails ends the cycles too: otherwise the scope waits for them
         // for ever, and the failure is never told.
         let _end = EndOnPanic(&t, "/robot");
+        // Cycles with a name of their own (what an activity has): they follow the life cycle
+        // the main one drives.
         let quick = scope.spawn(|| {
-            c.run_as("fast", every(1), (), |ctx, ()| {
-                fast.fetch_add(1, Ordering::SeqCst);
-                assert!(ctx.number() >= 1);
-                Ok(())
-            })
-            .unwrap()
+            let mut cycle = Cycle::for_component_as(&c, "fast", every(1)).unwrap();
+            loop {
+                match cycle.begin(&mut ()).unwrap() {
+                    Begin::Step(tick) => {
+                        fast.fetch_add(1, Ordering::SeqCst);
+                        assert!(tick.cycle >= 1);
+                        cycle.end(&mut ());
+                    }
+                    Begin::Stop(_) => return cycle.report(),
+                    _ => {}
+                }
+            }
         });
         // No main cycle yet: nobody took the component anywhere, so nothing runs.
         std::thread::sleep(Duration::from_millis(30));

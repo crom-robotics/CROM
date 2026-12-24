@@ -23,7 +23,7 @@ use crate::{
     CROM_TICK_STEP,
 };
 use crom::{
-    Activity, Ctx, Cycle, Error, Event, Guarded, Loop, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, Port,
+    Activity, Chain, Ctx, Cycle, Error, Event, Guarded, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, Port,
     Ports, RunReport, SharedBytes, SharedBytesReader, SharedBytesWriter, State, Transition,
 };
 use std::ffi::{c_char, c_void};
@@ -114,7 +114,7 @@ pub struct crom_stage_t {
 
 /// A loop: components one after the other, in a thread of its own.
 pub struct crom_loop_t {
-    inner: Option<Loop<'static>>,
+    inner: Option<Chain<'static>>,
 }
 
 /// A trigger of a loop (D-144): a stage raises it in its step, and the stages after it that
@@ -419,7 +419,7 @@ pub unsafe extern "C" fn crom_loop_create(
         // writable `created`.
         let (mut created, name, schedule) =
             unsafe { (out(created, "loop")?, text(name, "name")?, schedule_of(schedule)?) };
-        let inner = Loop::new(name, schedule);
+        let inner = Chain::new(name, schedule);
         created.put(Box::into_raw(Box::new(crom_loop_t { inner: Some(inner) })));
         Ok(())
     })
@@ -781,7 +781,7 @@ fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutL
     let all = done
         .activities
         .iter()
-        .chain(done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
+        .chain(done.chains.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
     for (i, report) in all.enumerate().take(count) {
         if let Some(reports) = reports.as_mut() {
             reports.put(i, &report_c(report));
@@ -795,7 +795,7 @@ fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutL
 fn run_of_components(
     components: &[&crom_component_t],
     activities: Vec<Activity<'static>>,
-    loops: Vec<crom::Loop<'static>>,
+    loops: Vec<crom::Chain<'static>>,
 ) -> Result<crom::Reports, Fail> {
     for (i, a) in components.iter().enumerate() {
         if components[..i].iter().any(|b| std::ptr::eq(*a, *b)) {

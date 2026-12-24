@@ -313,7 +313,7 @@ fn the_ports_of_an_activity_are_pointed_elsewhere_while_it_runs_never_inside_a_s
             Ok(())
         })
         .unwrap();
-        crom::run(&c, vec![work]).unwrap();
+        crom::run(&[&c], vec![work], vec![]).map(|r| r.activities).unwrap();
     });
     wait_for("the activity runs", || ports_of(&t, "/doer").len() == 2);
     let done = remote::remap(&t.domain(), "/doer", &[("/a", "/b"), ("/echo", "/echo2")], None, WAIT).unwrap();

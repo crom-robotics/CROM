@@ -451,9 +451,9 @@ fn late_together_program() {
     sequence.run(every(5).max_cycles(3)).unwrap();
     let mut c = t.component("third");
     c.follow(&a).unwrap();
-    let mut rt = crom::Loop::new("rt", every(5).max_cycles(3));
+    let mut rt = crom::Chain::new("rt", every(5).max_cycles(3));
     rt.add(&c, (), slow).unwrap();
-    crom::run_all(&a, State::Active, |_| Ok(()), vec![], vec![rt]).unwrap();
+    crom::run(&[&a], vec![], vec![rt]).unwrap();
 }
 
 // Verifies SR-26.

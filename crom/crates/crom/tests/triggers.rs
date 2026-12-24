@@ -16,7 +16,7 @@
 //! that listen to it run in that same cycle, whatever their own rate; at most as often as
 //! they say; and their next cycle by the clock moves a whole period away.
 
-use crom::{Component, Domain, Error, Loop, Message, MessageError, Schedule, Sequence, State, Trigger};
+use crom::{Chain, Component, Domain, Error, Message, MessageError, Schedule, Sequence, State, Trigger};
 use crom_idl::MemorySource;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -656,7 +656,7 @@ fn a_loop_of_a_run_has_triggers_as_a_sequence_does() {
     let (a, b) = (t.component("a"), t.component("b"));
     let cycle = Arc::new(AtomicU64::new(0));
     let ran = Arc::new(Mutex::new(Vec::new()));
-    let mut fast = Loop::new("fast", every(2));
+    let mut fast = Chain::new("fast", every(2));
     let trigger: Trigger = fast.trigger("news");
     {
         let (cycle, raiser) = (cycle.clone(), trigger.clone());
@@ -685,6 +685,6 @@ fn a_loop_of_a_run_has_triggers_as_a_sequence_does() {
     }
     // From another thread, while it runs or not: refused.
     assert!(trigger.raise().is_err());
-    crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![fast]).unwrap();
+    crom::run(&[&system], vec![], vec![fast]).unwrap();
     assert_eq!(*ran.lock().unwrap(), [1, 5, 10, 15, 20, 25, 30]);
 }

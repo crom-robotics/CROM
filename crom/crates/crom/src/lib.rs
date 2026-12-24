@@ -140,10 +140,17 @@ pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
     BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy, ACTION_TIMEOUT,
 };
-pub use activity::{
-    drive, driver, plan_run, run, run_all, run_components, run_managed, Activity, CodesBack, Loop, Owner, Planned,
-    Reports,
-};
+/// A schedule of `hz` cycles per second (D-161): [`Schedule::hz`], said shortly.
+pub fn hz(hz: f64) -> Schedule {
+    Schedule::hz(hz)
+}
+
+/// A schedule of one cycle every `period` (D-161): [`Schedule::every`], said shortly.
+pub fn every(period: std::time::Duration) -> Schedule {
+    Schedule::every(period)
+}
+
+pub use activity::{drive, driver, plan_run, run, Activity, Chain, CodesBack, Owner, Planned, Reports};
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
 pub use component::{Component, ComponentBuilder, KeptActivity, Options, Transitions};
 pub use crom_core::domain::Domain;

@@ -147,7 +147,7 @@ fn activities_and_their_threads_are_watched_each_on_its_own() {
             Ok(())
         })
         .unwrap();
-    let reports = crom::run(&c, vec![quiet, noisy]).unwrap();
+    let reports = crom::run(&[&c], vec![quiet, noisy], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(reports[0].allocations, 0, "{reports:?}");
     assert_eq!(reports[1].allocations, reports[1].steps, "{reports:?}");
 }

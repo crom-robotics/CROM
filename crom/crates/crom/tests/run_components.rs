@@ -15,7 +15,7 @@
 //! A run of several components (D-161): the calling thread drives the life cycle of each
 //! one, from the state it says and with its own code for the transitions.
 
-use crom::{Component, Domain, Error, Loop, Schedule, State, Stop, Transition, TRANSITION_OK};
+use crom::{Chain, Component, Domain, Error, Schedule, State, Stop, Transition, TRANSITION_OK};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -140,7 +140,7 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
         let (camera, detector) = (&camera, &detector);
-        let run = s.spawn(move || crom::run_components(&[camera, detector], vec![grab, detect], vec![]));
+        let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         let _ends = EndsRun(stop.clone());
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 5 && detected.load(Ordering::SeqCst) > 5);
         // Starting active, its code already saw configure and activate.
@@ -169,7 +169,7 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let again = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
         let detector = &detector;
-        let run = s.spawn(move || crom::run_components(&[detector], vec![again], vec![]));
+        let run = s.spawn(move || crom::run(&[detector], vec![again], vec![]));
         let _ends = EndsRun(stop.clone());
         assert_eq!(t.ask("/detector", Transition::Deactivate), TRANSITION_OK);
         stop.store(true, Ordering::SeqCst);
@@ -190,7 +190,7 @@ fn a_component_starts_in_the_state_it_says() {
     let detect = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
         let (camera, detector) = (&camera, &detector);
-        let run = s.spawn(move || crom::run_components(&[camera, detector], vec![grab, detect], vec![]));
+        let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         let _ends = EndsRun(stop.clone());
         wait_for("the detector", || detected.load(Ordering::SeqCst) > 10);
         assert_eq!(t.state_of("/camera"), Some(State::Unconfigured));
@@ -213,7 +213,7 @@ fn one_component_finalized_ends_the_run_of_all() {
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
         let (camera, detector) = (&camera, &detector);
-        let run = s.spawn(move || crom::run_components(&[camera, detector], vec![grab, detect], vec![]));
+        let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 3 && detected.load(Ordering::SeqCst) > 3);
         assert_eq!(t.ask("/detector", Transition::Shutdown), TRANSITION_OK);
         run.join().unwrap()
@@ -228,14 +228,14 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
     let (holder, other) = (t.component("holder"), t.component("other"));
     std::thread::scope(|s| {
         let (holder, other) = (&holder, &other);
-        let run = s.spawn(move || crom::run_components(&[holder, other], vec![], vec![]));
+        let run = s.spawn(move || crom::run(&[holder, other], vec![], vec![]));
         // Alive: its services answer.
         assert_eq!(t.ask("/holder", Transition::Deactivate), TRANSITION_OK);
         assert_eq!(t.state_of("/holder"), Some(State::Inactive));
         assert_eq!(t.state_of("/other"), Some(State::Active));
         assert_eq!(t.ask("/other", Transition::Shutdown), TRANSITION_OK);
         let reports = run.join().unwrap().unwrap();
-        assert!(reports.activities.is_empty() && reports.loops.is_empty());
+        assert!(reports.activities.is_empty() && reports.chains.is_empty());
     });
 }
 
@@ -249,7 +249,7 @@ fn a_follower_is_driven_by_its_leader_in_the_same_run() {
     let wave = counting(&arm, "wave", &moved, &stop);
     std::thread::scope(|s| {
         let (robot, arm) = (&robot, &arm);
-        let run = s.spawn(move || crom::run_components(&[robot, arm], vec![wave], vec![]));
+        let run = s.spawn(move || crom::run(&[robot, arm], vec![wave], vec![]));
         let _ends = EndsRun(stop.clone());
         wait_for("the arm", || moved.load(Ordering::SeqCst) > 3);
         assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
@@ -268,19 +268,19 @@ fn what_cannot_be_run_together_is_refused_before_anything_starts() {
     let t = TestDomain::new();
     let (camera, detector) = (t.component("camera"), t.component("detector"));
     let none: [&Component<MemorySource>; 0] = [];
-    assert!(matches!(crom::run_components(&none, vec![], vec![]), Err(Error::Argument(_))));
-    let twice = crom::run_components(&[&camera, &camera], vec![], vec![]);
+    assert!(matches!(crom::run(&none, vec![], vec![]), Err(Error::Argument(_))));
+    let twice = crom::run(&[&camera, &camera], vec![], vec![]);
     assert!(matches!(twice, Err(Error::Argument(ref e)) if e.contains("twice")), "{twice:?}");
     // A follower without its leader.
     let robot = t.component("robot");
     let mut arm = t.component("arm");
     arm.follow(&robot).unwrap();
-    let alone = crom::run_components(&[&arm, &camera], vec![], vec![]);
+    let alone = crom::run(&[&arm, &camera], vec![], vec![]);
     assert!(matches!(alone, Err(Error::Argument(ref e)) if e.contains("leader")), "{alone:?}");
     // An activity of a component that is not in the run.
     let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
     let stranger = counting(&robot, "stranger", &steps, &stop);
-    let refused = crom::run_components(&[&camera, &detector], vec![stranger], vec![]);
+    let refused = crom::run(&[&camera, &detector], vec![stranger], vec![]);
     assert!(matches!(refused, Err(Error::Argument(ref e)) if e.contains("/robot:stranger")), "{refused:?}");
     assert_eq!(steps.load(Ordering::SeqCst), 0);
 }
@@ -316,14 +316,14 @@ fn a_run_takes_every_activity_its_components_keep() {
     detector.keep(counting(&detector, "detect", &detected, &stop)).unwrap();
     // What is given goes with what is kept, after it.
     let extra = ending_after(&camera, "extra", 20, &given);
-    let reports = crom::run_components(&[&camera, &detector], vec![extra], vec![]).unwrap();
+    let reports = crom::run(&[&camera, &detector], vec![extra], vec![]).unwrap();
     assert_eq!(reports.activities.len(), 3, "{reports:?}");
     assert!(grabbed.load(Ordering::SeqCst) > 0 && detected.load(Ordering::SeqCst) > 0);
     assert_eq!(reports.activities[2].stop, Stop::Step, "the given one ended the run: {reports:?}");
     // Taken by the run: a later run does not run them again.
     let g = grabbed.load(Ordering::SeqCst);
     let again = ending_after(&camera, "again", 5, &given);
-    let reports = crom::run_components(&[&camera], vec![again], vec![]).unwrap();
+    let reports = crom::run(&[&camera], vec![again], vec![]).unwrap();
     assert_eq!(reports.activities.len(), 1);
     assert_eq!(grabbed.load(Ordering::SeqCst), g);
 }
@@ -341,7 +341,7 @@ fn a_component_keeps_only_its_own_activities_with_their_step() {
     let slot = camera.keep_shared(counting(&camera, "gone", &steps, &stop)).unwrap();
     drop(slot.lock().unwrap().take());
     let done = Arc::new(AtomicU64::new(0));
-    let reports = crom::run_components(&[&camera], vec![ending_after(&camera, "real", 3, &done)], vec![]).unwrap();
+    let reports = crom::run(&[&camera], vec![ending_after(&camera, "real", 3, &done)], vec![]).unwrap();
     assert_eq!(reports.activities.len(), 1, "{reports:?}");
     assert_eq!(steps.load(Ordering::SeqCst), 0);
 }
@@ -385,7 +385,7 @@ fn a_run_of_one_activity_runs_it_in_the_calling_thread_with_its_transitions() {
             let on = t.ask("/viewer", Transition::Activate);
             (off, state, on)
         });
-        let reports = crom::run_components(&[&viewer], vec![draw], vec![]).unwrap();
+        let reports = crom::run(&[&viewer], vec![draw], vec![]).unwrap();
         assert_eq!(reports.activities.len(), 1);
         assert_eq!(reports.activities[0].stop, Stop::Step, "{reports:?}");
         asker.join().unwrap()
@@ -403,7 +403,7 @@ fn one_activity_of_several_runs_in_the_calling_thread_when_it_says_so() {
     let (drawn, recorded) = (Arc::new(std::sync::Mutex::new(Vec::new())), Arc::new(std::sync::Mutex::new(Vec::new())));
     let draw = telling(&viewer, "draw", every(5).in_calling_thread(), 20, &drawn);
     let record = telling(&viewer, "record", every(5), 1_000_000, &recorded);
-    let reports = crom::run_components(&[&viewer], vec![record, draw], vec![]).unwrap();
+    let reports = crom::run(&[&viewer], vec![record, draw], vec![]).unwrap();
     // The reports keep the order given: record, then draw.
     assert_eq!(reports.activities.len(), 2);
     assert_eq!((reports.activities[0].stop, reports.activities[1].stop), (Stop::Together, Stop::Step), "{reports:?}");
@@ -420,7 +420,7 @@ fn a_loop_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
     let mut wheels = t.component("wheels");
     wheels.follow(&robot).unwrap();
     let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut rt = Loop::new("rt", every(5).in_calling_thread());
+    let mut rt = Chain::new("rt", every(5).in_calling_thread());
     for (component, name) in [(&robot, "robot"), (&wheels, "wheels")] {
         let order = order.clone();
         // Cycles of their own, named: the main cycle of the robot drives its life cycle.
@@ -435,9 +435,9 @@ fn a_loop_runs_in_the_calling_thread_with_the_life_cycles_between_its_cycles() {
         .unwrap()
         .cycle("rt");
     }
-    let reports = crom::run_components(&[&robot, &wheels], vec![], vec![rt]).unwrap();
-    assert_eq!(reports.loops.len(), 1);
-    assert_eq!(reports.loops[0].stages.len(), 2, "the drivers are not steps of the report: {reports:?}");
+    let reports = crom::run(&[&robot, &wheels], vec![], vec![rt]).unwrap();
+    assert_eq!(reports.chains.len(), 1);
+    assert_eq!(reports.chains[0].stages.len(), 2, "the drivers are not steps of the report: {reports:?}");
     let order = order.lock().unwrap();
     let me = std::thread::current().id();
     assert!(order.iter().all(|(_, id)| *id == me));
@@ -451,12 +451,13 @@ fn the_calling_thread_is_asked_for_by_one_at_most() {
     let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let one = telling(&viewer, "one", every(5).in_calling_thread(), 3, &threads);
     let two = telling(&viewer, "two", every(5).in_calling_thread(), 3, &threads);
-    let err = crom::run_components(&[&viewer], vec![one, two], vec![]).unwrap_err();
+    let err = crom::run(&[&viewer], vec![one, two], vec![]).unwrap_err();
     assert!(matches!(err, Error::Argument(ref e) if e.contains("at most one")), "{err}");
     assert!(threads.lock().unwrap().is_empty(), "nothing ran");
-    // The run of before: not for it.
+    // One alone that asks for it: it runs there.
     let lone = telling(&viewer, "lone", every(5).in_calling_thread(), 3, &threads);
-    assert!(matches!(crom::run(&viewer, vec![lone]), Err(Error::Argument(_))));
+    crom::run(&[&viewer], vec![lone], vec![]).unwrap();
+    assert!(threads.lock().unwrap().iter().all(|id| *id == std::thread::current().id()));
 }
 
 #[test]
@@ -482,7 +483,7 @@ fn a_guarded_state_of_a_component_is_shared_by_its_activities_and_by_nobody_else
             .unwrap();
         activities.push(activity);
     }
-    crom::run_components(&[&planner], activities, vec![]).unwrap();
+    crom::run(&[&planner], activities, vec![]).unwrap();
     let total = steps.load(Ordering::SeqCst);
     assert_eq!(map.with(|v| *v).unwrap(), 100 + total, "every step of both reached it");
     // An activity of another component of the run is not among its users.
@@ -499,7 +500,7 @@ fn a_guarded_state_of_a_component_is_shared_by_its_activities_and_by_nobody_else
     let mut owner = planner.activity("owner", every(2)).unwrap();
     let m = map.clone();
     owner.step((), move |_, _| m.with(|_| ()).map(|_| ())).unwrap();
-    let err = crom::run_components(&[&planner, &other], vec![owner, stranger], vec![]).unwrap_err();
+    let err = crom::run(&[&planner, &other], vec![owner, stranger], vec![]).unwrap_err();
     assert!(matches!(err, Error::Activity { .. }), "{err}");
     assert!(reached.load(Ordering::SeqCst));
 }

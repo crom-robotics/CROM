@@ -514,7 +514,7 @@ fn text(r: &Registry) -> String {
                     users.is_empty()
                         || users.iter().any(|u| match u {
                             Described::Cycle(i) => *i == Some(index),
-                            Described::Loop(name) => c.in_loop.as_deref() == Some(name.as_str()),
+                            Described::Chain(name) => c.in_loop.as_deref() == Some(name.as_str()),
                         })
                 })
                 .map(|(name, _)| name.clone())

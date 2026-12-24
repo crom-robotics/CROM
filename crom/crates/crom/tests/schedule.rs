@@ -295,7 +295,7 @@ fn two_activities_of_one_component_relay_too() {
         Ok(())
     })
     .unwrap();
-    crom::run(&base, vec![a, b]).unwrap();
+    crom::run(&[&base], vec![a, b], vec![]).map(|r| r.activities).unwrap();
     let (firsts, seconds) = (firsts.lock().unwrap().clone(), seconds.lock().unwrap().clone());
     let mut gaps = after_first(&firsts, &seconds, period);
     gaps.sort_unstable();

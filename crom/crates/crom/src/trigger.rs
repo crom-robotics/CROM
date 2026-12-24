@@ -39,7 +39,7 @@ struct State {
     bell: crom_shm::Bell,
 }
 
-/// A trigger of a [`crate::Sequence`] or a [`crate::Loop`], made with their `trigger`.
+/// A trigger of a [`crate::Sequence`] or a [`crate::Chain`], made with their `trigger`.
 ///
 /// A stage that declares it ([`crate::StageSetup::raises`]) raises it in its step, with
 /// [`Trigger::raise`]; the stages after it that listen to it ([`crate::StageSetup::on`])

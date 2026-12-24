@@ -495,7 +495,7 @@ impl<S: Source> Component<S> {
         &self.cycles
     }
 
-    /// The state a run that drives its life cycle ([`crate::run_components`]) starts it in:
+    /// The state a run that drives its life cycle ([`crate::run`]) starts it in:
     /// active if never said. One that starts unconfigured or inactive waits to be taken
     /// further (`crom lifecycle set`).
     pub fn start_in(&self, state: crate::State) {
@@ -503,7 +503,7 @@ impl<S: Source> Component<S> {
     }
 
     /// Its code for the transitions of its life cycle, called by a run that drives it
-    /// ([`crate::run_components`]) with no step of any of its activities in progress: an
+    /// ([`crate::run`]) with no step of any of its activities in progress: an
     /// error refuses the transition. Given again, it replaces the one before.
     pub fn on_transition(&self, code: impl FnMut(crate::Transition) -> Result<(), Error> + Send + 'static) {
         self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = Some(Box::new(code));

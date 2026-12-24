@@ -660,7 +660,7 @@ fn a_change_from_outside_never_lands_inside_a_step_of_any_activity() {
     let mut tool = Tool::new(&mut asker, "/robot");
     std::thread::scope(|s| {
         let c = &c;
-        let run = s.spawn(move || crom::run(c, activities));
+        let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         let deadline = Instant::now() + LONG;
         while !tool.ready() {
             assert!(Instant::now() < deadline, "the parameters never appeared");

@@ -205,7 +205,7 @@ impl Drop for Holding<'_> {
 impl<T> Guarded<T> {
     /// Makes it: its name (what errors and measures say), its value (all its memory taken
     /// now: nothing is reserved inside `with`), and who uses it: the activities given, as
-    /// [`crate::Activity::owner`] or [`crate::Loop::owner`] say them. Before they run, and
+    /// [`crate::Activity::owner`] or [`crate::Chain::owner`] say them. Before they run, and
     /// after, any thread may use it (to prepare the state, to read what is left).
     ///
     /// A name that ends with `*` stands for a family (D-150): this state and every other of

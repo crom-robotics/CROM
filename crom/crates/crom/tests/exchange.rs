@@ -397,7 +397,7 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
             })
             .unwrap();
     }
-    let reports = crom::run(&c, vec![plan, control]).unwrap();
+    let reports = crom::run(&[&c], vec![plan, control], vec![]).map(|r| r.activities).unwrap();
     assert_eq!(reports[0].steps, 100, "{:?}", reports[0]);
     assert_eq!(changed_inside.load(Ordering::SeqCst), 0, "a shared value changed inside a step");
     assert!(steady.load(Ordering::SeqCst) > 0);
@@ -453,7 +453,7 @@ fn a_writer_and_a_receiver_are_used_only_by_their_activity_while_it_runs() {
             })
             .unwrap();
     }
-    crom::run(&c, vec![owner, other]).unwrap();
+    crom::run(&[&c], vec![owner, other], vec![]).map(|r| r.activities).unwrap();
     let results = results.lock().unwrap();
     assert_eq!(results.len(), 5);
     for (published, drained) in results.iter() {
@@ -642,7 +642,7 @@ fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
             })
             .unwrap();
     }
-    crom::run(&c, vec![plan, control]).unwrap();
+    crom::run(&[&c], vec![plan, control], vec![]).map(|r| r.activities).unwrap();
     assert!(!changed_inside.load(Ordering::SeqCst), "a shared value changed inside a step");
     assert!(held.load(Ordering::SeqCst) > 0);
     let taken = taken.lock().unwrap();
@@ -712,7 +712,7 @@ fn those_whose_values_the_program_keeps_take_part_in_the_cycles_too() {
             })
             .unwrap();
     }
-    crom::run(&c, vec![plan, control]).unwrap();
+    crom::run(&[&c], vec![plan, control], vec![]).map(|r| r.activities).unwrap();
     assert!(!changed_inside.load(Ordering::SeqCst), "a value a reader held changed inside its step");
     assert!(held.load(Ordering::SeqCst) > 0);
     let taken = taken.lock().unwrap();
