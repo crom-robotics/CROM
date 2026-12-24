@@ -815,7 +815,7 @@ one after the other, in the order the program gives, as the steps of one **chain
 activity with steps of several components, in one thread):
 
 ```bash
-ros2 run crom_examples pipeline
+ros2 run crom_examples chain_pipeline
 ```
 ```
 Cycle 1: the controller works on reading 1 (0 cycles old)
@@ -828,7 +828,7 @@ luck: no executor, no callback queue, no thread that happens to wake up first. R
 other way round, and each one works on what the next one left the cycle before:
 
 ```bash
-ros2 run crom_examples pipeline reverse
+ros2 run crom_examples chain_pipeline reverse
 ```
 ```
 Cycle 3: the controller works on reading 1 (2 cycles old)
@@ -846,7 +846,7 @@ COMPONENT    WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
 /sensor      local  1016078  alive  0   1    -    0      running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 6 us (max 8 us)
 ```
 
-`pipeline_cpp` and `pipeline_py` are the same program. A number as argument is how many
+`chain_pipeline_cpp` and `chain_pipeline_py` are the same program. A number as argument is how many
 cycles it runs.
 
 ### Each one at its rate, and a component with two

@@ -447,7 +447,7 @@ let reports = crom::run(&[&camera, &detector], vec![grab, detect], vec![])?;
 
 An error from that code refuses the transition (`crom::refuse`) or fails it, as above. Several components run in one `crom::run`: each with its own life cycle,
 or one for all of them with `follow` (the leader must be in the run too). An activity
-given to the run must be of one of its components. `motor.rs` in `crom_examples` is a
+given to the run must be of one of its components. `run_process.rs` in `crom_examples` is a
 complete program.
 
 `crom::process::component()` is the component of the process: one per process, made
@@ -542,9 +542,9 @@ component says otherwise. What a chain is given becomes its own, as with an acti
 in a thread of its own next to the activities (or in the calling thread, with
 `in_calling_thread()` in its schedule), with the same life cycles and the same end. The run
 drives the main cycles of the components it is given, so a step of one of them in a chain
-runs in cycles with a name (`.cycle("rt")`, below). `pipeline.rs` (a chain run alone),
-`two_rates.rs` and `reconfigure.rs` in `crom_examples` are complete programs, and EasyNav runs on three chains (real time, main and
-slow).
+runs in cycles with a name (`.cycle("rt")`, below). `chain_pipeline.rs` (a chain run
+alone), `two_rates.rs` and `run_reconfigure.rs` in `crom_examples` are complete programs, and
+EasyNav runs on two chains (real time and slow) and three activities.
 
 What `add` returns says more about a step (`StageSetup`):
 
@@ -609,7 +609,7 @@ that listen; the others wait for the clock, whose instants stay where they were.
 the chain); without it, as many runs for data as the chain has cycles. In the step,
 `fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
-table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
+table of readers, which the writer wakes and nobody counts as a reader. `chain_on_data` in
 `crom_examples` is a complete program.
 
 **On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they
@@ -648,7 +648,7 @@ robot.when_quiet(move || {
 });
 ```
 
-`reconfigure.rs` in `crom_examples` is a complete program.
+`run_reconfigure.rs` in `crom_examples` is a complete program.
 
 ### Cooperation without locks: `Shared` and `Mailbox`
 

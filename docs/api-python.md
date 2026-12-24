@@ -323,8 +323,8 @@ Motor().run(hz=10)
 
 A class always takes part in its transitions, and offers the services of a ROS 2 managed
 node only with `lifecycle_services=True` or a `start` other than `'active'`, as in C++. One
-without `step` is told so. `inheritance_py`, `inheritance_lifecycle_py` and
-`inheritance_activities_py` in `crom_examples` are complete programs.
+without `step` is told so. `run_timer_py`, `inheritance_lifecycle_py` and
+`run_activities_py` in `crom_examples` are complete programs.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
@@ -452,8 +452,8 @@ raises it (`crom.Status.ARGUMENT` anywhere else); the run refuses a trigger that
 raises or nobody runs on. A step of a chain can raise a trigger of its component too
 (`raises=[...]` of `Chain.add`), and an activity run on it. `at_most` (hertz) is the most
 runs per second for what wakes it, besides those of the clock: what comes sooner waits, and
-several that wait are one run. `listener_class_trigger_py`, `add_two_ints_server_class_py`
-and `trigger_between_py` in `crom_examples` are complete programs.
+several that wait are one run. `listener_py`, `add_two_ints_server_py`
+and `run_trigger_between_py` in `crom_examples` are complete programs.
 
 ### In the calling thread
 
@@ -466,7 +466,7 @@ self.activity('record', self.record, hz=5.0)        # a thread of CROM
 
 The thread that calls `crom.run` then runs its steps, and makes the transitions between
 them. A run of a single activity runs it there without asking. At most one activity or chain
-of a run says it: two are refused before anything runs. `calling_thread_py` in
+of a run says it: two are refused before anything runs. `run_calling_thread_py` in
 `crom_examples` is a complete program.
 
 ### Chains: steps of several components in one thread
@@ -555,7 +555,7 @@ that listen; the others wait for the clock, whose instants stay where they were.
 the chain); without it, as many runs for data as the chain has cycles. In the step,
 `fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
-table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
+table of readers, which the writer wakes and nobody counts as a reader. `chain_on_data` in
 `crom_examples` is a complete program.
 
 **On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they

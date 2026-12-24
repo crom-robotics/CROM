@@ -248,7 +248,7 @@ A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is
 A component can be a type of its own: `type My_Node is new Crom.Component with record ...`,
 with its methods as primitives in a package and `Node.Log_Info (...)`, `Node.Create (...)` in
 prefix notation; the step given to `Run` and the handlers of activities and transitions call
-them (`inheritance_ada`, `inheritance_lifecycle_ada`, `inheritance_activities_ada` in
+them (`run_timer_ada`, `inheritance_lifecycle_ada`, `run_activities_ada` in
 `crom_examples`).
 
 ## A cycle: `Crom.Run`
@@ -432,13 +432,13 @@ H.Node.Path_Ready.Raise_It;
 Only a step made with the trigger in `Raises` raises it (`Crom.Argument_Error` anywhere
 else); `Run` refuses a trigger that nobody raises or nobody runs on. A component of a chain
 can raise a trigger of its component too (`Add ... Raises`), and an activity run on it.
-`listener_class_trigger_ada`, `add_two_ints_server_class_ada` and `trigger_between_ada` in
+`listener_ada`, `add_two_ints_server_ada` and `run_trigger_between_ada` in
 `crom_examples` are complete programs.
 
 **In the calling task.** `In_Calling_Thread => True` in the schedule runs the activity in
 the task that calls `Run`, which makes the transitions between its steps: for a step that
 must run there. A run of a single activity runs it there without asking; two that say it
-are refused (`calling_thread_ada`).
+are refused (`run_calling_thread_ada`).
 
 **Chains.** A chain runs steps of several components one after the other in every cycle, in
 one task; its type keeps the name `Sequence` (`loop` is a word of Ada):
@@ -460,7 +460,7 @@ of the component of the process, `Run (Activity_List'(Control'Unchecked_Access, 
 Reports)` runs them, `Crom.Activities.Set_On_Transition (Handler'Access)` is the code of that
 component for its transitions, `Crom.Activities.Start_In (Crom.Inactive)` (before the run;
 `Finalized` is refused) the state it starts in, and `Crom.Now` is the clock of the domain. That component is
-one per process, called as the program; CROM sees it, ROS 2 does not (`motor_ada`).
+one per process, called as the program; CROM sees it, ROS 2 does not (`run_process_ada`).
 
 ### A component of a chain that also runs when another one asks: triggers
 
@@ -497,7 +497,7 @@ that listen; the others wait for the clock, whose instants stay where they were.
 the chain); without it, as many runs for data as the chain has cycles. In the step,
 `Fired` and `Has_New` say whether, and on which topic, there is data the stage has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
-table of readers, which the writer wakes and nobody counts as a reader. `on_data` in
+table of readers, which the writer wakes and nobody counts as a reader. `chain_on_data` in
 `crom_examples` is a complete program.
 
 **On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they
@@ -639,7 +639,7 @@ There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ti
 request goes with its answer); `Answer_All` answers all, in order; a server with no rate of its own waits for its requests
 with `Wait (Server, 1.0)` (`True` when one is there), and an activity that owns the server
 (`Own (Ports, Service)`) with `Crom.On_Request` as its schedule runs as soon as it is asked
-(`add_two_ints_server_class_ada`). `Ready` says whether a
+(`add_two_ints_server_ada`). `Ready` says whether a
 server is there. `Ask` waits for a server and for the answer, at most `Timeout`
 (`Unanswered_Error` after) and is refused inside a step (`Would_Block_Error`): a step uses
 `Call` and `Answer`. With `crom_ada_add_executable`, give the parts of the service in `TYPES`

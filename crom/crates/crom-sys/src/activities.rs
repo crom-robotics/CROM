@@ -169,12 +169,20 @@ unsafe fn triggers_of(given: &crom_stage_t) -> Result<(Vec<crom::Trigger>, Vec<c
 
 // Gives `activity` the step, the ports and the shared triggers of `stage` (D-161): the
 // triggers first, as they are said before the step.
+// Who makes the steps of an activity: the caller's code, called by its thread, or whoever
+// takes the turns of the run (D-161: TypeScript, whose code no thread of CROM calls).
+enum Stepper {
+    Code,
+    Turns(crom::turns::Turns<crom_tick_t>, u64),
+}
+
 fn give_step(
     activity: &mut Activity<'static>,
     stage: Stage<'_>,
     (raises, on): (Vec<crom::Trigger>, Vec<crom::Trigger>),
     label: &str,
     tfs: crate::TfList,
+    stepper: Stepper,
 ) -> Result<(), Fail> {
     for trigger in &raises {
         activity.raises(trigger)?;
@@ -188,10 +196,54 @@ fn give_step(
         activity
             .rates_from(AskedRate::rate(given.rate, given.user), AskedRate::rate(given.at_most_rate, given.user))?;
     }
-    let code = Code { step: stage.step, transition: None, user: given.user };
     let named = label.to_string();
-    activity.step(RawPorts { list: stage.ports, tfs }, move |ctx, _: &mut RawPorts| code.step(&named, ctx))?;
+    let ports = RawPorts { list: stage.ports, tfs };
+    match stepper {
+        Stepper::Code => {
+            let step = stage.step.ok_or_else(|| argument("stage: step is null"))?;
+            let code = Code { step, transition: None, user: given.user };
+            activity.step(ports, move |ctx, _: &mut RawPorts| code.step(&named, ctx))?;
+        }
+        Stepper::Turns(turns, id) => {
+            let owner = activity.owner().clone();
+            activity.step(ports, move |ctx, _: &mut RawPorts| {
+                // Its outputs are written by whoever makes the step, while this thread waits.
+                let lent = owner.lend();
+                let (answer, spans) = turns.take(id, crom::turns::Due::Step(tick_of_ctx(ctx)));
+                drop(lent);
+                for (name, start, end) in spans {
+                    ctx.trace_span(&name, start, end);
+                }
+                if answer.stop {
+                    ctx.stop();
+                }
+                match (answer.ok, answer.failed) {
+                    (true, _) => Ok(()),
+                    (false, why) => Err(Error::Cycle {
+                        name: named.clone(),
+                        reason: why.unwrap_or_else(|| "its step failed".into()),
+                    }),
+                }
+            })?;
+        }
+    }
     Ok(())
+}
+
+// What a step is told of its cycle.
+fn tick_of_ctx(ctx: &Ctx<'_>) -> crom_tick_t {
+    crom_tick_t {
+        size: std::mem::size_of::<crom_tick_t>(),
+        kind: CROM_TICK_STEP,
+        stop: 0,
+        cycle: ctx.number(),
+        now_ns: ctx.now().nanoseconds(),
+        late_ns: crom::Duration::from(ctx.late()).nanoseconds(),
+        time_reset: i32::from(ctx.time_reset()),
+        mode_changed: i32::from(ctx.mode_changed()),
+        deadline_misses: ctx.deadline_misses(),
+        skipped: ctx.skipped(),
+    }
 }
 
 // One port of a run, as the caller gave it.
@@ -261,18 +313,7 @@ unsafe impl Send for Code {}
 
 impl Code {
     fn step(&self, label: &str, ctx: &Ctx<'_>) -> Result<(), Error> {
-        let tick = crom_tick_t {
-            size: std::mem::size_of::<crom_tick_t>(),
-            kind: CROM_TICK_STEP,
-            stop: 0,
-            cycle: ctx.number(),
-            now_ns: ctx.now().nanoseconds(),
-            late_ns: crom::Duration::from(ctx.late()).nanoseconds(),
-            time_reset: i32::from(ctx.time_reset()),
-            mode_changed: i32::from(ctx.mode_changed()),
-            deadline_misses: ctx.deadline_misses(),
-            skipped: ctx.skipped(),
-        };
+        let tick = tick_of_ctx(ctx);
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };
         // SAFETY: the caller's code, given what it asked for; `step` lives for the call.
         let status = unsafe { (self.step)(self.user, &mut step, &tick) };
@@ -384,7 +425,8 @@ struct Stage<'a> {
     given: crom_stage_t,
     component: Option<&'a crom_component_t>,
     cycle: Option<&'a str>,
-    step: crom_step_fn,
+    // None for an activity whose turns are taken elsewhere (crom_activity_take_turns).
+    step: Option<crom_step_fn>,
     ports: Vec<RawPort>,
 }
 
@@ -403,7 +445,7 @@ unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_chain: bool) -> Result<Sta
         } else {
             (None, None)
         };
-        let step = given.step.ok_or_else(|| argument("stage: step is null"))?;
+        let step = given.step;
         let ports = port_list(given.ports, given.port_count)?;
         Ok(Stage { given, component, cycle, step, ports })
     }
@@ -454,6 +496,7 @@ pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *cons
         let (chained, stage) = unsafe { (handle(chained, "chain")?, stage_of(stage, true)) };
         let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
         let Stage { given, component, cycle: cycle_name, step, ports: list } = stage?;
+        let step = step.ok_or_else(|| argument("stage: step is null"))?;
         let component = component.ok_or_else(|| argument("stage: component is null"))?;
         let schedule = inner
             .schedule()
@@ -732,7 +775,7 @@ pub unsafe extern "C" fn crom_activity_create(
         let mut inner = Activity::from_cycle(name, cycle);
         let tfs = component.tfs_of(name);
         if let Some((stage, triggers)) = stage {
-            give_step(&mut inner, stage, triggers, &label, tfs.clone())?;
+            give_step(&mut inner, stage, triggers, &label, tfs.clone(), Stepper::Code)?;
         }
         let owner = inner.owner().clone();
         // Its component keeps it: a run of the component with no lists takes it (D-161).
@@ -768,8 +811,238 @@ pub unsafe extern "C" fn crom_activity_set_step(
         };
         let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
-        give_step(inner, stage, triggers, &activity.label, activity.tfs.clone())
+        give_step(inner, stage, triggers, &activity.label, activity.tfs.clone(), Stepper::Code)
     })
+}
+
+// The stack of the thread of a run of turns: the core's, not the caller's.
+const RUN_STACK: usize = 16 << 20;
+
+/// Turns of a run whose steps and transitions are made by the caller, outside the threads
+/// of CROM (1.12, D-161): a program of Node. See crom_turns_next.
+pub struct crom_turns_t {
+    inner: crom::turns::Turns<crom_tick_t>,
+}
+
+/// Makes turns, none handed over yet.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_create(turns: *mut *mut crom_turns_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable `turns`.
+        let mut made = unsafe { out(turns, "turns")? };
+        made.put(Box::into_raw(Box::new(crom_turns_t { inner: crom::turns::Turns::new() })));
+        Ok(())
+    })
+}
+
+/// Gives an activity made with a null stage its ports and shared triggers, as
+/// crom_activity_set_step, and steps made by whoever takes `turns`, under `id` (1.12): its
+/// thread hands each step over and waits for crom_turns_done. The stage's step is not used.
+#[no_mangle]
+pub unsafe extern "C" fn crom_activity_take_turns(
+    activity: *mut crom_activity_t,
+    stage: *const crom_stage_t,
+    turns: *const crom_turns_t,
+    id: u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: as crom_activity_set_step, and `turns` a handle made by this library.
+        let (activity, stage, triggers, turns) = unsafe {
+            let stage = stage_of(stage, false)?;
+            let triggers = triggers_of(&stage.given)?;
+            (shared(activity, "activity")?, stage, triggers, shared(turns, "turns")?)
+        };
+        let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
+        let stepper = Stepper::Turns(turns.inner.clone(), id);
+        give_step(inner, stage, triggers, &activity.label, activity.tfs.clone(), stepper)
+    })
+}
+
+/// The transitions of `component` are answered by whoever takes `turns`, under `id` (1.12):
+/// the thread that drives its life cycle hands each over and waits for crom_turns_done.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_take_turns(
+    component: *mut crom_component_t,
+    turns: *const crom_turns_t,
+    id: u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library.
+        let (component, turns) = unsafe { (shared(component, "component")?, shared(turns, "turns")?) };
+        let turns = turns.inner.clone();
+        component.locked().on_transition(move |t| {
+            let answer = turns.take(id, crom::turns::Due::Transition(t)).0;
+            match (answer.ok, answer.failed) {
+                (true, _) => Ok(()),
+                // A failure ends the run with its reason; a refusal leaves the state as it was.
+                (false, Some(why)) => Err(Error::Argument(why)),
+                (false, None) => Err(crom::refuse(format!("its code refused to {}", t.name()))),
+            }
+        });
+        Ok(())
+    })
+}
+
+/// The next turn, waiting at most `timeout_ns` (CROM_WAIT_FOREVER: no limit): whose (`id`)
+/// and what (`tick`): CROM_TICK_STEP (make it, then crom_turns_done), CROM_TICK_TRANSITION
+/// (the transition in `tick.stop`: accept it or not with crom_turns_done), CROM_TICK_STOP
+/// once the turns ended, CROM_TICK_REST if none came in time. Never from a thread of CROM.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_next(
+    turns: *const crom_turns_t,
+    timeout_ns: i64,
+    id: *mut u64,
+    tick: *mut crom_tick_t,
+    error: *mut *mut c_char,
+) -> crom_status_t {
+    let mut told = None;
+    let status = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a writable `id`, a
+        // writable `tick` (a struct that starts with its size) and `error` if not null.
+        let (turns, mut id, mut tick) = unsafe {
+            told = crate::Out::new(error);
+            (
+                shared(turns, "turns")?,
+                out(id, "id")?,
+                crate::sized::Out::new(tick).ok_or_else(|| argument("tick is null"))?,
+            )
+        };
+        let wait =
+            if timeout_ns == crate::CROM_WAIT_FOREVER { None } else { Some(crate::timeout(timeout_ns, "timeout")?) };
+        let quiet = |kind| crom_tick_t { kind, stop: crate::CROM_STOP_STEP, ..crom_tick_t::default() };
+        let (whose, given) = match turns.inner.next(wait) {
+            Some(crom::turns::Turn { id, due: crom::turns::Due::Step(t) }) => (id, t),
+            Some(crom::turns::Turn { id, due: crom::turns::Due::Transition(t) }) => {
+                (id, crom_tick_t { kind: crate::CROM_TICK_TRANSITION, stop: t as i32, ..crom_tick_t::default() })
+            }
+            None if turns.inner.over() => (0, quiet(crate::CROM_TICK_STOP)),
+            None => (0, quiet(crate::CROM_TICK_REST)),
+        };
+        id.put(whose);
+        tick.put(&given).map_err(|e| argument(&format!("tick: {e}")))
+    });
+    crate::tell(told, status)
+}
+
+/// Answers the turn of `id` taken last (1.12): the step was made (`ok`; false ends the run
+/// with an error) and asks to stop the run (`stop`), or the transition is accepted (`ok`).
+/// Never waits. CROM_ERR_ARGUMENT if `id` has no turn taken and not answered.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_done(turns: *const crom_turns_t, id: u64, ok: bool, stop: bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let turns = unsafe { shared(turns, "turns")? };
+        match turns.inner.done(id, crom::turns::Answer { ok, stop, failed: None }) {
+            true => Ok(()),
+            false => Err(argument(&format!("{id} has no turn to answer"))),
+        }
+    })
+}
+
+/// Answers the turn of `id` with a failure and its reason (1.12): a step that failed, or code
+/// for a transition that failed (not a refusal): the run ends with that error. Never waits.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_fail(turns: *const crom_turns_t, id: u64, reason: *const c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
+        let (turns, reason) = unsafe { (shared(turns, "turns")?, text(reason, "reason")?) };
+        let failed = Some(if reason.is_empty() { "it failed".to_string() } else { reason.to_string() });
+        match turns.inner.done(id, crom::turns::Answer { ok: false, stop: false, failed }) {
+            true => Ok(()),
+            false => Err(argument(&format!("{id} has no turn to answer"))),
+        }
+    })
+}
+
+/// Runs `components` as crom_run_components with no lists (what each keeps), and ends
+/// `turns` when the run is over, whatever its end (1.12): what waits on crom_turns_next then
+/// gets CROM_TICK_STOP. `error` (may be NULL) gets why it failed: this call waits, and is
+/// made away from the thread that reads crom_last_error.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_run(
+    turns: *const crom_turns_t,
+    components: *const *mut crom_component_t,
+    count: usize,
+    reports: *mut crom_run_report_t,
+    report_count: usize,
+    error: *mut *mut c_char,
+) -> crom_status_t {
+    // SAFETY: the header's contract: a handle made by this library, `error` writable if not
+    // null, and the rest as crom_run_components takes them, alive until this call returns
+    // (it waits for the thread it hands them to).
+    let (told, status) = unsafe {
+        let told = crate::Out::new(error);
+        let status = match shared(turns, "turns") {
+            Ok(turns) => {
+                // In a thread of CROM with the stack the core needs, not in the caller's: a
+                // thread of the pool of Node has a small one. This one waits for it.
+                let inner = turns.inner.clone();
+                let (list, room) = (components as usize, reports as usize);
+                let ran = std::thread::Builder::new().name("crom-run".into()).stack_size(RUN_STACK).spawn(move || {
+                    let none = (std::ptr::null(), std::ptr::null());
+                    let (list, room) = (list as *const *mut crom_component_t, room as *mut crom_run_report_t);
+                    let status = crom_run_components(list, count, none.0, 0, none.1, 0, room, report_count);
+                    inner.end();
+                    (status, std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned())
+                });
+                match ran.map(|thread| thread.join()) {
+                    Ok(Ok((status, said))) => {
+                        crate::remember(&said);
+                        status
+                    }
+                    Ok(Err(_)) => guard(|| Err(argument("the thread of the run panicked"))),
+                    Err(e) => {
+                        turns.inner.end();
+                        guard(|| Err(Fail::from(crom::Error::Io(e))))
+                    }
+                }
+            }
+            Err(fail) => guard(|| Err(fail)),
+        };
+        (told, status)
+    };
+    crate::tell(told, status)
+}
+
+/// A stretch of the step of `id` in progress, between two readings of the monotonic clock:
+/// in the trace of its cycle once it is answered (1.12).
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_trace(
+    turns: *const crom_turns_t,
+    id: u64,
+    name: *const c_char,
+    start_ns: u64,
+    end_ns: u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated name.
+        let (turns, name) = unsafe { (shared(turns, "turns")?, text(name, "name")?) };
+        turns.inner.trace_span(id, name, start_ns, end_ns)?;
+        Ok(())
+    })
+}
+
+/// Ends the turns: what waits for an answer is refused (a step fails, a transition is
+/// refused), and crom_turns_next gives CROM_TICK_STOP from then on (1.12).
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_end(turns: *const crom_turns_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        unsafe { shared(turns, "turns")? }.inner.end();
+        Ok(())
+    })
+}
+
+/// Destroys turns once no crom_turns_next waits on them and the runs that use them ended.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_destroy(turns: *mut crom_turns_t) {
+    if !turns.is_null() {
+        // SAFETY: a non-null handle was made by crom_turns_create and is not used again.
+        let owned = unsafe { Box::from_raw(turns) };
+        owned.inner.end();
+        drop(owned);
+    }
 }
 
 /// Runs activities and chains, each in a thread of its own, until one of them ends; this

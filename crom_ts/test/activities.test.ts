@@ -1,0 +1,395 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Activities of components and run(...components) (D-161): each activity runs in a thread of
+// CROM that hands its steps to the thread of Node through the turns of the run.
+
+import { rmSync } from 'node:fs';
+import { test } from 'node:test';
+import assert = require('node:assert/strict');
+import { spawn } from 'node:child_process';
+import { Component, CromError, Cycle, run, Status } from '@crom/node';
+
+const dir = `/dev/shm/crom-ts-activities-${process.pid}`;
+// Gone when the process ends: what closes after the tests does not make it again.
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+process.env['CROM_SHM_DIR'] = dir;
+process.env['ROS_DOMAIN_ID'] = '49';
+process.env['CROM_AUTOSTART'] = '0';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isArgument = (e: unknown) => e instanceof CromError && e.status === Status.Argument;
+
+async function until(what: () => boolean, why: string): Promise<void> {
+  for (let i = 0; i < 500 && !what(); i++) await sleep(10);
+  assert(what(), why);
+}
+
+// `crom lifecycle set`, as a program that manages others asks it.
+function lifecycleSet(node: string, transition: string): Promise<number | null> {
+  const prefix = (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').find((p) => p.endsWith('/crom'));
+  assert(prefix, 'the crom package is not in AMENT_PREFIX_PATH');
+  return new Promise((resolve) => {
+    const child = spawn(`${prefix}/bin/crom`, ['lifecycle', 'set', node, transition], { env: process.env });
+    child.on('exit', (code) => resolve(code));
+  });
+}
+
+test('two activities of one component, each at its rate, until one stops the run', async () => {
+  const node = new Component('ts_two_rates');
+  let fast = 0;
+  let slow = 0;
+  let traced = false;
+  let late: Cycle | undefined;
+  node.activity('fast', { hz: 100 }, (cycle) => {
+    fast++;
+    assert.equal(cycle.number, fast);
+    if (fast === 40) cycle.stop();
+  });
+  node.activity('slow', { period: 0.05 }, (cycle) => {
+    slow++;
+    traced = cycle.span('work', () => true);
+    late = cycle;
+  });
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 5);
+  const reports = await run(node, { handleSignals: false });
+  clearInterval(timer);
+  assert.equal(reports.length, 2);
+  assert.deepEqual(
+    reports.map((r) => [r.component, r.activity, r.stop]),
+    [
+      ['ts_two_rates', 'fast', 'step'],
+      ['ts_two_rates', 'slow', 'together'],
+    ],
+  );
+  assert.equal(reports[0]!.steps, 40);
+  assert.equal(fast, 40);
+  // 40 steps at 100 Hz are about 0.4 s: some steps at 20 Hz, fewer than the fast ones.
+  assert(slow >= 2 && slow < 40, `${slow} slow steps`);
+  assert.equal(reports[1]!.steps, slow);
+  assert(traced, 'a span returns what its work returns');
+  // A span after its step is refused.
+  assert.throws(() => late!.span('after', () => 1), isArgument);
+  assert(ticks >= 20, `the event loop ticked ${ticks} times`);
+  node.close();
+});
+
+test('a slow async step holds only its own activity', async () => {
+  const node = new Component('ts_slow_async');
+  let fast = 0;
+  const during: number[] = [];
+  let open = 0;
+  let overlapped = false;
+  node.activity('slow', { hz: 50 }, async () => {
+    open++;
+    if (open > 1) overlapped = true;
+    const before = fast;
+    await sleep(300);
+    during.push(fast - before);
+    open--;
+  });
+  node.activity('fast', { hz: 100 }, (cycle) => {
+    fast++;
+    if (during.length >= 2) cycle.stop();
+  });
+  const [slow, quick] = await run(node, { handleSignals: false });
+  // About 30 fast steps went by while each slow step waited: a few at least. The last one
+  // may end after the run did, and run waits for it.
+  assert(during.slice(0, 2).every((n) => n >= 5), `fast steps during the slow ones: ${during.join(', ')}`);
+  assert(!overlapped, 'two steps of one activity at once');
+  assert.equal(quick!.stop, 'step');
+  assert(slow!.steps >= 2, `${slow!.steps} slow steps`);
+  // Each slow step overran its 20 ms deadline: the core counted them.
+  assert(slow!.deadlineMisses >= 1 && slow!.maxStep >= 0.25, JSON.stringify(slow));
+  node.close();
+});
+
+test('what a step throws rejects run once everything stopped, and the activities are used up', async () => {
+  const node = new Component('ts_thrower');
+  let other = 0;
+  node.activity('bad', { hz: 100 }, (cycle) => {
+    if (cycle.number === 3) throw new Error('on purpose');
+  });
+  node.activity('other', { hz: 100 }, () => {
+    other++;
+  });
+  await assert.rejects(run(node, { handleSignals: false }), /on purpose/);
+  const seen = other;
+  await sleep(50);
+  assert.equal(other, seen, 'no step after run left');
+  // An async step that rejects, in a new run with new activities.
+  let begun = 0;
+  node.activity('async_bad', { hz: 100 }, async (cycle) => {
+    await sleep(1);
+    if (cycle.number === 2) throw new RangeError('later');
+  });
+  node.activity('long', { hz: 100 }, async () => {
+    begun++;
+    await sleep(100);
+  });
+  await assert.rejects(run(node, { handleSignals: false }), (e: unknown) => e instanceof RangeError);
+  assert(begun >= 1);
+  // The component goes on: another run with an activity made now.
+  node.activity('again', { hz: 200, maxCycles: 3 }, () => undefined);
+  const [again] = await run(node, { handleSignals: false });
+  assert.equal(again!.steps, 3);
+  node.close();
+});
+
+test('a component as a class: it starts unconfigured, and its onTransition takes it to work', async () => {
+  const seen: string[] = [];
+  class Counter extends Component {
+    count = 0;
+
+    constructor() {
+      super('ts_counter');
+      this.startIn('unconfigured');
+      this.activity('count', { hz: 100 }, (c) => this.step(c));
+    }
+
+    step(cycle: Cycle): void {
+      this.count++;
+      if (this.count === 5) cycle.stop();
+    }
+
+    async onTransition(transition: string): Promise<boolean> {
+      seen.push(transition);
+      await sleep(5);
+      return transition !== 'cleanup';
+    }
+  }
+  const node = new Counter();
+  const running = run(node, { handleSignals: false });
+  await until(() => node.state === 'unconfigured', 'unconfigured at the start');
+  await sleep(100);
+  assert.equal(node.count, 0, 'no step while it is not active');
+  assert.equal(await lifecycleSet('/ts_counter', 'configure'), 0);
+  assert.equal(node.state, 'inactive');
+  // Refused by its code: crom says so, and it stays.
+  assert.notEqual(await lifecycleSet('/ts_counter', 'cleanup'), 0);
+  assert.equal(node.state, 'inactive');
+  assert.equal(await lifecycleSet('/ts_counter', 'activate'), 0);
+  const [report] = await running;
+  assert.equal(report!.steps, 5);
+  assert.deepEqual(seen.slice(0, 3), ['configure', 'cleanup', 'activate']);
+  node.close();
+});
+
+test('code given for the transitions is called in order, and the code of a run is not kept', async () => {
+  const node = new Component('ts_given_code');
+  const seen: string[] = [];
+  node.setOnTransition((t) => (seen.push(t), true));
+  node.activity('once', { hz: 100, maxCycles: 2 }, () => undefined);
+  await run(node, { handleSignals: false });
+  assert.deepEqual(seen.slice(0, 2), ['configure', 'activate']);
+  const before = seen.length;
+  node.setOnTransition(undefined);
+  node.activity('twice', { hz: 100, maxCycles: 2 }, () => undefined);
+  const [r] = await run(node, { handleSignals: false });
+  assert.equal(r!.steps, 2);
+  assert.equal(seen.length, before, 'taken away: not called');
+  node.close();
+});
+
+test('an activity writes the outputs it declares, from its steps', async () => {
+  const node = new Component('ts_owned_out');
+  const reader = new Component('ts_owned_reader');
+  const out = node.connectOut('/ts_owned', 'std_msgs/msg/String');
+  const input = reader.connectIn('/ts_owned', 'std_msgs/msg/String');
+  node.activity('talk', { hz: 100, maxCycles: 5, outputs: [out] }, async (cycle) => {
+    await sleep(1);
+    out.set({ data: `said ${cycle.number}` });
+  });
+  const [report] = await run(node, { handleSignals: false });
+  assert.equal(report!.steps, 5);
+  assert.equal(input.get()?.data, 'said 5');
+  node.close();
+  reader.close();
+});
+
+test('code for a transition that throws ends the run with what it threw', async () => {
+  const node = new Component('ts_failing_code');
+  let steps = 0;
+  node.setOnTransition((t) => {
+    if (t === 'configure') throw new Error('no calibration file');
+    return true;
+  });
+  node.activity('work', { hz: 100 }, () => {
+    steps++;
+  });
+  await assert.rejects(run(node, { handleSignals: false }), /no calibration file/);
+  assert.equal(steps, 0, 'never configured, never active');
+  node.close();
+});
+
+test('a shared trigger raised by one activity wakes another at once', async () => {
+  const node = new Component('ts_triggers');
+  const ready = node.trigger('path_ready');
+  let plans = 0;
+  let follows = 0;
+  node.activity('plan', { hz: 20, raises: [ready] }, (cycle) => {
+    plans++;
+    ready.raise();
+    if (plans === 10) cycle.stop();
+  });
+  // No clock: it runs only when the trigger is raised.
+  node.activity('follow', { on: [ready] }, () => {
+    follows++;
+  });
+  // Outside a step it is refused.
+  assert.throws(() => ready.raise(), (e: unknown) => e instanceof CromError);
+  const [plan, follow] = await run(node, { handleSignals: false });
+  assert.equal(plan!.steps, 10);
+  // Each plan woke it; the last may be cut by the end of the run.
+  assert(follows >= 5 && follows <= 10, `${follows} follows for 10 plans`);
+  assert.equal(follow!.steps, follows);
+  // A trigger a run uses is not closed under it; after, it is.
+  ready.close();
+  assert.throws(() => ready.raise(), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  node.close();
+});
+
+test('onNewData wakes an activity when data is published, its picture in the step', async () => {
+  const talker = new Component('ts_data_talker');
+  const listener = new Component('ts_data_listener');
+  const out = talker.connectOut('/ts_data', 'std_msgs/msg/String');
+  const input = listener.connectIn('/ts_data', 'std_msgs/msg/String');
+  const heard: string[] = [];
+  listener.activity('listen', { onNewData: [input] }, (cycle) => {
+    const m = input.get();
+    if (m) heard.push(m['data'] as string);
+    if (heard.length >= 5) cycle.stop();
+  });
+  let sent = 0;
+  const timer = setInterval(() => out.set({ data: `m${++sent}` }), 20);
+  // Its input is its own while the run lasts: not read outside its steps.
+  const running = run(listener, { handleSignals: false });
+  await sleep(10);
+  assert.throws(() => input.get(), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
+  const [report] = await running;
+  clearInterval(timer);
+  assert(heard.length >= 5, `heard ${heard.length}`);
+  assert.equal(new Set(heard).size, heard.length, 'each step for new data');
+  // Woken by data only: about one step per message, not ten per second of a clock.
+  assert(report!.steps <= sent + 1, `${report!.steps} steps for ${sent} messages`);
+  // After the run the input is the program's again.
+  input.get();
+  talker.close();
+  listener.close();
+});
+
+test('onRequest wakes an activity when its server is asked', async () => {
+  const server = new Component('ts_req_server');
+  const asker = new Component('ts_req_client');
+  const add = server.serve('/ts_req_add', 'example_interfaces/srv/AddTwoInts');
+  const client = asker.client('/ts_req_add', 'example_interfaces/srv/AddTwoInts');
+  let served = 0;
+  server.activity('answer', { onRequest: [add] }, (cycle) => {
+    served += add.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) }));
+    if (served >= 3) cycle.stop();
+  });
+  const running = run(server, { handleSignals: false });
+  const sums: bigint[] = [];
+  for (const n of [1n, 2n, 3n]) sums.push((await client.ask({ a: n, b: 10n }, 5))['sum'] as bigint);
+  const [report] = await running;
+  assert.deepEqual(sums, [11n, 12n, 13n]);
+  assert(report!.steps >= 3 && report!.steps <= 10, `${report!.steps} steps for 3 requests, one after another`);
+  server.close();
+  asker.close();
+});
+
+test('several components in one run, each with its life cycle', async () => {
+  const a = new Component('ts_many_a');
+  const b = new Component('ts_many_b');
+  const seen: string[] = [];
+  b.setOnTransition((t) => (seen.push(t), true));
+  let as = 0;
+  a.activity('a', { hz: 100 }, (cycle) => {
+    if (++as === 10) cycle.stop();
+  });
+  b.activity('b1', { hz: 50 }, () => undefined);
+  b.activity('b2', { hz: 50 }, () => undefined);
+  const reports = await run(a, b, { handleSignals: false });
+  assert.deepEqual(
+    reports.map((r) => `${r.component}:${r.activity}:${r.stop}`),
+    ['ts_many_a:a:step', 'ts_many_b:b1:together', 'ts_many_b:b2:together'],
+  );
+  assert.deepEqual(seen.slice(0, 2), ['configure', 'activate']);
+  a.close();
+  b.close();
+});
+
+test('the arguments of an activity and of a run are checked', async () => {
+  const node = new Component('ts_activity_args');
+  const other = new Component('ts_activity_args_other');
+  const input = node.connectIn('/ts_args_in', 'std_msgs/msg/String');
+  const out = node.connectOut('/ts_args_out', 'std_msgs/msg/String');
+  const theirs = other.trigger('theirs');
+  const step = () => undefined;
+  const bad: [string, unknown, unknown][] = [
+    ['unknown option', { hz: 10, rate: 3 }, step],
+    ['options not an object', 10, step],
+    ['both clocks', { hz: 10, period: 0.1 }, step],
+    ['no clock and nothing that wakes it', {}, step],
+    ['hz not a number', { hz: '10' }, step],
+    ['hz zero', { hz: 0 }, step],
+    ['negative period', { period: -1 }, step],
+    ['step not a function', { hz: 10 }, 'step'],
+    ['inputs not a list', { hz: 10, inputs: input }, step],
+    ['an output as an input', { hz: 10, inputs: [out] }, step],
+    ['an input as an output', { hz: 10, outputs: [input] }, step],
+    ['an input given twice', { hz: 10, inputs: [input, input] }, step],
+    ['onNewData of outputs', { onNewData: [out] }, step],
+    ['onRequest of inputs', { onRequest: [input] }, step],
+    ['on not triggers', { on: ['t'] }, step],
+    ['a trigger of another component', { hz: 10, raises: [theirs] }, step],
+    ['atMost zero', { hz: 10, atMost: 0 }, step],
+    ['maxCycles negative', { hz: 10, maxCycles: -1 }, step],
+    ['maxCycles not whole', { hz: 10, maxCycles: 1.5 }, step],
+    ['a deadline that cannot be', { hz: 10, deadline: -0.1 }, step],
+    ['onMiss unknown', { hz: 10, onMiss: 'panic' }, step],
+  ];
+  for (const [why, options, code] of bad) {
+    assert.throws(() => node.activity('x', options as never, code as never), isArgument, why);
+  }
+  assert.throws(() => node.activity('not a name', { hz: 10 }, step), (e: unknown) => e instanceof CromError, 'a name with spaces');
+  assert.throws(() => node.activity('a\0b', { hz: 10 }, step), isArgument);
+  assert.throws(() => node.trigger('t\0'), isArgument);
+  assert.throws(() => node.startIn('finalized' as never), isArgument);
+  assert.throws(() => node.startIn('asleep' as never), isArgument);
+  assert.throws(() => node.setOnTransition(5 as never), isArgument);
+  // Declared outputs are taken as outputs: the core checks the rest when the run starts.
+  node.activity('talk', { hz: 10, outputs: [out], inputs: [input], maxCycles: 1 }, step).close();
+  await assert.rejects(run(node, node), isArgument);
+  await assert.rejects(run(node, { handleSignals: 'yes' } as never), isArgument);
+  await assert.rejects(run(node, { signals: false } as never), isArgument);
+  await assert.rejects(run(node, 5 as never), isArgument);
+  await assert.rejects((run as (...a: unknown[]) => Promise<unknown>)(), isArgument);
+  await assert.rejects((run as (...a: unknown[]) => Promise<unknown>)({ hz: 10 }), isArgument);
+  // A trigger run on and raised by nobody: the core refuses the run.
+  const lonely = node.trigger('lonely');
+  node.activity('waits', { on: [lonely] }, step);
+  await assert.rejects(run(node, { handleSignals: false }), (e: unknown) => e instanceof CromError);
+  // What a run uses must be open.
+  const closing = node.connectIn('/ts_args_closed', 'std_msgs/msg/String');
+  node.activity('reads', { hz: 10, inputs: [closing] }, step);
+  closing.close();
+  await assert.rejects(run(node, { handleSignals: false }), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  other.close();
+  node.close();
+  assert.throws(() => node.activity('late', { hz: 10 }, step), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  assert.throws(() => node.trigger('late'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  await assert.rejects(run(node), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+});

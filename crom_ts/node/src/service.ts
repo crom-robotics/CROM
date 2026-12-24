@@ -131,6 +131,11 @@ export class Server<Req = Message, Res = Message> {
     });
   }
 
+  /** @internal Whether a wait uses its handle now. */
+  busy(): boolean {
+    return this.waiting > 0;
+  }
+
   close(): void {
     if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: closed while it waits`);
     if (this.handle) serverDestroy(this.handle);

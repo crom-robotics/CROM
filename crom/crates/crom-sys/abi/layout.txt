@@ -1,4 +1,4 @@
-abi 1.11
+abi 1.12
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8

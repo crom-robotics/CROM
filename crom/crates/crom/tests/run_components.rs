@@ -538,3 +538,24 @@ fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     late.step((), |_, _| Ok(())).unwrap();
     assert!(late.hz_from(|| 10.0).is_err());
 }
+
+#[test]
+fn one_activity_that_did_its_cycles_says_max_cycles_and_one_that_stopped_says_step() {
+    // Alone in a run (it then runs in the calling thread), its report says why it ended.
+    let t = TestDomain::new();
+    let c = t.component("alone");
+    let mut work = c.activity("work", Schedule::every(Duration::from_millis(2)).max_cycles(3)).unwrap();
+    work.step((), |_, _| Ok(())).unwrap();
+    let reports = crom::run(&[&c], vec![work], vec![]).unwrap();
+    assert_eq!((reports.activities[0].steps, reports.activities[0].stop), (3, Stop::MaxCycles));
+    let mut asks = c.activity("asks", Schedule::every(Duration::from_millis(2))).unwrap();
+    asks.step((), |ctx, _| {
+        if ctx.number() >= 2 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&c], vec![asks], vec![]).unwrap();
+    assert_eq!((reports.activities[0].steps, reports.activities[0].stop), (2, Stop::Step));
+}

@@ -32,6 +32,7 @@
 # raised 2026-12-23: D-156 (fmrico OK 2026-12-23): crom_chain_trigger_on, crom_trigger_fired, crom_trigger_has_new, triggers by data for C and every language (crom-sys 544 -> 550)
 # raised 2026-12-24: D-161 (fmrico 2026-12-24): crom_activity_set_step, crom_run_components, crom_component_start_in/on_transition/trigger/guarded (one unsafe fn and one block each), the C code for transitions sent to the thread that drives the run, the shared triggers of a stage read in one block
 # raised 2026-12-24: D-162 (fmrico OK 2026-12-24): crom_chain_trigger_on_ports and crom_trigger_watch, triggers on input ports, one unsafe fn and one block each (crom-sys 566 -> 570)
+# raised 2026-12-24: D-161 TypeScript activities (fmrico approved the per-activity bridge and its unsafe on 2026-12-24): crom_turns_create/next/done/fail/trace/run/end/destroy, crom_activity_take_turns, crom_component_take_turns, one unsafe fn and one block each (crom-sys 570 -> 590)
 crom 0
 crom-cli 0
 crom-core 0
@@ -39,5 +40,5 @@ cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 69
-crom-sys 570
+crom-sys 590
 crom-zenoh 54

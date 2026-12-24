@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 11;
+pub const ABI_MINOR: u32 = 12;
 
 /// Result of every call.
 pub type crom_status_t = i32;

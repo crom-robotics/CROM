@@ -721,7 +721,7 @@ step of the group in progress (`when_quiet`), and in it goes down, changes its p
 comes up, while its activities, chains and threads stay as they were. A rate that is part of the
 configuration is given as a function and asked again each time the component becomes active.
 What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Python and Ada
-(the example `reconfigure`).
+(the example `run_reconfigure`).
 
 A step knows how its cycles went so far: how many ended late and how many never started. A
 program lowers its own load before the schedule has to stop it.

@@ -52,6 +52,9 @@ pub struct Owner {
     // and its line in `crom ps`, for an activity of one.
     several: AtomicBool,
     of: Option<(String, String)>,
+    // Its step was handed over to code outside the threads of CROM (`crate::turns`), whose
+    // thread writes its outputs while the one of the activity waits for the answer.
+    lent: AtomicBool,
 }
 
 /// Where an activity is in the description of the program (`--crom-describe`).
@@ -74,6 +77,7 @@ impl Owner {
             described,
             several: AtomicBool::new(false),
             of: None,
+            lent: AtomicBool::new(false),
         })
     }
 
@@ -109,10 +113,34 @@ impl Owner {
         if here == self.id || (here == 0 && !self.running.load(Ordering::Acquire)) {
             return Ok(());
         }
+        // A step handed over: the thread of the activity waits, the one making it writes.
+        if here == 0 && self.lent.load(Ordering::Acquire) {
+            return Ok(());
+        }
         Err(Error::Activity {
             port: port.to_string(),
             what: format!("it belongs to activity '{}' and is written only from its step while it runs", self.name),
         })
+    }
+}
+
+/// While it lives, the step of `owner` is made outside the threads of CROM, which may
+/// write its outputs (`crate::turns`): for the bindings that hand steps over.
+#[doc(hidden)]
+pub struct Lent<'a>(&'a Owner);
+
+impl Owner {
+    /// Hands its step over until the guard goes (see [`Lent`]).
+    #[doc(hidden)]
+    pub fn lend(&self) -> Lent<'_> {
+        self.lent.store(true, Ordering::Release);
+        Lent(self)
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        self.0.lent.store(false, Ordering::Release);
     }
 }
 
@@ -1236,7 +1264,11 @@ fn drive_here(
         Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
         None => {
             let mut report = steps.next().map_or(done.whole, |(_, report)| report);
-            report.stop = done.whole.stop;
+            // The step ending the chain is what the step's own report already says (its
+            // cycles done, or its step asking); anything else that ended it is the chain's.
+            if done.whole.stop != crate::Stop::Step {
+                report.stop = done.whole.stop;
+            }
             Done::Activity(report)
         }
     })

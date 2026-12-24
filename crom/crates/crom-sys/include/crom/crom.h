@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 11u
+#define CROM_ABI_MINOR 12u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -1705,6 +1705,54 @@ crom_status_t crom_activity_create(
 /* (1.10, D-161) The step, ports and shared triggers of an activity made with a NULL stage:
  * once, before a run takes it. */
 crom_status_t crom_activity_set_step(crom_activity_t * activity, const crom_stage_t * stage);
+
+/* ---- Turns (1.12, D-161) ----
+ * For a program whose code no thread of CROM may call (Node): its activities and its life
+ * cycle run in the core as any other, and when a step or a transition is due, the thread of
+ * its activity (or the one that drives the life cycle) hands it over to the turns, under the
+ * id the program gave, and waits for the answer. The program takes the turns of all of them,
+ * one at a time, with crom_turns_next (which waits: call it away from the thread of Node) and
+ * answers each with crom_turns_done (which does not). A slow step keeps only its own activity
+ * waiting. The ports of an activity are used by the program only between the turn of one of
+ * its steps and its answer, when its thread waits: then its outputs are written by it. */
+typedef struct crom_turns_t crom_turns_t;
+crom_status_t crom_turns_create(crom_turns_t ** turns);
+/* An activity made with a NULL stage gets its ports and shared triggers from `stage`, as with
+ * crom_activity_set_step, and its steps are made by whoever takes `turns`, under `id`; the
+ * stage's step is not used (it may be NULL). Each id hands over one turn at a time. */
+crom_status_t crom_activity_take_turns(
+  crom_activity_t * activity, const crom_stage_t * stage, const crom_turns_t * turns, uint64_t id);
+/* The transitions of `component` are answered by whoever takes `turns`, under `id`. */
+crom_status_t crom_component_take_turns(crom_component_t * component, const crom_turns_t * turns, uint64_t id);
+/* The next turn, waiting at most `timeout_ns` (CROM_WAIT_FOREVER: no limit): whose (`id`) and
+ * what (`tick`): CROM_TICK_STEP (make it, then crom_turns_done), CROM_TICK_TRANSITION (the
+ * transition in `tick.stop`: accept it or not with crom_turns_done), CROM_TICK_STOP once the
+ * turns ended, CROM_TICK_REST if none came in time. */
+crom_status_t crom_turns_next(
+  const crom_turns_t * turns, int64_t timeout_ns, uint64_t * id, crom_tick_t * tick, char ** error);
+/* Answers the turn of `id`: the step was made (`ok`; false ends the run with an error) and
+ * asks to stop the run (`stop`), or the transition is accepted (`ok`). Never waits.
+ * CROM_ERR_ARGUMENT if `id` has no turn taken and not answered. */
+crom_status_t crom_turns_done(const crom_turns_t * turns, uint64_t id, bool ok, bool stop);
+/* Answers the turn of `id` with a failure and its reason: a step that failed, or code for a
+ * transition that failed (not a refusal: crom_turns_done with ok false refuses). The run
+ * ends with that error. Never waits. */
+crom_status_t crom_turns_fail(const crom_turns_t * turns, uint64_t id, const char * reason);
+/* Runs `components` as crom_run_components with no lists (what each keeps) and ends `turns`
+ * when the run is over, whatever its end. `error` (may be NULL) gets why it failed: this
+ * call waits, so it is made away from the thread that would read crom_last_error. */
+crom_status_t crom_turns_run(
+  const crom_turns_t * turns, crom_component_t * const * components, size_t count,
+  crom_run_report_t * reports, size_t report_count, char ** error);
+/* A stretch of the step of `id` in progress, between two readings of the monotonic clock: in
+ * the trace of its cycle once it is answered (at most 64 per step). */
+crom_status_t crom_turns_trace(
+  const crom_turns_t * turns, uint64_t id, const char * name, uint64_t start_ns, uint64_t end_ns);
+/* Ends the turns: what waits for an answer is refused (a step fails, a transition is refused),
+ * and crom_turns_next gives CROM_TICK_STOP from then on. */
+crom_status_t crom_turns_end(const crom_turns_t * turns);
+/* Destroys turns once no crom_turns_next waits on them and the runs that use them ended. */
+void crom_turns_destroy(crom_turns_t * turns);
 void crom_activity_destroy(crom_activity_t * activity);
 
 /* Runs activities and chains, each in a thread of its own, until one ends (the others end

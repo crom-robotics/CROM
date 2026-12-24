@@ -332,10 +332,12 @@ fn a_daemon_that_keeps_them_says_how_each_change_went() {
     let modes = t.modes(component);
     // It tries its first mode at once: /pilot is not there, so it fails, says why, and
     // falls to the safe mode.
-    let first = until("the first change to end", || {
-        // Its first change is its own, not a request: number 0.
+    let first = until("the first change to end in the safe mode", || {
+        // Its first change is its own, not a request: number 0. Between the failed change
+        // and the fall to the safe mode it says failed with no mode reached: that is not
+        // the end yet.
         let s = try_status(modes)?;
-        (!s.asked.is_empty() && s.phase != CROM_MODE_CHANGING).then_some(s)
+        (!s.asked.is_empty() && s.phase != CROM_MODE_CHANGING && s.reached.is_some()).then_some(s)
     });
     assert_eq!(first.names, ["nominal", "safe_stop"]);
     assert_eq!((first.number, first.reached.as_deref(), first.phase), (0, Some("safe_stop"), CROM_MODE_REACHED));

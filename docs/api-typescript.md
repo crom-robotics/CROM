@@ -228,10 +228,86 @@ life cycle (`start`, `onTransition`); the others, its activities, which follow i
 component is one per process, called as the script; CROM sees it, ROS 2 does not. `now()`
 is the clock of the domain, in nanoseconds.
 
-### Activities and groups
+### Activities and `run(...components)`
 
-A component may run several ways at once: `run({ hz, name: 'plan' }, step)` is an activity,
-cycles of the component besides its main ones, with their own rate and their line in
+A component keeps its activities, each a step and when it runs, and `run(...components)`
+runs every activity of the components it is given (D-161), as `crom::run` does in C++ and
+`crom.run` in Python:
+
+```ts
+import { Component, Cycle, run } from '@crom/node';
+
+class Planner extends Component {
+  private readonly scan = this.connectIn('/scan', 'sensor_msgs/msg/LaserScan');
+  private readonly pathReady = this.trigger('path_ready');
+
+  constructor() {
+    super('planner');
+    this.activity('plan', { hz: 2, raises: [this.pathReady] }, (c) => this.plan(c));
+    this.activity('follow', { hz: 20, on: [this.pathReady], atMost: 50 }, (c) => this.follow(c));
+    this.activity('watch', { onNewData: [this.scan] }, () => this.watch());
+  }
+
+  plan(cycle: Cycle): void { /* ... */ this.pathReady.raise(); }
+  follow(cycle: Cycle): void { /* ... */ }
+  watch(): void { const scan = this.scan.get(); /* ... */ }
+}
+
+const reports = await run(new Planner());   // until Ctrl-C, or until one activity ends
+```
+
+`component.activity(name, options, step)` makes an activity; `name` (letters, digits and
+`_`) is its line in `crom ps` (`/planner:plan`). When it runs:
+
+- **`hz`** or **`period`** (seconds): by its clock.
+- **`onNewData: [inputs]`**: as soon as one of them has new data; they are its inputs too.
+- **`onRequest: [servers]`**: as soon as one of them (a `Server` or an `ActionServer`) is
+  asked; they are its own.
+- **`on: [triggers]`**: as soon as another activity raises one of them.
+- **`atMost`**: for data, requests and triggers, at most this many runs per second.
+
+With none of `hz` and `period` it has no clock and runs only for what wakes it; with neither
+a clock nor something that wakes it, it is refused. **`inputs`** are inputs whose picture
+each step takes (`get()` gives what they held when the step began); while the run lasts they
+are used only in the steps of their activity. **`outputs`** are outputs written only by this
+activity's steps: no thread of CROM writes them while the run lasts, and in its
+description they are its own. Between activities of the same program the core cannot tell
+them apart (all their steps run in the one thread of Node, never two at once), so that
+part is the program's to keep. `maxCycles`, `deadline`,
+`budget`, `onMiss`, `onStale`, `onStuck` and `onDaemonLost` are those of `run` (see Cycles).
+A value that cannot be is a `CromError` with `Status.Argument`.
+
+`component.trigger(name)` is a trigger of the component between its activities: one whose
+`raises` names it calls `trigger.raise()` in its step, and those whose `on` names it run at
+once. Raising it anywhere else is refused, and the core refuses a run with a trigger nobody
+raises or nobody runs on.
+
+The life cycle: `component.startIn('unconfigured')` (or `'inactive'`) makes the run wait
+until it is taken further from outside (`crom lifecycle set`); `'active'` is the default.
+`component.setOnTransition(code)` gives its code for each transition (`'configure'`,
+`'activate'`...): it returns whether it is accepted, and may be `async`. Without it, a
+class that extends `Component` may have a method `onTransition(transition)`; otherwise they
+are simply made. A transition whose code throws counts as refused, and what it threw leaves
+`run` when the run ends.
+
+`run(a, b)` runs the activities of several components in one run, each component with its
+own life cycle; options go last: `run(node, { handleSignals: false })` leaves SIGINT and
+SIGTERM to the program. It resolves, when one activity ends (the others end with it,
+`'together'`), to one report per activity, in the order they were made and the components
+in the order given: a `RunReport` with `component` and `activity`. A run uses the activities
+up: the component makes others for another run.
+
+Every activity runs in a thread of CROM, which keeps its schedule and hands each step to the
+thread of Node through the turns of the run (`crom_turns_*`): one wait for the next turn,
+away from the thread of Node, whatever the number of activities. A step may be `async`: it
+holds only its own activity, whose next step waits for it, while the other activities go on.
+So two async steps may be in progress at once, though their code never runs at the same
+instant. What a step throws ends the run, and `run` rejects with it once everything stopped.
+
+### Named runs and groups
+
+A component may also run several ways at once with `run`: `run({ hz, name: 'plan' }, step)`
+is cycles of the component besides its main ones, with their own rate and their line in
 `crom ps` (`/base:plan`). They follow the life cycle the main run drives, so `start` and
 `onTransition` go to the main run. Their steps, like every step, run in the thread of Node,
 one after another: what one decides and another uses is a plain variable, with no lock and
@@ -473,12 +549,15 @@ What needs either is not offered, by design:
 - **Real time**: no `realtime` or `cpu` in a schedule, as in Python. `crom check` says so
   of a TypeScript component in a critical chain.
 - **`Guarded`, `Shared`, `Mailbox`**: activities of one component share plain variables;
-  their steps never run at once.
+  their steps all run in the thread of Node, so the code of two steps never runs at the same
+  instant.
 - **Chains** (`crom::Activity` with steps in C++, `Chain` in Rust and Python): their steps are called one after another
-  by a thread of CROM. In TypeScript each step is a run of its own (`two_rates_ts`), and an
-  order between components is declared in the system file (`ordered_ts`). The `pipeline`
-  example has no TypeScript version.
-  So neither are their triggers nor the rates given as a function (`hz`, `at_most`).
+  by a thread of CROM. In TypeScript each activity has its own step, and an order between
+  components is declared in the system file (`ordered_ts`). The `pipeline` example has no
+  TypeScript version. So neither are the triggers of a chain (those of a component between
+  its activities are: `component.trigger`), nor the rates given as a function (`hz`,
+  `at_most`), nor `in_calling_thread`, which adds nothing when every step runs in the
+  thread of Node.
 - **Work with no step in progress** (`when_quiet`): the core does it in the thread that drives
   the life cycle, and only there takes the transitions it makes. In TypeScript that is a
   thread of CROM, which cannot call JavaScript. A component that configures itself again ends

@@ -3151,10 +3151,37 @@ things are new:
 - **A fix found on the way.** The runs of a chain step for data or a trigger were counted
   against the clock of the chain, late, since D-156: they are counted from when they
   started.
-- **TypeScript (pending).** Its steps run in the event loop of Node through the bridge of a
-  cycle (`crom_bridge_*`). Activities need a bridge per activity in `crom-sys`: a step of
-  the core that hands its turn to JavaScript and waits for it. That is a new part of the C
-  interface (ABI 1.11) and more `unsafe`; it is proposed to fmrico before it is written.
+- **TypeScript: turns** (approved by fmrico 2026-12-24; ABI 1.12; implemented). No thread of CROM calls
+  JavaScript, so the activities and the life cycle of a TypeScript run are those of the
+  core, whose code hands each turn over and waits:
+  - `crom::turns::Turns` (core): a step or a transition is handed over under the id of who
+    it is (each activity, each component's life cycle) and its thread waits for the answer;
+    whoever makes the steps takes the turns of all of them, one at a time (`next`, which
+    waits), and answers each (`done`, which does not), naming stretches for the trace.
+  - C: `crom_turns_*`, `crom_activity_take_turns` (the activity's step is that hand-over;
+    its ports and triggers as `crom_activity_set_step`), `crom_component_take_turns` (its
+    transitions). The steps are Rust closures inside crom-sys: no code of the caller is
+    called by a thread of CROM.
+  - One turns object per run, not per activity: Node keeps one `crom_turns_next` in the pool
+    of libuv, besides `crom_run`, however many activities there are (the pool has 4 threads).
+    A slow, asynchronous step keeps only its own activity waiting: the other activities'
+    turns are taken and answered meanwhile.
+  - What D-161 gives the other languages comes with it: one life cycle per component,
+    `on_new_data`, `on_request`, shared triggers, outputs of their activity, deadlines.
+  - Rejected: one bridge per activity (a thread of the pool held per activity: the pool
+    would run out with five); activities emulated in JavaScript with named runs (each its own
+    life cycle, no shared triggers, no data or request wake-ups).
+  - As implemented: `crom_turns_fail` (a step or a transition that failed, with its reason:
+    the run ends with it, not a refusal); `crom_turns_run` runs the components in a thread of
+    CROM with the stack the core needs (a thread of the pool of Node has a small one: a
+    failed configure overflowed it), ends the turns when the run is over, and gives the
+    text of its failure (`char ** error`), which the caller cannot read in its own thread.
+    While a step is handed over its activity's owner is lent (`Owner::lend`): the thread
+    that makes the step writes the activity's outputs while the activity's thread waits.
+    Between activities of the same Node program the core cannot tell writers apart (one
+    thread, never two steps at once); that part is the program's. TypeScript API:
+    `component.activity`, `component.trigger`, `startIn`, `setOnTransition`,
+    `run(...components)` (crom_ts/node/src/component.ts, test/activities.test.ts).
 
 **Rejected.**
 - `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
@@ -3499,7 +3526,7 @@ cycle.
 threads destroyed and created, and a gap in which a shutdown asked from outside was lost.
 
 **Status.** Implemented in Rust, C, C++, Python and Ada; not in TypeScript, whose steps run
-in the event loop. Example `reconfigure`.
+in the event loop. Example `run_reconfigure`.
 
 ### 9.10 Reading and freezing the whole configuration (D-146)
 
@@ -7468,8 +7495,8 @@ crom::run(main_loop);                   // loops of the process (D-124)
 6. **Rust, Ada and TypeScript** keep their own idioms: a struct that owns its component and
    whose methods are called by the closures (Rust), a type derived from `Crom.Component` with
    its primitives in a package and handlers that call them (Ada), a class that extends
-   `Component` whose methods are given to `run` (TypeScript). Examples `inheritance`,
-   `inheritance_lifecycle` and `inheritance_activities` in the five languages.
+   `Component` whose methods are given to `run` (TypeScript). Examples `run_timer`,
+   `inheritance_lifecycle` and `run_activities` in the five languages.
 7. **Reports for people.** C++ `std::cout << report` (`RunReport`, `ChainReport`,
    `RunReports`) and `crom::to_string(Stop)`; Python reports print as dataclasses.
 
@@ -7558,7 +7585,7 @@ that can be reached only by moving.
 
 **Cost.** C++ only: one constructor and one check per handle class, and tests of every
 handle used while not connected, of a move into a declared member, and of `Inputs` with one
-that is not connected. The example `listener_class` and the port of EasyNav change. No C
+that is not connected. The example `listener` and the port of EasyNav change. No C
 interface change, no new `unsafe`.
 
 ## 16. How the code is kept coherent

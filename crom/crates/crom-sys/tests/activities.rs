@@ -16,7 +16,7 @@
 //! core runs them and calls the code back.
 
 use crom_c::*;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -1728,6 +1728,229 @@ fn an_activity_asks_its_rate_and_its_most_from_c() {
     unsafe {
         crom_activity_destroy(a);
         crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn turns_hand_the_steps_of_two_activities_and_the_life_cycle_to_whoever_takes_them() {
+    // 1.12, D-161: as Node does it. Two activities of a component starting unconfigured, and
+    // its transitions, answered from this thread; the run in another.
+    let t = TestDir::new();
+    let component = t.component("node");
+    let book = Book::default();
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (fast, slow, schedule, slower) = (c("fast"), c("slow"), every_ms(2), every_ms(5));
+    let (mut a, mut b) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_activity_create(component, fast.as_ptr(), &schedule, null(), &mut a), CROM_OK);
+        assert_eq!(crom_activity_create(component, slow.as_ptr(), &slower, null(), &mut b), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(a, &given, turns, 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_activity_take_turns(b, &given, turns, 2), CROM_OK);
+        assert_ne!(crom_activity_take_turns(a, &given, turns, 1), CROM_OK, "given once");
+        assert_eq!(crom_component_take_turns(component, turns, 9), CROM_OK);
+        assert_eq!(crom_component_start_in(component, CROM_STATE_UNCONFIGURED), CROM_OK);
+    }
+    let address = component as usize;
+    let run = std::thread::spawn(move || unsafe {
+        crom_run(address as *mut crom_component_t, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0)
+    });
+    let (mut steps, mut transitions, mut asked_stop) = ([0u32; 3], Vec::new(), false);
+    let span = c("work");
+    loop {
+        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+        assert_eq!(unsafe { crom_turns_next(turns, 2_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_TRANSITION => {
+                assert_eq!(id, 9);
+                transitions.push(tick.stop);
+                assert_eq!(unsafe { crom_turns_done(turns, id, true, false) }, CROM_OK);
+            }
+            CROM_TICK_STEP => {
+                steps[id as usize] += 1;
+                assert!(tick.cycle >= 1);
+                assert_eq!(unsafe { crom_turns_trace(turns, id, span.as_ptr(), 1, 2) }, CROM_OK);
+                // The fast one stops the run after 20 of its steps.
+                let stop = id == 1 && steps[1] >= 20 && !asked_stop;
+                asked_stop |= stop;
+                assert_eq!(unsafe { crom_turns_done(turns, id, true, stop) }, CROM_OK);
+                assert_eq!(unsafe { crom_turns_done(turns, id, true, false) }, CROM_ERR_ARGUMENT, "answered once");
+            }
+            CROM_TICK_REST => {
+                if run.is_finished() {
+                    break;
+                }
+            }
+            other => panic!("turn {other}"),
+        }
+    }
+    assert_eq!(run.join().unwrap(), CROM_OK, "{}", last_error());
+    assert!(steps[1] >= 20 && steps[2] >= 1, "{steps:?}");
+    // Configure and activate on the way up; deactivate, clean up and shut down on the way out.
+    assert_eq!(&transitions[..2], &[CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE], "{transitions:?}");
+    unsafe {
+        assert_eq!(crom_turns_done(turns, 1, true, false), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_trace(turns, 1, span.as_ptr(), 1, 2), CROM_ERR_ARGUMENT, "only in a step");
+        assert_eq!(crom_turns_end(turns), CROM_OK);
+        let (mut id, mut tick) = (5u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+        assert_eq!(crom_turns_next(turns, 0, &mut id, &mut tick, null_mut()), CROM_OK);
+        assert_eq!((id, tick.kind), (0, CROM_TICK_STOP));
+        assert_eq!(crom_turns_next(null(), 0, &mut id, &mut tick, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_next(turns, 0, null_mut(), &mut tick, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_next(turns, 0, &mut id, null_mut(), null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_next(turns, -5, &mut id, &mut tick, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_done(null(), 1, true, false), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_trace(turns, 1, null(), 1, 2), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_end(null()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_create(null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_activity_take_turns(a, null(), turns, 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_take_turns(component, null(), 1), CROM_ERR_ARGUMENT);
+        crom_turns_destroy(turns);
+        crom_turns_destroy(null_mut());
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}
+
+// Takes a text the library gave (`char **error`), freeing it.
+fn told_text(error: *mut c_char) -> String {
+    if error.is_null() {
+        return String::new();
+    }
+    let text = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+    unsafe { crom_string_free(error.cast()) };
+    text
+}
+
+#[test]
+fn a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason() {
+    // 1.12: the output of the activity is written by whoever makes the step, while its thread
+    // waits; a failure with a reason ends the run with it, said through crom_turns_run.
+    let t = TestDir::new();
+    let component = t.component("writer");
+    let (topic, ty) = (c("/written"), c(TYPE));
+    let mut out = null_mut();
+    assert_eq!(unsafe { crom_connect_out(component, topic.as_ptr(), ty.as_ptr(), null(), &mut out) }, CROM_OK);
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("write"), every_ms(2));
+    let mut act = null_mut();
+    let book = Book::default();
+    let ports = [crom_port_t { kind: CROM_PORT_OUT, handle: out.cast() }];
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &ports);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK, "{}", last_error());
+    }
+    // Owned by the activity: from here, before the run, still writable (it does not run).
+    let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+    let (t_addr, c_addr) = (turns as usize, component as usize);
+    let run = std::thread::spawn(move || {
+        let mut error = null_mut();
+        let components = [c_addr as *mut crom_component_t];
+        let status =
+            unsafe { crom_turns_run(t_addr as *const crom_turns_t, components.as_ptr(), 1, null_mut(), 0, &mut error) };
+        (status, told_text(error))
+    });
+    let mut written = 0;
+    loop {
+        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_STEP if written < 3 => {
+                assert_eq!(
+                    unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) },
+                    CROM_OK,
+                    "{}",
+                    last_error()
+                );
+                written += 1;
+                assert_eq!(unsafe { crom_turns_done(turns, id, true, false) }, CROM_OK);
+            }
+            CROM_TICK_STEP => {
+                let why = c("the camera is gone");
+                assert_eq!(unsafe { crom_turns_fail(turns, id, why.as_ptr()) }, CROM_OK);
+                assert_eq!(unsafe { crom_turns_fail(turns, id, why.as_ptr()) }, CROM_ERR_ARGUMENT, "answered");
+            }
+            CROM_TICK_STOP => break,
+            CROM_TICK_REST => {}
+            other => panic!("turn {other}"),
+        }
+    }
+    let (status, said) = run.join().unwrap();
+    assert_ne!(status, CROM_OK);
+    assert!(said.contains("the camera is gone"), "{said}");
+    // Outside a step of its run (the run is over, nothing lent): writable again.
+    assert_eq!(unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+    unsafe {
+        assert_eq!(crom_turns_fail(null(), 1, c("x").as_ptr()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_fail(turns, 1, null()), CROM_ERR_ARGUMENT);
+        let mut error = null_mut();
+        assert_eq!(crom_turns_run(null(), null(), 0, null_mut(), 0, &mut error), CROM_ERR_ARGUMENT);
+        assert!(told_text(error).contains("turns"));
+        crom_turns_destroy(turns);
+        crom_activity_destroy(act);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn code_for_a_transition_that_fails_through_turns_ends_the_run_with_its_reason() {
+    let t = TestDir::new();
+    let component = t.component("late");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(5));
+    let mut act = null_mut();
+    let book = Book::default();
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        // Starting active (the default): the run configures it first, and its code fails.
+        assert_eq!(crom_component_take_turns(component, turns, 2), CROM_OK);
+    }
+    let (t_addr, c_addr) = (turns as usize, component as usize);
+    let run = std::thread::spawn(move || {
+        let mut error = null_mut();
+        let components = [c_addr as *mut crom_component_t];
+        let status =
+            unsafe { crom_turns_run(t_addr as *const crom_turns_t, components.as_ptr(), 1, null_mut(), 0, &mut error) };
+        (status, told_text(error))
+    });
+    let mut steps = 0;
+    loop {
+        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_TRANSITION if tick.stop == CROM_TRANSITION_CONFIGURE => {
+                let why = c("no calibration file");
+                assert_eq!(unsafe { crom_turns_fail(turns, id, why.as_ptr()) }, CROM_OK);
+            }
+            CROM_TICK_TRANSITION => assert_eq!(unsafe { crom_turns_done(turns, id, true, false) }, CROM_OK),
+            CROM_TICK_STEP => {
+                steps += 1;
+                assert_eq!(unsafe { crom_turns_done(turns, id, true, false) }, CROM_OK);
+            }
+            CROM_TICK_STOP => break,
+            CROM_TICK_REST => {}
+            other => panic!("turn {other}"),
+        }
+    }
+    let (status, said) = run.join().unwrap();
+    assert_ne!(status, CROM_OK, "{said}");
+    assert!(said.contains("no calibration file"), "{said}");
+    assert_eq!(steps, 0, "never configured, never active");
+    unsafe {
+        crom_turns_destroy(turns);
+        crom_activity_destroy(act);
         crom_component_destroy(component);
     }
 }

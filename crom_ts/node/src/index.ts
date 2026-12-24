@@ -33,8 +33,21 @@ export type {
 export { ABI_MAJOR, ABI_MINOR } from './lib.ts';
 export { describe, installedTypes, message, typeDefinition } from './messages.ts';
 export type { InstalledTypes } from './messages.ts';
-export { Component, Cycle, In, Out, LAYOUT, now, run } from './component.ts';
-export type { LogLevel, Options, Miss, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
+export { Activity, Component, Cycle, In, Out, LAYOUT, now, run, Trigger } from './component.ts';
+export type {
+  ActivityOptions,
+  ActivityReport,
+  LogLevel,
+  Options,
+  Miss,
+  RunComponentsOptions,
+  RunOptions,
+  RunReport,
+  SampleInfo,
+  State,
+  Step,
+  Transition,
+} from './component.ts';
 export { Client, Server, serviceTimeout } from './service.ts';
 export type { Request } from './service.ts';
 export { ActionClient, ActionServer, actionTimeout } from './action.ts';

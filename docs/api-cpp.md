@@ -449,8 +449,8 @@ motor.run(crom::hz(10.0));                    // or run(schedule, crom::Inputs(.
 does not compile. A class always takes part in its transitions, and offers the services of a
 ROS 2 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not
 start active; in a chain, when it overrides `on_transition()`. `std::cout << report` prints a
-report in one line. `inheritance_cpp`, `inheritance_lifecycle_cpp` and
-`inheritance_activities_cpp` in `crom_examples` are complete programs.
+report in one line. `run_timer_cpp`, `inheritance_lifecycle_cpp` and
+`run_activities_cpp` in `crom_examples` are complete programs.
 
 **Ports declared empty** (D-160). An input, an output and the other handles of a component
 (`In`, `Out`, `Param`, `Server`, `Client`, `ActionServer`, `GoalsServer`, `ActionClient`,
@@ -474,7 +474,7 @@ private:
 `connected()` (and `explicit operator bool`, as `if (sub_)` in ROS 2) says whether it is
 connected. Using one that is not throws `crom::Error` with `Status::Argument` and says what
 to do (`an input that is not connected: connect it with connect_in() before using it`),
-never undefined behaviour. No `std::optional` is needed. `listener_class_cpp` in
+never undefined behaviour. No `std::optional` is needed. `listener_cpp` in
 `crom_examples` is a complete program.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
@@ -641,8 +641,8 @@ a listener sleeps. A step of a chain can raise a trigger of its component too
 (`.raises(path_ready_)` of the step), and an activity run on it.
 
 `at_most(hz)` is the most runs per second for what wakes it, besides those of the clock:
-what comes sooner waits, and several that wait are one run. `listener_class_trigger_cpp`,
-`add_two_ints_server_class_cpp` and `trigger_between_cpp` in `crom_examples` are complete
+what comes sooner waits, and several that wait are one run. `listener_cpp`,
+`add_two_ints_server_cpp` and `run_trigger_between_cpp` in `crom_examples` are complete
 programs.
 
 ### A rate from the configuration
@@ -667,7 +667,7 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 The thread that calls `crom::run` then runs its steps, and makes the transitions between
 them; it may be real time. A run of a single activity runs it there without asking. At most
 one activity or chain of a run says it: two are refused before anything runs.
-`calling_thread_cpp` in `crom_examples` is a complete program.
+`run_calling_thread_cpp` in `crom_examples` is a complete program.
 
 ### Chains: steps of several components in one thread
 
@@ -752,7 +752,7 @@ that listen; the others wait for the clock, whose instants stay where they were.
 the chain); without it, as many runs for data as the chain has cycles. In the step,
 `fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
-table of readers, which the writer wakes and nobody counts as a reader. `TopicTrigger` has no `raise()`. `on_data` in
+table of readers, which the writer wakes and nobody counts as a reader. `TopicTrigger` has no `raise()`. `chain_on_data` in
 `crom_examples` is a complete program.
 
 **On inputs, not names** (D-162): a trigger on the inputs themselves follows them when they
