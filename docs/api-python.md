@@ -277,15 +277,18 @@ real-time scheduling is not offered in it: expect a jitter of the order of a mil
 
 Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
 is active. By default the transitions are simply made when they are asked for (`crom
-lifecycle set`). `on_transition` is the code of the component for them, and `start` the
-state it starts in:
+lifecycle set`). The component's `on_transition`, a method of its class or an attribute, is
+its code for them, and `start_in` the state it starts in; `run` and `crom.run` both use
+them (D-161):
 
 ```python
 def on_transition(name):          # 'configure', 'activate', 'deactivate', 'cleanup', 'shutdown'
     if name == 'configure':
         return open_the_device()  # False refuses the transition
 
-component.run(step, hz=10.0, on_transition=on_transition, start='unconfigured')
+component.start_in('unconfigured')
+component.on_transition = on_transition
+component.run(step, hz=10.0)
 ```
 
 An exception in `on_transition` is a failure, not a refusal: the transition is refused and

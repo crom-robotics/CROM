@@ -402,18 +402,18 @@ msg.header.stamp = now.to_msg<crom::builtin_interfaces::msg::Time>();
 ### A life cycle
 
 Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
-is active. With `run(schedule, inputs, step)` the transitions are simply made when they are
-asked for (`crom lifecycle set`). A fourth argument is the code of the component for them:
+is active. By default the transitions are simply made when they are asked for (`crom
+lifecycle set`). The component says where it starts and gives its code for them; `run` and
+`crom::run` both use it (D-161):
 
 ```cpp
-auto schedule = crom::Schedule::hz(10.0);
-schedule.start_in(crom::State::Unconfigured);
-component.run(
-  schedule, crom::Inputs(input), [&](crom::Cycle & cycle) {work(cycle);},
+component.start_in(crom::State::Unconfigured);
+component.set_on_transition(
   [&](crom::Transition transition) {
     if (transition == crom::Transition::Configure) {return open_the_device();}
     return true;
   });
+component.run(crom::hz(10.0), crom::Inputs(input), [&](crom::Cycle & cycle) {work(cycle);});
 ```
 
 Returning `false` refuses the transition: the component stays in the state it was in, and
@@ -424,9 +424,8 @@ down. `heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
-`Schedule::lifecycle_services(bool)` says it outright, either way. A component run with
-`crom::run` says the same with `component.start_in(state)` and
-`component.set_on_transition(code)`, or overrides `on_transition()` (below).
+`Schedule::lifecycle_services(bool)` says it outright, either way. A class may override
+`on_transition()` instead of giving code (below).
 
 ### A component written as a class
 

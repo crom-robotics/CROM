@@ -162,7 +162,7 @@ impl Group {
 
 // Runs the leader's main cycles (one stage of a sequence), its code logging as "system",
 // until `stop`, or for `cycles` cycles.
-fn lead(g: &Group, start: State, cycles: Option<u64>, stop: &AtomicBool) -> crom::SequenceReport {
+fn lead(g: &Group, start: State, cycles: Option<u64>, stop: &AtomicBool) -> crom::ChainReport {
     let (log, refuse) = (g.log.clone(), g.refuse.clone());
     let mut sequence = Sequence::new();
     sequence
@@ -332,10 +332,11 @@ fn refusing_is_said_with_refuse_and_any_other_error_is_a_failure() {
     let t = TestDomain::new();
     // (A refusal while it runs: lifecycle.rs, a component refused on its way up that waits.)
     let mut d = t.component("broken");
-    let failed = d.run_managed(every(1), (), |event, ()| match event {
-        Event::Transition(Transition::Configure) => Err(crom::Error::Argument("the device is gone".into())),
+    d.on_transition(|transition| match transition {
+        Transition::Configure => Err(crom::Error::Argument("the device is gone".into())),
         _ => Ok(()),
     });
+    let failed = d.run(every(1), (), |_, ()| Ok(()));
     assert!(wrong(failed).contains("its code for configure failed: the device is gone"));
     assert_eq!(d.state(), State::Unconfigured);
     // By hand, the same: a refusal is "not made", a failure an error.
@@ -352,26 +353,29 @@ fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
     // What a binding does for an exception of its language: `fail_transition`, then false.
     let t = TestDomain::new();
     let mut c = t.component("robot");
-    let asked = AtomicU32::new(0);
-    let failed = c.run_managed(every(2).managed(true).start_in(State::Active), (), |event, ()| {
-        if let Event::Transition(Transition::Activate) = event {
-            asked.fetch_add(1, Ordering::SeqCst);
-            crom::fail_transition("the device is gone");
-            return Err(crom::refuse("refused"));
-        }
-        Ok(())
-    });
+    let asked = std::sync::Arc::new(AtomicU32::new(0));
+    {
+        let asked = asked.clone();
+        c.on_transition(move |transition| {
+            if transition == Transition::Activate {
+                asked.fetch_add(1, Ordering::SeqCst);
+                crom::fail_transition("the device is gone");
+                return Err(crom::refuse("refused"));
+            }
+            Ok(())
+        });
+    }
+    let failed = c.run(every(2), (), |_, ()| Ok(()));
     assert!(wrong(failed).contains("its code for activate failed: the device is gone"));
     assert_eq!((asked.load(Ordering::SeqCst), c.state()), (1, State::Inactive));
     // Said outside code for a transition, it is not kept for the next one: this run
     // configures and activates, and ends when its step says so.
     crom::fail_transition("nobody asked");
+    c.on_transition(|_| Ok(()));
     let report = c
-        .run_managed(every(2).managed(true).start_in(State::Active), (), |event, ()| {
-            if let Event::Step(ctx) = event {
-                if ctx.number() >= 3 {
-                    ctx.stop();
-                }
+        .run(every(2), (), |ctx, ()| {
+            if ctx.number() >= 3 {
+                ctx.stop();
             }
             Ok(())
         })

@@ -1028,9 +1028,9 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
         seen.append(name)
         return name != 'error'
 
-    report = domain.component('faulty').run(
-        slow_third, period=0.005, deadline=0.002, on_miss='fault', on_transition=on_transition,
-        handle_signals=False)
+    faulty = domain.component('faulty')
+    faulty.on_transition = on_transition
+    report = faulty.run(slow_third, period=0.005, deadline=0.002, on_miss='fault', handle_signals=False)
     assert report.stop == crom.Stop.FINALIZED
     assert (seen, len(steps)) == (['configure', 'activate', 'error'], 3)
 
@@ -1049,28 +1049,31 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
 def test_the_life_cycle_of_a_run(domain):
     component = domain.component('node')
     log = []
-    report = component.run(
-        lambda cycle: log.append('step'), hz=1000, max_cycles=2, handle_signals=False,
-        on_transition=log.append)
+    component.on_transition = log.append
+    report = component.run(lambda cycle: log.append('step'), hz=1000, max_cycles=2, handle_signals=False)
     # Active by default: configured and activated, then the steps.
     assert log == ['configure', 'activate', 'step', 'step'] and report.steps == 2
 
     # Refused on the way up: it stays where it got to. Over before it starts: it ends.
     log.clear()
-    report = component.run(
-        lambda cycle: log.append('step'), hz=1000, handle_signals=False, start='finalized',
-        on_transition=lambda name: log.append(name))
+    component.start_in('finalized')
+    component.on_transition = lambda name: log.append(name)
+    report = component.run(lambda cycle: log.append('step'), hz=1000, handle_signals=False)
     assert (log, report.stop, report.steps) == (['shutdown'], crom.Stop.FINALIZED, 0)
 
     def failing(name):
         raise ValueError('in the transition')
 
+    component.start_in('active')
+    component.on_transition = failing
     with pytest.raises(ValueError, match='in the transition'):
-        component.run(lambda cycle: None, hz=1000, handle_signals=False, on_transition=failing)
+        component.run(lambda cycle: None, hz=1000, handle_signals=False)
     for bad in ('running', None, 3):
-        assert status_of(component.run, lambda c: None, hz=10, start=bad) == crom.Status.ARGUMENT
-    assert status_of(
-        component.run, lambda c: None, hz=10, on_transition='x') == crom.Status.ARGUMENT
+        assert status_of(component.start_in, bad) == crom.Status.ARGUMENT
+    component.on_transition = 'x'
+    assert status_of(component.run, lambda c: None, hz=10) == crom.Status.ARGUMENT
+    # The keywords of before D-161 are gone: the component says them.
+    assert not {'start', 'on_transition'} & set(inspect.signature(component.run).parameters)
 
 
 def test_messages_for_people_and_outputs_that_keep_their_messages(domain, capfd):
@@ -3237,8 +3240,8 @@ def test_a_class_makes_its_transitions_and_offers_the_services_only_when_declare
     looking.join(10)
     assert seen
     waiting = _Governed(domain, 'waiting')
-    waits = threading.Thread(target=lambda: waiting.run(
-        period=0.001, start='inactive', max_cycles=1, handle_signals=False))
+    waiting.start_in('inactive')
+    waits = threading.Thread(target=lambda: waiting.run(period=0.001, max_cycles=1, handle_signals=False))
     waits.start()
     deadline = time.monotonic() + 5
     while not _offers_lifecycle(domain, '/waiting') and time.monotonic() < deadline:

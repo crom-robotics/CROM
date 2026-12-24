@@ -971,7 +971,7 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
 
 // A sensor, a filter and a controller in one process, in that order or in the opposite one.
 // Returns, per cycle, what the controller saw: (cycle, the reading it works on).
-fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, crom::SequenceReport) {
+fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, crom::ChainReport) {
     let (mut sensor, mut filter, mut control) = (t.component("sensor"), t.component("filter"), t.component("control"));
     let mut raw_out = sensor.connect_out::<Text>("/raw").unwrap();
     let mut raw_in = filter.connect_in::<Text>("/raw").unwrap();
@@ -1720,9 +1720,10 @@ fn a_daemon_lost_while_not_at_work_takes_nothing_out() {
         std::thread::sleep(Duration::from_millis(5000));
         crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
     });
-    let schedule =
-        every(10).start_in(crom::State::Inactive).managed(true).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
-    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    c.start_in(crom::State::Inactive);
+    c.on_transition(|_| Ok(()));
+    let schedule = every(10).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::Finalized, "not stopped for the daemon: {report:?}");
     ender.join().unwrap();
     beater.join().unwrap();
@@ -1790,8 +1791,9 @@ fn without_life_cycle_services_a_component_still_obeys_from_outside() {
         std::thread::sleep(Duration::from_millis(100));
         crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
     });
-    let schedule = every(2).managed(true).lifecycle_services(false).max_cycles(5000);
-    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    c.on_transition(|_| Ok(()));
+    let schedule = every(2).lifecycle_services(false).max_cycles(5000);
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
     ender.join().unwrap();
     assert_eq!(report.stop, Stop::Finalized);
 }
@@ -1824,8 +1826,9 @@ fn a_component_not_at_work_under_a_simulated_clock_waits_and_obeys() {
         std::thread::sleep(Duration::from_millis(200));
         crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
     });
-    let schedule = every(10).start_in(crom::State::Inactive).managed(true);
-    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    c.start_in(crom::State::Inactive);
+    c.on_transition(|_| Ok(()));
+    let report = c.run(every(10), (), |_, ()| Ok(())).unwrap();
     ender.join().unwrap();
     assert_eq!((report.stop, report.steps), (Stop::Finalized, 0));
     drop(source);

@@ -2564,7 +2564,7 @@ Every cycle of every component is traced by the core with no instrumentation: wh
 - **No perturbation.** The component writes into a shared-memory ring, `<domain>/trace/<pid>-<n>.trace` (`crom_shm::TraceWriter`/`TraceReader`): 16384 spans of 32 bytes and a table of 256 names. The writer overwrites the oldest and **never waits**; no system call, no allocation. Each reader keeps its own position and counts what it lost. The file is written by another process, `crom trace record`.
 - **Analysis.** `crom trace stats|hist|gantt|record`; export to the YAETS format and to trace JSON for Perfetto; `--file` reads a YAETS file; `crom trace --machine` reads another machine's trace (D-95). The reading and writing of these formats lives in the crate `crom-formats` (D-125).
 - The trace also carries the longest lock wait of each step (`wait:<name>`, D-98) and mode changes (`/crom/modes`, D-105), and it is the basis of the black box (D-109).
-- **A loop of a run is traced as a whole (D-143).** In a loop of `crom::run` each stage was traced (`/sensors_node:rt`), but the cycle that keeps the time of the loop belongs to no component: how long a whole cycle takes and how late it starts were only in the final report (`SequenceReport::whole`). That cycle now has a trace of its own, `<component>:loop.<loop>` (`/system_node:loop.rt`), where the component is the one of the run (the one that leads the life cycle). Each cycle of the loop is one step of that trace, from before its first stage to after its last, with its due instant, so `crom trace stats|gantt|hist|record` give its duration, period and lateness as for any step. No cycle can take that name (a cycle name has no dot). A sequence that is not a loop of a run (`Sequence::run`, `Loop::run_alone`) has no name to say it with and keeps no trace of its own. It lives only in the core (`Sequence::run_until`, `activity::drive`), so every language has it, at the cost of one record per cycle of the loop. What a loop or a sequence says (its warnings) also carries its name.
+- **A loop of a run is traced as a whole (D-143).** In a loop of `crom::run` each stage was traced (`/sensors_node:rt`), but the cycle that keeps the time of the loop belongs to no component: how long a whole cycle takes and how late it starts were only in the final report (`ChainReport::whole`). That cycle now has a trace of its own, `<component>:loop.<loop>` (`/system_node:loop.rt`), where the component is the one of the run (the one that leads the life cycle). Each cycle of the loop is one step of that trace, from before its first stage to after its last, with its due instant, so `crom trace stats|gantt|hist|record` give its duration, period and lateness as for any step. No cycle can take that name (a cycle name has no dot). A sequence that is not a loop of a run (`Sequence::run`, `Loop::run_alone`) has no name to say it with and keeps no trace of its own. It lives only in the core (`Sequence::run_until`, `activity::drive`), so every language has it, at the cost of one record per cycle of the loop. What a loop or a sequence says (its warnings) also carries its name.
 - **Traces as answers of the core.** `crom::system::answer` gives `trace stats` (the figures of `crom trace stats`, made in the core) and `trace spans` (the newest 20 000 spans, to draw), following the traces for the time asked (1 s by default, at most 30 s): what a tool such as Crom Manager reads. Both give the last of the traces, not what the rings held before, as `audit` and `blackbox` give the last of what they keep.
 
 **Why.** Tracing that must be added by hand is missing exactly when it is needed. Because the core runs every cycle, it can trace all of them at the cost of a few words per step.
@@ -3090,7 +3090,7 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 | 25 | `component.follow(leader)` | unchanged | 8 |
 | 26 | `Shared`, `Mailbox`, `Guarded` (`share`, `set_max_hold`) | unchanged; who shares a `Guarded` is gathered by the core | 6 |
 | 27 | `when_quiet()`, parameters applied under the barrier | unchanged | 14 |
-| 28 | `RunReport`, `SequenceReport` (whole and stages), `RunReports`, `operator<<` | a report per activity; a chain as a whole and each step | 15 |
+| 28 | `RunReport`, `ChainReport` (whole and stages), `RunReports`, `operator<<` | a report per activity; a chain as a whole and each step | 15 |
 | 29 | `Stop::Together`, `cycle.stop()`, an exception of a step ends the run | unchanged | 15 |
 | 30 | `Cycle`: `number`, `now`, `span`, `late`, `skipped`, `deadline_misses`, `mode_changed`, `transition_done` | unchanged | all |
 | 31 | `component.tf(cycle)`, transforms taken in when a cycle begins | per activity | 16 |
@@ -3127,6 +3127,15 @@ things are new:
 - **C.** `CROM_RUN_ON_NEW_DATA` wakes an activity on every input among its ports: the C
   interface does not tell `inputs` from `on_new_data`; the bindings give it both lists as
   ports.
+- **Cleaned up after the first push (fmrico, 2026-12-24).** Rust `Component::run_managed`
+  is gone, and `Component::run` starts where the component says (`start_in`) with its
+  code (`on_transition`); C++ `run` lost its `on_transition` argument and
+  `Schedule::start_in` (`component.start_in`, `set_on_transition` or the virtual); Python
+  `run` lost `on_transition=` and `start=` (`start_in`, the `on_transition` attribute or
+  method); Ada `Run` follows `Start_In` and `Set_On_Transition`. `Schedule::start_in` and
+  `managed` stay hidden in Rust for the C interface (`crom_schedule_t`) and TypeScript.
+  `SequenceReport` is `ChainReport`; `Sequence` stays, as the engine of a chain, hidden in
+  Rust, out of `__all__` in Python and marked internal in C++.
 - **The process.** Its code for transitions and its starting state are given before the run:
   `crom::set_on_transition` and `crom::start_in` (C++), `crom.set_on_transition` and
   `crom.start_in` (Python), `Crom.Activities.Set_On_Transition` and `Start_In` (Ada); a run
@@ -7336,7 +7345,7 @@ crom::run(main_loop);                   // loops of the process (D-124)
    its primitives in a package and handlers that call them (Ada), a class that extends
    `Component` whose methods are given to `run` (TypeScript). Examples `inheritance`,
    `inheritance_lifecycle` and `inheritance_activities` in the five languages.
-7. **Reports for people.** C++ `std::cout << report` (`RunReport`, `SequenceReport`,
+7. **Reports for people.** C++ `std::cout << report` (`RunReport`, `ChainReport`,
    `RunReports`) and `crom::to_string(Stop)`; Python reports print as dataclasses.
 
 **Why.** The way a ROS 2 programmer already writes a node should work (3.2): CROM is learnt

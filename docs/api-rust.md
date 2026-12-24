@@ -340,35 +340,37 @@ The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn P
 Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
 period and how late it started.
 
-### A life cycle: `run_managed`
+### A life cycle: `start_in` and `on_transition`
 
 Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
-is active. With `run` the transitions are simply made when they are asked for (`crom
-lifecycle set`). A component with code of its own for them uses `run_managed`:
+is active. By default the transitions are simply made when they are asked for (`crom
+lifecycle set`). The component says where it starts and gives its code for them; `run`
+and `crom::run` both use it (D-161):
 
 ```rust
-use crom::{Event, State, Transition};
+use crom::{State, Transition};
 
-let schedule = schedule.start_in(State::Unconfigured);
-component.run_managed(schedule, &mut input, |event, input| match event {
-    Event::Transition(Transition::Configure) => open_the_device(),
-    Event::Transition(Transition::Activate) if too_hot() => Err(crom::refuse("still too hot")),
-    Event::Transition(Transition::Cleanup) => close_the_device(),
-    Event::Transition(_) => Ok(()),
-    Event::Step(ctx) => work(ctx, input),
-})?;
+component.start_in(State::Unconfigured);
+component.on_transition(|transition| match transition {
+    Transition::Configure => open_the_device(),
+    Transition::Activate if too_hot() => Err(crom::refuse("still too hot")),
+    Transition::Cleanup => close_the_device(),
+    _ => Ok(()),
+});
+component.run(schedule, &mut input, |ctx, input| work(ctx, input))?;
 ```
+
+The code is called with no step in progress and must be `Send + 'static`: state it shares
+with the step goes in an `Arc` (`heater.rs` keeps it in an `Arc<Mutex<_>>`).
 
 `Err(crom::refuse("why"))` refuses the transition: the component stays in the state it was
 in, and whoever asked is told. Any other error is a failure, as an exception is in the
 other languages (or a panic, or `crom::fail_transition`): the transition is refused and the
 run that drives it ends with that error. The same holds for the code given to
-`follow_with`, `transition_with`, `add_managed` and `component.on_transition`. `Schedule::start_in` is the state the component starts in
-(active by default); the transitions that lead there are made at the start, like any other.
-A component run with `crom::run` says the same with `component.start_in(state)` and
-`component.on_transition(code)` (below).
+`follow_with`, `transition_with` and `add_managed`. The transitions that lead to the state
+it starts in are made at the start, like any other.
 
-A component run with `run_managed`, or that does not start active, also offers the services
+A component with code for its transitions, or that does not start active, also offers the services
 of a managed node of ROS 2 (`<node>/change_state`, `get_state`, `get_available_states`,
 `get_available_transitions`, `get_transition_graph`) and tells every transition on
 `<node>/transition_event`: `ros2 lifecycle` drives it. `Schedule::lifecycle_services(bool)`
@@ -426,7 +428,7 @@ first error is returned. `component.keep(activity)?` keeps an activity, with its
 its component: a run takes every activity its components keep, in the order they were kept,
 before those it is given, so `crom::run(&[&base], vec![], vec![])` is enough. A component
 with no activity stays alive until the run is ended: in the graph, answering its services.
-`Reports` has one `RunReport` per activity (`reports.activities`) and one `SequenceReport`
+`Reports` has one `RunReport` per activity (`reports.activities`) and one `ChainReport`
 per chain (`reports.chains`). `activities.rs` in `crom_examples` is a complete program.
 
 The thread that calls `crom::run` drives the life cycle of each component and applies its
@@ -443,8 +445,7 @@ camera.on_transition(|transition| match transition {
 let reports = crom::run(&[&camera, &detector], vec![grab, detect], vec![])?;
 ```
 
-An error from that code refuses the transition (`crom::refuse`) or fails it, as in
-`run_managed`. Several components run in one `crom::run`: each with its own life cycle,
+An error from that code refuses the transition (`crom::refuse`) or fails it, as above. Several components run in one `crom::run`: each with its own life cycle,
 or one for all of them with `follow` (the leader must be in the run too). An activity
 given to the run must be of one of its components. `motor.rs` in `crom_examples` is a
 complete program.
@@ -545,8 +546,8 @@ chain.add_managed(&driver, (), |event, _| match event { /* Event::Step, Event::T
 A component with a rate of its own runs in the first cycle of the chain at or after each
 of its own instants, without drift, instead of in every one: thirty times per second in a
 chain at fifty is thirty times per second. It cannot be more often than the chain
-(the run says so). `add_managed` is for a component with code for its transitions, as in
-`run_managed`: in a cycle of the chain it is first taken through the transitions asked
+(the run says so). `add_managed` is for a step with code for its component's transitions:
+in a cycle of the chain it is first taken through the transitions asked
 of it, and then its step runs, if it is active; `start_in` is where it starts.
 
 `cycle(name)` runs the step in cycles of the component besides its main ones, each with a

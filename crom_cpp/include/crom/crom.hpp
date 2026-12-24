@@ -2209,14 +2209,6 @@ public:
     return *this;
   }
 
-  /// The state the component starts in. By default it is active from the first cycle; one
-  /// that starts unconfigured or inactive waits to be taken further (`crom lifecycle set`).
-  Schedule & start_in(State state)
-  {
-    c_.start_state = static_cast<std::int32_t>(state);
-    return *this;
-  }
-
   /// Whether the component offers the services of a ROS 2 managed node (`ros2 lifecycle`,
   /// the lifecycle managers of ROS 2). By default, one that has code for its transitions or
   /// does not start active offers them; a component written as a class (D-157), one that
@@ -3733,6 +3725,7 @@ public:
       activities_.clear();
       on_transition_ = std::move(other.on_transition_);
       transition_code_ = std::move(other.transition_code_);
+      start_ = other.start_;
       transitions_ = std::move(other.transitions_);
       handle_ = std::move(other.handle_);
       activities_ = std::move(other.activities_);
@@ -4240,40 +4233,36 @@ public:
   /// The run ends when the step calls Cycle::stop(), on SIGINT or SIGTERM (the cycle in
   /// progress finishes first), after Schedule::max_cycles(), or when the step throws:
   /// the exception leaves run() once the inputs follow their topics again.
+  ///
+  /// It starts in the state the component says (start_in()) and runs the code it was given
+  /// for its transitions (set_on_transition()), as a run of its activities does (D-161):
+  /// called when the component is asked to change state (`crom lifecycle set`), it returns
+  /// whether it accepts; an exception is a failure, which leaves run(). The run also ends
+  /// when the component is shut down.
   template<typename Step>
   RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step)
   {
-    return run_cycles(schedule.c_, inputs, step, [](Transition) {return true;});
+    crom_schedule_t own = own_schedule(schedule);
+    own.managed = static_cast<bool>(transition_code_);
+    return run_cycles(own, inputs, step, [this](Transition t) {return !transition_code_ || transition_code_(t);});
   }
 
-  /// Like run(), for a component that has code of its own for the transitions of its
-  /// life cycle: `on_transition(crom::Transition)` is called when the component is asked
-  /// to change state (`crom lifecycle set`), and returns whether it accepts. Refused, the
-  /// component stays in the state it was in. An exception is a failure: the transition
-  /// is refused and the exception leaves run().
-  /// The run also ends when the component is shut down.
-  template<typename Step, typename OnTransition>
-  RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step, OnTransition && on_transition)
-  {
-    crom_schedule_t managed = schedule.c_;
-    managed.managed = true;
-    return run_cycles(managed, inputs, step, on_transition);
-  }
-
-  /// Runs step() and on_transition() of a component written as a class (D-157), as
-  /// run(schedule, inputs, step, on_transition) does. It offers the services of a ROS 2
-  /// managed node only if `schedule` says so (Schedule::lifecycle_services()) or it does
-  /// not start active: C++ cannot tell here whether on_transition() was overridden.
+  /// Runs step() and on_transition() of a component written as a class (D-157), or the code
+  /// given with set_on_transition() instead. It offers the services of a ROS 2 managed node
+  /// only if `schedule` says so (Schedule::lifecycle_services()) or it does not start
+  /// active: C++ cannot tell here whether on_transition() was overridden.
   RunReport run(const Schedule & schedule, const Inputs & inputs)
   {
-    crom_schedule_t own = schedule.c_;
+    crom_schedule_t own = own_schedule(schedule);
     own.managed = true;
     if (own.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
       const bool active = own.start_state == 0 || own.start_state == CROM_STATE_ACTIVE;
       own.lifecycle_services = active ? CROM_LIFECYCLE_SERVICES_NOT_OFFERED : CROM_LIFECYCLE_SERVICES_OFFERED;
     }
     auto own_step = [this](Cycle & cycle) {step(cycle);};
-    return run_cycles(own, inputs, own_step, [this](Transition t) {return on_transition(t);});
+    return run_cycles(
+      own, inputs, own_step,
+      [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
   }
 
   /// run() of a component written as a class that reads no inputs: `motor.run(schedule)`.
@@ -4287,13 +4276,6 @@ public:
     return run(schedule, Inputs(), std::forward<Step>(step));
   }
 
-  /// The run() with code for the transitions, for a component that reads no inputs.
-  template<typename Step, typename OnTransition,
-    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
-  RunReport run(const Schedule & schedule, Step && step, OnTransition && on_transition)
-  {
-    return run(schedule, Inputs(), std::forward<Step>(step), std::forward<OnTransition>(on_transition));
-  }
 
   /// An activity of this component (D-161): a step, a lambda (with the cycle or without it),
   /// and when it runs, its schedule; called `name` (letters, digits and '_';
@@ -4331,6 +4313,7 @@ public:
   void start_in(State state)
   {
     detail::check(crom_component_start_in(handle_.get(), static_cast<std::int32_t>(state)));
+    start_ = static_cast<std::int32_t>(state);
   }
 
   /// Code for the transitions of its life cycle in a run, instead of on_transition():
@@ -4454,6 +4437,16 @@ private:
   std::unique_ptr<detail::TransitionCode> on_transition_;
   // The code of its transitions in a run, given and as the core calls it (D-161).
   std::function<bool(Transition)> transition_code_;
+  // The state it said to start in (start_in()), for run(); 0: active.
+  std::int32_t start_ = 0;
+
+  // The schedule of run(), starting where the component says.
+  crom_schedule_t own_schedule(const Schedule & schedule) const
+  {
+    crom_schedule_t own = schedule.c_;
+    own.start_state = start_;
+    return own;
+  }
   std::shared_ptr<detail::StageCode> transitions_;
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
   // The activities it made (D-161): each kept by the core in the component until a run
@@ -4476,7 +4469,7 @@ constexpr bool overrides_on_transition =
 }  // namespace detail
 
 /// What happened during the run of a Sequence.
-struct SequenceReport
+struct ChainReport
 {
   /// The sequence as a whole: why it ended, its cycles, its deadline and its lateness.
   RunReport whole;
@@ -4640,6 +4633,9 @@ private:
   : Trigger(std::move(name), std::move(topics)) {}
 };
 
+/// The engine of a chain (D-161): programs write a chain, crom::Activity(name, schedule) with
+/// add(), which runs on it; its Stage is what add() returns. Not for programs to use directly.
+///
 /// Several components of one process that run one after the other, in a fixed order, in
 /// every cycle:
 ///
@@ -4917,7 +4913,7 @@ private:
   /// Component::run() does. An exception of a step ends the cycle where it happens and
   /// leaves run(). The state `schedule` starts in is the one its components start in; the
   /// sequence itself always runs.
-  SequenceReport run(const Schedule & schedule);
+  ChainReport run(const Schedule & schedule);
 
 private:
   friend struct detail::RunParts;
@@ -5116,7 +5112,7 @@ inline crom_loop_t * Sequence::make_loop(
   return looped.release();
 }
 
-inline SequenceReport Sequence::run(const Schedule & schedule)
+inline ChainReport Sequence::run(const Schedule & schedule)
 {
   // The core runs the sequence and calls each step back (D-87): the same engine as a loop.
   detail::Runner runner;
@@ -5127,7 +5123,7 @@ inline SequenceReport Sequence::run(const Schedule & schedule)
   std::vector<crom_run_report_t> each(stages_.size(), CROM_RUN_REPORT_INIT);
   const crom_status_t status = crom_loop_run(looped.get(), &whole, each.data(), each.size());
   runner.finish(status);
-  SequenceReport report;
+  ChainReport report;
   report.whole = Component::report_from(whole);
   for (const auto & stage : each) {
     report.stages.push_back(Component::report_from(stage));
@@ -5325,7 +5321,7 @@ public:
   }
 
   /// Runs this chain alone, in this thread, until it is told to stop.
-  SequenceReport run_alone() {return steps().run(chain()->schedule);}
+  ChainReport run_alone() {return steps().run(chain()->schedule);}
 
 private:
   friend class Component;
@@ -5354,11 +5350,11 @@ struct RunReports
 {
   std::vector<RunReport> activities;
   /// Each chain, as a whole and each of its steps.
-  std::vector<SequenceReport> chains;
+  std::vector<ChainReport> chains;
 };
 
 /// A chain for people: the whole, then each step on its own line.
-inline std::ostream & operator<<(std::ostream & out, const SequenceReport & report)
+inline std::ostream & operator<<(std::ostream & out, const ChainReport & report)
 {
   out << report.whole;
   for (std::size_t i = 0; i < report.stages.size(); ++i) {
@@ -5560,7 +5556,7 @@ inline RunReports RunParts::run()
     out.activities.push_back(Component::report_from(reports[at]));
   }
   for (auto & chain : chains) {
-    SequenceReport report;
+    ChainReport report;
     report.whole = Component::report_from(reports[at++]);
     for (std::size_t i = 0; i < chain->steps.size(); ++i) {
       report.stages.push_back(Component::report_from(reports[at++]));

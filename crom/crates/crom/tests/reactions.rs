@@ -15,7 +15,7 @@
 //! What the cycles do when they keep missing their deadline, or an input keeps being stale:
 //! a warning by default; deactivate, fault or stop when the schedule says so.
 
-use crom::{Component, Domain, Error, Event, Miss, Options, Schedule, State, Stop, Transition, TRANSITION_OK};
+use crom::{Component, Domain, Error, Miss, Options, Schedule, State, Stop, Transition, TRANSITION_OK};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::process::Command;
@@ -270,21 +270,19 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
         let runner = std::thread::spawn(move || {
             let t = TestDomain { dir };
             let mut c = t.component("faulty");
-            let schedule = every(5).deadline(2 * MS).on_miss(Miss::Fault, 1, 1).managed(true);
-            let report = c.run_managed(schedule, (), |event, ()| match event {
-                Event::Step(_) => {
-                    if n2.fetch_add(1, Ordering::SeqCst) == 2 {
-                        std::thread::sleep(6 * MS);
-                    }
-                    Ok(())
+            let schedule = every(5).deadline(2 * MS).on_miss(Miss::Fault, 1, 1);
+            c.on_transition(move |tr| {
+                seen2.lock().unwrap().push(tr);
+                if tr == Transition::Error && !recovers {
+                    return Err(crom::refuse("cannot recover"));
                 }
-                Event::Transition(tr) => {
-                    seen2.lock().unwrap().push(tr);
-                    if tr == Transition::Error && !recovers {
-                        return Err(crom::refuse("cannot recover"));
-                    }
-                    Ok(())
+                Ok(())
+            });
+            let report = c.run(schedule, (), |_, ()| {
+                if n2.fetch_add(1, Ordering::SeqCst) == 2 {
+                    std::thread::sleep(6 * MS);
                 }
+                Ok(())
             });
             std::mem::forget(t);
             report

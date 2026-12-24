@@ -3779,6 +3779,34 @@ procedure Test_Api is
       Check (Answered = 3 and then Code.Runs in 1 .. 3, "woken by the requests only");
    end An_Activity_Answers_Requests_As_They_Come;
 
+
+   --  D-161: the run of one step starts where its component says, with its code.
+   procedure A_Run_Of_One_Step_Follows_Its_Component is
+      Node   : Crom.Component;
+      Said   : aliased Recorder;
+      Report : Crom.Run_Report;
+      Ran    : Natural := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Ran := Ran + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+   begin
+      Create (Node, New_Domain, "node");
+      Crom.Set_On_Transition (Node, Said'Access);
+      Run (Node, Every (0.001, 3), Report);
+      Check (Ran = 3 and then Report.Steps = 3, "three steps");
+      Check (To_String (Said.Said) = "CONFIGURE ACTIVATE ", "its code: " & To_String (Said.Said));
+      --  Started finalized, it is over before it starts.
+      Said.Said := Null_Unbounded_String;
+      Crom.Start_In (Node, Crom.Finalized);
+      Run (Node, Every (0.001, 3), Report);
+      Check (Ran = 3 and then Report.Reason = Crom.By_Finalized, "over before it starts");
+   end A_Run_Of_One_Step_Follows_Its_Component;
+
    procedure T48 is new Test (A_View_Of_The_System_Is_Asked_In_A_Step);
 
    --  Whether Node offers the services of a ROS 2 managed node, by the records of Dir.
@@ -3851,6 +3879,7 @@ procedure Test_Api is
    procedure T52 is new Test (An_Activity_Runs_In_The_Calling_Task_When_It_Says_So);
    procedure T53 is new Test (Several_Components_Run_Each_From_Its_State);
    procedure T54 is new Test (An_Activity_Answers_Requests_As_They_Come);
+   procedure T55 is new Test (A_Run_Of_One_Step_Follows_Its_Component);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -3914,6 +3943,7 @@ begin
    T52 ("an activity runs in the calling task when it says so");
    T53 ("several components run, each from its state");
    T54 ("an activity answers requests as they come");
+   T55 ("a run of one step follows its component");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

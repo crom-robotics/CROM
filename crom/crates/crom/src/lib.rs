@@ -176,7 +176,7 @@ pub use rate::Rate;
 pub use run::in_step;
 pub use run::{
     Begin, Ctx, Cycle, Event, Miss, Port, PortState, Ports, RateFn, Realtime, RunReport, Schedule, Sequence,
-    SequenceReport, SpanGuard, StageSetup, State, Stop, Tick, Transition, DAEMON_LOST_AFTER, DAEMON_LOST_AT_LEAST,
+    ChainReport, SpanGuard, StageSetup, State, Stop, Tick, Transition, DAEMON_LOST_AFTER, DAEMON_LOST_AT_LEAST,
     MAX_MISS_WINDOW, TRANSITION_ERROR, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket, SERVICE_TIMEOUT};

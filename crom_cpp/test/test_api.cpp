@@ -1054,9 +1054,8 @@ TEST(Run, a_component_that_reads_no_inputs_says_none)
   std::uint64_t steps = 0;
   EXPECT_EQ(component.run(every(1ms).max_cycles(3), [&](crom::Cycle &) {++steps;}).steps, 3u);
   std::vector<crom::Transition> told;
-  const auto managed = component.run(
-    every(1ms).max_cycles(2), [&](crom::Cycle &) {++steps;},
-    [&](crom::Transition t) {told.push_back(t); return true;});
+  component.set_on_transition([&](crom::Transition t) {told.push_back(t); return true;});
+  const auto managed = component.run(every(1ms).max_cycles(2), [&](crom::Cycle &) {++steps;});
   EXPECT_EQ(managed.steps, 2u);
   EXPECT_EQ(steps, 5u);
   auto other = domain.component("other");
@@ -1472,16 +1471,17 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
   auto faulty = domain.component("faulty");
   std::vector<crom::Transition> seen;
   steps = 0;
+  faulty.set_on_transition(
+    [&](crom::Transition transition) {
+      seen.push_back(transition);
+      return transition != crom::Transition::Error;
+    });
   report = faulty.run(
     every(5ms).deadline(2ms).on_miss(crom::Miss::Fault), crom::Inputs(),
     [&](crom::Cycle &) {
       if (++steps == 3) {
         std::this_thread::sleep_for(6ms);
       }
-    },
-    [&](crom::Transition transition) {
-      seen.push_back(transition);
-      return transition != crom::Transition::Error;
     });
   EXPECT_EQ(report.stop, crom::Stop::Finalized);
   EXPECT_EQ(steps, 3);
@@ -1521,26 +1521,22 @@ TEST(Run, the_life_cycle_of_a_run)
       return "unknown";
     };
   // Active by default: configured and activated, then the steps.
-  auto report = component.run(
-    every(1ms).max_cycles(2), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");},
-    [&](crom::Transition transition) {log.push_back(name(transition)); return true;});
+  component.set_on_transition([&](crom::Transition transition) {log.push_back(name(transition)); return true;});
+  auto report = component.run(every(1ms).max_cycles(2), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");});
   EXPECT_EQ(log, (std::vector<std::string>{"configure", "activate", "step", "step"}));
   EXPECT_EQ(report.steps, 2u);
 
   // Over before it starts: the run ends by itself.
   log.clear();
-  report = component.run(
-    every(1ms).start_in(crom::State::Finalized), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");},
-    [&](crom::Transition transition) {log.push_back(name(transition)); return true;});
+  component.start_in(crom::State::Finalized);
+  report = component.run(every(1ms), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");});
   EXPECT_EQ(log, std::vector<std::string>{"shutdown"});
   EXPECT_EQ(report.stop, crom::Stop::Finalized);
 
   // An exception in the code of a transition fails it: refused, and it leaves run().
-  EXPECT_THROW(
-    component.run(
-      every(1ms), crom::Inputs(), [](crom::Cycle &) {},
-      [](crom::Transition) -> bool {throw std::runtime_error("in the transition");}),
-    std::runtime_error);
+  component.start_in(crom::State::Active);
+  component.set_on_transition([](crom::Transition) -> bool {throw std::runtime_error("in the transition");});
+  EXPECT_THROW(component.run(every(1ms), crom::Inputs(), [](crom::Cycle &) {}), std::runtime_error);
 }
 
 TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
@@ -4036,7 +4032,8 @@ TEST(Inheritance, its_transitions_go_to_on_transition_and_the_services_only_when
   EXPECT_TRUE(seen);
   // One that does not start active is written to be driven: it offers them.
   Governed waiting(domain, "waiting");
-  std::thread waits([&] {waiting.run(every(1ms).start_in(crom::State::Inactive).max_cycles(1));});
+  waiting.start_in(crom::State::Inactive);
+  std::thread waits([&] {waiting.run(every(1ms).max_cycles(1));});
   bool offered = false;
   for (int i = 0; i < 500 && !offered; ++i) {
     offered = offers_lifecycle(domain, "/waiting");
@@ -4066,7 +4063,8 @@ TEST(Inheritance, its_transitions_go_to_on_transition_and_the_services_only_when
   // Declared not offered, though it waits.
   Governed silent(domain, "silent");
   std::thread silence([&] {
-      silent.run(every(1ms).start_in(crom::State::Inactive).lifecycle_services(false).max_cycles(1));
+      silent.start_in(crom::State::Inactive);
+      silent.run(every(1ms).lifecycle_services(false).max_cycles(1));
     });
   std::this_thread::sleep_for(100ms);
   EXPECT_FALSE(offers_lifecycle(domain, "/silent"));

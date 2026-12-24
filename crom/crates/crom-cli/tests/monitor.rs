@@ -837,7 +837,7 @@ fn a_component_that_only_runs_cycles_is_listed() {
 // Verifies SR-38.
 #[test]
 fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
-    use crom::{Error, Event, Schedule, State, Transition};
+    use crom::{Error, Schedule, State, Transition};
     let t = TestDomain::new();
     let words = |text: &str| parse(&text.split_whitespace().map(String::from).collect::<Vec<_>>());
     assert_eq!(words("lifecycle list"), Ok(Command::LifecycleList));
@@ -871,13 +871,13 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
 
     let mut pump = t.component("/", "pump");
     let thread = std::thread::spawn(move || {
-        let schedule = Schedule::hz(500.0).handle_signals(false).managed(true).start_in(State::Unconfigured);
-        pump.run_managed(schedule, (), |event, _| match event {
+        pump.start_in(State::Unconfigured);
+        pump.on_transition(|transition| match transition {
             // It says no to a cleanup: it stays where it is.
-            Event::Transition(Transition::Cleanup) => Err(crom::refuse("stuck")),
+            Transition::Cleanup => Err(crom::refuse("stuck")),
             _ => Ok(()),
-        })
-        .unwrap()
+        });
+        pump.run(Schedule::hz(500.0).handle_signals(false), (), |_, _| Ok(())).unwrap()
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while monitor::lifecycle_get(&t.view(), "/pump").is_err() {
@@ -916,11 +916,12 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     // Code that fails (not a refusal) ends the run, and whoever asked is told so.
     let mut valve = t.component("/", "valve");
     let thread = std::thread::spawn(move || {
-        let schedule = Schedule::hz(500.0).handle_signals(false).managed(true).start_in(State::Unconfigured);
-        valve.run_managed(schedule, (), |event, _| match event {
-            Event::Transition(Transition::Configure) => Err(Error::Io(std::io::Error::other("rusted"))),
+        valve.start_in(State::Unconfigured);
+        valve.on_transition(|transition| match transition {
+            Transition::Configure => Err(Error::Io(std::io::Error::other("rusted"))),
             _ => Ok(()),
-        })
+        });
+        valve.run(Schedule::hz(500.0).handle_signals(false), (), |_, _| Ok(()))
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while monitor::lifecycle_get(&t.view(), "/valve").is_err() {

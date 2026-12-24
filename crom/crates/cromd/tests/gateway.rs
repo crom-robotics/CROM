@@ -2331,11 +2331,12 @@ fn a_safe_mode_that_cannot_be_reached_is_said_and_a_rule_on_what_is_not_at_work_
     let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
     let mut picky = Component::builder("picky").domain(domain.clone()).build().unwrap();
     let picky = std::thread::spawn(move || {
-        let schedule = crom::Schedule::hz(50.0).start_in(crom::State::Inactive).managed(true);
-        let _ = picky.run_managed(schedule, (), |event, _| match event {
-            crom::Event::Transition(crom::Transition::Activate) => Err(crom::refuse("not today")),
+        picky.start_in(crom::State::Inactive);
+        picky.on_transition(|transition| match transition {
+            crom::Transition::Activate => Err(crom::refuse("not today")),
             _ => Ok(()),
         });
+        let _ = picky.run(crom::Schedule::hz(50.0), (), |_, _| Ok(()));
     });
     eventually("/picky to wait", || life(&domain, "/picky").filter(|s| *s == crom::State::Inactive));
     // /camera is not at work in normal, and does not even run: its rule must wait.
@@ -2381,18 +2382,17 @@ fn a_component_that_cannot_be_put_back_is_lost_at_once() {
             // Far beyond what a busy machine delays a step: only the slow one misses it.
             .deadline(Duration::from_millis(200))
             .on_miss(crom::Miss::Fault, 1, 1)
-            .managed(true)
             .handle_signals(false);
-        let _ = c.run_managed(schedule, (), |event, _| {
-            match event {
-                crom::Event::Transition(crom::Transition::Configure) if refuse.load(Ordering::SeqCst) => {
-                    return Err(crom::refuse("not again"));
-                }
-                crom::Event::Step(_) if fall.load(Ordering::SeqCst) > 0 => {
-                    fall.fetch_sub(1, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(400));
-                }
-                _ => {}
+        c.on_transition(move |transition| {
+            if transition == crom::Transition::Configure && refuse.load(Ordering::SeqCst) {
+                return Err(crom::refuse("not again"));
+            }
+            Ok(())
+        });
+        let _ = c.run(schedule, (), |_, _| {
+            if fall.load(Ordering::SeqCst) > 0 {
+                fall.fetch_sub(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(400));
             }
             Ok(())
         });
@@ -2511,11 +2511,12 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     // One that refuses to be activated.
     let mut picky = installed("picky");
     let picky = std::thread::spawn(move || {
-        let schedule = crom::Schedule::hz(50.0).start_in(crom::State::Inactive).managed(true);
-        let _ = picky.run_managed(schedule, (), |event, _| match event {
-            crom::Event::Transition(crom::Transition::Activate) => Err(crom::refuse("not today")),
+        picky.start_in(crom::State::Inactive);
+        picky.on_transition(|transition| match transition {
+            crom::Transition::Activate => Err(crom::refuse("not today")),
             _ => Ok(()),
         });
+        let _ = picky.run(crom::Schedule::hz(50.0), (), |_, _| Ok(()));
     });
     let stopper = runner(&f, "stopper", Arc::new(Mutex::new(0.0)));
     for n in ["/lidar", "/stopper"] {
@@ -2960,12 +2961,10 @@ fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does
 fn restart_worker_entry() {
     let Ok(dir) = std::env::var("CROMD_TEST_RESTART_DIR") else { return };
     let mut c = Component::builder("worker").domain(Domain::with_dir(DOMAIN, &dir).unwrap()).build().unwrap();
-    let schedule = crom::Schedule::hz(100.0)
-        .start_in(crom::State::Inactive)
-        .managed(true)
-        .max_cycles(60_000)
-        .handle_signals(false);
-    let _ = c.run_managed(schedule, (), |_, _| Ok(()));
+    c.start_in(crom::State::Inactive);
+    c.on_transition(|_| Ok(()));
+    let schedule = crom::Schedule::hz(100.0).max_cycles(60_000).handle_signals(false);
+    let _ = c.run(schedule, (), |_, _| Ok(()));
     std::process::exit(3);
 }
 

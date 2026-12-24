@@ -20,7 +20,7 @@
 use crate::component::Component;
 use crate::error::Error;
 use crate::run::{
-    stage_maker, Begin, Ctx, Cycle, Event, MakeSendStage, Ports, RunReport, Schedule, Sequence, SequenceReport, Stage,
+    stage_maker, Begin, Ctx, Cycle, Event, MakeSendStage, Ports, RunReport, Schedule, Sequence, ChainReport, Stage,
     StageSetup, State, Transition,
 };
 use crom_idl::Source;
@@ -552,7 +552,7 @@ impl<'a> Chain<'a> {
 
     /// Runs it in this thread until it is told to stop, as [`Sequence::run`] does, with
     /// what it was given as its own.
-    pub fn run_alone(self) -> Result<SequenceReport, Error> {
+    pub fn run_alone(self) -> Result<ChainReport, Error> {
         let Chain { owner, schedule, stages, triggers } = self;
         let _running = Running::enter(&owner);
         // Alone, a chain is a sequence: it belongs to no run.
@@ -643,7 +643,7 @@ pub struct Reports {
     /// Each activity.
     pub activities: Vec<RunReport>,
     /// Each chain.
-    pub chains: Vec<SequenceReport>,
+    pub chains: Vec<ChainReport>,
 }
 
 /// How often the thread that drives the life cycle looks at what is asked from outside.
@@ -684,7 +684,7 @@ struct OneStep<'a> {
 // What it did.
 enum Done {
     Activity(RunReport),
-    Steps(SequenceReport),
+    Steps(ChainReport),
 }
 
 impl Work<'_, '_> {
@@ -1084,7 +1084,7 @@ fn drive_all(
         together.store(true, Ordering::SeqCst);
         let mut first = driven.err();
         let mut activities: Vec<Option<RunReport>> = vec![None; activity_count];
-        let mut looped: Vec<Option<SequenceReport>> = vec![None; loop_count];
+        let mut looped: Vec<Option<ChainReport>> = vec![None; loop_count];
         match here_done {
             Some(Done::Activity(report)) => activities[here_at.unwrap_or(0)] = Some(report),
             Some(Done::Steps(report)) => looped[loop_here_at.unwrap_or(0)] = Some(report),
@@ -1183,7 +1183,7 @@ fn drive_here(
     let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), looped.as_ref())?;
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match looped_name {
-        Some(_) => Done::Steps(SequenceReport { whole: done.whole, stages: steps.collect() }),
+        Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
         None => {
             let mut report = steps.next().map_or(done.whole, |(_, report)| report);
             report.stop = done.whole.stop;

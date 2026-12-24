@@ -16,7 +16,7 @@
 //! that only runs while the component is active.
 
 use crom::{
-    Component, Domain, Event, Schedule, Sequence, State, Stop, Transition, TRANSITION_FAILED, TRANSITION_INVALID,
+    Component, Domain, Schedule, Sequence, State, Stop, Transition, TRANSITION_FAILED, TRANSITION_INVALID,
     TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 use crom_idl::MemorySource;
@@ -190,23 +190,24 @@ fn a_managed_component_runs_its_code_for_every_transition_and_can_refuse() {
     let runner = {
         let (mut c, log, refuse) = (t.component("managed"), log.clone(), refuse.clone());
         std::thread::spawn(move || {
-            let schedule = every(1).managed(true).start_in(State::Unconfigured);
-            c.run_managed(schedule, (), |event, _| match event {
-                Event::Transition(transition) => {
+            c.start_in(State::Unconfigured);
+            {
+                let log = log.clone();
+                c.on_transition(move |transition| {
                     log.lock().unwrap().push(transition.name().to_string());
                     if *refuse.lock().unwrap() == Some(transition) {
                         return Err(crom::refuse("not now"));
                     }
                     Ok(())
+                });
+            }
+            c.run(every(1), (), |ctx, _| {
+                let mut log = log.lock().unwrap();
+                if log.last().map(String::as_str) != Some("step") {
+                    log.push("step".to_string());
                 }
-                Event::Step(ctx) => {
-                    let mut log = log.lock().unwrap();
-                    if log.last().map(String::as_str) != Some("step") {
-                        log.push("step".to_string());
-                    }
-                    let _ = ctx.number();
-                    Ok(())
-                }
+                let _ = ctx.number();
+                Ok(())
             })
             .unwrap()
         })
@@ -241,21 +242,14 @@ fn the_transitions_to_the_starting_state_are_made_like_any_other() {
     let t = TestDomain::new();
     let mut c = t.component("starter");
     // Active by default: configured and activated before the first step. Code for the
-    // transitions is enough: no `managed(true)` to say besides (D-136).
-    let mut log = Vec::new();
-    let report = c
-        .run_managed(every(1).max_cycles(2), (), |event, _| {
-            log.push(match event {
-                Event::Transition(t) => t.name(),
-                Event::Step(_) => "step",
-            });
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!((log, report.steps), (vec!["configure", "activate", "step", "step"], 2));
+    // transitions is enough: nothing else to say besides (D-136, D-161).
+    let log = Arc::new(Mutex::new(Vec::new()));
+    logging(&mut c, &log, None);
+    let report = c.run(every(1).max_cycles(2), (), stepping(&log)).unwrap();
+    assert_eq!((taken(&log), report.steps), (vec!["configure", "activate", "step", "step"], 2));
 
     // If its own code refuses on the way, it stays where it got to, and waits.
-    let mut log = Vec::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
     let t2 = TestDomain::new();
     let asker = {
         let dir = t2.dir.clone();
@@ -270,34 +264,46 @@ fn the_transitions_to_the_starting_state_are_made_like_any_other() {
         })
     };
     let mut c = t2.component("stubborn");
-    let mut refused = false;
-    let report = c
-        .run_managed(every(1).managed(true).max_cycles(2), (), |event, _| {
-            log.push(match event {
-                Event::Transition(t) => t.name(),
-                Event::Step(_) => "step",
-            });
-            if matches!(event, Event::Transition(Transition::Activate)) && !refused {
-                refused = true;
-                return Err(crom::refuse("not yet"));
-            }
-            Ok(())
-        })
-        .unwrap();
+    logging(&mut c, &log, Some(Transition::Activate));
+    let report = c.run(every(1).max_cycles(2), (), stepping(&log)).unwrap();
     assert_eq!(asker.join().unwrap(), TRANSITION_OK);
-    assert_eq!(log, ["configure", "activate", "activate", "step", "step"]);
+    assert_eq!(taken(&log), ["configure", "activate", "activate", "step", "step"]);
     assert_eq!(report.steps, 2);
 
     // One that starts inactive, and one that is over before it starts.
-    let mut log = Vec::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
     let mut c = t.component("ender");
-    let report = c
-        .run_managed(every(1).managed(true).start_in(State::Finalized), (), |event, _| {
-            log.push(matches!(event, Event::Transition(Transition::Shutdown)));
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!((log, report.stop, report.steps), (vec![true], Stop::Finalized, 0));
+    c.start_in(State::Finalized);
+    logging(&mut c, &log, None);
+    let report = c.run(every(1), (), stepping(&log)).unwrap();
+    assert_eq!((taken(&log), report.stop, report.steps), (vec!["shutdown"], Stop::Finalized, 0));
+}
+
+// Its code for the transitions writes each one in `log`, refusing `refuse_first` the first
+// time it is asked.
+fn logging(c: &mut Component<MemorySource>, log: &Arc<Mutex<Vec<&'static str>>>, refuse_first: Option<Transition>) {
+    let (log, mut refused) = (log.clone(), false);
+    c.on_transition(move |transition| {
+        log.lock().unwrap().push(transition.name());
+        if Some(transition) == refuse_first && !refused {
+            refused = true;
+            return Err(crom::refuse("not yet"));
+        }
+        Ok(())
+    });
+}
+
+// A step that writes "step" in `log`.
+fn stepping(log: &Arc<Mutex<Vec<&'static str>>>) -> impl FnMut(&crom::Ctx<'_>, &mut ()) -> Result<(), crom::Error> {
+    let log = log.clone();
+    move |_, _| {
+        log.lock().unwrap().push("step");
+        Ok(())
+    }
+}
+
+fn taken(log: &Arc<Mutex<Vec<&'static str>>>) -> Vec<&'static str> {
+    std::mem::take(&mut *log.lock().unwrap())
 }
 
 #[test]
@@ -359,20 +365,14 @@ fn run_to(
             answer
         })
     });
-    let mut log = Vec::new();
-    let report = c
-        .run_managed(every(1).managed(true).start_in(start).max_cycles(2), (), |event, _| {
-            log.push(match event {
-                Event::Transition(t) => t.name(),
-                Event::Step(_) => "step",
-            });
-            Ok(())
-        })
-        .unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    c.start_in(start);
+    logging(c, &log, None);
+    let report = c.run(every(1).max_cycles(2), (), stepping(&log)).unwrap();
     if let Some(asker) = asker {
         assert_eq!(asker.join().unwrap(), TRANSITION_OK);
     }
-    (log, report.stop)
+    (taken(&log), report.stop)
 }
 
 #[test]
@@ -394,6 +394,6 @@ fn run_again_a_component_goes_from_where_it_is_to_where_it_starts() {
     let (log, stop) = run_to(&t, &mut c, State::Inactive, Some(Transition::Shutdown));
     assert_eq!((log, stop), (vec!["deactivate", "shutdown"], Stop::Finalized));
     // Zero cycles makes no run.
-    let e = c.run_managed(every(1).max_cycles(0), (), |_, _| Ok(())).unwrap_err();
+    let e = c.run(every(1).max_cycles(0), (), |_, _| Ok(())).unwrap_err();
     assert!(e.to_string().contains("max_cycles: zero cycles makes no sense"), "{e}");
 }

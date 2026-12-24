@@ -61,7 +61,7 @@ __all__ = [
     'Duration', 'Time',
     'GenericIn', 'GenericOut', 'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Chain', 'Mailbox', 'MailboxReceiver',
     'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'run', 'Why',
-    'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
+    'RunReport', 'RunReports', 'SampleInfo', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform', 'Trigger', 'DataTrigger',
@@ -2298,7 +2298,7 @@ class Component(_Handle):
         return wrapper(pointer, found)
 
     def run(self, step=None, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True, on_transition=None, start='active',
+            handle_signals=True,
             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
             lifecycle_services=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
@@ -2341,19 +2341,18 @@ class Component(_Handle):
         exception leaves ``run``.
 
         Every component has the life cycle of a ROS 2 managed node, and its step only runs
-        while it is active. ``start`` is the state it starts in (``'active'`` by default;
-        ``'unconfigured'`` or ``'inactive'`` to wait for ``crom lifecycle set``).
-        ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
-        ``'deactivate'``, ``'cleanup'`` or ``'shutdown'`` when the component is asked to
-        change state, and ``'error'`` after a fault; returning ``False`` refuses the change.
-
+        while it is active. It starts in the state :meth:`start_in` said (``'active'`` by
+        default), and its ``on_transition(name)``, a method or an attribute, is called with
+        ``'configure'``, ``'activate'``, ``'deactivate'``, ``'cleanup'`` or ``'shutdown'``
+        when it is asked to change state, and ``'error'`` after a fault; returning ``False``
+        refuses the change (D-161, as in a run of its activities).
         """
+        on_transition = getattr(self, 'on_transition', None)
+        start = self.__dict__.get('_start', 'active')
         if step is None:
             step = self._own_step()
-            if on_transition is None:
-                on_transition = getattr(self, 'on_transition', None)
-                if on_transition is not None and lifecycle_services is None:
-                    lifecycle_services = start != 'active'
+            if on_transition is not None and lifecycle_services is None:
+                lifecycle_services = start != 'active'
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
             on_transition, start, None, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
@@ -2411,6 +2410,7 @@ class Component(_Handle):
         if state not in _STATES:
             raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
         _lib.check(_lib.lib.crom_component_start_in(self._get(), _STATES[state]))
+        self.__dict__['_start'] = state
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -2988,7 +2988,10 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
 
 
 class Sequence:
-    """Several components of one process that run one after the other in every cycle.
+    """The engine of a chain (D-161): programs use :class:`Chain`, which runs on it. It stays
+    reachable as ``crom.Sequence``, out of ``__all__``, for the tests of that engine.
+
+    Several components of one process that run one after the other in every cycle.
 
     ::
 

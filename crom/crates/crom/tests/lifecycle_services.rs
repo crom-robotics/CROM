@@ -16,7 +16,7 @@
 //! `lifecycle_msgs`, asked here by clients that speak the bytes ROS 2 speaks.
 
 use crom::msg::cdr::{Reader, Writer};
-use crom::{BytesClient, BytesIn, Component, Domain, Event, Options, Schedule, State, Stop, Transition};
+use crom::{BytesClient, BytesIn, Component, Domain, Options, Schedule, State, Stop, Transition};
 use crom_core::endpoint::{scan, Direction};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -229,18 +229,15 @@ fn a_managed_component_is_driven_through_the_services_of_ros_2() {
     let runner = {
         let (mut c, log, refuse) = (t.component("managed"), log.clone(), refuse.clone());
         std::thread::spawn(move || {
-            let schedule = every(1).managed(true).start_in(State::Unconfigured);
-            c.run_managed(schedule, (), |event, _| match event {
-                Event::Transition(transition) => {
-                    log.lock().unwrap().push(transition.name().to_string());
-                    if *refuse.lock().unwrap() == Some(transition) {
-                        return Err(crom::refuse("not now"));
-                    }
-                    Ok(())
+            c.start_in(State::Unconfigured);
+            c.on_transition(move |transition| {
+                log.lock().unwrap().push(transition.name().to_string());
+                if *refuse.lock().unwrap() == Some(transition) {
+                    return Err(crom::refuse("not now"));
                 }
-                Event::Step(_) => Ok(()),
-            })
-            .unwrap()
+                Ok(())
+            });
+            c.run(every(1), (), |_, _| Ok(())).unwrap()
         })
     };
     let mut asker = t.component("tool");
@@ -321,15 +318,16 @@ fn a_managed_component_is_driven_through_the_services_of_ros_2() {
 #[test]
 fn only_components_written_to_be_driven_offer_them_unless_told_otherwise() {
     let t = TestDomain::new();
-    let run = |name: &'static str, schedule: Schedule| {
+    let run = |name: &'static str, start: State, schedule: Schedule| {
         let mut c = t.component(name);
+        c.start_in(start);
         std::thread::spawn(move || c.run(schedule.max_cycles(300), (), |_, _| Ok(())).unwrap())
     };
     let runners = [
-        run("plain", every(1)),
-        run("waits", every(1).start_in(State::Inactive)),
-        run("asked", every(1).lifecycle_services(true)),
-        run("quiet", every(1).start_in(State::Inactive).lifecycle_services(false)),
+        run("plain", State::Active, every(1)),
+        run("waits", State::Inactive, every(1)),
+        run("asked", State::Active, every(1).lifecycle_services(true)),
+        run("quiet", State::Inactive, every(1).lifecycle_services(false)),
     ];
     let mut asker = t.component("tool");
     let mut waits = Tool::new(&mut asker, "/waits");
@@ -371,9 +369,10 @@ fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
         let builder = Component::builder(name).domain(t.domain()).interfaces(interfaces());
         let mut c = if hidden { builder.hidden() } else { builder }.build().unwrap();
         let _ = c.param("speed", 1.0);
+        c.start_in(State::Inactive);
         c
     };
-    let schedule = || every(1).start_in(State::Inactive).lifecycle_services(true);
+    let schedule = || every(1).lifecycle_services(true);
     let mut seen = made("seen", false);
     let mut hidden = made("hidden", true);
     let runners = [
@@ -402,8 +401,9 @@ fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
 fn without_the_interfaces_there_are_no_services_and_nothing_else_changes() {
     let t = TestDomain::new();
     let mut c = Component::builder("bare").domain(t.domain()).interfaces(MemorySource::new()).build().unwrap();
-    let schedule = every(1).managed(true).start_in(State::Inactive).max_cycles(5);
-    let mut transitions = Vec::new();
+    c.start_in(State::Inactive);
+    let schedule = every(1).max_cycles(5);
+    let transitions = Arc::new(Mutex::new(Vec::new()));
     let report = {
         let status_dir = t.domain().status_dir();
         let asker = std::thread::spawn(move || {
@@ -417,18 +417,16 @@ fn without_the_interfaces_there_are_no_services_and_nothing_else_changes() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
-        let report = c
-            .run_managed(schedule, (), |event, _| {
-                if let Event::Transition(transition) = event {
-                    transitions.push(transition);
-                }
-                Ok(())
-            })
-            .unwrap();
+        let told = transitions.clone();
+        c.on_transition(move |transition| {
+            told.lock().unwrap().push(transition);
+            Ok(())
+        });
+        let report = c.run(schedule, (), |_, _| Ok(())).unwrap();
         assert_eq!(asker.join().unwrap(), crom::TRANSITION_OK);
         report
     };
     assert_eq!((report.steps, report.stop), (5, Stop::MaxCycles));
-    assert_eq!(transitions, [Transition::Configure, Transition::Activate]);
+    assert_eq!(*transitions.lock().unwrap(), [Transition::Configure, Transition::Activate]);
     assert_eq!(t.offered("bare"), Vec::<String>::new());
 }

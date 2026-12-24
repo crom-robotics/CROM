@@ -620,6 +620,8 @@ private
       Code   : aliased Transition_Code;
       --  Its code for the transitions of a run of its activities (D-161).
       Run_Code : aliased Transition_Code;
+      --  The state it said to start in (Start_In, as crom_state_t); 0: active.
+      Start    : Interfaces.Integer_32 := 0;
    end record;
 
    overriding procedure Finalize (C : in out Component);

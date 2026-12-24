@@ -357,7 +357,7 @@ fn components_of_a_process_share_one_life_cycle() {
 
 // Runs a sequence of `cycles` cycles every 10 ms whose first stage counts them, and returns
 // in which of them each of the other stages ran, with the report.
-fn paced(t: &TestDomain, cycles: u64, periods_us: &[u64]) -> (Vec<Vec<u64>>, crom::SequenceReport) {
+fn paced(t: &TestDomain, cycles: u64, periods_us: &[u64]) -> (Vec<Vec<u64>>, crom::ChainReport) {
     let counter = t.component("counter");
     let stages: Vec<_> = (0..periods_us.len()).map(|i| t.component(&format!("stage{i}"))).collect();
     let now = AtomicU64::new(0);

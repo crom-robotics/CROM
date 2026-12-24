@@ -386,6 +386,10 @@ package body Crom is
       end if;
    end Stop;
 
+   --  The numbers of the transitions in the C interface (crom_transition_t).
+   Transition_Codes : constant array (Transition) of Interfaces.Integer_32 :=
+     (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5, Error => 60);
+
    procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report) is
       use type Interfaces.Integer_32;
       Handles  : aliased array (Inputs.Items'Range) of System.Address := (others => System.Null_Address);
@@ -405,8 +409,9 @@ package body Crom is
          Pin_Cpu        => Boolean'Pos (S.Cpu >= 0),
          Realtime       => Realtime_Mode'Pos (S.Realtime),
          Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)),
-         Start_State    => 0,
-         Managed        => 0,
+         --  Where the component says it starts, and its code for the transitions (D-161).
+         Start_State    => Node.Start,
+         Managed        => Boolean'Pos (Node.Run_Code.Handler /= null),
          On_Miss        => Miss'Pos (S.On_Miss),
          Miss_After     => Interfaces.Unsigned_32 (S.Miss_After),
          Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
@@ -434,7 +439,25 @@ package body Crom is
          loop
             Check (Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access)));
             exit when Tick.Kind = Crom.C.Tick_Stop;
-            if Tick.Kind = Crom.C.Tick_Step then
+            if Tick.Kind = Crom.C.Tick_Transition then
+               --  The code of the component for it: no step in progress.
+               declare
+                  Accepted : Boolean := False;
+                  Ignored  : Interfaces.C.int;
+               begin
+                  for Kind in Transition loop
+                     if Transition_Codes (Kind) = Tick.Stop then
+                        Accepted := Node.Run_Code.Handler.On_Transition (Kind);
+                     end if;
+                  end loop;
+                  Check (Integer (Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.C_bool (Accepted))));
+               exception
+                  when others =>
+                     --  A failure, not a refusal: answered, and it leaves Run.
+                     Ignored := Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.False);
+                     raise;
+               end;
+            elsif Tick.Kind = Crom.C.Tick_Step then
                declare
                   Context : Cycle :=
                     (Handle  => Handle,
@@ -567,9 +590,6 @@ package body Crom is
 
    ----------------
    -- Life cycle --
-
-   Transition_Codes : constant array (Transition) of Interfaces.Integer_32 :=
-     (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5, Error => 60);
 
    function Mode_Epoch (C : Component) return Interfaces.Unsigned_32 is
      (Crom.C.Component_Mode_Epoch (Handle_Of (C)));
@@ -712,6 +732,7 @@ package body Crom is
       use type Interfaces.Integer_32;
    begin
       Check (Integer (Crom.C.Component_Start_In (Handle_Of (C), Lifecycle_State'Pos (State) + 1)));
+      C.Start := Lifecycle_State'Pos (State) + 1;
    end Start_In;
 
    procedure Set_On_Transition (C : in out Component; Handler : access Transition_Handler'Class) is

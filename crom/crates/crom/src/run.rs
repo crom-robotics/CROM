@@ -813,18 +813,18 @@ impl Schedule {
         self
     }
 
-    /// The state the component starts in. By default it is active from the first cycle;
-    /// one that starts unconfigured or inactive waits to be taken further from outside
-    /// (`crom lifecycle set`). The transitions that lead to the starting state are made
-    /// at the start, one by one, like any other.
+    /// The state the component starts in, for the C interface (`crom_schedule_t`): a
+    /// program says it of the component, [`Component::start_in`] (D-161).
+    #[doc(hidden)]
     pub fn start_in(mut self, state: State) -> Self {
         self.start = state;
         self
     }
 
     /// Whether whoever drives the cycles wants to be told of every transition, to run
-    /// code of its own and accept or refuse it ([`Begin::Transition`]). Otherwise the
-    /// transitions are simply made.
+    /// code of its own and accept or refuse it ([`Begin::Transition`]), for the C
+    /// interface and the program's own loop; otherwise the transitions are simply made.
+    #[doc(hidden)]
     pub fn managed(mut self, managed: bool) -> Self {
         self.managed = managed;
         self
@@ -3236,7 +3236,8 @@ impl Cycle {
     }
 }
 
-/// What a managed component is called with: see [`Component::run_managed`].
+/// What the step of a chain with code for its transitions is called with: each step and
+/// each transition (`Chain::add_managed`).
 #[derive(Debug)]
 pub enum Event<'a, 'b> {
     /// A cycle: the step has to run.
@@ -3552,7 +3553,7 @@ impl std::fmt::Debug for Sequence<'_> {
 
 /// What happened during the run of a [`Sequence`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SequenceReport {
+pub struct ChainReport {
     /// The sequence as a whole: why it ended, its cycles, its deadline and its lateness.
     pub whole: RunReport,
     /// Each component, by its name, in the order it ran.
@@ -3649,7 +3650,7 @@ impl<'a> Sequence<'a> {
     }
 
     /// Like [`Sequence::add`], for a component that has code of its own for the
-    /// transitions of its life cycle, as in [`Component::run_managed`]. In a cycle of the
+    /// transitions of its life cycle. In a cycle of the
     /// sequence a component is first taken through the transitions asked of it, and then
     /// its step runs, if it is active.
     pub fn add_managed<S, P, F>(
@@ -3738,7 +3739,7 @@ impl<'a> Sequence<'a> {
     ///
     /// The state `schedule` starts in is the one its components start in; the sequence
     /// itself always runs.
-    pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
+    pub fn run(self, schedule: Schedule) -> Result<ChainReport, Error> {
         self.run_until(schedule, None, None)
     }
 
@@ -3748,7 +3749,7 @@ impl<'a> Sequence<'a> {
         schedule: Schedule,
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
         looped: Option<&Looped<'_>>,
-    ) -> Result<SequenceReport, Error> {
+    ) -> Result<ChainReport, Error> {
         if schedule.on_new_data || schedule.on_request {
             return Err(Error::Cycle {
                 name: looped.map_or("sequence", |l| l.name).to_string(),
@@ -3930,7 +3931,7 @@ impl<'a> Sequence<'a> {
             }
         }
         let stages = stages.into_iter().map(|(name, stage)| (name, stage.report())).collect();
-        Ok(SequenceReport { whole: whole.report(), stages })
+        Ok(ChainReport { whole: whole.report(), stages })
     }
 }
 
@@ -3974,39 +3975,20 @@ impl<S: Source> Component<S> {
         ports: P,
         mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
-        self.run_events(schedule.managed(false), ports, |event, ports| match event {
+        // Its state to start in and its code for the transitions are the component's
+        // (D-161): `start_in` and `on_transition`, as in a run of its activities.
+        let (start, mut code) = self.take_run_life();
+        let managed = code.is_some();
+        let schedule = if schedule.start == State::Active { schedule.start_in(start) } else { schedule };
+        let done = self.run_events(schedule.managed(managed), ports, |event, ports| match event {
             Event::Step(ctx) => step(ctx, ports),
-            Event::Transition(_) => Ok(()),
-        })
-    }
-
-    /// Like [`Component::run`], for a component that has code of its own for the
-    /// transitions of its life cycle: `on_event` is called with every step and with
-    /// every transition.
-    ///
-    /// ```ignore
-    /// let schedule = schedule.start_in(State::Unconfigured);
-    /// component.run_managed(schedule, &mut input, |event, input| match event {
-    ///     Event::Transition(Transition::Configure) => open_the_device(),
-    ///     Event::Transition(Transition::Cleanup) => close_the_device(),
-    ///     Event::Transition(_) => Ok(()),
-    ///     Event::Step(ctx) => work(ctx, input),
-    /// })?;
-    /// ```
-    ///
-    /// The states are those of a ROS 2 managed node. The step only runs while the
-    /// component is active. A transition is asked for from outside (`crom lifecycle
-    /// set`); `Err(crom::refuse(..))` from its code refuses it, and the component stays in
-    /// the state it was in; any other error is a failure, which ends the run. The run ends when the component is shut down, besides the
-    /// ways [`Component::run`] ends.
-    pub fn run_managed<P: Ports>(
-        &mut self,
-        schedule: Schedule,
-        ports: P,
-        on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
-    ) -> Result<RunReport, Error> {
-        // Code for the transitions is what makes it managed: no need to say it twice (D-136).
-        self.run_events(schedule.managed(true), ports, on_event)
+            Event::Transition(transition) => match code.as_mut() {
+                Some(code) => code(transition),
+                None => Ok(()),
+            },
+        });
+        self.give_back_transition_code(code);
+        done
     }
 
     // The cycles of `schedule`, each step and each transition given to `on_event`.

@@ -116,7 +116,8 @@ fn run_program(which: &str) {
             let _ask = c.client_bytes("ask", "t/srv/Add", Options::default()).unwrap();
             let _count = c.serve_action_bytes("/count", "t/action/Count", Options::default()).unwrap();
             let _other = c.action_client_bytes("other_count", "t/action/Count", Options::default()).unwrap();
-            c.run(hz(1.0).managed(true), (), never).unwrap();
+            c.on_transition(|_| Ok(()));
+            c.run(hz(1.0), (), never).unwrap();
         }
         "noisy" => {
             println!("something the program prints");

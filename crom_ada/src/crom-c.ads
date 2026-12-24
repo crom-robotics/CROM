@@ -274,8 +274,12 @@ private package Crom.C is
    end record
      with Convention => C;
 
-   Tick_Step : constant := 0;
-   Tick_Stop : constant := 2;
+   Tick_Step       : constant := 0;
+   Tick_Stop       : constant := 2;
+   Tick_Transition : constant := 3;
+
+   function Cycle_Transition_Done (Cycle : System.Address; Accepted : C_bool) return int
+     with Import, Convention => C, External_Name => "crom_cycle_transition_done";
 
    --  Its size in bytes, set when one is made (Aud-23).
    function Tick_Size return size_t;
