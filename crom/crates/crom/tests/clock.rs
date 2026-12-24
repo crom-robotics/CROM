@@ -194,8 +194,24 @@ fn cycles_are_instants_of_the_clock_that_is_driven() {
         simulator.set(Time::from_nanoseconds(T0 - 990 * MS), 0.0);
         assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 - 990 * MS]);
 
-        // The simulator leaves: the same cycles, by the clock of the system.
-        drop(simulator);
+        // Done with the simulated time: the next step finds nobody listening, and stops.
+        drop(rx);
+        simulator.set(Time::from_nanoseconds(T0 - 980 * MS), 0.0);
+        let report = running.join().unwrap();
+        (report, simulator)
+    });
+    let (report, simulator) = report;
+    assert_eq!(report.stop, Stop::Step);
+    // From 60 to 100 one cycle ran for four instants, from 100 to 135 one for three.
+    assert!(report.skipped >= 5, "{report:?}");
+    assert_eq!(report.deadline_misses, 0, "a clock that stands still makes nobody late: {report:?}");
+
+    // The simulator leaves: the same cycles, by the clock of the system (late or not, as the
+    // machine allows: that is not what this test looks at).
+    drop(simulator);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| stepping(&component, 10, tx));
         let wall = steps_within(&rx, Duration::from_millis(250));
         assert!((15..=27).contains(&wall.len()), "{} steps in 250 ms at 100 Hz", wall.len());
         assert!(wall.iter().all(|now| (now - T0).abs() > 1000 * MS && *now > T0 / 2), "{wall:?}");
@@ -203,10 +219,6 @@ fn cycles_are_instants_of_the_clock_that_is_driven() {
         drop(rx);
         running.join().unwrap()
     });
-    assert_eq!(report.stop, Stop::Step);
-    // From 60 to 100 one cycle ran for four instants, from 100 to 135 one for three.
-    assert!(report.skipped >= 5, "{report:?}");
-    assert_eq!(report.deadline_misses, 0, "a clock that stands still makes nobody late: {report:?}");
 }
 
 #[test]
