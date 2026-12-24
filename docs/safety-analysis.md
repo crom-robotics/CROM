@@ -362,6 +362,7 @@ tests, or an assumption of use that the integrator must make true.
 | CE-120 | `crom/crates/crom/src/run.rs` | `if self.rates_owed() {` | true | interleaving: A stage whose rates could not be asked in this cycle, as other work between cycles was beginning: it does not run in it. | `crom/crates/crom/tests/quiet.rs::a_group_goes_down_and_up_inside_a_run_with_its_new_rates` |
 | CE-121 | `crom/crates/crom/src/run.rs` | `let Some(trace) = &self.trace else { return };` | false | defensive: The stage of a component has a trace: it is made with its cycle, which fails without it. |  |
 | CE-122 | `crom/crates/crom/src/run.rs` | `let Some(domain) = domain else {` | false | defensive: Every stage of a sequence is the cycles of a component, which has a domain: a sequence with a trigger by data always has one. Said as an error, not assumed, if that ever changes. |  |
+| CE-123 | `crom/crates/crom-shm/src/history.rs` | `if !self.intact(position) {` | true | interleaving: A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again. | `crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message` |
 
 ## Tools
 

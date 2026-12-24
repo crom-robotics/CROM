@@ -779,3 +779,4 @@ CE-123:
   never: "true"
   kind: interleaving
   reason: "A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again."
+  shown_by: ["crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message"]
