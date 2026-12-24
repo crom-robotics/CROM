@@ -1066,52 +1066,39 @@ TEST(Run, a_component_that_reads_no_inputs_says_none)
   EXPECT_EQ(sequence.size(), 2u);
 }
 
-TEST(Run, a_component_has_cycles_with_a_name_besides_its_main_ones)
+TEST(Run, the_activities_of_a_component_have_a_name_and_follow_its_life_cycle)
 {
+  // A second way a component runs is an activity (D-161): its thread is CROM's.
   Domain domain;
   auto component = domain.component("robot");
   std::atomic<std::uint64_t> fast{0}, slow{0};
-  std::atomic<bool> stop{false};
-  crom::RunReport quick;
-  std::thread thread([&] {
-      quick = component.run_as("fast", every(1ms), crom::Inputs(), [&](crom::Cycle & cycle) {
-          ++fast;
-          if (stop) {
-            cycle.stop();
-          }
-        });
-    });
-  // Until the main cycles take the component somewhere, nothing runs.
-  std::this_thread::sleep_for(20ms);
-  EXPECT_EQ(fast.load(), 0u);
-  const auto report = component.run(every(5ms).max_cycles(10), crom::Inputs(), [&](crom::Cycle &) {++slow;});
-  stop = true;
-  thread.join();
-  EXPECT_EQ(report.steps, 10u);
-  EXPECT_EQ(quick.stop, crom::Stop::Step);
+  component.activity("fast", every(1ms), [&] {++fast;});
+  component.activity("slow", every(5ms).max_cycles(10), [&] {++slow;});
+  const auto reports = crom::run(component);
+  ASSERT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(reports.activities[1].steps, 10u);
+  EXPECT_EQ(reports.activities[0].stop, crom::Stop::Together);
   EXPECT_GE(fast.load(), 3 * slow.load());
 
-  // One with each name at a time, and names a person can type.
+  // Names a person can type, and one activity with each name at a time.
   for (const char * bad : {"", "two words", "a:b", "a/b"}) {
-    EXPECT_EQ(
-      status_of([&] {component.run_as(bad, every(1ms), crom::Inputs(), [](crom::Cycle &) {});}),
-      crom::Status::Argument) << bad;
+    EXPECT_EQ(status_of([&] {component.activity(bad, every(1ms), [] {});}), crom::Status::Argument) << bad;
   }
-  component.run_as("again", every(1ms).max_cycles(2), crom::Inputs(), [&](crom::Cycle &) {
-      EXPECT_EQ(
-        status_of([&] {component.run_as("again", every(1ms), crom::Inputs(), [](crom::Cycle &) {});}),
-        crom::Status::Argument);
-    });
+  auto again = component.activity("again", every(1ms), [] {});
+  EXPECT_EQ(status_of([&] {component.activity("again", every(1ms), [] {});}), crom::Status::Argument);
 
-  // Each of its cycles has its own picture of the frames.
+  // Each of its activities has its own picture of the frames.
   auto told = domain.component("teller").tf_broadcaster();
   auto main_tf = component.tf();
-  auto fast_tf = component.tf("fast");
+  auto own_tf = component.tf("frames");
   told.send("odom", "base", crom::Time::from_nanoseconds(1'000'000'000), crom::Transform::from_translation(1.0, 0.0, 0.0));
-  component.run_as("fast", every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {
-      EXPECT_TRUE(fast_tf.latest("odom", "base"));
-      EXPECT_FALSE(main_tf.latest("odom", "base"));
+  bool seen = false;
+  component.activity(
+    "frames", every(1ms).max_cycles(3), [&] {
+      seen = seen || (own_tf.latest("odom", "base") && !main_tf.latest("odom", "base"));
     });
+  crom::run(component);
+  EXPECT_TRUE(seen);
   EXPECT_EQ(status_of([&] {component.tf("");}), crom::Status::Argument);
 }
 
@@ -2751,9 +2738,8 @@ TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
   std::set<std::thread::id> threads;
   std::mutex threads_mutex;
 
-  auto plan = system.activity("plan", every(5ms));
-  plan.step(
-    crom::Ports(writer, sender), [&](crom::Cycle & cycle) {
+  system.activity(
+    "plan", every(5ms).outputs(writer, sender), [&](crom::Cycle & cycle) {
       writer.write().data = std::to_string(cycle.number());
       writer.publish();
       if (cycle.number() == 3) {
@@ -2767,7 +2753,7 @@ TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
         cycle.stop();
       }
     });
-  crom::Loop control("control", every(1ms));
+  crom::Activity control("control", every(1ms));
   control.add(
     worker, crom::Ports(reader, receiver), [&](crom::Cycle &) {
       receiver.drain([&](const String & notice) {EXPECT_EQ(notice.data, "brake"); ++braked;});
@@ -2782,17 +2768,18 @@ TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
       threads.insert(std::this_thread::get_id());
       ++controlled;
     });
-  const auto reports = crom::run(
-    system, {&plan}, {&control}, crom::State::Active, [&](crom::Transition t) {
+  system.set_on_transition(
+    [&](crom::Transition t) {
       transitions.push_back(static_cast<int>(t));
       return true;
     });
+  const auto reports = crom::run(system, control);
   ASSERT_EQ(reports.activities.size(), 1u);
-  ASSERT_EQ(reports.loops.size(), 1u);
+  ASSERT_EQ(reports.chains.size(), 1u);
   EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
-  EXPECT_EQ(reports.loops[0].whole.stop, crom::Stop::Together);
-  ASSERT_EQ(reports.loops[0].stages.size(), 1u);
-  EXPECT_EQ(reports.loops[0].stages[0].steps, static_cast<std::uint64_t>(controlled.load()));
+  EXPECT_EQ(reports.chains[0].whole.stop, crom::Stop::Together);
+  ASSERT_EQ(reports.chains[0].stages.size(), 1u);
+  EXPECT_EQ(reports.chains[0].stages[0].steps, static_cast<std::uint64_t>(controlled.load()));
   EXPECT_EQ(planned.load(), 30);
   EXPECT_GT(controlled.load(), 60);
   EXPECT_EQ(braked.load(), 1);
@@ -3024,7 +3011,7 @@ TEST(Quiet, a_component_configures_itself_again_with_new_rates_and_its_loops_go_
   auto rate = system.param("rate", 20.0);
   std::atomic<int> asked{0}, slow{0}, fast{0};
   std::atomic<bool> changed{false};
-  crom::Loop rt("rt", every(2ms));
+  crom::Activity rt("rt", every(2ms));
   rt.add(
     system, [&](crom::Cycle & cycle) {
       if (cycle.number() == 100) {
@@ -3042,7 +3029,7 @@ TEST(Quiet, a_component_configures_itself_again_with_new_rates_and_its_loops_go_
     }).cycle("rt");
   rt.add(planner, [&](crom::Cycle &) {++(changed ? fast : slow);})
   .hz([&] {++asked; return rate.get();});
-  crom::run(system, {}, {&rt});
+  crom::run(system, rt);
   // 200 ms at 20 Hz, and 200 ms at 100 Hz; asked once each time it was active.
   EXPECT_GE(slow, 3);
   EXPECT_LE(slow, 6);
@@ -3061,7 +3048,7 @@ TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
   Domain domain;
   auto node = domain.component("node");
   auto kept = std::make_shared<int>(0);
-  crom::Loop rt("rt", every(2ms));
+  crom::Activity rt("rt", every(2ms));
   rt.add(
     node, [&, times = 0](crom::Cycle &) mutable {
       if (++times == 3) {
@@ -3070,13 +3057,13 @@ TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
       }
     }).cycle("rt");
   try {
-    crom::run(node, {}, {&rt});
+    crom::run(node, rt);
     FAIL() << "the run did not end";
   } catch (const crom::Error & e) {
     EXPECT_NE(std::string(e.what()).find("the device is gone"), std::string::npos) << e.what();
   }
   EXPECT_EQ(*kept, 0);
-  rt = crom::Loop("rt", every(2ms));
+  rt = crom::Activity("rt", every(2ms));
   EXPECT_EQ(kept.use_count(), 1) << "work nobody did was not freed";
 }
 
@@ -3163,7 +3150,7 @@ TEST(Triggers, a_loop_of_a_run_has_them_and_a_sequence_can_run_again)
   std::atomic<std::uint64_t> now{0};
   std::mutex ran_mutex;
   std::vector<std::uint64_t> ran;
-  crom::Loop fast("fast", every(2ms));
+  crom::Activity fast("fast", every(2ms));
   auto news = fast.trigger("news");
   fast.add(
     a, [&](crom::Cycle & cycle) {
@@ -3180,7 +3167,7 @@ TEST(Triggers, a_loop_of_a_run_has_them_and_a_sequence_can_run_again)
       std::lock_guard<std::mutex> lock(ran_mutex);
       ran.push_back(now.load());
     }).every(std::chrono::hours(1)).on(news);
-  crom::run(system, {}, {&fast});
+  crom::run(system, fast);
   EXPECT_EQ(ran, (std::vector<std::uint64_t>{1, 5, 10, 15, 20}));
 
   // A sequence run twice: its triggers are of the run in progress each time.
@@ -3203,11 +3190,9 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
   auto component = domain.component("robot");
   auto out = component.connect_out<String>("/owned");
   std::vector<crom::Status> refused;
-  auto owner = component.activity("owner", every(1ms));
-  owner.step(crom::Ports(out), [&](crom::Cycle &) {out.set(text("mine"));});
-  auto other = component.activity("other", every(2ms));
-  other.step(
-    crom::Ports(), [&](crom::Cycle & cycle) {
+  auto owner = component.activity("owner", every(1ms).outputs(out), [&](crom::Cycle &) {out.set(text("mine"));});
+  
+  auto other = component.activity("other", every(2ms), [&](crom::Cycle & cycle) {
       try {
         out.set(text("not mine"));
       } catch (const crom::Error & e) {
@@ -3217,19 +3202,21 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
         cycle.stop();
       }
     });
-  crom::run(component, {&owner, &other});
+  
+  crom::run(component, owner, other);
   ASSERT_EQ(refused.size(), 3u);
   for (auto status : refused) {
     EXPECT_EQ(status, crom::Status::Activity);
   }
   // The exception of a step ends the run and leaves it as it was thrown.
-  auto failing = component.activity("failing", every(1ms));
-  failing.step(crom::Ports(), [](crom::Cycle &) {throw std::logic_error("on purpose");});
-  EXPECT_THROW(crom::run(component, {&failing}), std::logic_error);
+  auto failing = component.activity("failing", every(1ms), [](crom::Cycle &) {throw std::logic_error("on purpose");});
+  
+  EXPECT_THROW(crom::run(component, failing), std::logic_error);
   // An activity without its step: refused. (No lists at all runs what the component keeps,
   // D-161.)
-  auto lazy = component.activity("lazy", every(1ms));
-  EXPECT_EQ(status_of([&] {crom::run(component, {&lazy});}), crom::Status::Argument);
+  EXPECT_EQ(
+    status_of([&] {component.activity("lazy", every(1ms), std::function<void(crom::Cycle &)>());}),
+    crom::Status::Argument);
 }
 
 // A value that is not a message: something of the program, with memory of its own.
@@ -3433,15 +3420,14 @@ struct StampLike
 };
 }  // namespace
 
-// Large state shared by activities (D-98): only inside with(), only by those declared.
-TEST(Activities, a_guarded_state_is_shared_by_the_activities_declared_only)
+// Large state shared by activities (D-98): only inside with(), only by the activities of
+// its component (D-161).
+TEST(Activities, a_guarded_state_is_shared_by_the_activities_of_its_component_only)
 {
   Domain domain;
   auto component = domain.component("base");
-  auto map = component.activity("map", every(2ms));
-  auto control = component.activity("control", every(1ms));
-  auto other = component.activity("other", every(1ms));
-  crom::Guarded<std::vector<std::uint64_t>> grid("grid", std::vector<std::uint64_t>(512, 1), {&map, &control});
+  auto stranger = domain.component("stranger");
+  auto grid = component.guarded("grid", std::vector<std::uint64_t>(512, 1));
   // Before they run, anybody; what with() returns is a copy.
   EXPECT_EQ(grid.with([](std::vector<std::uint64_t> & cells) {return cells.size();}), 512u);
   // Never nested, and nothing runs inside: guarded states never lock each other.
@@ -3455,27 +3441,35 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_declared_only)
   grid.with([](auto & cells) {std::fill(cells.begin(), cells.end(), 0);});
   std::atomic<int> torn{0}, refused{0};
   std::atomic<std::uint64_t> last{0};
-  map.step(
-    crom::Ports(), [&](crom::Cycle & cycle) {
-      grid.with([&](auto & cells) {std::fill(cells.begin(), cells.end(), cycle.number());});
-      last = cycle.number();
-      if (cycle.number() >= 30) {
-        cycle.stop();
-      }
-    });
-  control.step(
-    crom::Ports(), [&](crom::Cycle &) {
-      if (!grid.with([](const auto & cells) {return std::all_of(cells.begin(), cells.end(), [&](auto c) {return c == cells[0];});})) {
-        ++torn;
-      }
-    });
-  other.step(
-    crom::Ports(), [&](crom::Cycle &) {
-      if (status_of([&] {grid.with([](auto &) {});}) == crom::Status::Activity) {
-        ++refused;
-      }
-    });
-  crom::run(component, {&map, &control, &other});
+  // A run takes the activities it runs: they are made again for each one.
+  const auto make = [&] {
+      component.activity(
+        "map", every(2ms), [&](crom::Cycle & cycle) {
+          grid.with([&](auto & cells) {std::fill(cells.begin(), cells.end(), cycle.number());});
+          last = cycle.number();
+          if (cycle.number() >= 30) {
+            cycle.stop();
+          }
+        });
+      component.activity(
+        "control", every(1ms), [&] {
+          if (!grid.with(
+            [](const auto & cells) {
+              return std::all_of(cells.begin(), cells.end(), [&](auto c) {return c == cells[0];});
+            }))
+          {
+            ++torn;
+          }
+        });
+      stranger.activity(
+        "other", every(1ms), [&] {
+          if (status_of([&] {grid.with([](auto &) {});}) == crom::Status::Activity) {
+            ++refused;
+          }
+        });
+    };
+  make();
+  crom::run(component, stranger);
   EXPECT_EQ(torn.load(), 0) << "a reader saw the state half written";
   EXPECT_GE(refused.load(), 3);
   EXPECT_EQ(grid.with([](auto & cells) {return cells[0];}), last.load());
@@ -3487,9 +3481,10 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_declared_only)
   EXPECT_EQ(status_of([&] {grid.max_hold(0ns);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {grid.max_hold(-1ns);}), crom::Status::Argument);
   grid.max_hold(1ns);
-  // The same activities run again: shared again, with their new handles.
+  // Activities made again run again: shared again, with their new handles.
   refused = 0;
-  crom::run(component, {&map, &control, &other});
+  make();
+  crom::run(component, stranger);
   EXPECT_GE(refused.load(), 3);
   EXPECT_EQ(torn.load(), 0);
   EXPECT_GT(grid.stats().hold_overruns, 30u);
@@ -3622,9 +3617,7 @@ TEST(Generic, they_are_ports_of_an_activity)
   auto out = component.connect_out_generic("/owned", "std_msgs/msg/String");
   auto in = component.connect_in_generic("/owned", "std_msgs/msg/String");
   std::size_t got = 0;
-  auto owner = component.activity("owner", crom::Schedule::every(1ms));
-  owner.step(
-    crom::Ports(out, in), [&](crom::Cycle & cycle) {
+  auto owner = component.activity("owner", crom::Schedule::every(1ms).outputs(out, in), [&](crom::Cycle & cycle) {
       const auto bytes = crom::cdr::encode(text(std::to_string(cycle.number())));
       out.set(bytes.data(), bytes.size());
       got += in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {});
@@ -3632,10 +3625,9 @@ TEST(Generic, they_are_ports_of_an_activity)
         cycle.stop();
       }
     });
+  
   std::vector<crom::Status> refused;
-  auto other = component.activity("other", crom::Schedule::every(2ms));
-  other.step(
-    crom::Ports(), [&](crom::Cycle &) {
+  auto other = component.activity("other", crom::Schedule::every(2ms), [&](crom::Cycle &) {
       const auto bytes = crom::cdr::encode(text("not mine"));
       try {
         out.set(bytes.data(), bytes.size());
@@ -3643,7 +3635,8 @@ TEST(Generic, they_are_ports_of_an_activity)
         refused.push_back(e.status());
       }
     });
-  crom::run(component, {&owner, &other});
+  
+  crom::run(component, owner, other);
   EXPECT_GE(got, 19u);
   ASSERT_FALSE(refused.empty());
   EXPECT_EQ(refused[0], crom::Status::Activity);
@@ -3804,23 +3797,15 @@ TEST(Activities, of_the_process_without_a_component)
   EXPECT_GT(crom::now().nanoseconds(), 0);
   std::atomic<int> steps{0};
   std::atomic<bool> stop{false};
-  crom::Activity tick("tick", every(2ms).deadline(1ms));
-  tick.step(
-    crom::Ports(), [&](crom::Cycle & cycle) {
+  crom::Activity tick(
+    "tick", every(2ms).deadline(1ms), [&](crom::Cycle & cycle) {
       ++steps;
       if (stop) {
         cycle.stop();
       }
     });
-  std::vector<int> transitions;
   crom::RunReports reports;
-  std::thread running([&] {
-      reports = crom::run(
-        {&tick}, crom::State::Active, [&](crom::Transition t) {
-          transitions.push_back(static_cast<int>(t));
-          return true;
-        });
-    });
+  std::thread running([&] {reports = crom::run(tick);});
   // Seen by CROM, as the program is called, with its activity.
   auto watcher = domain.component("watcher");
   std::vector<std::string> names;
@@ -3843,14 +3828,12 @@ TEST(Activities, of_the_process_without_a_component)
   running.join();
   ASSERT_EQ(reports.activities.size(), 1u);
   EXPECT_GE(reports.activities[0].steps, 5u);
-  EXPECT_EQ(transitions, (std::vector<int>{1, 3}));
   // An activity of the process does not run with a component, nor the other way round.
-  crom::Activity loose("loose", every(1ms));
-  loose.step(crom::Ports(), [](crom::Cycle &) {});
-  EXPECT_EQ(status_of([&] {crom::run(watcher, {&loose});}), crom::Status::Argument);
-  auto owned = watcher.activity("owned", every(1ms));
-  owned.step(crom::Ports(), [](crom::Cycle &) {});
-  EXPECT_EQ(status_of([&] {crom::run({&owned});}), crom::Status::Argument);
+  crom::Activity loose("loose", every(1ms), [](crom::Cycle &) {});
+  EXPECT_EQ(status_of([&] {crom::run(watcher, loose);}), crom::Status::Argument);
+  // One of a component runs with its component.
+  auto owned = watcher.activity("owned", every(1ms), [](crom::Cycle &) {});
+  EXPECT_EQ(status_of([&] {crom::run(owned);}), crom::Status::Argument);
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
   unsetenv("CROM_AUTOSTART");
@@ -4099,14 +4082,14 @@ TEST(Inheritance, classes_and_lambdas_share_a_loop_of_the_process)
   Governed slow(domain, "slow" + n);
   auto lambda = domain.component("lambda" + n);
   int by_lambda = 0;
-  crom::Loop main_loop("main_loop", every(2ms));
+  crom::Activity main_loop("main_loop", every(2ms));
   main_loop.add(fast);
   main_loop.add(slow).hz(250.0);
   main_loop.add(lambda, [&](crom::Cycle &) {++by_lambda;});
   const auto reports = crom::run(main_loop);
-  ASSERT_EQ(reports.loops.size(), 1u);
-  ASSERT_EQ(reports.loops[0].stages.size(), 3u);
-  EXPECT_EQ(reports.loops[0].stages[0].steps, 40u);
+  ASSERT_EQ(reports.chains.size(), 1u);
+  ASSERT_EQ(reports.chains[0].stages.size(), 3u);
+  EXPECT_EQ(reports.chains[0].stages[0].steps, 40u);
   EXPECT_EQ(fast.steps, 40);
   // Half as often, and the lambda in every cycle.
   EXPECT_GE(slow.steps, 18);
@@ -4120,7 +4103,7 @@ TEST(Inheritance, classes_and_lambdas_share_a_loop_of_the_process)
   // The reports for people: one line each.
   std::ostringstream out;
   out << reports;
-  EXPECT_NE(out.str().find("loop 0: "), std::string::npos) << out.str();
+  EXPECT_NE(out.str().find("chain 0: "), std::string::npos) << out.str();
   EXPECT_NE(out.str().find("stage 0: 40 steps (step)"), std::string::npos) << out.str();
   EXPECT_NE(out.str().find("stage 2: "), std::string::npos) << out.str();
   unsetenv("CROM_SHM_DIR");
@@ -4166,20 +4149,17 @@ TEST(Inheritance, a_report_reads_in_one_line)
 namespace
 {
 
-// A component whose activities run its own methods (D-157).
+// A component whose activities run its own methods (D-157, D-161): kept by the component,
+// one as a member and one not.
 class Twofold : public crom::Component
 {
 public:
   explicit Twofold(const Domain & domain)
-  : crom::Component("twofold", "/", 6, domain.dir()),
-    fast_(activity("fast", every(1ms))),
-    slow_(activity("slow", every(5ms)))
+  : crom::Component("twofold", "/", 6, domain.dir())
   {
-    fast_.step(this, &Twofold::fast);
-    slow_.step(crom::Inputs(), this, &Twofold::slow);
+    fast_ = activity("fast", crom::every(1ms), &Twofold::fast);
+    activity("slow", crom::every(5ms), *this, &Twofold::slow);
   }
-
-  std::vector<crom::Activity *> activities() {return {&fast_, &slow_};}
 
   std::atomic<int> fast_steps{0};
   std::atomic<int> slow_steps{0};
@@ -4196,7 +4176,6 @@ private:
   }
 
   crom::Activity fast_;
-  crom::Activity slow_;
 };
 
 }  // namespace
@@ -4205,14 +4184,14 @@ TEST(Inheritance, the_step_of_an_activity_is_a_method)
 {
   Domain domain;
   Twofold twofold(domain);
-  const auto reports = crom::run(twofold, twofold.activities());
+  const auto reports = crom::run(twofold);
   ASSERT_EQ(reports.activities.size(), 2u);
   EXPECT_EQ(twofold.slow_steps, 5);
   EXPECT_EQ(reports.activities[1].steps, 5u);
   EXPECT_GE(twofold.fast_steps, 15);
-  // Without its object or its method, said.
-  auto other = twofold.activity("other", every(1ms));
-  EXPECT_EQ(status_of([&] {other.step<Twofold>(nullptr, nullptr);}), crom::Status::Argument);
+  // Without its method, said.
+  void (Twofold::*none)(crom::Cycle &) = nullptr;
+  EXPECT_EQ(status_of([&] {twofold.activity("other", every(1ms), none);}), crom::Status::Argument);
 }
 
 namespace
@@ -4256,14 +4235,14 @@ TEST(Inheritance, a_stage_runs_a_method_of_its_component_or_of_another_object)
   auto sensors = domain.component("sensors");
   auto input = sensors.connect_in<String>("/method_stage");
   Orchestra orchestra;
-  crom::Loop rt("rt", every(1ms));
+  crom::Activity rt("rt", every(1ms));
   rt.add(sensors, orchestra, &Orchestra::sense);
   rt.add(sensors, crom::Inputs(input), orchestra, &Orchestra::read).cycle("inputs");
   rt.add(driver, &Driver::drive).cycle("drive");
   rt.add(driver, crom::Inputs(), &Driver::publish).cycle("publish");
-  const auto reports = crom::run(driver, {}, {&rt});
-  ASSERT_EQ(reports.loops.size(), 1u);
-  ASSERT_EQ(reports.loops[0].stages.size(), 4u);
+  const auto reports = crom::run(driver, rt);
+  ASSERT_EQ(reports.chains.size(), 1u);
+  ASSERT_EQ(reports.chains[0].stages.size(), 4u);
   EXPECT_EQ(driver.driven, 6);
   EXPECT_EQ(orchestra.sensed, 6);
   EXPECT_EQ(orchestra.read_with_inputs, 6);
@@ -4280,4 +4259,220 @@ TEST(Inheritance, a_stage_runs_a_method_of_its_component_or_of_another_object)
   plain.add(sensors, [&](crom::Cycle & cycle) {if (++closures == 3) {cycle.stop();}});
   plain.run(every(1ms));
   EXPECT_EQ(closures, 3);
+}
+
+// ---- One execution model (D-161) ----
+
+TEST(Run, an_activity_on_new_data_runs_when_it_comes_and_counts_its_steps)
+{
+  Domain domain;
+  auto listener = domain.component("listener");
+  auto talker = domain.component("talker");
+  auto chatter = listener.connect_in<String>("/chatter");
+  auto out = talker.connect_out<String>("/chatter");
+  std::vector<std::string> heard;
+  // No clock: it runs only when data comes, and max_cycles counts those steps.
+  listener.activity(
+    "listen", crom::on_new_data(chatter).max_cycles(3), [&] {
+      chatter.drain([&](const String & m, const crom::SampleInfo &) {heard.push_back(m.data);});
+    });
+  std::thread speaking([&] {
+      for (int i = 0; i < 3; ++i) {
+        std::this_thread::sleep_for(50ms);
+        out.set(text(std::to_string(i)));
+      }
+    });
+  const auto reports = crom::run(listener);
+  speaking.join();
+  ASSERT_EQ(reports.activities.size(), 1u);
+  EXPECT_EQ(reports.activities[0].steps, 3u);
+  EXPECT_EQ(heard, (std::vector<std::string>{"0", "1", "2"}));
+  // With no input to watch: refused when it is made.
+  EXPECT_EQ(status_of([&] {listener.activity("lone", crom::every(1ms).without_clock(), [] {});}), crom::Status::Argument);
+}
+
+TEST(Run, an_activity_on_request_answers_as_it_is_asked)
+{
+  Domain domain;
+  auto node = domain.component("server");
+  auto server = node.serve<AddTwoInts>("/add");
+  auto asking = domain.component("asking");
+  auto client = asking.client<AddTwoInts>("/add");
+  node.activity("answer", crom::on_request(server).max_cycles(4), [&] {server.serve(add);});
+  std::atomic<int> answered{0};
+  std::thread asker([&] {
+      for (std::int64_t n = 0; n < 4; ++n) {
+        std::this_thread::sleep_for(30ms);
+        client.call(numbers(n, 1));
+        for (int i = 0; i < 2000 && !client.take(); ++i) {
+          std::this_thread::sleep_for(1ms);
+        }
+        ++answered;
+      }
+    });
+  const auto reports = crom::run(node);
+  asker.join();
+  EXPECT_EQ(reports.activities[0].steps, 4u);
+  EXPECT_EQ(answered.load(), 4);
+}
+
+TEST(Run, a_trigger_of_the_component_wakes_an_activity_in_another_thread)
+{
+  Domain domain;
+  auto planner = domain.component("planner");
+  auto ready = planner.trigger("ready");
+  std::atomic<int> raised{0}, followed{0};
+  planner.activity(
+    "plan", crom::every(2ms).raises(ready), [&](crom::Cycle & cycle) {
+      if (cycle.number() % 2 == 0) {
+        ready.raise();
+        ++raised;
+      }
+      if (cycle.number() >= 20) {
+        cycle.stop();
+      }
+    });
+  planner.activity("follow", crom::on(ready), [&] {++followed;});
+  crom::run(planner);
+  EXPECT_EQ(raised.load(), 10);
+  EXPECT_GE(followed.load(), 9);
+  EXPECT_LE(followed.load(), 10);
+  // A trigger of a chain is not one of the component; raised outside a step, refused.
+  crom::Activity chain("chain", crom::every(1ms));
+  auto of_chain = chain.trigger("of_chain");
+  EXPECT_EQ(status_of([&] {crom::every(1ms).on(of_chain);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {ready.raise();}), crom::Status::Argument);
+}
+
+TEST(Run, one_activity_runs_in_the_calling_thread_and_the_others_in_threads_of_crom)
+{
+  Domain domain;
+  auto viewer = domain.component("viewer");
+  std::set<std::thread::id> drawn, recorded;
+  std::mutex mutex;
+  viewer.activity(
+    "draw", crom::every(2ms).in_calling_thread(), [&](crom::Cycle & cycle) {
+      std::lock_guard<std::mutex> lock(mutex);
+      drawn.insert(std::this_thread::get_id());
+      if (cycle.number() >= 10) {
+        cycle.stop();
+      }
+    });
+  viewer.activity(
+    "record", crom::every(2ms), [&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      recorded.insert(std::this_thread::get_id());
+    });
+  crom::run(viewer);
+  EXPECT_EQ(drawn, (std::set<std::thread::id>{std::this_thread::get_id()}));
+  ASSERT_FALSE(recorded.empty());
+  EXPECT_EQ(recorded.count(std::this_thread::get_id()), 0u);
+  // Two that ask for it: refused before anything runs.
+  viewer.activity("one", crom::every(2ms).in_calling_thread(), [] {});
+  viewer.activity("two", crom::every(2ms).in_calling_thread(), [] {});
+  EXPECT_EQ(status_of([&] {crom::run(viewer);}), crom::Status::Argument);
+}
+
+TEST(Run, several_components_each_from_its_state_and_with_its_code)
+{
+  Domain domain;
+  auto camera = domain.component("camera");
+  auto detector = domain.component("detector");
+  std::vector<crom::Transition> told;
+  camera.set_on_transition([&](crom::Transition t) {told.push_back(t); return true;});
+  detector.start_in(crom::State::Unconfigured);
+  std::atomic<int> grabbed{0}, detected{0};
+  camera.activity(
+    "grab", crom::every(2ms), [&](crom::Cycle & cycle) {
+      ++grabbed;
+      if (cycle.number() >= 10) {
+        cycle.stop();
+      }
+    });
+  detector.activity("detect", crom::every(2ms), [&] {++detected;});
+  const auto reports = crom::run(camera, detector);
+  EXPECT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(grabbed.load(), 10);
+  EXPECT_EQ(detected.load(), 0) << "the detector waits unconfigured";
+  EXPECT_EQ(told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate}));
+}
+
+namespace
+{
+// A component written as a class with activities that are not members (D-161).
+class KeptCounter : public crom::Component
+{
+public:
+  explicit KeptCounter(const Domain & domain)
+  : crom::Component("counter", "/", 6, domain.dir())
+  {
+    activity("count", crom::every(1ms), &KeptCounter::count);
+    activity("report", crom::every(5ms).max_cycles(4), [this] {reports_seen = counted.load();});
+  }
+
+  std::atomic<int> counted{0};
+  int reports_seen = 0;
+
+private:
+  void count(crom::Cycle &) {++counted;}
+};
+}  // namespace
+
+TEST(Run, a_class_keeps_its_activities_and_runs_with_one_call)
+{
+  Domain domain;
+  KeptCounter counter(domain);
+  const auto reports = crom::run(counter);
+  ASSERT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(reports.activities[1].steps, 4u);
+  EXPECT_GT(counter.reports_seen, 0);
+  // Taken by the run: a second run of nothing keeps the component alive, so is not done here.
+}
+
+// ---- Ports declared empty, connected later (D-160) ----
+
+namespace
+{
+class Late : public crom::Component
+{
+public:
+  explicit Late(const Domain & domain)
+  : crom::Component("late", "/", 6, domain.dir())
+  {
+    EXPECT_FALSE(chatter_.connected());
+    chatter_ = connect_in<String>("/chatter");
+    out_ = connect_out<String>("/echo");
+  }
+
+  crom::In<String> chatter_;
+  crom::Out<String> out_;
+};
+}  // namespace
+
+TEST(Ports, a_port_is_declared_empty_and_connected_later)
+{
+  Domain domain;
+  Late late(domain);
+  EXPECT_TRUE(late.chatter_.connected());
+  EXPECT_TRUE(static_cast<bool>(late.out_));
+  late.out_.set(text("hi"));
+  // Used before it is connected: an error that says how to connect it, never a crash.
+  crom::In<String> empty_in;
+  crom::Out<String> empty_out;
+  crom::Server<AddTwoInts> empty_server;
+  crom::Tf empty_tf;
+  EXPECT_FALSE(empty_in);
+  try {
+    empty_in.get();
+    FAIL() << "an input that is not connected was read";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Argument);
+    EXPECT_NE(std::string(e.what()).find("connect_in()"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(status_of([&] {empty_out.set(text("x"));}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {empty_server.serve(add);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {(void)empty_tf.latest("a", "b");}), crom::Status::Argument);
+  // Given to a run, refused when it is put together, not at the first step.
+  EXPECT_EQ(status_of([&] {crom::Inputs taken(empty_in);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {crom::every(1ms).inputs(empty_in);}), crom::Status::Argument);
 }

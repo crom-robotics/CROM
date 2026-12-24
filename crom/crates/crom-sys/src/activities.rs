@@ -42,6 +42,13 @@ pub const CROM_PORT_SHARED_WRITER: i32 = 4;
 pub const CROM_PORT_MAILBOX_RECEIVER: i32 = 5;
 /// A sender to a mailbox (a `crom_mailbox_sender_t`).
 pub const CROM_PORT_MAILBOX_SENDER: i32 = 6;
+/// The server of a service (a `crom_server_t`, 1.10): an activity on requests wakes when it
+/// is asked (D-161).
+pub const CROM_PORT_SERVER: i32 = 7;
+/// The server of an action, one goal at a time (a `crom_action_server_t`, 1.10).
+pub const CROM_PORT_ACTION_SERVER: i32 = 8;
+/// The server of an action, several goals at once (a `crom_goals_server_t`, 1.10).
+pub const CROM_PORT_GOALS_SERVER: i32 = 9;
 
 /// A port given to a stage or an activity: what it is, and its handle. Fixed: it never grows
 /// (a new kind of port is a new `kind`), so lists of them need no element size (Aud-23).
@@ -191,6 +198,9 @@ enum RawPort {
     SharedWriter(*mut crom_shared_writer_t),
     MailboxReceiver(*mut crom_mailbox_receiver_t),
     MailboxSender(*mut crom_mailbox_sender_t),
+    Server(*mut crate::crom_server_t),
+    ActionServer(*mut crate::crom_action_server_t),
+    GoalsServer(*mut crate::crom_goals_server_t),
 }
 
 // The ports of a stage or an activity, and the transforms of its component.
@@ -216,6 +226,9 @@ impl Ports for RawPorts {
                     RawPort::SharedWriter(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
                     RawPort::MailboxReceiver(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
                     RawPort::MailboxSender(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
+                    RawPort::Server(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
+                    RawPort::ActionServer(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
+                    RawPort::GoalsServer(p) => p.as_mut().map(|h| &mut h.inner as &mut dyn Port),
                 }
             };
             if let Some(port) = port {
@@ -327,6 +340,9 @@ unsafe fn port_list(ports: *const crom_port_t, count: usize) -> Result<Vec<RawPo
                 CROM_PORT_SHARED_WRITER => RawPort::SharedWriter(h.cast()),
                 CROM_PORT_MAILBOX_RECEIVER => RawPort::MailboxReceiver(h.cast()),
                 CROM_PORT_MAILBOX_SENDER => RawPort::MailboxSender(h.cast()),
+                CROM_PORT_SERVER => RawPort::Server(h.cast()),
+                CROM_PORT_ACTION_SERVER => RawPort::ActionServer(h.cast()),
+                CROM_PORT_GOALS_SERVER => RawPort::GoalsServer(h.cast()),
                 other => return Err(argument(&format!("{other} is not a kind of port"))),
             })
         })

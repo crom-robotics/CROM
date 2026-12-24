@@ -2853,7 +2853,7 @@ pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, lo
 
 /// The server of a service.
 pub struct crom_server_t {
-    inner: BytesServer,
+    pub(crate) inner: BytesServer,
 }
 
 /// A client of a service.
@@ -3542,7 +3542,7 @@ pub const CROM_GOAL_ABORTED: i32 = 6;
 
 /// The server of an action, one goal at a time.
 pub struct crom_action_server_t {
-    inner: BytesGoalServer,
+    pub(crate) inner: BytesGoalServer,
 }
 
 /// A client of an action.
@@ -3729,7 +3729,7 @@ pub const CROM_GOAL_CANCELING: i32 = 3;
 
 /// The server of an action that pursues several goals at once.
 pub struct crom_goals_server_t {
-    inner: BytesActionServer,
+    pub(crate) inner: BytesActionServer,
 }
 
 // The name of a goal the caller passes.

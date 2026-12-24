@@ -1570,7 +1570,12 @@ typedef enum crom_port_kind_t
   CROM_PORT_SHARED_READER = 3,    /* crom_shared_reader_t */
   CROM_PORT_SHARED_WRITER = 4,    /* crom_shared_writer_t */
   CROM_PORT_MAILBOX_RECEIVER = 5, /* crom_mailbox_receiver_t */
-  CROM_PORT_MAILBOX_SENDER = 6    /* crom_mailbox_sender_t */
+  CROM_PORT_MAILBOX_SENDER = 6,   /* crom_mailbox_sender_t */
+  /* (1.10, D-161) Servers: an activity whose schedule says CROM_RUN_ON_REQUEST wakes when
+   * one of them is asked. */
+  CROM_PORT_SERVER = 7,           /* crom_server_t */
+  CROM_PORT_ACTION_SERVER = 8,    /* crom_action_server_t */
+  CROM_PORT_GOALS_SERVER = 9      /* crom_goals_server_t */
 } crom_port_kind_t;
 
 typedef struct crom_port_t

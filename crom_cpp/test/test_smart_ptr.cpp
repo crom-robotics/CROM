@@ -275,9 +275,9 @@ static_assert(makers_from_moved<crom::Server<AddTwoInts>>());
 static_assert(makers_from_moved<crom::Client<AddTwoInts>>());
 static_assert(makers_from_moved<crom::ActionServer<Fibonacci>>());
 static_assert(makers_from_moved<crom::ActionClient<Fibonacci>>());
-// But not from nothing: they come from a component.
-static_assert(!HasMakeShared<crom::Tf>::value);
-static_assert(!HasMakeUnique<crom::Out<String>>::value);
+// And from nothing too: declared empty, connected later (D-160).
+static_assert(HasMakeShared<crom::Tf>::value);
+static_assert(HasMakeUnique<crom::Out<String>>::value);
 // A sequence is made from nothing.
 static_assert(HasMakeShared<crom::Sequence>::value && HasMakeUnique<crom::Sequence>::value);
 
