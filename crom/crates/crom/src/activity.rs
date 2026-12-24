@@ -32,6 +32,9 @@ use std::time::Duration;
 thread_local! {
     // The activity this thread runs, 0 for none.
     static CURRENT: Cell<u64> = const { Cell::new(0) };
+    // While it runs an activity of a component that runs several (D-161): that component and
+    // the activity, for an output of the component that no activity named.
+    static AMONG_SEVERAL: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Who a port belongs to: an activity, by its number, and whether it runs now. What
@@ -45,6 +48,10 @@ pub struct Owner {
     thread: AtomicU32,
     // Where the description of the program says it (D-98: what it shares).
     described: Described,
+    // Its component runs several activities in the run in progress (D-161): that component,
+    // and its line in `crom ps`, for an activity of one.
+    several: AtomicBool,
+    of: Option<(String, String)>,
 }
 
 /// Where an activity is in the description of the program (`--crom-describe`).
@@ -65,6 +72,8 @@ impl Owner {
             running: AtomicBool::new(false),
             thread: AtomicU32::new(0),
             described,
+            several: AtomicBool::new(false),
+            of: None,
         })
     }
 
@@ -118,6 +127,11 @@ struct Running(Arc<Owner>);
 impl Running {
     fn enter(owner: &Arc<Owner>) -> Self {
         CURRENT.with(|c| c.set(owner.id));
+        if owner.several.load(Ordering::Acquire) {
+            if let Some(of) = &owner.of {
+                AMONG_SEVERAL.with(|a| *a.borrow_mut() = Some(of.clone()));
+            }
+        }
         owner.thread.store(crom_shm::PiLock::this_thread(), Ordering::Release);
         owner.running.store(true, Ordering::Release);
         Running(owner.clone())
@@ -129,7 +143,29 @@ impl Drop for Running {
         self.0.running.store(false, Ordering::Release);
         self.0.thread.store(0, Ordering::Release);
         CURRENT.with(|c| c.set(0));
+        AMONG_SEVERAL.with(|a| *a.borrow_mut() = None);
     }
+}
+
+// Whether `fqn` is the full name of the node `node` of `namespace`, nothing reserved: on the
+// way of every write of an output that no activity owns.
+fn is_fqn_of(fqn: &str, namespace: &str, node: &str) -> bool {
+    let Some(rest) = fqn.strip_prefix(namespace.trim_end_matches('/')) else { return false };
+    rest.strip_prefix('/') == Some(node)
+}
+
+/// Whether this thread may write an output of `node` that no activity owns: not from an
+/// activity of that component while it runs several (D-161), which must name it.
+pub(crate) fn may_write_unowned(namespace: &str, node: &str, topic: &str) -> Result<(), Error> {
+    AMONG_SEVERAL.with(|among| match &*among.borrow() {
+        Some((component, activity)) if is_fqn_of(component, namespace, node) => Err(Error::Activity {
+            port: topic.to_string(),
+            what: format!(
+                "written by activity '{activity}', and {component} runs several activities: the activity that writes it names it (Activity::owns)"
+            ),
+        }),
+        _ => Ok(()),
+    })
 }
 
 type Steps<'a> = Box<dyn FnMut(&mut Cycle) -> Result<RunReport, Error> + Send + 'a>;
@@ -288,6 +324,26 @@ impl Activity<'static> {
 }
 
 impl Activity<'_> {
+    /// Makes `ports` this activity's own without handing them to its step (D-161): the
+    /// outputs it writes and the inputs it reads that the step reaches otherwise (as members
+    /// of a class). A component that runs several activities refuses a write of an output
+    /// that none of them owns; a real-time one prepares all of its own.
+    pub fn owns<P: Ports>(&mut self, ports: &mut P) -> Result<&mut Self, Error> {
+        let mut failure = None;
+        ports.each(&mut |port| {
+            if let Err(e) = port.adopt(&self.owner) {
+                failure.get_or_insert(e);
+            }
+        });
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        if let Engine::Waiting(cycle, _) = &self.engine {
+            crate::describe::owns(cycle.described(), ports);
+        }
+        Ok(self)
+    }
+
     /// It also runs as soon as `trigger`, a trigger of its component
     /// ([`Component::trigger`]), is raised by another activity or step, in whatever thread
     /// (D-161): between the cycles of its clock, at most as often as its schedule's
@@ -326,11 +382,13 @@ impl Activity<'_> {
 
     // Made of its cycle, waiting for its step.
     fn waiting(name: &str, cycle: Cycle, schedule: Schedule) -> Self {
-        Activity {
-            owner: Owner::new(name, Described::Cycle(cycle.described())),
-            label: cycle.label().to_string(),
-            engine: Engine::Waiting(Box::new(cycle), schedule),
+        let label = cycle.label().to_string();
+        let component = label.split_once(':').map_or(label.as_str(), |(c, _)| c).to_string();
+        let mut owner = Owner::new(name, Described::Cycle(cycle.described()));
+        if let Some(only) = Arc::get_mut(&mut owner) {
+            only.of = Some((component, label));
         }
+        Activity { owner, label: cycle.label().to_string(), engine: Engine::Waiting(Box::new(cycle), schedule) }
     }
 
     /// An activity made of `cycle`, which the caller made for its component with a name
@@ -811,6 +869,14 @@ pub fn run_components<S: Source>(
                 }
             }),
         });
+    }
+    // A component with several activities: an output none of them owns is written by none.
+    for name in &names {
+        let prefix = format!("{name}:");
+        let mine: Vec<&Activity<'_>> = all.iter().filter(|a| a.label.starts_with(&prefix)).collect();
+        for activity in &mine {
+            activity.owner.several.store(mine.len() > 1, Ordering::Release);
+        }
     }
     // Who shares the guarded states of each component: its activities, and the loops with a
     // step of it (D-161).

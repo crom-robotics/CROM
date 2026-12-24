@@ -1028,7 +1028,7 @@ impl RawOut {
     fn may_write(&self) -> Result<(), Error> {
         match &self.owner {
             Some(owner) => owner.check(&self.record.topic),
-            None => Ok(()),
+            None => crate::activity::may_write_unowned(&self.record.namespace, &self.record.node, &self.record.topic),
         }
     }
 

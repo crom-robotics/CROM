@@ -703,3 +703,56 @@ fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
         ]
     );
 }
+
+#[test]
+fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() {
+    // D-161: an output reached from the step (a member of a class) is owned by the activity
+    // that names it; with several activities, one named by none is written by none of them.
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let out = Arc::new(Mutex::new(c.connect_out::<Text>("/cmd").unwrap()));
+    let make = |c: &Component<MemorySource>, owned: bool| {
+        let mut writer = c.activity("writer", every(2)).unwrap();
+        if owned {
+            writer.owns(&mut Shared(out.clone())).unwrap();
+        }
+        let o = out.clone();
+        let writes = Arc::new(AtomicU64::new(0));
+        let w = writes.clone();
+        writer
+            .step((), move |ctx, _| {
+                o.lock().unwrap().set(&Text("go".into()))?;
+                if w.fetch_add(1, Ordering::SeqCst) + 1 >= 5 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+        let mut other = c.activity("other", every(2)).unwrap();
+        other.step((), |_, _| Ok(())).unwrap();
+        (writer, other, writes)
+    };
+    let (writer, other, writes) = make(&c, false);
+    let err = crom::run_components(&[&c], vec![writer, other], vec![]).unwrap_err();
+    assert!(matches!(err, Error::Activity { ref what, .. } if what.contains("/robot:writer")), "{err}");
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    // Named by the one that writes it: written.
+    let (writer, other, writes) = make(&c, true);
+    crom::run_components(&[&c], vec![writer, other], vec![]).unwrap();
+    assert_eq!(writes.load(Ordering::SeqCst), 5);
+    // A component with one activity names nothing: it writes what it reaches.
+    let mut lone = t.component("lone");
+    let lone_out = Arc::new(Mutex::new(lone.connect_out::<Text>("/lone").unwrap()));
+    let mut single = lone.activity("single", every(2)).unwrap();
+    let (o, n) = (lone_out.clone(), Arc::new(AtomicU64::new(0)));
+    single
+        .step((), move |ctx, _| {
+            o.lock().unwrap().set(&Text("alone".into()))?;
+            if n.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    crom::run_components(&[&lone], vec![single], vec![]).unwrap();
+}
