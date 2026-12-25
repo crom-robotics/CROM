@@ -115,7 +115,11 @@ typedef enum crom_status_t
   CROM_ERR_ACTIVITY = 15,
   /* The modes of the system: there are none, there is no such mode, or nobody takes a
    * change (no daemon). */
-  CROM_ERR_MODE = 16
+  CROM_ERR_MODE = 16,
+  /* (1.14, D-171) Answers of a client were overwritten before it took them: it asked more
+   * than its server keeps for it without looking. Said once by crom_client_take(); the
+   * answers left are handed out after it. */
+  CROM_ERR_LOST = 17
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -1078,7 +1082,8 @@ crom_status_t crom_client_ready(crom_client_t * client, bool * ready);
 crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, size_t len, uint64_t * seq);
 
 /* The next answer that arrived, with the number of the request it answers: `*available`
- * tells. `*data` stays valid until the next call on this client. */
+ * tells. `*data` stays valid until the next call on this client. CROM_ERR_LOST once, before
+ * the answers left, when some were overwritten before they were taken (D-171). */
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
 

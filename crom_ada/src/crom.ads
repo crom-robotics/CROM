@@ -61,6 +61,9 @@ package Crom is
    Mode_Error : exception;
    --  No answer in time: nobody serves, or the server did not answer.
    Unanswered_Error : exception;
+   --  Answers of a client overwritten before it took them: it asked more than its server
+   --  keeps for it without looking (D-171).
+   Lost_Error : exception;
    --  A call that would wait, where nothing may wait (inside a step).
    Would_Block_Error : exception;
    --  A transform that is not known (where it must be).

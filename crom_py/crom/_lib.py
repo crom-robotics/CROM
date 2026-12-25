@@ -42,6 +42,7 @@ class Status(enum.IntEnum):
     CLOSED = 14
     ACTIVITY = 15
     MODE = 16
+    LOST = 17
 
 
 class Error(Exception):

@@ -20,7 +20,7 @@
 use crate::picture::Direction;
 use crate::system::monitor::{self, is_gateway, CycleRow, LocalSlot, View, NOBODY};
 use crate::system::GraphKind;
-use crate::system::{REPLY_SUFFIX, REQUEST_SUFFIX};
+use crate::system::{service_part, ServicePart};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -457,10 +457,11 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
             None if !all && is_infrastructure_service(service) => continue,
             None => (LinkKind::Service, service.clone()),
         };
-        let traffic = |suffix: &str| {
+        // The requests of every client, and the replies to each one on its own topic (D-171).
+        let traffic = |part: ServicePart| {
             now.service_slots
                 .iter()
-                .filter(|s| s.topic == format!("{service}{suffix}"))
+                .filter(|s| service_part(&s.topic) == Some((service.as_str(), part)))
                 .map(|s| slot_rate(before, now, service_slots, s))
                 .sum::<f64>()
         };
@@ -473,9 +474,9 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
                     .filter(|s| s.topic == feedback)
                     .map(|s| slot_rate(before, now, topic_slots, s))
                     .sum();
-                (traffic(REQUEST_SUFFIX), news + traffic(REPLY_SUFFIX))
+                (traffic(ServicePart::Requests), news + traffic(ServicePart::Replies))
             }
-            _ => (traffic(REQUEST_SUFFIX), traffic(REPLY_SUFFIX)),
+            _ => (traffic(ServicePart::Requests), traffic(ServicePart::Replies)),
         };
         let what = if kind == LinkKind::Action { "action" } else { "service" };
         for client in who {

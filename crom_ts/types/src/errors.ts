@@ -31,6 +31,8 @@ export const Status = {
   Closed: 14,
   Activity: 15,
   Mode: 16,
+  /** Answers of a client overwritten before it took them (D-171). */
+  Lost: 17,
 } as const;
 
 export type Status = (typeof Status)[keyof typeof Status];

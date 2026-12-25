@@ -257,7 +257,8 @@ fn what_does_not_answer_or_answers_less_is_said_not_taken_for_done() {
         other => panic!("{other:?}"),
     }
     drop(page);
-    // Two servers of parameters: /mute never answers, /liar answers with no results.
+    // Two servers of parameters: /mute looks at what it is asked and never answers, /liar
+    // answers with no results.
     let stop = Arc::new(AtomicBool::new(false));
     let servers: Vec<_> = [("mute", "get_parameters", "GetParameters"), ("liar", "set_parameters", "SetParameters")]
         .into_iter()
@@ -269,8 +270,9 @@ fn what_does_not_answer_or_answers_less_is_said_not_taken_for_done() {
                 let mut server =
                     c.serve_bytes(&format!("/{node}/{name}"), &format!("rcl_interfaces/srv/{kind}"), options).unwrap();
                 while !stop.load(Ordering::SeqCst) {
-                    if node == "liar" {
-                        if let Some((_, ticket)) = server.take().unwrap() {
+                    // Looking is what makes a server there for a client that comes (D-171).
+                    if let Some((_, ticket)) = server.take().unwrap() {
+                        if node == "liar" {
                             // An empty answer: a sequence of no results.
                             server.reply(ticket, &[0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
                         }

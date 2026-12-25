@@ -391,6 +391,20 @@ impl Component<ShareDirs> {
     }
 }
 
+// A client of a service served with another type is refused, as an input of a topic written
+// with another type is: before it asks, so that what it would ask never reaches a server
+// that cannot read it. Its reply topic is its own (D-171), so the store cannot tell.
+fn served_as(domain: &Domain, service: &EndpointRecord) -> Result<(), Error> {
+    let records = crom_core::endpoint::scan(&domain.endpoints_dir()).unwrap_or_default();
+    let other = records.into_iter().filter_map(|(_, r)| r.ok()).any(|r| {
+        r.direction == Direction::ServiceServer && r.topic == service.topic && r.type_hash != service.type_hash && r.alive()
+    });
+    if other {
+        return Err(Error::TypeMismatch { topic: service.topic.clone(), requested: service.ros_type.clone() });
+    }
+    Ok(())
+}
+
 impl<S: Source> Component<S> {
     /// Node name.
     pub fn name(&self) -> &str {
@@ -867,7 +881,8 @@ impl<S: Source> Component<S> {
         Ok(Client::new(self.client_bytes(name, V::TYPE, options)?))
     }
 
-    // The records of the two hidden topics of a service and of the service itself.
+    // The records of the hidden topics of a service (its requests; its replies, whose topic
+    // each client's own reply topic is named under) and of the service itself.
     fn service_records(
         &self,
         direction: Direction,
@@ -880,14 +895,13 @@ impl<S: Source> Component<S> {
             Direction::ServiceServer => (Direction::Subscription, Direction::Publisher),
             _ => (Direction::Publisher, Direction::Subscription),
         };
-        // Room for who asked and which request it is, before the message.
+        // Room for which request it is, before the message.
         let header = crate::service::HEADER;
         let mut request =
             self.unchecked_endpoint(ours, &service.topic, &format!("{service_type}_Request"), options, header)?;
         request.0.topic = format!("{}{}", service.topic, crom_core::endpoint::REQUEST_SUFFIX);
-        let mut reply =
+        let reply =
             self.unchecked_endpoint(theirs, &service.topic, &format!("{service_type}_Response"), options, header)?;
-        reply.0.topic = format!("{}{}", service.topic, crom_core::endpoint::REPLY_SUFFIX);
         Ok((service, request, reply))
     }
 
@@ -928,11 +942,11 @@ impl<S: Source> Component<S> {
         // starts again must not do once more what another one may have done.
         let mut requests = RawIn::open(&self.domain, request)?;
         let _ = requests.take_each(|_, _| Ok(()));
-        // Only then the replies, which is what tells a client that the server is there:
-        // nothing asked once the server can be seen is thrown away.
-        let replies = RawOut::create(&self.domain, reply, shape)?;
+        // Only then the reply topic of each client, which is what tells it that the server
+        // is there: nothing asked once the server can be seen is thrown away (D-171).
         let file = crate::record::Announced::publish(&self.domain.endpoints_dir(), &service)?;
-        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind)))
+        let movable = Movable::new(&self.domain, service, Some(file), kind);
+        Ok(BytesServer::new(&self.domain, requests, (reply, shape), movable))
     }
 
     /// Makes requests to a service whose type is only known by name, as encoded messages.
@@ -940,8 +954,12 @@ impl<S: Source> Component<S> {
         let (service, (request, capacity), (reply, _)) =
             self.service_records(Direction::ServiceClient, name, service_type, &options)?;
         let shape = Shape::new(Class::Requests, capacity, &options, &request.topic)?;
-        let replies = RawIn::open(&self.domain, reply).map_err(|e| crate::service::crowded(&service.topic, e))?;
+        served_as(&self.domain, &service)?;
         let requests = RawOut::create(&self.domain, request, shape)?;
+        // Its own reply topic, named by the writer it asks with (D-171); all its servers
+        // write there is for it, also what one that came first already wrote.
+        let topic = crom_core::endpoint::reply_topic(&service.topic, requests.writer_id());
+        let replies = RawIn::open(&self.domain, EndpointRecord { topic, transient_local: true, ..reply })?;
         let file = crate::record::Announced::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesClient::new(requests, replies, Movable::new(&self.domain, service, Some(file), Some(PortKind::Client))))
     }

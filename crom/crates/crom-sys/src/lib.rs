@@ -100,6 +100,8 @@ pub const CROM_ERR_CLOSED: crom_status_t = 14;
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
 /// The modes of the system: none, no such mode, nobody to take a change (D-105).
 pub const CROM_ERR_MODE: crom_status_t = 16;
+/// Answers of a client were overwritten before it took them (D-171).
+pub const CROM_ERR_LOST: crom_status_t = 17;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
@@ -221,6 +223,7 @@ impl From<Error> for Fail {
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
+            Error::Lost { .. } => CROM_ERR_LOST,
             Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
             Error::Parameter { .. }
             | Error::Cycle { .. }

@@ -161,8 +161,11 @@ fn a_request_is_answered_and_the_answer_reaches_who_asked() {
     assert_eq!(client.take().unwrap(), Some((2, AddResponse { sum: 5 })));
     assert_eq!(client.take().unwrap(), None, "an answer was handed out twice");
 
-    // A client that arrives when the server is already there, and asks at once.
+    // A client that arrives when the server is already there: the server is there for it
+    // once it has looked (it opens the client's reply topic), and it asks at once.
     let mut late = client_side.client::<Add>("/add").unwrap();
+    assert!(!late.server_ready());
+    assert_eq!(server.serve(add).unwrap(), 0);
     assert!(late.server_ready());
     late.call(&AddRequest { a: 20, b: 22 }).unwrap();
     assert_eq!(server.serve(add).unwrap(), 1);
@@ -599,8 +602,9 @@ fn what_is_wrong_is_reported_and_harms_nobody() {
 fn a_service_is_recorded_as_one_and_its_topics_stay_hidden() {
     let t = TestDomain::new();
     let (mut a, mut b) = (t.component("server"), t.component("client"));
-    let _server = a.serve::<Add>("/add").unwrap();
+    let mut server = a.serve::<Add>("/add").unwrap();
     let _client = b.client::<Add>("/add").unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0, "it sees its client");
     let records: Vec<_> = scan(&t.domain().endpoints_dir()).unwrap().into_iter().map(|(_, r)| r.unwrap()).collect();
     let shown: Vec<_> = records.iter().filter(|r| !is_internal(&r.topic)).collect();
     assert_eq!(shown.len(), 2, "{records:?}");
@@ -611,11 +615,13 @@ fn a_service_is_recorded_as_one_and_its_topics_stay_hidden() {
             (direction, "/add", "test_srvs/srv/Add")
         );
     }
-    // The hidden ones: requests and replies, written and read from each side.
+    // The hidden ones: requests and the replies to the client, written and read from each side.
     let hidden: Vec<_> = records.iter().filter(|r| is_internal(&r.topic)).collect();
     assert_eq!(hidden.len(), 4);
-    assert!(hidden.iter().all(|r| r.topic == "/add/_crom_request" || r.topic == "/add/_crom_reply"));
-    assert!(!is_internal("/add") && !is_internal("/add/_crom_request/more") && is_internal("/x/_crom_reply"));
+    let reply = hidden.iter().find(|r| r.topic != "/add/_crom_request").unwrap().topic.clone();
+    assert!(reply.starts_with("/add/_crom_reply/c"), "{reply}");
+    assert!(hidden.iter().all(|r| r.topic == "/add/_crom_request" || r.topic == reply), "{hidden:?}");
+    assert!(!is_internal("/add") && !is_internal("/add/_crom_request/more") && is_internal("/x/_crom_reply/c1"));
 }
 
 // A thread that keeps using what it made until told to stop, as a program does.
@@ -782,45 +788,126 @@ fn a_server_handed_to_the_cycles_moves_when_a_cycle_begins() {
 }
 
 #[test]
-fn a_client_too_many_is_told_who_decides_how_many_and_more_are_served_if_asked() {
+fn a_server_takes_every_client_that_comes_each_on_a_topic_of_its_own() {
+    // No seat of a shared reply topic limits the clients (D-171): a server with room for
+    // eight readers serves twelve, each answered on its own topic.
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("clients"));
     let eight = Options { max_readers: 8, ..Options::default() };
     let mut server = server_side.serve_with::<Add>("/add", eight).unwrap();
-    let mut clients: Vec<_> = (0..8).map(|_| client_side.client::<Add>("/add").unwrap()).collect();
-    // The ninth: refused when it is made, saying why and what to change.
-    let Err(e) = client_side.client::<Add>("/add") else { panic!("a ninth client was let in") };
-    assert!(matches!(e, Error::Unanswered { .. }), "{e:?}");
-    let said = e.to_string();
-    assert!(said.starts_with("/add: ") && said.contains("max_readers") && said.contains("served with"), "{said}");
-    // The eight are served.
-    for c in &mut clients {
-        c.call(&AddRequest { a: 1, b: 2 }).unwrap();
-    }
-    assert_eq!(server.serve(add).unwrap(), 8);
-    for c in &mut clients {
-        assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(3));
-    }
-    drop((clients, server));
-
-    // A server that came after its clients: the one too many is told when it looks.
-    let mut early: Vec<_> = (0..9).map(|_| client_side.client::<Add>("/late").unwrap()).collect();
-    let _late = server_side.serve_with::<Add>("/late", eight).unwrap();
-    let told: Vec<String> = early.iter_mut().filter_map(|c| c.take().err()).map(|e| e.to_string()).collect();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("its server has a place for no more clients"), "{told:?}");
-
-    // Served with the default room: they all get their answers.
-    let roomy = Options::default();
-    let mut server = server_side.serve_with::<Add>("/roomy", roomy).unwrap();
-    let mut many: Vec<_> = (0..12).map(|_| client_side.client::<Add>("/roomy").unwrap()).collect();
-    for (n, c) in many.iter_mut().enumerate() {
+    let mut clients: Vec<_> = (0..12).map(|_| client_side.client::<Add>("/add").unwrap()).collect();
+    assert_eq!(server.serve(add).unwrap(), 0);
+    for (n, c) in clients.iter_mut().enumerate() {
+        assert!(c.server_ready());
         c.call(&AddRequest { a: n as i64, b: 100 }).unwrap();
     }
     assert_eq!(server.serve(add).unwrap(), 12);
-    for (n, c) in many.iter_mut().enumerate() {
+    for (n, c) in clients.iter_mut().enumerate() {
         assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(n as i64 + 100));
+        assert_eq!(c.take().unwrap(), None);
     }
+    assert_eq!(reply_topics(&t, "/add"), 12);
+}
+
+// The reply topics of `service` that have a writer now.
+fn reply_topics(t: &TestDomain, service: &str) -> usize {
+    let prefix = format!("{service}/_crom_reply/");
+    let records: Vec<_> = scan(&t.domain().endpoints_dir()).unwrap().into_iter().filter_map(|(_, r)| r.ok()).collect();
+    records.iter().filter(|r| r.direction == Direction::Publisher && r.topic.starts_with(&prefix)).count()
+}
+
+// Root cause of the churn failure: every reply of a server went through one bounded history
+// shared by all its clients; a client that looked after `history` replies to others had
+// lost its own, silently. Each client has its own reply topic now (D-171).
+#[test]
+fn an_answer_is_not_lost_when_other_clients_are_answered_before_it_is_looked_for() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_with::<Add>("/busy", Options { history: 4, ..Options::default() }).unwrap();
+    let mut slow = client_side.client::<Add>("/busy").unwrap();
+    let mut busy = client_side.client::<Add>("/busy").unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0, "the server sees its clients");
+    assert!(slow.server_ready() && busy.server_ready());
+    let asked = slow.call(&AddRequest { a: 40, b: 2 }).unwrap();
+    assert_eq!(server.serve(add).unwrap(), 1, "the server saw the request");
+    // Before the slow client looks, the server answers another client a few times.
+    for n in 0..16 {
+        busy.call(&AddRequest { a: n, b: 0 }).unwrap();
+        assert_eq!(server.serve(add).unwrap(), 1);
+        assert_eq!(busy.take().unwrap(), Some((n as u64 + 1, AddResponse { sum: n })));
+    }
+    assert_eq!(slow.take().unwrap(), Some((asked, AddResponse { sum: 42 })), "the answer was overwritten");
+    assert_eq!(slow.take().unwrap(), None);
+}
+
+#[test]
+fn a_client_that_asks_more_than_its_server_keeps_without_looking_is_told_what_it_lost() {
+    // Its own answers overwritten: `Lost` once, with how many, never a silent timeout; the
+    // ones kept come after it, in order.
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_with::<Add>("/add", Options { history: 4, ..Options::default() }).unwrap();
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0);
+    for n in 1..=10 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+    }
+    assert_eq!(server.serve(add).unwrap(), 10);
+    let lost = client.take().unwrap_err();
+    let said = lost.to_string();
+    assert!(matches!(lost, Error::Lost { count, .. } if count > 0), "{lost:?}");
+    let Error::Lost { count, .. } = lost else { unreachable!() };
+    assert!(said.starts_with("/add: ") && said.contains("history"), "{said}");
+    let mut kept = Vec::new();
+    while let Some((number, answer)) = client.take().unwrap() {
+        assert_eq!(answer.sum, number as i64);
+        kept.push(number);
+    }
+    // Every answer is either lost and counted, or handed out; the last ones are kept.
+    assert_eq!(kept.len() as u64 + count, 10, "{kept:?}");
+    assert_eq!(kept.last(), Some(&10));
+    assert!(kept.windows(2).all(|w| w[1] == w[0] + 1), "{kept:?}");
+    // Keeping up, nothing more is lost; and the one-call forms do not stumble on old losses.
+    for n in 11..=20 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+    }
+    assert_eq!(server.serve(add).unwrap(), 10);
+    let started = Instant::now();
+    let asker = std::thread::spawn(move || {
+        let answer = client.ask(&AddRequest { a: 1, b: 1 });
+        (client, answer)
+    });
+    while !asker.is_finished() {
+        server.serve(add).unwrap();
+        assert!(started.elapsed() < LONG, "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (mut client, answer) = asker.join().unwrap();
+    assert_eq!(answer.unwrap(), AddResponse { sum: 2 });
+    assert_eq!(client.take().unwrap(), None);
+}
+
+#[test]
+fn a_reply_topic_lives_as_long_as_its_client() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut first = client_side.client::<Add>("/add").unwrap();
+    let second = client_side.client::<Add>("/add").unwrap();
+    assert_eq!(reply_topics(&t, "/add"), 0, "the server did not look yet");
+    // A server asleep in wait opens the topic of a client that comes.
+    assert!(!server.wait(Duration::from_millis(50)).unwrap());
+    assert_eq!(reply_topics(&t, "/add"), 2);
+    first.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    drop(second);
+    assert_eq!(server.serve(add).unwrap(), 1);
+    assert_eq!(reply_topics(&t, "/add"), 1, "the topic of a client gone goes with it");
+    assert_eq!(first.take().unwrap(), Some((1, AddResponse { sum: 2 })));
+    drop(first);
+    assert_eq!(server.serve(add).unwrap(), 0);
+    assert_eq!(reply_topics(&t, "/add"), 0);
+    drop(server);
+    assert_eq!(t.data_files(), 0);
 }
 
 // A client in a thread of its own that asks `n` times, `gap` apart, and says how long each

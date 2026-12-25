@@ -47,13 +47,52 @@ pub enum Direction {
 
 /// End of the name of the hidden topic the requests of a service travel on.
 pub const REQUEST_SUFFIX: &str = "/_crom_request";
-/// End of the name of the hidden topic the replies of a service travel on.
-pub const REPLY_SUFFIX: &str = "/_crom_reply";
+/// What follows the name of a service in the hidden topics of its replies: each client is
+/// answered on a topic of its own, `<service>/_crom_reply/<client>` (D-171).
+pub const REPLY_PART: &str = "/_crom_reply/";
+
+/// The writer a slot belongs to: the slots a writer moves to when it grows are `<id>_<n>`.
+pub fn lineage(writer: &str) -> &str {
+    writer.split_once('_').map_or(writer, |(id, _)| id)
+}
+
+/// The process that owns the writer `writer` (`<pid>-<n>`, the gateway's `gw-<pid>-<n>`), if
+/// its id says it.
+pub fn writer_pid(writer: &str) -> Option<u32> {
+    let id = lineage(writer);
+    let id = id.strip_prefix(GATEWAY_WRITER).and_then(|rest| rest.strip_prefix('-')).unwrap_or(id);
+    id.split_once('-')?.0.parse().ok()
+}
+
+/// The hidden topic on which the client whose request writer is `writer` is answered: named
+/// by the writer it asks with, the same while that writer grows (D-171).
+pub fn reply_topic(service: &str, writer: &str) -> String {
+    format!("{service}{REPLY_PART}c{}", lineage(writer).replace('-', "_"))
+}
+
+/// Which hidden part of a service a topic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServicePart {
+    /// The requests of every client.
+    Requests,
+    /// The replies to one client.
+    Replies,
+}
+
+/// The service `topic` is a hidden part of, and which part; `None` for any other topic.
+pub fn service_part(topic: &str) -> Option<(&str, ServicePart)> {
+    if let Some(service) = topic.strip_suffix(REQUEST_SUFFIX) {
+        return Some((service, ServicePart::Requests));
+    }
+    let at = topic.rfind(REPLY_PART)?;
+    let client = &topic[at + REPLY_PART.len()..];
+    (!client.is_empty() && !client.contains('/')).then(|| (&topic[..at], ServicePart::Replies))
+}
 
 /// Whether `topic` is one of the hidden topics a service is made of: they are not
 /// shown as topics, nor announced outside.
 pub fn is_internal(topic: &str) -> bool {
-    topic.ends_with(REQUEST_SUFFIX) || topic.ends_with(REPLY_SUFFIX)
+    service_part(topic).is_some()
 }
 
 /// One endpoint of a component.
@@ -108,8 +147,8 @@ pub struct EndpointRecord {
 }
 
 /// How the writer ids of what `cromd` brings from outside into a topic start:
-/// `gw-<pid>-<n>`, a new one for every slot it makes (one larger, or after a restart), so
-/// that readers tell it from the one before, as they do any writer.
+/// `gw-<pid>-<n>`, a new one after a restart; a slot it makes larger is `gw-<pid>-<n>_<k>`,
+/// the same writer to its readers, as for any writer that grows.
 pub const GATEWAY_WRITER: &str = "gw";
 
 /// Whether `writer` is what `cromd` brings from outside.
@@ -368,6 +407,24 @@ pub fn scan(dir: &Path) -> io::Result<Vec<(PathBuf, Result<EndpointRecord, Recor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_client_has_a_reply_topic_of_its_own_named_by_its_writer() {
+        assert_eq!(reply_topic("/add", "1234-5"), "/add/_crom_reply/c1234_5");
+        // A writer that grew keeps its name; the gateway's writers are clients too.
+        assert_eq!(reply_topic("/add", "1234-5_3"), "/add/_crom_reply/c1234_5");
+        assert_eq!(reply_topic("/a/b", "gw-7-2_1"), "/a/b/_crom_reply/cgw_7_2");
+        assert_eq!(lineage("9-1_4"), "9-1");
+        assert_eq!((writer_pid("9-1_4"), writer_pid("gw-77-3"), writer_pid("x"), writer_pid("a-1")), (Some(9), Some(77), None, None));
+        assert_eq!(service_part("/add/_crom_request"), Some(("/add", ServicePart::Requests)));
+        assert_eq!(service_part("/add/_crom_reply/c1_2"), Some(("/add", ServicePart::Replies)));
+        assert_eq!(service_part("/f/_action/get_result/_crom_reply/c1"), Some(("/f/_action/get_result", ServicePart::Replies)));
+        for not in ["/add", "/add/_crom_reply", "/add/_crom_reply/", "/add/_crom_reply/c1/x", "/add/_crom_request/x"] {
+            assert_eq!(service_part(not), None, "{not}");
+            assert!(!is_internal(not), "{not}");
+        }
+        assert!(is_internal("/add/_crom_request") && is_internal("/add/_crom_reply/c1_2"));
+    }
 
     const HASH: &str = "RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b";
 

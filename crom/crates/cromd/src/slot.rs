@@ -53,6 +53,9 @@ pub(crate) struct GatewaySlot {
     shape: Shape,
     // The most its history may take, in bytes: a topic of large messages keeps fewer.
     history_bytes: u64,
+    // Who it is among the writers of its topic; the slots it moves to keep it (`<id>_<n>`).
+    id: String,
+    grown: u32,
     writer: Writer,
     history: Option<HistoryWriter>,
 }
@@ -80,16 +83,25 @@ impl GatewaySlot {
         let shape = Shape::new(class, capacity, &options, topic)
             .map_err(|_| crom_shm::Error::InvalidConfig("the shape of a gateway slot"))?;
         let shape = bounded(shape, history_bytes);
-        let (writer, history) = open(base, topic, type_hash, &shape)?;
+        let id = writer_name();
+        let (writer, history) = open(base, topic, &id, type_hash, &shape)?;
         Ok(GatewaySlot {
             base: base.to_path_buf(),
             topic: topic.to_string(),
             type_hash: *type_hash,
             shape,
             history_bytes,
+            id,
+            grown: 0,
             writer,
             history,
         })
+    }
+
+    /// Who it is among the writers of its topic, whatever slot it moved to: what names the
+    /// reply topic of the gateway as a client of a service (D-171).
+    pub(crate) fn writer_id(&self) -> &str {
+        &self.id
     }
 
     /// Publishes what `fill` writes into a buffer of `len` bytes, if it says it did.
@@ -136,7 +148,10 @@ impl GatewaySlot {
     // A new writer of the topic, of the shape `shape`, numbering after this one.
     fn reshape(&mut self, shape: Shape) -> Result<(), crom_shm::Error> {
         let shape = bounded(shape, self.history_bytes);
-        let (mut writer, history) = open(&self.base, &self.topic, &self.type_hash, &shape)?;
+        // The same writer to its readers, as a component's writer that grows is.
+        let slot = format!("{}_{}", self.id, self.grown + 1);
+        let (mut writer, history) = open(&self.base, &self.topic, &slot, &self.type_hash, &shape)?;
+        self.grown += 1;
         writer.continue_from(self.writer.seq());
         // The old one closes as it is dropped: its readers see it go.
         self.writer = writer;
@@ -161,6 +176,7 @@ fn bounded(shape: Shape, bytes: u64) -> Shape {
 fn open(
     base: &Path,
     topic: &str,
+    id: &str,
     type_hash: &[u8; 32],
     shape: &Shape,
 ) -> Result<(Writer, Option<HistoryWriter>), crom_shm::Error> {
@@ -172,7 +188,7 @@ fn open(
             }
         }
     }
-    let slot = crom_shm::slot_name(topic, &writer_name())?;
+    let slot = crom_shm::slot_name(topic, id)?;
     let (writer, history) = shape.create(base, &slot, type_hash)?;
     writer.announce();
     Ok((writer, history))
@@ -205,6 +221,9 @@ mod tests {
         assert_eq!(now.len(), 1);
         assert_ne!(now, first);
         assert!(now.iter().all(|w| crom_core::endpoint::is_gateway(w)));
+        // Still the same writer to whoever reads it.
+        assert_eq!(crom_core::endpoint::lineage(&now[0]), crom_core::endpoint::lineage(&first[0]));
+        assert_eq!(crom_core::endpoint::lineage(&now[0]), slot.writer_id());
         let mut reader = Reader::connect(&base, &crom_shm::slot_name("/t", &now[0]).unwrap(), &HASH).unwrap();
         let sample = reader.get().unwrap();
         assert_eq!((sample.seq(), sample.bytes()), (2, &big[..]));

@@ -117,6 +117,16 @@ fn add(request: &AddRequest) -> AddResponse {
     AddResponse { sum: request.a + request.b }
 }
 
+// The writers of the reply topics of `service`, one for each client (D-171), and of its
+// requests: by the slots in shared memory, whoever wrote them (the gateway has no records).
+fn service_slots(dir: &std::path::Path, service: &str) -> (usize, usize) {
+    let replies = crom_shm::topic_key(&format!("{service}/_crom_reply/")).unwrap();
+    let requests = crom_shm::topic_key(&format!("{service}/_crom_request")).unwrap();
+    let slots = crom_shm::slots(dir).unwrap();
+    let count = |wanted: &dyn Fn(&str) -> bool| slots.iter().filter(|(k, _)| wanted(k)).map(|(_, w)| w.len()).sum();
+    (count(&|k: &str| k.starts_with(&replies)), count(&|k: &str| k == requests))
+}
+
 fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -694,7 +704,7 @@ fn a_service_served_outside_is_asked_by_local_clients() {
     sequences.sort_unstable();
     sequences.dedup();
     assert_eq!(sequences.len(), all);
-    assert!(crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().is_empty(), "the gateway left its slot");
+    assert_eq!(service_slots(&f.dir, "/add").0, 0, "the gateway left a reply topic");
 }
 
 #[test]
@@ -801,7 +811,7 @@ fn stopping_the_gateway_takes_its_bridges_with_it() {
     f.gateway = None;
     // No slot of the gateway is left, the client sees nobody, and the local service still works.
     assert!(crom_shm::writers(&f.dir, "/add/_crom_request").unwrap().is_empty());
-    assert!(crom_shm::writers(&f.dir, "/far/_crom_reply").unwrap().is_empty());
+    assert_eq!(service_slots(&f.dir, "/far").0, 0);
     assert!(!client.server_ready());
     let mut local = asking_component.client::<Add>("/add").unwrap();
     assert_eq!(call_wait(&mut local, 5, 6), Some(AddResponse { sum: 11 }));
@@ -836,14 +846,23 @@ fn a_service_asked_outside_stays_a_moment_after_its_last_client() {
         eventually("the server to be seen", || client.server_ready().then_some(()));
         assert_eq!(call_wait(&mut client, n, 1), Some(AddResponse { sum: n + 1 }), "client {n}");
     }
-    // The last one gone, the bridge is still there for a moment: a client that comes now
-    // finds the service at once.
+    // The last one gone, its reply topic goes with it, and the bridge is still there for a
+    // moment: a client that comes now finds the service at once.
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().len(), 1, "it stays a moment");
+    assert_eq!(service_slots(&f.dir, "/add").0, 0, "the reply topic of a client gone");
+    {
+        let mut component = f.component("late");
+        let mut client = component.client::<Add>("/add").unwrap();
+        let started = Instant::now();
+        eventually("the server to be seen", || client.server_ready().then_some(()));
+        assert!(started.elapsed() < Duration::from_secs(1), "it stays a moment: {:?}", started.elapsed());
+        assert_eq!(call_wait(&mut client, 7, 1), Some(AddResponse { sum: 8 }), "while it stays");
+    }
     // Then it goes.
-    eventually("the bridge to go", || crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().is_empty().then_some(()));
+    f.wait_stats("the bridge to go", |s| s.services_called == 0);
+    assert_eq!(service_slots(&f.dir, "/add"), (0, 0));
     stop.store(true, Ordering::SeqCst);
-    assert_eq!(server.join().unwrap(), 100);
+    assert_eq!(server.join().unwrap(), 101);
     drop((token, queryable));
 }
 
@@ -863,7 +882,7 @@ fn what_a_client_asked_as_the_bridge_went_is_answered_and_what_nobody_served_is_
             .unwrap();
     }
     // Its last client gone, the bridge goes after a while.
-    eventually("the bridge to go", || crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().is_empty().then_some(()));
+    f.wait_stats("the bridge to go", |s| s.services_called == 0);
     // A client that asks right then (it saw the service a moment ago): the bridge made
     // again reads what it asked.
     let mut component = f.component("second");

@@ -39,7 +39,8 @@ enum class Status : int
   Transform = 13,    ///< A transform between two frames is not known, or not at that instant.
   Closed = 14,       ///< The system is sealed and this is not in the seal (`crom seal`).
   Activity = 15,     ///< A port used outside the activity it belongs to.
-  Mode = 16          ///< The modes of the system: none, no such mode, nobody to take a change.
+  Mode = 16,         ///< The modes of the system: none, no such mode, nobody to take a change.
+  Lost = 17          ///< Answers of a client overwritten before it took them (D-171).
 };
 
 /// Every failure of the CROM API.

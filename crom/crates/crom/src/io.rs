@@ -146,6 +146,8 @@ struct Source {
     // whether the latest value or the history brought it).
     good: u64,
     refused: u64,
+    // Its slot is gone and it stays only for what it still holds: counted once as a change.
+    left: bool,
 }
 
 // One message of a drain: where it comes from and where its bytes are.
@@ -172,6 +174,8 @@ struct Sources {
     seen: Option<u32>,
     list: Vec<Source>,
     next_key: u64,
+    // Counts the changes of `list`: a writer that came or went (D-171: a server follows its clients).
+    changes: u64,
     // Writer whose sample was handed out last (it stays pinned).
     current: Option<usize>,
     // (publication time, index) of the sources with something new; reused between calls.
@@ -221,6 +225,7 @@ impl Sources {
             seen: None,
             list: Vec::new(),
             next_key: 0,
+            changes: 0,
             current: None,
             fresh: Vec::new(),
             next_attempt: Instant::now(),
@@ -309,7 +314,8 @@ impl Sources {
                             (self.next_key - 1, 0, 0, 0)
                         }
                     };
-                    self.list.push(Source { writer: writer.clone(), key, reader, history, taken, good, refused });
+                    self.list.push(Source { writer: writer.clone(), key, reader, history, taken, good, refused, left: false });
+                    self.changes += 1;
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
                 // (D-113), whose link is all that is left: removed, as any leftover.
@@ -329,13 +335,18 @@ impl Sources {
         // Slots that are gone are forgotten, unless they still hold what the caller has or has not read yet.
         let mut index = 0;
         while index < self.list.len() {
-            let source = &self.list[index];
-            let keep = present.contains(&source.writer) || source.reader.updated() || self.current == Some(index);
-            if keep {
+            let source = &mut self.list[index];
+            let there = present.contains(&source.writer);
+            if there || source.reader.updated() || self.current == Some(index) {
+                if !there && !source.left {
+                    source.left = true;
+                    self.changes += 1;
+                }
                 index += 1;
                 continue;
             }
             self.list.remove(index);
+            self.changes += 1;
             self.current = match self.current {
                 Some(c) if c > index => Some(c - 1),
                 other => other,
@@ -541,11 +552,13 @@ impl Sources {
         Ok(self.sample(index))
     }
 
-    /// Blocks until a newer sample is available, for at most `timeout`.
-    fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+    /// Blocks until a newer sample is available, for at most `timeout`; with `writers`, also
+    /// until a writer comes or goes.
+    fn wait(&mut self, timeout: Duration, writers: bool) -> Result<bool, Error> {
         let deadline = Instant::now() + timeout;
+        let changes = self.changes;
         loop {
-            if self.updated()? {
+            if self.updated()? || (writers && self.changes != changes) {
                 return Ok(true);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -754,7 +767,7 @@ impl RawIn {
         self.sealed_against(&topic)?;
         let mut candidate = self.candidate(&topic)?;
         if let Some(timeout) = wait_for_data {
-            if !candidate.wait(timeout)? {
+            if !candidate.wait(timeout, false)? {
                 // Nothing arrived in time: the candidate is dropped, the old topic stays.
                 return Ok(false);
             }
@@ -907,7 +920,26 @@ impl RawIn {
 
     /// Blocks until a newer sample is available, for at most `timeout`.
     pub(crate) fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
-        self.sources.wait(timeout)
+        self.sources.wait(timeout, false)
+    }
+
+    /// Blocks until a newer sample is available or a writer comes or goes, for at most
+    /// `timeout`: a server sleeps so and still opens the reply topic of a client that comes.
+    pub(crate) fn wait_or_writers(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.sources.wait(timeout, true)
+    }
+
+    /// A number that changes whenever a writer of the topic comes or goes.
+    pub(crate) fn writer_changes(&mut self) -> Result<u64, Error> {
+        self.sources.refresh()?;
+        Ok(self.sources.changes)
+    }
+
+    /// The writers of the topic that are not known to be gone, as (the number
+    /// [`SampleInfo::writer`] gives each, the id of its slot); a writer that grew may show
+    /// twice for a moment, with one number.
+    pub(crate) fn writer_ids(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.sources.list.iter().filter(|s| !s.left && !s.reader.writer_known_gone()).map(|s| (s.key, s.writer.as_str()))
     }
 
     /// The newest sample, borrowed from shared memory. It stays pinned (and so
@@ -972,7 +1004,7 @@ fn writer_id() -> String {
 
 // The writer a slot belongs to: the slots it moves to when it reshapes are `<id>_<n>`.
 fn lineage(writer: &str) -> &str {
-    writer.split_once('_').map_or(writer, |(id, _)| id)
+    crom_core::endpoint::lineage(writer)
 }
 
 /// Byte-level writer: owns one slot of its topic.
@@ -1163,6 +1195,11 @@ impl RawOut {
 
     pub(crate) fn topic(&self) -> &str {
         &self.record.topic
+    }
+
+    /// The id of its slot: who it is among the writers of its topic.
+    pub(crate) fn writer_id(&self) -> &str {
+        &self.record.slot
     }
 
     // What the faults declared do to the next message (D-106): one load while there are none.
