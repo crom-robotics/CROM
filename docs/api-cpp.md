@@ -286,6 +286,15 @@ if (const auto * scan = laser.get()) {
 }
 ```
 
+**A value is accepted whole, or not at all** (D-166). The value, its `info()`, its expiry and
+the topic it came from always belong to one sample, decided by the core: the binding keeps
+only its decoded copy. A sample that cannot be decoded, or whose check or header does not
+match, is refused: the input keeps what it had, with its own expiry (an expired command never
+comes back because a newer message was malformed), and `refused()` counts it. A value stamped
+ahead of the clock of the domain is kept but never fresh (`invalid_times()`): a cycle that asks
+for freshness is held by it. A remap, also one made from outside (`crom remap`), drops the old
+value at the next read.
+
 `view()` is for big messages, like images and point clouds: `get()` decodes the message into
 a value of its own (the data is copied), `view()` reads it where it is. A type with no strings
 and no byte buffers has itself as its view. Inside a step the view is the picture of when the
@@ -330,7 +339,10 @@ const auto report = component.run(
   began is what `get()` gives during the whole step, whatever is published meanwhile.
   (`drain` still looks at the topic.)
 - **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
-  or the step does not run in that cycle: the cycle is *held* and counted.
+  or the step does not run in that cycle: the cycle is *held* and counted. A value stamped
+  ahead of the clock holds it too. Durations (`set_max_age`, `valid_for`, periods, deadlines)
+  go through the one conversion of the core: a negative one throws `Status::Argument`
+  saying what it was for, never "no limit".
 - **A fixed schedule.** `Schedule::hz(f)` or `Schedule::every(period)` (`crom::hz(f)` and
   `crom::every(period)` say the same, shortly). The first cycle
   starts at once and the next ones at fixed instants, without drift. Cycles that a long
@@ -376,7 +388,8 @@ const auto report = component.run(
   `.cpu(n)` ties the cycles to one processor (also without real time), and `report.realtime` is the priority they
   ran with. The system has to allow it (`ulimit -r`, `ulimit -l unlimited`); with
   `Required`, `run()` throws an error that says what is missing. A real-time step must not
-  block or run without end.
+  block or run without end. With `Required`, an input refuses a writer that gives it no help
+  (one not fixed: [memory](memory.md#fixed-for-real-time)).
 
 - **Traces.** Every step is traced without asking. `auto plan = cycle.span("plan");` marks
   a stretch inside the step, until the value is destroyed. `crom trace` shows both. A

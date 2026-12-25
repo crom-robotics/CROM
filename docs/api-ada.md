@@ -238,6 +238,14 @@ if Fresh then
 end if;
 ```
 
+**A value is accepted whole, or not at all** (D-166). The value, its `Info`, its expiry and the
+topic it came from always belong to one sample, decided by the core: the binding keeps only
+its decoded copy. A sample that cannot be decoded, or whose check or header does not match,
+is refused: the input keeps what it had, with its own expiry, and `Crom.Refused` counts it. A
+value stamped ahead of the clock of the domain is kept but never fresh (`Crom.Invalid_Times`):
+a cycle that asks for freshness is held by it. Durations (`Max_Age`, `Valid_For`, periods,
+deadlines) go through the one conversion of the core: a negative one is `Crom.Argument_Error`.
+
 The value handed out is a copy that belongs to the caller.
 
 ## Outputs
@@ -331,7 +339,8 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   `Cpu` ties the cycles to one processor, and `Report.Realtime_Priority` is the priority
   they ran with (zero under ordinary scheduling). The system has to allow it (`ulimit -r`,
   `ulimit -l unlimited`); with `Required`, `Run` raises `Crom.IO_Error` saying what is
-  missing. A real-time step must not block or run without end.
+  missing. A real-time step must not block or run without end. With `Required`, an input
+  refuses a writer that gives it no help (one not fixed: [memory](memory.md#fixed-for-real-time)).
 
 - **Traces.** Every step is traced without asking. A `Crom.Span` marks a stretch inside
   the step, from `Crom.Start (Planning, Cycle, "plan")` to `Crom.Finish (Planning)` or to
@@ -576,7 +585,8 @@ one; one `Shared_Writer`, whose `Publish` never waits; up to 16
 `Shared_Reader`, whose `Get` gives one value for the whole step) and `Mailbox` (`Create` with
 how many messages, and of how many bytes when the type has no largest message; any `Mailbox_Sender`, whose `Send` is `False` when it is
 full; one `Mailbox_Receiver`, drained with `Drain_Mailbox`). A message that does not fit is
-`Crom.Too_Large_Error`.
+`Crom.Too_Large_Error`. All the buffers of a `Shared`, or all the cells of a `Mailbox`, take 1 GiB at
+most: more, or memory the system refuses, is `Crom.Argument_Error` saying why.
 
 The same of any Ada type, never encoded, in `Crom.Values` (D-145): the values stay in the
 program as they are and the core only says which one is the latest, which ones are being

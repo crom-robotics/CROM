@@ -173,6 +173,15 @@ none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 
 A value returned by `get()` is yours: it does not change when the next one arrives.
 
+**A value is accepted whole, or not at all** (D-166). The value, its `info`, its expiry and
+the topic it came from always belong to one sample, decided by the core: the binding keeps
+only its decoded copy. A sample that cannot be decoded, or whose check or header does not
+match, is refused: the input keeps what it had, with its own expiry (an expired command never
+comes back because a newer message was malformed), and `refused` counts it. A value stamped
+ahead of the clock of the domain is kept but never fresh (`invalid_times`): a cycle that asks
+for freshness is held by it. A remap, also one made from outside (`crom remap`), drops the old
+value at the next read.
+
 `view()` is for big messages, like images and point clouds. Their byte fields are
 `crom.BytesView`s: they read like bytes (`len`, indexing, `==`, `bytes(...)`) and lend their
 memory, read only, to whoever asks (`numpy.frombuffer(image.data, numpy.uint8)`,
@@ -231,7 +240,11 @@ report = component.run(step, hz=20.0, inputs=[scan])
   what `get()` gives during the whole step, whatever is published meanwhile. (`drain` still
   looks at the topic.)
 - **Freshness as a contract.** An input with `max_age` (seconds) must have a value that
-  recent, or the step does not run in that cycle: the cycle is *held* and counted.
+  recent, or the step does not run in that cycle: the cycle is *held* and counted. A value
+  stamped ahead of the clock holds it too. Every duration in seconds (`max_age`,
+  `valid_for`, `period`, `deadline`...) goes through the one conversion of the core: a
+  negative one, NaN, infinity, or a positive one that would round to zero nanoseconds
+  (`1e-10`) raises `crom.Error` with `Status.ARGUMENT`, saying what it was for.
 - **A fixed schedule.** `hz=` or `period=` (seconds). The first cycle starts at once and
   the next ones at fixed instants, without drift. Cycles that a long step ran over are
   skipped, not replayed.
