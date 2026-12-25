@@ -9039,7 +9039,7 @@ starts the worker again. `activity::run` raises `Stop` through a drop guard, so 
 activity that panics ends the run and does not hang the process.
 
 **Rules.**
-- No `std::thread::spawn`, `std::thread::Builder` or `spawn_scoped` outside `worker.rs` (guarded by `tools/one_way.sh`, which leaves out only `#[cfg(test)]` modules). The scoped threads of a run of activities and of a run through turns, which borrow what they run and are joined, not stopped, are made by `Worker::scoped`: named, and with the scheduling of whoever made them (a cycle sets what its contract declares, D-167).
+- No `std::thread::spawn`, `std::thread::Builder` or `spawn_scoped` outside `worker.rs` (guarded by `tools/one_way.sh`, which leaves out only `#[cfg(test)]` modules). The scoped threads of a run of activities and of a run through turns, which borrow what they run and are joined, not stopped, are made by `Worker::scoped`: named, out of the real-time scheduling or pinned processor of whoever made them, and on the processors the process was given (systemd's `CPUAffinity=`, `taskset`; remembered by the first component, `rt::remember_process_affinity`), never on every processor of the machine; a cycle then sets what its contract declares (D-167).
 - No wait that cannot be stopped: a wait takes a `Stop` or a deadline.
 - The death of a thread is always seen and reported by somebody.
 - Components have no background threads of the core (D-31); `Worker` is for the daemon,

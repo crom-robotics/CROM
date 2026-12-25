@@ -96,13 +96,27 @@ impl Drop for Pinned {
     }
 }
 
+// The processors the process may run on, as it started: what ordinary() gives back.
+static PROCESS_AFFINITY: std::sync::OnceLock<libc::cpu_set_t> = std::sync::OnceLock::new();
+
+/// Remembers the processors the process was given, before any cycle pins a thread: the first
+/// component of the process calls it. Later calls change nothing.
+pub fn remember_process_affinity() {
+    if let Ok(set) = crate::sys::affinity() {
+        let _ = PROCESS_AFFINITY.set(set);
+    }
+}
+
 /// Puts the calling thread under ordinary scheduling, on every processor it is allowed:
 /// for a thread of CROM's own, which must not keep the real time or the processor of the
 /// thread that made it. Ordinary scheduling is left as it is (nice, batch, idle).
 pub fn ordinary() -> io::Result<()> {
-    let all: Vec<usize> = (0..libc::CPU_SETSIZE as usize).collect();
-    // The system keeps only the processors that exist and are allowed (cgroups).
-    crate::sys::set_affinity(&crate::sys::cpu_set(&all)).map_err(|e| with("cannot free this thread", e))?;
+    // The processors the process was given (systemd's CPUAffinity=, taskset), not all of them.
+    let given = match PROCESS_AFFINITY.get() {
+        Some(set) => *set,
+        None => crate::sys::cpu_set(&(0..libc::CPU_SETSIZE as usize).collect::<Vec<_>>()),
+    };
+    crate::sys::set_affinity(&given).map_err(|e| with("cannot free this thread", e))?;
     let (policy, _) = crate::sys::scheduler().map_err(|e| with("cannot read the scheduling of this thread", e))?;
     if policy == libc::SCHED_FIFO || policy == libc::SCHED_RR {
         let param = libc::sched_param { sched_priority: 0 };

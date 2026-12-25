@@ -128,7 +128,12 @@ impl Worker {
         name: &str,
         body: impl FnOnce() -> T + Send + 'scope,
     ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
-        std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, body)
+        // Out of the real-time scheduling or pinned processor of whoever makes it: a cycle
+        // asks for its own (D-167); the process's processors are kept.
+        std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, move || {
+            let _ = crate::rt::ordinary();
+            body()
+        })
     }
 
     /// Its name.
