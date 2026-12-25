@@ -54,7 +54,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 |---|---|
 | `get()` | the latest value, or `undefined` if nothing was ever written (or it expired) |
 | `take()` | the newest value if it was not taken yet |
-| `drain()` | the new value of every writer, oldest first, as `[message, info]` pairs: none lost when several publish between two reads |
+| `drain()` | the new value of every writer, as `[message, info]` pairs (each writer in its order, writers merged by when they wrote; none that expired, none that cannot be decoded): none lost when several publish between two reads, and a loss of the writer's history is said in `info.lost` |
 | `updated()` | whether a value newer than the last one read is there |
 | `getFresh(maxAge)` | the value only if it is at most that many seconds old |
 | `age()` | how many seconds old the last value read is, by the clock of the domain |
@@ -64,6 +64,16 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `refused()`, `invalidTimes()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `maxAge` is the contract the core keeps |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `lost` of the info of the next message of that writer |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
+
+**A value is accepted whole, or not at all** (D-166). The value, its `info()`, its expiry and
+the topic it came from always belong to one sample, decided by the core: the binding keeps
+only its decoded copy. A sample that cannot be decoded, or whose check or header does not
+match, is refused: the input keeps what it had, with its own expiry, and `refused()` counts
+it. A value stamped ahead of the clock of the domain is kept but never fresh
+(`invalidTimes()`): a cycle that asks for freshness is held by it. Durations in seconds
+(`maxAge`, `validFor`, periods, deadlines) go through the one conversion of the core: a
+negative one, `NaN`, `Infinity`, or a positive one that would round to zero nanoseconds is an
+error saying what it was for.
 
 An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`,
 `capacity`: how large a message fits now (an elastic topic grows when one does not; a fixed

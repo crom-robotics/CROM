@@ -184,12 +184,26 @@ writes it.
 | `drain(f)` | call `f` with the new value of every writer (each in its order, writers merged by when they wrote); one that cannot be decoded is refused (D-166) |
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` (as of at most 0.1 s ago) | whether the topic has live writers, and how many |
-| `refused()` | with integrity on, how many messages it refused because their check did not match |
+| `refused()` | how many messages it refused: a check that did not match (integrity on), a damaged header, or bytes that could not be decoded (D-166) |
+| `invalid_times()` | how many values it took stamped ahead of the clock of the domain: kept, never fresh (D-166) |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
 the difference.
+
+**A value is accepted whole, or not at all** (D-166). What an input holds (the value, its
+`SampleInfo`, its expiry and the topic it came from) always belongs to one sample. A sample
+that cannot be decoded, or whose check or header does not match, is refused: the input keeps
+what it had, with *its* expiry, so an expired command never comes back because a newer
+message was malformed; the refusal is counted (`refused()`) and said at most every ten
+seconds. A drain gives each writer's messages in the order it wrote them, merges writers by
+when they wrote, and never hands out one that expired. A stamp ahead of the clock of the
+domain is not age zero: the value is kept, never fresh (`PortState::InvalidTime`, counted by
+`invalid_times()`), and a cycle that asks for freshness is held by it as by a stale input.
+When the clock of the domain starts again (a reset, a jump back), every input keeps its value
+and takes it as stale until a sample of the new time comes. In a cycle, freshness is judged on
+the values the step will read.
 
 ## Outputs: `Out<T>`
 
@@ -267,14 +281,18 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
 `ctx.now()` is a `crom::Time`, an instant of the clock of the domain; what is between two is a
 `crom::Duration`, with a sign (`std::time::Duration` has none). Their arithmetic saturates
 instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanoseconds of
-`builtin_interfaces`.
+`builtin_interfaces`. A duration given in seconds (a configuration, a parameter) becomes
+one through `crom::lasting(seconds, what)`, the one conversion of every language (D-166): a
+negative value, NaN, infinity, more than 64 bits of nanoseconds, or a positive value that
+would round to zero is `Error::Argument` naming `what`.
 
 - **A picture of the inputs.** What each input held when the cycle began is what `get`,
   `view`, `updated` and `info` give during the whole step, whatever is published
   meanwhile. Two reads in one step never disagree. (`drain` still looks at the topic.)
 - **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
   or the step does not run in that cycle: the cycle is *held* and counted. The step needs
-  no check of its own, and cannot forget it.
+  no check of its own, and cannot forget it. A value stamped ahead of the clock holds it too
+  (`PortState::InvalidTime`).
 - **A fixed schedule.** `Schedule::hz(f)` and `Schedule::every(period)` give a schedule
   directly (`crom::hz(f)` and `crom::every(period)` say the same, shortly); a rate that makes no sense (not positive, or a period shorter than a nanosecond
   or longer than a day) is said by `run`, as is anything else of the schedule that cannot be.
@@ -332,7 +350,8 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
   80, 10 ms is 70, 100 ms is 60. `Schedule::cpu(n)` ties the cycles to one processor, also without real time.
   `RunReport::realtime` is the priority they ran with. The system has to allow it
   (`ulimit -r`, `ulimit -l unlimited`); with `Required`, `run` returns an error that says
-  what is missing. A real-time step must not block or run without end.
+  what is missing. A real-time step must not block or run without end. With `Required`, an
+  input refuses a writer that gives it no help (one not fixed: [memory](memory.md#fixed-for-real-time)).
 
 - **Traces.** Every step is traced without asking. `let _plan = ctx.span("plan");` marks a
   stretch inside the step, until the value is dropped. `crom trace` shows both.
@@ -369,8 +388,12 @@ in, and whoever asked is told. Any other error is a failure, as an exception is 
 other languages (or a panic, or `crom::fail_transition`): the transition is not made, the
 component goes through the error processing of ROS 2 (its code gets `Transition::Error`:
 `Ok`, unconfigured; anything else, finalized for good, and a run or a transition of it is
-an error until it is made anew) and the run that drives it ends with that error. The same holds for the code given to
-`follow_with`, `transition_with` and `add_managed`. The transitions that lead to the state
+an error until it is made anew) and the run that drives it ends with that error, recovered
+or not: a configuration that throws is a defect that ends the program visibly. Whoever asked
+from outside is told it failed (`TRANSITION_ERROR`), not that it was refused. The same holds for the code given to
+`follow_with`, `transition_with` and `add_managed`. `State::name()` and `Transition::name()`
+give the words of the core (`"unconfigured"`, `"configure"`...), the ones every language and
+tool uses. The transitions that lead to the state
 it starts in are made at the start, like any other.
 
 A component with code for its transitions, or that does not start active, also offers the services
@@ -885,7 +908,7 @@ component.run(schedule, (), |ctx, _| {
 The time is that of the clock of the domain (`component.clock()`): the clock of the
 system, or what a simulator or a recording that is played back say, for every component
 at once. Outputs stamp what they publish with it, cycles are its instants, and freshness
-(`set_max_age`, `get_fresh`, `clock.age_of(info.stamp)`) is judged by it. How long a
+(`set_max_age`, `get_fresh`, `age()`) is judged by it. How long a
 step takes is measured with the monotonic clock. `crom::ClockDriver` is for whoever is a
 source of time (a bridge to a simulator): `claim`, then `set(now, pace)`.
 

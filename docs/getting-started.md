@@ -170,25 +170,43 @@ ament_package()
 **`src/my_robot/src/talker.cpp`**
 
 ```cpp
+#include <cstdint>
 #include <iostream>
 #include <string>
 
 #include "crom/crom.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
+using crom::std_msgs::msg::String;
+
+class Talker : public crom::Component
+{
+public:
+  Talker()
+  : crom::Component("talker")
+  {
+    chatter_ = connect_out<String>("/chatter");
+    schedule(crom::hz(2.0));  // how it runs: its step, twice per second
+  }
+
+  void step(crom::Cycle &) override
+  {
+    message_.data = "Hello from C++: " + std::to_string(++count_);
+    std::cout << "Publishing: " << message_.data << std::endl;
+    chatter_.set(message_);
+  }
+
+private:
+  crom::Out<String> chatter_;
+  String message_;
+  std::uint64_t count_ = 0;
+};
+
 int main(int argc, char ** argv)
 {
   crom::init(argc, argv);
-  crom::Component component("talker");
-  auto chatter = component.connect_out<crom::std_msgs::msg::String>("/chatter");
-  crom::Rate rate(2.0);
-  crom::std_msgs::msg::String message;
-  for (int count = 1; crom::ok(); ++count) {
-    message.data = "Hello from C++: " + std::to_string(count);
-    std::cout << "Publishing: " << message.data << std::endl;
-    chatter.set(message);
-    rate.sleep();
-  }
+  Talker talker;
+  talker.run();
 }
 ```
 
@@ -200,21 +218,43 @@ int main(int argc, char ** argv)
 #include "crom/crom.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
+using crom::std_msgs::msg::String;
+
+class Listener : public crom::Component
+{
+public:
+  Listener()
+  : crom::Component("listener")
+  {
+    chatter_ = connect_in<String>("/chatter");
+    schedule(crom::on_new_data(chatter_));  // no clock: it runs when /chatter has new data
+  }
+
+  void step(crom::Cycle &) override
+  {
+    chatter_.drain(
+      [](const String & message, const crom::SampleInfo &) {
+        std::cout << "I heard: " << message.data << std::endl;
+      });
+  }
+
+private:
+  crom::In<String> chatter_;
+};
+
 int main(int argc, char ** argv)
 {
   crom::init(argc, argv);
-  crom::Component component("listener");
-  auto chatter = component.connect_in<crom::std_msgs::msg::String>("/chatter");
-  crom::Rate rate(100.0);
-  while (crom::ok()) {
-    chatter.drain(
-      [](const crom::std_msgs::msg::String & message, const crom::SampleInfo &) {
-        std::cout << "I heard: " << message.data << std::endl;
-      });
-    rate.sleep();
-  }
+  Listener listener;
+  listener.run();
 }
 ```
+
+As a node of ROS 2 is a class with a timer or a subscription, a component of CROM is a class
+with a step, and says in its constructor how that step runs: by its clock
+(`crom::hz(2.0)`), when its inputs have new data (`crom::on_new_data`), or when its server is
+asked (`crom::on_request`). `run()` runs it until Ctrl-C. The step of the listener gets every
+message that came since its last run, with nothing else running in it.
 
 Build it and run it, as any ROS 2 package:
 
@@ -234,18 +274,26 @@ In Python there is nothing to build: a script is a component.
 ```python
 import crom
 
-crom.init()
 String = crom.message('std_msgs/msg/String')
-component = crom.Component('py_talker')
-chatter = component.connect_out(String, '/chatter')
-rate = crom.Rate(2.0)
-count = 0
-while crom.ok():
-    count += 1
-    message = String(data=f'Hello from Python: {count}')
-    print(f'Publishing: {message.data}', flush=True)
-    chatter.set(message)
-    rate.sleep()
+
+
+class Talker(crom.Component):
+
+    def __init__(self):
+        super().__init__('py_talker')
+        self.chatter = self.connect_out(String, '/chatter')
+        self.count = 0
+        self.schedule(hz=2.0)
+
+    def step(self, cycle):
+        self.count += 1
+        message = String(data=f'Hello from Python: {self.count}')
+        print(f'Publishing: {message.data}', flush=True)
+        self.chatter.set(message)
+
+
+crom.init()
+Talker().run()
 ```
 
 **`listener.py`**
@@ -253,15 +301,23 @@ while crom.ok():
 ```python
 import crom
 
-crom.init()
 String = crom.message('std_msgs/msg/String')
-component = crom.Component('py_listener')
-chatter = component.connect_in(String, '/chatter')
-rate = crom.Rate(100.0)
-while crom.ok():
-    for message, _info in chatter.drain():
-        print(f'I heard: {message.data}', flush=True)
-    rate.sleep()
+
+
+class Listener(crom.Component):
+
+    def __init__(self):
+        super().__init__('py_listener')
+        self.chatter = self.connect_in(String, '/chatter')
+        self.schedule(on_new_data=self.chatter)
+
+    def step(self, cycle):
+        for message, _info in self.chatter.drain():
+            print(f'I heard: {message.data}', flush=True)
+
+
+crom.init()
+Listener().run()
 ```
 
 ```bash
@@ -320,7 +376,9 @@ def step(cycle):
 ```
 
 Requests are not lost when several arrive between two looks of the server, and every
-client gets its own answers. `add_two_ints_server_cpp`, `add_two_ints_server_py`,
+client gets its own answers, on a topic of its own. A client that asks faster than its
+server takes is never left waiting in silence: its next `take` says how many of its calls
+were lost (`greedy_client` shows it). `add_two_ints_server_cpp`, `add_two_ints_server_py`,
 `add_two_ints_client_cpp` and `add_two_ints_client_py` are the same programs in C++ and
 Python: any client can ask any server.
 
@@ -537,8 +595,11 @@ crom: /heater refused to cleanup: it stays inactive
 ```
 
 The second one is the heater saying no: its code for that transition refuses while it is
-hot (`crom::refuse`). Code that fails instead (any other error) ends the component's run,
-and the answer says so (`/heater failed to cleanup: its code failed and its run ends`). A
+hot (`crom::refuse`). Code that fails instead (any other error, an exception) is not a no:
+the component goes through the error processing of ROS 2, where its code for `error` says
+whether it can be used again (unconfigured) or not (finalized, for good); its run ends with
+that error, and the answer says so (`/heater failed to cleanup: its code failed and its run
+ends`). A
 transition that does not start from the state the component is in is refused before
 it reaches the component (`/heater is inactive: it cannot configure from there`).
 `crom lifecycle set /heater shutdown` ends it in order. `crom ps` shows the state of every
@@ -709,7 +770,7 @@ and some never start:
 ros2 run crom_examples relay 700
 ```
 ```
-/relay     local  872240  alive  1   1    -    0      running: 2.0 Hz, 8 steps, 0 held, 8 late, 3 skipped, step 700.2 ms (max 700.2 ms)
+/relay     local  872240  alive  1   1    -    0      0     running: 2.0 Hz, 8 steps, 0 held, 8 late, 3 skipped, step 700.2 ms (max 700.2 ms)
 ```
 
 A step that does not return at all shows as `stalled`. `crom ps --json` gives the same
@@ -875,7 +936,7 @@ Nobody writes a thread: the fast part is a **chain** (steps of several component
 order, in a thread CROM makes) with the sensor and, every other cycle, the cycles `fast` of
 the controller; the slow part is an **activity** of the controller, `plan`.
 `crom::run(controller, fast)` starts both, and when one ends the other ends with it. Each
-line of `crom ps` has its own rate, its own counters, and the chain it runs in (`loop`):
+line of `crom ps` has its own rate, its own counters, and the chain it runs in (`[chain fast]`):
 
 ```
 COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  LOST  CYCLE

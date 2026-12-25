@@ -67,6 +67,15 @@ none (for example, `crom` was not found). A value that is not known is shown as 
 never as zero. **Pause** freezes what is shown, while the connection goes on underneath;
 **Resume** follows the system again.
 
+It shows only what it knows (D-169). Every view says how old its evidence is: none, failed,
+old (from before a reconnection), stale (older than 5 s) or current. Without current
+evidence a component's health is `unknown`, never healthy. After the connection comes back,
+what was shown before stays visible, marked old, and a change (a remap, a transition, a
+parameter, a mode, a deploy) waits until the page has confirmed whom it talks to: every change
+carries that identity, and the server refuses one meant for another (a server started again,
+another domain). A look that fails is tried again once, and a newer look replaces one that
+is still pending.
+
 | View | What it shows |
 |---|---|
 | **Overview** | How many CROM components run here, ROS 2 nodes, components on other machines, topics, topics with data flowing. **Needs a look**: components that are dead, stalled or held, with their cause; silent machines; topics that are read but that nobody writes; `cromd` not running; a look that failed. The CROM components by state, and the shared memory of the topics. |
@@ -178,7 +187,14 @@ how many packages, bytes or processes of how many (a percentage only when `crom 
 the total), what it is at, and how long the step and the whole deploy have taken. A step may
 count two things one after the other (bytes sent, then packages installed): the bar starts
 again for the second. When the tool below has said nothing for 20 s, the page says so: it
-may be working on a long piece, or stuck. **Rollback…** goes back
+may be working on a long piece, or stuck.
+
+A deploy has a deadline: past it, its process group is ended (SIGTERM, then SIGKILL after
+5 s) and the result is what the machine says it runs, read back with `crom deploy status`, or
+"not known". A deploy is done only when `crom deploy` said so, ended with code 0 and in time;
+anything else (failed, timed out, or "done" said by a run that then failed) is shown as such,
+with the release found on the machine. Deployments shows what the signature of each release
+covers and the last step of its switch. **Rollback…** goes back
 to the good release before on one machine, after a confirmation, and **Logs** shows what its
 processes said lately. One deploy or rollback at a time.
 
