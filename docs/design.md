@@ -9216,6 +9216,44 @@ next caller would undo; one rule closes the whole class.
 **Status.** Implemented, with a test in `crom-shm` (every opening in a removed domain gives
 `NotFound` and makes nothing) and `cromd/tests/removed_domain.rs`.
 
+### 16.22 Tested from what the user wants, in every combination (D-173)
+
+**Status.** Accepted by fmrico (2026-12-25); being implemented.
+
+**Why.** On 2026-12-25, with more than 3000 tests passing, the audit, the stress bench and the
+first examples written from a user's goal found defects in basic things: TF never updated in
+an activity, `transition(t)` ignoring a class's own `on_transition`, the answers of one client
+lost to another's traffic, discovery on the real-time thread, the description, the analysis
+and the runtime disagreeing about the same cycle. The causes were in how CROM was tested:
+- a feature was tested in the execution model that existed when it was written, not in those
+  that came later (90 % of lines covered says nothing of combinations);
+- tests and examples were written by the code's author, from the API as it was, and absorbed
+  its workarounds;
+- each layer was tested against itself, never against the others;
+- everything ran small, short and on an idle machine.
+
+**Decision: four rules, each with its tests in the battery.**
+1. **The matrix.** Every feature that a step uses (topics, history and drain, services,
+   actions, parameters, TF, life cycle, modes, shared state and mailboxes, triggers) is
+   tested in every execution model (`Component::run`, activity, chain, triggered by data) and
+   in every language that exposes it. The matrix is generated from one table of features and
+   models, so that a new feature or a new model adds its row or column, not a list to
+   remember; a cell that does not apply says why.
+2. **Examples from the user's goal are acceptance tests.** The programs of the site's "Code
+   examples" (each written first as a ROS 2 program, then in CROM) run in CI and must pass.
+   When one needs a workaround, the API is fixed, not the example.
+3. **Round trips between layers.** For each variant of the matrix: what the program runs, what
+   `--crom-describe` says and what `crom check` analyses are the same contract (D-167); what a
+   port accepted is what every binding shows (D-166).
+4. **Under load.** The battery runs its timing-sensitive suites a second time with background
+   load on part of the cores (stress-ng), so that what fails only under load fails at home.
+   The stress bench (D-164) keeps its own dimensions.
+
+**Rules.**
+- A feature or execution model is not done until its row or column of the matrix passes.
+- A defect found outside the tests gets the test that would have found it, in the matrix
+  when it is a combination.
+
 ## 17. Packages, build, distribution and platforms
 
 CROM is built, tested and released with the tools the ROS community already uses: its
@@ -14314,3 +14352,4 @@ When you add a decision, add its row.
 | D-170 | 5.19 Who joins is prepared off the real-time thread | 5.4, 5.10, 8.26, D-47 |
 | D-171 | 14.15 Each client its own answers, and nothing lost in silence | 14.2, 14.3, 14.6, 5.6 |
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
+| D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
