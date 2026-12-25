@@ -1445,7 +1445,7 @@ asked to the discoverer's table, not under the step's lock (N07).
 running (MEM-01).
 
 **Non-real-time cycles** use the same discoverer: one way to find writers, not two. A process
-with no port has no discoverer.
+that never had a port has no discoverer.
 
 **Cost.** The discoverer sleeps on the epoch and runs once per change of the domain; what a
 cycle pays for a change is one comparison and, when it moved, one swap. 3.3 "Light"
@@ -1470,7 +1470,9 @@ port: N threads for N ports, against "CROM is light".
 - `crom_shm::discoverer`: the thread (`crom-discoverer`, a `Worker`) sleeps on two words of
   the counter of each domain, the slots and their readers (a word added for D-170, moved when
   a reader joins or leaves), on a bell that asks for a round and on its stop; it reads the
-  directory once per change, whoever asks. It ends when it has no job left. Its jobs: a
+  directory once per change, whoever asks. It never ends unasked (D-168): with no job left it
+  holds nothing open and sleeps on the bell a new job rings, one sleeping thread for the rest
+  of the process instead of one that ended and was never joined. Its jobs: a
   writer's table of readers (`crom-shm/src/writer.rs`), an input's writers (`crom/src/io.rs`)
   and the slots a sequence's triggers watch (`crom/src/data_watch.rs`).
 - `crom_shm::exchange`: `Published` (two copies, read under a read lock that never waits,
@@ -2615,7 +2617,7 @@ Their size is that of the largest message of their type: only a type without one
 
 Both are implemented **once, in the Rust core**, and store **encoded messages (CDR)**, like topics: `T` is a CROM message type; reader and writer get a decoded copy that reuses its memory (`decode_into`), without allocating in steady state. Through C they are byte-level (`crom_shared_*`, `crom_mailbox_*`) and each language adapts the type.
 
-They live in the crate `crom`, which **forbids `unsafe`**. Messages are kept in atomic words; if a protocol failed, a reader would get wrong bytes, never undefined behaviour. What does not fit the memory fixed at creation is `Error::TooLarge` and changes nothing. `Shared` uses the store's pin/pick-free/publish protocol (`crom_shm::protocol`); `Mailbox` uses a bounded multi-producer single-consumer ring (`crom_shm::ring`) whose cells carry even marks for free (`2*pos`) and odd marks for written (`2*pos + 1`). With marks `pos`/`pos + 1` a one-cell ring took a written cell for a free one; the even/odd encoding must be kept.
+They live in the crate `crom`, which **forbids `unsafe`**. Messages are kept in atomic words; if a protocol failed, a reader would get wrong bytes, never undefined behaviour. What does not fit the memory fixed at creation is `Error::TooLarge` and changes nothing. That memory is bounded: all the buffers of a `Shared` (16 readers + 2) or all the cells of a `Mailbox` take `crom::MAX_EXCHANGE_BYTES` (1 GiB) at most, counted with checked arithmetic, and are allocated fallibly; more, or memory the system refuses, is `Error::Argument` (C `CROM_ERR_ARGUMENT`) saying why, never a panic. Unlike a slot, whose pages are mapped as they are used (5.8), this memory is written when made; larger values are kept by the program (D-145), which takes no bytes. `Shared` uses the store's pin/pick-free/publish protocol (`crom_shm::protocol`); `Mailbox` uses a bounded multi-producer single-consumer ring (`crom_shm::ring`) whose cells carry even marks for free (`2*pos`) and odd marks for written (`2*pos + 1`). With marks `pos`/`pos + 1` a one-cell ring took a written cell for a free one; the even/odd encoding must be kept.
 
 Verification required by the decision: loom models of every interleaving (one writer and two readers; two producers and one consumer; a deliberately broken version must be detected), property tests against a reference model, stress with real threads, and the no-allocation and no-system-call tests of the steady state.
 
@@ -3724,12 +3726,15 @@ quick scenarios in the battery.
   its second load, a source that wakes before its even store), `loom_reply` (D-171: caught:
   the reply topic opened at the first request, a listing read before its epoch). They copy the
   words of files that need the whole crate (`io.rs`, `watch.rs`, `clock.rs`, `service.rs`);
-  every one passes without a preemption bound too. A finding of `loom_watch`: the check after
-  publishing "stuck" (`Watched::publish`, an Acquire load) and the swap of `leave` (AcqRel)
-  are ordered by the hardware (the SeqCst store of `set_stuck` is a full barrier on x86 and
-  `stlr`/`ldar` are not reordered on ARMv8) but not by the language's rules alone, which allow
-  the page to stay "stuck" (`the_language_alone_lets_the_page_stay_stuck`); SeqCst on both
-  makes it the rule.
+  every one passes without a preemption bound too. A finding of `loom_watch`, fixed: the check
+  after publishing "stuck" (`Watched::publish`, an Acquire load) and the swap of `leave`
+  (AcqRel) are a store-buffering pair that the hardware ordered (x86, ARMv8) but the
+  language's rules alone did not: the page could stay "stuck". Now a SeqCst fence on each side
+  puts them in one order (either the check sees the end and undoes, or the end clears after
+  the writing); the fence of `leave` runs only for a step that was said, so a step pays
+  nothing. Fences rather than SeqCst accesses because loom checks fences and takes SeqCst
+  accesses as AcqRel. The model is the code's (`Correct`), and its broken variant without the
+  fences is caught (`broken_watch_without_its_fences_is_caught`).
 - **Miri** (`tools/miri.sh`, weekly `miri.yml`): `crom-core` and `crom-formats` added to
   `crom-idl`, `crom-shm` and `crom`. No undefined behaviour. Every test Miri skips was run
   with `--include-ignored` to check its reason: all need what Miri does not emulate (shared
@@ -3740,20 +3745,27 @@ quick scenarios in the battery.
   using and destroying components, ports, shared values and mailboxes), `system` (the system
   file with its modes, the description of versions 1 and 2, the modes table), `recording`
   (MCAP, QoS, traces, the frames of the black box), `cdr` over several types; the CI runs
-  each for 20 s, `fuzz.yml` for 10 minutes. Found: `crom_shared_create` and
-  `crom_mailbox_create` take any capacity (`Words::new`, `MailboxBytes::new`): one no memory
-  holds panics inside ("capacity overflow", caught at the boundary as `CROM_ERR_INTERNAL`)
-  and a large one is taken at once (`crom-sys/tests/fuzz_found.rs`, ignored until fixed).
+  each for 20 s, `fuzz.yml` for 10 minutes. Found and fixed: `crom_shared_create` and
+  `crom_mailbox_create` took any capacity (`Words::new`, `MailboxBytes::new`): one no memory
+  holds panicked inside ("capacity overflow", caught at the boundary as `CROM_ERR_INTERNAL`)
+  and a large one was taken at once. Now all the buffers or cells of one take
+  `crom::MAX_EXCHANGE_BYTES` (1 GiB) at most, counted with checked arithmetic and allocated
+  fallibly; more, or memory refused, is `Error::Argument` (`CROM_ERR_ARGUMENT`) saying why
+  (8.8; `crom-sys/tests/fuzz_found.rs`, `exchange.rs`). The `abi` target draws any capacity
+  (`usize::MAX`, around the bound) and checks that it is never an internal error and that
+  more than the bound is refused.
 - **Sanitizers** (`tools/sanitizers.sh`, CI job `sanitizers`): libcrom_c built with the
   sanitizer of Rust, the C program of `crom-sys` and the gtests of `crom_cpp` with gcc's, and
   the tests of `crom-sys`: AddressSanitizer with UBSan and LeakSanitizer, then
   ThreadSanitizer (std rebuilt). Suppressions only for noise of third parties, each with why
   (`tools/sanitizers/*.supp`); none so far. No memory error, no undefined behaviour and no data
-  race found. Found, open: LeakSanitizer, `crom::testing::TestDomain::keep` forgets itself and
-  so its path (`crom_testing_domain_create`); ThreadSanitizer, a "thread leak" at the exit of
-  every program: the discoverer thread ends itself when it has nothing to do and is joined only
-  when the next one starts (D-170, `discoverer.rs`, `state.retired`), so one finished thread is
-  never joined (bounded, but the job fails until it is joined at the end or accepted); under
+  race found. Found and fixed: LeakSanitizer, `crom::testing::TestDomain::keep` forgot itself
+  and so its path (`crom_testing_domain_create`): its path now moves out and the rest is
+  dropped; ThreadSanitizer, a "thread leak" at the exit of every program: the discoverer
+  thread ended itself when it had nothing to do and was joined only when the next one started
+  (D-170), against D-168 (a worker never ends unasked). Now it never ends unasked: with no job
+  it holds nothing and sleeps on the bell a new job rings (5.19), so no thread of it is left
+  finished and unjoined. Both runs are clean with no suppression. Open (another work): under
   AddressSanitizer and load, once in about 14 runs, the crom-sys test
   `a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason` waits for ever: its
   run (`crom_turns_run`) returned at once and the turns did not end, so `crom_turns_next` gives

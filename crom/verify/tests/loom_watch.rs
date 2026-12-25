@@ -17,8 +17,9 @@
 //! - **Publish and leave.** The watch marks a step said (a compare-and-swap on the word of
 //!   the step, its generation), writes "stuck" in its page and checks after writing that the
 //!   step is still that one, undoing it if not; the step ends with a swap and clears the page
-//!   if it had been said. Whatever the order, a step that ended leaves the word at zero and
-//!   the page clean, and a later step is never marked for an earlier one.
+//!   if it had been said; a SeqCst fence on each side between the two. Whatever the order, a
+//!   step that ended leaves the word at zero and the page clean, and a later step is never
+//!   marked for an earlier one, by the language's rules (no ordering left to the hardware).
 //! - **Register and notify.** The watch waits on a condition until the generation of its
 //!   register changes; registering bumps it and notifies under the lock. A set of cycles
 //!   registered while the watch is between two looks wakes it (no lost wake-up: loom reports
@@ -48,19 +49,16 @@ enum Watch {
     MarksByStore,
     // Writes the page and does not look at the step again after writing.
     NoCheckAfterWriting,
-    // The orderings the code names, read by the language's rules alone: the check after
-    // writing is an Acquire load and `leave` an AcqRel swap, so nothing puts the two sides in
-    // one total order (see `total`).
-    LanguageOrderings,
+    // Without the two fences: the check after writing an Acquire load and `leave` an AcqRel
+    // swap, which the hardware orders (x86, ARMv8) but the language's rules do not.
+    NoFences,
 }
 
-// A store-load barrier on each side. On x86 the SeqCst store of `set_stuck` is an `xchg` and
-// the swap of `leave` a locked instruction; on ARMv8 `stlr` is not passed by a later `ldar`;
-// so the hardware gives it. The language does not: the Acquire load of `publish` and the AcqRel
-// swap of `leave` are not SeqCst, and a store-buffering outcome is allowed (loom finds it,
-// `the_language_alone_lets_the_page_stay_stuck`). SeqCst on both would make it the rule.
+// The SeqCst fence of each side (`Watched::publish` and `leave`): the check and the swap are a
+// store-buffering pair, and only a total order of the two fences rules out each missing the
+// other. SeqCst accesses would do it too, but loom takes them as AcqRel: it checks the fences.
 fn total(watch: Watch) {
-    if watch != Watch::LanguageOrderings {
+    if watch != Watch::NoFences {
         fence(SeqCst);
     }
 }
@@ -154,11 +152,11 @@ fn broken_watch_not_checking_after_writing_is_caught() {
     publish_and_leave(Watch::NoCheckAfterWriting);
 }
 
-// A finding of this model, not a defect seen on any target (see `total`).
+// What the fences fix: by the language's rules alone, without them, the page may stay stuck.
 #[test]
 #[should_panic(expected = "the page says stuck")]
-fn the_language_alone_lets_the_page_stay_stuck() {
-    publish_and_leave(Watch::LanguageOrderings);
+fn broken_watch_without_its_fences_is_caught() {
+    publish_and_leave(Watch::NoFences);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

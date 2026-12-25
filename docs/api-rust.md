@@ -702,7 +702,9 @@ takes them in the order they were sent, each once. Both keep encoded messages in
 taken when they are made, which never grows: every message of the type fits; a type
 without a largest message (a string or a sequence without a bound) needs
 `Shared::with_capacity` or `Mailbox::with_size`, and the error says so; a larger one is
-`Error::TooLarge`, and nothing changes. They allocate nothing while they work, and contain
+`Error::TooLarge`, and nothing changes. All the buffers of one (`readers + 2`) or all its cells
+take `MAX_EXCHANGE_BYTES` (1 GiB) at most: more, or memory the system refuses, is
+`Error::Argument` when it is made; larger values are kept by the program (`kept`). They allocate nothing while they work, and contain
 no `unsafe` code: their buffers are atomic words, so even a fault in their (model checked)
 protocols could give wrong bytes, never undefined behaviour. The writer of a
 `Shared` and the receiver of a `Mailbox` given to a step belong to that activity

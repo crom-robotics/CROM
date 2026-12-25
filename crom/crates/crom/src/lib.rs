@@ -194,6 +194,7 @@ pub use throttle::Throttle;
 pub use time::{lasting, ns_from_msg, ns_to_msg, Duration, Time};
 pub use trigger::{DataTrigger, InputPort, TopicNow, Trigger, Which, MOST_TOPICS};
 pub use watch::{Stuck, STUCK_EXIT};
+pub use words::MAX_EXCHANGE_BYTES;
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

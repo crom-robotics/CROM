@@ -31,7 +31,7 @@
 use crate::error::Error;
 use crate::io::Message;
 use crate::run::{Port, PortState};
-use crate::words::Words;
+use crate::words::{refused, room, Words};
 use crate::Owner;
 use crom_shm::protocol::{self, AtomicU64};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -56,11 +56,18 @@ struct Inner {
 }
 
 impl Inner {
-    fn new(name: &str, capacity: usize) -> Arc<Self> {
+    // Its room counted with every buffer its readers may add.
+    fn new(name: &str, capacity: usize) -> Result<Arc<Self>, Error> {
+        room("shared state", name, BUFFERS, capacity, 0)?;
+        let make = || Words::new(capacity).ok_or_else(|| refused("shared state", name));
+        Ok(Self::with(name, capacity, [make()?, make()?]))
+    }
+
+    // With the two buffers the writer needs from the start; one more per reader as it comes.
+    fn with(name: &str, capacity: usize, first: [Words; 2]) -> Arc<Self> {
         let buffers: Box<[OnceLock<Words>]> = (0..BUFFERS).map(|_| OnceLock::new()).collect();
-        // The two the writer needs from the start; one more per reader as it comes.
-        for buffer in &buffers[..2] {
-            let _ = buffer.set(Words::new(capacity));
+        for (buffer, words) in buffers.iter().zip(first) {
+            let _ = buffer.set(words);
         }
         Arc::new(Inner {
             name: name.into(),
@@ -106,7 +113,8 @@ impl Inner {
                 self.name
             )));
         }
-        let _ = self.buffers[slot + 2].set(Words::new(self.capacity));
+        let buffer = Words::new(self.capacity).ok_or_else(|| refused("shared state", &self.name))?;
+        let _ = self.buffers[slot + 2].set(buffer);
         self.readers.store(slot as u64 + 1, SeqCst);
         Ok(slot)
     }
@@ -191,15 +199,17 @@ impl std::fmt::Debug for SharedBytes {
 impl SharedBytes {
     /// A shared state called `name` (what errors say) for messages of `capacity` bytes at
     /// most: its memory, `capacity` per buffer, is taken now and never grows.
-    pub fn new(name: &str, capacity: usize) -> Self {
-        SharedBytes { inner: Inner::new(name, capacity) }
+    /// [`Error::Argument`] if its buffers would take more than
+    /// [`MAX_EXCHANGE_BYTES`](crate::MAX_EXCHANGE_BYTES), or the system refuses them.
+    pub fn new(name: &str, capacity: usize) -> Result<Self, Error> {
+        Ok(SharedBytes { inner: Inner::new(name, capacity)? })
     }
 
     /// A shared state called `name` whose values the program keeps, of any type: one per
     /// buffer, [`BUFFERS`] at most, numbered by [`SharedBytesWriter::begin`] and
     /// [`SharedBytesReader::pin`] (D-145).
     pub fn kept(name: &str) -> Self {
-        Self::new(name, 0)
+        SharedBytes { inner: Inner::with(name, 0, [Words::empty(), Words::empty()]) }
     }
 
     /// Its name.
@@ -393,7 +403,7 @@ impl<T: Message + Clone> Shared<T> {
         if size > capacity {
             return Err(Error::TooLarge { topic: name.to_string(), len: size, capacity });
         }
-        Ok(Shared { bytes: SharedBytes::new(name, capacity), prototype })
+        Ok(Shared { bytes: SharedBytes::new(name, capacity)?, prototype })
     }
 
     /// Its name.
