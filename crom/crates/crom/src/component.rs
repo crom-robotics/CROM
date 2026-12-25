@@ -510,17 +510,18 @@ impl<S: Source> Component<S> {
         kept
     }
 
-    // Registers a guarded state of it, for runs to share.
+    // Registers a guarded state it uses, once, for runs to share.
     pub(crate) fn add_guarded(&self, guarded: Box<dyn crate::guarded::Sharing>) {
-        self.guarded.lock().unwrap_or_else(PoisonError::into_inner).push(guarded);
+        let mut list = self.guarded.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list.iter().any(|g| g.key() == guarded.key()) {
+            list.push(guarded);
+        }
     }
 
-    // Shares its guarded states among `users`: what runs of it in this run.
-    pub(crate) fn share_guarded(&self, users: &[&Arc<crate::Owner>]) -> Result<(), Error> {
-        for guarded in self.guarded.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            guarded.share_among(users)?;
-        }
-        Ok(())
+    // The guarded states it uses, for a run to share among its users and those of every
+    // other component of the run that uses them too.
+    pub(crate) fn guarded_states(&self) -> Vec<Box<dyn crate::guarded::Sharing>> {
+        self.guarded.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|g| g.boxed()).collect()
     }
 
     // Every activity it keeps, taken out, in the order they were kept.

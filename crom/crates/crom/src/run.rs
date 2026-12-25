@@ -3040,9 +3040,13 @@ impl Cycle {
     #[doc(hidden)]
     pub fn on(&mut self, trigger: &crate::Trigger) {
         if self.listen(trigger) {
-            let source = match trigger.is_data() {
-                true => crate::contract::Source::Data,
-                false => crate::contract::Source::Trigger(trigger.name().to_string()),
+            // Data and a trigger of a component wake its thread; one of its chain does not.
+            let source = if trigger.is_data() {
+                crate::contract::Source::Data
+            } else if trigger.is_shared() {
+                crate::contract::Source::Trigger(trigger.name().to_string())
+            } else {
+                crate::contract::Source::ChainTrigger(trigger.name().to_string())
             };
             self.contract.wake_on(source);
             self.tell_contract();

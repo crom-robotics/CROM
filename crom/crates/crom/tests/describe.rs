@@ -199,6 +199,25 @@ fn run_program(which: &str) {
             let _pose = crom::Guarded::new("state_pose", 0u8, &[]).unwrap();
             crom::run(&[&base], vec![control], vec![rt]).unwrap();
         }
+        "shared_state" => {
+            // A state of several components (EasyNav's navigation state): each says it uses it.
+            let base = component("base");
+            let sensor = component("sensor");
+            let lone = component("lone");
+            let mut control = base.activity("control", hz(500.0)).unwrap();
+            control.step((), never).unwrap();
+            let mut idle = lone.activity("idle", hz(10.0)).unwrap();
+            idle.step((), never).unwrap();
+            let mut rt = crom::Chain::new("rt", hz(200.0));
+            rt.add(&sensor, (), never).unwrap().cycle("rt");
+            let grid = base.guarded("grid", 0u8).unwrap();
+            sensor.uses(&grid);
+            let board = crom::Guarded::new("board*", 0u8, &[]).unwrap();
+            board.max_hold(Duration::from_micros(80)).unwrap();
+            base.uses(&board);
+            sensor.uses(&board);
+            crom::run(&[&base, &sensor, &lone], vec![control, idle], vec![rt]).unwrap();
+        }
         // D-174: a declared schedule, and the activity it is (D-173 rule 3).
         "declared" | "declared_activity" => {
             let mut c = component("listener");
@@ -425,7 +444,7 @@ fn activities_and_chains_say_what_is_their_own() {
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "owns"]), ["output /scan"]);
     // The triggers of the loop: who may raise them, who runs on them and how often at most.
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "raises"]), ["news"]);
-    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "sources"]), ["trigger news"]);
+    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "sources"]), ["chain trigger news"]);
     assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "min_gap"]), "10ms", "{text}");
     assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "period"]), "20ms", "{text}");
     assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "sources"]).is_none(), "{text}");
@@ -441,6 +460,23 @@ fn activities_and_chains_say_what_is_their_own() {
         assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board"]), "50us open", "{text}");
         assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "state*"]), "700us open", "{text}");
     }
+    nothing_left(&d.real);
+}
+
+// A state used by several components is declared in full: their cycles hold it, nobody
+// else's, and it is not open (D-167).
+#[test]
+fn a_state_used_by_several_components_is_held_by_their_cycles_only() {
+    let d = describe("shared_state", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    for (node, cycle) in [("/base", "control"), ("/sensor", "rt")] {
+        assert_eq!(keys(&y, &[node, "crom", "cycles", cycle, "locks"]), ["board*", "grid"], "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board*"]), "80us", "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "grid"]), "unknown", "{text}");
+    }
+    assert!(get(&y, &["/lone", "crom", "cycles", "idle", "locks"]).is_none(), "{text}");
     nothing_left(&d.real);
 }
 

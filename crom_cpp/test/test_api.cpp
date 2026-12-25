@@ -4013,6 +4013,45 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_of_its_component_on
   EXPECT_GT(grid.stats().hold_overruns, 30u);
 }
 
+// A state of several components (D-167): each that uses it says so, and a run shares it
+// among the activities of all of them; a component that does not is refused while they run.
+TEST(Activities, a_guarded_state_used_by_several_components_is_shared_by_all_of_them)
+{
+  Domain domain;
+  auto base = domain.component("base");
+  auto planner = domain.component("planner");
+  auto stranger = domain.component("stranger");
+  crom::Guarded<std::uint64_t> state("nav_state*", 0);
+  state.max_hold(1ms);
+  base.uses(state);
+  planner.uses(state);
+  planner.uses(state);
+  std::atomic<int> refused{0}, failed{0};
+  base.activity(
+    "control", every(1ms), [&](crom::Cycle & cycle) {
+      state.with([](auto & v) {++v;});
+      if (cycle.number() >= 30) {
+        cycle.stop();
+      }
+    });
+  planner.activity(
+    "plan", every(1ms), [&] {
+      if (status_of([&] {state.with([](auto & v) {++v;});}) != static_cast<crom::Status>(0)) {
+        ++failed;
+      }
+    });
+  stranger.activity(
+    "other", every(1ms), [&] {
+      if (status_of([&] {state.with([](auto &) {});}) == crom::Status::Activity) {
+        ++refused;
+      }
+    });
+  crom::run(base, planner, stranger);
+  EXPECT_EQ(failed.load(), 0) << "an activity of a component that uses it was refused";
+  EXPECT_GE(refused.load(), 3);
+  EXPECT_GE(state.with([](auto & v) {return v;}), 30u);
+}
+
 TEST(Time, instants_and_spans_with_the_rules_of_the_core)
 {
   using namespace std::chrono_literals;

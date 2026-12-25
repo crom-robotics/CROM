@@ -111,8 +111,12 @@ pub enum Source {
     Data,
     /// A request to a server it owns.
     Requests,
-    /// A trigger raised by another step, by its name.
+    /// A trigger raised by another step, by its name: one of a component, between threads
+    /// (D-161), which wakes it wherever it waits.
     Trigger(String),
+    /// A trigger of its chain or sequence, by its name (D-144): raised by a stage before it
+    /// in the same cycle, it never wakes the thread, so it is never an arrival of its own.
+    ChainTrigger(String),
 }
 
 impl Source {
@@ -121,15 +125,23 @@ impl Source {
             Source::Data => "data".into(),
             Source::Requests => "requests".into(),
             Source::Trigger(name) => format!("trigger {name}"),
+            Source::ChainTrigger(name) => format!("chain trigger {name}"),
         }
     }
 
     fn from_text(text: &str) -> Option<Self> {
+        let named = |prefix: &str| text.strip_prefix(prefix).filter(|n| !n.is_empty()).map(str::to_string);
         match text {
             "data" => Some(Source::Data),
             "requests" => Some(Source::Requests),
-            _ => text.strip_prefix("trigger ").filter(|n| !n.is_empty()).map(|n| Source::Trigger(n.to_string())),
+            _ => named("chain trigger ").map(Source::ChainTrigger).or_else(|| named("trigger ").map(Source::Trigger)),
         }
+    }
+
+    /// Whether it wakes the thread from outside its cycle: data, requests, a trigger of a
+    /// component; not a trigger of its chain, raised inside the cycle the thread already runs.
+    pub fn arrives(&self) -> bool {
+        !matches!(self, Source::ChainTrigger(_))
     }
 }
 
@@ -183,6 +195,12 @@ impl Arrival {
             Arrival::Periodic { .. } => &[],
             Arrival::Sporadic { sources, .. } | Arrival::Mixed { sources, .. } => sources,
         }
+    }
+
+    /// Whether something besides its clock wakes its thread: a source that [`Source::arrives`].
+    /// A step of a chain woken only by triggers of its chain brings no arrival of its own.
+    pub fn arrives_besides_clock(&self) -> bool {
+        self.sources().iter().any(Source::arrives)
     }
 
     /// The least separation of each stream of its steps (the clock, the rest): their demands
@@ -731,7 +749,9 @@ impl ExecutionContract {
                     for t in list_of(&mut errors) {
                         match Source::from_text(&t) {
                             Some(s) => sources.push(s),
-                            None => errors.push(format!("{at}.sources: '{t}' is not data, requests or trigger <name>")),
+                            None => errors.push(format!(
+                                "{at}.sources: '{t}' is not data, requests, trigger <name> or chain trigger <name>"
+                            )),
                         }
                     }
                 }
@@ -931,11 +951,31 @@ mod tests {
             c.chains.push("rt".into());
             c.raises.push("news".into());
             c.wake_on(Source::Trigger("plan".into()));
+            c.wake_on(Source::ChainTrigger("news".into()));
             let mut back = read_back(&c);
             back.locks.sort();
             c.locks.sort();
             assert_eq!(back, c, "{s:?}");
             assert_eq!(back.canonical(), c.canonical());
+        }
+    }
+
+    // A trigger of its chain never wakes the thread; data, requests and a trigger of a
+    // component do (D-167).
+    #[test]
+    fn only_what_wakes_the_thread_from_outside_is_an_arrival() {
+        let mut c = ExecutionContract::periodic(ms(10));
+        assert!(!c.arrival.arrives_besides_clock());
+        c.wake_on(Source::ChainTrigger("pose".into()));
+        assert!(!c.arrival.arrives_besides_clock(), "{:?}", c.arrival);
+        assert_eq!(Source::from_text("chain trigger pose"), Some(Source::ChainTrigger("pose".into())));
+        assert_eq!(Source::from_text("trigger pose"), Some(Source::Trigger("pose".into())));
+        assert_eq!(Source::from_text("chain trigger "), None);
+        for other in [Source::Data, Source::Requests, Source::Trigger("goals".into())] {
+            assert!(other.arrives());
+            let mut k = c.clone();
+            k.wake_on(other);
+            assert!(k.arrival.arrives_besides_clock());
         }
     }
 

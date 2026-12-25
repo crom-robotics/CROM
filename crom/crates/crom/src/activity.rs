@@ -530,8 +530,18 @@ impl<S: Source> Component<S> {
         value: T,
     ) -> Result<crate::Guarded<T>, Error> {
         let guarded = crate::Guarded::new(name, value, &[])?;
-        self.add_guarded(Box::new(guarded.clone()));
+        self.uses(&guarded);
         Ok(guarded)
+    }
+
+    /// This component uses `guarded` too, made by another component ([`Component::guarded`])
+    /// or by nobody ([`crate::Guarded::new`] with no users): a run shares it among the
+    /// activities and the chains with a step of every component of the run that uses it, so
+    /// a state shared by several components is declared in full and `crom check` knows each
+    /// of its holders. Said again, nothing changes. Before the run: from its start, while they
+    /// run, only they may use it.
+    pub fn uses<T: Send + std::fmt::Debug + 'static>(&self, guarded: &crate::Guarded<T>) {
+        self.add_guarded(Box::new(guarded.clone()));
     }
 
     /// Keeps `activity`, made of this component and given its step, until a run of the
@@ -1138,14 +1148,34 @@ pub fn plan_run<'a, 'l, S: Source>(
             activity.owner.several.store(mine.len() > 1, Ordering::Release);
         }
     }
-    // Who shares the guarded states of each component: its activities, and the chains with a
-    // step of it (D-161).
+    // Who shares each guarded state: the activities, and the chains with a step, of every
+    // component of the run that uses it (D-161), each once.
+    type Shared<'o> = (Box<dyn crate::guarded::Sharing>, Vec<&'o Arc<Owner>>);
+    let mut states: Vec<Shared<'_>> = Vec::new();
     for (component, name) in components.iter().zip(&names) {
         let prefix = format!("{name}:");
         let mut users: Vec<&Arc<Owner>> =
             all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
-        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
-        if let Err(e) = component.share_guarded(&users) {
+        // A stage is named by its component, or by its cycle (`/c:rt`, as the C interface adds it).
+        let of_it = |stage: &String| crom_core::names::Activity::component_of(stage) == name.as_str();
+        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| of_it(stage))).map(|l| &l.owner));
+        for state in component.guarded_states() {
+            let at = match states.iter().position(|(s, _)| s.key() == state.key()) {
+                Some(at) => at,
+                None => {
+                    states.push((state, Vec::new()));
+                    states.len() - 1
+                }
+            };
+            for user in &users {
+                if !states[at].1.iter().any(|u| Arc::ptr_eq(u, user)) {
+                    states[at].1.push(user);
+                }
+            }
+        }
+    }
+    for (state, users) in &states {
+        if let Err(e) = state.share_among(users) {
             codes.give_back(components);
             return Err(e);
         }

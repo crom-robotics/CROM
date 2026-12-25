@@ -884,9 +884,12 @@ state is given back, and poisons it: it may be half updated, so every later `wit
 `crom::Status::Poisoned` until `recover(f)` gives `f` the state as it was left, to check it or
 build it again (said in the log). One made with `component.guarded(name, value)` is shared, when a run
 starts, by the activities of that component and the chains with a step of it: nobody lists
-its users. Only they use it while they run (`crom::Status::Activity` from anywhere else);
-before and after, any thread. One made with `crom::Guarded<T>(name, value)`, of no
-component, is anybody's at any time (a blackboard the whole program shares): the description
+its users. A state of several components is registered with each other that uses it,
+`controller.uses(nav_state)` (one made by a component or by nobody): a run shares it among
+the activities and the chains with a step of every component of the run that uses it, so
+`crom check` knows each of its holders. Only they use it while they run
+(`crom::Status::Activity` from anywhere else); before and after, any thread. One made with
+`crom::Guarded<T>(name, value)` that no component uses is anybody's at any time (a blackboard the whole program shares): the description
 of the program gives it to every one of its cycles, and `crom check` counts the most it is
 held (`max_hold`) as what any of them may wait. A `with` inside
 another one throws too: guarded states never lock each other. Its lock inherits priority,
@@ -899,6 +902,8 @@ A name that ends with `*` is a family (D-150): it stands for itself and for ever
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
+One of a family is used by the users of its family (made with none of its own), so what is
+declared of the family holds for each of it.
 
 ## Actions
 

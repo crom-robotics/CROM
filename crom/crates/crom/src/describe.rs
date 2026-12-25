@@ -252,6 +252,13 @@ pub fn in_family(name: &str, family: &str) -> bool {
     family.strip_suffix('*').is_some_and(|start| name.starts_with(start))
 }
 
+/// Whether `name` names a guarded state: letters, digits and `_`, with a last `*` for a
+/// family (D-150). The one rule for the code and for the system file (`sections:`).
+pub fn guarded_name(name: &str) -> Result<(), String> {
+    crom_core::names::validate_token(name.strip_suffix('*').unwrap_or(name))
+        .map_err(|_| format!("'{name}' is not a name for a guarded state (letters, digits, _; a last * for a family)"))
+}
+
 /// The most a guarded state is held, declared.
 pub(crate) fn guarded_hold(name: &str, most: Duration) {
     let mut r = registry();
