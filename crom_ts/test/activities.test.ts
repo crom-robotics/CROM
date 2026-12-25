@@ -638,3 +638,53 @@ ${code}
     assert(done.stderr.includes("stuck in its step"), done.stderr);
   }
 });
+
+// D-162 "an activity too": woken by the data of inputs it does not own, generic ones too;
+// generic ports are ports as any other in a schedule.
+test('an activity wakes on inputs it does not own, and generic ports are first-class', async () => {
+  const writer = new Component('ts_writer_of');
+  const node = new Component('ts_watcher');
+  const scan = node.connectIn('/ts_scan_of', 'std_msgs/msg/String');
+  const raw = node.connectInGeneric('/ts_raw_of', 'std_msgs/msg/String');
+  const sink = node.connectOutGeneric('/ts_raw_of_out', 'std_msgs/msg/String');
+  const got: (string | number)[] = [];
+  node.activity('sense', { onNewDataOf: [scan, raw], outputs: [sink] }, (cycle) => {
+    for (const [m] of scan.drain()) got.push(String((m as { data: string }).data));
+    for (const [bytes] of raw.drain()) {
+      sink.set(bytes);
+      got.push(bytes.length);
+    }
+    if (got.length >= 2) cycle.stop();
+  });
+  const outScan = writer.connectOut('/ts_scan_of', 'std_msgs/msg/String');
+  const outRaw = writer.connectOut('/ts_raw_of', 'std_msgs/msg/String');
+  const t0 = Date.now();
+  setTimeout(() => outScan.set({ data: 'news' }), 150);
+  setTimeout(() => outRaw.set({ data: 'raw' }), 250);
+  const [report] = await run(node, { handleSignals: false });
+  assert(Date.now() - t0 < 900, `woken by data, not by a clock: ${Date.now() - t0} ms`);
+  assert.equal(got[0], 'news');
+  assert.equal(typeof got[1], 'number');
+  assert(report!.steps >= 2);
+  // A generic input owned by an activity, woken by its data.
+  const relay = new Component('ts_relay_generic');
+  const source = relay.connectInGeneric('/ts_raw_of', 'std_msgs/msg/String');
+  relay.schedule({ onNewData: [source] }, (cycle) => {
+    if (source.drain().length > 0) cycle.stop();
+  });
+  const again = setInterval(() => outRaw.set({ data: 'again' }), 20);
+  await relay.run({ handleSignals: false });
+  clearInterval(again);
+  assert.throws(() => node.activity('x', { onNewDataOf: [sink as never] }, () => undefined), isArgument);
+  relay.close();
+  node.close();
+  writer.close();
+});
+
+// maxCycles: the core's rule in every language; zero makes no sense (no limit: leave it out).
+test('maxCycles 0 is refused by the core, as in every language', () => {
+  const node = new Component('ts_zero_cycles');
+  assert.throws(() => node.activity('x', { hz: 10, maxCycles: 0 }, () => undefined), isArgument);
+  assert.throws(() => node.activity('y', { hz: 10, maxCycles: 1.5 }, () => undefined), isArgument);
+  node.close();
+});

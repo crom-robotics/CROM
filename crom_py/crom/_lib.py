@@ -290,6 +290,8 @@ PORT_SHARED_READER, PORT_SHARED_WRITER = 3, 4
 PORT_MAILBOX_RECEIVER, PORT_MAILBOX_SENDER = 5, 6
 # Servers as ports of an activity on requests (1.10, D-161).
 PORT_SERVER, PORT_ACTION_SERVER, PORT_GOALS_SERVER = 7, 8, 9
+# An input whose data wakes an activity that does not own it (1.14, D-162).
+PORT_IN_WATCHED = 10
 # crom_run_flag_t (1.10, D-161): when an activity runs besides its clock, and where.
 RUN_ON_NEW_DATA, RUN_ON_REQUEST, RUN_WITHOUT_CLOCK, RUN_IN_CALLING_THREAD = 1, 2, 4, 8
 # crom_lifecycle_services_t (1.8, D-157; BY_START 1.13, D-163).

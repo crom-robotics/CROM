@@ -43,7 +43,7 @@ import {
   type ParamOptions,
   type ParamValue,
 } from './param.ts';
-import { Tf, TfBroadcaster, TF_LAYOUT, stepOf } from './tf.ts';
+import { Tf, TfBroadcaster, TF_LAYOUT, forgetWhy, stepOf } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
 import { takeSignals } from './lifetime.ts';
 import { Modes, MODES_LAYOUT } from './modes.ts';
@@ -241,6 +241,7 @@ const SCHEDULE_DEADLINE = 1;
 const SCHEDULE_BUDGET = 2;
 const SCHEDULE_STUCK_WARN = 4;
 const SCHEDULE_STUCK_EXIT = 5;
+const SCHEDULE_MAX_CYCLES = 3;
 /** What the cycles do when they miss their deadline, an input stays stale, or the daemon is gone. */
 export type Miss = 'warn' | 'deactivate' | 'fault' | 'stop';
 const MISSES: Record<Miss, number> = { warn: 0, deactivate: 1, fault: 2, stop: 3 };
@@ -281,6 +282,7 @@ const PORT_OUT = 2;
 const PORT_SERVER = 7;
 const PORT_ACTION_SERVER = 8;
 const PORT_GOALS_SERVER = 9;
+const PORT_IN_WATCHED = 10;
 const RUN_ON_NEW_DATA = 1;
 const RUN_ON_REQUEST = 2;
 const RUN_WITHOUT_CLOCK = 4;
@@ -825,7 +827,7 @@ export interface RunOptions {
   /** End after this many cycles. */
   maxCycles?: number;
   /** The inputs the cycle takes a picture of: each step sees what they held when it began. */
-  inputs?: In[];
+  inputs?: AnyIn[];
   /** An activity: cycles of the component besides its main ones, with this name (letters,
    * digits and '_'), their own rate and their line in `crom ps` (/component:name). Several
    * run at once, each step in the thread of Node. They follow the life cycle the main run
@@ -923,11 +925,12 @@ function scheduleOf(options: RunOptions): Record<string, unknown> {
 function limits(schedule: Record<string, unknown>, options: Limits): void {
   schedule['handle_signals'] = false;
   if (options.maxCycles !== undefined) {
+    // Only the shape is TypeScript's: whether it makes sense (not 0) is the core's (D-118).
     const n = options.maxCycles as unknown;
-    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
-      throw new CromError(Status.Argument, `maxCycles: ${String(n)} is not a whole number, zero or more`);
+    if (typeof n !== 'number' || !Number.isSafeInteger(n)) {
+      throw new CromError(Status.Argument, `maxCycles: ${String(n)} is not a whole number`);
     }
-    schedule['max_cycles'] = n;
+    check(scheduleSet(schedule, SCHEDULE_MAX_CYCLES, BigInt(n)));
   }
   if (options.deadline !== undefined) check(scheduleSet(schedule, SCHEDULE_DEADLINE, scheduleNanos(options.deadline, 'deadline')));
   if (options.budget !== undefined) check(scheduleSet(schedule, SCHEDULE_BUDGET, scheduleNanos(options.budget, 'budget')));
@@ -979,6 +982,12 @@ function actionCodecs<K extends string>(actionType: K): ActionCodecs<GoalOf<K>, 
   return { goal: part('Goal'), result: part('Result'), feedback: part('Feedback') };
 }
 
+/** An input of either kind: of a type (`connectIn`) or generic, of CDR bytes
+ * (`connectInGeneric`). Both are ports as any other in a schedule. */
+export type AnyIn = In<Message> | In<Uint8Array>;
+/** An output of either kind (`connectOut`, `connectOutGeneric`). */
+export type AnyOut = Out<Message> | Out<Uint8Array>;
+
 /** The code of a step: it may be async. */
 export type Step = (cycle: Cycle) => void | Promise<void>;
 
@@ -991,11 +1000,14 @@ export interface ActivityOptions extends Limits {
   /** Or seconds between two runs by its clock. */
   period?: number;
   /** Inputs whose picture each step takes: `get()` gives what they held when it began. */
-  inputs?: In[];
+  inputs?: AnyIn[];
   /** Outputs written only by this activity, in its steps. */
-  outputs?: Out[];
+  outputs?: AnyOut[];
   /** Runs as soon as one of these inputs has new data; they are its inputs too. */
-  onNewData?: In[];
+  onNewData?: AnyIn[];
+  /** Runs as soon as one of these inputs has new data, without owning them (D-162): they go
+   * on being read, drained and checked by whoever reads them, from any activity. */
+  onNewDataOf?: AnyIn[];
   /** Runs as soon as one of these servers is asked; they are its own. */
   onRequest?: (Server | ActionServer | GoalsServer)[];
   /** Runs as soon as one of these triggers of its component is raised. */
@@ -1007,7 +1019,7 @@ export interface ActivityOptions extends Limits {
 }
 
 const ACTIVITY_KEYS = new Set([
-  'hz', 'period', 'inputs', 'outputs', 'onNewData', 'onRequest', 'on', 'raises', 'atMost',
+  'hz', 'period', 'inputs', 'outputs', 'onNewData', 'onNewDataOf', 'onRequest', 'on', 'raises', 'atMost',
   'maxCycles', 'deadline', 'budget', 'onMiss', 'onStale', 'onStuck', 'onDaemonLost',
 ]);
 
@@ -1060,7 +1072,7 @@ export class Trigger {
 }
 
 // What a port of an activity is, by its class.
-type Ported = In | Out | Server | ActionServer | GoalsServer;
+type Ported = AnyIn | AnyOut | Server | ActionServer | GoalsServer;
 
 /** One way a component runs (D-161): a step and when it runs, in a thread of CROM that
  * hands each step to the thread of Node. Made with `component.activity()`, which keeps it;
@@ -1070,7 +1082,7 @@ export class Activity {
   /** @internal */ handle: unknown;
   /** @internal */ readonly step: Step;
   /** @internal The inputs whose pictures its steps take. */
-  readonly inputs: In[];
+  readonly inputs: AnyIn[];
   /** @internal */ readonly ports: [number, Ported][];
   /** @internal */ readonly on: Trigger[];
   /** @internal */ readonly raises: Trigger[];
@@ -1081,7 +1093,7 @@ export class Activity {
     this.name = name;
     this.step = step;
     this.ports = ports;
-    this.inputs = ports.filter(([kind]) => kind === PORT_IN).map(([, port]) => port as In);
+    this.inputs = ports.filter(([kind]) => kind === PORT_IN).map(([, port]) => port as AnyIn);
     this.on = on;
     this.raises = raises;
   }
@@ -1089,10 +1101,11 @@ export class Activity {
   /** @internal What it uses is still open and free, before a run gives it to the core. */
   ready(): void {
     if (!this.handle) throw new CromError(Status.Closed, `activity ${this.name} is closed`);
-    for (const [, port] of this.ports) {
+    for (const [kind, port] of this.ports) {
       const name = port instanceof In || port instanceof Out ? port.topic : port.name;
       if (!port.handle) throw new CromError(Status.Closed, `${name} is closed`);
-      if ((port instanceof In || port instanceof Server) && port.busy()) {
+      // A watched input is not taken: others may wait on it.
+      if (kind !== PORT_IN_WATCHED && (port instanceof In || port instanceof Server) && port.busy()) {
         throw new CromError(Status.WouldBlock, `${name}: it waits, and activity ${this.name} takes it`);
       }
     }
@@ -1136,7 +1149,10 @@ export class Activity {
 
   /** Lets go of it: it is no longer run. */
   close(): void {
-    if (this.handle) activityDestroy(this.handle);
+    if (this.handle) {
+      forgetWhy(this.handle);
+      activityDestroy(this.handle);
+    }
     this.handle = null;
   }
 }
@@ -1148,7 +1164,7 @@ function activitySchedule(options: ActivityOptions, woken: boolean, flags: numbe
   if (hz !== undefined && period !== undefined) throw new CromError(Status.Argument, 'an activity takes hz or period, not both');
   const clockless = hz === undefined && period === undefined;
   if (clockless && !woken) {
-    throw new CromError(Status.Argument, 'an activity runs by hz or period, or on onNewData, onRequest or on');
+    throw new CromError(Status.Argument, 'an activity runs by hz or period, or on onNewData, onNewDataOf, onRequest or on');
   }
   if (hz !== undefined) {
     if (typeof hz !== 'number') throw new CromError(Status.Argument, `hz: ${String(hz)} is not a number`);
@@ -1160,8 +1176,9 @@ function activitySchedule(options: ActivityOptions, woken: boolean, flags: numbe
     check(scheduleHz(1, schedule));
     schedule['period_ns'] = 0;
   }
-  limits(schedule, options);
+  // Its flags first: the core judges each limit on the whole schedule.
   schedule['run_flags'] = flags | (clockless ? RUN_WITHOUT_CLOCK : 0);
+  limits(schedule, options);
   if (options.atMost !== undefined) {
     const most = options.atMost as unknown;
     if (typeof most !== 'number') throw new CromError(Status.Argument, `atMost: ${String(most)} is not a number of runs per second`);
@@ -1825,14 +1842,15 @@ export class Component {
     const what = named === null ? `the schedule of ${this.name}` : `activity ${named}`;
     knownOptions(options, keys, what);
     if (typeof step !== 'function') throw new CromError(Status.Argument, `${what}: the step is not a function`);
-    const isIn = (x: unknown): x is In => x instanceof In;
-    const isOut = (x: unknown): x is Out => x instanceof Out;
+    const isIn = (x: unknown): x is AnyIn => x instanceof In;
+    const isOut = (x: unknown): x is AnyOut => x instanceof Out;
     const isServer = (x: unknown): x is Server | ActionServer | GoalsServer =>
       x instanceof Server || x instanceof ActionServer || x instanceof GoalsServer;
     const isTrigger = (x: unknown): x is Trigger => x instanceof Trigger;
     const inputs = listOf(options.inputs, 'inputs', isIn, 'inputs (In)');
     const outputs = listOf(options.outputs, 'outputs', isOut, 'outputs (Out)');
     const onNewData = listOf(options.onNewData, 'onNewData', isIn, 'inputs (In)');
+    const onNewDataOf = listOf(options.onNewDataOf, 'onNewDataOf', isIn, 'inputs (In)');
     const onRequest = listOf(options.onRequest, 'onRequest', isServer, 'servers (Server, ActionServer, GoalsServer)');
     const on = listOf(options.on, 'on', isTrigger, 'triggers (Component.trigger)');
     const raises = listOf(options.raises, 'raises', isTrigger, 'triggers (Component.trigger)');
@@ -1842,7 +1860,7 @@ export class Component {
     let flags = 0;
     if (onNewData.length) flags |= RUN_ON_NEW_DATA;
     if (onRequest.length) flags |= RUN_ON_REQUEST;
-    const schedule = activitySchedule(options, flags !== 0 || on.length > 0, flags);
+    const schedule = activitySchedule(options, flags !== 0 || on.length > 0 || onNewDataOf.length > 0, flags);
     if (options.lifecycleServices !== undefined) {
       if (typeof options.lifecycleServices !== 'boolean') throw new CromError(Status.Argument, 'lifecycleServices is true or false');
       schedule['lifecycle_services'] = options.lifecycleServices ? LIFECYCLE_SERVICES_OFFERED : LIFECYCLE_SERVICES_NOT_OFFERED;
@@ -1856,6 +1874,8 @@ export class Component {
         r instanceof Server ? PORT_SERVER : r instanceof GoalsServer ? PORT_GOALS_SERVER : PORT_ACTION_SERVER,
         r,
       ]),
+      // Watched, not owned: no picture of them is taken (D-162).
+      ...onNewDataOf.map((i): [number, Ported] => [PORT_IN_WATCHED, i]),
     ];
     const out: unknown[] = [null];
     if (named === null) check(componentSchedule(this.handle, schedule, null, out));

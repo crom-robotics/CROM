@@ -309,10 +309,27 @@ function instant(ns: unknown, what: string): bigint {
 /** The transforms between frames, read from /tf and /tf_static; the cycles of the component
  * take in what arrived when each begins, so it holds still during a step. A lookup never
  * waits: undefined when the transform is not there, and `why` says why. */
+// Why the last lookup of each activity found nothing, by the activity whose step runs (null:
+// outside steps): as the threads of C++ and Python, two activities never overwrite it.
+const whys = new Map<unknown, string>();
+
+/** @internal An activity that is gone: what it was told goes with it. */
+export function forgetWhy(activity: unknown): void {
+  whys.delete(activity);
+}
+
 export class Tf {
   /** @internal */ handle: unknown;
-  /** Why the last lookup found nothing. */
-  why = '';
+
+  /** Why the last lookup of this activity (or of the program, outside steps) found nothing;
+   * empty if it found a transform. */
+  get why(): string {
+    return whys.get(stepOf.getStore() ?? null) ?? '';
+  }
+
+  private say(why: string): void {
+    whys.set(stepOf.getStore() ?? null, why);
+  }
 
   /** @internal */
   constructor(component: unknown) {
@@ -388,11 +405,11 @@ export class Tf {
       out,
     );
     if (status === Status.Transform) {
-      this.why = lastError() ?? 'not known';
+      this.say(lastError() ?? 'not known');
       return undefined;
     }
     check(status);
-    this.why = '';
+    this.say('');
     const linear = out['linear'] as Xyz;
     const angular = out['angular'] as Xyz;
     return { linear: [linear.x, linear.y, linear.z], angular: [angular.x, angular.y, angular.z], stampNs: BigInt(out['stamp_ns'] as number | bigint) };
@@ -419,11 +436,11 @@ export class Tf {
 
   private looked(status: number, out: Record<string, unknown>): StampedTransform | undefined {
     if (status === Status.Transform) {
-      this.why = lastError() ?? 'not known';
+      this.say(lastError() ?? 'not known');
       return undefined;
     }
     check(status);
-    this.why = '';
+    this.say('');
     return stamped(out);
   }
 

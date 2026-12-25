@@ -1654,6 +1654,10 @@ def _instant(value, what):
     return value.nanoseconds
 
 
+# Why the last lookup of each thread gave nothing (Tf.why).
+_tf_why = threading.local()
+
+
 class Tf(_Handle):
     """The transforms between frames, as a component knows them: the TF of ROS 2.
 
@@ -1678,17 +1682,20 @@ class Tf(_Handle):
 
     _destroy = _lib.lib.crom_tf_destroy
 
-    def __init__(self, pointer):
-        super().__init__(pointer)
-        #: Why the last lookup gave nothing; empty if it gave a transform.
-        self.why = ''
+    @property
+    def why(self):
+        """Why the last lookup of this thread gave nothing; empty if it gave a transform.
+
+        Of the thread, as in C++: activities that share a buffer look up from their own
+        threads, and one does not overwrite what another was told."""
+        return getattr(_tf_why, 'text', '')
 
     def _looked_up(self, status, found):
         if status == Status.TRANSFORM:
-            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            _tf_why.text = _lib.lib.crom_last_error().decode('utf-8', 'replace')
             return None
         _lib.check(status)
-        self.why = ''
+        _tf_why.text = ''
         return StampedTransform(
             Transform._from_c(found.transform), Time(found.stamp_ns), bool(found.extrapolated))
 
@@ -1764,10 +1771,10 @@ class Tf(_Handle):
             None if point_frame is None else _lib.text(point_frame, 'the frame of the point'),
             _instant(time, 'time'), _lib.duration(averaging, 'averaging'), ctypes.byref(found))
         if status == Status.TRANSFORM:
-            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            _tf_why.text = _lib.lib.crom_last_error().decode('utf-8', 'replace')
             return None
         _lib.check(status)
-        self.why = ''
+        _tf_why.text = ''
         return Velocity((found.linear.x, found.linear.y, found.linear.z),
                         (found.angular.x, found.angular.y, found.angular.z), Time(found.stamp_ns))
 
@@ -2605,8 +2612,8 @@ class Component(_Handle):
             return Client(pointer, found, name)
         return wrapper(pointer, found)
 
-    def run(self, step=None, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
-            on=(), raises=(), at_most=None, deadline=None, max_cycles=None, handle_signals=True,
+    def run(self, step=None, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_new_data_of=(),
+            on_request=(), on=(), raises=(), at_most=None, deadline=None, max_cycles=None, handle_signals=True,
             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
             lifecycle_services=None):
         """Run this component until it ends; return a RunReport.
@@ -2642,7 +2649,7 @@ class Component(_Handle):
         """
         schedule = dict(
             hz=hz, period=period, inputs=inputs, outputs=outputs, on_new_data=on_new_data,
-            on_request=on_request, on=on, raises=raises, at_most=at_most, deadline=deadline,
+            on_new_data_of=on_new_data_of, on_request=on_request, on=on, raises=raises, at_most=at_most, deadline=deadline,
             max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck,
             on_daemon_lost=on_daemon_lost, lifecycle_services=lifecycle_services)
         if step is None:
@@ -2652,8 +2659,8 @@ class Component(_Handle):
             if any(value not in (None, ()) for value in schedule.values()):
                 self.schedule(**schedule)
             return self._run_declared()
-        if outputs or on_new_data or on_request or on or raises or at_most is not None:
-            raise Error(Status.ARGUMENT, 'a step given to run() runs by its clock: outputs, on_new_data, '
+        if outputs or on_new_data or on_new_data_of or on_request or on or raises or at_most is not None:
+            raise Error(Status.ARGUMENT, 'a step given to run() runs by its clock: outputs, on_new_data, on_new_data_of, '
                         'on_request, on, raises and at_most are of a schedule (schedule(), activity())')
         on_transition = getattr(self, 'on_transition', None)
         start = self.__dict__.get('_start', 'active')
@@ -2662,7 +2669,8 @@ class Component(_Handle):
             on_transition, start, None, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
             lifecycle_services)
 
-    def schedule(self, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
+    def schedule(self, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_new_data_of=(),
+                 on_request=(),
                  on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None, max_cycles=None,
                  on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
                  lifecycle_services=None):
@@ -2688,7 +2696,8 @@ class Component(_Handle):
 
         made = _activity(
             self, None, self._own_step(), hz=hz, period=period, inputs=listed(inputs), outputs=listed(outputs),
-            on_new_data=listed(on_new_data), on_request=listed(on_request), on=listed(on), raises=listed(raises),
+            on_new_data=listed(on_new_data), on_new_data_of=listed(on_new_data_of), on_request=listed(on_request),
+            on=listed(on), raises=listed(raises),
             at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline, max_cycles=max_cycles,
             on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck, on_daemon_lost=on_daemon_lost,
             lifecycle_services=_BY_START if lifecycle_services is None else lifecycle_services)
@@ -2715,14 +2724,16 @@ class Component(_Handle):
         return step
 
     def activity(self, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
-                 on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
+                 on_new_data_of=(), on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
                  max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
                  on_daemon_lost=None):
         """An activity of this component (D-161): a step, ``step(cycle)``, and when it runs.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
         (``/component:name``). It runs by its clock (``hz`` or ``period``) and, besides, as
-        soon as one of ``on_new_data`` has new data, one of the servers in ``on_request`` is
+        soon as one of ``on_new_data`` has new data (inputs it then owns, whose picture its
+        cycles take), one of ``on_new_data_of`` has new data (inputs it does not own: read,
+        drained and checked by whoever reads them, D-162), one of the servers in ``on_request`` is
         asked or one of the triggers of the component in ``on`` is raised (with no clock, only
         then), at most ``at_most`` times per second for them. ``inputs`` (whose picture each
         cycle takes) and ``outputs`` are its own ports; ``raises`` the triggers its step may
@@ -2733,7 +2744,8 @@ class Component(_Handle):
             self.activity('listen', self.listen, on_new_data=[chatter])
         """
         made = _activity(self, name, step, hz=hz, period=period, inputs=inputs, outputs=outputs,
-                         on_new_data=on_new_data, on_request=on_request, on=on, raises=raises,
+                         on_new_data=on_new_data, on_new_data_of=on_new_data_of, on_request=on_request,
+                         on=on, raises=raises,
                          at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline,
                          max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
                          on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
@@ -3201,8 +3213,8 @@ def _handles(step, inputs):
     if not callable(step):
         raise Error(Status.ARGUMENT, 'the step must be callable')
     inputs = tuple(inputs)
-    if not all(isinstance(i, In) for i in inputs):
-        raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
+    if not all(isinstance(i, (In, GenericIn)) for i in inputs):
+        raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In or crom.GenericIn objects')
     return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
 
 
@@ -3210,17 +3222,21 @@ def _handles(step, inputs):
 _PORT_CLASSES = ()
 
 
-def _ports(step, ports):
+def _ports(step, ports, watched=()):
     if not callable(step):
         raise Error(Status.ARGUMENT, 'the step must be callable')
-    ports = tuple(ports)
+    ports, watched = tuple(ports), tuple(watched)
     if not all(isinstance(p, _PORT_CLASSES) for p in ports):
         raise Error(
             Status.ARGUMENT,
-            'the ports of a run are crom.In, crom.Out, Shared readers and writers and '
-            'Mailbox senders and receivers')
-    array = (_lib.CPort * len(ports))(*(_lib.CPort(p._PORT, p._get()) for p in ports))
-    return array, len(ports)
+            'the ports of a run are crom.In, crom.GenericIn, crom.Out, crom.GenericOut, Shared readers and '
+            'writers, Mailbox senders and receivers and servers')
+    if not all(isinstance(i, (In, GenericIn)) for i in watched):
+        raise Error(Status.ARGUMENT, 'on_new_data_of takes inputs: crom.In or crom.GenericIn')
+    given = [_lib.CPort(p._PORT, p._get()) for p in ports]
+    given += [_lib.CPort(_lib.PORT_IN_WATCHED, i._get()) for i in watched]
+    array = (_lib.CPort * len(given))(*given)
+    return array, len(given)
 
 
 def _wait(function, pointer, timeout):
@@ -3837,17 +3853,18 @@ class DataTrigger(Trigger):
 
 
 def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
-              on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
-              max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
+              on_new_data_of=(), on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False,
+              deadline=None, max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
               on_daemon_lost=None, lifecycle_services=None):
     # No name: the schedule of the component, with its name (D-174).
     if name is not None:
         _lib.text(name, 'the name of the activity')
     on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
-    woken = bool(on_new_data or on_request or on)
+    on_new_data_of = tuple(on_new_data_of)
+    woken = bool(on_new_data or on_new_data_of or on_request or on)
     # No clock: no period either, the core looks between wake-ups at a pace of its own.
     clockless = hz is None and period is None and woken
-    ports, count = _ports(step, (*inputs, *outputs, *on_new_data, *on_request))
+    ports, count = _ports(step, (*inputs, *outputs, *on_new_data, *on_request), on_new_data_of)
     schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost, clockless)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
@@ -4369,7 +4386,9 @@ class MailboxReceiver(_Handle):
         return len(taken) if receive is not None else taken
 
 
-_PORT_CLASSES = (In, Out, SharedReader, SharedWriter, MailboxReceiver, MailboxSender, Server, ActionServer, GoalsServer)
+_PORT_CLASSES = (
+    In, GenericIn, Out, GenericOut, SharedReader, SharedWriter, MailboxReceiver, MailboxSender, Server, ActionServer,
+    GoalsServer)
 
 
 class Rate:
