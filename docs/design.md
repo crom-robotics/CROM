@@ -6708,9 +6708,11 @@ messages of topics with history around the cuts, none of them said anywhere. Thi
 D-171's rule 2, "a loss is never silent", for exactly the case where a loss is most likely.
 
 **Decision (proposed).**
-1. **Topics with history are published with congestion control `Block` by the gateway**, as
-   `rmw_zenoh` does for reliable endpoints that keep their history; latest-only topics keep
-   `Drop` (an older value is worth nothing once a newer one exists). Blocking only slows the
+1. **Topics with history are published with congestion control `Block` by the gateway**;
+   latest-only topics keep `Drop` (an older value is worth nothing once a newer one exists).
+   This goes further than `rmw_zenoh`, which blocks only for `RELIABLE` + `KEEP_ALL` and drops
+   for `KEEP_LAST` (the closest to a CROM topic with history): the reason is CROM's rule that a
+   loss is never silent, which a drop inside Zenoh would break and a blocked gateway does not. Blocking only slows the
    gateway's forwarding thread: local writers never wait for it (their slots are shared memory),
    and when the gateway falls behind its own slot reader, what it misses is counted by the
    history reader that already counts losses (D-165, D-171).
