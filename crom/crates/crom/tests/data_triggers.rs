@@ -631,7 +631,9 @@ fn an_activity_wakes_on_inputs_it_does_not_own_and_on_topics_by_name() {
         let mut c = t.component("watcher");
         let mut input = c.connect_in::<Text>("/news").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let mut work = c.activity("work", every(60_000)).unwrap();
+        // Besides its clock, at most 100 runs a second for the data (without at_most, as many
+        // as its clock has cycles).
+        let mut work = c.activity("work", every(60_000).at_most(100.0)).unwrap();
         if by_name {
             work.on_topics(&["/news"]).unwrap();
         } else {

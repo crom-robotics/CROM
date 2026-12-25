@@ -9748,7 +9748,10 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
   - Python, Ada had no `hz_from` for an activity; the Ada single-goal action server was not a
     port an activity could own;
   - a step asleep on its requests with a slow clock did not see a new client until its next
-    cycle: the data watch says when writers came and the sequence attends its servers;
+    cycle: the data watch says when writers came and the sequence attends its servers (the
+    client is told the server is there at once); its requests still wake the step only at the
+    clock (open: `a_server_asleep_on_its_requests_attends_a_client_that_comes_later`, ignored
+    with the reason);
   - a component that declares nothing was described as an empty block that `crom check` could
     not read: now `crom: {}`.
 - **Open** (in the table, with why): `acceptance` in the languages that decode their own types

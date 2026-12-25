@@ -3433,7 +3433,8 @@ def test_an_activity_wakes_on_inputs_it_does_not_own_and_on_topics(domain):
                 cycle.stop()
 
         woken = {how: [scan] if how == 'on_new_data_of' else [topic]}
-        listener.activity('listen', listen, period=60.0, **woken)
+        # Besides its clock, at most 100 runs a second for the data.
+        listener.activity('listen', listen, period=60.0, at_most=100.0, **woken)
         thread, _out = _publish_later(writer, topic, 0.3)
         started = time.monotonic()
         crom.run(listener)
@@ -3475,7 +3476,7 @@ def test_a_step_given_to_run_wakes_on_its_inputs_as_an_activity(domain):
 
     thread, _out = _publish_later(writer, '/scan_run', 0.3)
     started = time.monotonic()
-    listener.run(listen, hz=1 / 60, inputs=[scan], on_new_data=[scan])
+    listener.run(listen, hz=1 / 60, inputs=[scan], on_new_data=[scan], at_most=100.0)
     thread.join()
     assert got == ['news'] and time.monotonic() - started < 30
     assert status_of(listener.run, listen, hz=1.0, hz_from=lambda: 1.0) == crom.Status.ARGUMENT

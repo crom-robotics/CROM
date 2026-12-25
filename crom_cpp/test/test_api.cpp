@@ -3713,13 +3713,13 @@ TEST(Activities, wake_on_inputs_not_owned_topics_and_a_run_on_its_inputs)
       });
     const auto started = std::chrono::steady_clock::now();
     if (how == 0) {
-      listener.activity("listen", every(60s).on_new_data_of(in), step);
+      listener.activity("listen", every(60s).on_new_data_of(in).at_most(100.0), step);
       crom::run(listener);
     } else if (how == 1) {
-      listener.activity("listen", every(60s).on_topics({"/news"}), step);
+      listener.activity("listen", every(60s).on_topics({"/news"}).at_most(100.0), step);
       crom::run(listener);
     } else {
-      listener.run(every(60s).on_new_data(in), crom::Inputs(in), step);
+      listener.run(every(60s).on_new_data(in).at_most(100.0), crom::Inputs(in), step);
     }
     talker.join();
     EXPECT_EQ(got, std::vector<std::string>{"news"}) << how;
