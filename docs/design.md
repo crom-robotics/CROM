@@ -5585,6 +5585,36 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   `an_activity_on_data_keeps_the_least_gap_of_the_file` (the core), and the file's mistakes in
   `the_file_says_orders_and_activations_and_its_mistakes`.
 
+### 11.12 The description of a binary built for another machine (D-176, A-11)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Closes A-11 (11.10), planned for 1.0.
+
+**The problem.** With `build_on: here` (the deploy builds the robot's binaries on this machine,
+for the robot's platform), `crom check` cannot run them to ask `--crom-describe`. Today such a
+process falls back to a stored description, `describe: no` (warnings only) or a description
+given on the robot: none of them is guaranteed to come from the code that will run.
+
+**Decision (proposed): the same binary, run under emulation.** `crom check` and `crom deploy`
+run the binary built for the robot through qemu-user (`qemu-aarch64` and the like, through
+binfmt when it is registered, or called directly), with the release's own environment for that
+platform as its sysroot (`-L`, the environment the deploy already prepares for the robot). The
+description then comes from exactly the bytes that will be deployed. The description records
+the binary's digest, and the signed release (D-169) carries both, so the robot can check that
+what it runs is what was described.
+- No emulator for that platform: the process's description is `UNKNOWN`, which is an error
+  only where the system declares rigor (11.9, D-167): such a system needs qemu-user on the
+  machine that deploys, said by `crom doctor`.
+- A description stored by hand stays possible (`describe: <file>`), bound to the binary's
+  digest: a stored description of another binary is refused.
+- The fake robot's emulated arm64 (20.10) tests it end to end.
+
+**Rejected.** Building the declaration phase for the host as well: a second binary, built from
+the same sources but not the same bytes (other compiler output, other features), so the
+property "the description comes from the code that runs" would hold only by assumption.
+
+**Cost.** Emulation is slow, but a description runs only the declaration phase (no step), a
+fraction of a second natively; measured under qemu as part of the implementation.
+
 ## 12. Names, namespaces and rewiring
 
 A CROM component is a node of the ROS 2 graph, and its topics, services and actions are
@@ -14828,3 +14858,4 @@ When you add a decision, add its row.
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
 | D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
 | D-175 | 13.20 What crosses machines is lost only where it is counted (proposed) | 13.x, D-171, D-164 |
+| D-176 | 11.12 The description of a binary built for another machine (proposed) | 11.3, 11.10, 20.3, D-169 |
