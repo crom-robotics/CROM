@@ -158,6 +158,13 @@ impl Shape {
         })
     }
 
+    /// The shape of the reply topic of a client whose requests keep `kept` messages (D-171):
+    /// as many answers as it can have requests waiting, if more than this one keeps.
+    pub fn answering(self, kept: u64) -> Shape {
+        let kept = u32::try_from(kept.min(crom_shm::MAX_HISTORY_DEPTH as u64)).unwrap_or(u32::MAX);
+        Shape { history: self.history.max(kept), ..self }
+    }
+
     /// Bytes it takes in the store: its slot and its history, with the formulas of the
     /// store itself (D-102).
     pub fn bytes(&self) -> u64 {
@@ -393,7 +400,11 @@ mod tests {
         let c = capacity(0, None, 16);
         assert_eq!(Shape::new(Class::Topic, c, &options(), "/t").unwrap().history, 0);
         assert_eq!(Shape::new(Class::Requests, c, &options(), "/t").unwrap().history, 16);
-        assert_eq!(Shape::new(Class::Replies, c, &options(), "/t").unwrap().history, 16);
+        let replies = Shape::new(Class::Replies, c, &options(), "/t").unwrap();
+        assert_eq!(replies.history, 16);
+        // A client's reply topic keeps what its requests keep, when more; never past the store.
+        assert_eq!((replies.answering(4).history, replies.answering(64).history), (16, 64));
+        assert_eq!(replies.answering(u64::MAX).history as usize, crom_shm::MAX_HISTORY_DEPTH);
         let kept = |class| Shape::new(class, c, &options(), "/t").unwrap().history;
         assert_eq!(
             (kept(Class::Events), kept(Class::Feedback), kept(Class::Log), kept(Class::Transforms)),

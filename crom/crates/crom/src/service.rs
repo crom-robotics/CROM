@@ -204,6 +204,10 @@ impl Answers {
     // a writer found dead does not change the list). What cannot be opened is told, and
     // that client is not served until the writers change again.
     fn follow(&mut self, requests: &mut RawIn, always: bool) {
+        // Opening a topic makes system calls: never inside a real-time step, between cycles.
+        if crate::run::in_realtime_step() {
+            return;
+        }
         let Ok(changes) = requests.writer_changes() else { return };
         if !always && self.followed == Some(changes) {
             return;
@@ -211,14 +215,14 @@ impl Answers {
         self.followed = Some(changes);
         let mut present = std::mem::take(&mut self.present);
         present.clear();
-        for (key, writer) in requests.writer_ids() {
+        for (key, writer, kept) in requests.writer_ids() {
             present.push(key);
             if self.numbers.contains_key(&key) {
                 continue;
             }
             let topic = crom_core::endpoint::reply_topic(&self.record.topic, writer);
             let record = EndpointRecord { topic, ..self.record.clone() };
-            match RawOut::create(&self.domain, record, self.shape) {
+            match RawOut::create(&self.domain, record, self.shape.answering(kept)) {
                 Ok(output) => {
                     let pid = crom_core::endpoint::writer_pid(writer).unwrap_or(0);
                     let number = (u64::from(pid) << 32) | (self.next & 0xffff_ffff);
@@ -713,7 +717,7 @@ impl BytesClient {
         if self.heard.len() <= self.replies.writers() + 2 {
             return;
         }
-        let there: Vec<u64> = self.replies.writer_ids().map(|(key, _)| key).collect();
+        let there: Vec<u64> = self.replies.writer_ids().map(|(key, _, _)| key).collect();
         self.heard.retain(|(writer, _)| there.contains(writer));
     }
 

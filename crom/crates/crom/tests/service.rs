@@ -843,16 +843,19 @@ fn an_answer_is_not_lost_when_other_clients_are_answered_before_it_is_looked_for
 #[test]
 fn a_client_that_asks_more_than_its_server_keeps_without_looking_is_told_what_it_lost() {
     // Its own answers overwritten: `Lost` once, with how many, never a silent timeout; the
-    // ones kept come after it, in order.
+    // ones kept come after it, in order. Its server keeps 4 for it, its requests 16 (the
+    // deeper is kept): it asks 40 times, answered as it goes, and never looks meanwhile.
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
     let mut server = server_side.serve_with::<Add>("/add", Options { history: 4, ..Options::default() }).unwrap();
     let mut client = client_side.client::<Add>("/add").unwrap();
     assert_eq!(server.serve(add).unwrap(), 0);
-    for n in 1..=10 {
+    for n in 1..=40 {
         client.call(&AddRequest { a: n, b: 0 }).unwrap();
+        if n % 5 == 0 {
+            assert_eq!(server.serve(add).unwrap(), 5);
+        }
     }
-    assert_eq!(server.serve(add).unwrap(), 10);
     let lost = client.take().unwrap_err();
     let said = lost.to_string();
     assert!(matches!(lost, Error::Lost { count, .. } if count > 0), "{lost:?}");
@@ -864,11 +867,11 @@ fn a_client_that_asks_more_than_its_server_keeps_without_looking_is_told_what_it
         kept.push(number);
     }
     // Every answer is either lost and counted, or handed out; the last ones are kept.
-    assert_eq!(kept.len() as u64 + count, 10, "{kept:?}");
-    assert_eq!(kept.last(), Some(&10));
+    assert_eq!(kept.len() as u64 + count, 40, "{kept:?}");
+    assert_eq!(kept.last(), Some(&40));
     assert!(kept.windows(2).all(|w| w[1] == w[0] + 1), "{kept:?}");
     // Keeping up, nothing more is lost; and the one-call forms do not stumble on old losses.
-    for n in 11..=20 {
+    for n in 41..=50 {
         client.call(&AddRequest { a: n, b: 0 }).unwrap();
     }
     assert_eq!(server.serve(add).unwrap(), 10);
@@ -884,6 +887,25 @@ fn a_client_that_asks_more_than_its_server_keeps_without_looking_is_told_what_it
     }
     let (mut client, answer) = asker.join().unwrap();
     assert_eq!(answer.unwrap(), AddResponse { sum: 2 });
+    assert_eq!(client.take().unwrap(), None);
+}
+
+#[test]
+fn a_client_that_keeps_many_requests_is_kept_as_many_answers() {
+    // Its reply topic keeps what its requests keep, when more than the server keeps: the
+    // client decides how many it may have in flight (the gateway asks so).
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut client = client_side.client_with::<Add>("/add", Options { history: 64, ..Options::default() }).unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0);
+    for n in 1..=60 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+    }
+    assert_eq!(server.serve(add).unwrap(), 60);
+    for n in 1..=60 {
+        assert_eq!(client.take().unwrap(), Some((n as u64, AddResponse { sum: n })));
+    }
     assert_eq!(client.take().unwrap(), None);
 }
 

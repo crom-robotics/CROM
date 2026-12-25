@@ -945,14 +945,14 @@ impl RawIn {
     }
 
     /// The writers of the topic that are not known to be gone, as (the number
-    /// [`SampleInfo::writer`] gives each, the id of its slot); a writer that grew may show
-    /// twice for a moment, with one number.
-    pub(crate) fn writer_ids(&self) -> impl Iterator<Item = (u64, &str)> {
+    /// [`SampleInfo::writer`] gives each, the id of its slot, how many messages its history
+    /// keeps); a writer that grew may show twice for a moment, with one number.
+    pub(crate) fn writer_ids(&self) -> impl Iterator<Item = (u64, &str, u64)> {
         self.sources
             .list
             .iter()
             .filter(|s| !s.left && !s.reader.writer_known_gone())
-            .map(|s| (s.key, s.writer.as_str()))
+            .map(|s| (s.key, s.writer.as_str(), s.history.as_ref().map_or(0, HistoryReader::depth)))
     }
 
     /// The newest sample, borrowed from shared memory. It stays pinned (and so

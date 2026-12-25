@@ -6674,7 +6674,7 @@ went from 35 MB to 3.3 MB.
 - capacity comes from the type when it is bounded, and otherwise starts at 4 KiB and grows;
 - the reader register admits 64 readers by default and is separate from the number of buffers;
 - one table gives history depths per class of endpoint: requests 16, responses 16 (per
-  client, D-171), events 64, action feedback 32, `/rosout` 64, `/tf` 100, state topics 0. No
+  client, or what its requests keep if deeper, D-171), events 64, action feedback 32, `/rosout` 64, `/tf` 100, state topics 0. No
   module chooses its own.
 
 Expected cost before growth: a topic about 16 KB, a service about 50 KB, a client about 32 KB,
@@ -7148,6 +7148,10 @@ from the text above:
   (the request number): the server knows who asked by the writer the request came from. A
   ticket carries the process of the asker in its high 32 bits (D-140) and a number the server
   never gives twice, so a ticket of a client gone, or of before a move, answers nobody.
+- **Its history** is the server's (16 by default) or, if deeper, what the client's requests
+  keep (`HistoryReader::depth`): as many answers as the client can have requests waiting.
+  The client decides how many it may have in flight; the gateway, which asks for many
+  clients outside at once (64 kept), loses none when a server answers them in a burst.
 - **Closed** when the client's request writer is gone: closed, found dead, or swept by the
   daemon (`Sources` counts a writer whose slot left as a change).
 - **Lost.** Every answer of a writer on a client's topic is for that client, so a number a
