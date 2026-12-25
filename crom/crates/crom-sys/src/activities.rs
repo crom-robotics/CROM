@@ -786,23 +786,66 @@ pub unsafe extern "C" fn crom_activity_create(
                 },
             )
         };
-        let (cycle, label) = {
-            let locked = component.locked();
-            let label = format!("{}:{name}", crom_core_name(&locked)?);
-            let schedule = schedule.managed(false).handle_signals(false);
-            (Cycle::for_component_as(&locked, name, schedule)?, label)
-        };
-        let mut inner = Activity::from_cycle(name, cycle);
-        let tfs = component.tfs_of(name);
-        if let Some((stage, triggers)) = stage {
-            give_step(&mut inner, stage, triggers, &label, tfs.clone(), Stepper::Code)?;
-        }
-        let owner = inner.owner().clone();
-        // Its component keeps it: a run of the component with no lists takes it (D-161).
-        let kept = component.locked().keep_made(inner)?;
-        created.put(Box::into_raw(Box::new(crom_activity_t { kept, owner, label, tfs })));
+        created.put(Box::into_raw(Box::new(make_activity(component, Some(name), schedule, stage)?)));
         Ok(())
     })
+}
+
+/// How `component` runs when it runs in one way (1.14, D-174): exactly crom_activity_create
+/// with the component's name, kept as its declared schedule.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_schedule(
+    component: *mut crom_component_t,
+    schedule: *const crate::crom_schedule_t,
+    stage: *const crom_stage_t,
+    created: *mut *mut crom_activity_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: as crom_activity_create, with a handle of a component (never NULL here).
+        let (mut created, component, schedule, stage) = unsafe {
+            (
+                out(created, "activity")?,
+                shared(component, "component")?,
+                schedule_of(schedule)?,
+                if stage.is_null() {
+                    None
+                } else {
+                    let stage = stage_of(stage, false)?;
+                    let triggers = triggers_of(&stage.given)?;
+                    Some((stage, triggers))
+                },
+            )
+        };
+        created.put(Box::into_raw(Box::new(make_activity(component, None, schedule, stage)?)));
+        Ok(())
+    })
+}
+
+// An activity of `component` called `name`, or its declared schedule (`None`, D-174), kept by
+// the component; given its step now if `stage` says it.
+fn make_activity(
+    component: &crom_component_t,
+    name: Option<&str>,
+    schedule: crom::Schedule,
+    stage: Option<(Stage<'_>, (Vec<crom::Trigger>, Vec<crom::Trigger>))>,
+) -> Result<crom_activity_t, Fail> {
+    let (mut inner, label, own) = {
+        let locked = component.locked();
+        let made = match name {
+            Some(name) => locked.activity(name, schedule)?,
+            None => locked.schedule(schedule)?,
+        };
+        let own = made.name().to_string();
+        (made, format!("{}:{own}", crom_core_name(&locked)?), own)
+    };
+    let tfs = component.tfs_of(&own);
+    if let Some((stage, triggers)) = stage {
+        give_step(&mut inner, stage, triggers, &label, tfs.clone(), Stepper::Code)?;
+    }
+    let owner = inner.owner().clone();
+    // Its component keeps it: a run of the component with no lists takes it (D-161).
+    let kept = component.locked().keep_made(inner)?;
+    Ok(crom_activity_t { kept, owner, label, tfs })
 }
 
 /// Destroys an activity (one that ran, or never did).

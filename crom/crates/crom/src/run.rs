@@ -859,6 +859,15 @@ impl Schedule {
         self
     }
 
+    // Its life-cycle services and signals as `declared` says them (D-174): the schedule a
+    // component declared is also that of the run that drives it.
+    pub(crate) fn life_of(mut self, declared: &Schedule) -> Self {
+        self.lifecycle_services = declared.lifecycle_services;
+        self.services_by_start = declared.services_by_start;
+        self.signals = declared.signals;
+        self
+    }
+
     fn offers_lifecycle_services(&self) -> bool {
         let by_rule = if self.services_by_start { false } else { self.managed };
         self.lifecycle_services.unwrap_or(by_rule || self.start != State::Active)
@@ -4411,10 +4420,6 @@ impl Cycle {
     }
 
     // What these cycles are called in what is said about them.
-    pub(crate) fn schedule(&self) -> Schedule {
-        self.schedule
-    }
-
     pub(crate) fn label(&self) -> &str {
         &self.label
     }

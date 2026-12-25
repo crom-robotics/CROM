@@ -2046,3 +2046,46 @@ fn a_guarded_state_left_half_done_is_poisoned_until_recovered() {
     assert_eq!(shared.cells.load(Ordering::SeqCst), 3);
     unsafe { crom_guarded_destroy(guarded) };
 }
+
+// D-174: a component that runs in one way declares its schedule from C: an activity with its
+// name, kept until a run takes it, refused next to other activities.
+#[test]
+fn a_component_declares_its_schedule_from_c() {
+    let t = TestDir::new();
+    let component = t.component("talker");
+    let book = Book::default();
+    book.stop_after.store(4, Ordering::SeqCst);
+    let schedule = every_ms(2);
+    let mut own = null_mut();
+    let status = unsafe { crom_component_schedule(component, &schedule, &stage(&book, &[]), &mut own) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    // Twice: said at once.
+    let mut again = null_mut();
+    let twice = unsafe { crom_component_schedule(component, &schedule, &stage(&book, &[]), &mut again) };
+    assert_eq!(twice, CROM_ERR_ARGUMENT, "{}", last_error());
+    assert!(last_error().contains("already has a schedule"), "{}", last_error());
+    // No component, no schedule or nowhere to put it: refused.
+    let none = unsafe { crom_component_schedule(null_mut(), &schedule, null(), &mut again) };
+    assert_eq!(none, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_component_schedule(component, null(), null(), &mut again) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_component_schedule(component, &schedule, null(), null_mut()) }, CROM_ERR_ARGUMENT);
+    let mut reports = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 1];
+    let status =
+        unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, reports.as_mut_ptr(), reports.len()) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!((reports[0].stop, reports[0].steps), (CROM_STOP_STEP, 4));
+    unsafe { crom_activity_destroy(own) };
+    // Its schedule given its step later, next to an activity: the run refuses both.
+    let mut later = null_mut();
+    assert_eq!(unsafe { crom_component_schedule(component, &schedule, null(), &mut later) }, CROM_OK);
+    assert_eq!(unsafe { crom_activity_set_step(later, &stage(&book, &[])) }, CROM_OK);
+    let other = activity(component, "report", 2, &stage(&book, &[]));
+    let both = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(both, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("one more activity"), "{}", last_error());
+    unsafe {
+        crom_activity_destroy(later);
+        crom_activity_destroy(other);
+        crom_component_destroy(component);
+    }
+}

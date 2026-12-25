@@ -275,3 +275,38 @@ fn a_chain_is_not_woken_by_data_or_requests_of_its_own_schedule() {
     let err = chain.run_alone().unwrap_err();
     assert!(err.to_string().contains("on the steps of a chain"), "{err}");
 }
+
+// D-174: two components that each run in one way, one woken by a trigger the other raises.
+#[test]
+fn a_declared_schedule_runs_on_a_trigger_raised_by_another_component() {
+    let t = TestDomain::new();
+    let (planner, follower) = (t.component("planner"), t.component("follower"));
+    let path_ready = planner.trigger("path_ready").unwrap();
+    let mut plan = planner.schedule(every(10)).unwrap();
+    plan.raises(&path_ready).unwrap();
+    let (trigger, steps) = (path_ready.clone(), AtomicU64::new(0));
+    plan.step((), move |ctx, _| {
+        let n = steps.fetch_add(1, Ordering::SeqCst) + 1;
+        if n % 2 == 0 && n <= 8 {
+            trigger.raise()?;
+        }
+        if n >= 20 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let runs = Arc::new(AtomicU64::new(0));
+    let mut follow = follower.schedule(Schedule::on_triggers().handle_signals(false)).unwrap();
+    follow.on(&path_ready).unwrap();
+    let r = runs.clone();
+    follow
+        .step((), move |_, _| {
+            r.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    let reports = crom::run(&[&planner, &follower], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 4, "{reports:?}");
+    assert_eq!(reports[0].stop, Stop::Step);
+}

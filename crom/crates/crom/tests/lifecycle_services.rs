@@ -436,3 +436,26 @@ fn without_the_interfaces_there_are_no_services_and_nothing_else_changes() {
     assert_eq!(*transitions.lock().unwrap(), [Transition::Configure, Transition::Activate]);
     assert_eq!(t.offered("bare"), Vec::<String>::new());
 }
+
+// D-174: the schedule a component declares says whether it offers the services, as its run did.
+#[test]
+fn a_declared_schedule_says_whether_its_component_offers_them() {
+    let t = TestDomain::new();
+    let run = |name: &'static str, schedule: Schedule| {
+        let c = t.component(name);
+        std::thread::spawn(move || {
+            let mut own = c.schedule(schedule.max_cycles(300)).unwrap();
+            own.step((), |_, _| Ok(())).unwrap();
+            crom::run(&[&c], vec![own], vec![]).unwrap();
+        })
+    };
+    let runners = [run("plain", every(1)), run("asked", every(1).lifecycle_services(true))];
+    let mut asker = t.component("tool");
+    let mut asked = Tool::new(&mut asker, "/asked");
+    wait_for("the services", || asked.ready() && t.offered("asked").len() == 6);
+    assert_eq!(t.offered("plain"), Vec::<String>::new());
+    assert_eq!(asked.state(), (3, "active".to_string()));
+    for runner in runners {
+        runner.join().unwrap();
+    }
+}
