@@ -205,9 +205,60 @@ impl AsRef<Reader> for Reader {
 }
 
 impl Reader {
-    /// Connects to the slot `name` under `base`, checking its type.
+    /// How long [`Reader::connect`] waits for the writer to take the reader (D-170).
+    pub const TAKEN_WITHIN: Duration = Duration::from_secs(1);
+
+    /// Connects to the slot `name` under `base`, checking its type, and waits up to
+    /// [`Reader::TAKEN_WITHIN`] for its writer to take it ([`Reader::taken`]): until then it
+    /// reads nothing.
     pub fn connect(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
+        let reader = Self::register(base, name, type_hash)?;
+        reader.wait_taken(Self::TAKEN_WITHIN);
+        Ok(reader)
+    }
+
+    /// Connects to the slot `name` under `base`, checking its type, without waiting for its
+    /// writer to take it: what the discoverer does, which may be the one to take it (D-170).
+    pub fn register(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
         Self::attach(base, name, Some(type_hash), ENTRY_ACTIVE)
+    }
+
+    /// Whether its writer has it in the table its publications scan (D-170): before, a pin
+    /// could be overwritten, and it reads nothing. One load.
+    #[must_use]
+    pub fn taken(&self) -> bool {
+        self.registry.ack(self.index).load(SeqCst) == entry_id(self.word)
+    }
+
+    /// Waits until its writer takes it, at most `timeout`: whether it did. Sleeps in the kernel.
+    pub fn wait_taken(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            // Loaded before looking: an ack after the look rings it.
+            let rung = self.registry.acked().load(SeqCst);
+            if self.taken() {
+                return true;
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() || self.header().closed.load(SeqCst) != 0 {
+                return false;
+            }
+            if futex::wait(self.registry.acked(), rung, left).is_err() {
+                std::thread::sleep(left.min(POLL_PERIOD));
+            }
+        }
+    }
+
+    // The word that wakes it and the value it is to sleep on: its writer's, once taken, and
+    // its registry's until then (D-170).
+    fn wake_word(&self) -> (&AtomicU32, u32) {
+        let rung = self.registry.acked().load(SeqCst);
+        if self.taken() {
+            let notify = &self.header().notify;
+            (notify, notify.load(SeqCst))
+        } else {
+            (self.registry.acked(), rung)
+        }
     }
 
     // A reader (`ENTRY_ACTIVE`, of `type_hash`) or a watcher (`ENTRY_WATCHING`, of any type).
@@ -316,8 +367,7 @@ impl Reader {
         if self.index >= self.geometry.help_entries {
             return Ok(protocol::pin_counted(latest, &haz.hazard));
         }
-        // Never NO_TOKEN; the writer forgets the tokens of whoever had this entry before.
-        self.token = self.token.wrapping_add(1).max(1);
+        self.token = protocol::next_token(self.token, entry_id(self.word));
         let at = self.geometry.help_offset(self.index);
         let (help_token, help_word) = (self.data.word64(at), self.data.word64(at + 8));
         protocol::pin_helped(latest, &haz.hazard, &haz.ann, help_token, help_word, self.token)
@@ -331,6 +381,10 @@ impl Reader {
         // A sample lent out stays pinned until it comes back (D-115).
         if self.is_holding() {
             return Err(Error::Held);
+        }
+        // Not in its writer's table yet: a pin could be overwritten (D-170).
+        if !self.taken() {
+            return Ok(None);
         }
         let (pinned, retries) = self.pin()?;
         if retries > 0 {
@@ -370,7 +424,7 @@ impl Reader {
     /// Whether a sample newer than the last one returned by `get` exists.
     #[must_use]
     pub fn updated(&self) -> bool {
-        seq_of(self.header().latest.load(SeqCst)) != self.last_seq
+        self.taken() && seq_of(self.header().latest.load(SeqCst)) != self.last_seq
     }
 
     /// Blocks until [`Reader::updated`] is true, for at most `timeout`.
@@ -385,6 +439,10 @@ impl Reader {
     /// Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool> {
         let start = Instant::now();
+        // Taken by its writer first: until then nothing wakes it but that (D-170).
+        if !self.wait_taken(timeout) {
+            return Ok(false);
+        }
         loop {
             if self.updated() {
                 return Ok(true);
@@ -500,8 +558,8 @@ impl Reader {
                 };
                 for (i, r) in readers.iter().enumerate() {
                     if open(i) {
-                        let notify = &r.as_ref().header().notify;
-                        add(notify, notify.load(SeqCst));
+                        let (word, value) = r.as_ref().wake_word();
+                        add(word, value);
                     }
                 }
                 if let Some((e, seen)) = epoch {
@@ -700,7 +758,8 @@ impl AsRef<Reader> for Watcher {
 }
 
 impl Watcher {
-    /// Watches the slot `name` under `base`, whatever its type.
+    /// Watches the slot `name` under `base`, whatever its type. Its writer wakes it once it
+    /// takes it (D-170); until then it sleeps on its registry.
     pub fn open(base: &Path, name: &str) -> Result<Self> {
         Reader::attach(base, name, None, ENTRY_WATCHING).map(Watcher)
     }

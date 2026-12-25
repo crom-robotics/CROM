@@ -139,6 +139,12 @@ mod clock;
 #[cfg(not(loom))]
 pub mod control;
 mod error;
+/// The discoverer of a process: who joins is prepared off the threads that use it (D-170).
+#[cfg(not(loom))]
+pub mod discoverer;
+/// How what the discoverer prepared is handed over without waiting (D-170).
+#[cfg(not(loom))]
+pub mod exchange;
 #[cfg(not(loom))]
 mod futex;
 #[cfg(not(loom))]
@@ -192,7 +198,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 10;
+pub const STORE_FORMAT: u32 = 11;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
