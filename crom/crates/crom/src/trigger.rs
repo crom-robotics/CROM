@@ -18,7 +18,8 @@
 
 use crate::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use crom_shm::exchange::Published;
+use std::sync::{Arc, Mutex};
 
 /// The most topics a trigger by data watches: one bit each in what a step is told.
 pub const MOST_TOPICS: usize = 64;
@@ -41,9 +42,10 @@ struct State {
 // What a trigger by data watches.
 #[derive(Debug)]
 struct Data {
-    // Its topics: those given, or those its ports read now (D-162). Changed only between
-    // cycles, by the thread of its chain, which is the one that reads them in a step.
-    topics: Mutex<Vec<String>>,
+    // Its topics: those given, or those its ports read now (D-162). Read without a lock by
+    // whoever asks, a step or a tool (N07); replaced only between cycles, by the thread of
+    // its chain, when its ports moved (D-170).
+    topics: Published<Arc<[String]>>,
     // Which of them are new for the stage that decides or runs now, a bit each.
     new: AtomicU64,
     // Of a trigger on ports (D-162): the topic each reads now, in the order given; changed
@@ -140,7 +142,11 @@ impl Trigger {
             name: name.to_string(),
             raised: AtomicBool::new(false),
             open: AtomicBool::new(false),
-            data: Some(Data { topics: Mutex::new(topics), new: AtomicU64::new(0), ports: ports.map(Mutex::new) }),
+            data: Some(Data {
+                topics: Published::new(topics.into(), Arc::from(Vec::new())),
+                new: AtomicU64::new(0),
+                ports: ports.map(Mutex::new),
+            }),
             shared: false,
             bell: crom_shm::Bell::new(),
         }))
@@ -154,23 +160,25 @@ impl Trigger {
     /// The topics of a trigger by data, in the order given (of a trigger on ports, those they
     /// read now); none for another.
     pub fn topics(&self) -> Vec<String> {
-        self.topics_held().map_or_else(Vec::new, |t| t.clone())
+        self.0.data.as_ref().map_or_else(Vec::new, |d| d.topics.read(|t| t.to_vec()))
     }
 
-    fn topics_held(&self) -> Option<MutexGuard<'_, Vec<String>>> {
-        self.0.data.as_ref().map(|d| d.topics.lock().unwrap_or_else(|e| e.into_inner()))
+    // Where `topic` is among its topics: no lock, nothing allocated (N07).
+    fn place(&self, topic: &impl Which) -> Option<usize> {
+        self.0.data.as_ref().and_then(|d| d.topics.read(|t| topic.place(t)))
     }
 
     // Of a trigger on ports: the topics they read now, if they are not those it has (D-162).
+    // By the thread of its chain, between its cycles.
     pub(crate) fn ports_moved(&self) -> Option<Vec<String>> {
         let data = self.0.data.as_ref()?;
         let ports = data.ports.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let now: Vec<String> = ports.iter().map(|p| p.get().to_string()).collect();
-        let mut held = data.topics.lock().unwrap_or_else(|e| e.into_inner());
-        if *held == now {
+        if data.topics.read(|held| **held == *now) {
             return None;
         }
-        held.clone_from(&now);
+        let named: Arc<[String]> = now.clone().into();
+        data.topics.replace(|spare| *spare = named);
         Some(now)
     }
 
@@ -212,8 +220,7 @@ impl Trigger {
     /// not had: by its name on the core's list (D-163), for the bindings.
     #[doc(hidden)]
     pub fn has_new_topic(&self, topic: &str) -> bool {
-        let place = self.topics_held().and_then(|topics| topic.place(&topics));
-        place.is_some_and(|i| self.new_bits() & (1 << i) != 0)
+        self.place(&topic).is_some_and(|i| self.new_bits() & (1 << i) != 0)
     }
 
     /// Raises it for the cycle in progress. Only in the step of a stage that declared it
@@ -379,9 +386,8 @@ impl DataTrigger {
     /// its name) has data the stage has not had since its last run. A topic that is not one of
     /// its own has none.
     pub fn has_new(&self, topic: impl Which) -> bool {
-        // Nothing allocated: the topics are looked at where they are.
-        let place = self.0.topics_held().and_then(|topics| topic.place(&topics));
-        place.is_some_and(|i| self.0.new_bits() & (1 << i) != 0)
+        // No lock, nothing allocated: the topics are looked at where they are (N07).
+        self.0.place(&topic).is_some_and(|i| self.0.new_bits() & (1 << i) != 0)
     }
 
     /// Of a trigger on ports ([`crate::Chain::trigger_on_ports`]): watches these from now on
