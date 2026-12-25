@@ -254,6 +254,17 @@ instant, is what `message_filters` of ROS 2 does: use it alongside.
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+What an input holds is accepted whole, or not at all: its value, where it came from, until
+when it is good and the topic it was read from always belong to one sample, decided once in
+the core for every language. A message that cannot be decoded, or whose check does not match,
+is refused and counted, and the input keeps what it had with its own expiry: a stale command
+never comes back because a newer message was malformed. A stamp ahead of the clock of the
+domain is not "brand new": the value is kept, never fresh, and holds a cycle that asks for
+freshness. When the clock starts again (a reset, a jump back), every input takes what it has
+as stale until something of the new time comes. And a duration given to CROM (a `max_age`, a
+`valid_for`, a period) is checked by one rule in every language: a negative one, NaN, or one
+so short it would round to zero is an error, never "no limit".
+
 ### When a cycle misses its deadline
 
 With nothing declared, a cycle that misses its deadline is said on the console, at once
@@ -293,8 +304,12 @@ when its daemon is killed.
 A topic holds its latest value, and that is all a topic of state needs. For events,
 requests and messages for people, an output can keep its last messages
 (`Options::history`): a reader that drains the topic then gets every one of them, in order,
-and `cromd` forwards every one of them to ROS 2. The writer never waits for a reader: when
-the history is full the oldest messages go, and a reader can tell by the sequence numbers.
+and `cromd` forwards every one of them to ROS 2. A drain gives the messages of each writer in
+the order it wrote them and merges writers by when they wrote; a message that expired is not
+handed out. The writer never waits for a reader: when the history is full the oldest messages
+go, and a loss is never silent: the next message of that writer says how many were lost before
+it (`lost` in its information), the input counts them (`lost()`), and `crom ps` shows them
+per component (`LOST`).
 `get` still gives the latest value. It is another reading: what `get` read, a drain still
 brings, once, inside a cycle too.
 
@@ -303,9 +318,14 @@ brings, once, inside a cycle too.
 A component serves a service by looking, in its step, at the requests that arrived and
 answering them; a client sends a request and takes the answer when it is there. When each
 request is served is decided by the schedule of the server, not by its clients. Every
-request is served once, in order, and every client gets its own answers. A server does not
+request is served once, in order, and every client gets its own answers, on a topic of its
+own: what one client asks never costs another its answer. A server does not
 do what was asked before it started, and an answer is not lost because the server that
-gave it has left. In Rust, C++, Python, Ada, TypeScript and C.
+gave it has left. Nothing is lost in silence: a client that asks more than it takes, and so
+loses answers, or whose requests its server lost because it called faster than the server
+took them, is told by its next `take` (an error `Lost`, saying how many and whether they were
+requests), and `lost()` counts them on both sides. In Rust, C++, Python, Ada, TypeScript and C
+(the example `greedy_client`).
 
 They are meant to be easy to write. A server is one line in its step (`serve`, with what
 answers a request). A client is one call (`ask`): it waits for the server if it is not
@@ -356,8 +376,15 @@ transforms when they come more slowly; it can be changed, or turned off) is answ
 going on at the speed the frames had, and says that it is a guess. A frame that another
 writer starts telling (one localizer after another) has jumped, not moved: no speed is taken
 across the two, and the latest is held until the new writer has a stretch of its own
-(writers of CROM; what comes from ROS 2 arrives through the daemon as one writer). In Rust,
-C++, Python and C.
+(writers of CROM; what comes from ROS 2 arrives through the daemon as one writer).
+
+The rest of `tf2` is there too: messages of `geometry_msgs` moved to another frame by the
+transform at the instant of their header (points, vectors, orientations, poses, transforms,
+wrenches, poses with covariance), the velocity of a frame (`lookup_velocity`, as `tf2`'s
+`lookupVelocity`), and transforms composed with `*` where the language has operators, as in
+`tf2` and PyKDL (`mul` in TypeScript). The results are checked against those of `tf2` itself.
+With several activities, each sees the frames as they were when its own cycle began, without
+copying the buffer. In Rust, C++, Python, Ada, TypeScript and C.
 
 A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber
@@ -582,6 +609,16 @@ is active, and that is enforced by CROM, not left to the component. `crom lifecy
 the states and asks for transitions from outside; a component can have code of its own for
 each transition, and refuse it, in every language.
 
+Code for a transition answers in one of three ways: accept, refuse, or fail (an exception, a
+panic, an error that is not a refusal). Refused, the component stays where it was and whoever
+asked is told. Failed, the component goes through the error processing of ROS 2: its code for
+`error` decides whether it is unconfigured again or finalized for good (it is then made anew),
+the run that drives it ends with that error, recovered or not, and whoever asked from outside
+is told it failed, not that it was refused. A program can also make its own transitions by
+hand before its run, as ROS 2 programs do (configure, activate, then run): the run goes on from
+where it was left and never undoes it. The names of the states and transitions are the core's
+(`unconfigured`, `configure`...), the same in every language and tool.
+
 A component written to be driven (one with code for its transitions, or one that does not
 start active) is also a managed node for ROS 2: it offers the services and the topic of
 `lifecycle_msgs`, so `ros2 lifecycle nodes|get|list|set` and the lifecycle managers of
@@ -610,7 +647,9 @@ and which parameters they take, and rules that go to a safer mode when a compone
 or a topic goes stale. The daemon makes each change whole and in order (what leaves stops
 first, what enters starts writer before reader) within a time limit; a change that fails
 goes to its fallback (a safer mode that still does something useful) or to the safe mode,
-saying why, and right after a change the rules wait for the system to settle. `crom check` proves before anything runs that every
+saying why, and right after a change the rules wait for the system to settle. A rule whose
+input cannot be read is unknown for that rule only: the others are still looked at, and by
+default the mode is kept and that is said (`on_unknown`). `crom check` proves before anything runs that every
 mode has what its components need; `crom mode set` asks for a change, `crom mode log`
 says every change with its cause, and `/crom/mode` tells the components and ROS 2. The
 components need nothing: they are taken through their life cycle and given parameters as
@@ -656,7 +695,9 @@ whether its bytes are the ones that were written. With integrity, each message o
 carries a CRC-32C of its topic, number, stamp, length and bytes, made by its writer, and a
 reader refuses what does not match: a byte changed in memory by a faulty process, a message
 of another topic, one damaged on the network, one whose writer adds no check, one whose number
-goes back. What is refused is as if it had not come: counted, said (at most every ten
+goes back. Without integrity declared, the fields of a message's header that decide locally
+how long it lives (when it was written, how long it is good for) are still checked, always: a
+damaged header is refused and cannot make a value live longer. What is refused is as if it had not come: counted, said (at most every ten
 seconds, never inside a step), kept in the black box; if it goes on, the freshness contract
 and the modes react as they do to a topic that stops. It is declared per topic, in the code
 (`Options::integrity()`) or in the system file (`integrity: [/cmd_vel]`), and off unless
@@ -675,7 +716,8 @@ is published, in the code (`Options::valid_for`) or in the system file
 (`valid_for: {/cmd_vel: 300ms}`); with both, the shorter holds. Older, every reader of CROM
 on this machine takes it as none, whatever it declared: `get` gives nothing, and a cycle that
 reads it is held, as with a stale input, and counts for the reactions. Its writer may stop
-publishing, block, or die: the message expires all the same. `crom check` says it is an
+publishing, block, or die: the message expires all the same, and a newer message that cannot
+be read does not bring it back. `crom check` says it is an
 error when a message expires before its writer writes the next one. Readers outside this
 machine, and ROS 2 nodes, do not apply it (ROS 2 sees it as the lifespan of the topic; a
 message already expired is not sent outside): a ROS 2 driver keeps its own timeout. The `deadman`
@@ -690,8 +732,12 @@ a trigger another activity raises, or a mix of them. Each activity runs in a thr
 makes and follows the life cycle of its component. `run` runs every activity of the
 components it is given, until Ctrl-C or until one of them ends, while the calling thread
 drives the life cycles; one activity may ask to run in that thread instead (a graphics
-toolkit). A component that only wants one step at a rate still has `run` with a schedule,
-like a ROS 2 timer. In Rust, C++, Python, Ada, TypeScript and C (in TypeScript every step
+toolkit). A component that runs in one way (one step, by its clock, on new data or on
+requests) says so in its constructor, after its ports, with `schedule(...)`, and `run()` runs
+it: one activity with the component's name, made by the core. Several such components run in
+one `crom::run`, each in its thread. A component with a schedule and other activities is an
+error, which says to make the step one more activity: one way to say how a component runs.
+In Rust, C++, Python, Ada, TypeScript and C (in TypeScript every step
 runs in the thread of Node, handed over by the core; no chains).
 
 Several components can share a process and run one after the other, in an order the
@@ -744,7 +790,10 @@ in cycles besides its main ones, each with a name, its rate, its thread and its 
 Activities share what they decide without locks: `Shared` for the latest value of
 something, `Mailbox` for notices. In C++ and Python they hold values of any type, as they
 are, with nothing encoded and no size to declare: the core says which value is the latest
-and which ones are being looked at, and a reader looks at its value in place. State too large to copy in every cycle, that one activity
+and which ones are being looked at, and a reader looks at its value in place. Where they keep encoded messages (Rust,
+Ada, C) their memory is fixed when they are made and bounded: all the buffers
+of a `Shared`, or all the cells of a `Mailbox`, take 1 GiB at most (`MAX_EXCHANGE_BYTES`);
+more, or memory the system refuses, is an error that says why, never a crash. State too large to copy in every cycle, that one activity
 changes in parts and another looks at (a costmap, a particle filter), is `Guarded`: reached
 only inside `with`, which holds it, by the activities of its component and the chains with
 a step of it, or by those named when it is made, never one inside another (so two of them never lock each other). Its lock inherits priority: an
@@ -760,7 +809,14 @@ whose own lock already serializes everything.
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in
 every process; the memory of the process is kept in RAM, and the cycles can be tied to a
-processor. Where the system does not allow it, the error says what to change. A real-time
+processor. Where the system does not allow it, the error says what to change. New writers
+and readers are found by one thread of each process, off the real-time thread: between its
+cycles a real-time input only swaps a table that was prepared for it. A real-time input reads
+in a bounded number of steps only from writers that help it (fixed ones): with real time
+required, it refuses a writer that does not ([memory](memory.md#fixed-for-real-time)). The
+threads that watch (the watch of stuck steps, the threads of activities, the modes of the
+daemon) answer ready or failed before the program goes on: one that cannot start is an error
+of the start, never a line in a log. A real-time
 step must not allocate: with the allocator of CROM (Rust, one line) or `libcrom_watch`
 (C, C++ and Ada), every allocation inside one is counted, said and shown by `crom ps`, and
 the schedule may make it fault or stop the run (`on_alloc`).
@@ -869,14 +925,27 @@ crom check: 4 components in 5 processes (not described: camera)
 - Freshness that can be met: a `max_age` below the period of its writer is an error; below
   its period plus its deadline (the value of a writer that runs late), a warning.
 - Loops of components without cycles, where each value may set off the next without end.
-- Chains: a path of data with the longest it may take. Its bound is the period plus the
-  deadline of each component on it; a component without cycles, or in Python or TypeScript,
-  cannot be bounded.
+- Timing: whether the real-time activities of each machine fit in its processors, from their
+  budgets, with the response time of each. Every property gets a verdict: proven (`PASS`),
+  failing (`FAIL`), not proven (`UNKNOWN`, saying what is missing) or not applying (`NA`).
+  What the model cannot prove is `UNKNOWN`, never a number: an activity woken by data with
+  neither `at_most` nor a deadline, a guarded state shared across processors, a deadline
+  longer than the period, an activity not tied to a processor. Without declared rigor a
+  `FAIL` or `UNKNOWN` is a warning; of a contract that declares rigor (real time required, a
+  deadline with a reaction, `chains:`, `closed: true`) it is an error, and `crom deploy` stops.
+- Chains: a path of data with the longest it may take. Its bound is built from proven
+  response times only. A stage whose response is not proven (a deadline only declared, a
+  component without cycles, one in Python or TypeScript), or a crossing between machines
+  without `network:`, makes it not proven: the output says on which hypotheses it would hold
+  (`not proven: if ..., it is at most 25ms`), and since a chain declares rigor, that is an
+  error.
+- A real-time input that reads a writer that gives it no help (not fixed): an error when its
+  cycles require real time (the input would refuse it), a warning otherwise.
 - Guarded states: one shared by a real-time activity and one that is not (the real-time one
   waits as long as the other holds it), or by real-time ones with deadlines ten times apart,
   is a warning. The most each is held (`max_hold`, or `sections:` in the file) is the
-  blocking of the response times; without it, the activities that wait for it are not
-  guaranteed.
+  blocking of the response times; without it, or with a holder nobody declared, the response
+  of the activities that wait for it is `UNKNOWN`.
   States made while a program runs are declared as a family (`nav_state*`, D-150).
 
 A program that is about to run can be checked with the rest of the system without being
@@ -928,6 +997,10 @@ system (fingerprint 3f2a91c4)
 - A component, a port, a type or a definition that is not in the seal is refused when it is
   made, with why, in every language; a component of the seal may start again and connect
   its ports again.
+- The seal covers how each cycle runs, not only names and types: its execution contract
+  (period or what wakes it, real time, deadline, budget, reactions) and the `max_age` of its
+  inputs. A binary whose contract changed is refused when its cycle starts, saying what runs
+  and what was checked.
 - Nothing is rewired: its connections are the ones that were verified.
 - `crom ps` says whether everything sealed for the machine runs (`complete`, or what is
   missing) and how many things were refused; `crom seal` lists the last ones.
@@ -940,8 +1013,12 @@ system (fingerprint 3f2a91c4)
 
 The same sources give the same binaries wherever they are built: the CI builds CROM twice,
 in two places, and compares them. What a system is made of is said as an SPDX document (`crom
-sbom`, and in every release). A release is signed by the authority of the user and checked by
-the robot before it runs, and each time its daemon starts. And versions do not mix by
+sbom`, and in every release). A release is signed by the authority of the user, whole: every
+file of it as it is on the robot (what was built, the sources, the scripts, the units), and
+checked by a verifier that lives outside the release before any of it runs, and each time its
+daemon starts. Starting a release is a transaction kept in a journal on the robot: a cut
+connection or a reboot never leaves it half done, and going back says whether the release
+before was restored, failed, or is not known ([deploy](deploy.md#a-switch-is-a-transaction)). And versions do not mix by
 accident: a domain runs one format of the store, what is kept on disk is read by every later
 version, and what crosses the network only adds ([formats](formats.md),
 [deploy](deploy.md#what-runs-is-what-was-built-signed-releases)).

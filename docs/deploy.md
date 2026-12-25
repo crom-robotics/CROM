@@ -148,7 +148,10 @@ Then `crom check` asks every process what it declares (`CROM_DESCRIBE`, see
 [features](features.md#checked-before-it-runs)) and says whether they fit together: who
 writes what is read, types, freshness, chains. `crom deploy check` and `crom deploy` run it.
 What it finds is advice, and the deploy goes on, unless the system declares rigor:
-`closed: true`, `chains:` or `modes:`, which make it stop a deploy (`--no-check` skips the check). A process that only runs on
+`closed: true`, `chains:` or `modes:`, which make it stop a deploy (`--no-check` skips the check).
+A component's own rigor counts too: what a contract that declares it (real time required, a
+deadline with a reaction) fails or cannot prove (`FAIL`, `UNKNOWN`) stops the deploy even in a
+system that declares none. A process that only runs on
 the robot, a driver, gets `describe: no` (the profiles of `crom deploy init` put it on
 theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in

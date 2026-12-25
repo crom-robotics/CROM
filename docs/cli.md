@@ -33,6 +33,8 @@ crom bag record|play|info              recordings, in MCAP as ros2 bag
 crom clock [pin|unpin]                 the time of the domain
 crom generate cpp|rust|ada|ts          the message code of a language
 crom daemon [status|stop|restart]      the cromd of the domain
+crom audit [--since T] [--machine M]   who did what to the running system
+crom manager                           Crom Manager, the console in a browser (see manager.md)
 crom security [enable|disable]         a secured network (mutual TLS)
 crom completion bash|zsh|fish          the completion script of a shell
 ```
@@ -374,7 +376,17 @@ See [features](features.md#a-sealed-system).
 
 Whether the components of a system fit together, from what each one declares: every
 process of `crom.system.yaml` is asked (`CROM_DESCRIBE`), all at once and off the network.
-Errors (`!`) make it fail; warnings (`~`) are said and do not.
+Each cycle comes as its execution contract (D-167), read with the same type and the same
+conversions the program used, so what runs, what it describes and what is checked cannot
+disagree. Errors (`!`) make it fail; warnings (`~`) are said and do not; notes (indented)
+say what was proven.
+
+Every property it analyses (the response of a real-time activity, the utilization of a
+processor, the latency of a chain) gets a verdict: `PASS` (proven, said as a note), `FAIL`,
+`UNKNOWN` (not proven either way, saying what is missing) or `NA`. Rigor decides what a `FAIL`
+or `UNKNOWN` does: of a contract that declares it (`realtime: Required`, a deadline with
+`on_miss`, a chain, `closed: true`) it is an error, and `crom deploy` stops; otherwise it is a
+warning. There is no global strict flag: the declaration is the switch.
 
 ```
 $ crom check
@@ -411,12 +423,16 @@ priorities CROM gives from the deadlines, and the cost of each step:
       /camera  C 5ms (budget), T 100ms, D 20ms: R 10ms
       /smoother  C 5ms (budget), T 100ms, D 20ms: R 10ms
   ! processor 3 of robot: utilization 1.20 (more than 1): /a 6ms/10ms, /b 3ms/5ms
-  ~ 2 real-time activities of robot without a budget, not guaranteed: /x, /y (...)
+  ~ /x of robot: not proven: its cost is not known (Schedule::budget, budgets: in the file)
 ```
 
 `R` is the response time: the step and everything of more or equal priority that can run
-before it on that processor. It fits if `R` is at most the deadline `D`; if not, it is an
-error with the numbers.
+before it on that processor. It fits if `R` is at most the deadline `D`; if not, it is a
+`FAIL` with the numbers. What the model cannot prove is `UNKNOWN`, never a number: a cost
+not known, one only measured (`--live`), an activity not tied to one processor, one woken by
+data or requests with neither `at_most` nor a deadline, a deadline longer than its period, a
+guarded state shared by activities on different processors or with a holder nobody declared.
+Every contract that declares a guarded state holds it, real-time or not.
 
 What CROM itself adds is counted too, each where it is declared, and each line says it when
 it is not zero:
@@ -425,8 +441,7 @@ it is not zero:
   priority in its process shares with it (or with one above it, raised by inheritance), at
   most once per state and once per activity below. The most a state is held is declared in
   its code (`max_hold`) or in the system file (`sections:`, which wins); without either, the
-  activity is not guaranteed (a warning), and a hold longer than declared is counted and said
-  as it runs.
+  response is `UNKNOWN`, and a hold longer than declared is counted and said as it runs.
 - `J`, jitter: how late a real-time thread may be woken on that machine (`timing: jitter`),
   and, for an activity woken by data, the deadline of its writer.
 - The cost of a switch (`timing: switch`): each step pays one to it and one away from it.
@@ -435,17 +450,27 @@ Without `timing:` a note says the response times leave jitter and switches out. 
 `--live`, a real-time cycle seen starting later than the jitter declared for its machine is
 a warning: the response times are optimistic, and the jitter needs measuring again.
 
-Activities not tied to a processor (`cpu()`) get the utilization and a warning: Linux
-places them, and only tied ones can be proved. A loop counts as one task with all its
-stages. An activity woken by data comes as often as its data is written.
+Activities not tied to a processor (`cpu()`) count in the utilization of every processor
+they may run on, and their own response is `UNKNOWN`: Linux places them, and only tied ones
+can be proved. A loop counts as one task with all its stages (the longest hold of each guarded
+state among them, whatever their order). An activity woken by data comes at most as often as
+its `at_most` says (in its code, or `schedule: activation` in the system file); without it,
+`UNKNOWN`.
 
 It also says:
 - a processor the machine does not have (`cores:` in the file, or this computer's);
 - equal priorities on one processor;
 - a process whose `realtime:` is above its activities.
 
-Chains count the response time instead of the deadline where it is known, and
-`network:` where they go from one machine to another.
+A chain's bound is built from proven responses only, plus `network:` where it goes from one
+machine to another. A stage whose response is not proven, or a crossing without `network:`,
+makes the chain `UNKNOWN`, saying on what it would hold: `not proven: if <hypotheses>, it is
+at most 25ms`. A declared deadline is a hypothesis, never printed as a bound.
+
+**Real-time inputs and their writers.** A component with a real-time cycle that reads a topic
+written with memory that grows, without help (D-170): an error when its cycles require real
+time (the input refuses such a writer when its cycle starts), a warning otherwise. Declare the
+output fixed, or write it from a real-time cycle.
 
 **Parameters and memory.** The parameters are those of a ROS 2 node. What the command line
 of each process gives them (`-p`, `--params-file`) is checked against what its components

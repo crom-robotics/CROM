@@ -9,8 +9,8 @@ mechanism described elsewhere in these documents: this page puts them together.
   services, actions): that they come from the component that should send them, unchanged,
   and in time.
 - **What runs on the robot**: that the release running is the one that was built and
-  signed, and, in a sealed system, that only the components, ports and types that were
-  verified run.
+  signed, and, in a sealed system, that only the components, ports, types and execution
+  contracts (period, real time, deadline, reactions, freshness) that were verified run.
 - **The robot's availability**: that a fault in one component or in the daemon is seen and
   acted on (modes, reactions, restarts), not silently lost.
 

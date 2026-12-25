@@ -21,10 +21,22 @@ Growing reserves memory and makes system calls, which real time must not do whil
 - it needs a known size: from the type, or a declared `capacity`. Without one, connecting is refused, and the error says what to declare.
 
 A cycle declared real-time makes the topics it writes fixed by itself, before it starts:
-at the largest message of the type, or the capacity declared. Its inputs look for new
-writers only between cycles. `crom check` warns when a component with a real-time cycle
-reads a topic written with memory that grows: when it grows, the real-time cycle sees it
-one cycle later.
+at the largest message of the type, or the capacity declared.
+
+New writers and readers are found off the real-time thread (D-170). Each process has one
+discoverer, a thread that sleeps until the set of writers or readers of the domain changes,
+then reads the directory, maps the new writers and readers, and prepares a table for each
+port. Between cycles a port only swaps its table when it changed: no system call, no
+allocation, no reading of the directory, however large the domain is. A writer that joined
+is read within one round of the discoverer.
+
+A real-time input needs writers that help it: a writer that is not fixed (or that has more
+readers than it helps, `wait_free_readers`) gives no help, so a real-time read of it may retry
+without bound. An input of cycles that require real time (`Required`) refuses such a writer
+when its cycle starts (an error that says to declare the output fixed) and never reads one
+that comes later; with real time only tried (`IfPermitted`) it is said once, and read. A
+writer in a real-time cycle is fixed by itself. `crom check` reports the pair before anything runs: an error when real time
+is required, a warning otherwise.
 
 In a fixed topic neither side ever waits. The writer always finds a free buffer. A reader takes the latest message in at most two tries: if the writer publishes twice while it tries, the writer has already set a message aside for it. So a reader may hold two buffers for an instant, and a fixed topic keeps two buffers for each reader that may read at the same time (`wait_free_readers`, 8 by default when fixed), and two more for the writer: `2 × wait_free_readers + 2`. With 8 readers that is 18 buffers. A camera image of 6 MB with 4 readers takes 60 MB. The help also takes 16 bytes per reader the topic admits.
 
