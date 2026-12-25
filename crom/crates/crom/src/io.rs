@@ -396,9 +396,7 @@ impl Sources {
                     }
                     continue;
                 }
-                if intact {
-                    source.good = seq;
-                }
+                source.good = seq;
             }
             self.fresh.push((written, index));
         }
@@ -998,10 +996,8 @@ impl RawIn {
     }
 
     /// Puts back what it had accepted before a candidate a binding refused (D-166).
-    fn restore(&mut self, before: Option<Accepted>, refused: Option<Accepted>) {
-        if let Some(refused) = refused {
-            self.sources.refuse(refused.info.writer, refused.info.seq);
-        }
+    fn restore(&mut self, before: Option<Accepted>, refused: Accepted) {
+        self.sources.refuse(refused.info.writer, refused.info.seq);
         self.accepted = before;
     }
 
@@ -1574,8 +1570,8 @@ impl<V> Typed<V> {
         max_age: Duration,
         decode: impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
     ) -> Result<Option<&V>, Error> {
-        self.get(decode)?;
-        Ok(if self.raw.fresh(max_age) && !self.cycle.unusable(&self.raw) { self.value.as_ref() } else { None })
+        let usable = self.get(decode)?.is_some();
+        Ok(if usable && self.raw.fresh(max_age) { self.value.as_ref() } else { None })
     }
 
     fn set_max_age(&mut self, max_age: Option<Duration>) {
@@ -2268,7 +2264,7 @@ impl BytesIn {
                 self.topic()
             )));
         };
-        self.raw.restore(before, Some(refused));
+        self.raw.restore(before, refused);
         if self.cycle.frozen {
             self.cycle.refused = true;
         }

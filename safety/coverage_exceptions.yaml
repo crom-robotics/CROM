@@ -280,12 +280,6 @@ CE-43:
   never: "false"
   kind: defensive
   reason: "A history gives each message once: one refused is not read again."
-CE-44:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "None => match self.list[event.source].reader.current() {"
-  never: "false"
-  kind: defensive
-  reason: "An event of a latest value names a source that holds that sample."
 CE-45:
   file: "crom/crates/crom/src/io.rs"
   condition: "if crate::describe::requested() {"
@@ -352,13 +346,7 @@ CE-55:
   reason: "keep leaves a value, or returns its error before this."
 CE-56:
   file: "crom/crates/crom/src/io.rs"
-  condition: "let Some(owed) = self.owed.take() else { return Ok(None) };"
-  never: "true"
-  kind: defensive
-  reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."
-CE-57:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "return Ok(if self.cycle.unusable(&self.raw) { None } else { self.raw.held() });"
+  condition: "if self.cycle.unusable(&self.raw) {"
   never: "true"
   kind: defensive
   reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."
@@ -774,3 +762,45 @@ CE-123:
   kind: interleaving
   reason: "A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again."
   shown_by: ["crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message"]
+CE-124:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Some(source) = self.list.iter_mut().find(|s| s.key == key) {"
+  never: "false"
+  kind: defensive
+  reason: "A sample refused names a writer the input reads: it was just taken from it."
+CE-125:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "self.expired || self.refused"
+  never: "true"
+  kind: defensive
+  reason: "An input past its validity when the cycle began holds the cycle: no step asks whether it may use it (tested: the step does not run)."
+CE-126:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "let Some(index) = self.sources.current else { return Ok(None) };"
+  never: "false"
+  kind: defensive
+  reason: "A sample just taken is the current one of its writer."
+CE-127:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "let Some((bytes, _)) = self.sources.sample(index) else { return Ok(None) };"
+  never: "false"
+  kind: defensive
+  reason: "The current sample of a writer, just pinned, is there."
+CE-128:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {"
+  never: "false"
+  kind: defensive
+  reason: "The history of the slot a writer leaves is its own, open and of its format."
+CE-129:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if before.header_check(p.seq, p.written.mono) == p.written.meta {"
+  never: "false"
+  kind: defensive
+  reason: "What a writer wrote in its own history is whole, unless the memory was damaged from outside, which only a reader can be tested against."
+CE-130:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "} else if inner.cycle.unusable(&inner.raw) {"
+  never: "true"
+  kind: defensive
+  reason: "An input past its validity when the cycle began holds the cycle: no step views it (tested: the step does not run)."

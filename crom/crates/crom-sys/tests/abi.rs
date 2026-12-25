@@ -1298,6 +1298,10 @@ fn a_drain_each_accepts_only_what_its_decoder_reads() {
         assert_eq!((seen.as_slice(), count), (&[1, 2][..], 1));
         assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
         assert!(available && info.seq == 1, "the last one it accepted");
+        // Without a count, it drains all the same.
+        set(out, b"\x02\0\0\0B\0");
+        assert_eq!(crom_in_drain_each(input, Some(decode), user, null_mut()), CROM_OK);
+        assert_eq!(seen.last(), Some(&3));
         assert_eq!(crom_in_drain_each(input, None, null_mut(), &mut count), CROM_ERR_ARGUMENT);
         assert_eq!(crom_in_drain_each(null_mut(), Some(decode), user, &mut count), CROM_ERR_ARGUMENT);
         crom_in_destroy(input);

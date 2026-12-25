@@ -283,7 +283,6 @@ tests, or an assumption of use that the integrator must make true.
 | CE-41 | `crom/crates/crom/src/io.rs` | `if seq > source.refused \|\| (why == Refusal::Back && seq != source.refused) {` | true | defensive: A writer of the store never sends its numbers back; only a damaged or foreign one would, and more than once: the integrity tests imitate it once. |  |
 | CE-42 | `crom/crates/crom/src/io.rs` | `let Some((_, info)) = self.sample(index) else { return false };` | false | defensive: A delay is looked at only for a source that holds a sample. |  |
 | CE-43 | `crom/crates/crom/src/io.rs` | `if past.seq > highest {` | false | defensive: A history gives each message once: one refused is not read again. |  |
-| CE-44 | `crom/crates/crom/src/io.rs` | `None => match self.list[event.source].reader.current() {` | false | defensive: An event of a latest value names a source that holds that sample. |  |
 | CE-45 | `crom/crates/crom/src/io.rs` | `if crate::describe::requested() {` | true | outside: Taken when a program runs with --crom-describe: the program the test runs, not the test. | `crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs` |
 | CE-46 | `crom/crates/crom/src/io.rs` | `if let Ok(node) = crom_core::names::node_fqn(&self.record.namespace, &self.record.node) {` | true | outside: Taken when a program runs with --crom-describe: the program the test runs, not the test. | `crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs` |
 | CE-47 | `crom/crates/crom/src/io.rs` | `if record.direction == crom_core::endpoint::Direction::Subscription` | false | defensive: The record of an input is always a subscription. |  |
@@ -294,8 +293,7 @@ tests, or an assumption of use that the integrator must make true.
 | CE-52 | `crom/crates/crom/src/io.rs` | `Some(had) if !Arc::ptr_eq(had, owner) => Err(Error::Activity {` | false | defensive: An output is adopted once, when its activity is made with it. |  |
 | CE-53 | `crom/crates/crom/src/io.rs` | `if let Ok(slot) = crom_shm::slot_name(&record.topic, &other) {` | false | defensive: The writers listed have valid names, made the same way. |  |
 | CE-55 | `crom/crates/crom/src/io.rs` | `if let Some(decoded) = value.as_ref() {` | false | defensive: keep leaves a value, or returns its error before this. |  |
-| CE-56 | `crom/crates/crom/src/io.rs` | `let Some(owed) = self.owed.take() else { return Ok(None) };` | true | defensive: An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run). |  |
-| CE-57 | `crom/crates/crom/src/io.rs` | `return Ok(if self.cycle.unusable(&self.raw) { None } else { self.raw.held() });` | true | defensive: An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run). |  |
+| CE-56 | `crom/crates/crom/src/io.rs` | `if self.cycle.unusable(&self.raw) {` | true | defensive: An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run). |  |
 | CE-58 | `crom/crates/crom/src/run.rs` | `if let Some(trace) = self.trace {` | false | system: A cycle's trace ring is made with it; missing only when the system could not make it. |  |
 | CE-59 | `crom/crates/crom/src/run.rs` | `if let Some(trace) = &self.trace {` | false | system: A cycle's trace ring is made with it; missing only when the system could not make it. |  |
 | CE-60 | `crom/crates/crom/src/run.rs` | `if let Some(status) = &self.status {` | false | system: A cycle's status page is made with it; missing only when the system could not make it. |  |
@@ -362,6 +360,13 @@ tests, or an assumption of use that the integrator must make true.
 | CE-121 | `crom/crates/crom/src/run.rs` | `let Some(trace) = &self.trace else { return };` | false | defensive: The stage of a component has a trace: it is made with its cycle, which fails without it. |  |
 | CE-122 | `crom/crates/crom/src/run.rs` | `let Some(domain) = domain else {` | false | defensive: Every stage of a sequence is the cycles of a component, which has a domain: a sequence with a trigger by data always has one. Said as an error, not assumed, if that ever changes. |  |
 | CE-123 | `crom/crates/crom-shm/src/history.rs` | `if !self.intact(position) {` | true | interleaving: A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again. | `crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message` |
+| CE-124 | `crom/crates/crom/src/io.rs` | `if let Some(source) = self.list.iter_mut().find(\|s\| s.key == key) {` | false | defensive: A sample refused names a writer the input reads: it was just taken from it. |  |
+| CE-125 | `crom/crates/crom/src/io.rs` | `self.expired \|\| self.refused` | true | defensive: An input past its validity when the cycle began holds the cycle: no step asks whether it may use it (tested: the step does not run). |  |
+| CE-126 | `crom/crates/crom/src/io.rs` | `let Some(index) = self.sources.current else { return Ok(None) };` | false | defensive: A sample just taken is the current one of its writer. |  |
+| CE-127 | `crom/crates/crom/src/io.rs` | `let Some((bytes, _)) = self.sources.sample(index) else { return Ok(None) };` | false | defensive: The current sample of a writer, just pinned, is there. |  |
+| CE-128 | `crom/crates/crom/src/io.rs` | `if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {` | false | defensive: The history of the slot a writer leaves is its own, open and of its format. |  |
+| CE-129 | `crom/crates/crom/src/io.rs` | `if before.header_check(p.seq, p.written.mono) == p.written.meta {` | false | defensive: What a writer wrote in its own history is whole, unless the memory was damaged from outside, which only a reader can be tested against. |  |
+| CE-130 | `crom/crates/crom/src/io.rs` | `} else if inner.cycle.unusable(&inner.raw) {` | true | defensive: An input past its validity when the cycle began holds the cycle: no step views it (tested: the step does not run). |  |
 
 ## Tools
 

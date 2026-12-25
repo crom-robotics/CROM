@@ -664,9 +664,13 @@ fn those_whose_values_the_program_keeps_take_part_in_the_cycles_too() {
     let mut plan = c.activity("plan", every(1)).unwrap();
     {
         let (values, cells) = (values.clone(), cells.clone());
+        // The number of each commit: the cycle number skips when a cycle is late (slow
+        // machines, coverage builds), the sequence of the shared value does not.
+        let mut committed = 0;
         plan.step((shared.writer().unwrap(), mailbox.sender()), move |ctx, (target, events)| {
             let idx = target.begin()?;
-            values[idx as usize].store(ctx.number(), Ordering::SeqCst);
+            committed += 1;
+            values[idx as usize].store(committed, Ordering::SeqCst);
             target.commit()?;
             if let Some((pos, cell)) = events.claim()? {
                 cells[cell].store(ctx.number(), Ordering::SeqCst);

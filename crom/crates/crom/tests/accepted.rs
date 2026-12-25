@@ -247,6 +247,44 @@ fn take_drain_and_remap_leave_get_with_what_was_accepted() {
 }
 
 #[test]
+fn what_get_refused_is_not_offered_again_by_a_drain_of_the_history() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_bytes("/h", TEXT, Options { history: 8, ..Options::default() }).unwrap();
+    let mut input = c.connect_in::<Text>("/h").unwrap();
+    out.set(&enc("one")).unwrap();
+    out.set(BAD).unwrap();
+    assert!(input.get().is_err());
+    out.set(&enc("three")).unwrap();
+    let mut drained = vec![];
+    input.drain(|v, i| drained.push((v.0.clone(), i.seq))).unwrap();
+    assert_eq!(drained, [("one".to_string(), 1), ("three".to_string(), 3)]);
+    assert_eq!(input.refused(), 1);
+}
+
+#[test]
+fn a_bytes_input_refused_in_a_step_has_no_value_for_the_rest_of_it() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_bytes("/s", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in_bytes("/s", TEXT, Options::default()).unwrap();
+    out.set(&enc("A")).unwrap();
+    assert!(input.take().unwrap().is_some());
+    out.set(BAD).unwrap();
+    let mut seen = vec![];
+    c.run(every(1).max_cycles(1), &mut input, |_, i| {
+        assert!(i.take()?.is_some());
+        assert!(i.fresh(Duration::from_secs(10)));
+        i.reject()?;
+        seen.push((i.latest()?.is_some(), i.fresh(Duration::from_secs(10)), i.expired()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, [(false, false, true)]);
+    assert_eq!((input.info().unwrap().seq, input.refused()), (1, 1));
+}
+
+#[test]
 fn a_drain_refuses_what_cannot_be_decoded_and_keeps_the_last_good_one() {
     let t = TestDomain::new();
     let mut c = t.component("node");
@@ -303,6 +341,12 @@ fn a_view_that_cannot_be_read_is_refused_and_not_offered_again() {
     let mut other = t.component("other");
     let mut out2 = other.connect_out_bytes("/v", TEXT, Options::default()).unwrap();
     let mut input = c.connect_in::<Text>("/v").unwrap();
+    let mut expiring_out = c.connect_out_bytes("/ve", TEXT, expiring(50)).unwrap();
+    let mut expiring_in = c.connect_in::<Text>("/ve").unwrap();
+    expiring_out.set(&enc("E")).unwrap();
+    assert!(expiring_in.view().unwrap().is_some());
+    std::thread::sleep(80 * MS);
+    assert_eq!(expiring_in.view().unwrap(), None, "past its validity, no view");
     out.set(&enc("A")).unwrap();
     assert_eq!(input.view().unwrap(), Some(&b"A\0"[..]));
     out2.set(BAD).unwrap();

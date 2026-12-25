@@ -556,7 +556,7 @@ crom_status_t crom_in_wait(crom_in_t * input, int64_t timeout_ns, bool * updated
  * ahead of the clock (its time is invalid) and for one of before the clock started again. */
 crom_status_t crom_in_age(const crom_in_t * input, int64_t * age_ns, bool * available);
 
-/* Whether the sample handed out last is at most `max_age_ns` old, as crom_in_age() counts,
+/* Whether the value the input holds is at most `max_age_ns` old, as crom_in_age() counts,
  * and still good by what its writer said (valid_for_ns): false before any sample. What
  * `get_fresh` is in every language. Inside a cycle, as when it began. */
 crom_status_t crom_in_fresh(const crom_in_t * input, int64_t max_age_ns, bool * fresh);

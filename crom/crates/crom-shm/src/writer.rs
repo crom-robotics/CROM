@@ -471,7 +471,7 @@ impl Writer {
     /// writer does not write that buffer again until its next publication.
     #[must_use]
     pub fn published(&self) -> &[u8] {
-        if self.seq == 0 || self.written_at == 0 {
+        if self.written_at == 0 {
             return &[];
         }
         self.data.bytes(self.geometry.payload_offset(self.latest_idx), self.written_len)

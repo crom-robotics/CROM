@@ -697,6 +697,7 @@ fn a_damaged_header_is_not_intact() {
     crate::sealed::files_in_this_thread();
     let dir = TestDir::new("meta");
     let mut writer = slot(&dir, 1);
+    assert!(writer.published().is_empty(), "nothing published yet");
     writer.set(b"good", 0).unwrap();
     let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     let sample = reader.try_get().unwrap().unwrap();
