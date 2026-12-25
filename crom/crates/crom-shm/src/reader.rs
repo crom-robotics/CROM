@@ -224,10 +224,12 @@ impl Reader {
     }
 
     /// Whether its writer has it in the table its publications scan (D-170): before, a pin
-    /// could be overwritten, and it reads nothing. One load.
+    /// could be overwritten, and it reads nothing. A writer that closed its slot or died
+    /// writes nothing more: what it left is read whether it took the reader or not (its last
+    /// message is not lost). No system call.
     #[must_use]
     pub fn taken(&self) -> bool {
-        self.registry.ack(self.index).load(SeqCst) == entry_id(self.word)
+        self.registry.ack(self.index).load(SeqCst) == entry_id(self.word) || self.writer_known_gone()
     }
 
     /// Waits until its writer takes it, at most `timeout`: whether it did. Sleeps in the kernel.

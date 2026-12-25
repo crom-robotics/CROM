@@ -832,6 +832,20 @@ fn a_reader_whose_hazard_segment_is_missing_or_bad_is_never_taken() {
 
 // ---------- registration ----------
 
+// A writer that closes writes nothing more: its last message is read by a reader it may not
+// have taken yet (D-170).
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn the_last_message_of_a_writer_that_closed_is_read_taken_or_not() {
+    let dir = TestDir::new("closedlast");
+    let mut writer = slot(&dir, 2);
+    writer.set(b"last", 0).unwrap();
+    let mut reader = Reader::register(dir.path(), "/s", &HASH).unwrap();
+    drop(writer);
+    assert!(reader.taken());
+    assert_eq!(reader.get().unwrap().bytes(), b"last");
+}
+
 // The discoverer maps the readers that come (D-170), and the writer's publications only scan
 // the table it published: a reader pins only once it is in it.
 #[test]

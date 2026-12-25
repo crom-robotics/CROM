@@ -121,9 +121,7 @@ impl Registry {
     /// which takes the reader into the writer's table (D-170).
     pub fn bump(&self) {
         self.header().generation.fetch_add(1, SeqCst);
-        if let Ok(epoch) = crate::topic::Epoch::open(&self.base) {
-            epoch.bump_readers();
-        }
+        crate::discoverer::readers_moved(&self.base);
     }
 
     /// The id of the reader the writer has at entry `index` in its table (D-170): until it

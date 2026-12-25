@@ -224,6 +224,8 @@ struct Giving {
     warned: Vec<String>,
     present: Vec<String>,
     clash: bool,
+    // Connecting a writer failed at the last round: it is tried again.
+    failed: bool,
     // For a real-time input without the daemon: the daemon's beat and the lifelines of the
     // domain, kept open (looked at every LIVENESS_PERIOD without mapping anything again).
     beat: Option<crom_shm::lifeline::WatchView>,
@@ -235,7 +237,8 @@ impl crom_shm::discoverer::Job for InputJob {
         let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let realtime = self.realtime.load(Ordering::SeqCst);
         let mut again = None;
-        if change.slots() || (change.due() && giving.clash) {
+        // A writer of another type, or one that could not be connected, is looked at again.
+        if change.slots() || (change.due() && (giving.clash || giving.failed)) {
             again = match change.listing() {
                 Ok(listing) => giving.round(&listing, realtime),
                 Err(_) => Some(ATTACH_PERIOD),
@@ -372,6 +375,7 @@ impl Giving {
             || failure.is_some();
         self.started = true;
         self.clash = clash;
+        self.failed = failure.is_some();
         self.present.clone_from(&present);
         if changed {
             // Room for all it holds or will: what was handed and not released.
@@ -389,7 +393,7 @@ impl Giving {
             self.giver.give();
         }
         // A writer of another type, or a failure, is looked at again in a while.
-        (clash || self.giver.with(|n| n.failure.is_some())).then_some(ATTACH_PERIOD)
+        (clash || self.failed).then_some(ATTACH_PERIOD)
     }
 }
 
@@ -406,6 +410,8 @@ fn unhelped(topic: &str, writer: &str, required: bool) -> String {
 const FIRST_LOOK: Duration = Duration::from_secs(2);
 // How long an input outside real time waits for the discoverer to catch up with a change.
 const CATCH_UP: Duration = Duration::from_secs(1);
+// How long making an output, or dropping a component, waits for the discoverer to be done.
+pub(crate) const SETTLE: Duration = Duration::from_secs(1);
 
 /// The writers of one topic, merged: every writer has its own slot (see `crom_shm::slot_name`).
 #[derive(Debug)]
@@ -479,6 +485,7 @@ impl Sources {
                 warned: Vec::new(),
                 present: Vec::new(),
                 clash: false,
+                failed: false,
                 beat: None,
                 lines: Vec::new(),
             }),
@@ -1578,6 +1585,9 @@ fn corrupt(bytes: &[u8]) -> Vec<u8> {
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, shape: Shape) -> Result<Self, Error> {
+        // What the discoverer has to do in the domain now is done first (D-170): it holds
+        // nothing open while this output opens its files.
+        crom_shm::discoverer::settle(domain.shm_dir(), SETTLE);
         let (record, writer, history, file) = Self::open(domain, record, &shape, writer_id())?;
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Output);

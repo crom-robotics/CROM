@@ -107,9 +107,10 @@ impl Round {
 pub struct Domain {
     base: PathBuf,
     epoch: Epoch,
-    // The counter of the slots as of the last round that ran its jobs: what a port compares
-    // with the counter to know whether the discoverer caught up.
+    // The counters of the slots and of their readers as of the last round that ran its jobs:
+    // what a port compares with the counters to know whether the discoverer caught up.
     processed: AtomicU32,
+    processed_readers: AtomicU32,
     // Of the discoverer alone: the counters it last saw, and the slots read then.
     seen: Mutex<Seen>,
 }
@@ -188,7 +189,13 @@ pub fn join(base: &Path, job: &Arc<dyn Job>) -> Result<Arc<Domain>> {
     let mut state = lock(&shared.state);
     let known = state.jobs.iter().map(|j| &j.domain).find(|d| d.epoch.id() == epoch.id()).cloned();
     let domain = known.unwrap_or_else(|| {
-        Arc::new(Domain { base: base.to_path_buf(), epoch, processed: AtomicU32::new(0), seen: Mutex::default() })
+        Arc::new(Domain {
+            base: base.to_path_buf(),
+            epoch,
+            processed: AtomicU32::new(0),
+            processed_readers: AtomicU32::new(0),
+            seen: Mutex::default(),
+        })
     });
     state.jobs.push(Joined { domain: domain.clone(), job: Arc::downgrade(job), first: true, again: None });
     if state.worker.as_ref().map_or(true, Worker::finished) {
@@ -218,6 +225,55 @@ pub fn poke() {
 /// sleeps on, with the count it saw before looking.
 pub fn rounds() -> &'static Bell {
     &shared().rounds
+}
+
+// The domain at `base` the discoverer watches, if it watches it: found by its directory,
+// opening nothing.
+fn watched(base: &Path) -> Option<Arc<Domain>> {
+    lock(&shared().state).jobs.iter().map(|j| &j.domain).find(|d| d.base == base).cloned()
+}
+
+/// Says a reader joined or left a slot of the domain at `base`, waking the discoverers that
+/// wait on it: through the counter the discoverer of this process holds, if it holds it (no
+/// file opened), else opening it.
+pub fn readers_moved(base: &Path) {
+    match watched(base) {
+        Some(domain) => domain.epoch.bump_readers(),
+        None => {
+            if let Ok(epoch) = Epoch::open(base) {
+                epoch.bump_readers();
+            }
+        }
+    }
+}
+
+/// Waits, at most `within`, until the discoverer of this process has done what the domain at
+/// `base` asks of it now (slots and readers that came and went, jobs that joined): what a
+/// program does outside real time next finds it done, and the discoverer holds nothing open
+/// meanwhile. At once when it does not watch that domain.
+pub fn settle(base: &Path, within: Duration) {
+    let Some(domain) = watched(base) else { return };
+    let start = Instant::now();
+    let shared = shared();
+    loop {
+        let rung = shared.rounds.rung();
+        let new = lock(&shared.state).jobs.iter().any(|j| j.first && Arc::ptr_eq(&j.domain, &domain));
+        let (slots, readers) = (domain.epoch.value(), domain.epoch.readers());
+        if !new && domain.processed() == slots && domain.processed_readers.load(SeqCst) == readers {
+            return;
+        }
+        let left = within.saturating_sub(start.elapsed());
+        if left.is_zero() || !running() {
+            return;
+        }
+        shared.rounds.sleeping(true);
+        let slept = shared.rounds.rung() != rung
+            || crate::futex::wait_many(&[(shared.rounds.futex_word(), rung)], left.min(POLL * 10)).unwrap_or(false);
+        shared.rounds.sleeping(false);
+        if !slept {
+            std::thread::sleep(left.min(POLL));
+        }
+    }
 }
 
 /// Whether the discoverer of this process is running.
@@ -299,6 +355,7 @@ fn work(stop: &Stop) {
             seen.slots = Some(slots);
             seen.readers = Some(readers);
             drop(seen);
+            domain.processed_readers.store(readers, SeqCst);
             domain.processed.store(slots, SeqCst);
         }
         let next = {
