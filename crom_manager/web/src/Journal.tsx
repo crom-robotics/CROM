@@ -18,7 +18,7 @@
 import { useState } from 'react';
 import type { AuditAnswer, BlackboxAnswer, BlackboxIncidentsAnswer, BlackboxShowAnswer, ModeAnswer, ModeEvent } from './manage';
 import { ask, stamp, useRead, why } from './manage';
-import { Known, State } from './parts';
+import { Confirm, Known, State } from './parts';
 
 const SINCE: Record<string, string> = { '5min': 'Last 5 minutes', '1h': 'Last hour', '24h': 'Last day', '': 'All kept' };
 
@@ -99,19 +99,13 @@ export function Modes() {
       {error && <p className="small">{error}</p>}
       {said && <p className={said.ok ? 'ok' : 'bad'} role={said.ok ? 'status' : 'alert'}>{said.text}</p>}
       {asking && (
-        <div className="confirm" role="alertdialog" aria-label="Confirm the change of mode">
+        <Confirm label="Confirm the change of mode" act={busy ? 'Changing…' : 'Change'} busy={busy} onAct={() => void change()} onCancel={() => setAsking(null)}>
           <p>Change the system to {asking.mode}? Components start and stop as the mode says.</p>
           <label>
             Why (for the log){' '}
             <input value={asking.reason} onChange={(e) => setAsking({ ...asking, reason: e.target.value })} maxLength={200} />
           </label>
-          <button type="button" className="primary" disabled={busy} onClick={() => void change()}>
-            {busy ? 'Changing…' : 'Change'}
-          </button>
-          <button type="button" disabled={busy} onClick={() => setAsking(null)}>
-            Cancel
-          </button>
-        </div>
+        </Confirm>
       )}
       {value?.machines.map((m) => {
         const now = m.status?.reached ?? null;

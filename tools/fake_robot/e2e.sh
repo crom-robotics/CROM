@@ -1,6 +1,8 @@
 #!/bin/bash
 # crom deploy end to end on the fake robot: deploy the CROM examples, see them run, deploy a
-# release that does not come up and see the one before run again, roll back by hand.
+# release that does not come up and see the one before run again, roll back by hand; the whole
+# release signed and checked before it runs, a switch cut on the robot finished by the next
+# command, a stop that cannot be read back said as not known (D-169).
 # usage: e2e.sh <crom_examples checkout> [crom binary]
 # Needs podman, pixi, curl, rsync and ssh. Takes a few minutes the first time (the
 # environment is packed and the workspace built), less than a minute after.
@@ -12,7 +14,7 @@ CROM=${2:-crom}
 # On disk: /tmp is memory on many machines, and an environment takes gigabytes.
 WORK=${CROM_E2E_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crom-deploy-e2e}
 PORT=${CROM_E2E_PORT:-2222}
-NAME=crom-deploy-e2e
+NAME=${CROM_E2E_NAME:-crom-deploy-e2e}
 FAILED=0
 # Nothing here may wait for ever.
 deadline() { timeout -s KILL "$@"; }
@@ -106,6 +108,23 @@ check "a touched release is said" grep -q "^signature: NOT VALID" touched.txt
 on_robot 'sed -i "\$d" ~/crom/releases/1/bin/run'
 deadline 60 "$CROM" deploy status > untouched.txt 2>&1
 check "and valid again as it was" grep -q "^signature: valid" untouched.txt
+# What is signed is the whole release as the robot has it (D-169): a library of the build, a
+# file added; the daemon checks it again when it starts, with the verifier outside the release.
+user_systemd='export XDG_RUNTIME_DIR=/run/user/$(id -u);'
+lib=$(on_robot 'find ~/crom/releases/1/install -name "*.so" | head -n 1')
+on_robot "printf x >> '$lib'"
+deadline 60 "$CROM" deploy status > lib.txt 2>&1
+check "a changed library is said" grep -q "^signature: NOT VALID" lib.txt
+on_robot "$user_systemd systemctl --user restart crom-e2e-cromd.service; sleep 3; journalctl --user -u crom-e2e-cromd.service -n 30 --no-pager" > restart.txt 2>&1
+check "and cromd says so when it starts" grep -q "is not what was signed: .*changed" restart.txt
+on_robot "truncate -s -1 '$lib'"
+on_robot 'echo extra > ~/crom/releases/1/install/extra.txt'
+deadline 60 "$CROM" deploy status > extra.txt 2>&1
+check "an added file is said" grep -q "^signature: NOT VALID" extra.txt
+on_robot 'rm ~/crom/releases/1/install/extra.txt'
+on_robot "$user_systemd systemctl --user restart crom-e2e-cromd.service"
+deadline 60 "$CROM" deploy status > untouched2.txt 2>&1
+check "and valid again" grep -q "^signature: valid" untouched2.txt
 
 # A release with a process that dies: the one before runs again by itself.
 { good; printf '      broken:\n        run: bash -c "echo cannot open /dev/ttyUSB0 >&2; exit 3"\n'; } > crom.system.yaml
@@ -156,6 +175,23 @@ check "the node with the certificate is seen" grep -qx /secured topics.txt
 check "the node without it is not" bash -c "! grep -qx /plain topics.txt"
 check "the key of the authority stays here" on_robot 'test -e ~/crom/current/security/machine.key && test ! -e ~/crom/current/security/ca.key'
 good > crom.system.yaml
+
+# A switch cut on the robot (its program killed, as a reboot would cut it): finished at once,
+# back to the release that ran, checked.
+deadline 3600 "$CROM" deploy > deploy5.log 2>&1 &
+deploying=$!
+for _ in $(seq 1 1800); do on_robot 'test -L ~/crom/switching' && break; sleep 1; done
+on_robot 'pkill -9 -f "tools/crom-switch"'
+wait $deploying
+check "a cut switch is said" grep -q "the switch to release 5 was cut" deploy5.log
+check "and goes back to release 4, checked" grep -q "went back to release 4, which runs again" deploy5.log
+deadline 60 "$CROM" deploy status > status5.txt 2>&1
+check "status says release 4 runs and how the switch ended" bash -c "grep -q '^release 4,' status5.txt && grep -q 'restore=restored' status5.txt"
+# A stop with the robot out of reach is not said as done.
+podman exec "$NAME" systemctl stop ssh.socket ssh.service >/dev/null 2>&1
+deadline 120 "$CROM" deploy stop > stop.txt 2>&1
+check "a stop that cannot be read back is not known" grep -q "stopped on fakebot is not known" stop.txt
+podman exec "$NAME" systemctl start ssh.socket >/dev/null 2>&1
 
 if [ $FAILED = 0 ]; then echo "crom deploy end to end: passed"; else echo "crom deploy end to end: FAILED (logs in $WORK/ws)"; fi
 exit $FAILED

@@ -18,7 +18,8 @@ import { useState } from 'react';
 import type { CycleStatus, PsNode, Sample, TopAnswer } from './live';
 import { LifeCycle, Parameters } from './Managed';
 import { Ports } from './Ports';
-import { Known, Source, State } from './parts';
+import { useEvidence } from './live';
+import { Known, Source, staleClass, State } from './parts';
 import { Place, placeOf, psOf, stateOf } from './system';
 import { hz, seconds } from './units';
 
@@ -94,11 +95,12 @@ export function Components({ sample, top = null, initial = null }: { sample: Sam
   const [place, setPlace] = useState<Place | 'all'>('all');
   const [chosen, setChosen] = useState<string | null>(initial);
   const ps = psOf(sample);
+  const current = useEvidence(sample) === 'current';
   const nodes = (ps?.nodes ?? []).filter((n) => matches(n, text, place)).sort((a, b) => a.node.localeCompare(b.node) || a.where.localeCompare(b.where));
   const key = (n: PsNode) => `${n.where} ${n.node}`;
   const selected = ps?.nodes.find((n) => key(n) === chosen) ?? null;
   return (
-    <section aria-labelledby="components-title">
+    <section aria-labelledby="components-title" className={staleClass(current)}>
       <h1 id="components-title">Components</h1>
       <p className="sources">
         <Source sample={sample} label="crom ps" />

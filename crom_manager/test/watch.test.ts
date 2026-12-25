@@ -239,3 +239,68 @@ test('a watch of the map with every topic made after it was no longer wanted is 
   await sleep(10);
   assert.equal(f.closed, f.watches);
 });
+
+test('every look with a watch retries one way: a failed first watch of usage or of every topic is made again', async () => {
+  const f = new FakeSource();
+  const source = f.asSource();
+  // The audit's probe: the first three watches fail (top, the map, and usage), then they work.
+  let calls = 0;
+  const flaky = {
+    ...source,
+    watch: async () => {
+      calls++;
+      if (calls <= 3) throw new Error('first open fails');
+      return source.watch();
+    },
+  };
+  const got: Sample[] = [];
+  const w = new Watcher(flaky, (x) => got.push(x), { periodMs: 10 });
+  w.setUsage(true);
+  w.setAll(true);
+  w.start();
+  await until('an answer of each', () => ['top', 'graph', 'graph-all', 'usage'].every((c) => of(got, c).some((x) => x.error === null)), 10000);
+  w.stop();
+  const failed = ['top', 'graph', 'graph-all', 'usage'].filter((c) => of(got, c).some((x) => x.error === 'first open fails'));
+  assert.equal(failed.length, 3, 'three said why they could not look');
+  assert.equal(of(got, 'usage')[0]?.error, 'first open fails', 'usage failed first, then looked');
+  await sleep(5);
+  assert.equal(f.closed, f.watches, 'every watch closed');
+});
+
+test('a retry not yet fired is cancelled by no longer asking, or by asking anew', async () => {
+  const f = new FakeSource();
+  f.watchFails = 'no domain';
+  const got: Sample[] = [];
+  const w = new Watcher(f.asSource(), (x) => got.push(x), { periodMs: 200 });
+  w.setUsage(true);
+  w.start();
+  await until('usage says why', () => of(got, 'usage').length === 1);
+  // No longer asked for before its retry fires: it never fires.
+  w.setUsage(false);
+  await sleep(300);
+  assert.equal(of(got, 'usage').length, 1, 'no retry of a look no longer asked for');
+  assert(of(got, 'top').length >= 2, 'top, still asked for, tried again');
+  // Asked anew while a retry waits: the old retry is void, the new demand tries at once.
+  w.setUsage(true);
+  await until('the new demand says why', () => of(got, 'usage').length === 2);
+  await sleep(100);
+  w.setUsage(false);
+  w.setUsage(true);
+  await until('the newest demand says why', () => of(got, 'usage').length === 3);
+  // The second demand's retry was due now; the newest one's is not yet.
+  await sleep(150);
+  assert.equal(of(got, 'usage').length, 3, 'a retry of an older demand never fires');
+  f.watchFails = null;
+  await until('usage made', () => w.last('usage')?.error === null, 5000);
+  w.stop();
+  await sleep(5);
+  assert.equal(f.closed, f.watches, 'every watch closed');
+  // Stopped while retrying: nothing more is tried.
+  f.watchFails = 'gone';
+  w.start();
+  await sleep(5);
+  w.stop();
+  const n = f.attempts;
+  await sleep(300);
+  assert.equal(f.attempts, n, 'nothing tried once stopped');
+});

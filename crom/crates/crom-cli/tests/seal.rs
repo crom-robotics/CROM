@@ -272,8 +272,9 @@ fn a_closed_system_is_checked_sealed_and_kept_by_deploy() {
     assert!(script.contains("--sealed \"$release/crom.sealed.yaml\" --machine 'robot'"), "{script}");
     assert!(!units::cromd_script(&System::parse(BASE).unwrap(), &s.machines[0]).contains("--sealed"));
     // A release is good only once everything sealed for the machine runs.
-    let wait = start::wait_script(&s, &s.machines[0]);
-    assert!(wait.contains("crom seal") && wait.contains("\": complete\""), "{wait}");
+    assert!(crom_cli::deploy::units::start_file(&s).contains("closed=yes\n"));
+    let program = crom_cli::deploy::switch::program();
+    assert!(program.contains("crom seal") && program.contains("\": complete\""), "{program}");
     assert_eq!(
         start::parse_wait(
             "timeout=yes\nleader_state=\nsealed=sealed 1234 as robot: incomplete: /p not running\nstopped=\n"

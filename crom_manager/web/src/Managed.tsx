@@ -19,7 +19,7 @@ import { useState } from 'react';
 import type { PsNode } from './live';
 import type { ParamDescribeAnswer, ParamDescribed, TransitionName } from './manage';
 import { ask, transitionsFrom, useRead, why } from './manage';
-import { Known, State } from './parts';
+import { Confirm, Known, State } from './parts';
 
 type Step = { phase: 'idle' } | { phase: 'confirm' | 'busy'; what: string } | { phase: 'done' | 'refused'; text: string };
 
@@ -63,17 +63,16 @@ export function LifeCycle({ node }: { node: PsNode }) {
         </div>
       )}
       {step.phase === 'confirm' && (
-        <div className="confirm" role="alertdialog" aria-label="Confirm the transition">
+        <Confirm
+          label="Confirm the transition"
+          act={WORDS[step.what as TransitionName]}
+          onAct={() => void go(step.what as TransitionName)}
+          onCancel={() => setStep({ phase: 'idle' })}
+        >
           <p>
             {WORDS[step.what as TransitionName]} {node.node}? {step.what === 'shutdown' ? 'It will not run again until it is started again.' : ''}
           </p>
-          <button type="button" className="primary" onClick={() => void go(step.what as TransitionName)}>
-            {WORDS[step.what as TransitionName]}
-          </button>
-          <button type="button" onClick={() => setStep({ phase: 'idle' })}>
-            Cancel
-          </button>
-        </div>
+        </Confirm>
       )}
       {step.phase === 'busy' && <p role="status">Asking {node.node}…</p>}
       {step.phase === 'done' && <p className="ok" role="status">{step.text}</p>}
@@ -132,17 +131,11 @@ function Row({ node, p, editing, onEdit, onDone }: { node: string; p: ParamDescr
           </form>
         )}
         {step.phase === 'confirm' && (
-          <div className="confirm" role="alertdialog" aria-label={`Confirm ${p.name}`}>
+          <Confirm label={`Confirm ${p.name}`} act="Set" cancel="Back" onAct={() => void set()} onCancel={() => setStep({ phase: 'idle' })}>
             <p>
               Give {node} {p.name} = {text}? It judges the value as any other given to it.
             </p>
-            <button type="button" className="primary" onClick={() => void set()}>
-              Set
-            </button>
-            <button type="button" onClick={() => setStep({ phase: 'idle' })}>
-              Back
-            </button>
-          </div>
+          </Confirm>
         )}
         {step.phase === 'busy' && <p role="status">Asking {node}…</p>}
         {step.phase === 'done' && <p className="ok small" role="status">{step.text}</p>}

@@ -74,20 +74,40 @@ export interface WatchOptions {
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+// How each look is taken from a watch of its own; ps asks the source each time.
+const WATCHED: Record<Exclude<Command, 'ps'>, (w: SourceWatch) => Promise<unknown>> = {
+  top: (w) => w.look(),
+  graph: (w) => w.graph(false),
+  'graph-all': (w) => w.graph(true),
+  usage: (w) => w.usage(),
+};
+
+// Taken at once: ps has nothing to compare, usage needs a look before its first rates. The
+// first look of top and of the map is the picture the next compares with: a period later.
+const AT_ONCE: ReadonlySet<Command> = new Set<Command>(['ps', 'usage']);
+
+// Always looked at while started; the others only while a page asks for them.
+const ALWAYS: readonly Command[] = ['ps', 'top', 'graph'];
+
+/** One generation of a look: its watch and its next timer. A newer one, or none, makes every
+ * answer, retry and watch of this one void. */
+interface Lane {
+  watch: SourceWatch | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 /**
- * Looks at the system while started: ps, top and the map every period, each one look at a
- * time (never piling up), each failing on its own. Its watches are made when it starts and
- * closed when it stops: nothing is asked of the system while nobody looks.
+ * Looks at the system while started: ps, top and the map every period, and the map with every
+ * topic and what the system costs while a page asks for them; each one look at a time (never
+ * piling up), each failing on its own. A look that needs a watch makes it when it starts, and
+ * until it can be made says why and tries again a period later; it is closed when the look
+ * stops: nothing is asked of the system while nobody looks.
  */
 export class Watcher {
   private readonly latest = new Map<Command, Sample>();
   private running = false;
-  private generation = 0;
-  private readonly timers = new Set<{ unref(): void }>();
-  private watches: SourceWatch[] = [];
-  // Looks a page asks for (the map with every topic, what the system costs): a watch of
-  // their own each, only while a page asks for them.
-  private readonly demands = new Map<Command, { generation: number; watch: SourceWatch | null }>();
+  private readonly lanes = new Map<Command, Lane>();
+  private readonly demanded = new Set<Command>();
   private readonly periodMs: number;
 
   constructor(
@@ -115,11 +135,12 @@ export class Watcher {
   start(): void {
     if (this.running) return;
     this.running = true;
-    const generation = ++this.generation;
-    this.loop(generation, 'ps', () => this.source.ps());
-    void this.withWatch(generation, 'top', (w) => w.look());
-    void this.withWatch(generation, 'graph', (w) => w.graph(false));
-    for (const command of this.demands.keys()) this.startDemand(command);
+    for (const command of [...ALWAYS, ...this.demanded]) this.open(command);
+  }
+
+  stop(): void {
+    this.running = false;
+    for (const command of [...this.lanes.keys()]) this.close(command);
   }
 
   /** Whether a page asks for the map with every topic: looked at only while one does. */
@@ -133,131 +154,88 @@ export class Watcher {
   }
 
   private setDemand(command: Command, wanted: boolean): void {
-    if (wanted === this.demands.has(command)) return;
+    if (wanted === this.demanded.has(command)) return;
     if (wanted) {
-      this.demands.set(command, { generation: 0, watch: null });
-      if (this.running) this.startDemand(command);
+      this.demanded.add(command);
+      if (this.running) this.open(command);
     } else {
-      this.stopDemand(command);
-      this.demands.delete(command);
+      this.demanded.delete(command);
+      this.close(command);
     }
   }
 
-  // What each look asked on demand is, on its own watch.
-  private demanded(command: Command, watch: SourceWatch): Promise<unknown> {
-    return command === 'usage' ? watch.usage() : watch.graph(true);
+  private open(command: Command): void {
+    this.close(command);
+    const lane: Lane = { watch: null, timer: null };
+    this.lanes.set(command, lane);
+    if (command === 'ps') this.begin(lane, command, () => this.source.ps());
+    else this.connect(lane, command);
   }
 
-  private startDemand(command: Command): void {
-    const demand = this.demands.get(command);
-    if (!demand) return;
-    const generation = ++demand.generation;
-    const current = () => this.demands.get(command)?.generation === generation;
-    void this.source.watch().then(
+  private close(command: Command): void {
+    const lane = this.lanes.get(command);
+    if (!lane) return;
+    this.lanes.delete(command);
+    if (lane.timer) clearTimeout(lane.timer);
+    if (lane.watch) void lane.watch.close().catch(() => undefined);
+  }
+
+  private current(lane: Lane, command: Command): boolean {
+    return this.lanes.get(command) === lane;
+  }
+
+  // The watch of a look; until it can be made, the reason, and again a period later.
+  private connect(lane: Lane, command: Exclude<Command, 'ps'>): void {
+    this.source.watch().then(
       (watch) => {
-        if (!current() || !this.running) {
+        if (!this.current(lane, command)) {
           void watch.close().catch(() => undefined);
           return;
         }
-        demand.watch = watch;
-        const look = () =>
-          this.demanded(command, watch).then(
-            (value) => {
-              if (!current()) return;
-              const got = accept(command, value);
-              this.emit(command, got.answer, got.error);
-            },
-            (e) => {
-              if (current()) this.emit(command, null, why(e));
-            },
-          );
-        const next = () => {
-          if (!current()) return;
-          const t = setTimeout(() => {
-            this.timers.delete(t);
-            // No longer asked for: not even one more look.
-            if (current()) void look().finally(next);
-          }, this.periodMs);
-          this.timers.add(t);
-        };
-        // What it costs needs a look before the first rates: taken at once.
-        if (command === 'usage') void look().finally(next);
-        else next();
+        lane.watch = watch;
+        this.begin(lane, command, () => WATCHED[command](watch));
       },
       (e) => {
-        if (current()) this.emit(command, null, why(e));
+        if (!this.current(lane, command)) return;
+        this.emit(command, null, why(e));
+        this.later(lane, command, () => this.connect(lane, command));
       },
     );
   }
 
-  private stopDemand(command: Command): void {
-    const demand = this.demands.get(command);
-    if (!demand) return;
-    demand.generation++;
-    const w = demand.watch;
-    demand.watch = null;
-    if (w) void w.close().catch(() => undefined);
+  private begin(lane: Lane, command: Command, look: () => Promise<unknown>): void {
+    if (AT_ONCE.has(command)) this.loop(lane, command, look);
+    else this.later(lane, command, () => this.loop(lane, command, look));
   }
 
-  stop(): void {
-    this.running = false;
-    this.generation++;
-    for (const command of this.demands.keys()) this.stopDemand(command);
-    for (const t of this.timers) clearTimeout(t);
-    this.timers.clear();
-    const closing = this.watches;
-    this.watches = [];
-    for (const w of closing) void w.close().catch(() => undefined);
+  // One look every period, the next once this one is over.
+  private loop(lane: Lane, command: Command, look: () => Promise<unknown>): void {
+    look()
+      .then(
+        (value) => {
+          if (!this.current(lane, command)) return;
+          const got = accept(command, value);
+          this.emit(command, got.answer, got.error);
+        },
+        (e) => {
+          if (this.current(lane, command)) this.emit(command, null, why(e));
+        },
+      )
+      .finally(() => this.later(lane, command, () => this.loop(lane, command, look)));
+  }
+
+  // `f` a period later, unless the lane is no longer the current one by then.
+  private later(lane: Lane, command: Command, f: () => void): void {
+    if (!this.current(lane, command)) return;
+    lane.timer = setTimeout(() => {
+      lane.timer = null;
+      if (this.current(lane, command)) f();
+    }, this.periodMs);
   }
 
   private emit(command: Command, answer: Answer | null, error: string | null) {
     const s: Sample = { version: 1, command, taken_ms: Date.now(), answer, error };
     this.latest.set(command, s);
     this.sampled(s);
-  }
-
-  // A watch of its own for top or the map; until it can be made, the reason, and again.
-  private async withWatch(generation: number, command: Command, look: (w: SourceWatch) => Promise<unknown>): Promise<void> {
-    let watch: SourceWatch;
-    try {
-      watch = await this.source.watch();
-    } catch (e) {
-      if (generation !== this.generation) return;
-      this.emit(command, null, why(e));
-      this.later(generation, () => void this.withWatch(generation, command, look));
-      return;
-    }
-    if (generation !== this.generation) {
-      void watch.close().catch(() => undefined);
-      return;
-    }
-    this.watches.push(watch);
-    // The first look is the picture the next compares with: wait a period first.
-    this.later(generation, () => this.loop(generation, command, () => look(watch)));
-  }
-
-  // One look every period, the next once this one is over.
-  private loop(generation: number, command: Command, look: () => Promise<unknown>): void {
-    look().then(
-      (value) => {
-        if (generation !== this.generation) return;
-        const got = accept(command, value);
-        this.emit(command, got.answer, got.error);
-      },
-      (e) => {
-        if (generation !== this.generation) return;
-        this.emit(command, null, why(e));
-      },
-    ).finally(() => {
-      if (generation === this.generation) this.later(generation, () => this.loop(generation, command, look));
-    });
-  }
-
-  private later(generation: number, f: () => void): void {
-    const t = setTimeout(() => {
-      this.timers.delete(t);
-      if (generation === this.generation) f();
-    }, this.periodMs);
-    this.timers.add(t);
   }
 }

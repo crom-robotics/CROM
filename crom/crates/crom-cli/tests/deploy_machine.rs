@@ -109,27 +109,45 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
+[ -f "$FAKE_HOME/.ssh_down" ] && { echo "ssh: connect to host kobuki.fake: timed out" >&2; exit 255; }
 export HOME="$FAKE_HOME" PATH="$FAKE_HOME/bin:/usr/bin:/bin"
 cd "$HOME"
-exec bash -c "$*"
+[ -f "$HOME/.cuts" ] || exec bash -c "$*"
+# A link that can be cut: when .ssh_down appears, the session ends as a dropped one does.
+bash -c "$*" <&0 &
+pid=$!
+while kill -0 $pid 2>/dev/null; do
+  [ -f "$HOME/.ssh_down" ] && { kill $pid; exit 255; }
+  sleep 0.2
+done
+wait $pid
 "#;
 
-// systemctl --user: what it is asked, written down; the state of the system in files; a unit
-// named in .failing fails.
+// systemctl --user: what it is asked, written down; each unit installed in its own state; a
+// unit named in .failing (or `<release> <unit>`) fails when started; .cuts makes a start cut the link for 8 s.
 const SYSTEMCTL: &str = r#"#!/bin/bash
 echo "$*" >> "$HOME/systemctl.log"
 [ "$1" = --user ] && shift
 verb=$1; shift
 s="$HOME/.units"; mkdir -p "$s"
+units_dir="$HOME/.config/systemd/user"
+services() { for u in "$units_dir"/crom-*.service; do [ -e "$u" ] || continue; case "$u" in *-reconcile.service) ;; *) basename "$u" ;; esac; done; }
 case $verb in
-  start) echo active > "$s/active" ;;
-  stop) echo inactive > "$s/active" ;;
-  enable) echo enabled > "$s/boot" ;;
-  disable) echo disabled > "$s/boot" ;;
+  start)
+    for u in $(services); do
+      r=$(readlink "$HOME/crom/current" | sed 's|releases/||'); f=$(cat "$HOME/.failing" 2>/dev/null)
+      if [ "$f" = "$u" ] || [ "$f" = "$r $u" ]; then echo failed; else echo active; fi > "$s/$u"
+    done
+    if [ -f "$HOME/.cuts" ]; then touch "$HOME/.ssh_down"; ( sleep 8; rm -f "$HOME/.ssh_down" ) > /dev/null 2>&1 & fi ;;
+  stop) for u in $(services) "$@"; do case "$u" in *.service) echo inactive > "$s/$u" ;; esac; done ;;
+  enable|disable) for u in "$@"; do echo "${verb}d" > "$s/$u.boot"; done ;;
   is-active)
-    if [ -f "$HOME/.failing" ] && [ "$1" = "$(cat "$HOME/.failing")" ]; then echo failed; exit 3; fi
-    a=$(cat "$s/active" 2>/dev/null || echo inactive); echo $a; [ $a = active ] ;;
-  is-enabled) cat "$s/boot" 2>/dev/null || echo disabled ;;
+    case "$1" in
+      *.target) a=inactive; for u in $(services); do [ "$(cat "$s/$u" 2>/dev/null)" = active ] && a=active; done ;;
+      *) a=$(cat "$s/$1" 2>/dev/null || echo inactive) ;;
+    esac
+    echo $a; [ $a = active ] ;;
+  is-enabled) cat "$s/$1.boot" 2>/dev/null || echo disabled ;;
   show) [ "$2" = NRestarts ] && echo 0 || echo "" ;;
   is-system-running) [ -f "$HOME/.no_systemd" ] && echo offline || echo running ;;
 esac
@@ -223,7 +241,11 @@ impl Machine {
             std::fs::create_dir_all(release.join("env")).unwrap();
             std::fs::write(release.join("env/.complete"), "").unwrap();
             std::fs::write(release.join(".good"), "").unwrap();
-            std::fs::write(release.join("units/crom-kobuki_nav.target"), "").unwrap();
+            for unit in ["target", "cromd.service", "driver.service", "lidar.service"] {
+                let name =
+                    if unit == "target" { "crom-kobuki_nav.target".into() } else { format!("crom-kobuki_nav-{unit}") };
+                std::fs::write(release.join("units").join(name), format!("[Unit]\n# release {n}\n")).unwrap();
+            }
             std::fs::write(
                 release.join("release.txt"),
                 format!("release={n}\nsystem=kobuki_nav\nfrom=laptop\nworkspace_version=v{n}\nenvironment=robot\n"),
@@ -231,6 +253,13 @@ impl Machine {
             .unwrap();
         }
         std::os::unix::fs::symlink("releases/2", root.join("current")).unwrap();
+        // Its units installed, as the switch to release 2 left them.
+        let units = self.home().join(".config/systemd/user");
+        std::fs::create_dir_all(&units).unwrap();
+        for u in std::fs::read_dir(root.join("releases/2/units")).unwrap() {
+            let u = u.unwrap().path();
+            std::fs::copy(&u, units.join(u.file_name().unwrap())).unwrap();
+        }
     }
 
     fn current(&self) -> String {
@@ -321,7 +350,7 @@ fn a_deployed_system_is_stopped_started_and_kept_from_boot() {
         ],
     );
     assert!(status.contains("crom-kobuki_nav-driver.service") && status.contains("restarts 0"), "{status}");
-    m.says("deploy stop", &["kobuki_nav on kobuki: inactive"]);
+    m.says("deploy stop", &["kobuki_nav on kobuki: stopped, every unit read back inactive"]);
     for call in ["--user enable crom-kobuki_nav.target", "--user start crom-kobuki_nav.target", "--user stop"] {
         assert!(m.asked().contains(call), "{call}: {}", m.asked());
     }
@@ -334,7 +363,7 @@ fn a_deployed_system_is_stopped_started_and_kept_from_boot() {
 fn rollback_goes_back_to_the_good_release_before_and_no_further() {
     let m = Machine::new();
     m.deployed();
-    m.says("deploy rollback", &["going back from release 2 to release 1 on kobuki"]);
+    m.says("deploy rollback", &["went back from release 2 to release 1: every process ran for 5 s"]);
     assert_eq!(m.current(), "releases/1");
     assert!(m.asked().contains("--user start crom-kobuki_nav.target"), "{}", m.asked());
     m.refuses("deploy rollback", "release 1 is the oldest good one on kobuki: there is nothing to go back to");
@@ -351,9 +380,37 @@ fn rollback_goes_back_to_the_good_release_before_and_no_further() {
 fn rollback_to_a_release_that_does_not_come_up_says_so() {
     let m = Machine::new();
     m.deployed();
-    std::fs::write(m.home().join(".failing"), "crom-kobuki_nav-driver.service").unwrap();
-    m.refuses("deploy rollback", "release 1 runs, but crom-kobuki_nav-driver.service does not: crom deploy logs");
-    assert_eq!(m.current(), "releases/1", "it was switched; what runs is said");
+    std::fs::write(m.home().join(".failing"), "1 crom-kobuki_nav-driver.service").unwrap();
+    let said = m.refuses("deploy rollback", "release 1 did not come up: crom-kobuki_nav-driver.service failed");
+    assert!(said.contains("went back to release 2, which runs again"), "the same switch: {said}");
+    assert_eq!(m.current(), "releases/2", "back where it was, checked");
+}
+
+// D-169: a cut link does not leave a switch half done, a cut switch is finished by the next
+// command, and a stop that cannot be read back is never said as done.
+#[test]
+fn a_switch_outlives_a_cut_link_and_a_cut_switch_is_finished_by_the_next_status() {
+    let m = Machine::new();
+    m.deployed();
+    m.says("deploy start", &["active"]);
+    // The link drops for 8 s right after the switch started the release: it goes on there.
+    std::fs::write(m.home().join(".cuts"), "").unwrap();
+    m.says("deploy rollback", &["went back from release 2 to release 1"]);
+    std::fs::remove_file(m.home().join(".cuts")).unwrap();
+    assert_eq!(m.current(), "releases/1");
+    let journal = std::fs::read_to_string(m.root().join("releases/1/journal")).unwrap();
+    assert!(journal.lines().last().unwrap().starts_with("committed from=2 to=1 "), "{journal}");
+    // A switch a reboot cut after it started release 2: the next status finishes it, back to 1.
+    std::os::unix::fs::symlink("releases/2", m.root().join("switching")).unwrap();
+    std::fs::write(m.root().join("releases/2/journal"), "started from=1 to=2 at=1\n").unwrap();
+    std::fs::remove_file(m.root().join("current")).unwrap();
+    std::os::unix::fs::symlink("releases/2", m.root().join("current")).unwrap();
+    m.says("deploy status", &["release 1, from", "last switch: reverted from=1 to=2 ", "restore=restored"]);
+    assert_eq!(m.current(), "releases/1");
+    assert!(!exists(&m.root().join("switching")), "finished");
+    // A stop with the machine out of reach: not known, never stopped.
+    std::fs::write(m.home().join(".ssh_down"), "").unwrap();
+    m.refuses("deploy stop", "whether kobuki_nav stopped on kobuki is not known");
 }
 
 #[test]
@@ -484,7 +541,7 @@ fn a_whole_deploy_sends_builds_signs_starts_and_keeps_its_releases() {
     std::fs::remove_file(m.home().join(".build_fails")).unwrap();
 
     // One that does not come up: back to the good one before it, which runs again.
-    std::fs::write(m.home().join(".failing"), "crom-kobuki_nav-lidar.service").unwrap();
+    std::fs::write(m.home().join(".failing"), "3 crom-kobuki_nav-lidar.service").unwrap();
     let said = m.refuses("deploy", "did not come up: crom-kobuki_nav-lidar.service failed or was started again");
     assert!(said.contains("went back to release 2, which runs again"), "{said}");
     assert_eq!(m.current(), "releases/2");

@@ -58,6 +58,7 @@ declare module 'node:child_process' {
     on(event: 'data', f: (chunk: Uint8Array) => void): this;
     on(event: 'data', f: (chunk: string) => void): this;
     setEncoding(encoding: 'utf8'): this;
+    destroy(): this;
   }
   export interface ChildProcess {
     pid?: number;

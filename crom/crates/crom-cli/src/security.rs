@@ -168,6 +168,13 @@ pub(crate) fn valid_member(name: &str) -> Result<(), String> {
 /// Signs `file` with the key of the authority of `files` (D-114), into `signature`; the
 /// authority is made if there is none.
 pub fn sign(files: &Files, file: &Path, signature: &Path) -> Result<(), String> {
+    ready(files)?;
+    let (key, file, sig) = (files.authority_key(), file.to_string_lossy(), signature.to_string_lossy());
+    openssl(&files.dir, &["dgst", "-sha256", "-sign", &key.to_string_lossy(), "-out", &sig, &file])
+}
+
+/// The authority of the user, made the first time (its directory only for this user).
+pub fn ready(files: &Files) -> Result<(), String> {
     // Its directory, only for this user, if this is the first thing it makes.
     if !files.dir.is_dir() {
         use std::os::unix::fs::DirBuilderExt;
@@ -177,30 +184,153 @@ pub fn sign(files: &Files, file: &Path, signature: &Path) -> Result<(), String> 
             .create(&files.dir)
             .map_err(|e| format!("cannot make {}: {e}", files.dir.display()))?;
     }
-    ensure_authority(files)?;
-    let (key, file, sig) = (files.authority_key(), file.to_string_lossy(), signature.to_string_lossy());
-    openssl(&files.dir, &["dgst", "-sha256", "-sign", &key.to_string_lossy(), "-out", &sig, &file])
+    ensure_authority(files).map(|_| ())
 }
 
-/// The lines of shell that check the release in `release` against the authority `anchor`
-/// (D-114): the signature of its manifest, then each file it lists. With the tools of the
-/// system (openssl, sha256sum), not with code of the release it checks. It ends with an error
-/// that says what does not match.
-pub fn verify_script(anchor: &str, release: &str) -> String {
+/// Where `crom deploy` installs [`verifier`] on a machine, under its root: outside the
+/// releases, next to the authority it trusts (`trust/ca.pem`).
+pub const VERIFIER: &str = "tools/crom-verify";
+
+/// The verifier of releases (D-114, D-169), a program for the machine that uses only the
+/// tools of its system (find, sha256sum, openssl), never code of the release it checks:
+///
+/// - `crom-verify list <release>` prints the manifest of the release as it is
+///   ([`crom::release`]);
+/// - `crom-verify check <authority> <release>` checks its signature and that the release is
+///   its manifest, nothing changed, missing or added; it says `covers=all` (or
+///   `covers=configuration` for a release made before D-169), and on a mismatch what differs;
+/// - `crom-verify start <root> <process> [--required]` is what every unit runs: it checks the
+///   release `current` points to before anything of it runs (all of it when the daemon
+///   starts, with the units installed; for a process, that the daemon checked this release
+///   and nothing in it changed size, time or inode since, else all of it again),
+///   and then hands over to the script of the process. Without `--required` (no rigor) a
+///   mismatch is said and the release runs.
+pub fn verifier() -> String {
     let (manifest, signature) = (crom::release::MANIFEST, crom::release::SIGNATURE);
-    format!(
-        "( set -e
-         d={release}
-         tmp=$(mktemp -d)
-         trap 'rm -rf \"$tmp\"' EXIT
-         openssl x509 -in {anchor} -noout -pubkey > \"$tmp/authority.pem\"
-         if ! openssl dgst -sha256 -verify \"$tmp/authority.pem\" -signature \"$d/{signature}\" \"$d/{manifest}\" >/dev/null 2>&1; then
-             echo \"the release is not signed by the authority this machine trusts\" >&2; exit 1
-         fi
-         cd \"$d\" && sha256sum -c --quiet --strict {manifest} >&2 )
-"
-    )
+    let mut prune: Vec<String> = crom::release::UNSIGNED.iter().map(|f| format!("-path './{f}'")).collect();
+    prune.extend(crom::release::UNSIGNED_ANYWHERE.iter().map(|d| format!("-name '{d}'")));
+    VERIFIER_TEMPLATE
+        .replace("{manifest}", manifest)
+        .replace("{signature}", signature)
+        .replace("{legacy}", crom::release::LEGACY_MANIFEST)
+        .replace("{legacy_signature}", crom::release::LEGACY_SIGNATURE)
+        .replace("{header}", crom::release::HEADER)
+        .replace("{prune}", &prune.join(" -o "))
 }
+
+const VERIFIER_TEMPLATE: &str = r#"#!/bin/bash
+# Checks a release against the manifest its authority signed, with the tools of the system,
+# before anything of the release runs (D-114, D-169). Written by crom deploy, outside the
+# releases.
+export LC_ALL=C
+manifest={manifest}
+units_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+# The manifest of the release in $1 as it is: every file with its mode and SHA-256, links as
+# links, directories; but what a running release writes.
+list() (
+  cd "$1" || exit 1
+  odd=$(find . -mindepth 1 \( {prune} \) -prune -o -name '*[[:cntrl:]\\]*' -print -quit)
+  if [ -n "$odd" ]; then echo "$odd: a name with a control character or a backslash cannot be signed" >&2; exit 1; fi
+  echo "{header}"
+  if [ -f env/pixi.lock ]; then echo "environment $(sha256sum < env/pixi.lock | cut -c1-64)"; else echo "environment none"; fi
+  {
+    find . -mindepth 1 \( {prune} \) -prune -o -type f -printf '%P\0' | xargs -0 -r sha256sum | sed 's/^/h /'
+    find . -mindepth 1 \( {prune} \) -prune -o -printf 'e %y\t%m\t%l\t%P\n'
+  } | awk -F'\t' '
+    /^h / { hash[substr($0, 69)] = substr($0, 3, 64); next }
+    { kind = substr($1, 3) }
+    kind == "f" { h = ($4 in hash) ? hash[$4] : "?"; print "f\t" $2 "\t" h "\t" $4; next }
+    kind == "l" { print "l\t-\t" $3 "\t" $4; next }
+    { print kind "\t" $2 "\t-\t" $4 }' | sort -t "$(printf '\t')" -k 4
+)
+
+# The shape of the release in $1, cheap to read: every entry with its size, time, inode, mode
+# and link; a file changed since the daemon checked the release changes it.
+shape() (
+  cd "$1" 2>/dev/null || exit 0
+  find . -mindepth 1 \( {prune} \) -prune -o -printf '%P\t%s\t%T@\t%i\t%m\t%l\n' | sort | sha256sum | cut -c1-64
+)
+
+# Says what differs between the manifest signed ($1) and the release as it is ($2).
+differences() {
+  awk -F'\t' '
+    FNR == 1 { file++ }
+    NF < 4 { if (file == 1) head[FNR] = $0; else if (head[FNR] != $0) print "the environment of the release changed"; next }
+    file == 1 { signed[$4] = $0; next }
+    !($4 in signed) { print $4 " is not in the manifest"; next }
+    signed[$4] != $0 { print $4 " changed" }
+    { seen[$4] = 1 }
+    END { for (p in signed) if (!(p in seen)) print p " is missing" }' "$1" "$2" | sort
+}
+
+# Checks the release in $2 against the authority in $1.
+check() (
+  anchor=$1 d=$2
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  if ! openssl x509 -in "$anchor" -noout -pubkey > "$tmp/authority.pem" 2>/dev/null; then
+    echo "cannot read the authority $anchor" >&2; exit 1
+  fi
+  if [ ! -f "$d/$manifest" ] && [ -f "$d/{legacy}" ]; then
+    # A release made before D-169: only the files written by the computer were listed.
+    openssl dgst -sha256 -verify "$tmp/authority.pem" -signature "$d/{legacy_signature}" "$d/{legacy}" >/dev/null 2>&1 \
+      || { echo "the release is not signed by the authority this machine trusts" >&2; exit 1; }
+    (cd "$d" && sha256sum -c --quiet --strict {legacy} >&2) || exit 1
+    echo covers=configuration; exit 0
+  fi
+  if ! openssl dgst -sha256 -verify "$tmp/authority.pem" -signature "$d/{signature}" "$d/$manifest" >/dev/null 2>&1; then
+    echo "the release is not signed by the authority this machine trusts" >&2; exit 1
+  fi
+  list "$d" > "$tmp/found" || exit 1
+  if ! cmp -s "$d/$manifest" "$tmp/found"; then differences "$d/$manifest" "$tmp/found" >&2; exit 1; fi
+  echo covers=all
+)
+
+# The units installed are those of the release in $1.
+installed() {
+  local u
+  for u in "$1"/units/*; do
+    [ -e "$u" ] || continue
+    cmp -s "$u" "$units_dir/$(basename "$u")" || { echo "the unit $(basename "$u") installed is not the one of the release"; return 1; }
+  done
+}
+
+# What every unit runs: the release is checked, then the process starts.
+start() {
+  local root=$1 process=$2 required=$3 release anchor stamp digest problem="" why
+  release=$(cd "$root/current" 2>/dev/null && pwd -P) || { echo "crom: nothing is deployed in $root" >&2; exit 1; }
+  anchor="$root/trust/ca.pem"
+  stamp="$root/.verified"
+  digest="$release $(sha256sum < "$release/$manifest" 2>/dev/null | cut -c1-64) $(shape "$release")"
+  if [ ! -f "$anchor" ]; then
+    problem="no authority to check the release against ($anchor)"
+  elif [ "$process" != cromd ] && [ "$(cat "$stamp" 2>/dev/null)" = "$digest" ] \
+       && openssl x509 -in "$anchor" -noout -pubkey 2>/dev/null \
+          | openssl dgst -sha256 -verify /dev/stdin -signature "$release/{signature}" "$release/$manifest" >/dev/null 2>&1; then
+    # The daemon checked this release whole when it started; nothing in it moved since, and
+    # its manifest is still the one signed.
+    :
+  elif why=$(check "$anchor" "$release" 2>&1 >/dev/null) && why=$(installed "$release"); then
+    if [ "$process" = cromd ]; then echo "$digest" > "$stamp.new" && mv -f "$stamp.new" "$stamp"; fi
+  else
+    rm -f "$stamp"
+    problem="release $release is not what was signed: $(echo "$why" | head -n 20 | tr '\n' ';')"
+  fi
+  if [ -n "$problem" ]; then
+    echo "crom: $problem" >&2
+    [ "$required" = --required ] && exit 1
+  fi
+  exec "$release/bin/$process"
+}
+
+case "$1" in
+  list) list "$2" ;;
+  check) check "$2" "$3" ;;
+  start) start "$2" "$3" "$4" ;;
+  *) echo "crom-verify list <release> | check <authority> <release> | start <root> <process> [--required]" >&2; exit 2 ;;
+esac
+"#;
 
 /// Makes the authority if there is none. True if it was made now.
 pub fn ensure_authority(files: &Files) -> Result<bool, String> {

@@ -199,8 +199,10 @@ export type DeployKind = 'deploy' | 'rollback';
 /** A machine of a deploy job, as it goes. */
 export interface DeployTargetState {
   name: string;
-  /** pending, running, done, failed, or skipped (a machine before it failed). */
-  state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+  /** pending; running; done (a `done`, exit code 0, in time); failed (said, or a non-zero exit
+   * without saying); contradicted (what it said and how it ended disagree); timed_out (stopped
+   * at its deadline); skipped (a machine before it did not end done). */
+  state: 'pending' | 'running' | 'done' | 'failed' | 'contradicted' | 'timed_out' | 'skipped';
   /** The step it is in, while running. */
   step: string | null;
   /** Its number, of `total` steps. */
@@ -212,9 +214,20 @@ export interface DeployTargetState {
   progress: DeployProgress | null;
   /** The release that runs there once done. */
   release: number | null;
+  /** What runs there, read back when it did not end done; null until read. */
+  found: DeployFound | null;
   why: string | null;
   /** The last lines it said. */
   lines: string[];
+}
+
+/** What runs on a machine, read back (`crom deploy status`) after a deploy that did not end
+ * done: its release and state, or why it could not be read (then it is not known). */
+export interface DeployFound {
+  release: number | null;
+  active: string | null;
+  error: string | null;
+  read_ms: number;
 }
 
 /** How far a long step is: `done` of `total` (null when not known) `unit`, on `what`. Within

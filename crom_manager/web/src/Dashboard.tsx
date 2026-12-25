@@ -16,13 +16,14 @@
 // each component, drawn as charts that share one time axis. The page asks for it while it is
 // open and keeps the last ten minutes, also while another view is shown; nothing else keeps it.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { AuditAnswer, TraceStatsAnswer } from '../../server/src/protocol';
 import type { Mark, Point } from './charts';
 import { Card, Chart, known, latest, mean, Strip, valueAt } from './charts';
 import type { Sample, TopAnswer, TopTopic, UsageAnswer, UsageCycle, UsageMachine, UsageProcess } from './live';
+import { evidenceOf, SeenContext } from './live';
 import { useRead } from './manage';
-import { bytes, seconds, timeOfDay } from './units';
+import { bytes, duration, seconds, timeOfDay } from './units';
 
 /** How long the page keeps what it was told. */
 export const KEEP_MS = 10 * 60 * 1000;
@@ -36,11 +37,11 @@ export const WINDOWS = [
 export const MOST_CORE_CHARTS = 16;
 
 /** The looks of a command, the newest last, ten minutes at most; another `of` (a domain)
- * starts again. */
+ * starts again. A look without an answer is kept too: a gap, and the time it was not known. */
 export function useHistory(sample: Sample | null, of: unknown = null): Sample[] {
   const [kept, setKept] = useState<{ of: unknown; looks: Sample[] }>({ of, looks: [] });
   useEffect(() => {
-    if (!sample || sample.answer === null) return;
+    if (!sample) return;
     setKept((k) => {
       const h = k.of === of ? k.looks : [];
       if (h.length > 0 && (h[h.length - 1] as Sample).taken_ms >= sample.taken_ms) return k;
@@ -56,7 +57,11 @@ function series<A>(history: Sample[], of: (answer: A) => number | null | undefin
   return history.map((s) => ({ t: s.taken_ms, v: s.answer ? (of(s.answer as unknown as A) ?? null) : null }));
 }
 
-const machineOf = (a: UsageAnswer, name: string) => a.machines.find((m) => m.machine === name);
+const machineOf = (a: UsageAnswer | null | undefined, name: string) => a?.machines.find((m) => m.machine === name);
+// The answer of each look that has one.
+const answers = <A,>(history: Sample[]): A[] => history.flatMap((s) => (s.answer ? [s.answer as unknown as A] : []));
+// The newest answer, if any.
+const newestOf = <A,>(history: Sample[]): A | null => answers<A>(history).at(-1) ?? null;
 const percent = (v: number | null) => (v === null ? 'not known' : `${(v * 100).toFixed(v < 0.1 ? 1 : 0)} %`);
 const rate = (v: number | null) => (v === null ? 'not known' : `${bytes(Math.round(v))}/s`);
 const celsius = (v: number | null) => (v === null ? 'not known' : `${v.toFixed(0)} °C`);
@@ -68,14 +73,19 @@ const at = (points: Point[], cursor: number | null, show: (v: number | null) => 
 // Every topic of a look of top, of this machine and of the others.
 const topicsOf = (a: TopAnswer): TopTopic[] => [...a.topics, ...a.machines.flatMap((m) => m.topics)];
 
-/** How a component is doing over the window: trouble (a missed deadline, a skipped cycle, a
- * cycle that is not running) first, then held, then well. */
-export function healthOf(cycles: UsageCycle[][]): 'bad' | 'warn' | 'ok' {
+export type Health = 'bad' | 'warn' | 'ok' | 'unknown';
+
+/** How a component is doing over the window, its cycles look by look (the newest last): trouble
+ * (a missed deadline, a skipped cycle, a cycle that is not running) first, then held; well only
+ * if the newest look has its cycles with every counter known; otherwise not known. */
+export function healthOf(cycles: UsageCycle[][]): Health {
   const flat = cycles.flat();
   if (flat.some((c) => (c.deadline_misses ?? 0) > 0 || (c.skipped ?? 0) > 0 || ['stalled', 'stopped', 'dead'].includes(c.state))) {
     return 'bad';
   }
   if (flat.some((c) => (c.held ?? 0) > 0 || c.state === 'held')) return 'warn';
+  const newest = cycles.at(-1) ?? [];
+  if (newest.length === 0 || newest.some((c) => c.deadline_misses === null || c.skipped === null || c.held === null)) return 'unknown';
   return 'ok';
 }
 
@@ -91,7 +101,7 @@ interface Shared {
 function MachineCharts({ name, history, shared }: { name: string; history: Sample[]; shared: Shared }) {
   const { cursor } = shared;
   const of = (f: (m: UsageMachine) => number | null | undefined) => series<UsageAnswer>(history, (a) => f(machineOf(a, name) as UsageMachine));
-  const newest = machineOf(history[history.length - 1]?.answer as UsageAnswer, name);
+  const newest = machineOf(newestOf<UsageAnswer>(history), name);
   const cpu = of((m) => m?.cpu);
   const cores = newest?.cores ?? [];
   const total = latest(of((m) => m?.memory.total));
@@ -167,8 +177,9 @@ function MachineCharts({ name, history, shared }: { name: string; history: Sampl
 function CromCharts({ usage, top, shared }: { usage: Sample[]; top: Sample[]; shared: Shared }) {
   const { cursor } = shared;
   const messages = series<TopAnswer>(top, (a) => {
+    // A rate not known is not zero: the sum is known only when every rate is.
     const rates = topicsOf(a).map((t) => t.hz);
-    return rates.every((r) => r === null) ? null : rates.reduce<number>((s, r) => s + (r ?? 0), 0);
+    return rates.some((r) => r === null) ? null : (rates as number[]).reduce((s, r) => s + r, 0);
   });
   const traffic = series<TopAnswer>(top, (a) => {
     const known = topicsOf(a).filter((t) => t.hz !== null && t.size !== null);
@@ -180,7 +191,7 @@ function CromCharts({ usage, top, shared }: { usage: Sample[]; top: Sample[]; sh
   const totalCycles = latest(series<UsageAnswer>(usage, (a) => cyclesOf(a).length));
   const daemon = series<UsageAnswer>(usage, (a) => {
     const costs = a.machines.flatMap((m) => m.processes.filter((p) => p.daemon).map((p) => p.cpu));
-    return costs.every((c) => c === null) ? null : costs.reduce<number>((s, c) => s + (c ?? 0), 0);
+    return costs.length === 0 || costs.some((c) => c === null) ? null : (costs as number[]).reduce((s, c) => s + c, 0);
   });
   const troubleNow = latest(trouble);
   const cycleFigure =
@@ -213,19 +224,18 @@ interface ProcessKey {
   start: number;
 }
 
-function ComponentCard({ who: k, history, shared, onOpen }: { who: ProcessKey; history: Sample[]; shared: Shared; onOpen: () => void }) {
+function ComponentCard({ who: k, health, history, shared, onOpen }: { who: ProcessKey; health: Health; history: Sample[]; shared: Shared; onOpen: () => void }) {
   const { cursor } = shared;
-  const processIn = (a: UsageAnswer): UsageProcess | undefined =>
+  const processIn = (a: UsageAnswer | null): UsageProcess | undefined =>
     machineOf(a, k.machine)?.processes.find((p) => p.pid === k.pid && p.start === k.start);
   const cyclesIn = (a: UsageAnswer): UsageCycle[] => machineOf(a, k.machine)?.cycles.filter((c) => c.pid === k.pid) ?? [];
-  const newest = processIn(history[history.length - 1]?.answer as UsageAnswer);
+  const newest = processIn(newestOf<UsageAnswer>(history));
   const cpu = series<UsageAnswer>(history, (a) => processIn(a)?.cpu);
   const memory = series<UsageAnswer>(history, (a) => processIn(a)?.memory);
-  const inWindow = history.filter((s) => s.taken_ms >= shared.from);
-  const health = healthOf(inWindow.map((s) => cyclesIn(s.answer as UsageAnswer)));
+  const inWindow = answers<UsageAnswer>(history.filter((s) => s.taken_ms >= shared.from));
   const names = newest?.nodes ?? [];
   const title = names.length > 1 ? `${names[0]} +${names.length - 1}` : (names[0] ?? `pid ${k.pid}`);
-  const cycleNames = [...new Set(inWindow.flatMap((s) => cyclesIn(s.answer as UsageAnswer).map((c) => `${c.node}${c.role ? ` (${c.role})` : ''}`)))];
+  const cycleNames = [...new Set(inWindow.flatMap((a) => cyclesIn(a).map((c) => `${c.node}${c.role ? ` (${c.role})` : ''}`)))];
   return (
     <article className={`dash-component ${health}`} aria-label={`Component ${title}`}>
       <header>
@@ -234,6 +244,7 @@ function ComponentCard({ who: k, history, shared, onOpen }: { who: ProcessKey; h
         </span>
         <span className="small">
           {k.machine} · pid {k.pid}
+          {health === 'unknown' && ' · health not known'}
         </span>
         <button type="button" className="open" onClick={onOpen} aria-label={`Open ${title}`}>
           Open
@@ -251,6 +262,7 @@ function ComponentCard({ who: k, history, shared, onOpen }: { who: ProcessKey; h
         const period = latest(series<UsageAnswer>(history, (a) => cycleIn(a)?.period));
         // Each look with a missed deadline, a skipped cycle or an allocation in a real-time step.
         const trouble: Mark[] = history.flatMap((s) => {
+          if (!s.answer) return [];
           const c = cycleIn(s.answer as UsageAnswer);
           const what = [
             c?.deadline_misses ? 'a deadline missed' : '',
@@ -319,10 +331,10 @@ function ComponentDetail({
   onClose: () => void;
 }) {
   const { cursor } = shared;
-  const processIn = (a: UsageAnswer): UsageProcess | undefined =>
+  const processIn = (a: UsageAnswer | null): UsageProcess | undefined =>
     machineOf(a, k.machine)?.processes.find((p) => p.pid === k.pid && p.start === k.start);
   const cyclesIn = (a: UsageAnswer): UsageCycle[] => machineOf(a, k.machine)?.cycles.filter((c) => c.pid === k.pid) ?? [];
-  const newest = history[history.length - 1]?.answer as UsageAnswer | undefined;
+  const newest = newestOf<UsageAnswer>(history);
   const names = (newest && processIn(newest)?.nodes) ?? [];
   const of = (f: (p: UsageProcess) => number | null) => series<UsageAnswer>(history, (a) => {
     const p = processIn(a);
@@ -383,7 +395,7 @@ function ComponentDetail({
   );
 }
 
-const RANK = { bad: 0, warn: 1, ok: 2 } as const;
+const RANK: Record<Health, number> = { bad: 0, warn: 1, unknown: 2, ok: 3 };
 
 /** `usage` and `top`: what was kept of each (useHistory); `error`: why the last look of usage
  * has no answer. */
@@ -403,7 +415,13 @@ export function Dashboard({ usage: history, top: topHistory, error, paused }: { 
       })),
     [audit.value],
   );
-  const to = history.length ? (history[history.length - 1] as Sample).taken_ms : 0;
+  // The window ends now (paused: when paused): a measure that stopped coming leaves its gap.
+  const seen = useContext(SeenContext);
+  const last = history.at(-1) ?? null;
+  const to = seen.now ?? last?.taken_ms ?? 0;
+  // Health only from a look of now: none, failed, old or stale says nothing of now.
+  const evidence = evidenceOf(last, seen);
+  const fresh = evidence === 'current';
   const shared: Shared = {
     from: to - span,
     to,
@@ -412,28 +430,28 @@ export function Dashboard({ usage: history, top: topHistory, error, paused }: { 
     marks,
     windowLabel: `Last ${WINDOWS.find((w) => w.ms === span)?.label ?? ''}`,
   };
-  const newest = history.length ? ((history[history.length - 1] as Sample).answer as UsageAnswer) : null;
+  const newest = newestOf<UsageAnswer>(history);
   const machines = newest?.machines.map((m) => m.machine) ?? [];
   const silent = newest?.silent ?? [];
   // Every process seen in the window, with how it is doing: the worst first, then by name,
   // so that a card does not move from one look to the next.
   const processes = useMemo(() => {
-    const seen = new Map<string, { key: ProcessKey; health: 'bad' | 'warn' | 'ok'; name: string }>();
-    for (const s of history) {
-      if (s.taken_ms < to - span) continue;
-      for (const m of (s.answer as UsageAnswer).machines) {
+    const found = new Map<string, { key: ProcessKey; cycles: UsageCycle[][]; name: string }>();
+    for (const a of answers<UsageAnswer>(history.filter((s) => s.taken_ms >= to - span))) {
+      for (const m of a.machines) {
         if (onMachine && m.machine !== onMachine) continue;
         for (const p of m.processes.filter((x) => !x.daemon)) {
-          seen.set(`${m.machine} ${p.pid} ${p.start}`, {
-            key: { machine: m.machine, pid: p.pid, start: p.start },
-            health: healthOf([m.cycles.filter((c) => c.pid === p.pid)]),
-            name: `${p.nodes[0] ?? ''} ${m.machine} ${p.pid}`,
-          });
+          const id = `${m.machine} ${p.pid} ${p.start}`;
+          const f = found.get(id) ?? { key: { machine: m.machine, pid: p.pid, start: p.start }, cycles: [], name: '' };
+          f.cycles.push(m.cycles.filter((c) => c.pid === p.pid));
+          f.name = `${p.nodes[0] ?? ''} ${m.machine} ${p.pid}`;
+          found.set(id, f);
         }
       }
     }
-    return [...seen.values()].sort((a, b) => RANK[a.health] - RANK[b.health] || a.name.localeCompare(b.name));
-  }, [history, to, span, onMachine]);
+    const judged = [...found.values()].map((f) => ({ ...f, health: fresh ? healthOf(f.cycles) : ('unknown' as Health) }));
+    return judged.sort((a, b) => RANK[a.health] - RANK[b.health] || a.name.localeCompare(b.name));
+  }, [history, to, span, onMachine, fresh]);
   return (
     <section aria-labelledby="dashboard-title" className="dashboard">
       <h1 id="dashboard-title">Dashboard</h1>
@@ -465,6 +483,14 @@ export function Dashboard({ usage: history, top: topHistory, error, paused }: { 
         {paused && <span className="small">Paused: the charts do not move.</span>}
       </div>
       {error && <p className="error">Not known: {error}</p>}
+      {newest && !fresh && last && (
+        <p className="warning" role="status">
+          Not current: the last measure is from {timeOfDay(last.taken_ms)}
+          {seen.now !== null && ` (${duration(seen.now - last.taken_ms)} ago)`}
+          {evidence === 'old' && ', before the connection was lost'}
+          {evidence === 'failed' && ', and the last look failed'}; the health of each component is not known.
+        </p>
+      )}
       {!newest && !error && <p className="small">Reading what the system costs…</p>}
       {silent.map((s) => (
         <p key={s.host} className="warn-note">
@@ -488,6 +514,7 @@ export function Dashboard({ usage: history, top: topHistory, error, paused }: { 
               <ComponentCard
                 key={`${p.key.machine} ${p.key.pid} ${p.key.start}`}
                 who={p.key}
+                health={p.health}
                 history={history}
                 shared={shared}
                 onOpen={() => setOpened(p.key)}

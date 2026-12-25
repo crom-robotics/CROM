@@ -17,7 +17,8 @@
 // Only gathered here: the health is the core's, from the map.
 
 import type { GraphAnswer, MapBox, PsAnswer, PsNode, Sample, SilentMachine, TopAnswer } from './live';
-import { Known, Source } from './parts';
+import { useEvidence } from './live';
+import { Known, Source, staleClass } from './parts';
 import { graphOf, placeOf, psOf, stateOf, topOf } from './system';
 
 /** The words of health, from best to worst, as the core orders them. */
@@ -79,10 +80,13 @@ export function machinesOf(ps: PsAnswer | null, graph: GraphAnswer | null, top: 
 
 export function Machines({ ps, graph, top }: { ps: Sample | null; graph: Sample | null; top: Sample | null }) {
   const p = psOf(ps);
-  const rows = machinesOf(p, graphOf(graph), topOf(top));
+  // The worst health only from a map of now: an old one says nothing of now.
+  const current = useEvidence(graph) === 'current';
+  const psCurrent = useEvidence(ps) === 'current';
+  const rows = machinesOf(p, current ? graphOf(graph) : null, topOf(top));
   const ros2 = (p?.nodes ?? []).filter((n) => n.where === 'ros2').length;
   return (
-    <section aria-labelledby="machines-title">
+    <section aria-labelledby="machines-title" className={staleClass(psCurrent && current)}>
       <h1 id="machines-title">Machines</h1>
       <p className="sources">
         <Source sample={ps} label="crom ps" /> <Source sample={graph} label="crom graph" />

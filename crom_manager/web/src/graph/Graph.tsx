@@ -20,7 +20,8 @@ import { Background, Controls, MiniMap, ReactFlow, ReactFlowProvider } from '@xy
 import type { Connection, Edge, Node } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MapBox, MapLink, RemoteComponent, Sample, TopAnswer } from '../live';
-import { Source } from '../parts';
+import { useEvidence } from '../live';
+import { Source, staleClass } from '../parts';
 import { RemapFlow } from '../RemapFlow';
 import { fetchPorts, Refused } from '../rewire';
 import { graphOf, psOf } from '../system';
@@ -156,6 +157,7 @@ export const KEYS = 'Tab/Shift-Tab: choose a box or a link   /: look for a name 
 
 function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: { sample: Sample | null; theme: Theme } & Shown) {
   const g = graphOf(sample);
+  const current = useEvidence(sample) === 'current';
   const search = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   // Rewire mode: the ends of connections can be dragged; nothing changes until confirmed.
@@ -277,7 +279,7 @@ function Map({ sample, theme, ps, top, verifyMs, paused, onPause, all, onAll }: 
       ) : g.boxes.length === 0 ? (
         <p>Nothing to draw: no component, and nothing connected.</p>
       ) : (
-        <div className="split">
+        <div className={`split${staleClass(current)}`}>
           <div className={`canvas${rewire ? ' rewiring' : ''}`} tabIndex={0} aria-label="The map" aria-keyshortcuts="Tab Shift+Tab / a p r Escape" onKeyDown={keys}>
             <ReactFlow<Node<BoxData>, Edge<LinkData>>
               nodes={flow.nodes}

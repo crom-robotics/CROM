@@ -16,7 +16,8 @@
 
 import { useState } from 'react';
 import type { Sample, TopTopic } from './live';
-import { Known, Source } from './parts';
+import { useEvidence } from './live';
+import { Known, Source, staleClass } from './parts';
 import { topOf } from './system';
 import { bytes, hz, seconds } from './units';
 
@@ -60,10 +61,11 @@ function Table({ topics, local }: { topics: TopTopic[]; local: boolean }) {
 export function Topics({ sample }: { sample: Sample | null }) {
   const [text, setText] = useState('');
   const top = topOf(sample);
+  const current = useEvidence(sample) === 'current';
   const t = text.trim().toLowerCase();
   const keep = (x: TopTopic) => !t || x.topic.toLowerCase().includes(t) || x.type.toLowerCase().includes(t);
   return (
-    <section aria-labelledby="topics-title">
+    <section aria-labelledby="topics-title" className={staleClass(current)}>
       <h1 id="topics-title">Topics</h1>
       <p className="sources">
         <Source sample={sample} label="crom top" />

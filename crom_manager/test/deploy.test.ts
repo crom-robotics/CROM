@@ -19,11 +19,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { after, test } from 'node:test';
 import assert = require('node:assert/strict');
-import { cromRunner, Deployer, deployRequest, Deployments, failure, progressOf, Ran, Runner } from '../server/src/deploy';
+import { cromRunner, Deployer, deployRequest, Deployments, failure, judge, Lines, MOST_LINE, progressOf, Ran, Runner } from '../server/src/deploy';
 import type { DeployJob } from '../server/src/protocol';
 import { BadRequest } from '../server/src/rewire';
 import { Manager } from '../server/src/server';
-import { events, FakeRewirer, FakeSource, FakeSteward, later, request, scratch, until } from './helpers';
+import { events, FakeRewirer, FakeSource, FakeSteward, later, request, scratch, sleep, until } from './helpers';
 
 const s = scratch('deploy');
 after(s.done);
@@ -43,14 +43,16 @@ const TARGETS = {
   checked: null,
 };
 
-const ok = (stdout: string): Ran => ({ code: 0, stdout, stderr: '', timedOut: false });
+const ok = (stdout: string): Ran => ({ code: 0, stdout, stderr: '', timedOut: false, cut: 0 });
 const line = (o: Record<string, unknown>) => JSON.stringify({ version: 1, ...o });
 
 /** A crom that answers what the test says, and remembers what it was asked. */
 class FakeCrom {
   asked: string[] = [];
   /** How a deploy of each machine goes: its events, then its code. */
-  plans = new Map<string, { events: Record<string, unknown>[]; code: number; wait?: Promise<void> }>();
+  plans = new Map<string, { events: Record<string, unknown>[]; code: number | null; wait?: Promise<void>; timedOut?: boolean; cut?: number }>();
+  /** What `deploy status` answers of each machine (release 3 if not said), or how it fails. */
+  found = new Map<string, Record<string, unknown> | Error>();
   runner: Runner = async (args, cwd, _ms, each) => {
     this.asked.push(args.join(' '));
     assert.equal(cwd, path.dirname(FILE), 'run where the system file is');
@@ -59,15 +61,19 @@ class FakeCrom {
     if (first === 'deploy' && second === 'check') return ok(`${JSON.stringify(TARGETS)}\n`);
     const target = args[args.indexOf('--target') + 1] as string;
     if (first === 'doctor') {
-      return { code: 1, stdout: `${line({ machine: target, ssh: 'x', ready: false, checks: [{ level: 'fail', text: 'no systemd' }] })}\n`, stderr: 'crom: not ready', timedOut: false };
+      return { code: 1, stdout: `${line({ machine: target, ssh: 'x', ready: false, checks: [{ level: 'fail', text: 'no systemd' }] })}\n`, stderr: 'crom: not ready', timedOut: false, cut: 0 };
     }
-    if (second === 'status') return ok(`${line({ system: 'nav', machine: target, release: 3 })}\n`);
+    if (second === 'status') {
+      const f = this.found.get(target) ?? { release: 3, active: 'active' };
+      if (f instanceof Error) return { code: 1, stdout: '', stderr: `crom: ${f.message}`, timedOut: false, cut: 0 };
+      return ok(`${line({ system: 'nav', machine: target, ...f })}\n`);
+    }
     if (second === 'logs') return ok('a log line\n');
     const plan = this.plans.get(target) ?? { events: [{ event: 'start' }, { event: 'done', release: 4 }], code: 0 };
     await plan.wait;
     const said = plan.events.map((e) => line(e));
     for (const l of ['not json', ...said]) each?.(l);
-    return { code: plan.code, stdout: said.join('\n'), stderr: plan.code ? 'crom: it broke' : '', timedOut: false };
+    return { code: plan.code, stdout: said.join('\n'), stderr: plan.code ? 'crom: it broke' : '', timedOut: plan.timedOut ?? false, cut: plan.cut ?? 0 };
   };
 }
 
@@ -88,13 +94,13 @@ test('what crom deploy says is read; what went wrong, its last line', async () =
   assert.equal((await d.status('kobuki')).release, 3);
   assert.equal(await d.logs('kobuki', 50), 'a log line\n');
   assert(crom.asked.includes(`deploy logs -n 50 --target kobuki --file ${FILE}`));
-  assert.equal(failure({ code: 1, stdout: '', stderr: 'warn\ncrom: no route to kobuki\n', timedOut: false }, 'x').message, 'no route to kobuki');
-  assert.equal(failure({ code: 3, stdout: '', stderr: '', timedOut: false }, 'crom x').message, 'crom x failed (exit 3)');
-  const two = { code: 1, stdout: '', stderr: 'crom: status failed on the machine:\n  ssh: Could not resolve hostname\n', timedOut: false };
+  assert.equal(failure({ code: 1, stdout: '', stderr: 'warn\ncrom: no route to kobuki\n', timedOut: false, cut: 0 }, 'x').message, 'no route to kobuki');
+  assert.equal(failure({ code: 3, stdout: '', stderr: '', timedOut: false, cut: 0 }, 'crom x').message, 'crom x failed (exit 3)');
+  const two = { code: 1, stdout: '', stderr: 'crom: status failed on the machine:\n  ssh: Could not resolve hostname\n', timedOut: false, cut: 0 };
   assert.equal(failure(two, 'x').message, 'status failed on the machine:\nssh: Could not resolve hostname');
-  assert.equal(failure({ code: 1, stdout: '', stderr: 'only this\n', timedOut: false }, 'x').message, 'only this');
-  assert.equal(failure({ code: null, stdout: '', stderr: '', timedOut: true }, 'crom x').message, 'crom x: no answer in time');
-  const broken = new Deployer(FILE, async () => ({ code: 1, stdout: '', stderr: 'crom: cannot read the file', timedOut: false }));
+  assert.equal(failure({ code: 1, stdout: '', stderr: 'only this\n', timedOut: false, cut: 0 }, 'x').message, 'only this');
+  assert.equal(failure({ code: null, stdout: '', stderr: '', timedOut: true, cut: 0 }, 'crom x').message, 'crom x: no answer in time');
+  const broken = new Deployer(FILE, async () => ({ code: 1, stdout: '', stderr: 'crom: cannot read the file', timedOut: false, cut: 0 }));
   await assert.rejects(broken.targets(), /cannot read the file/);
   await assert.rejects(broken.status('kobuki'), /cannot read the file/);
   await assert.rejects(broken.logs('kobuki', 1), /cannot read the file/);
@@ -138,8 +144,10 @@ test('a deploy goes machine after machine; after one that fails, none', async ()
   await until('the job to end', () => !jobs.running);
   const [k, a] = jobs.current!.targets;
   assert.deepEqual([k!.state, k!.why, k!.total], ['failed', 'no room', 2]);
+  assert.deepEqual([k!.found?.release, k!.found?.active, k!.found?.error], [3, 'active', null], 'what runs there, read back');
+  assert(seen.some((j) => j.targets[0]!.step === 'reading what runs there' && j.targets[0]!.state === 'running'), 'said while it is read');
   assert.deepEqual(k!.lines, ['[1/2] checking', '  ready (0.2 s)', 'warn low']);
-  assert.deepEqual([a!.state, a!.why], ['skipped', 'not tried: a machine before it failed']);
+  assert.deepEqual([a!.state, a!.why, a!.found], ['skipped', 'not tried: kobuki, before it, ended failed', null]);
   assert(seen.some((j) => j.targets[0]!.step === 'checking' && j.targets[0]!.n === 1 && j.targets[0]!.step_started_ms !== null), 'the step is said while it runs');
   // Progress: only inside a step, its last value, not a line, gone once the step ends.
   const told = seen.map((j) => j.targets[0]!.progress).filter((p) => p !== null);
@@ -153,7 +161,7 @@ test('a deploy goes machine after machine; after one that fails, none', async ()
   crom.plans.delete('kobuki');
   jobs.start(d, 'deploy', ['kobuki', 'arm']);
   await until('the second job', () => !jobs.running);
-  assert.deepEqual(jobs.current!.targets.map((t) => [t.state, t.release]), [['done', 4], ['done', 4]]);
+  assert.deepEqual(jobs.current!.targets.map((t) => [t.state, t.release, t.found]), [['done', 4, null], ['done', 4, null]], 'nothing read back after a clean done');
   jobs.start(d, 'rollback', ['arm']);
   await until('the rollback', () => !jobs.running);
   assert(crom.asked.includes(`deploy rollback --target arm --json --file ${FILE}`));
@@ -168,12 +176,111 @@ test('a deploy goes machine after machine; after one that fails, none', async ()
   jobs.start(throwing, 'deploy', ['arm']);
   await until('the fourth', () => !jobs.running);
   assert.equal(jobs.current!.targets[0]!.why, 'spawn failed');
+  assert.equal(jobs.current!.targets[0]!.found?.error, 'spawn failed', 'what runs there: not known, and why');
   // Many lines: the last ones kept.
   crom.plans.set('arm', { events: [...Array.from({ length: 250 }, (_, i) => ({ event: 'line', text: `l${i}` })), { event: 'done', release: 5 }], code: 0 });
   jobs.start(d, 'deploy', ['arm']);
   await until('the fifth', () => !jobs.running);
   assert.equal(jobs.current!.targets[0]!.lines.length, 200);
   assert.equal(jobs.current!.targets[0]!.lines.at(-1), 'l249');
+});
+
+test('done only with a done event, exit code 0 and in time: every other mix is said as what it is', () => {
+  const ran = (code: number | null, timedOut = false, stderr = ''): Ran => ({ code, stdout: '', stderr, timedOut, cut: 0 });
+  const done = { version: 1, event: 'done', release: 4 } as const;
+  const failed = { version: 1, event: 'failed', why: 'restored release 3' } as const;
+  const cases: [string, Parameters<typeof judge>[0], Ran, string, number | null, RegExp | null][] = [
+    ['done, 0', [done], ran(0), 'done', 4, null],
+    ['failed, 1', [failed], ran(1), 'failed', null, /^restored release 3$/],
+    ['failed without why, 1', [{ version: 1, event: 'failed' }], ran(1, false, 'crom: no route'), 'failed', null, /^no route$/],
+    ['no event, 1', [], ran(1, false, 'crom: ssh refused'), 'failed', null, /^ssh refused$/],
+    ['no event, spawn failed', [], ran(null, false, 'spawn crom ENOENT'), 'failed', null, /ENOENT/],
+    ['done, 1', [done], ran(1), 'contradicted', null, /said done \(release 4\) but ended with exit code 1/],
+    ['done, killed by a signal', [done], ran(null), 'contradicted', null, /said done \(release 4\) but ended with no exit code/],
+    ['done without release, 2', [{ version: 1, event: 'done' }], ran(2), 'contradicted', null, /said done but ended with exit code 2/],
+    ['failed, 0', [failed], ran(0), 'contradicted', null, /said it failed \(restored release 3\) but ended with exit code 0/],
+    ['no event, 0', [], ran(0), 'contradicted', null, /exit code 0 without saying how it ended/],
+    ['done and failed, 0', [done, failed], ran(0), 'contradicted', null, /said both done and failed/],
+    ['done, timed out', [done], ran(0, true), 'timed_out', null, /no end within 60 s: stopped \(it had said done\)/],
+    ['failed, timed out', [failed], ran(1, true), 'timed_out', null, /\(it had said failed\)/],
+    ['no event, timed out', [], ran(null, true), 'timed_out', null, /no end within 60 s: stopped$/],
+  ];
+  for (const [name, ends, r, state, release, why] of cases) {
+    const j = judge(ends, r, 'crom deploy', 60_000);
+    assert.equal(j.state, state, name);
+    assert.equal(j.release, release, name);
+    if (why) assert.match(j.why ?? '', why, name);
+    else assert.equal(j.why, null, name);
+  }
+});
+
+test('a deploy that does not end done: what runs there is read back, or said not known', async () => {
+  const crom = new FakeCrom();
+  const jobs = new Deployments(() => undefined);
+  const d = new Deployer(FILE, crom.runner);
+  const run = async (plan: Parameters<typeof crom.plans.set>[1], found?: Record<string, unknown> | Error) => {
+    crom.plans.set('kobuki', plan);
+    if (found) crom.found.set('kobuki', found);
+    else crom.found.delete('kobuki');
+    jobs.start(d, 'deploy', ['kobuki', 'arm']);
+    await until('the job', () => !jobs.running);
+    return jobs.current!.targets;
+  };
+  // A done followed by an error exit: a contradiction, with what runs there.
+  let [k, a] = await run({ events: [{ event: 'done', release: 4 }], code: 1 }, { release: 3, active: 'active' });
+  assert.deepEqual([k!.state, k!.release, k!.found?.release, k!.found?.active], ['contradicted', null, 3, 'active']);
+  assert.match(k!.why ?? '', /said done \(release 4\) but ended with exit code 1/);
+  assert.deepEqual([a!.state, a!.why], ['skipped', 'not tried: kobuki, before it, ended contradicted']);
+  // Exit 0 with no end said; failed with exit 0.
+  [k] = await run({ events: [{ event: 'start' }], code: 0 });
+  assert.equal(k!.state, 'contradicted');
+  [k] = await run({ events: [{ event: 'failed', why: 'x' }], code: 0 });
+  assert.equal(k!.state, 'contradicted');
+  // Stopped at its deadline: the robot read back; unreachable, not known and why.
+  [k, a] = await run({ events: [{ event: 'done', release: 4 }], code: null, timedOut: true }, { release: 4, active: 'activating' });
+  assert.deepEqual([k!.state, k!.found?.release, k!.found?.active, k!.found?.error], ['timed_out', 4, 'activating', null]);
+  assert.equal(a!.state, 'skipped');
+  [k] = await run({ events: [], code: null, timedOut: true }, new Error('ssh: connect to host kobuki: timed out'));
+  assert.deepEqual([k!.state, k!.found?.release, k!.found?.error], ['timed_out', null, 'ssh: connect to host kobuki: timed out']);
+  assert(crom.asked.includes(`deploy status --target kobuki --json --file ${FILE}`));
+  // Lines too long to read: said in its lines.
+  [k] = await run({ events: [{ event: 'done', release: 5 }], code: 0, cut: 2 });
+  assert.deepEqual([k!.state, k!.release, k!.lines.at(-1)], ['done', 5, '(2 lines longer than 64 KiB were not read)']);
+});
+
+test('lines read as they come: none longer than the limit, the next one read as any other', () => {
+  const got: string[] = [];
+  const l = new Lines((x) => got.push(x), 10);
+  l.push('ab');
+  l.push('c\nde');
+  l.push('f\n');
+  assert.deepEqual(got, ['abc', 'def']);
+  // Too long: dropped up to its end, counted; the next line read.
+  l.push('0123456');
+  l.push('789ABC');
+  l.push('DEF\n{"a":1}\n');
+  assert.deepEqual(got.slice(2), ['{"a":1}']);
+  assert.equal(l.cut, 1);
+  // Exactly the limit is a line; one more is not.
+  l.push('0123456789\n01234567890\nok\n');
+  assert.deepEqual(got.slice(3), ['0123456789', 'ok']);
+  assert.equal(l.cut, 2);
+  // The last line without its end: said at the end, unless it was too long.
+  l.push('tail');
+  l.end();
+  assert.equal(got.at(-1), 'tail');
+  l.push('x'.repeat(11));
+  l.end();
+  assert.equal(got.at(-1), 'tail');
+  assert.equal(l.cut, 3);
+  // In pieces of 4 KiB, five million characters and then an event (the audit's case).
+  const big: string[] = [];
+  const b = new Lines((x) => big.push(x));
+  const text = `${'x'.repeat(5_000_000)}\n{"version":1,"event":"done","release":4}\n`;
+  for (let i = 0; i < text.length; i += 4096) b.push(text.slice(i, i + 4096));
+  b.end();
+  assert.deepEqual(big, ['{"version":1,"event":"done","release":4}']);
+  assert.equal(b.cut, 1);
 });
 
 test('a deploy as a page asks it is checked first', () => {
@@ -205,6 +312,75 @@ test('the real runner: crom without a shell, each line as it comes, and a time l
   const missing = await cromRunner(path.join(s.dir, 'nothing'))(['x'], s.dir, 1000);
   assert.equal(missing.code, null);
   assert.match(missing.stderr, /ENOENT/);
+});
+
+test('the real runner: an overlong line is not kept whole, and the event after it is read', async () => {
+  const run = cromRunner(process.execPath);
+  const lines: string[] = [];
+  const r = await run(['-e', "process.stdout.write('x'.repeat(5000000)); process.stdout.write('\\n{\"a\":1}\\n')"], s.dir, 20_000, (l) => lines.push(l));
+  assert.deepEqual([r.code, r.timedOut, r.cut], [0, false, 1]);
+  assert.deepEqual(lines, ['{"a":1}']);
+  assert(lines.every((l) => l.length <= MOST_LINE));
+});
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('the real runner: a deadline that holds, whatever crom and what it started do', async () => {
+  const run = cromRunner(process.execPath, { graceMs: 200, settleMs: 200 });
+  // It ignores SIGTERM and never ends, and its child too would outlive it: the group is killed.
+  const lines: string[] = [];
+  let t = Date.now();
+  const stubborn = await run(
+    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:'ignore'});console.log(c.pid);process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
+    s.dir,
+    300,
+    (l) => lines.push(l),
+  );
+  assert(Date.now() - t < 300 + 200 + 200 + 1500, `settled after ${Date.now() - t} ms`);
+  assert.equal(stubborn.timedOut, true);
+  const sleeper = Number(lines[0]);
+  assert(sleeper > 0);
+  await until('its child gone with the group', () => !alive(sleeper), 5000);
+  // Something it started in a session of its own keeps its output open: settled all the same.
+  const escaped: string[] = [];
+  t = Date.now();
+  const held = await run(
+    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:['ignore','inherit','inherit'],detached:true});console.log(c.pid);c.unref()"],
+    s.dir,
+    5000,
+    (l) => escaped.push(l),
+  );
+  const elapsed = Date.now() - t;
+  const left = Number(escaped[0]);
+  try {
+    assert(elapsed < 200 + 1500, `settled ${elapsed} ms after crom ended`);
+    assert.deepEqual([held.code, held.timedOut], [0, false]);
+  } finally {
+    if (left > 0) process.kill(left, 'SIGKILL');
+  }
+  // The same, with the deadline before crom ends: settled within it.
+  const late: string[] = [];
+  t = Date.now();
+  const both = await run(
+    ['-e', "const c=require('child_process').spawn('sleep',['30'],{stdio:['ignore','inherit','inherit'],detached:true});console.log(c.pid);process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
+    s.dir,
+    300,
+    (l) => late.push(l),
+  );
+  try {
+    assert(Date.now() - t < 300 + 200 + 200 + 1500, `settled after ${Date.now() - t} ms`);
+    assert.equal(both.timedOut, true);
+  } finally {
+    if (Number(late[0]) > 0) process.kill(Number(late[0]), 'SIGKILL');
+  }
+  await sleep(1);
 });
 
 async function manager(name: string, deployer?: Deployer): Promise<Manager> {
@@ -305,7 +481,7 @@ test('the pages read the machines and deploy them, told as it goes', async () =>
 
 test('a machine that cannot be reached is said with crom deploy\'s reason', async () => {
   const unreachable: Runner = async (args) =>
-    args[1] === 'check' ? ok(`${JSON.stringify(TARGETS)}\n`) : { code: 1, stdout: '', stderr: 'crom: ssh: connect to host kobuki: refused', timedOut: false };
+    args[1] === 'check' ? ok(`${JSON.stringify(TARGETS)}\n`) : { code: 1, stdout: '', stderr: 'crom: ssh: connect to host kobuki: refused', timedOut: false, cut: 0 };
   const m = await manager('unreachable', new Deployer(FILE, unreachable));
   try {
     const c = await login(m);

@@ -108,18 +108,6 @@ pub fn run_script(system: &System) -> String {
 /// The script of the daemon of a machine, with the clock it keeps.
 pub fn cromd_script(system: &System, machine: &Machine) -> String {
     let mut out = preamble(system, "The daemon");
-    // Before anything: the release is what was signed (D-114). Required with rigor.
-    let check = crate::security::verify_script("\"$anchor\"", "\"$release\"");
-    let refuse = if system.closed { "exit 1" } else { "true" };
-    out.push_str(&format!(
-        "anchor=\"$(cd \"$release/../..\" && pwd -P)/trust/ca.pem\"\n\
-         if [ ! -f \"$anchor\" ]; then\n  \
-           echo \"cromd: no authority to check the release against ($anchor)\" >&2; {refuse}\n\
-         elif ! {check}then\n  \
-           echo \"cromd: the release is not what was signed\" >&2; {refuse}\n\
-         fi\n",
-        check = check.trim_end().to_string() + "\n"
-    ));
     // From the workspace or from the environment, wherever crom is installed.
     out.push_str(&format!(
         "for prefix in ${{AMENT_PREFIX_PATH//:/ }}; do\n  \
@@ -186,6 +174,15 @@ fn scheduling(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Op
     out
 }
 
+// What a unit runs: the verifier outside the releases checks the release `current` points
+// to, then hands over to the script of the process (D-169). With rigor, a release that is not
+// what was signed does not start.
+fn exec_start(system: &System, machine: &Machine, process: &str) -> String {
+    let root = unit_root(machine);
+    let required = if system.closed { " --required" } else { "" };
+    format!("ExecStart={root}/{} start {root} {process}{required}\n", crate::security::VERIFIER)
+}
+
 /// The unit of the daemon.
 pub fn cromd_unit(system: &System, machine: &Machine) -> String {
     let c = &machine.cromd;
@@ -198,14 +195,14 @@ pub fn cromd_unit(system: &System, machine: &Machine) -> String {
          Type=notify\n\
          NotifyAccess=main\n\
          WatchdogSec=15\n\
-         ExecStart={root}/current/bin/cromd\n\
+         {exec}\
          Restart=always\n\
          RestartSec=2\n\
          KillSignal=SIGINT\n\
          TimeoutStopSec=10\n",
         name = system.name,
         target = target_name(system),
-        root = unit_root(machine),
+        exec = exec_start(system, machine, "cromd"),
     );
     out.push_str(&scheduling(c.realtime, c.nice, &c.cpus, c.memory));
     out
@@ -223,7 +220,7 @@ pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> St
          After={after}\n\
          \n\
          [Service]\n\
-         ExecStart={root}/current/bin/{process}\n\
+         {exec}\
          Restart=on-failure\n\
          RestartSec=2\n\
          KillSignal=SIGINT\n\
@@ -233,7 +230,7 @@ pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> St
         target = target_name(system),
         cromd = service_name(system, "cromd"),
         after = after.join(" "),
-        root = unit_root(machine),
+        exec = exec_start(system, machine, &process.name),
     );
     // A process that runs supervised components is started again only as often as they may
     // be (D-112): its first start and `max` more in `within`; past that, systemd leaves it.
@@ -262,6 +259,37 @@ pub fn target_unit(system: &System, machine: &Machine) -> String {
     )
 }
 
+/// The unit that finishes, at boot, a switch a reboot cut (D-169): back to the release it
+/// came from, or committed if it was verified.
+pub fn reconcile_unit(system: &System, machine: &Machine) -> String {
+    format!(
+        "[Unit]\n\
+         Description=Finishes a switch of releases of CROM system {name} that was cut\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         ExecStart={root}/{switch} {root} {prefix} reconcile\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n",
+        name = system.name,
+        root = unit_root(machine),
+        switch = super::switch::SWITCH,
+        prefix = prefix(system),
+    )
+}
+
+/// How the switch judges a release good (see [`super::switch`]): its leader, whether
+/// everything sealed must run, and how long it has to come up.
+pub fn start_file(system: &System) -> String {
+    format!(
+        "leader={}\nclosed={}\nstart_timeout={}\n",
+        system.leader.as_deref().unwrap_or(""),
+        if system.closed { "yes" } else { "no" },
+        system.start_timeout
+    )
+}
+
 /// Every file of a release besides its code, as (path in the release, contents,
 /// executable).
 pub fn files(system: &System, machine: &Machine) -> Vec<(String, String, bool)> {
@@ -270,6 +298,8 @@ pub fn files(system: &System, machine: &Machine) -> Vec<(String, String, bool)> 
         ("bin/run".to_string(), run_script(system), true),
         (format!("units/{}", service_name(system, "cromd")), cromd_unit(system, machine), false),
         (format!("units/{}", target_name(system)), target_unit(system, machine), false),
+        (format!("units/{}", service_name(system, "reconcile")), reconcile_unit(system, machine), false),
+        (super::switch::START.to_string(), start_file(system), false),
     ];
     for p in &machine.processes {
         out.push((format!("bin/{}", p.name), script(system, p), true));

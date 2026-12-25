@@ -249,7 +249,7 @@ fn the_units_say_order_priority_cpus_and_memory() {
     let m = s.machine(None).unwrap();
     let unit = units::process_unit(&s, m, &m.processes[2]);
     for line in [
-        "ExecStart=%h/crom/current/bin/easynav",
+        "ExecStart=%h/crom/tools/crom-verify start %h/crom easynav",
         "PartOf=crom-kobuki_nav.target",
         "Requires=crom-kobuki_nav-cromd.service",
         "After=crom-kobuki_nav-cromd.service crom-kobuki_nav-driver.service crom-kobuki_nav-lidar.service",
@@ -272,7 +272,16 @@ fn the_units_say_order_priority_cpus_and_memory() {
     // An absolute root is written as it is.
     let mut abs = s.clone();
     abs.machines[0].root = "/opt/crom".into();
-    assert!(units::cromd_unit(&abs, &abs.machines[0]).contains("ExecStart=/opt/crom/current/bin/cromd"));
+    assert!(units::cromd_unit(&abs, &abs.machines[0])
+        .contains("ExecStart=/opt/crom/tools/crom-verify start /opt/crom cromd\n"));
+    // The unit that finishes at boot a switch a reboot cut (D-169), and how the switch judges.
+    let reconcile = units::reconcile_unit(&s, m);
+    assert!(
+        reconcile.contains("ExecStart=%h/crom/tools/crom-switch %h/crom crom-kobuki_nav reconcile\n"),
+        "{reconcile}"
+    );
+    assert!(reconcile.contains("Type=oneshot") && reconcile.contains("WantedBy=default.target"));
+    assert_eq!(units::start_file(&s), "leader=/system_node\nclosed=no\nstart_timeout=90\n");
 }
 
 #[test]
@@ -486,7 +495,8 @@ fn how_far_a_long_step_of_the_machine_is_is_read_from_what_it_leaves() {
     assert_eq!(up("up=3 state=- steady=0", Some("/s")), Some((3, "waiting for /s (not running cycles)".into())));
     assert_eq!(up("up=3 state=inactive steady=0", Some("/s")), Some((3, "waiting for /s (inactive)".into())));
     assert_eq!(up("up=3 state=active steady=2", Some("/s")), Some((3, "steady for 2 of 5 s".into())));
-    assert_eq!(up("up=3 state=- steady=0", None), Some((3, String::new())));
+    assert_eq!(up("up=3 state=- steady=0", None), Some((3, "steady for 0 of 5 s".into())));
+    assert_eq!(up("up=3 state=active steady=0", Some("/s")), Some((3, "steady for 0 of 5 s".into())));
     for bad in ["good=yes", "up=", "up=x state=- steady=0", "up=1 state=-", "up=1 state=- steady=x", ""] {
         assert_eq!(up(bad, None), None, "{bad}");
     }
@@ -770,10 +780,10 @@ fn where_rsync_writes() {
 
 #[test]
 fn what_the_machine_says_before_a_release() {
-    let b = release::parse_before("release=4\ncurrent=3\nenv=yes\n").unwrap();
-    assert_eq!((b.release, b.current, b.has_environment), (4, Some(3), true));
-    let first = release::parse_before("release=1\ncurrent=\nenv=no\n").unwrap();
-    assert_eq!((first.release, first.current, first.has_environment), (1, None, false));
+    let b = release::parse_before("release=4\nenv=yes\n").unwrap();
+    assert_eq!((b.release, b.has_environment), (4, true));
+    let first = release::parse_before("release=1\nenv=no\n").unwrap();
+    assert_eq!((first.release, first.has_environment), (1, false));
     assert!(release::parse_before("busy=yes\n").unwrap_err().contains("another deploy"));
     assert!(release::parse_before("garbage").is_err());
 }
@@ -827,7 +837,7 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
         release::parse_before(&out.stdout)
     };
     let first = prepare(&m).unwrap();
-    assert_eq!((first.release, first.current, first.has_environment), (1, None, false));
+    assert_eq!((first.release, first.has_environment), (1, false));
     // Another deploy while the lock is held: who holds it is said.
     let busy = prepare(&m).unwrap_err();
     assert!(busy.contains("another deploy") && busy.contains("by laptop (pid 4242)"), "{busy}");
@@ -840,72 +850,7 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
     std::fs::create_dir_all(dir.join("envs/e1")).unwrap();
     std::fs::write(dir.join("envs/e1/.complete"), "").unwrap();
     let next = prepare(&m).unwrap();
-    assert_eq!((next.release, next.current, next.has_environment), (11, Some(9), true), "numbers, not names");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-fn bash_in(script: &str) -> remote::Output {
-    let mut bash = std::process::Command::new("bash");
-    bash.arg("-s");
-    remote::run(bash, script, Duration::from_secs(20)).unwrap()
-}
-
-#[test]
-fn a_good_release_is_kept_with_the_last_good_ones_and_the_rest_goes() {
-    let dir = std::env::temp_dir().join(format!("crom-prune-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let s = System::parse(KOBUKI).unwrap();
-    let mut m = s.machines[0].clone();
-    m.root = dir.to_str().unwrap().to_string();
-    let release = |n: &str, mark: Option<&str>, env: &str| {
-        let r = dir.join("releases").join(n);
-        std::fs::create_dir_all(&r).unwrap();
-        if let Some(mark) = mark {
-            std::fs::write(r.join(mark), "").unwrap();
-        }
-        std::os::unix::fs::symlink(format!("../../envs/{env}"), r.join("env")).unwrap();
-    };
-    for e in ["old", "mid", "new", "unused"] {
-        std::fs::create_dir_all(dir.join("envs").join(e)).unwrap();
-        std::fs::write(dir.join("envs").join(e).join(".complete"), "").unwrap();
-    }
-    // Good ones 1..=7 (old and mid environments), a bad one, a failed build, and the new one.
-    for n in 1..=7 {
-        release(&n.to_string(), Some(".good"), if n < 3 { "old" } else { "mid" });
-    }
-    release("8", Some(".bad"), "mid");
-    release("9-failed-1700000000", None, "mid");
-    release("10", None, "new");
-    std::os::unix::fs::symlink("releases/10", dir.join("current")).unwrap();
-    let out = bash_in(&start::good_script(&m, 10, 5));
-    assert!(out.ok(), "{}", out.stderr);
-    let mut left: Vec<String> = std::fs::read_dir(dir.join("releases"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    left.sort_by_key(|n| n.parse::<u32>().unwrap_or(u32::MAX));
-    // The last five good ones (4..=7 and 10, which is good now), nothing else.
-    let expected: Vec<String> = ["4", "5", "6", "7", "10"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(left, expected);
-    assert!(dir.join("releases/10/.good").exists());
-    let mut envs: Vec<String> =
-        std::fs::read_dir(dir.join("envs")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    envs.sort();
-    assert_eq!(envs, ["mid", "new"], "environments no release uses go");
-
-    // The previous good one is the one before the current.
-    let said = bash_in(&start::previous_script(&m)).stdout;
-    assert!(said.contains("current=10") && said.contains("previous=7"), "{said}");
-    std::fs::remove_file(dir.join("current")).unwrap();
-    std::os::unix::fs::symlink("releases/4", dir.join("current")).unwrap();
-    let said = bash_in(&start::previous_script(&m)).stdout;
-    assert!(said.contains("current=4") && !said.contains("previous="), "nothing before the oldest: {said}");
-    // A good release whose environment is gone is not gone back to.
-    std::fs::remove_file(dir.join("current")).unwrap();
-    std::os::unix::fs::symlink("releases/10", dir.join("current")).unwrap();
-    std::fs::remove_file(dir.join("envs/mid/.complete")).unwrap();
-    let said = bash_in(&start::previous_script(&m)).stdout;
-    assert!(!said.contains("previous="), "{said}");
+    assert_eq!((next.release, next.has_environment), (11, true), "numbers, not names");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -920,6 +865,7 @@ fn how_a_start_came_out() {
     );
     assert_eq!(start::parse_wait("timeout=yes\nleader_state=\n"), Came::Late("not running cycles".into()));
     assert_eq!(start::parse_wait(""), Came::Late("not running cycles".into()));
+    assert_eq!(start::parse_wait("timeout=yes\nleader_state=\nstopped=crom-a-x.service\nunread=yes\n"), Came::Unknown);
 }
 
 #[test]
@@ -927,36 +873,21 @@ fn the_start_scripts_say_what_they_do() {
     let s = System::parse(KOBUKI).unwrap();
     let m = &s.machines[0];
     for (name, script) in [
-        ("switch", start::switch_script(&s, m, 3)),
-        ("wait", start::wait_script(&s, m)),
-        ("bad", start::bad_script(&s, m, 3, "crom-kobuki_nav-easynav.service")),
-        ("good", start::good_script(m, 3, 5)),
-        ("previous", start::previous_script(m)),
         ("status", start::status_script(&s, m)),
-        ("stop", start::stop_script(&s)),
+        ("control", start::control_script(&s, m, "enable")),
+        ("remove", start::remove_script(&s, m)),
     ] {
         let mut bash = std::process::Command::new("bash");
         bash.arg("-n");
         let out = remote::run(bash, &script, Duration::from_secs(10)).unwrap();
         assert!(out.ok(), "{name}: {}\n{script}", out.stderr);
     }
-    let switch = start::switch_script(&s, m, 3);
-    let at = |what: &str| switch.find(what).unwrap_or_else(|| panic!("no '{what}' in\n{switch}"));
-    // Stop, units of the old release out, the new ones in, current switched at once, start.
-    assert!(at("systemctl --user stop crom-kobuki_nav.target") < at("cp \"$root/releases/3/units/"));
-    assert!(at("cp \"$root/releases/3/units/") < at("mv -T \"$root/current.new\" \"$root/current\""));
-    assert!(at("mv -T") < at("systemctl --user daemon-reload"));
-    assert!(at("daemon-reload") < at("systemctl --user start crom-kobuki_nav.target"));
-    assert!(switch.contains("systemctl --user enable crom-kobuki_nav.target"), "it starts at boot");
-    let wait = start::wait_script(&s, m);
-    assert!(wait.contains("crom lifecycle get '/system_node'") && wait.contains("end=$((SECONDS + 95))"), "{wait}");
-    // With a leader too, every process must keep running for a while.
-    assert!(wait.contains("[ \"${state,,}\" = active ] || ready=no") && wait.contains("-ge 5 ]"), "{wait}");
-    assert!(wait.contains("NRestarts"), "a process started again is a failure");
-    let mut no_leader = s.clone();
-    no_leader.leader = None;
-    let steady = start::wait_script(&no_leader, m);
-    assert!(!steady.contains("lifecycle") && steady.contains("-ge 5 ]"), "{steady}");
+    // Whether the release still is what was signed, with the verifier outside it.
+    let status = start::status_script(&s, m);
+    assert!(status.contains("\"$root/tools/crom-verify\" check \"$root/trust/ca.pem\" \"$r\""), "{status}");
+    assert!(status.contains("echo \"switch=open\""), "{status}");
+    // Stop and start are not systemd's alone: the switch reads them back (D-169).
+    assert!(start::control_script(&s, m, "stop").contains("systemctl --user status"), "not a stop");
     assert_eq!(
         start::logs_command(&s, Some("easynav"), true, 50),
         "journalctl --user --no-pager -o short-iso -n 50 -u 'crom-kobuki_nav-easynav.service' -f"
@@ -1396,12 +1327,14 @@ fn a_deployed_system_is_stopped_started_and_kept_from_boot_by_name() {
     assert_eq!(machine.run(&start::control_script(&s, m, "stop")).trim(), "deployed=no");
     assert_eq!(machine.asked(), "");
     machine.deployed("kobuki_nav");
-    for verb in ["stop", "start", "enable", "disable"] {
+    for verb in ["enable", "disable"] {
         let said = machine.run(&start::control_script(&s, m, verb));
         assert!(said.contains("active=inactive") && said.contains("boot=disabled"), "{verb}: {said}");
         assert!(machine.asked().contains(&format!("--user {verb} crom-kobuki_nav.target")), "{}", machine.asked());
     }
-    // Only these four: anything else only asks how it is.
+    // Only these two (stop and start are the switch's, read back): anything else asks how it is.
+    let _ = machine.run(&start::control_script(&s, m, "stop"));
+    assert!(!machine.asked().contains("--user stop"), "{}", machine.asked());
     let _ = machine.run(&start::control_script(&s, m, "kill"));
     assert!(machine.asked().contains("--user status crom-kobuki_nav.target"), "{}", machine.asked());
 }

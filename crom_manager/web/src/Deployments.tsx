@@ -18,10 +18,10 @@
 // and followed as it goes. A rollback, its logs, one machine at a time.
 
 import { useEffect, useState } from 'react';
-import type { DeployJob, DeployProgress, DeploySystemAnswer, DeployTargetState } from '../../server/src/protocol';
+import type { DeployFound, DeployJob, DeployProgress, DeploySystemAnswer, DeployTargetState } from '../../server/src/protocol';
 import type { DeployStatusAnswer, DoctorAnswer } from '../../server/src/protocol';
 import { ask, read, useRead, why } from './manage';
-import { Known, State } from './parts';
+import { Confirm, Known, State } from './parts';
 import { Refused } from './rewire';
 
 /** How often a deploy that runs is looked at again. */
@@ -99,7 +99,31 @@ export function Progress({ t, nowMs }: { t: DeployTargetState; nowMs: number }) 
 
 type Look<T> = { value: T } | { error: string } | 'asking';
 
-const TONE: Record<DeployTargetState['state'], string> = { pending: 'idle', running: 'warn', done: 'ok', failed: 'bad', skipped: 'idle' };
+const TONE: Record<DeployTargetState['state'], string> = {
+  pending: 'idle',
+  running: 'warn',
+  done: 'ok',
+  failed: 'bad',
+  contradicted: 'bad',
+  timed_out: 'bad',
+  skipped: 'idle',
+};
+
+/** What runs on a machine, read back after a deploy that did not end done; not known, and why. */
+function Found({ name, found }: { name: string; found: DeployFound }) {
+  if (found.error !== null) {
+    return (
+      <p className="bad">
+        What runs on {name} now: not known ({found.error})
+      </p>
+    );
+  }
+  return (
+    <p>
+      Read back from {name}: {found.release === null ? 'no release' : `release ${found.release}`} {found.active && <State state={found.active} />}
+    </p>
+  );
+}
 
 function Status({ look }: { look: Look<DeployStatusAnswer> | undefined }) {
   if (look === undefined || look === 'asking') return <span className="unknown">asking…</span>;
@@ -111,9 +135,13 @@ function Status({ look }: { look: Look<DeployStatusAnswer> | undefined }) {
     <span>
       release {s.release} {s.active && <State state={s.active} />}
       {s.signature === 'invalid' && <span className="bad"> signature NOT VALID</span>}
+      {s.signature === 'valid' && s.covers === 'configuration' && (
+        <span className="warning"> signature of its configuration only</span>
+      )}
       <span className="small">
         {' '}
         · {good} good kept{s.made ? ` · made ${s.made}` : ''}
+        {s.journal ? ` · last switch: ${s.journal}` : ''}
       </span>
     </span>
   );
@@ -147,7 +175,7 @@ export function Job({ job, nowMs }: { job: DeployJob; nowMs: number }) {
       {job.targets.map((t) => (
         <div key={t.name} className="deploy-target">
           <p>
-            <strong>{t.name}</strong> <span className={`state ${TONE[t.state]}`}>{t.state}</span>
+            <strong>{t.name}</strong> <span className={`state ${TONE[t.state]}`}>{t.state.replace('_', ' ')}</span>
             {t.step && (
               <span className="small">
                 {' '}
@@ -157,7 +185,8 @@ export function Job({ job, nowMs }: { job: DeployJob; nowMs: number }) {
             {t.release !== null && <span> · release {t.release} runs</span>}
           </p>
           {t.state === 'running' && t.step && <Progress t={t} nowMs={nowMs} />}
-          {t.why && <p className={t.state === 'failed' ? 'bad' : 'small'}>{t.why}</p>}
+          {t.why && <p className={TONE[t.state] === 'bad' ? 'bad' : 'small'}>{t.why}</p>}
+          {t.found && <Found name={t.name} found={t.found} />}
           {t.lines.length > 0 && <pre className="deploy-lines">{t.lines.join('\n')}</pre>}
         </div>
       ))}
@@ -321,15 +350,9 @@ export function Deployments({ jobEveryMs = JOB_EVERY_MS }: { jobEveryMs?: number
         {!system.value && <p className="unknown">Reading the system file…</p>}
       </div>
       {back && (
-        <div className="confirm" role="alertdialog" aria-label="Confirm the rollback">
+        <Confirm label="Confirm the rollback" act="Roll back" onAct={() => void rollback(back)} onCancel={() => setBack(null)}>
           <p>Go back on {back} to the good release before the one that runs? The system there stops and starts again.</p>
-          <button type="button" className="primary" onClick={() => void rollback(back)}>
-            Roll back
-          </button>
-          <button type="button" onClick={() => setBack(null)}>
-            Cancel
-          </button>
-        </div>
+        </Confirm>
       )}
       {chosen.length > 0 && !running && phase !== 'started' && (
         <div className="card">
@@ -350,7 +373,14 @@ export function Deployments({ jobEveryMs = JOB_EVERY_MS }: { jobEveryMs?: number
             <p className="bad">Not ready: {blocked.join(', ')}. Fix what crom doctor says there, or leave them out.</p>
           )}
           {phase === 'planned' && blocked.length === 0 && (
-            <div className="confirm" role="alertdialog" aria-label="Confirm the deploy">
+            <Confirm
+              label="Confirm the deploy"
+              act="Deploy"
+              ready={typed === system.value?.targets.system}
+              onAct={() => void deploy()}
+              cancel="Back"
+              onCancel={() => setPhase('choose')}
+            >
               <p>
                 The plan: crom deploy to {chosen.map((n, i) => `${i + 1}. ${n}`).join(', ')}, one after another.{' '}
                 {chosen.length > 1 && `${chosen[0]} goes first, alone: if it fails, the others are not tried. `}
@@ -360,13 +390,7 @@ export function Deployments({ jobEveryMs = JOB_EVERY_MS }: { jobEveryMs?: number
                 Type the name of the system, {system.value?.targets.system}, to deploy{' '}
                 <input aria-label="The name of the system" value={typed} onChange={(e) => setTyped(e.target.value)} />
               </label>
-              <button type="button" className="primary" disabled={typed !== system.value?.targets.system} onClick={() => void deploy()}>
-                Deploy
-              </button>
-              <button type="button" onClick={() => setPhase('choose')}>
-                Back
-              </button>
-            </div>
+            </Confirm>
           )}
         </div>
       )}
