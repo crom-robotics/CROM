@@ -293,16 +293,23 @@ impl Sources {
                             history.read(|_| {});
                         }
                     }
-                    self.list.push(Source {
-                        writer: writer.clone(),
-                        key: self.next_key,
-                        reader,
-                        history,
-                        taken: 0,
-                        good: 0,
-                        refused: 0,
+                    // The slot a known writer moved to (reshape): its history carries what the
+                    // one before kept, read from where that one was left; the one before gives
+                    // nothing more.
+                    let before = history.as_ref().and_then(|_| {
+                        self.list.iter().position(|s| s.history.is_some() && lineage(&s.writer) == lineage(writer))
                     });
-                    self.next_key += 1;
+                    let (key, taken, good, refused) = match before.map(|i| &mut self.list[i]) {
+                        Some(s) => {
+                            s.history = None;
+                            (s.key, std::mem::replace(&mut s.taken, u64::MAX), s.good, s.refused)
+                        }
+                        None => {
+                            self.next_key += 1;
+                            (self.next_key - 1, 0, 0, 0)
+                        }
+                    };
+                    self.list.push(Source { writer: writer.clone(), key, reader, history, taken, good, refused });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
                 // (D-113), whose link is all that is left: removed, as any leftover.
@@ -963,6 +970,11 @@ fn writer_id() -> String {
     format!("{}-{}", std::process::id(), NEXT_WRITER.fetch_add(1, Ordering::Relaxed))
 }
 
+// The writer a slot belongs to: the slots it moves to when it reshapes are `<id>_<n>`.
+fn lineage(writer: &str) -> &str {
+    writer.split_once('_').map_or(writer, |(id, _)| id)
+}
+
 /// Byte-level writer: owns one slot of its topic.
 #[derive(Debug)]
 pub(crate) struct RawOut {
@@ -1002,7 +1014,7 @@ fn corrupt(bytes: &[u8]) -> Vec<u8> {
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, shape: Shape) -> Result<Self, Error> {
-        let (record, writer, history, file) = Self::open(domain, record, &shape)?;
+        let (record, writer, history, file) = Self::open(domain, record, &shape, writer_id())?;
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Output);
         crate::describe::memory(&record, &shape);
@@ -1052,9 +1064,9 @@ impl RawOut {
         domain: &Domain,
         record: EndpointRecord,
         shape: &Shape,
+        slot: String,
     ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, crate::record::Announced), Error> {
-        let record =
-            EndpointRecord { slot: writer_id(), capacity: shape.capacity as u64, fixed: shape.fixed, ..record };
+        let record = EndpointRecord { slot, capacity: shape.capacity as u64, fixed: shape.fixed, ..record };
         let base = domain.shm_dir();
         let wrap = |e| shm_error(&record.topic, &record.ros_type, e);
         // What writers that died left in the topic goes away when a new one arrives.
@@ -1083,7 +1095,7 @@ impl RawOut {
         let node = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)?;
         crate::sealed::check_remap(self.domain.shm_dir(), &node, &topic)?;
         let record = EndpointRecord { topic, ..self.record.clone() };
-        let (record, writer, history, file) = Self::open(&self.domain, record, &self.shape)?;
+        let (record, writer, history, file) = Self::open(&self.domain, record, &self.shape, writer_id())?;
         self.record = record;
         // The old record goes before the old slot, whose closing announces it.
         self._file = file;
@@ -1110,8 +1122,17 @@ impl RawOut {
     /// nothing changes.
     fn reshape(&mut self, shape: Shape) -> Result<(), Error> {
         let record = EndpointRecord { grown: self.record.grown.saturating_add(1), ..self.record.clone() };
-        let (record, mut writer, history, file) = Self::open(&self.domain, record, &shape)?;
+        // Its readers tell the new slot by its name: the same writer, moved.
+        let slot = format!("{}_{}", lineage(&self.record.slot), record.grown);
+        let (record, mut writer, history, file) = Self::open(&self.domain, record, &shape, slot)?;
         writer.continue_from(self.writer.seq());
+        // What the old slot kept goes on in the new one: a reader that never saw the old one
+        // (it lived between two of its looks) still gets all of it.
+        if let (Some(old), Some(new)) = (&self.history, &history) {
+            if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {
+                past.read(|p| drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check)));
+            }
+        }
         crate::describe::memory(&record, &shape);
         self.record = record;
         self.shape = shape;

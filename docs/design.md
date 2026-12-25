@@ -3381,7 +3381,7 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 
 ### 8.28 A bench that takes CROM to its limits (D-164)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. fmrico: "CROM tiene que ser robusto
+**Status.** Accepted by fmrico (2026-12-25); scale and faults implemented (`crates/crom-stress`). fmrico: "CROM tiene que ser robusto
 como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
 comprobar que no falla." With sudo; the full level at most 8 hours.
 
@@ -3429,6 +3429,45 @@ quick scenarios in the battery.
 
 **Rejected.** Only longer versions of the existing tests: they do not combine dimensions
 (faults during remaps under load) and do not check invariants across processes.
+
+### 8.29 A writer that moves keeps what it kept (D-165)
+
+**Status.** Accepted and implemented (fmrico OK 2026-12-25).
+Found by the stress bench (D-164, `many_services`).
+
+**The bug.** An elastic output whose readers hold every buffer is rebuilt
+(`RawOut::reshape`): a new slot for the same topic, numbering continued, the old slot
+closed. Its history went with the old slot. A reader finds new writers only when it looks
+(`Sources::refresh`), so a slot that lives between two of its looks is never seen, and all
+that was published there is lost for that reader, whatever the history depth. With 16
+clients on a server, the reply slot grew 4 -> 8 -> 16 -> 26 buffers in about 15 ms; clients
+that skipped the middle slot lost every answer given there (some, all 50 of theirs).
+
+**The fix** (`crates/crom/src/io.rs`, about 30 lines):
+- **Lineage in the name.** The slot of a reshape is called `<id>_<n>` (the writer's id,
+  then how many times it grew), so a reader tells "the same writer, moved" from a new one.
+  Nothing else reads the writer id (checked: the parsers of `pid-n` are of status files and
+  processor lists).
+- **The writer carries its history.** `reshape` copies the old slot's history into the new
+  one, with the same sequence numbers, stamps and checks (the integrity check still holds).
+  Once per reshape, which is rare.
+- **The reader does not deliver twice.** Attaching to a slot with history whose lineage is
+  one it reads, the new source inherits the old one's key, what it had taken and its
+  checks; the old one gives nothing more and is forgotten as any gone slot. A side effect:
+  `SampleInfo::writer` no longer changes when its writer reshapes (better: it is one writer).
+- Topics without history are as before (latest value).
+
+**Test.** `history.rs::a_reader_that_missed_a_slot_between_two_looks_still_gets_what_it_held`,
+deterministic (two reshapes while two readers do not look): fails without the fix (sequences
+2 and 3 lost), passes with it. `crom_stress run many_services`: 26 of 26 runs pass (6 of 7
+failed before).
+
+**Open.**
+- The gateway's slots in cromd (`gw-<pid>-<n>`, a new one for each larger slot) may lose the
+  same way if they keep a history: to check with a stress scenario through the gateway.
+- In theory a directory listing that showed neither the old slot nor the new one in one look
+  would forget the old source before the new one inherits, and the copied history would be
+  delivered twice; tmpfs lists in creation order, so it does not happen there.
 
 ## 9. The life cycle
 
@@ -13438,4 +13477,5 @@ When you add a decision, add its row.
 | D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
 | D-162 | 8.26 Waking on the data of ports a step does not own | 8.23, 8.25 |
 | D-163 | 8.27 What the bindings did by themselves, in the core | 8.25, 15.5 |
-| D-164 | 8.28 A bench that takes CROM to its limits (proposed) | 8.27, 16 |
+| D-164 | 8.28 A bench that takes CROM to its limits | 8.27, 16 |
+| D-165 | 8.29 A writer that moves keeps what it kept | 8.28 |

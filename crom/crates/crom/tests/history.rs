@@ -172,6 +172,41 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
 }
 
 #[test]
+fn a_reader_that_missed_a_slot_between_two_looks_still_gets_what_it_held() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_with::<Text>("/moves", Options { history: 16, ..Options::with_capacity(16) }).unwrap();
+    let (mut early, mut late) = (c.connect_in::<Text>("/moves").unwrap(), c.connect_in::<Text>("/moves").unwrap());
+    let mut said = vec![Text("a".into())];
+    out.set(&said[0]).unwrap();
+    let mut got = Vec::new();
+    early.drain(|m, i| got.push((m.clone(), i.seq, i.writer))).unwrap();
+    // Two larger slots, one after the other, while neither reader looks: the middle one
+    // lives between two of their looks.
+    for big in ["x".repeat(48), "y".repeat(200)] {
+        for m in [Text(big), Text("b".into())] {
+            out.set(&m).unwrap();
+            said.push(m);
+        }
+    }
+    let numbered = |from: usize| said[from..].iter().cloned().zip(from as u64 + 1..).collect::<Vec<_>>();
+    let mut rest = Vec::new();
+    early.drain(|m, i| rest.push((m.clone(), i.seq, i.writer))).unwrap();
+    got.extend(rest);
+    let mut all = Vec::new();
+    late.drain(|m, i| all.push((m.clone(), i.seq, i.writer))).unwrap();
+    // Every message once, in order, from one writer: the same one, moved.
+    for got in [&got, &all] {
+        assert_eq!(got.iter().map(|(m, s, _)| (m.clone(), *s)).collect::<Vec<_>>(), numbered(0));
+        assert!(got.iter().all(|(_, _, w)| *w == got[0].2), "{got:?}");
+    }
+    assert_eq!(early.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
+    assert_eq!(late.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
+    out.set(&Text("c".into())).unwrap();
+    assert_eq!(late.drain(|m, i| assert_eq!((m.0.as_str(), i.seq), ("c", 6))).unwrap(), 1);
+}
+
+#[test]
 fn writers_with_and_without_history_share_a_topic() {
     let t = TestDomain::new();
     let mut c = t.component("node");
