@@ -549,7 +549,12 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
     let a = scn.event(asker, "summary").unwrap_or(Value::Null);
     let fine = u64_of(&a, "answered") == u64_of(&a, "sent")
         && u64_of(&a, "sent") > 0
-        && u64_of(&a, "wrong") + u64_of(&a, "unexpected") + u64_of(&a, "lost") + u64_of(&a, "errors") == 0;
+        && u64_of(&a, "wrong")
+            + u64_of(&a, "unexpected")
+            + u64_of(&a, "lost")
+            + u64_of(&a, "lost_told")
+            + u64_of(&a, "errors")
+            == 0;
     scn.check("the long-lived client had every request answered once, right", fine, a.line().trim_end().to_string());
     scn.check(
         "the long-lived client never waited 2 s for an answer",

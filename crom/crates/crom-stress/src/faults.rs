@@ -16,9 +16,10 @@
 //! `/dev/shm`.
 
 use crate::check::{judge_reads, judge_writes, reads};
-use crate::fleet::Scn;
-use crate::jsonl::{as_u64, bool_of, int, str_of, text, u64_of, Value};
+use crate::fleet::{Bench, Level, Scn};
+use crate::jsonl::{as_u64, bool_of, int, list_of, str_of, text, u64_of, Value};
 use crate::scale::{pairs, port};
+use std::os::unix::process::ExitStatusExt;
 use std::time::{Duration, Instant};
 
 fn secs(s: f64) -> Duration {
@@ -424,7 +425,91 @@ pub fn dedicated_tmpfs(dir: &std::path::Path) -> Result<u64, String> {
     Err(format!("{} is not a mount point: mount a small tmpfs there (see the README)", dir.display()))
 }
 
-/// `/dev/shm` full, on a small dedicated tmpfs: errors, never a crash; nothing left.
+/// Runs `shm_full` again, this bench inside a mount namespace of its own where it mounts a
+/// small tmpfs (16 MiB quick, 64 MiB full) and takes it as `--shm-mount`: no root, nothing
+/// of the machine touched. Whether its invariants held; `None` if it could not be tried.
+pub fn shm_full_in_own_tmpfs(bench: &Bench, budget: Duration) -> Result<Option<bool>, String> {
+    if let Some(why) = crate::ns::mount_unavailable() {
+        println!("scenario shm_full : UNTESTED ({why}; or give --shm-mount DIR, a small tmpfs mounted with sudo)");
+        return Ok(None);
+    }
+    let at = bench.out.join("shm_full-tmpfs");
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let size: u64 = if bench.level == Level::Full { 64 << 20 } else { 16 << 20 };
+    let level = if bench.level == Level::Full { "full" } else { "quick" };
+    let mut inner = std::process::Command::new(&bench.exe);
+    inner.args(["run", "shm_full", "--level", level, "--seed", &bench.seed.to_string(), "--out"]);
+    inner.arg(&bench.out).arg("--shm-mount").arg(&at);
+    if let Some(c) = &bench.cromd {
+        inner.arg("--cromd").arg(c);
+    }
+    let mut child = crate::ns::in_own_tmpfs(&at, size, &mut inner)
+        .spawn()
+        .map_err(|e| format!("cannot run shm_full in a mount namespace: {e}"))?;
+    // Its own watchdog ends it past its budget; this one only if that one did not.
+    let deadline = Instant::now() + budget + secs(90.0);
+    let status = loop {
+        if let Ok(Some(s)) = child.try_wait() {
+            break Some(s);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = std::fs::remove_dir(&at);
+    let report = crate::jsonl::read(&bench.out.join("shm_full").join("report.json"));
+    match (status, report.first()) {
+        (Some(_), Some(r)) => Ok(Some(bool_of(r, "pass"))),
+        (Some(s), None) if s.success() => Ok(None),
+        (s, _) => {
+            eprintln!("crom_stress: shm_full in its own tmpfs ended without a report ({s:?})");
+            Ok(Some(false))
+        }
+    }
+}
+
+// An error that says shared memory ran out (CROM's own words, or the system's).
+fn says_no_room(e: &str) -> bool {
+    e.contains("no room in shared memory") || e.contains("No space left")
+}
+
+// Writes `path` until the file system is full; the bytes written.
+fn fill_up(path: &std::path::Path) -> u64 {
+    use std::io::Write;
+    let Ok(mut f) = std::fs::File::create(path) else { return 0 };
+    let block = vec![0u8; 4096];
+    let mut n = 0u64;
+    while f.write_all(&block).is_ok() {
+        n += block.len() as u64;
+    }
+    // A last partial page, to the very last byte.
+    while f.write_all(&block[..1]).is_ok() {
+        n += 1;
+    }
+    n
+}
+
+// The bytes the files of `dir` take.
+fn bytes_in(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes_in(&e.path()),
+            _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// `/dev/shm` full, on a small dedicated tmpfs: processes racing to fill it get clear
+/// errors, what was admitted works (no SIGBUS), an elastic output growing past the free space
+/// is refused and goes on, a writer and a reader beside them are not touched, a component of
+/// a domain first used while it is full is refused, and once space comes back as much can be
+/// opened again; nothing left.
 pub fn shm_full(scn: &mut Scn) -> Result<(), String> {
     let mount = scn.domain_dir.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let size = dedicated_tmpfs(&mount)?;
@@ -446,55 +531,149 @@ pub fn shm_full(scn: &mut Scn) -> Result<(), String> {
     )?;
     scn.expect(hw, "ready", secs(10.0))?;
     scn.expect(hr, "ready", secs(10.0))?;
-    let chunk = (size / 16).max(1 << 20);
-    let mut fillers = Vec::new();
-    // Files (no sealed memory), then sealed memory: both until the system says no.
-    for (name, seal) in [("filler_files", "0"), ("filler_sealed", "1")] {
-        let args = Value::obj(vec![
-            ("most", int(64)),
-            ("readers", Value::Bool(true)),
-            ("port", Value::obj(vec![("size", int(chunk)), ("capacity", int(chunk)), ("fixed", Value::Bool(true))])),
-        ]);
-        let i = scn.spawn_with(name, "hog", args, &[], &[("CROM_SEAL", seal)])?;
-        scn.expect(i, "ready", secs(60.0))?;
-        fillers.push(i);
-    }
-    // An elastic output growing past what is free.
-    let mut steps = Vec::new();
-    let mut s = 1u64 << 20;
-    while s < size * 2 {
-        steps.push(int(s));
-        s *= 2;
-    }
+    // An elastic output writing small messages before shared memory fills.
+    let small = 64u64 << 10;
     let grower = scn.spawn_with(
         "grower",
         "pubsub",
         Value::obj(vec![
             ("id", int(2)),
             ("go", Value::Bool(true)),
-            ("rate", Value::Num(20.0)),
-            ("outs", Value::List(vec![port("/stress/sf/grow", 1, vec![("sizes", Value::List(steps))])])),
+            ("rate", Value::Num(100.0)),
+            (
+                "outs",
+                Value::List(vec![port(
+                    "/stress/sf/grow",
+                    1,
+                    vec![("sizes", Value::List(vec![int(small)])), ("repeat", int(3))],
+                )]),
+            ),
         ]),
         &[],
         &[("CROM_SEAL", "0")],
     )?;
-    scn.expect(grower, "sizes_done", secs(120.0))?;
-    scn.run_for(secs(0.5), &[hw, hr, grower])?;
-    let mut problems = Vec::new();
+    scn.expect(grower, "sizes_done", secs(30.0))?;
+    let before = scn.status(grower)?.get("written").and_then(Value::as_list).and_then(|l| l.first()).map_or(0, as_u64);
+    let chunk = (size / 256).max(16 << 10);
+    let hog = |most: u64, prefix: &str| {
+        Value::obj(vec![
+            ("most", int(most)),
+            ("readers", Value::Bool(true)),
+            ("prefix", text(prefix)),
+            ("port", Value::obj(vec![("size", int(chunk)), ("capacity", int(chunk)), ("fixed", Value::Bool(true))])),
+        ])
+    };
+    // Files racing for the last bytes, from several processes at once; and sealed memory,
+    // which lives outside this tmpfs (memfd) and leaves only its records in it.
+    let racers = if scn.full() { 8 } else { 4 };
+    let mut fillers = Vec::new();
+    for k in 0..racers {
+        let args = hog(1024, &format!("/stress/sf/racer{k}"));
+        fillers.push(scn.spawn_with(&format!("filler{k}"), "hog", args, &[], &[("CROM_SEAL", "0")])?);
+    }
+    let sealed = scn.spawn_with("filler_sealed", "hog", hog(64, "/stress/sf/sealed"), &[], &[("CROM_SEAL", "1")])?;
+    scn.expect_all(&fillers, "ready", secs(60.0))?;
+    scn.expect(sealed, "ready", secs(60.0))?;
+    // Full: every racer was told, clearly, and what it was given works.
+    let (mut told, mut opened, mut problems) = (Vec::new(), 0u64, Vec::new());
     for &i in &fillers {
         let name = scn.procs[i].name.clone();
-        match scn.event(i, "summary") {
-            Some(s) if bool_of(&s, "limit_hit") || !str_of(&s, "component_error").is_empty() => {
-                scn.metric(&format!("{name}_error"), text(str_of(&s, "first_error")));
-            }
-            Some(s) => scn.metric(&format!("{name}_opened_without_error"), int(u64_of(&s, "opened"))),
-            None => problems.push(format!("{name}: no summary")),
+        let Some(s) = scn.event(i, "summary") else {
+            problems.push(format!("{name}: no summary"));
+            continue;
+        };
+        opened += u64_of(&s, "opened");
+        let e = str_of(&s, "first_error").to_string();
+        if !bool_of(&s, "limit_hit") || !says_no_room(&e) {
+            problems.push(format!(
+                "{name}: opened {} without being told shared memory ran out ({e})",
+                u64_of(&s, "opened")
+            ));
         }
+        if u64_of(&s, "write_errors") + u64_of(&s, "read_bad") > 0 {
+            problems.push(format!("{name}: an admitted topic failed: {}", str_of(&s, "first_write_error")));
+        }
+        told.push(e);
     }
-    scn.check("a full /dev/shm gives errors, never a crash", problems.is_empty(), problems.join("; "));
-    for i in fillers.into_iter().chain([grower]) {
+    scn.check(
+        "processes racing to fill shared memory get a clear error, and what was admitted works",
+        problems.is_empty() && opened > 0,
+        if problems.is_empty() {
+            format!("{racers} racers, {opened} topics of {chunk} bytes admitted")
+        } else {
+            problems.join("; ")
+        },
+    );
+    if let Some(e) = told.first() {
+        scn.metric("error_when_full", text(e.clone()));
+    }
+    scn.metric("topics_admitted", int(opened));
+    if let Some(s) = scn.event(sealed, "summary") {
+        scn.metric("sealed_opened", int(u64_of(&s, "opened")));
+        scn.metric("sealed_error", text(str_of(&s, "first_error")));
+    }
+    // The last bytes taken by something else (a file, as any program could leave).
+    let rest = mount.join("crom-stress-rest");
+    let filled = fill_up(&rest);
+    scn.metric("bytes_filled_by_another_program", int(filled));
+    // The elastic output grows past what is left, then writes small messages again.
+    let mut steps = Vec::new();
+    let mut s = small * 2;
+    while s < size * 2 {
+        steps.push(int(s));
+        s *= 2;
+    }
+    steps.extend([int(small), int(small), int(small)]);
+    scn.send(grower, &format!("sizes {}", Value::List(steps).line().trim_end()));
+    scn.expect(grower, "sizes_done", secs(60.0))?;
+    // A component of a domain first used now, while shared memory is full: refused.
+    let late = mount.join(format!("crom-stress-{}-late", std::process::id()));
+    let late_env = [("CROM_SHM_DIR", late.to_str().unwrap_or_default()), ("CROM_SEAL", "0")];
+    let latecomer = scn.spawn_with("latecomer", "hog", hog(1, "/stress/sf/late"), &[], &late_env)?;
+    let late_said = scn.expect(latecomer, "ready", secs(20.0));
+    let ls = scn.event(latecomer, "summary").unwrap_or(Value::Null);
+    let late_error = format!("{}{}", str_of(&ls, "component_error"), str_of(&ls, "first_error"));
+    scn.stop(latecomer, secs(10.0));
+    scn.check(
+        "a component of a domain first used while shared memory is full is refused clearly",
+        late_said.is_ok() && says_no_room(&late_error),
+        match &late_said {
+            Ok(_) => format!("opened {}: {late_error}", u64_of(&ls, "opened")),
+            Err(e) => e.clone(),
+        },
+    );
+    let _ = std::fs::remove_dir_all(&late);
+    scn.run_for(secs(0.3), &[hw, hr, grower])?;
+    let _ = std::fs::remove_file(&rest);
+    for i in fillers.iter().copied().chain([sealed, grower]) {
         scn.stop(i, secs(10.0));
     }
+    let g = scn.event(grower, "final").and_then(|f| list_of(&f, "outs").first().cloned()).unwrap_or(Value::Null);
+    let ge = str_of(&g, "first_error").to_string();
+    let after = u64_of(&g, "written").saturating_sub(before);
+    scn.check(
+        "an elastic output growing past the free space is refused, clearly, and keeps writing what fits",
+        u64_of(&g, "errors") > 0 && says_no_room(&ge) && after >= 3,
+        format!("{after} written after filling, {} refused: {ge}", u64_of(&g, "errors")),
+    );
+    let sigbus: Vec<String> =
+        scn.procs.iter().filter(|p| p.status.and_then(|s| s.signal()) == Some(7)).map(|p| p.name.clone()).collect();
+    scn.check("no SIGBUS", sigbus.is_empty(), sigbus.join(", "));
+    // Space back: once the fillers are gone, as much can be opened again.
+    let deadline = Instant::now() + secs(10.0);
+    while bytes_in(&mount) > size / 4 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = (opened / 2).max(1);
+    let refill = scn.spawn_with("refill", "hog", hog(again, "/stress/sf/refill"), &[], &[("CROM_SEAL", "0")])?;
+    scn.expect(refill, "ready", secs(60.0))?;
+    let r = scn.event(refill, "summary").unwrap_or(Value::Null);
+    scn.check(
+        "once space comes back, as much is admitted again and works",
+        u64_of(&r, "opened") == again && u64_of(&r, "write_errors") + u64_of(&r, "read_bad") == 0,
+        format!("{} of {again} opened {}", u64_of(&r, "opened"), str_of(&r, "first_error")),
+    );
+    scn.stop(refill, secs(10.0));
     scn.send(hw, "finish");
     scn.expect(hw, "done", secs(10.0))?;
     scn.send(hr, "finish [[0,1]]");
