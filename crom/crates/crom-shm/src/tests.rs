@@ -963,6 +963,25 @@ fn a_reader_that_dies_after_its_slot_closed_leaves_nothing_behind() {
     drop(other);
     assert!(dir.files().is_empty(), "nothing is left: {:?}", dir.files());
     assert_eq!(remove_orphan_hazards(&dir.path().join("none"), "/t").unwrap(), 0, "no directory, nothing");
+    // Files of the topic that are not seats, and a seat of a slot still alive, stay.
+    let enc = crate::proc::encode_name(&crate::topic::slot_name("/t", "9-9").unwrap()).unwrap();
+    for odd in
+        [enc.clone(), format!("{enc}.x"), format!("{enc}.0000000000000001.hx"), format!("{enc}.0000000000000001.h")]
+    {
+        std::fs::write(dir.path().join(&odd), b"").unwrap();
+    }
+    let alive = Writer::create(dir.path(), &name, &HASH, WriterConfig::new(64, 2)).unwrap();
+    let seated = Reader::connect(dir.path(), &name, &HASH).unwrap();
+    assert_eq!(remove_orphan_hazards(dir.path(), "/t").unwrap(), 0, "nothing of that is a lost seat");
+    drop(seated);
+    drop(alive);
+    // A base that is not a directory is said.
+    let file = dir.path().join("plain");
+    std::fs::write(&file, b"").unwrap();
+    assert!(remove_orphan_hazards(&file, "/t").is_err());
+    for left in dir.files() {
+        std::fs::remove_file(dir.path().join(left)).unwrap();
+    }
     let _ = &late;
 }
 

@@ -1412,5 +1412,13 @@ mod tests {
         assert_eq!(kept(), 1);
         drop(held);
         assert_eq!(kept(), 0);
+        // Let go of before it is sent: kept until it is, unfollowed.
+        modes.shared.work.lock().unwrap().stop = true;
+        modes.shared.woken.notify_all();
+        std::thread::sleep(Duration::from_millis(50));
+        drop(modes.set("degraded"));
+        let work = modes.shared.work.lock().unwrap();
+        assert_eq!(work.to_send.len(), 1);
+        assert!(work.sent.values().all(|s| !s.followed), "still to send, followed by nobody");
     }
 }

@@ -195,6 +195,22 @@ mod tests {
         assert_eq!(shown("/x#1-0"), "crom:/x#1-0");
     }
 
+    // What cannot be opened and has no writer that ended is said as it is, not as gone.
+    #[test]
+    fn a_slot_that_cannot_be_opened_for_another_reason_is_not_gone() {
+        let d = dir("noperm");
+        let path = d.join("slot");
+        std::fs::write(&path, b"x").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let readable = File::open(&path).is_ok(); // as root, it is
+        let got = open(&path, "/s");
+        let _ = std::fs::remove_dir_all(&d);
+        if !readable {
+            assert!(matches!(got, Err(Error::Io(_))), "{got:?}");
+        }
+        assert!(matches!(open(&d.join("none"), "/s"), Err(Error::NotFound)));
+    }
+
     fn dir(tag: &str) -> std::path::PathBuf {
         let d = std::path::PathBuf::from(format!("/dev/shm/crom-sealed-unit-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
