@@ -13539,6 +13539,51 @@ gate.
 
 **Status.** Implemented.
 
+### 22.16 What 1.0 promises for safety, and how a safety function is integrated (D-172)
+
+**Status.** Accepted by fmrico (2026-12-25). From the independent audits of 2026-12-23 and
+2026-12-24 (SAFE-02 to SAFE-05, RT-06, RT-08, gate G3, and the review of the site's claims).
+
+**The question.** Should CROM 1.0 carry the means to *be* the safety path (a command lease
+checked by an independent supervisor, outputs of a failed cycle never applied, measured
+fault-tolerant time intervals on a robot), or should it be the middleware of nominal control
+that a safety function, outside it, can rely on and check?
+
+**Decision.** CROM 1.0 is for nominal control with verified contracts. A safety function is
+external to it, and 1.0 says exactly how to integrate one. The reasons: the acceptance of a
+safety path needs hardware (an independent supervisor, HIL, physical stop times) that cannot be
+shown on a computer; and what an assessor values most is that every claim is precise and
+backed, which a half-done safety path would not be. CROM already gives most of the pieces: an
+expiring command (`valid_for`, D-166 makes it impossible to revive), freshness contracts and
+reactions (`max_age`, `on_stale`), modes with a safe mode (22.3), end-to-end integrity (22.8),
+stuck steps and watchers that never fail in silence (D-168).
+
+**What 1.0 carries.**
+1. **A matrix of the assumptions of use** (`safety/assumptions.yaml`, shown in the safety
+   manual): for each one, whether `crom check` verifies it, whether the runtime enforces it,
+   or whether it is the integrator's duty, and what happens when it does not hold (SAFE-04).
+2. **A chapter on integrating a safety function** in the safety manual: the reference
+   architecture (an independent supervisor and an arbiter that applies only valid, unexpired
+   commands with its own time base), what CROM does and what it does not, the detection table
+   of D-168, the common causes it does not cover (power, kernel, same user, SAFE-05).
+3. **An example in every language**: an actuator driver that applies only commands that are
+   fresh, unexpired and intact, goes to its safe output when they stop, and leaves the place
+   where an external watchdog plugs in.
+4. **The site says what is proven**: the claims rewritten with their conditions (the table of
+   the audit of 2026-12-23, section 11), a short page of guarantees, conditions and what CROM
+   does not provide, and a matrix of maturity per feature and language.
+
+**After 1.0.** A command lease with an epoch, checked by the receiver; a token of a cycle
+completed in time, so that the output of a failed cycle is never applied (RT-08); the
+physical effect of the safe mode acknowledged (SAFE-02); a campaign with fault-tolerant time
+intervals on a robot and a real supervisor; `crom doctor --rt-profile` (RT-07); admission by
+resources (MEM-03); a deny-by-default access profile for connected systems (SEC-01). The
+measurement of real time on a robot, the last step before 1.0, is the first step of that
+campaign.
+
+**Rejected.** A command lease and an independent supervisor inside 1.0 without the hardware to
+accept them: it would be a claim without its evidence.
+
 ## 23. Validation: what porting a real navigation stack taught
 
 Small examples show that each feature works. They do not show what a real application asks of
@@ -14268,3 +14313,4 @@ When you add a decision, add its row.
 | D-169 | 20.13 A deploy is a transaction, and the operator is told the truth | 17.11, 20.3, 20.4 |
 | D-170 | 5.19 Who joins is prepared off the real-time thread | 5.4, 5.10, 8.26, D-47 |
 | D-171 | 14.15 Each client its own answers, and nothing lost in silence | 14.2, 14.3, 14.6, 5.6 |
+| D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
