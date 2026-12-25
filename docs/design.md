@@ -3087,8 +3087,8 @@ made, as part of the execution model there.
 ### 8.25 One execution model: components, activities, `crom::run` (D-161)
 
 **Status.** Implemented (2026-12-24) in the core, the C interface (ABI 1.10), C++, Python
-and Ada, with the examples and their tests in those languages; TypeScript is pending (see
-"As implemented" below). It replaces D-159 and the first draft of D-161. The use cases
+and Ada, with the examples and their tests in those languages; TypeScript since 2026-12-25,
+through turns (ABI 1.12, see "As implemented" below). It replaces D-159 and the first draft of D-161. The use cases
 were written with fmrico in `crom_ws/proposal_execution.cpp`.
 
 **Why.** CROM had six ways to run code with its scheduling, `component.run`, `run_as`,
