@@ -544,10 +544,11 @@ fn outside_rows(view: &View) -> Vec<NodeRow> {
 
 /// `crom ps`, as text.
 pub fn ps(view: &View) -> String {
-    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "RETRY", "LOST", "CYCLE"]
-        .into_iter()
-        .map(String::from)
-        .collect::<Vec<_>>()];
+    let mut rows =
+        vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "RETRY", "LOST", "BUSY", "CYCLE"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()];
     for n in nodes(view) {
         rows.push(vec![
             n.node,
@@ -559,6 +560,8 @@ pub fn ps(view: &View) -> String {
             n.services.to_string(),
             n.retries.to_string(),
             n.lost.to_string(),
+            // Real-time reads overtaken at every try (D-177): only cycles read in real time.
+            n.cycle.as_ref().map_or("-".into(), |c| c.status.busy.to_string()),
             n.cycle.as_ref().map_or("-".into(), CycleRow::text),
         ]);
     }
@@ -625,6 +628,7 @@ fn cycle_json(c: &CycleRow) -> Value {
         // Only where the process watches them (Aud-4): otherwise not known, not 0.
         ("allocations", if s.watched == 1 { int(s.allocations) } else { Value::Null }),
         ("lost", int(s.lost)),
+        ("busy", int(s.busy)),
         ("cause", text(&c.cause)),
         ("role", text(&c.role)),
     ])

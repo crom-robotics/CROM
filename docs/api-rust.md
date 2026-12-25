@@ -158,6 +158,8 @@ outside, even when a ROS 2 node publishes the topic (`local_talker` in the examp
 `Options::default().valid_for(d)` makes each message of an output good for `d` after it is
 published: older, every reader of CROM takes it as none, whether it declared a `max_age` or
 not (`deadman` in the examples) ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `Options::default().wait_free()` asks such an input for wait-free reads only: an elastic
+writer is then refused when its cycle starts, and `crom check` says it as an error.
 `Options::default().integrity()` checks the messages of a topic: an output adds a CRC-32C
 to each, an input refuses what does not match, and `refused()` counts it; every writer of
 the topic must declare it (`checked_talker`, `guarded_listener`).
@@ -187,6 +189,7 @@ writes it.
 | `refused()` | how many messages it refused: a check that did not match (integrity on), a damaged header, or bytes that could not be decoded (D-166) |
 | `invalid_times()` | how many values it took stamped ahead of the clock of the domain: kept, never fresh (D-166) |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
@@ -957,6 +960,8 @@ use crom::Transform;
 
 // Telling where frames are.
 let mut tf = component.tf_broadcaster()?;
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+let mut fixed = component.tf_broadcaster_with(Options::with_capacity(4096).fixed())?;
 tf.send_static("base_link", "laser", Transform::from_translation(0.2, 0.0, 0.3))?;   // once
 tf.send("odom", "base_link", ctx.now(), Transform::from_xy_yaw(x, y, yaw))?;       // in the step
 

@@ -152,7 +152,7 @@ CK-18:
 CK-19:
   tool: [TL-2]
   finding: warning
-  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: a real-time read of it may retry without bound"
+  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: a real-time read of it tries at most {} times, and is busy (counted) when the writer overtakes every try (D-177)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
 
 CK-20:
@@ -506,7 +506,7 @@ CK-77:
 CK-78:
   tool: [TL-2]
   finding: error
-  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: its cycle requires real time, so the input refuses it when it connects (D-170)"
+  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: the input asks for wait-free reads (wait_free), so it refuses it when its cycle starts (D-177)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
 
 CK-79:

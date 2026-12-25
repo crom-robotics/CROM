@@ -182,7 +182,8 @@ fn an_empty_domain() {
     assert!(monitor::edges(&view).is_empty());
     let ps = monitor::ps(&view);
     assert!(
-        ps.starts_with("COMPONENT  WHERE  PID  STATE  IN  OUT  SRV  RETRY  LOST  CYCLE\n") && ps.contains(NO_DAEMON),
+        ps.starts_with("COMPONENT  WHERE  PID  STATE  IN  OUT  SRV  RETRY  LOST  BUSY  CYCLE\n")
+            && ps.contains(NO_DAEMON),
         "{ps}"
     );
     assert!(monitor::top(None, &view).starts_with("TOPIC  TYPE  WR  RD  HZ  AGE  SIZE  MEM  LAG\n"));
@@ -225,8 +226,9 @@ fn components_of_this_machine() {
     let pid = std::process::id();
     assert!(ps.contains(&format!("/talker          local  {pid}")), "{ps}");
     assert!(
-        ps.lines()
-            .any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    0    0      0     -")),
+        ps.lines().any(
+            |l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    0    0      0     -     -")
+        ),
         "{ps}"
     );
     let json = monitor::ps_json(&view);
@@ -557,7 +559,7 @@ fn what_is_outside_the_machine_is_listed_with_less_detail() {
     assert!(!ps.contains(NO_DAEMON), "{ps}");
     assert!(
         ps.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
-            == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0", "0", "0", "-"]),
+            == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0", "0", "0", "-", "-"]),
         "{ps}"
     );
     assert!(monitor::ps_json(&view).starts_with("{\"version\":1,\"daemon\":true,"));

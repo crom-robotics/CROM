@@ -87,6 +87,7 @@ package body Crom is
            or else B (Core.Fixed) /= D.Fixed
            or else B (Core.Integrity) /= D.Integrity
            or else Core.Valid_For_Ns /= 0 or else D.Valid_For /= 0.0
+           or else B (Core.Wait_Free_Reads) /= D.Wait_Free
          then
             raise Internal_Error with "Crom.Default_Options are not the defaults of libcrom_c";
          end if;
@@ -254,6 +255,7 @@ package body Crom is
      (Crom.C.In_Invalid_Times (Open_Handle (I)));
 
    function Lost (I : Any_Input'Class) return Interfaces.Unsigned_64 is (Crom.C.In_Lost (Open_Handle (I)));
+   function Busy (I : Any_Input'Class) return Interfaces.Unsigned_64 is (Crom.C.In_Busy (Open_Handle (I)));
 
    procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class) is
    begin
@@ -1017,6 +1019,7 @@ package body Crom is
       Field ("crom_options_t.fixed", R0.Fixed'Position, R0.Fixed'Size / 8);
       Field ("crom_options_t.integrity", R0.Integrity'Position, R0.Integrity'Size / 8);
       Field ("crom_options_t.valid_for_ns", R0.Valid_For_Ns'Position, R0.Valid_For_Ns'Size / 8);
+      Field ("crom_options_t.wait_free", R0.Wait_Free_Reads'Position, R0.Wait_Free_Reads'Size / 8);
       Size ("crom_sample_info_t", C.Sample_Info'Object_Size / 8, C.Sample_Info'Alignment);
       Field ("crom_sample_info_t.size", R1.Size'Position, R1.Size'Size / 8);
       Field ("crom_sample_info_t.seq", R1.Seq'Position, R1.Seq'Size / 8);

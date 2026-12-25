@@ -1227,6 +1227,10 @@ macro_rules! typed_service_port {
                 self.raw.port_lost()
             }
 
+            fn port_busy(&self) -> u64 {
+                self.raw.port_busy()
+            }
+
             fn request_topics(&self, topics: &mut Vec<String>) {
                 self.raw.request_topics(topics);
             }

@@ -158,7 +158,7 @@ export class Server<Req = Message, Res = Message> {
   }
 
   /** @internal Whether a wait uses its handle now. */
-  busy(): boolean {
+  inWait(): boolean {
     return this.waiting > 0;
   }
 

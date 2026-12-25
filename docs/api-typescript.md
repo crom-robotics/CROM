@@ -49,6 +49,8 @@ announced to ROS 2 (`depth`, `reliable`, `transientLocal`). `{ local: true }` ke
 on this machine; `{ integrity: true }` checks what passes ([features](features.md#checked-messages));
 `{ validFor: 0.3 }` makes each message of an output good for 0.3 s after it is published:
 older, every reader of CROM takes it as none ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `{ waitFree: true }` asks such an input for wait-free reads only: an elastic writer is
+then refused when its cycle starts, and `crom check` says it as an error.
 
 | `In` | |
 |---|---|
@@ -63,6 +65,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `refused()`, `invalidTimes()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `maxAge` is the contract the core keeps |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `lost` of the info of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
 **A value is accepted whole, or not at all** (D-166). The value, its `info()`, its expiry and
@@ -555,6 +558,8 @@ await component.run({ hz: 2 }, (cycle) => {
 
 ```ts
 const tf = component.tfBroadcaster();
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+const fixed = component.tfBroadcaster({ capacity: 4096, fixed: true });
 tf.sendStatic('planet', 'moon', Transform.fromTranslation(0.5, 0, 0));
 tf.send('world', 'planet', cycle.nowNs, Transform.fromXyYaw(x, y, heading));
 ```

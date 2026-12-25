@@ -105,6 +105,8 @@ struct Registry {
     cycles: Vec<CycleEntry>,
     // The freshness contracts of the inputs, by component and topic.
     max_ages: BTreeMap<(String, String), Duration>,
+    // The inputs that ask for wait-free reads in real time (D-177), by component and topic.
+    wait_frees: std::collections::BTreeSet<(String, String)>,
     // What each output takes in the store, by component and topic: now, at most, and once
     // a real-time cycle fixes it (D-102).
     memory: BTreeMap<(String, String), Bytes>,
@@ -224,6 +226,13 @@ pub(crate) fn max_age(node: &str, topic: &str, max_age: Option<Duration>) {
         Some(age) => r.max_ages.insert(key, age),
         None => r.max_ages.remove(&key),
     };
+    touch(&mut r);
+}
+
+/// The input of `node` on `topic` asks for wait-free reads in real time (D-177).
+pub(crate) fn wait_free(node: &str, topic: &str) {
+    let mut r = registry();
+    r.wait_frees.insert((node.to_string(), topic.to_string()));
     touch(&mut r);
 }
 
@@ -441,6 +450,7 @@ struct Port {
     local: bool,
     fixed: bool,
     integrity: bool,
+    wait_free: bool,
 }
 
 fn text(r: &Registry) -> String {
@@ -511,6 +521,7 @@ fn text(r: &Registry) -> String {
                     local: rec.local,
                     fixed: rec.fixed,
                     integrity: rec.integrity,
+                    wait_free: kind == "inputs" && r.wait_frees.contains(&key),
                 },
             );
         }
@@ -536,6 +547,9 @@ fn text(r: &Registry) -> String {
                 }
                 if p.integrity {
                     out.push_str("        integrity: true\n");
+                }
+                if p.wait_free {
+                    out.push_str("        wait_free: true\n");
                 }
                 // What it takes in the store (D-102): now, at most, once fixed for real time.
                 if let (true, Some((now, most, realtime))) =

@@ -170,6 +170,11 @@ typedef struct crom_options_t
    * nanoseconds. Older, the readers of CROM take it as none: get gives nothing, and a
    * cycle that reads it is held, as with a stale input. 0 (the default): for ever. */
   uint64_t valid_for_ns;
+  /* For an input of a real-time cycle: it reads only writers that help it, every read in a
+   * counted number of steps (ABI 1.14, D-177). A writer that gives no help (an elastic one) is
+   * then refused when the cycle starts. False (the default): such a writer is read in a bounded
+   * number of tries, and a read overtaken at every try is busy (crom_in_busy). */
+  bool wait_free;
 } crom_options_t;
 
 /* Where a sample comes from. */
@@ -641,6 +646,10 @@ uint64_t crom_in_invalid_times(const crom_in_t * input);
  * a drain read them (ABI 1.14, D-171). A drain also says them in the info of the next message
  * of the same writer (`lost`). 0 for NULL. */
 uint64_t crom_in_lost(const crom_in_t * input);
+/* How many of its reads in a real-time cycle found nothing because a writer that gives it no
+ * help (an elastic one) overtook every try (ABI 1.14, D-177): the input kept what it held, and
+ * the cycle judged freshness as for a sample that did not come. 0 for NULL. */
+uint64_t crom_in_busy(const crom_in_t * input);
 /* The freshness contract set with crom_in_set_max_age(), in nanoseconds: -1 for none and
  * for NULL (ABI 1.14, D-166). */
 int64_t crom_in_max_age(const crom_in_t * input);
@@ -2185,6 +2194,12 @@ crom_status_t crom_tf_set_cache(crom_tf_t * tf, int64_t cache_ns);
 /* What tells where frames are. On failure `*broadcaster` is null. */
 crom_status_t crom_tf_broadcaster_create(
   crom_component_t * component, crom_tf_broadcaster_t ** broadcaster);
+/* The same, its outputs taking `options` (NULL: the defaults): capacity, fixed, readers, local,
+ * integrity, valid_for; depth and durability are those of TF. Fixed, a real-time reader of /tf
+ * reads it wait-free (ABI 1.14, D-177). */
+crom_status_t crom_tf_broadcaster_create_with(
+  crom_component_t * component, const crom_options_t * options,
+  crom_tf_broadcaster_t ** broadcaster);
 /* Null is accepted. */
 void crom_tf_broadcaster_destroy(crom_tf_broadcaster_t * broadcaster);
 

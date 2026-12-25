@@ -109,6 +109,11 @@ package Crom is
       --  the readers of CROM take it as none: Get gives nothing, and a cycle that reads it
       --  is held, as with a stale input. Zero (the default): for ever.
       Valid_For : Duration := 0.0;
+      --  For an input of a real-time cycle: it reads only writers that help it, every read in
+      --  a counted number of steps. A writer that gives no help (an elastic one) is then
+      --  refused when the cycle starts. False (the default): such a writer is read in a
+      --  bounded number of tries, and a read overtaken at every try is busy (Busy, D-177).
+      Wait_Free : Boolean := False;
    end record;
 
    Default_Options : constant Options := (others => <>);
@@ -291,6 +296,10 @@ package Crom is
    --  a drain read them (D-171). A drain says them too, in the Lost of the Sample_Info of the
    --  next message of the same writer.
    function Lost (I : Any_Input'Class) return Interfaces.Unsigned_64;
+   --  How many of its reads in a real-time cycle found nothing because a writer that gives it
+   --  no help (an elastic one) overtook every try (D-177): the input kept what it held, and
+   --  the cycle judged freshness as for a sample that did not come.
+   function Busy (I : Any_Input'Class) return Interfaces.Unsigned_64;
 
    --  The inputs whose picture a cycle takes: at most 64.
    type Input_Set is limited private;

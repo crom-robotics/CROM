@@ -307,10 +307,11 @@ package body Crom.Tf is
    -- What tells the frames --
    --------------------------
 
-   procedure Create (B : in out Broadcaster; C : in out Component'Class) is
+   procedure Create (B : in out Broadcaster; C : in out Component'Class; Opt : Options := Default_Options) is
       Handle : aliased System.Address := System.Null_Address;
+      Given  : aliased constant Crom.C.Options := Crom.Glue.To_C (Opt);
    begin
-      Check (Integer (Crom.C.Tf_Broadcaster_Create (Handle_Of (C), Handle'Access)));
+      Check (Integer (Crom.C.Tf_Broadcaster_Create_With (Handle_Of (C), Given'Access, Handle'Access)));
       Close (B);
       B.Handle := Handle;
    end Create;

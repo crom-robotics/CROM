@@ -109,6 +109,11 @@ class Options:
     #: Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that
     #: reads it is held, as with a stale input. ``None`` (the default): for ever.
     valid_for: float | None = None
+    #: For an input of a real-time cycle: it reads only writers that help it, every read in a
+    #: counted number of steps. A writer that gives no help (an elastic one) is then refused
+    #: when the cycle starts. False (the default): such a writer is read in a bounded number
+    #: of tries, and a read overtaken at every try is busy (``busy``).
+    wait_free: bool = _DEFAULTS.wait_free
 
     def _to_c(self):
         for name, limit in (
@@ -122,7 +127,8 @@ class Options:
             reliable=bool(self.reliable), transient_local=bool(self.transient_local),
             local=bool(self.local), history=self.history,
             wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed),
-            integrity=bool(self.integrity), valid_for_ns=self._valid_for_ns())
+            integrity=bool(self.integrity), valid_for_ns=self._valid_for_ns(),
+            wait_free=bool(self.wait_free))
 
     def _valid_for_ns(self):
         if self.valid_for is None:
@@ -457,6 +463,13 @@ class In(_Handle):
         of the next message of the same writer."""
         return _lib.lib.crom_in_lost(self._get())
 
+    @property
+    def busy(self):
+        """How many of its reads in a real-time cycle found nothing because a writer that gives
+        it no help (an elastic one) overtook every try (D-177): the input kept what it held,
+        and the cycle judged freshness as for a sample that did not come."""
+        return _lib.lib.crom_in_busy(self._get())
+
     def remap(self, topic):
         """Point this input at another topic of the same type, while running."""
         self._remap(topic, _REMAP_AT_ONCE)
@@ -564,6 +577,13 @@ class GenericIn(_Handle):
         before a drain read them (D-171). A drain says them too, in the ``lost`` of the info
         of the next message of the same writer."""
         return _lib.lib.crom_in_lost(self._get())
+
+    @property
+    def busy(self):
+        """How many of its reads in a real-time cycle found nothing because a writer that gives
+        it no help (an elastic one) overtook every try (D-177): the input kept what it held,
+        and the cycle judged freshness as for a sample that did not come."""
+        return _lib.lib.crom_in_busy(self._get())
 
 
 class GenericOut(_Handle):
@@ -2474,10 +2494,19 @@ class Component(_Handle):
         a :class:`crom.manage.Manager`. Made before the component runs (a thread of its own)."""
         return _system_manager(self._get(), timeout)
 
-    def tf_broadcaster(self):
-        """Return what tells where frames are: a :class:`TfBroadcaster`."""
+    def tf_broadcaster(self, options=None):
+        """Return what tells where frames are: a :class:`TfBroadcaster`.
+
+        Its outputs take ``options`` (an :class:`Options`): capacity, fixed, readers, local,
+        integrity, valid_for; depth and durability are those of TF. Fixed, a real-time reader
+        of /tf reads it wait-free (D-177).
+        """
+        if options is not None and not isinstance(options, Options):
+            raise Error(Status.ARGUMENT, 'options must be a crom.Options')
+        c_options = (options or Options())._to_c()
         pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_tf_broadcaster_create(self._get(), ctypes.byref(pointer)))
+        _lib.check(_lib.lib.crom_tf_broadcaster_create_with(
+            self._get(), ctypes.byref(c_options), ctypes.byref(pointer)))
         return TfBroadcaster(pointer)
 
     def param_given(self, name):

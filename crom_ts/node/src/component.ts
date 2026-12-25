@@ -132,6 +132,8 @@ const COptions = koffi.struct('crom_options_t', {
   fixed: 'bool',
   integrity: 'bool',
   valid_for_ns: 'uint64_t',
+  // For an input of a real-time cycle: reads only writers that help it (1.14, D-177).
+  wait_free: 'bool',
 });
 
 const Port = koffi.struct('crom_port_t', { kind: 'int32_t', handle: 'void *' });
@@ -216,6 +218,8 @@ const inWriters = lib.func('size_t crom_in_writers(void *)');
 const inRefused = lib.func('uint64_t crom_in_refused(void *)');
 const inInvalidTimes = lib.func('uint64_t crom_in_invalid_times(void *)');
 const inLost = lib.func('uint64_t crom_in_lost(void *)');
+const inBusy = lib.func('uint64_t crom_in_busy(void *)');
+const broadcasterCreate = lib.func('int crom_tf_broadcaster_create_with(void *, const crom_options_t *, _Out_ void **)');
 const inMaxAge = lib.func('int64_t crom_in_max_age(void *)');
 const SampleFn = koffi.proto('void crom_sample_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
 const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _Out_ size_t *)');
@@ -433,11 +437,16 @@ export interface Options {
   /** For an output: seconds each message is good for after it is published. Older, the
    * readers of CROM take it as none. Not given: for ever. */
   validFor?: number;
+  /** For an input of a real-time cycle: it reads only writers that help it, every read in a
+   * counted number of steps; a writer that gives no help (an elastic one) is then refused
+   * when the cycle starts. Not given: such a writer is read in a bounded number of tries,
+   * and a read overtaken at every try is busy (`busy()`, D-177). */
+  waitFree?: boolean;
 }
 
 const OPTION_KEYS = new Set([
   'capacity', 'maxReaders', 'depth', 'reliable', 'transientLocal', 'history', 'local',
-  'waitFreeReaders', 'fixed', 'integrity', 'validFor',
+  'waitFreeReaders', 'fixed', 'integrity', 'validFor', 'waitFree',
 ]);
 
 // How long something lasts, in nanoseconds: the core converts and judges it (D-166).
@@ -476,6 +485,7 @@ export function cOptions(options: Options | undefined): Record<string, unknown> 
   flag('local', 'local');
   flag('fixed', 'fixed');
   flag('integrity', 'integrity');
+  flag('waitFree', 'wait_free');
   if (options.validFor !== undefined) c['valid_for_ns'] = nanos(options.validFor, 'options: validFor');
   return c;
 }
@@ -527,7 +537,7 @@ export class In<T = Message> {
   }
 
   /** @internal Whether a wait uses its handle now. */
-  busy(): boolean {
+  inWait(): boolean {
     return this.waiting > 0;
   }
 
@@ -737,6 +747,13 @@ export class In<T = Message> {
    * message of the same writer. */
   lost(): number {
     return Number(inLost(this.use()));
+  }
+
+  /** How many of its reads in a real-time cycle found nothing because a writer that gives it
+   * no help (an elastic one) overtook every try (D-177): the input kept what it held, and the
+   * cycle judged freshness as for a sample that did not come. */
+  busy(): number {
+    return Number(inBusy(this.use()));
   }
 
   /** Points it at another topic of the same type, at once; or, with `whenReady` seconds,
@@ -1106,7 +1123,7 @@ export class Activity {
     for (const [, port] of this.ports) {
       const name = port instanceof In || port instanceof Out ? port.topic : port.name;
       if (!port.handle) throw new CromError(Status.Closed, `${name} is closed`);
-      if ((port instanceof In || port instanceof Server) && port.busy()) {
+      if ((port instanceof In || port instanceof Server) && port.inWait()) {
         throw new CromError(Status.WouldBlock, `${name}: it waits, and activity ${this.name} takes it`);
       }
     }
@@ -1419,7 +1436,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   }
   const given = options.inputs ?? [];
   for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
-  for (const i of given) if (i.busy()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
+  for (const i of given) if (i.inWait()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
   const schedule = scheduleOf(options);
   if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
     throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
@@ -1691,9 +1708,14 @@ export class Component {
     return this.keep(new Tf(this.handle));
   }
 
-  /** What tells where frames are. */
-  tfBroadcaster(): TfBroadcaster {
-    return this.keep(new TfBroadcaster(this.handle));
+  /** What tells where frames are. Its outputs take `options`: capacity, fixed, readers, local,
+   * integrity, validFor; depth and durability are those of TF. Fixed, a real-time reader of
+   * /tf reads it wait-free (D-177). */
+  tfBroadcaster(options?: Options): TfBroadcaster {
+    const c = cOptions(options);
+    const out: unknown[] = [null];
+    check(broadcasterCreate(this.handle, c, out));
+    return this.keep(new TfBroadcaster(out[0]));
   }
 
   /** The modes of the system (of `machine`, or of this one): made before it runs. */

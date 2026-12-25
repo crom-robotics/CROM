@@ -211,6 +211,8 @@ pub struct crom_options_t {
     /// For an output: how long each message is good for after it is published, in
     /// nanoseconds (Aud-8); 0: for ever.
     pub valid_for_ns: u64,
+    /// For an input of a real-time cycle: reads only writers that help it (ABI 1.14, D-177).
+    pub wait_free: u8,
 }
 
 /// Where a sample comes from.
@@ -611,7 +613,7 @@ fn c_topic(topic: &str) -> CString {
 
 sized! {
     // What a caller fills (Plain: integers, pointers and `u8` flags), and its defaults.
-    plain crom_options_t => options_default(),
+    plain crom_options_t [since 1.0 before wait_free] => options_default(),
     plain crom_schedule_t [since 1.0 before on_alloc] => schedule_with(Duration::from_secs(1)),
     plain activities::crom_stage_t [since 1.0 before raises] => activities::stage_base(),
     plain crom_param_options_t => param_options_base(),
@@ -671,9 +673,9 @@ unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
     let o = unsafe { sized::read(given) }.map_err(|e| argument(&format!("options: {e}")))?;
     let (history, capacity, max_readers, depth, valid_for_ns) =
         (o.history, o.capacity, o.max_readers, o.depth, o.valid_for_ns);
-    let (reliable, transient_local, local, wait_free_readers, fixed, integrity) =
-        (o.reliable, o.transient_local, o.local, o.wait_free_readers, o.fixed, o.integrity);
-    if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 {
+    let (reliable, transient_local, local, wait_free_readers, fixed, integrity, wait_free) =
+        (o.reliable, o.transient_local, o.local, o.wait_free_readers, o.fixed, o.integrity, o.wait_free);
+    if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 || wait_free > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
     Ok(Options {
@@ -688,6 +690,7 @@ unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
         fixed: fixed == 1,
         integrity: integrity == 1,
         valid_for: (valid_for_ns != 0).then(|| Duration::from_nanos(valid_for_ns)),
+        wait_free: wait_free == 1,
     })
 }
 
@@ -760,6 +763,7 @@ pub fn options_default() -> crom_options_t {
         fixed: u8::from(o.fixed),
         integrity: u8::from(o.integrity),
         valid_for_ns: o.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
+        wait_free: u8::from(o.wait_free),
     }
 }
 
@@ -1971,6 +1975,14 @@ pub unsafe extern "C" fn crom_in_invalid_times(input: *const crom_in_t) -> u64 {
 pub unsafe extern "C" fn crom_in_lost(input: *const crom_in_t) -> u64 {
     // SAFETY: a non-null handle was created by this library.
     catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.lost()))).unwrap_or(0)
+}
+
+/// How many of its real-time reads were overtaken by a writer without help at every try
+/// (D-177). 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_busy(input: *const crom_in_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.busy()))).unwrap_or(0)
 }
 
 /// Largest message the topic accepts; 0 for a null handle.
@@ -4830,12 +4842,25 @@ pub unsafe extern "C" fn crom_tf_broadcaster_create(
     component: *mut crom_component_t,
     broadcaster: *mut *mut crom_tf_broadcaster_t,
 ) -> crom_status_t {
+    // SAFETY: forwarded from the caller; null options are the defaults.
+    unsafe { crom_tf_broadcaster_create_with(component, std::ptr::null(), broadcaster) }
+}
+
+/// [`crom_tf_broadcaster_create`] whose outputs take `options` (null: the defaults), so that
+/// `/tf` can be fixed for real-time readers (D-177).
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_broadcaster_create_with(
+    component: *mut crom_component_t,
+    opts: *const crom_options_t,
+    broadcaster: *mut *mut crom_tf_broadcaster_t,
+) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and a writable `broadcaster`.
-        let (mut broadcaster, component) =
-            unsafe { (out(broadcaster, "broadcaster")?, shared(component, "component")) };
+        // SAFETY: the header's contract: a handle made by this library, options of the size
+        // they start with (or null) and a writable `broadcaster`.
+        let (mut broadcaster, component, options) =
+            unsafe { (out(broadcaster, "broadcaster")?, shared(component, "component"), options(opts)) };
         broadcaster.put(std::ptr::null_mut());
-        let inner = component?.locked().tf_broadcaster()?;
+        let inner = component?.locked().tf_broadcaster_with(options?)?;
         broadcaster.put(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner })));
         Ok(())
     })
