@@ -128,6 +128,8 @@ fn split(bytes: &[u8]) -> Option<(u64, &[u8])> {
 struct Inbox {
     bytes: Vec<u8>,
     items: VecDeque<(u64, u64, usize, usize)>,
+    // The largest message taken so far.
+    largest: usize,
 }
 
 impl Inbox {
@@ -138,13 +140,14 @@ impl Inbox {
             return Ok(());
         }
         self.bytes.clear();
-        let (bytes, items) = (&mut self.bytes, &mut self.items);
+        let (bytes, items, largest) = (&mut self.bytes, &mut self.items, &mut self.largest);
         input.take_each(
-            &mut (bytes, items),
-            |(bytes, items), message, info: SampleInfo| {
+            &mut (bytes, items, largest),
+            |(bytes, items, largest), message, info: SampleInfo| {
                 note(info, split(message).map(|(seq, _)| seq));
                 // What is too short to say which request it is, is not one: it is left out.
                 if let Some((seq, body)) = split(message) {
+                    **largest = (**largest).max(body.len());
                     let start = bytes.len();
                     bytes.extend_from_slice(body);
                     items.push_back((info.writer, seq, start, bytes.len()));
@@ -154,6 +157,19 @@ impl Inbox {
             |_, _, _| {},
         )?;
         Ok(())
+    }
+
+    // Room, made between cycles, for what one refill of `input` can bring: so many messages
+    // as large as the largest so far (§8.22: a step does not reserve).
+    fn make_room(&mut self, input: &RawIn) {
+        let most = input.most_per_drain();
+        if self.items.capacity() < most {
+            self.items.reserve(most - self.items.len());
+        }
+        let bytes = most.saturating_mul(self.largest);
+        if self.bytes.capacity() < bytes {
+            self.bytes.reserve(bytes - self.bytes.len());
+        }
     }
 
     fn pop(&mut self) -> Option<(u64, u64, &[u8])> {
@@ -963,13 +979,12 @@ impl<S: Service> Server<S> {
     /// The next request that was not taken yet, oldest first, with the ticket its answer
     /// has to carry. A request that cannot be decoded is an error, and is not seen again.
     pub fn take(&mut self) -> Result<Option<(S::Request, Ticket)>, Error> {
-        let name = self.raw.name().to_string();
-        match self.raw.take()? {
-            Some((bytes, ticket)) => {
-                Ok(Some((S::Request::decode(bytes).map_err(|e| message_error(&name, e))?, ticket)))
-            }
-            None => Ok(None),
-        }
+        // Decoded first, named only if it fails: nothing copied per request.
+        let Some((request, ticket)) = self.raw.take()?.map(|(bytes, ticket)| (S::Request::decode(bytes), ticket))
+        else {
+            return Ok(None);
+        };
+        request.map(|r| Some((r, ticket))).map_err(|e| message_error(self.raw.name(), e))
     }
 
     /// Answers the request `ticket` came with.
@@ -1077,11 +1092,10 @@ impl<S: Service> Client<S> {
 
     /// The next answer that arrived, with the number of the request it answers.
     pub fn take(&mut self) -> Result<Option<(u64, S::Response)>, Error> {
-        let name = self.raw.name().to_string();
-        match self.raw.take()? {
-            Some((seq, bytes)) => Ok(Some((seq, S::Response::decode(bytes).map_err(|e| message_error(&name, e))?))),
-            None => Ok(None),
-        }
+        let Some((seq, response)) = self.raw.take()?.map(|(seq, bytes)| (seq, S::Response::decode(bytes))) else {
+            return Ok(None);
+        };
+        response.map(|r| Some((seq, r))).map_err(|e| message_error(self.raw.name(), e))
     }
 
     /// Asks and waits for the answer, all in one: waits for a server if there is none
@@ -1101,9 +1115,8 @@ impl<S: Service> Client<S> {
     pub fn ask_within(&mut self, request: &S::Request, timeout: Duration) -> Result<S::Response, Error> {
         self.buffer.clear();
         request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
-        let name = self.raw.name().to_string();
-        let bytes = self.raw.ask_within(&self.buffer, timeout)?;
-        S::Response::decode(bytes).map_err(|e| message_error(&name, e))
+        let response = S::Response::decode(self.raw.ask_within(&self.buffer, timeout)?);
+        response.map_err(|e| message_error(self.raw.name(), e))
     }
 
     /// The answer to the last request sent with [`Client::call`], once, when it has
@@ -1115,11 +1128,8 @@ impl<S: Service> Client<S> {
     /// if let Some(response) = add.answer()? { /* ... */ }   // in the ones that follow
     /// ```
     pub fn answer(&mut self) -> Result<Option<S::Response>, Error> {
-        let name = self.raw.name().to_string();
-        match self.raw.answer()? {
-            Some(bytes) => Ok(Some(S::Response::decode(bytes).map_err(|e| message_error(&name, e))?)),
-            None => Ok(None),
-        }
+        let response = self.raw.answer()?.map(S::Response::decode).transpose();
+        response.map_err(|e| message_error(self.raw.name(), e))
     }
 
     /// Sends a request and waits for its answer, for at most `timeout`. `None` if it did
@@ -1128,11 +1138,8 @@ impl<S: Service> Client<S> {
     pub fn call_wait(&mut self, request: &S::Request, timeout: Duration) -> Result<Option<S::Response>, Error> {
         self.buffer.clear();
         request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
-        let name = self.raw.name().to_string();
-        match self.raw.call_wait(&self.buffer, timeout)? {
-            Some(bytes) => S::Response::decode(bytes).map(Some).map_err(|e| message_error(&name, e)),
-            None => Ok(None),
-        }
+        let response = self.raw.call_wait(&self.buffer, timeout)?.map(S::Response::decode).transpose();
+        response.map_err(|e| message_error(self.raw.name(), e))
     }
 }
 
@@ -1222,10 +1229,12 @@ impl BytesServer {
     fn attend(&mut self) {
         self.requests.between_cycles();
         self.answers.follow(&mut self.requests, true);
+        self.inbox.make_room(&self.requests);
     }
 
     fn prepare(&mut self) -> Result<(), Error> {
         self.requests.prepare_realtime();
+        self.inbox.make_room(&self.requests);
         self.answers.prepare_realtime()
     }
 }
@@ -1233,10 +1242,12 @@ impl BytesServer {
 impl BytesClient {
     fn attend(&mut self) {
         self.replies.between_cycles();
+        self.inbox.make_room(&self.replies);
     }
 
     fn prepare(&mut self) -> Result<(), Error> {
         self.replies.prepare_realtime();
+        self.inbox.make_room(&self.replies);
         self.requests.prepare_realtime()
     }
 }

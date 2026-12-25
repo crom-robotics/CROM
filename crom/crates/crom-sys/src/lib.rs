@@ -2282,8 +2282,9 @@ pub struct crom_cycle_t {
 // The inputs of a cycle, as the caller gave them.
 struct Inputs<'a>(&'a [*mut crom_in_t]);
 
-// What a cycle takes a picture of: the inputs given, and the transforms of its component.
-struct CyclePorts<'a>(Inputs<'a>, TfList);
+// What a cycle takes a picture of: the inputs given, and the transforms of its component
+// (borrowed: a cycle copies nothing to begin).
+struct CyclePorts<'a>(Inputs<'a>, &'a TfList);
 
 impl Ports for CyclePorts<'_> {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
@@ -2566,7 +2567,7 @@ unsafe impl Send for BridgePorts {}
 
 impl Ports for BridgePorts {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-        CyclePorts(Inputs(&self.inputs), self.tfs.clone()).each(f);
+        CyclePorts(Inputs(&self.inputs), &self.tfs).each(f);
     }
 }
 
@@ -2750,8 +2751,9 @@ pub unsafe extern "C" fn crom_cycle_begin(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, cycle.tfs.clone());
-        tick.put(&tick_of(cycle.inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
+        let crom_cycle_t { inner, tfs } = cycle;
+        let mut ports = CyclePorts(given, tfs);
+        tick.put(&tick_of(inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
 }
@@ -2783,8 +2785,9 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, cycle.tfs.clone());
-        tick.put(&tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?))
+        let crom_cycle_t { inner, tfs } = cycle;
+        let mut ports = CyclePorts(given, tfs);
+        tick.put(&tick_of(inner.begin_within(&whole.inner, &mut ports)?))
             .map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
@@ -2814,8 +2817,10 @@ pub unsafe extern "C" fn crom_cycle_end(
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: handles made by this library and `count` inputs in `inputs_list`.
-        let (mut ports, cycle) = unsafe { (inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
-        cycle.inner.end(&mut ports);
+        let (given, cycle) = unsafe { (inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
+        // The transforms too: the view its step had closes (8.25, case 16).
+        let crom_cycle_t { inner, tfs } = cycle;
+        inner.end(&mut CyclePorts(given, tfs));
         Ok(())
     })
 }

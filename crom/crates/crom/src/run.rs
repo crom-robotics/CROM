@@ -1349,6 +1349,8 @@ pub struct Cycle {
     stale_warned: Option<Instant>,
     // Whether the ports did their bookkeeping in this wait.
     idled: bool,
+    // The schedule started afresh: it starts again once the ports did their bookkeeping.
+    restarted: bool,
     warned: (Option<Instant>, u64, Duration),
     // The longest wait for a guarded state of the last step, and of the worst late cycle
     // since the last warning (D-98).
@@ -1578,6 +1580,7 @@ impl Cycle {
             stale_run: 0,
             stale_warned: None,
             idled: false,
+            restarted: false,
             warned: (None, 0, Duration::ZERO),
             step_wait: None,
             warned_wait: None,
@@ -2082,6 +2085,8 @@ impl Cycle {
                     self.state = now;
                     // Starting to work: the schedule starts now, with nothing owed.
                     self.scheduled = if self.driven { self.scheduled } else { self.fresh_start() };
+                    self.restarted = !self.driven;
+                    self.idled = false;
                     self.publish(CYCLE_RUNNING);
                 }
                 // Its reaction is made by the cycle that drives the life cycle (D-174).
@@ -2130,6 +2135,9 @@ impl Cycle {
                 }
                 self.scheduled = self.fresh_start();
                 self.logical = None;
+                // The ports are attended in every wait while inactive: what piles up (a
+                // backlog of transforms, writers that came) is not left for the first step.
+                self.idled = false;
                 continue;
             }
             // A stage with a rate of its own only runs in the cycles of its sequence
@@ -2189,6 +2197,11 @@ impl Cycle {
             }
             if self.between_cycles(ports) {
                 continue;
+            }
+            // Started afresh (activated): from now, the ports attended, so that what they did
+            // does not make the first cycle late.
+            if std::mem::take(&mut self.restarted) {
+                self.scheduled = self.fresh_start();
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             // Run on the data of an input (D-49 (2)): as soon as it has some; with none in a
@@ -2432,8 +2445,13 @@ impl Cycle {
                 status.set_cause("");
             }
         }
-        // Starting to work: the schedule starts now, with nothing owed.
-        self.scheduled = self.fresh_start();
+        // Starting to work: the schedule starts now, with nothing owed. A stage keeps the
+        // instant of its sequence: what the transition took is late in this cycle.
+        if !self.driven {
+            self.scheduled = self.fresh_start();
+            self.restarted = true;
+        }
+        self.idled = false;
         self.pace = None;
     }
 

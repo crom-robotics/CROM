@@ -21,8 +21,8 @@ use crom::contract::{Arrival, Direction, ExecutionContract, Own, Policy, Source}
 use crom::{Component as CromComponent, Domain, Options, Schedule};
 use crom_cli::check::collect::collect;
 use crom_cli::check::{
-    check, check_live, check_system, duration, parse_args, read, report, Component, Cycle, Finding, Level, Port,
-    Request, Setup,
+    check, check_live, check_system, duration, parse_args, read, report, AroundLive, Component, Cycle, Finding, Level,
+    Port, Request, Setup,
 };
 use crom_cli::deploy::system::{Chain, Describe, System};
 use crom_idl::MemorySource;
@@ -1302,7 +1302,9 @@ fn a_running_domain_is_checked_as_it_is() {
     let mut tool = make(&format!("crom_cli_{}", std::process::id()));
     let _t = tool.connect_in_dyn("/whatever", "t/msg/Text", Options::default()).unwrap();
     let view = crom_cli::View::take(&domain).unwrap();
-    let (text, errors) = check_live(None, &view);
+    // A system file that declares neither.
+    let bare = System::parse(BASE).unwrap();
+    let (text, errors) = check_live(AroundLive::File(&bare), &view);
     assert_eq!(errors, 2, "{text}");
     assert!(text.starts_with("crom check --live: 3 components running (0 of them ROS 2 nodes)"), "{text}");
     assert!(text.contains("! /cmd_vel has 2 writers (/controller, /teleop)"), "{text}");
@@ -1310,8 +1312,56 @@ fn a_running_domain_is_checked_as_it_is() {
     assert!(!text.contains("/whatever"), "{text}");
     // What the system file says around it counts.
     let system = System::parse(&format!("{BASE}external: [/scna]\nmulti: [/cmd_vel]\n")).unwrap();
-    let (text, errors) = check_live(Some(&system), &view);
+    let (text, errors) = check_live(AroundLive::File(&system), &view);
     assert_eq!(errors, 0, "{text}");
+}
+
+// Without a system file, a running system is checked without what external: and multi: would
+// say: the report says so, and what depends on them is a warning, not an error. The seal of
+// the domain, where there is one, says them.
+// Verifies CK-79, CK-80.
+#[test]
+fn a_running_domain_without_its_system_file_is_checked_saying_so() {
+    let dir = Dir::new("live-undeclared");
+    let domain = Domain::with_dir(9, dir.0.join("shm")).unwrap();
+    let make =
+        |name: &str| CromComponent::builder(name).domain(domain.clone()).interfaces(interfaces()).build().unwrap();
+    let (mut a, mut b) = (make("diagnoser"), make("maps"));
+    let _a = a.connect_out_dyn("/diagnostics_of_nav", "t/msg/Text", Options::default()).unwrap();
+    let _b = b.connect_out_dyn("/diagnostics_of_nav", "t/msg/Text", Options::default()).unwrap();
+    let _b_in = b.connect_in_dyn("/incoming_map", "t/msg/Text", Options::default()).unwrap();
+    let view = crom_cli::View::take(&domain).unwrap();
+    let (text, errors) = check_live(AroundLive::Nothing, &view);
+    assert_eq!(errors, 0, "{text}");
+    assert!(
+        text.contains("no system file here nor seal of the domain: what is external and multi is not known"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "/diagnostics_of_nav has 2 writers (/diagnoser, /maps): no system file says whether that is meant"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "/maps reads /incoming_map (t/msg/Text): nobody writes it; no system file says whether it is external"
+        ),
+        "{text}"
+    );
+    // The seal says what the system file said.
+    let seal = crom::sealed::Sealed {
+        external: vec!["/incoming_map".into()],
+        multi: vec!["/diagnostics_of_nav".into()],
+        ..Default::default()
+    };
+    let (text, errors) = check_live(AroundLive::Seal(&seal), &view);
+    assert_eq!(errors, 0, "{text}");
+    assert!(text.contains("from the seal of the domain") && !text.contains("nobody writes"), "{text}");
+    assert!(!text.contains("has 2 writers"), "{text}");
+    // A seal that does not say them: errors, as a system file that does not.
+    let (text, errors) = check_live(AroundLive::Seal(&crom::sealed::Sealed::default()), &view);
+    assert_eq!(errors, 2, "{text}");
 }
 
 // Verifies CK-19.

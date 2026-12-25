@@ -986,7 +986,8 @@ warning, never hidden; what it might write makes a missing writer a warning that
 program, or by hand). What runs to describe itself is kept off the network: ROS 2
 discovery off, no Zenoh router. `crom check a.yaml b.yaml` checks descriptions alone;
 `crom check --live` checks the running domain as it is (without ages, which are only in
-descriptions). `crom deploy` runs `crom check` first: what it finds is said, and stops the
+descriptions), with what its system file (`--file F`) or the seal of the domain says around it;
+with neither, it says so and what they would decide is a warning. `crom deploy` runs `crom check` first: what it finds is said, and stops the
 deploy only in a system that declares rigor (`closed: true`, `chains:`). Simple by default,
 strict when declared.
 
