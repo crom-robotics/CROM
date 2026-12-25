@@ -150,10 +150,10 @@ print('got', ' '.join(map(str, got)), flush=True)
 // Found by `two_machines` (a topic with history loses a message over a clean link): the
 // gateway's forwarder starts from what its writer's slot holds when it connects
 // (`cromd/src/gateway.rs`, `Forwarder::run` connects with `SlotReader::connect(..., false)`,
-// whose `taken` is the slot's last number, `cromd/src/services.rs`), and it connects only once
-// the slot holds a message: the first message of a writer that comes while a subscriber
-// outside listens, and the first one after an elastic output grows (a new slot), are never
-// sent. In a network namespace of its own: its router, its cromd, a ROS 2 subscriber.
+// whose `taken` is the slot's last number, `cromd/src/services.rs`), and, as seen here, it
+// connects only once the slot holds its first message: the first message of a writer that
+// comes while a subscriber outside listens (even seconds later), and the first one after an
+// elastic output grows (a new slot), are never sent. In a network namespace of its own: its router, its cromd, a ROS 2 subscriber.
 #[ignore = "pending: cromd/src/gateway.rs Forwarder::run skips what the slot holds when it connects"]
 #[test]
 fn the_gateway_sends_the_first_message_of_a_writer_and_the_first_after_it_grows() {

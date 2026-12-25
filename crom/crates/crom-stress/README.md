@@ -370,13 +370,16 @@ given up, and when answers were told lost).
   cut or a change of profile or elsewhere (the gateway publishes as ROS 2 does: Zenoh drops
   what waits on a stalled link for more than 1 ms, 50 ms for a fragmented message), what
   latest-only topics skip, requests given up, late or told lost, the slowest channel to come
-  back after each cut. **Fails until fixed** (quick test ignored, deterministic tests in
-  `tests/found.rs`): results of goals that end in another order than they were asked for never
-  reach their client, on one machine as well (`crom/src/service.rs`, `BytesClient::take` drops
-  an answer older than the last one taken); and the gateway never sends the first message of a
-  writer that comes while a subscriber outside listens, nor the first one after an elastic
-  output grows (`cromd/src/gateway.rs`, `Forwarder::run` connects to a slot once it holds a
-  message, and starts after what it holds).
+  back after each cut. Measured on a laptop (2026-12-25): fresh communication back 0.4 to
+  7.5 s after cuts of 0.5 to 3 s (quick, 8 seeds; 14 of 16 cuts under 3.3 s), at worst 8.2 s
+  after a cut of 2.8 s (full, 20 cuts of 1.2 to 12.6 s), 4.0 s after the cut of 70 s.
+  **Fails until fixed** (quick test ignored, deterministic tests in `tests/found.rs`): results
+  of goals that end in another order than they were asked for never reach their client, on
+  one machine as well (`crom/src/service.rs`, `BytesClient::take` drops an answer older than
+  the last one taken); and the gateway never sends the first message of a writer that comes
+  while a subscriber outside listens, nor the first one after an elastic output grows
+  (`cromd/src/gateway.rs`, `Forwarder::run` starts after what the slot holds when it connects,
+  and it connects only once that first message is there).
 - **`ros2_bridge_load`**: CROM on a (cromd and router), ROS 2 on b (`rclpy` nodes with
   `rmw_zenoh`, `ros2/nodes.py`, written next to the logs): two relays republish what CROM
   writes (200 Hz small, 32 to 64 KiB at 5 Hz) back to CROM byte for byte, so every message
