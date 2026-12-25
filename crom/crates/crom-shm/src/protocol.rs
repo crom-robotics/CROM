@@ -23,9 +23,9 @@
 //! **Reader ([`pin`])**: load `latest`, store its index in `hazard`, load
 //! `latest` again; if unchanged the buffer is pinned, otherwise retry.
 //!
-//! **Writer**: (1) load the registry generation and map new reader segments,
-//! (2) [`pick_free`] a buffer that is neither `latest` nor in any hazard,
-//! (3) fill it, (4) [`publish`] it by storing `latest`.
+//! **Writer**: (1) take the table of readers the discoverer of its process published last
+//! (D-170), (2) [`pick_free`] a buffer that is neither `latest` nor in any hazard of the
+//! table, (3) fill it, (4) [`publish`] it by storing `latest`.
 //!
 //! # Why a pinned buffer is never rewritten
 //!
@@ -41,10 +41,16 @@
 //! runs after `store_{k-1} >= store_j > t_v > t_h`, so it observes the hazard
 //! unless the reader cleared it (and then the pin is gone). Contradiction.
 //!
-//! The scan only covers reader segments the writer has mapped. A reader
-//! registers (entry active, generation bumped) *before* its first hazard
-//! store, hence before `t_h < store_j`. Publication `k` loads the generation
-//! after `store_{k-1} >= store_j`, sees the bump and maps the segment first.
+//! The scan only covers the readers of the table the publication takes. A
+//! reader pins only once its writer *took* it (its ack, in the registry, holds
+//! its id): the discoverer of the writer's process maps its segment, publishes
+//! a table with it (the table is made current), and only then stores the ack.
+//! A publication takes the current table when it begins. The reader loads its
+//! ack before `t_h < store_j`; publication `k` begins after `store_{k-1} >=
+//! store_j`, so after the ack, hence after that table was made current: it
+//! takes that table or a later one, and every later table holds the reader
+//! while it is registered. (Before D-170 the writer mapped new readers itself,
+//! inside the publication: system calls on the publishing path.)
 //!
 //! # Progress
 //!
@@ -242,10 +248,21 @@ where
     None
 }
 
-/// `ann` of a reader that is not pinning, and `help_token` of a reader not helped yet (the
-/// writer sets it when it maps a new reader at that registry entry: the tokens of the one
-/// before mean nothing for it).
+/// `ann` of a reader that is not pinning, and `help_token` of a reader not helped yet.
 pub const NO_TOKEN: u64 = 0;
+
+// The low bits of a token count the pins of its reader; the high ones are its id.
+const TOKEN_COUNT: u64 = (1 << 24) - 1;
+
+/// The token of the next helped pin of the reader `id` (never 0) after `last`: never
+/// [`NO_TOKEN`], and never one of another reader of the slot (its id is in it), so a help
+/// left for whoever had its registry entry before never matches it (D-170). Ids fit in 40
+/// bits.
+#[must_use]
+pub const fn next_token(last: u64, id: u64) -> u64 {
+    let count = (last & TOKEN_COUNT) % TOKEN_COUNT + 1;
+    (id << 24) | count
+}
 
 /// Pins the latest buffer in a slot with help (see the module docs): bounded, whatever the
 /// writer does. `token` is new for each pin and never [`NO_TOKEN`]. As [`pin_counted`]:

@@ -409,6 +409,95 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Readers that join and leave its outputs and writers of its input replaced while it runs
+// cost a real-time thread no system call, in its steps nor between its cycles: the
+// discoverer of the process prepares them, the ports only swap (D-170, MEM-02).
+// Verifies SR-30.
+#[test]
+fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-churn", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
+    let mut c = component(&dir, "node");
+    let fixed = Options { fixed: true, ..Options::default() };
+    let mut out = c.connect_out_with::<Reading>("/mine", fixed).unwrap();
+    let mut input = c.connect_in::<Reading>("/theirs").unwrap();
+    // Others: readers of its output and writers of its input, made and dropped all along.
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let churn = {
+        let (dir, stop, fixed) = (dir.clone(), stop.clone(), fixed);
+        std::thread::spawn(move || {
+            let mut other = component(&dir, "other");
+            let mut writer = other.connect_out_with::<Reading>("/theirs", fixed).unwrap();
+            let mut changes = 0u32;
+            while !stop.load(SeqCst) {
+                let reader = other.connect_in::<Reading>("/mine").unwrap();
+                writer.set(&Reading { count: 1, value: 0.0 }).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+                drop(reader);
+                // A new writer in the place of the old one.
+                let next = other.connect_out_with::<Reading>("/theirs", fixed).unwrap();
+                drop(std::mem::replace(&mut writer, next));
+                writer.set(&Reading { count: 2, value: 0.0 }).unwrap();
+                changes += 1;
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            changes
+        })
+    };
+    let schedule =
+        Schedule::every(Duration::from_micros(500)).realtime(crom::Realtime::IfPermitted).handle_signals(false);
+    until_watched(&dir);
+    let (steps, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        // How many times the step read another writer than before.
+        let (mut last, mut switches) = (None, 0u32);
+        let mut one = |n: u64| {
+            let mut ports = (&mut input, &mut out);
+            match cycle.begin(&mut ports).unwrap() {
+                Begin::Step(_) => {
+                    let _ = ports.0.get().unwrap();
+                    let writer = ports.0.info().map(|i| i.writer);
+                    if writer.is_some() && writer != last {
+                        switches += 1;
+                        last = writer;
+                    }
+                    ports.1.set(&Reading { count: n, value: 0.25 }).unwrap();
+                    cycle.end(&mut ports);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        // The first cycles enter real time (if allowed) and make the transitions.
+        one(1);
+        one(2);
+        gate.on();
+        for n in 3..=1000 {
+            one(n);
+        }
+        gate.off();
+        drop(one);
+        let report = cycle.report();
+        drop(cycle);
+        (report.steps, report.deadline_misses, switches)
+    });
+    stop.store(true, SeqCst);
+    let changes = churn.join().unwrap();
+    assert_eq!(steps.0, 1000);
+    assert!(steps.2 >= 5, "the step read only {} writers: the replaced ones were not taken", steps.2);
+    assert!(changes >= 20, "only {changes} changes of readers and writers");
+    let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
+    assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        Vec::<String>::new(),
+        "a real-time cycle made system calls while others came and went"
+    );
+    drop((out, input, c, watcher));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Without the daemon, the writers are looked at between cycles, when there is time; a step
 // asks without a system call.
 // Verifies SR-30.

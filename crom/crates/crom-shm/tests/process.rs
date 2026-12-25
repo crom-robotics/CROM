@@ -375,6 +375,8 @@ fn killed_reader_keeps_its_pin_until_reclaimed() {
     assert_eq!(reclaim_dead_readers(dir.path(), SLOT).unwrap(), 1);
     assert_eq!(reclaim_dead_readers(dir.path(), SLOT).unwrap(), 0, "idempotent");
     assert_eq!(dir.files().len(), 2, "hazard file removed: {:?}", dir.files());
+    // Out of the writer's table within one change of its discoverer (D-170).
+    until(|| writer.scanned_readers() == 0);
     for i in 3..100u64 {
         assert_eq!(writer.set(&i.to_le_bytes(), 0).unwrap(), i);
     }
@@ -628,6 +630,15 @@ fn closing_the_writer_wakes_a_reader_blocked_in_another_process() {
     assert_eq!(kid.wait().code(), Some(0));
 }
 
+// Waits for what the discoverer brings about soon.
+fn until(what: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !what() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never happened");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // Verifies SR-16.
 #[test]
 fn killed_writer_leaves_blocked_readers_to_their_timeout() {
@@ -674,6 +685,7 @@ fn reader_killed_while_blocked_costs_wake_ups_only_until_reclaimed() {
     // Reclaiming it ends the cost for good.
     assert_eq!(reclaim_dead_readers(dir.path(), SLOT).unwrap(), 1);
     assert_eq!(blocked_readers(&dir), 0);
+    until(|| writer.scanned_readers() == 0);
     for seq in 51..=150u64 {
         writer.set(&seq.to_le_bytes(), 0).unwrap();
     }

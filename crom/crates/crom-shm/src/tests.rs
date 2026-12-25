@@ -77,6 +77,15 @@ macro_rules! off {
 }
 
 /// Overwrites bytes of a file, as a faulty or hostile process would.
+// Waits for `what`, which the discoverer brings about soon.
+fn until(what: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !what() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "never happened");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 fn patch(path: &Path, offset: usize, bytes: &[u8]) {
     let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
     file.seek(SeekFrom::Start(offset as u64)).unwrap();
@@ -188,8 +197,9 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(std::mem::size_of::<BufHeader>(), 48);
     assert_eq!(off!(BufHeader, check), 32);
     assert_eq!(off!(BufHeader, meta), 40);
-    assert_eq!(std::mem::size_of::<RegHeader>(), 40);
+    assert_eq!(std::mem::size_of::<RegHeader>(), 48);
     assert_eq!(off!(RegHeader, generation), 24);
+    assert_eq!(off!(RegHeader, acked), 40);
     assert_eq!(off!(HazHeader, waiting), 12);
     assert_eq!(off!(HazHeader, hazard), 24);
     assert_eq!(off!(HazHeader, read_seq), 32);
@@ -197,11 +207,13 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, ann), 48);
     assert_eq!(off!(HazHeader, retries), 56);
     assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
-    assert_eq!(VERSION, 8);
+    assert_eq!(VERSION, 9);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
-    assert_eq!(registry_size(10), 224);
+    // An entry and its ack (D-170) per reader.
+    assert_eq!(registry_size(10), 304);
+    assert_eq!(crate::layout::ack_offset(10, 3), 64 + 160 + 24);
 }
 
 // Verifies SR-5.
@@ -280,13 +292,14 @@ fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
     let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1).with_help()).unwrap();
     let first = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     writer.set(b"a", 1).unwrap();
-    // As if the writer had helped the first reader's first pin.
-    writer.help_token(0).store(1, SeqCst);
+    // As if the writer had helped the first reader's first pin, and kept the help.
+    let stale = crate::protocol::next_token(0, 1);
+    writer.help_token(0).store(stale, SeqCst);
     drop(first);
     let mut second = Reader::connect(dir.path(), "/s", &HASH).unwrap();
-    // The next publication finds a new reader in place 0: its help starts empty.
+    // Its tokens carry its id (D-170): the help left in place 0 never matches them.
+    assert_ne!(crate::protocol::next_token(0, 2), stale);
     writer.set(b"b", 2).unwrap();
-    assert_eq!(writer.help_token(0).load(SeqCst), crate::protocol::NO_TOKEN);
     assert_eq!(second.get().unwrap().bytes(), b"b");
 }
 
@@ -761,73 +774,119 @@ fn corrupt_registry_is_rejected() {
     assert!(matches!(attempt(&|p| std::fs::remove_file(p).unwrap()), Error::NotFound));
 }
 
+// A reader whose hazard segment its writer cannot map is never taken (D-170): it pins
+// nothing, and the writer goes on publishing, never blind.
 // Verifies SR-10.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
-fn missing_or_bad_hazard_segment_stops_the_writer() {
+fn a_reader_whose_hazard_segment_is_missing_or_bad_is_never_taken() {
     for case in ["missing", "magic", "version", "short", "id", "unreadable"] {
         let dir = TestDir::new("haz");
-        let mut writer = slot(&dir, 1);
+        let mut writer = slot(&dir, 2);
         writer.set(b"before", 0).unwrap();
-        let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
-        let haz = Paths::new(dir.path(), "/s").unwrap().hazard(writer.nonce(), 1);
+        // A reader registered by hand, with its segment as the case says.
+        let paths = Paths::new(dir.path(), "/s").unwrap();
+        let registry = Registry::open(&paths.registry(writer.nonce()), writer.nonce()).unwrap();
+        let (index, claiming) = registry.claim(std::process::id()).unwrap();
+        let id = entry_id(claiming);
+        let haz = paths.hazard(writer.nonce(), id);
+        let mut header = [0u8; HAZ_SIZE];
+        header[..8].copy_from_slice(&u64::from_le_bytes(*b"CROMHAZD").to_le_bytes());
+        header[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        header[16..24].copy_from_slice(&id.to_le_bytes());
         match case {
-            "missing" => std::fs::remove_file(&haz).unwrap(),
-            "magic" => patch(&haz, 0, b"BADMAGIC"),
-            "version" => patch(&haz, off!(HazHeader, version), &99u32.to_le_bytes()),
-            "short" => std::fs::OpenOptions::new().write(true).open(&haz).unwrap().set_len(8).unwrap(),
-            "unreadable" => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&haz, std::fs::Permissions::from_mode(0o000)).unwrap();
-                if std::fs::File::open(&haz).is_ok() {
-                    // As root every file opens: nothing to show.
-                    continue;
-                }
-            }
-            _ => patch(&haz, off!(HazHeader, id), &9u64.to_le_bytes()),
+            "missing" => {}
+            "magic" => header[..8].copy_from_slice(b"BADMAGIC"),
+            "version" => header[8..12].copy_from_slice(&99u32.to_le_bytes()),
+            "short" => std::fs::write(&haz, &header[..8]).unwrap(),
+            "id" => header[16..24].copy_from_slice(&9u64.to_le_bytes()),
+            _ => {}
         }
-        // The writer cannot know what that reader pins: it must not publish.
-        let refused = |e: &Result<(), Error>| matches!(e, Err(Error::Corrupt(_)) | Err(Error::Io(_)));
-        assert!(refused(&writer.set(b"after", 0).map(|_| ())), "{case}");
-        assert!(refused(&writer.loan(1).map(|_| ())), "{case}: error is sticky");
-        assert_eq!(writer.seq(), 1);
-        assert_eq!(reader.get().unwrap().bytes(), b"before");
-        // Once the faulty reader leaves, the writer recovers.
-        drop(reader);
-        assert_eq!(writer.set(b"after", 0).unwrap(), 2, "{case}");
-        assert_eq!(writer.mapped_readers(), 0);
-        assert_eq!(dir.files().len(), 2);
+        if !matches!(case, "missing" | "short") {
+            std::fs::write(&haz, header).unwrap();
+        }
+        if case == "unreadable" {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&haz, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&haz).is_ok() {
+                // As root every file opens: nothing to show.
+                continue;
+            }
+        }
+        let word = entry_word(id, entry_pid(claiming), ENTRY_ACTIVE);
+        registry.entry(index).word.store(word, SeqCst);
+        registry.bump();
+        // A good reader after it is taken: the discoverer looked at both.
+        let mut good = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+        assert!(good.taken(), "{case}");
+        assert_ne!(registry.ack(index).load(SeqCst), id, "{case}: never taken");
+        assert_eq!(writer.set(b"after", 0).unwrap(), 2, "{case}: the writer goes on");
+        assert_eq!(good.get().unwrap().bytes(), b"after");
+        assert_eq!(writer.scanned_readers(), 1, "{case}");
+        // Once the faulty reader leaves, nothing is left of it.
+        assert!(registry.free(index, word));
+        let _ = std::fs::remove_file(&haz);
+        drop(good);
     }
 }
 
 // ---------- registration ----------
 
+// A writer that closes writes nothing more: its last message is read by a reader it may not
+// have taken yet (D-170).
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
-fn writer_maps_readers_only_when_the_generation_changes() {
+fn the_last_message_of_a_writer_that_closed_is_read_taken_or_not() {
+    let dir = TestDir::new("closedlast");
+    let mut writer = slot(&dir, 2);
+    writer.set(b"last", 0).unwrap();
+    let mut reader = Reader::register(dir.path(), "/s", &HASH).unwrap();
+    drop(writer);
+    assert!(reader.taken());
+    assert_eq!(reader.get().unwrap().bytes(), b"last");
+}
+
+// The discoverer maps the readers that come (D-170), and the writer's publications only scan
+// the table it published: a reader pins only once it is in it.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn the_discoverer_maps_readers_that_come_and_drops_those_that_leave() {
     let dir = TestDir::new("gen");
     let mut writer = slot(&dir, 3);
     writer.set(b"1", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 0);
+    assert_eq!(writer.scanned_readers(), 0);
     let r1 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     let r2 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
-    // Not mapped until the next publication, which is early enough (see protocol).
-    assert_eq!(writer.mapped_readers(), 0);
-    writer.set(b"2", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 2);
+    // Taken before any publication: connect waited for it.
+    assert!(r1.taken() && r2.taken());
+    assert_eq!(writer.scanned_readers(), 2);
     drop(r1);
-    writer.set(b"3", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 1);
-    // The freed entry is reused by a reader with a new id: it must be remapped.
+    until(|| writer.scanned_readers() == 1);
+    // The freed entry is reused by a reader with a new id: it is mapped again.
     let mut r3 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(writer.scanned_readers(), 2);
     writer.set(b"4", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 2);
     let held = r3.get().unwrap();
     for i in 0..50u8 {
         writer.set(&[i], 0).unwrap();
     }
     assert_eq!(held.bytes(), b"4", "the new occupant of the entry is honoured");
     drop(r2);
+}
+
+// Until its writer takes it, a reader reads nothing and is not woken by publications; then
+// it reads the latest value at once, even of a writer that publishes no more.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_reader_reads_once_its_writer_took_it_even_a_writer_that_is_quiet() {
+    let dir = TestDir::new("taken");
+    let mut writer = slot(&dir, 2);
+    writer.set(b"once", 0).unwrap();
+    let mut reader = Reader::register(dir.path(), "/s", &HASH).unwrap();
+    // Taken by the discoverer of this process, without another publication.
+    assert!(reader.wait_taken(std::time::Duration::from_secs(5)));
+    assert!(reader.updated());
+    assert_eq!(reader.get().unwrap().bytes(), b"once");
 }
 
 #[test]
@@ -938,8 +997,9 @@ fn dead_reader_is_reclaimed_in_every_state() {
     live.release();
     assert!(matches!(writer.set(b"three", 0), Err(Error::NoFreeBuffer)), "the dead pin still blocks");
     assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 1);
+    // Dropped from the writer's table by the discoverer, within one change (D-170).
+    until(|| writer.scanned_readers() == 1);
     assert_eq!(writer.set(b"three", 0).unwrap(), 3);
-    assert_eq!(writer.mapped_readers(), 1);
     assert_eq!(dir.files().len(), 3, "its hazard file is gone: {:?}", dir.files());
     assert_eq!(live.get().unwrap().bytes(), b"three");
     // The entry is usable again.
@@ -1050,7 +1110,7 @@ fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
     drop(old);
     assert_ne!(registry.entry(0).word.load(SeqCst), ENTRY_FREE, "successor keeps its entry");
     writer.set(b"v", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 1);
+    assert_eq!(writer.scanned_readers(), 1);
     let held = successor.get().unwrap();
     for i in 0..10u8 {
         writer.set(&[i], 0).unwrap();
@@ -1259,7 +1319,7 @@ fn failed_hazard_creation_gives_the_registry_entry_back() {
     assert!(squatted.exists(), "a file it did not create is not its to remove");
     // The only entry is free again: the next reader (id 2) fits and works.
     writer.set(b"ok", 0).unwrap();
-    assert_eq!(writer.mapped_readers(), 0);
+    assert_eq!(writer.scanned_readers(), 0);
     let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     assert_eq!(reader.get().unwrap().bytes(), b"ok");
     drop(reader);
@@ -1710,8 +1770,8 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_10 = [
-        ("slot", 8),
+    let at_format_11 = [
+        ("slot", 9),
         ("history", 3),
         ("status", 8),
         ("control", 2),
@@ -1726,7 +1786,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (10, at_format_10),
+        (11, at_format_11),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

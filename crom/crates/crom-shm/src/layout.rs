@@ -38,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 8;
+pub(crate) const VERSION: u32 = 9;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -48,6 +48,8 @@ pub(crate) const BUF_HEADER_SIZE: usize = 64;
 pub(crate) const REG_HEADER_SIZE: usize = 64;
 /// Bytes of a registry entry.
 pub(crate) const REG_ENTRY_SIZE: usize = 16;
+/// Per entry, after the entries: the id of the reader its writer has in its table (D-170).
+pub(crate) const REG_ACK_SIZE: usize = 8;
 /// Bytes of the help of one reader: its token and the `latest` word given for it.
 pub(crate) const HELP_ENTRY_SIZE: usize = 16;
 /// Bytes of a hazard segment.
@@ -117,6 +119,8 @@ pub(crate) struct RegHeader {
     pub generation: AtomicU64,
     /// Source of unique reader ids.
     pub next_id: AtomicU64,
+    /// Rung when the writer took new readers into its table (D-170): who waits for its turn sleeps on it.
+    pub acked: AtomicU32,
 }
 
 /// One reader entry of the registry.
@@ -242,7 +246,12 @@ impl Geometry {
 
 /// Bytes of a registry with `max_readers` entries.
 pub(crate) fn registry_size(max_readers: u32) -> usize {
-    REG_HEADER_SIZE + max_readers as usize * REG_ENTRY_SIZE
+    REG_HEADER_SIZE + max_readers as usize * (REG_ENTRY_SIZE + REG_ACK_SIZE)
+}
+
+/// Offset in the registry of the ack word of entry `index` (D-170).
+pub(crate) fn ack_offset(max_readers: u32, index: u32) -> usize {
+    REG_HEADER_SIZE + max_readers as usize * REG_ENTRY_SIZE + index as usize * REG_ACK_SIZE
 }
 
 /// Registry entry is free.
