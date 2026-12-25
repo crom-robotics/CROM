@@ -857,16 +857,23 @@ apart from whatever the program prints; a directory ending in `/`, one file per 
 (`<pid>.yaml`), for a command that starts several.
 
 ```
-$ CROM_DESCRIBE=1 ros2 run crom_examples relay
+$ CROM_DESCRIBE=1 ros2 run crom_examples relay_cpp
 # What this program declares (crom --crom-describe).
 crom__describe:
   version: 2
   crom: 0.0.1
+  program: "relay_cpp"
 /relay:
   crom:
-    cycle:
-      period: 500ms
-      deadline: 500ms
+    cycles:
+      relay:
+        period: 500ms
+        deadline: 500ms
+        realtime: try
+        priority: 53
+        cpus: [1]
+        budget: 5ms
+        owns: ["input /chatter", "output /relay"]
     inputs:
       /chatter:
         type: example_interfaces/msg/String
@@ -876,9 +883,15 @@ crom__describe:
       /relay:
         type: example_interfaces/msg/String
         hash: RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b
+        bytes: 1664
+        bytes_realtime: 7168
+    memory:
+      bytes: 1664
 ```
 
-(`program:` under `crom__describe` names the executable, `python3.12` for Python.)
+(`program:` under `crom__describe` names the executable, `python3.12` for Python. The step
+of a component that declares its schedule is an activity with the component's name, here
+`relay`, D-174.)
 
 Each cycle is said as its execution contract (D-167): its period, or what wakes it
 (`sources`) and the least gap between two steps (`min_gap`, from `at_most`), its deadline,

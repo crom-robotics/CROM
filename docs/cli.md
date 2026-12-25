@@ -665,6 +665,28 @@ turns it on for the processes that start from then on (`--size`, `--dir`); `off`
 off (not for a system sealed with it). `--json` gives the events and the incidents to
 programs. On a robot it is declared in the system file ([deploy](deploy.md#a-black-box-blackbox)).
 
+## `crom node list`, `crom topic list`, `crom topic info`
+
+The graph as `ros2 node list`, `ros2 topic list` and `ros2 topic info` show it, with the
+components of CROM and the nodes of ROS 2 together. `crom topic list -t` adds the type of
+each topic; `crom topic info <topic>` gives its type, its publishers and its subscribers.
+All three take `--json`.
+
+## `crom doctor` and `crom deploy`
+
+`crom doctor [--target M] [--file F] [--json]` says whether a machine can take the system of
+the file (ssh, platform, systemd services, room, clock synchronization, `/dev/shm`, real-time
+limits, processors) and what to change; see
+[deploy](deploy.md#is-the-robot-ready-crom-doctor). `crom deploy` installs a system on its
+machines, as a transaction on each one: see [deploy](deploy.md).
+
+## `crom manager`
+
+`crom manager start [--port N] [--host H] [--system F]` starts Crom Manager, the console of
+CROM in a browser, and says the address to open; `crom manager stop` and
+`crom manager status [--json]` stop it and say whether it runs. It is off until started, and
+listens on 127.0.0.1 by default: see [Crom Manager](manager.md).
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.
