@@ -1774,9 +1774,9 @@ fn turns_hand_the_steps_of_two_activities_and_the_life_cycle_to_whoever_takes_th
     });
     let (mut steps, mut transitions, mut asked_stop) = ([0u32; 3], Vec::new(), false);
     let span = c("work");
+    let until = std::time::Instant::now() + TURNS_WITHIN;
     loop {
-        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
-        assert_eq!(unsafe { crom_turns_next(turns, 2_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        let (id, tick) = next_turn(turns, until);
         match tick.kind {
             CROM_TICK_TRANSITION => {
                 assert_eq!(id, 9);
@@ -1833,6 +1833,18 @@ fn turns_hand_the_steps_of_two_activities_and_the_life_cycle_to_whoever_takes_th
     }
 }
 
+// How long a run through turns in these tests may take: past it, it is a failure, not a wait
+// for ever (D-168).
+const TURNS_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+// The next turn, waiting at most one second at a time and failing past `until`.
+fn next_turn(turns: *mut crom_turns_t, until: std::time::Instant) -> (u64, crom_tick_t) {
+    assert!(std::time::Instant::now() < until, "the turns did not end in time");
+    let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+    assert_eq!(unsafe { crom_turns_next(turns, 1_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+    (id, tick)
+}
+
 // Takes a text the library gave (`char **error`), freeing it.
 fn told_text(error: *mut c_char) -> String {
     if error.is_null() {
@@ -1875,9 +1887,9 @@ fn a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason() {
         (status, told_text(error))
     });
     let mut written = 0;
+    let until = std::time::Instant::now() + TURNS_WITHIN;
     loop {
-        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
-        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        let (id, tick) = next_turn(turns, until);
         match tick.kind {
             CROM_TICK_STEP if written < 3 => {
                 assert_eq!(
@@ -1943,9 +1955,9 @@ fn code_for_a_transition_that_fails_through_turns_ends_the_run_with_its_reason()
         (status, told_text(error))
     });
     let mut steps = 0;
+    let until = std::time::Instant::now() + TURNS_WITHIN;
     loop {
-        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
-        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        let (id, tick) = next_turn(turns, until);
         match tick.kind {
             CROM_TICK_TRANSITION if tick.stop == CROM_TRANSITION_CONFIGURE => {
                 let why = c("no calibration file");
@@ -1994,9 +2006,9 @@ fn a_step_that_fails_through_turns_with_no_reason_is_said_to_have_failed() {
             unsafe { crom_turns_run(t_addr as *const crom_turns_t, components.as_ptr(), 1, null_mut(), 0, &mut error) };
         (status, told_text(error))
     });
+    let until = std::time::Instant::now() + TURNS_WITHIN;
     loop {
-        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
-        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        let (id, tick) = next_turn(turns, until);
         match tick.kind {
             CROM_TICK_STEP => assert_eq!(unsafe { crom_turns_fail(turns, id, c("").as_ptr()) }, CROM_OK),
             CROM_TICK_STOP => break,
@@ -2119,10 +2131,9 @@ fn every_run_through_turns_runs_and_ends_its_turns() {
             };
             (status, told_text(error))
         });
+        let until = std::time::Instant::now() + TURNS_WITHIN;
         loop {
-            let (mut id, mut tick) =
-                (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
-            assert_eq!(unsafe { crom_turns_next(turns, 1_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+            let (id, tick) = next_turn(turns, until);
             match tick.kind {
                 CROM_TICK_STEP => assert_eq!(unsafe { crom_turns_done(turns, id, true, true) }, CROM_OK),
                 CROM_TICK_STOP => break,
