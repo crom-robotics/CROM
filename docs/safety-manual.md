@@ -107,9 +107,9 @@ each language):
 
 In `crom.system.yaml` ([deploy](deploy.md)):
 
-- `closed: true`, and a seal made with `crom check --seal`: only what was verified runs,
+- `closed: true`, and a seal made with `crom check --seal`: only the components, ports, types and contracts that were checked run,
   memory must be sealed, and nothing is rewired
-  ([sealed system](features.md#a-sealed-system-only-what-was-verified-runs)).
+  ([sealed system](features.md#a-sealed-system)).
 - `integrity:` and `valid_for:` for the topics of safety data (AoU-3).
 - `modes:` with a safe mode and the rules that lead to it (AoU-7), and `restart:` for what may
   be put back.

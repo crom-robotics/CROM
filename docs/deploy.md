@@ -122,7 +122,8 @@ says every mistake at once, with where it is; nothing is sent until it is right.
 
 With `closed: true`, `crom deploy` seals what `crom check` verified, sends the seal with the
 release, and `cromd` seals the domain of each machine with it before anything starts: only
-what was verified runs there ([features](features.md#a-sealed-system-only-what-was-verified-runs)).
+the components, ports, types and contracts that were checked run there
+([features](features.md#a-sealed-system)).
 It cannot go with `--no-check`, and a release is good only once everything sealed for the
 machine runs.
 

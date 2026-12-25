@@ -10644,7 +10644,7 @@ here so that a new command is placed next to its relatives, not beside them.
 | `crom clock`, `crom clock pin system\|sim\|gazebo`, `unpin` | Who gives the time of the domain (D-72) |
 | `crom bag record\|play\|info` | MCAP recordings; `--clock` and `--lockstep` replays |
 | `crom check [--live] [--seal F] [<process>=<file>]` | Whether the declared system fits together (D-78); a description a process already gave stands for it |
-| `crom seal` | Seal the domain so that only what was verified runs (D-48) |
+| `crom seal` | Seal the domain: only the components, ports, types and contracts that were checked run (D-48) |
 | `crom remap [--check] [--json]` | Point ports elsewhere while they run, here or on another machine (D-79, D-81); `--check` says what it would do and does nothing |
 | `crom tf tree\|list\|echo\|static set` | The frames of TF (D-90, 14.12) |
 | `crom audit [--since T] [--machine M]` | Who did what to the running system (D-140, 21.11) |

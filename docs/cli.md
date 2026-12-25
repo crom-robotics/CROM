@@ -363,7 +363,7 @@ crom seal [<file>] [--machine M]    seal the domain with a seal of crom check --
 crom seal --off                     lift it
 ```
 
-See [features](features.md#a-sealed-system-only-what-was-verified-runs).
+See [features](features.md#a-sealed-system).
 
 ## `crom check`
 

@@ -908,7 +908,7 @@ descriptions). `crom deploy` runs `crom check` first: what it finds is said, and
 deploy only in a system that declares rigor (`closed: true`, `chains:`). Simple by default,
 strict when declared.
 
-## A sealed system: only what was verified runs
+## A sealed system
 
 `crom check --seal crom.sealed.yaml` writes what it checked, when it fits together: every
 component, the machine it runs on, its ports with their types and definitions, and what is

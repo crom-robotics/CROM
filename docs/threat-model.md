@@ -82,5 +82,5 @@ machine.
   [access](deploy.md#who-may-do-what-access), and [`crom security`](cli.md#crom-security).
 - Signed releases: [deploy](deploy.md#what-runs-is-what-was-built-signed-releases).
 - Checked messages: [deploy](deploy.md#checked-messages-integrity).
-- A sealed system: [features](features.md#a-sealed-system-only-what-was-verified-runs).
+- A sealed system: [features](features.md#a-sealed-system).
 - Reproducible builds and the SBOM: [features](features.md#built-the-same-everywhere-and-signed).
