@@ -4778,6 +4778,12 @@ public:
   template<typename T>
   Guarded<T> guarded(const std::string & name, T value);
 
+  /// This component uses `guarded` too, made by another component or by nobody (D-167): a
+  /// run shares it among the activities and the steps of chains of every component of the
+  /// run that uses it, so a state of several components is declared in full.
+  template<typename T>
+  void uses(const Guarded<T> & guarded);
+
   /// The state a run starts this component in: active by default. One that starts
   /// unconfigured or inactive waits to be taken further (`crom lifecycle set`), and offers
   /// the services of a ROS 2 managed node (D-157).
@@ -6612,7 +6618,7 @@ class Guarded
 public:
   /// A guarded state of no component: any thread uses it. One that activities share is
   /// made with Component::guarded(), which shares it among the activities of the component
-  /// and the chains with a step of it (D-161).
+  /// and the chains with a step of it (D-161); Component::uses() adds other components.
   Guarded(const std::string & name, T value)
   : value_(std::make_shared<T>(std::move(value)))
   {
@@ -6714,6 +6720,12 @@ Guarded<T> Component::guarded(const std::string & name, T value)
   crom_guarded_t * made = nullptr;
   detail::check(crom_component_guarded(handle_.get(), name.c_str(), &made));
   return Guarded<T>(made, std::move(value));
+}
+
+template<typename T>
+void Component::uses(const Guarded<T> & guarded)
+{
+  detail::check(crom_component_uses_guarded(handle_.get(), guarded.handle_.get()));
 }
 
 inline Trigger Component::trigger(const std::string & name)

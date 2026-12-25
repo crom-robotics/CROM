@@ -1360,6 +1360,22 @@ pub unsafe extern "C" fn crom_component_guarded(
     })
 }
 
+/// This component uses `guarded` too (1.14, D-167): one made by another component or by
+/// nobody. A run shares it among the activities and the chains with a step of every
+/// component of the run that uses it. Said again, nothing changes.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_uses_guarded(
+    component: *mut crom_component_t,
+    guarded: *const crom_guarded_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library.
+        let (component, guarded) = unsafe { (shared(component, "component")?, shared(guarded, "guarded")?) };
+        component.locked().uses(&guarded.inner);
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Transitions {
     code: Option<crom_transition_fn>,

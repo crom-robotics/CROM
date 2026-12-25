@@ -1655,6 +1655,38 @@ fn a_guarded_state_of_the_component_is_shared_by_its_activities_with_no_list() {
     }
 }
 
+// A state of several components (D-167): each that uses it says so, and the run shares it
+// among the activities of all of them.
+#[test]
+fn a_guarded_state_used_by_several_components_is_shared_by_the_activities_of_each() {
+    let t = TestDir::new();
+    let (planner, controller) = (t.component("planner"), t.component("controller"));
+    let (name, mut guarded) = (c("map"), null_mut());
+    assert_eq!(unsafe { crom_component_guarded(planner, name.as_ptr(), &mut guarded) }, CROM_OK);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, guarded) }, CROM_OK);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, guarded) }, CROM_OK, "said again: nothing changes");
+    assert_eq!(unsafe { crom_component_uses_guarded(null_mut(), guarded) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, null()) }, CROM_ERR_ARGUMENT);
+    let using = Using { guarded, inside: AtomicU64::new(0), failed: AtomicI32::new(CROM_OK) };
+    let mut steps = stage(&Book::default(), &[]);
+    steps.step = Some(component_guarded_step);
+    steps.user = &using as *const Using as *mut c_void;
+    let a = activity(planner, "plan", 2, &steps);
+    let b = activity(controller, "follow", 2, &steps);
+    let components = [planner, controller];
+    let status = unsafe { crom_run_components(components.as_ptr(), 2, null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(using.failed.load(Ordering::SeqCst), CROM_OK, "an activity of a component that uses it was refused");
+    assert!(using.inside.load(Ordering::SeqCst) >= 10);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_guarded_destroy(guarded);
+        crom_component_destroy(planner);
+        crom_component_destroy(controller);
+    }
+}
+
 #[test]
 fn a_step_given_later_is_a_stage_and_a_schedule_from_c_wakes_on_data_or_requests() {
     let t = TestDir::new();

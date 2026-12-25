@@ -1922,6 +1922,10 @@ crom_status_t crom_component_trigger(crom_component_t * component, const char * 
  * activities and the chains with a step of it, with no list of users. Destroyed with
  * crom_guarded_destroy. */
 crom_status_t crom_component_guarded(crom_component_t * component, const char * name, crom_guarded_t ** guarded);
+/* (1.14, D-167) This component uses `guarded` too, made by another component or by nobody: a
+ * run shares it among the activities and the chains with a step of every component of the
+ * run that uses it, so a state of several components is declared in full. */
+crom_status_t crom_component_uses_guarded(crom_component_t * component, const crom_guarded_t * guarded);
 
 /* In a step: makes this the last cycle of the run. */
 crom_status_t crom_step_stop(crom_step_t * step);
