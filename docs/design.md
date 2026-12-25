@@ -7058,7 +7058,7 @@ installed package (18.2). A-28 is closed by this.
 **Status.** Implemented in Rust; the C interface of `crom-formats` is pending (D-125).
 ### 14.15 Each client its own answers, and nothing lost in silence (D-171)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench (D-164,
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench (D-164,
 `churn`): a call of a client made a moment before got no answer in 5 s, 4 runs of 24 under
 load. Root cause found with an instrumented copy and a deterministic test.
 
@@ -13947,4 +13947,4 @@ When you add a decision, add its row.
 | D-168 | 8.30 What watches never fails in silence | 8.9, 10.2, 22.3 |
 | D-169 | 20.13 A deploy is a transaction, and the operator is told the truth | 17.11, 20.3, 20.4 |
 | D-170 | 5.19 Who joins is prepared off the real-time thread | 5.4, 5.10, 8.26, D-47 |
-| D-171 | 14.15 Each client its own answers, and nothing lost in silence (proposed) | 14.2, 14.3, 14.6, 5.6 |
+| D-171 | 14.15 Each client its own answers, and nothing lost in silence | 14.2, 14.3, 14.6, 5.6 |
