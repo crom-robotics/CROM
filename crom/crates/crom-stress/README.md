@@ -162,12 +162,10 @@ Every scenario checks, at its end:
   (writes and reads); the elastic output is refused clearly and keeps writing what fits; the
   component of the new domain is refused clearly; no SIGBUS, nobody crashes or hangs; the
   writer and the reader beside them are not touched; once space comes back, as much is
-  admitted again; nothing left. **Fails until fixed** (quick test ignored, deterministic
-  tests in `tests/found.rs`): a component of a domain first used while shared memory is full
-  dies of SIGBUS (`crom-shm/src/map.rs`, `reserve` gives a file its length before reserving its
-  memory and keeps it when that fails; the clock page so made is read by
-  `ClockReader::open`); and each output refused for want of memory leaves its registry file
-  (`crom-shm/src/registry.rs`, `Registry::create` returns without removing it).
+  admitted again; nothing left. What it found is fixed, each a deterministic test in
+  `tests/found.rs`: a component of a domain first used while shared memory was full died of
+  SIGBUS (a file given its length before its memory, kept when that failed), and each output
+  refused for want of memory left its registry file.
 
 ### Dynamics
 
@@ -373,13 +371,11 @@ given up, and when answers were told lost).
   back after each cut. Measured on a laptop (2026-12-25): fresh communication back 0.4 to
   7.5 s after cuts of 0.5 to 3 s (quick, 8 seeds; 14 of 16 cuts under 3.3 s), at worst 8.2 s
   after a cut of 2.8 s (full, 20 cuts of 1.2 to 12.6 s), 4.0 s after the cut of 70 s.
-  **Fails until fixed** (quick test ignored, deterministic tests in `tests/found.rs`): results
-  of goals that end in another order than they were asked for never reach their client, on
-  one machine as well (`crom/src/service.rs`, `BytesClient::take` drops an answer older than
-  the last one taken); and the gateway never sends the first message of a writer that comes
-  while a subscriber outside listens, nor the first one after an elastic output grows
-  (`cromd/src/gateway.rs`, `Forwarder::run` starts after what the slot holds when it connects,
-  and it connects only once that first message is there).
+  What it found is fixed, each a deterministic test in `tests/found.rs`: results of goals that
+  end in another order than they were asked for never reached their client, on one machine as
+  well (a client kept only the highest request number answered); and the gateway never sent
+  the first message of a writer that came while a subscriber outside listened, nor the first
+  one after an elastic output grew.
 - **`ros2_bridge_load`**: CROM on a (cromd and router), ROS 2 on b (`rclpy` nodes with
   `rmw_zenoh`, `ros2/nodes.py`, written next to the logs): two relays republish what CROM
   writes (200 Hz small, 32 to 64 KiB at 5 Hz) back to CROM byte for byte, so every message

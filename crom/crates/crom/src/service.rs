@@ -1178,6 +1178,49 @@ typed_service_port!(Client<S>, S: Service);
 #[cfg(test)]
 mod tests {
     use super::Waiting;
+    use crate::testing::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
+    use crate::testing::TestDomain;
+    use std::time::{Duration, Instant};
+
+    // A ticket answered twice (as two servers would): the client hands out the first and
+    // drops and counts the second; a request it never made is not answered either.
+    #[test]
+    fn a_second_answer_is_dropped_and_counted() {
+        let t = TestDomain::new();
+        let build = |name: &str| crate::Component::builder(name).domain(t.domain()).build().unwrap();
+        let (mut s, mut c) = (build("server"), build("client"));
+        let mut server = s.serve::<AddTwoInts>("/strays").unwrap();
+        let mut client = c.client::<AddTwoInts>("/strays").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.server_ready() {
+            let _ = server.take();
+            assert!(Instant::now() < deadline, "the client never saw its server");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = client.call(&AddTwoIntsRequest { a: 1, b: 2 }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ticket = loop {
+            if let Some((_, ticket)) = server.take().unwrap() {
+                break ticket;
+            }
+            assert!(Instant::now() < deadline, "the server never got the request");
+        };
+        server.reply(ticket, &AddTwoIntsResponse { sum: 3 }).unwrap();
+        server.reply(ticket, &AddTwoIntsResponse { sum: 4 }).unwrap();
+        let unasked = super::Ticket { seq: asked + 1, ..ticket };
+        server.reply(unasked, &AddTwoIntsResponse { sum: 5 }).unwrap();
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.raw.stray() < 2 && Instant::now() < deadline {
+            match client.take().unwrap() {
+                Some((number, answer)) => got.push((number, answer.sum)),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(got, vec![(asked, 3)]);
+        assert_eq!(client.raw.stray(), 2);
+        assert_eq!(client.take().unwrap(), None);
+    }
 
     #[test]
     fn every_request_waiting_is_answered_once_in_any_order() {

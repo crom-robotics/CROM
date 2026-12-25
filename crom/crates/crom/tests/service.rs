@@ -191,7 +191,8 @@ fn a_request_is_answered_and_the_answer_reaches_who_asked() {
     server.reply(second_ticket, &add(&second_request)).unwrap();
     server.reply(first_ticket, &add(&first_request)).unwrap();
     assert_eq!(client.take().unwrap(), Some((14, AddResponse { sum: 4 })));
-    // An answer older than one already handed out is not handed out: the client moved on.
+    // The older one still waited: handed out too, once.
+    assert_eq!(client.take().unwrap(), Some((13, AddResponse { sum: 2 })));
     assert_eq!(client.take().unwrap(), None);
 
     // Everything goes away with them.

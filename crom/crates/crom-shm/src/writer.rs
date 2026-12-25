@@ -35,6 +35,9 @@ use crate::protocol::{self, AtomicU32, AtomicU64, MAX_SEQ};
 use crate::registry::Registry;
 use crate::topic::Epoch;
 
+// What making a slot gives: its registry, its data mapped, the file's identity and, sealed, its memory.
+type Made = (Registry, Map, (u64, u64), Option<File>);
+
 /// Sizing of a slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriterConfig {
@@ -238,7 +241,7 @@ impl Writer {
         let tmp_path = paths.tmp(nonce);
         let sealed = crate::sealed::on();
         // Whatever fails, nothing of the slot is left: one way out below.
-        let built = (|| -> Result<(Registry, Map, (u64, u64), Option<File>)> {
+        let built = (|| -> Result<Made> {
             let registry = Registry::create(&reg_path, max_readers, nonce)?;
             // Sealed memory where the system can (D-113); a file only this user opens otherwise.
             let file = if sealed {
