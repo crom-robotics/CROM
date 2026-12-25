@@ -857,7 +857,12 @@ pub fn drive(
         ));
     }
     let names = vec![driver.label().to_string()];
-    drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, chains)
+    drive_all(
+        vec![Driver { cycle: driver, on_transition: Box::new(on_transition), ended: None }],
+        names,
+        activities,
+        chains,
+    )
 }
 
 /// The main cycle of a component whose life cycle a run drives, and its code for the
@@ -865,6 +870,8 @@ pub fn drive(
 struct Driver<'c> {
     cycle: Cycle,
     on_transition: Box<dyn FnMut(Transition) -> Result<(), Error> + 'c>,
+    // Why its life cycle ended the run, when it did.
+    ended: Option<crate::Stop>,
 }
 
 // What a driver does in one cycle of the thread that drives the run.
@@ -888,7 +895,10 @@ impl Driver<'_> {
                     self.cycle.transition_done(accepted);
                 }
                 Begin::Held(_) | Begin::Rest => return Ok(Drove::On),
-                Begin::Stop(_) => return Ok(Drove::Stopped),
+                Begin::Stop(stop) => {
+                    self.ended = Some(stop);
+                    return Ok(Drove::Stopped);
+                }
             }
         }
     }
@@ -1061,6 +1071,7 @@ pub fn plan_run<'a, 'l, S: Source>(
                     Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
                 }
             }),
+            ended: None,
         });
     }
     // A component with several activities: an output none of them owns is written by none.
@@ -1405,10 +1416,15 @@ fn drive_here(
     let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
     let done =
         Sequence::of_stages(stages, triggers).run_whole(whole, Some(together), chained.as_ref(), alone.as_deref())?;
+    // Ended by a component shut down: said so, as a run of one cycle says it (D-174).
+    let mut whole = done.whole;
+    if whole.stop == crate::Stop::Step && drivers.iter().any(|d| d.ended == Some(crate::Stop::Finalized)) {
+        whole.stop = crate::Stop::Finalized;
+    }
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match chain_name {
-        Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
-        None => Done::Activity(steps.next().map_or(done.whole, |(_, step)| RunReport::of_step(&step, &done.whole))),
+        Some(_) => Done::Steps(ChainReport { whole, stages: steps.collect() }),
+        None => Done::Activity(steps.next().map_or(whole, |(_, step)| RunReport::of_step(&step, &whole))),
     })
 }
 

@@ -3896,6 +3896,12 @@ same everywhere.
   the name of the type) and `Crom.Activities.Run (Node, Report)`.
 - **TypeScript.** `this.schedule(options, step?)`: the options of an activity and
   `lifecycleServices`, the step by default its method `step(cycle)`; `await this.run()` runs it.
+- **Two gaps of D-161 found on the way, closed in the core.** A reaction of an activity
+  (`on_miss`, `on_stale` with `Deactivate` or `Fault`) was said but never made: a cycle that
+  follows only looked at where the driver took the component. It now posts the reaction to the
+  component's life (`Life::post_reaction`, the more serious kept) and the cycle that drives makes
+  it with the component's code, as a run of the component itself did. And a run of one activity
+  in the calling thread ended by a shutdown said `Stop::Step`; it says `Stop::Finalized`.
 - **The forms that are given their step** (`run(schedule, step)` in C++, `run(step, hz=...)` in
   Python, `Component::run` in Rust, the generic `Run` in Ada, `run(options, step)` in
   TypeScript) stay the run of the component's own cycle in the calling thread (8.25, row 1): a

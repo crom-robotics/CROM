@@ -2065,6 +2065,10 @@ impl Cycle {
                     self.scheduled = if self.driven { self.scheduled } else { self.fresh_start() };
                     self.publish(CYCLE_RUNNING);
                 }
+                // Its reaction is made by the cycle that drives the life cycle (D-174).
+                if let (Some(reaction), Some(life)) = (self.reaction.take(), self.life.as_ref()) {
+                    life.post_reaction(reaction);
+                }
                 // Whoever asks these cycles for a transition is told at once that it is
                 // not theirs to make: the life cycle is asked of the component.
                 if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.take()) {
@@ -2414,6 +2418,11 @@ impl Cycle {
         self.pace = None;
     }
 
+    // A reaction a cycle that follows this one's component asked for (D-174).
+    fn posted_reaction(&self) -> Option<Transition> {
+        self.life.as_ref().and_then(|life| life.take_reaction())
+    }
+
     // The next transition to make, if any. One the caller has to answer is returned;
     // the others are made here.
     fn next_transition(&mut self) -> Option<Transition> {
@@ -2429,7 +2438,7 @@ impl Cycle {
         loop {
             let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
                 (Asker::Startup, first)
-            } else if let Some(reaction) = self.reaction.take() {
+            } else if let Some(reaction) = self.reaction.take().or_else(|| self.posted_reaction()) {
                 (Asker::Reaction, reaction)
             } else if let Some((seq, code)) = self.status.as_ref().and_then(|status| status.take()) {
                 let Some(transition) = Transition::from_code(code) else {

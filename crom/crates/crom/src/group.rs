@@ -64,6 +64,9 @@ pub(crate) struct Life {
     has_work: std::sync::atomic::AtomicBool,
     next_id: AtomicU64,
     teller: crate::report::Teller,
+    // A reaction of a cycle that follows (an activity), for the cycle that drives the life
+    // cycle to make (D-174): Error before Deactivate.
+    reaction: Mutex<Option<Transition>>,
 }
 
 impl std::fmt::Debug for Life {
@@ -244,7 +247,21 @@ impl Life {
             work: Mutex::new(std::collections::VecDeque::new()),
             has_work: std::sync::atomic::AtomicBool::new(false),
             next_id: AtomicU64::new(1),
+            reaction: Mutex::new(None),
         }
+    }
+
+    // A cycle that follows asks for `reaction` (D-174); the more serious one is kept.
+    pub(crate) fn post_reaction(&self, reaction: Transition) {
+        let mut posted = self.reaction.lock().unwrap_or_else(|e| e.into_inner());
+        if posted.is_none() || reaction == Transition::Error {
+            *posted = Some(reaction);
+        }
+    }
+
+    // The reaction a cycle that follows asked for, for the cycle that drives.
+    pub(crate) fn take_reaction(&self) -> Option<Transition> {
+        self.reaction.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     // Told as the core tells it (crate::report): the group cannot wait for a logger.
