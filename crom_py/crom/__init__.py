@@ -126,10 +126,7 @@ class Options:
     def _valid_for_ns(self):
         if self.valid_for is None:
             return 0
-        if isinstance(self.valid_for, bool) or not isinstance(self.valid_for, (int, float)) or not (
-                0 <= self.valid_for < 2**63 / 1e9):
-            raise Error(Status.ARGUMENT, 'options: valid_for must be a number of seconds, not negative')
-        return round(self.valid_for * 1e9)
+        return _lib.duration(self.valid_for, 'options: valid_for')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -213,7 +210,11 @@ def _release_all(views):
 
 
 class In(_Handle):
-    """A topic open for reading."""
+    """A topic open for reading.
+
+    A value is accepted whole, or not at all (D-166): the core keeps what the input holds (its
+    information, its expiry, what it is bound to); this keeps only the decoded copy of it.
+    """
 
     _destroy = _lib.lib.crom_in_destroy
     _PORT = _lib.PORT_IN
@@ -221,8 +222,9 @@ class In(_Handle):
     def __init__(self, pointer, cls):
         super().__init__(pointer)
         self._cls = cls
+        # The decoded copy of what the core accepted, and which sample of which binding it is.
         self._value = None
-        self._info = None
+        self._key = None
         self._max_age = None
         # The memoryviews of the last view(), over shared memory: released at the next call.
         self._lent = []
@@ -254,7 +256,7 @@ class In(_Handle):
 
     @property
     def topic(self):
-        """Fully qualified topic name."""
+        """Fully qualified topic name, as it is now (also after a remap from outside)."""
         return _lib.lib.crom_in_topic(self._get()).decode()
 
     @property
@@ -272,13 +274,20 @@ class In(_Handle):
             _lib.check(_lib.lib.crom_in_set_max_age(self._get(), -1))
             self._max_age = None
             return
-        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
-                math.isfinite(seconds) and seconds >= 0):
-            raise Error(Status.ARGUMENT, 'max_age must be a number of seconds, zero or more')
-        _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _lib.ns(seconds, 'max_age')))
+        _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _lib.duration(seconds, 'max_age')))
         self._max_age = float(seconds)
 
-    def _sample(self, function, lent=None):
+    def _held(self, refuse=False):
+        """What the core holds: (info, key), info None if nothing; refusing what was handed out."""
+        info, available = _lib.CSampleInfo(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_settle(self._get(), refuse, ctypes.byref(info), ctypes.byref(available)))
+        if not available.value:
+            return None, (info.generation, None)
+        return SampleInfo(info.seq, Time(info.stamp_ns), info.writer), (info.generation, info.writer, info.seq)
+
+    def _candidate(self, function, lent=None):
+        """Takes a candidate (crom_in_take or crom_in_latest) and decodes it: refused through the
+        core if it cannot be (and the error raised), the value otherwise; ``None`` if none."""
         self._release()
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         info, available = _lib.CSampleInfo(), ctypes.c_bool()
@@ -286,16 +295,23 @@ class In(_Handle):
             self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(info),
             ctypes.byref(available)))
         if not available.value:
-            return False
+            return None
         # Decoded straight from shared memory, which stays untouched until the next call.
         view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
-        value = _decode(self._cls, view, lent)
-        self._info = SampleInfo(info.seq, Time(info.stamp_ns), info.writer)
-        if lent is None:
-            self._value = value
-        else:
+        try:
+            value = _decode(self._cls, view, lent)
+        except BaseException:
+            self._held(refuse=True)
+            raise
+        if lent is not None:
             self._lent = lent
         return value
+
+    def _usable(self):
+        """Whether the core says the value may be used: not past what its writer said."""
+        expired = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_expired(self._get(), ctypes.byref(expired)))
+        return not expired.value
 
     def view(self):
         """The latest value read in place, or ``None`` if nothing was ever written (D-128).
@@ -307,36 +323,43 @@ class In(_Handle):
         must be gone before the next call. Inside a step it is the value the topic held when
         the cycle began. It is a reading, as :meth:`get` is: read an input with one of the two.
         """
-        value = self._sample(_lib.lib.crom_in_latest, [])
-        return None if value is False else value
+        value = self._candidate(_lib.lib.crom_in_latest, [])
+        if value is None or not self._usable():
+            return None
+        return value
 
     def get(self):
         """Return the latest value, or ``None`` if nothing was ever written.
 
         The value stays available after its writer is gone. With several writers it is the
-        value published last, whoever wrote it; see :meth:`drain` to get one from each.
+        value published last, whoever wrote it; see :meth:`drain` to get one from each. A
+        message that cannot be decoded raises, and the input keeps the value it had (D-166).
         """
-        self._sample(_lib.lib.crom_in_take)
-        if self._value is None:
+        taken = self._candidate(_lib.lib.crom_in_take)
+        held, key = self._held()
+        if taken is not None:
+            self._value, self._key = taken, key
+        elif held is None or key != self._key:
+            # Nothing, or a value this did not decode (another binding): none.
+            self._value = self._key = None
+        if self._value is None or not self._usable():
             return None
-        # Past what its writer said it is good for (Options.valid_for), the core says: none.
-        expired = ctypes.c_bool()
-        _lib.check(_lib.lib.crom_in_expired(self._get(), ctypes.byref(expired)))
-        return None if expired.value else self._value
+        return self._value
 
     def get_fresh(self, max_age):
         """Like :meth:`get`, but only if the value is at most ``max_age`` seconds old (see
         :meth:`age`)."""
-        limit = _lib.ns(max_age, 'max_age')
-        self.get()
+        limit = _lib.duration(max_age, 'max_age')
+        value = self.get()
         fresh = ctypes.c_bool()
         _lib.check(_lib.lib.crom_in_fresh(self._get(), limit, ctypes.byref(fresh)))
-        return self._value if fresh.value else None
+        return value if fresh.value else None
 
     def age(self):
-        """Seconds the value last returned by :meth:`get` is old, by its source timestamp and
-        the clock of the domain (a simulator's or a recording's when they drive it); zero if it
-        is stamped ahead. ``None`` before any value."""
+        """Seconds the value the input holds is old, by its source timestamp and the clock of the
+        domain (a simulator's or a recording's when they drive it). ``None`` before any value,
+        for one stamped ahead of the clock (its time is invalid) and for one of before the clock
+        started again."""
         age_ns = ctypes.c_int64()
         available = ctypes.c_bool()
         _lib.check(_lib.lib.crom_in_age(self._get(), ctypes.byref(age_ns), ctypes.byref(available)))
@@ -353,41 +376,50 @@ class In(_Handle):
         return _wait(_lib.lib.crom_in_wait, self._get(), timeout)
 
     def drain(self, receive=None):
-        """Take the new value of every writer of the topic, oldest first.
+        """Take the new value of every writer of the topic: those of one writer in the order it
+        wrote them, writers merged by when they wrote.
 
         Returns them as a list of ``(message, info)``; with ``receive``, calls
-        ``receive(message, info)`` for each and returns how many there were. If a value
-        cannot be decoded, or ``receive`` raises, the others are still delivered and the
-        first exception is raised at the end.
+        ``receive(message, info)`` for each and returns how many there were. Each is accepted
+        before ``receive`` sees it; one that cannot be decoded is refused and the input keeps the
+        one before (D-166). The others are still delivered and the first exception is raised at
+        the end.
         """
         self._release()
         taken, failures = [], []
 
-        def collect(data, size, info, _user):
+        def decode(data, size, info, _user):
             # Nothing may be raised through the C interface.
             try:
                 view = (ctypes.c_ubyte * size).from_address(data) if size else b''
                 value = _decode(self._cls, view)
-                sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
-                if receive is not None:
-                    receive(value, sample)
-                taken.append((value, sample))
             except BaseException as error:  # noqa: B902 - re-raised below
                 failures.append(error)
+                return int(Status.MESSAGE)
+            sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
+            taken.append((value, sample))
+            # Accepted by what decoding says: what receive does does not change it.
+            try:
+                if receive is not None:
+                    receive(value, sample)
+            except BaseException as error:  # noqa: B902 - re-raised below
+                failures.append(error)
+            return 0
 
         count = ctypes.c_size_t()
-        _lib.check(_lib.lib.crom_in_drain(
-            self._get(), _lib.SAMPLE_FN(collect), None, ctypes.byref(count)))
+        _lib.check(_lib.lib.crom_in_drain_each(
+            self._get(), _lib.DECODE_FN(decode), None, ctypes.byref(count)))
         if taken:
-            self._value, self._info = taken[-1]
+            self._value = taken[-1][0]
+            self._key = self._held()[1]
         if failures:
             raise failures[0]
         return count.value if receive is not None else taken
 
     @property
     def info(self):
-        """Sequence, timestamp and writer of the value last returned by get()."""
-        return self._info
+        """Sequence, timestamp and writer of the value the input holds (what the core accepted)."""
+        return self._held()[0]
 
     @property
     def has_writer(self):
@@ -409,12 +441,10 @@ class In(_Handle):
 
     def _remap(self, topic, wait_ns):
         self._release()
-        before = self.topic
         switched = ctypes.c_bool()
         _lib.check(_lib.lib.crom_in_remap(
             self._get(), _lib.text(topic, 'the topic'), wait_ns, ctypes.byref(switched)))
-        if self.topic != before:
-            self._value = self._info = None
+        # What it is bound to now says whether the decoded copy is still its value (get).
         return switched.value
 
 
@@ -2813,14 +2843,7 @@ def clear_shutdown():
     _lib.lib.crom_shutdown_clear()
 
 
-def _positive_ns(seconds, what, limit=86400.0):
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
-            math.isfinite(seconds) and 0 < seconds <= limit):
-        raise Error(Status.ARGUMENT, f'{what} must be a positive number of seconds')
-    return max(1, int(round(seconds * 1e9)))
-
-
-_ns = _lib.ns
+_ns = _lib.duration
 
 
 # What crom_lifecycle_services_t says (D-157); _BY_START, how a class asks for BY_START (D-163).
@@ -3193,7 +3216,9 @@ class Sequence:
         elif hz is not None or period is not None:
             own = _schedule(hz, period, None, None).period_ns
         if deadline is not None:
-            deadline = _positive_ns(deadline, 'the deadline')
+            deadline = _lib.duration(deadline, 'the deadline')
+            if deadline == 0:
+                raise Error(Status.ARGUMENT, 'the deadline must be a positive number of seconds')
         if start is not None and start not in _STATES:
             raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
         if on_transition is not None and not callable(on_transition):

@@ -713,7 +713,9 @@ fn an_error_in_the_step_ends_the_run_and_frees_the_inputs() {
 
 // Verifies SR-29.
 #[test]
-fn a_message_that_cannot_be_decoded_is_an_error_of_the_cycle_that_reads_it() {
+fn a_message_that_cannot_be_decoded_is_refused_when_the_cycle_begins() {
+    // D-166: the picture of a cycle accepts its inputs before the step: a message that cannot
+    // be decoded is refused and counted there, and the step reads the value the input had.
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut raw = c.connect_out_bytes("/t", TEXT, Options::default()).unwrap();
@@ -721,17 +723,21 @@ fn a_message_that_cannot_be_decoded_is_an_error_of_the_cycle_that_reads_it() {
     let mut input = c.connect_in::<Text>("/t").unwrap();
     out.set(&text("good")).unwrap();
     assert_eq!(input.get().unwrap(), Some(&text("good")));
+    let good = input.info();
     raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, b'x']).unwrap();
-    let result = c.run(every(1).max_cycles(3), &mut input, |_, input| input.get().map(|_| ()));
-    assert!(matches!(result, Err(Error::Message { .. })), "{result:?}");
-    // Reported once; the value read before is still there.
+    let mut read = vec![];
+    let report = c
+        .run(every(1).max_cycles(3), &mut input, |_, input| {
+            read.push((input.get()?.cloned(), input.updated()?));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.steps, 3);
+    assert_eq!(read, vec![(Some(text("good")), false); 3], "the value it had, and nothing new");
+    assert_eq!((input.refused(), input.info()), (1, good));
+    // Consumed: never offered again.
     assert_eq!(input.get().unwrap(), Some(&text("good")));
-    // A step that does not read the bad sample is not disturbed by it.
-    raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, b'x']).unwrap();
-    let report = c.run(every(1).max_cycles(2), &mut input, |_, _| Ok(())).unwrap();
-    assert_eq!(report.steps, 2);
-    assert!(matches!(input.get(), Err(Error::Message { .. })));
-    assert_eq!(input.get().unwrap(), Some(&text("good")));
+    assert!(!input.updated().unwrap());
 }
 
 #[test]

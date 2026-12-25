@@ -709,7 +709,9 @@ impl<S: Source> Component<S> {
         let (mut record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
         let mut shape = Shape::new(class, capacity, options, &record.topic)?;
         // What the system declares holds too: the shorter (Aud-8).
-        let declared = crate::validity::declared(&self.domain).get(&record.topic).copied();
+        let table = crate::validity::declared(&self.domain)
+            .map_err(|reason| Error::Options { topic: record.topic.clone(), reason })?;
+        let declared = table.get(&record.topic).copied();
         shape.valid_for = crate::validity::of(options.valid_for, declared);
         // Announced to ROS 2 as the lifespan (D-132).
         record.valid_for_ns = shape.valid_for.map_or(0, crom_shm::ns_of);
@@ -728,7 +730,9 @@ impl<S: Source> Component<S> {
         header: usize,
     ) -> Result<(EndpointRecord, Capacity), Error> {
         let topic = self.resolve(name)?;
-        let integrity = options.integrity || crate::integrity::declared(&self.domain).contains(&topic);
+        let checked = crate::integrity::declared(&self.domain)
+            .map_err(|reason| Error::Options { topic: topic.clone(), reason })?;
+        let integrity = options.integrity || checked.contains(&topic);
         crate::describe::declared();
         let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
@@ -928,7 +932,7 @@ impl<S: Source> Component<S> {
         // What was asked before this server was there is not its business: a server that
         // starts again must not do once more what another one may have done.
         let mut requests = RawIn::open(&self.domain, request)?;
-        let _ = requests.take_each(|_, _| Ok(()));
+        let _ = requests.take_each(&mut (), |_, _, _| Ok(()), |_, _, _| {});
         // Only then the replies, which is what tells a client that the server is there:
         // nothing asked once the server can be seen is thrown away.
         let replies = RawOut::create(&self.domain, reply, shape)?;

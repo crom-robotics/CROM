@@ -147,6 +147,20 @@ impl Check {
     }
 }
 
+/// The local check of the fields of a buffer header that decide how long its message lives
+/// (D-166): its number, the monotonic time of its publication, the `valid_for` of its writer
+/// and the nonce of its slot (the writer's generation). Always written; a reader refuses a
+/// message whose header does not match, so that damage cannot make a value live longer.
+#[must_use]
+pub fn header_check(seq: u64, write_mono: u64, valid_for_ns: u64, nonce: u64) -> u64 {
+    let mut head = [0u8; 32];
+    head[..8].copy_from_slice(&seq.to_le_bytes());
+    head[8..16].copy_from_slice(&write_mono.to_le_bytes());
+    head[16..24].copy_from_slice(&valid_for_ns.to_le_bytes());
+    head[24..].copy_from_slice(&nonce.to_le_bytes());
+    Check::with_crc(crc32c(0, &head)).word()
+}
+
 /// What a check says of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -224,6 +238,17 @@ mod tests {
         assert_ne!(topic_id("/cmd_vel", &[8u8; 32]), topic, "another type");
         // An empty message is checked too.
         assert_eq!(Check::of(topic, 1, 0, &[]).verify(topic, 1, 0, &[]), Verdict::Good);
+    }
+
+    #[test]
+    fn the_header_check_covers_what_decides_expiry() {
+        let good = header_check(5, 1_000, 300, 77);
+        assert_eq!(good, header_check(5, 1_000, 300, 77));
+        assert_ne!(good, header_check(6, 1_000, 300, 77), "another number");
+        assert_ne!(good, header_check(5, 1_001, 300, 77), "another write time");
+        assert_ne!(good, header_check(5, 1_000, 301, 77), "another valid_for");
+        assert_ne!(good, header_check(5, 1_000, 300, 78), "another writer");
+        assert!(Check::from_word(good).value().is_some(), "marked as a check");
     }
 
     // Verifies SR-12.

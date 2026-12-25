@@ -62,6 +62,30 @@ pub fn ns_from_secs(seconds: f64) -> Option<i64> {
     })
 }
 
+/// How long something lasts, given in seconds where it crosses an API (`valid_for`,
+/// `max_age`, periods, deadlines): the one conversion of every language (D-166). Rounded to
+/// the nearest nanosecond. Zero is zero; the longest is what 64 bits of nanoseconds hold; a
+/// negative value, NaN, infinity, more than that, or a positive value that would round to zero (under half a nanosecond)
+/// is an error naming `what`.
+pub fn lasting(seconds: f64, what: &str) -> Result<std::time::Duration, crate::Error> {
+    let bad = |why: &str| Err(crate::Error::Argument(format!("{what}: {seconds} s {why}")));
+    if !seconds.is_finite() {
+        return bad("is not a duration (not a number, or infinite)");
+    }
+    if seconds < 0.0 {
+        return bad("is negative");
+    }
+    // The longest is what 64 bits of nanoseconds hold (2^63 is the float nearest to it).
+    if seconds * 1e9 > 9_223_372_036_854_775_808.0 {
+        return bad("is too long (more than 64 bits of nanoseconds)");
+    }
+    match ns_from_secs(seconds) {
+        Some(0) if seconds > 0.0 => bad("is shorter than a nanosecond: it would be none"),
+        Some(ns) => Ok(std::time::Duration::from_nanos(ns.unsigned_abs())),
+        None => bad("is not a number"),
+    }
+}
+
 /// `ns` times `factor`, rounded to the nearest; saturated. `None` for a NaN factor.
 pub fn ns_scale(ns: i64, factor: f64) -> Option<i64> {
     if factor.is_nan() {
@@ -302,6 +326,17 @@ mod tests {
 
     #[test]
     fn seconds_round_to_the_nanosecond_and_saturate() {
+        // How long something lasts: one conversion, strict (D-166).
+        assert_eq!(lasting(0.0, "x").unwrap(), std::time::Duration::ZERO);
+        assert_eq!(lasting(1e-9, "x").unwrap(), std::time::Duration::from_nanos(1));
+        assert_eq!(lasting(5e-10, "x").unwrap(), std::time::Duration::from_nanos(1), "half rounds up");
+        assert_eq!(lasting(0.3, "x").unwrap(), std::time::Duration::from_millis(300));
+        // The longest: 2^63 ns as a float (the nearest to what 64 bits hold).
+        assert_eq!(lasting(9_223_372_036.854_776, "x").unwrap(), std::time::Duration::from_nanos(i64::MAX as u64));
+        for bad in [1e-10, 4e-10, -1e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
+            let e = lasting(bad, "valid_for").unwrap_err().to_string();
+            assert!(e.contains("valid_for"), "{bad}: {e}");
+        }
         assert_eq!(ns_from_secs(1.5), Some(1_500_000_000));
         assert_eq!(ns_from_secs(-0.25), Some(-250_000_000));
         assert_eq!(ns_from_secs(1e-10), Some(0));

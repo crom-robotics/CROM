@@ -107,6 +107,9 @@ pub enum PortState {
     Missing,
     /// Its value is older than its freshness contract allows.
     Stale,
+    /// Its value is stamped ahead of the clock by more than its uncertainty (D-166): its age
+    /// cannot be told, so it is not fresh.
+    InvalidTime,
 }
 
 /// An input or an output, as the cycle of a component sees it. Implemented by the

@@ -111,7 +111,7 @@ fn a_release_carries_it_and_its_daemon_gives_it_to_the_domain_first() {
     }
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(crom::validity::declared(&domain).get("/cmd_vel"), Some(&Duration::from_millis(300)));
+    assert_eq!(crom::validity::declared(&domain).unwrap().get("/cmd_vel"), Some(&Duration::from_millis(300)));
     // What cannot be read stops it, said.
     std::fs::write(file, "crom-valid_for\t1\n/cmd_vel\tsoon\n").unwrap();
     for args in [vec!["--valid-for", file.to_str().unwrap()], vec!["--valid-for", "/nowhere"], vec!["--valid-for"]] {

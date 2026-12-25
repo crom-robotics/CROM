@@ -375,3 +375,44 @@ fn what_is_refused_goes_to_the_black_box() {
     assert!(found[0].text.contains("refused 1 message(s) of /cmd_vel: it carries no check"), "{:?}", found[0]);
     assert_eq!(found[0].source, "/boxed");
 }
+
+// D-166 (MEM-04): what decides how long a message lives has a local check, always: a write
+// time changed in the header of a buffer or of a history record is refused, never believed.
+#[test]
+fn a_damaged_write_time_does_not_make_a_message_live_longer() {
+    let t = TestDomain::new();
+    let mut c = t.component("timer");
+    let writer = Options { history: 4, ..Options::default().valid_for(std::time::Duration::from_millis(500)) };
+    let (mut out, mut input) = pair(&mut c, "/cmd", writer, Options::default());
+    let word = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let later = |path: &Path, at: &dyn Fn(&[u8]) -> usize| {
+        let mut b = std::fs::read(path).unwrap();
+        let at = at(&b);
+        let moved = word(&b, at) + 1_000_000_000;
+        b[at..at + 8].copy_from_slice(&moved.to_le_bytes());
+        std::fs::write(path, &b).unwrap();
+    };
+    let files: Vec<_> = std::fs::read_dir(&t.dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let data = files.iter().find(|p| p.extension().is_some_and(|e| e == "data")).unwrap().clone();
+    let hist = files.iter().find(|p| p.to_string_lossy().ends_with("hist")).unwrap().clone();
+    // The record of message 1 in the history (crom-shm/src/history.rs: records at 4096, `mono`
+    // at 32): a drain leaves it out and gives message 2.
+    out.set(&num(1)).unwrap();
+    out.set(&num(2)).unwrap();
+    later(&hist, &|_| 4096 + 32);
+    let mut drained = vec![];
+    input.drain(|b, _| drained.push(read_num(b))).unwrap();
+    assert_eq!((drained, input.refused()), (vec![2], 1));
+    // The buffer of message 3 (crom-shm/src/layout.rs: buffers at 384, `stride` at 64; in a
+    // buffer header `seq` at 0 and `write_mono` at 16).
+    out.set(&num(3)).unwrap();
+    later(&data, &|b| {
+        let stride = word(b, 64) as usize;
+        (0..8).map(|i| 384 + i * stride).find(|at| word(b, *at) == 3).unwrap() + 16
+    });
+    assert_eq!(take(&mut input), None, "a damaged header is refused");
+    assert_eq!(input.refused(), 2);
+    // A new one, whole, is read.
+    out.set(&num(4)).unwrap();
+    assert_eq!(take(&mut input), Some(4));
+}

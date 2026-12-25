@@ -242,11 +242,11 @@ impl Opened {
         // trusted if `latest` did not move while it was read. With a writer so fast that this
         // never happens in a few tries, the sequence number is still exact and the figures of
         // the sample are reported as unknown (zero) rather than mixed from two samples.
-        let mut newest = BufHeader { seq: 0, stamp: 0, write_mono: 0, len: 0, check: 0 };
+        let mut newest = BufHeader { seq: 0, stamp: 0, write_mono: 0, len: 0, check: 0, meta: 0 };
         for _attempt in 0..64 {
             let word = header.latest.load(SeqCst);
             let (seq, idx) = (seq_of(word), idx_of(word));
-            newest = BufHeader { seq, stamp: 0, write_mono: 0, len: 0, check: 0 };
+            newest = BufHeader { seq, stamp: 0, write_mono: 0, len: 0, check: 0, meta: 0 };
             if seq == 0 || idx >= geometry.n_buffers {
                 break;
             }

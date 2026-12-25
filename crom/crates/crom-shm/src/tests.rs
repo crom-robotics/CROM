@@ -185,8 +185,9 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(DataHeader, help_entries), 372);
     assert_eq!(off!(DataHeader, valid_for_ns), 376);
     assert_eq!(std::mem::size_of::<DataHeader>(), HEADER_SIZE);
-    assert_eq!(std::mem::size_of::<BufHeader>(), 40);
+    assert_eq!(std::mem::size_of::<BufHeader>(), 48);
     assert_eq!(off!(BufHeader, check), 32);
+    assert_eq!(off!(BufHeader, meta), 40);
     assert_eq!(std::mem::size_of::<RegHeader>(), 40);
     assert_eq!(off!(RegHeader, generation), 24);
     assert_eq!(off!(HazHeader, waiting), 12);
@@ -196,7 +197,7 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, ann), 48);
     assert_eq!(off!(HazHeader, retries), 56);
     assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
-    assert_eq!(VERSION, 7);
+    assert_eq!(VERSION, 8);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
@@ -686,6 +687,37 @@ fn buffer_length_beyond_capacity_is_reported() {
     // Exactly the capacity is legal.
     patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, len), &64u64.to_le_bytes());
     assert_eq!(reader.try_get().unwrap().unwrap().bytes().len(), 64);
+}
+
+// D-166 (MEM-04): what decides how long a message lives has a local check: a header whose
+// write time, number or writer was changed is not intact, and a reader refuses it.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_damaged_header_is_not_intact() {
+    crate::sealed::files_in_this_thread();
+    let dir = TestDir::new("meta");
+    let mut writer = slot(&dir, 1);
+    assert!(writer.published().is_empty(), "nothing published yet");
+    writer.set(b"good", 0).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let sample = reader.try_get().unwrap().unwrap();
+    assert!(sample.intact());
+    let (seq, written) = (sample.seq(), sample.write_time());
+    assert_eq!(writer.written_at(), written);
+    assert_eq!(writer.published(), b"good");
+    assert!(reader.header_intact(seq, written, writer.header_check(seq, written)));
+    assert!(!reader.header_intact(seq, written + 1, writer.header_check(seq, written)));
+    let idx = idx_of(writer_latest(&dir));
+    let g = Geometry::new(64, 3).unwrap();
+    // A later write time would make it live longer: refused.
+    patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, write_mono), &(written + 1_000_000_000).to_le_bytes());
+    assert!(!reader.try_get().unwrap().unwrap().intact());
+    assert!(!reader.current().unwrap().intact());
+    // Put back, it is whole again; a changed check is not.
+    patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, write_mono), &written.to_le_bytes());
+    assert!(reader.try_get().unwrap().unwrap().intact());
+    patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, meta), &0u64.to_le_bytes());
+    assert!(!reader.try_get().unwrap().unwrap().intact());
 }
 
 fn writer_latest(dir: &TestDir) -> u64 {
@@ -1581,7 +1613,7 @@ fn a_history_keeps_the_check_of_each_message() {
         let seq = w.set_checked(&bytes, stamp, |_| check).unwrap();
         // One message without a check, among the others.
         let kept = if n == 3 { Check::NONE } else { check };
-        history.push_checked(&bytes, seq, stamp, kept).unwrap();
+        history.push_checked(&bytes, seq, stamp, kept, crate::history::Written::default()).unwrap();
     }
     let mut reader = crate::HistoryReader::open(history.path(), true).unwrap().unwrap();
     let mut verdicts = Vec::new();
@@ -1678,9 +1710,9 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_8 = [
-        ("slot", 7),
-        ("history", 2),
+    let at_format_9 = [
+        ("slot", 8),
+        ("history", 3),
         ("status", 8),
         ("control", 2),
         ("mailbox", 1),
@@ -1693,7 +1725,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (8, at_format_8),
+        (9, at_format_9),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

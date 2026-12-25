@@ -38,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 7;
+pub(crate) const VERSION: u32 = 8;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -102,6 +102,8 @@ pub(crate) struct BufHeader {
     pub len: u64,
     /// Its check, if its writer adds one (see [`crate::integrity::Check`]; D-110).
     pub check: u64,
+    /// The local check of what decides its expiry (D-166): see [`crate::integrity::header_check`].
+    pub meta: u64,
 }
 
 /// Header of the registry segment.

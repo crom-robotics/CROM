@@ -57,10 +57,15 @@ package body Crom.Glue is
          Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
          Fixed           => Boolean'Pos (Opt.Fixed),
          Integrity       => Boolean'Pos (Opt.Integrity),
-         --  A negative one is none, as zero.
-         Valid_For_Ns    =>
-           (if Opt.Valid_For > 0.0 then Interfaces.Unsigned_64 (Crom.C.To_Ns (Opt.Valid_For)) else 0));
+         Valid_For_Ns    => Interfaces.Unsigned_64 (Lasting (Opt.Valid_For, "options: valid_for")));
    end To_C;
+
+   function Lasting (D : Duration; What : String) return Interfaces.Integer_64 is
+      Ns : aliased Interfaces.Integer_64 := 0;
+   begin
+      Check (Integer (Crom.C.Duration_Ns (Interfaces.C.double (D), To_C (What, "what"), Ns'Access)));
+      return Ns;
+   end Lasting;
 
    function Checked (Handle : System.Address; What : String) return System.Address is
    begin
@@ -110,6 +115,45 @@ package body Crom.Glue is
 
    package Answer_Codes is new System.Address_To_Access_Conversions (Answer_Code'Class);
    package Decide_Codes is new System.Address_To_Access_Conversions (Decide_Code'Class);
+   package Decode_Codes is new System.Address_To_Access_Conversions (Decode_Code'Class);
+
+   type Decode_Access is access function
+     (Data : System.Address; Len : Interfaces.C.size_t; Info : access constant Crom.C.Sample_Info;
+      User : System.Address) return Interfaces.C.int
+     with Convention => C;
+
+   function In_Drain_Each
+     (Input : System.Address; Decode : Decode_Access; User : System.Address; Count : access Interfaces.C.size_t)
+      return Interfaces.C.int
+     with Import, Convention => C, External_Name => "crom_in_drain_each";
+
+   function On_Decode_C
+     (Data : System.Address; Len : Interfaces.C.size_t; Info : access constant Crom.C.Sample_Info;
+      User : System.Address) return Interfaces.C.int
+     with Convention => C;
+
+   --  No exception crosses into C: one the code let out refuses the sample.
+   function On_Decode_C
+     (Data : System.Address; Len : Interfaces.C.size_t; Info : access constant Crom.C.Sample_Info;
+      User : System.Address) return Interfaces.C.int
+   is
+      Code : constant Decode_Codes.Object_Pointer := Decode_Codes.To_Pointer (User);
+   begin
+      return Code.Decode (Data, Len, Info.all);
+   exception
+      when Error : others =>
+         Keep (Code.all, Error);
+         return Status_Message;
+   end On_Decode_C;
+
+   function Drain_Each (Input : System.Address; Code : in out Decode_Code'Class) return Natural is
+      Count  : aliased Interfaces.C.size_t := 0;
+      Status : constant Interfaces.C.int := In_Drain_Each (Input, On_Decode_C'Access, Code'Address, Count'Access);
+   begin
+      Reraise (Code);
+      Check (Integer (Status));
+      return Natural (Count);
+   end Drain_Each;
 
    type Answer_Access is access function
      (User : System.Address; Data : System.Address; Len : Interfaces.C.size_t; Reply : System.Address)

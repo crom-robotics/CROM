@@ -181,7 +181,7 @@ writes it.
 | `get_fresh(max_age)` | the value only if it is at most that old |
 | `age()` | how old the last value is, by the clock of the domain |
 | `view()` | the value in place, borrowed from shared memory (types that support it) |
-| `drain(f)` | call `f` with the new value of every writer, oldest first |
+| `drain(f)` | call `f` with the new value of every writer (each in its order, writers merged by when they wrote); one that cannot be decoded is refused (D-166) |
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` (as of at most 0.1 s ago) | whether the topic has live writers, and how many |
 | `refused()` | with integrity on, how many messages it refused because their check did not match |

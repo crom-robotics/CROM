@@ -67,11 +67,6 @@ impl Clock {
         self.0.state().source
     }
 
-    /// How old something stamped at `stamp` is by this clock; zero if the stamp is ahead.
-    pub fn age_of(&self, stamp: Time) -> Duration {
-        (self.now() - stamp).to_std().unwrap_or_default()
-    }
-
     /// Blocks while the clock says what it said in `seen`, for at most `longest`.
     pub fn wait_change(&self, seen: &ClockState, longest: Duration) -> Result<ClockState, Error> {
         self.0.wait_change(seen, longest).map_err(Error::Shm)

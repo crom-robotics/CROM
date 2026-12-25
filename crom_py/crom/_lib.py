@@ -19,8 +19,8 @@ import enum
 import math
 import os
 
-# The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 13.
-ABI_MAJOR, ABI_MINOR = 1, 13
+# The interface this module is written for (Aud-23): it runs with a library 1.M, M >= 14.
+ABI_MAJOR, ABI_MINOR = 1, 14
 
 
 class Status(enum.IntEnum):
@@ -100,6 +100,8 @@ class CSampleInfo(Sized):
         ('seq', ctypes.c_uint64),
         ('stamp_ns', ctypes.c_int64),
         ('writer', ctypes.c_uint64),
+        # What the input was bound to when it gave it (1.14, D-166).
+        ('generation', ctypes.c_uint64),
     ]
 
 
@@ -218,6 +220,10 @@ class CParamOptions(Sized):
 
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
+
+# Accepts (CROM_OK) or refuses one sample of crom_in_drain_each (1.14, D-166): crom_decode_fn.
+DECODE_FN = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
 TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
 # Writes a message into a buffer the library lends: crom_fill_fn.
@@ -380,6 +386,9 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),
             c.POINTER(c.c_bool)]),
         'crom_in_drain': (c.c_int, [void_p, SAMPLE_FN, void_p, c.POINTER(size_t)]),
+        'crom_in_drain_each': (c.c_int, [void_p, DECODE_FN, void_p, c.POINTER(size_t)]),
+        'crom_in_settle': (c.c_int, [void_p, c.c_bool, c.POINTER(CSampleInfo), c.POINTER(c.c_bool)]),
+        'crom_duration_ns': (c.c_int, [c.c_double, char_p, c.POINTER(c.c_int64)]),
         'crom_in_remap': (c.c_int, [void_p, char_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_in_has_writer': (c.c_bool, [void_p]),
         'crom_in_writers': (size_t, [void_p]),
@@ -655,9 +664,20 @@ def taken_text(pointer):
         lib.crom_string_free(pointer)
 
 
+def duration(seconds, what):
+    """How long something lasts (valid_for, max_age, periods, deadlines), in seconds, to the
+    nanoseconds of the library: converted and judged by the core, the same in every language
+    (D-166): negative, NaN, infinite, or under half a nanosecond but not zero is an error."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
+    nanoseconds = ctypes.c_int64()
+    check(lib.crom_duration_ns(float(seconds), what.encode(), ctypes.byref(nanoseconds)))
+    return nanoseconds.value
+
+
 def ns(seconds, what):
-    """Seconds to the nanoseconds of the library, as they are: whether they make sense is
-    the library's to say (D-118). The one conversion of the binding."""
+    """Seconds of a wait to the nanoseconds of the library, as they are: whether they make
+    sense is the library's to say (D-118); infinite is no limit. Durations: duration()."""
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
         raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
     # Beyond 64 bits it saturates: a wait of float('inf') is CROM_WAIT_FOREVER.

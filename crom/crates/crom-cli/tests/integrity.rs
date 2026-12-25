@@ -142,7 +142,10 @@ fn a_release_carries_the_signed_topics_and_its_daemon_gives_them_to_the_domain_f
     }
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(crom::integrity::declared(&domain).iter().cloned().collect::<Vec<_>>(), vec!["/cmd_vel".to_string()]);
+    assert_eq!(
+        crom::integrity::declared(&domain).unwrap().iter().cloned().collect::<Vec<_>>(),
+        vec!["/cmd_vel".to_string()]
+    );
     // What cannot be read stops it, said.
     std::fs::write(file, "cmd_vel\n").unwrap();
     for args in [vec!["--integrity", file.to_str().unwrap()], vec!["--integrity", "/nowhere"], vec!["--integrity"]] {

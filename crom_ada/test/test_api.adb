@@ -4468,11 +4468,68 @@ procedure Test_Api is
       end;
    end The_Core_Checks_What_The_Binding_Did;
 
+   --  D-166: a value is accepted whole, or not at all; the core keeps what the input holds.
+   procedure A_Value_Is_Accepted_Whole is
+      Node  : Crom.Component;
+      Good  : Strings.Output;
+      Bad   : Garbled.Output;
+      Neg   : Strings.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+      First : Interfaces.Unsigned_64;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (In_1, Node, "/cmd");
+      Strings.Connect (Good, Node, "/cmd", (Valid_For => 0.1, others => <>));
+      Garbled.Connect (Bad, Node, "/cmd");
+      Strings.Set (Good, Text ("A"));
+      Strings.Get (In_1, M, Fresh);
+      First := Strings.Info (In_1).Seq;
+      Check (Fresh and then M = Text ("A"), "A");
+      --  Garbage from a writer without validity: A kept until its own expiry.
+      Garbled.Set (Bad, Text ("ignored"));
+      begin
+         Strings.Get (In_1, M, Fresh);
+         Check (False, "garbage was decoded");
+      exception
+         when Crom.Message_Error => null;
+      end;
+      M := Text ("");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("A"), "A kept");
+      Check (Strings.Info (In_1).Seq = First, "with its own information");
+      delay 0.16;
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh, "A expires when its writer said");
+      --  Expired, then garbage: never back.
+      Garbled.Set (Bad, Text ("ignored"));
+      begin
+         Strings.Get (In_1, M, Fresh);
+         Check (False, "garbage was decoded");
+      exception
+         when Crom.Message_Error => null;
+      end;
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh, "a stale value never comes back");
+      --  A remap: what the old topic gave is forgotten.
+      Strings.Remap (In_1, "/empty");
+      Check (not Strings.Has_Value (In_1), "nothing after a remap");
+      --  I20: the core judges every duration: a negative one is an error, never "none".
+      begin
+         Strings.Connect (Neg, Node, "/neg", (Valid_For => -1.0, others => <>));
+         Check (False, "a negative validity");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Value_Is_Accepted_Whole;
+
    procedure T56 is new Test (Servers_Answer_What_They_Can);
    procedure T57 is new Test (Single_Goal_Servers_Take_The_First_Wanted);
    procedure T58 is new Test (Goals_Servers_Pursue_Several);
    procedure T59 is new Test (Values_Are_Shared_Without_A_Copy);
    procedure T60 is new Test (The_Core_Checks_What_The_Binding_Did);
+   procedure T61 is new Test (A_Value_Is_Accepted_Whole);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -4543,6 +4600,7 @@ begin
    T58 ("a goals server pursues several");
    T59 ("values are shared without a copy");
    T60 ("the core checks what the binding did");
+   T61 ("a value is accepted whole, or not at all");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

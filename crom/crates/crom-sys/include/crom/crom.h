@@ -44,7 +44,7 @@ extern "C" {
  * the library in use. A program built for 1.N runs with a library 1.M, M >= N: a minor version
  * only adds functions, and fields at the end of the structs that start with their size. */
 #define CROM_ABI_MAJOR 1u
-#define CROM_ABI_MINOR 13u
+#define CROM_ABI_MINOR 14u
 
 /* The structs that start with `size_t size` (Aud-23): the library reads no more of one than
  * its size says, and writes no more. Where the caller gives one, it sets its size:
@@ -180,6 +180,9 @@ typedef struct crom_sample_info_t
   int64_t stamp_ns;
   /* Which writer of the topic it comes from, among those this input has seen. */
   uint64_t writer;
+  /* What the input was bound to when it gave it (ABI 1.14): changes when the input moves (its
+   * remap, one from outside). A decoded copy of another generation is not its value. */
+  uint64_t generation;
 } crom_sample_info_t;
 
 /* Writes a message into `buffer` (of `capacity` bytes) and returns its size, or a
@@ -539,7 +542,8 @@ crom_status_t crom_connect_out(
 void crom_in_destroy(crom_in_t * input);
 void crom_out_destroy(crom_out_t * output);
 
-/* Fully qualified topic name. Valid until the handle is remapped or destroyed. */
+/* Fully qualified topic name, as it is now (also after a remap from outside). Valid until
+ * the next call on the input, or until it is destroyed. */
 const char * crom_in_topic(const crom_in_t * input);
 const char * crom_out_topic(const crom_out_t * output);
 
@@ -549,23 +553,27 @@ crom_status_t crom_in_updated(crom_in_t * input, bool * updated);
 /* Blocks until crom_in_updated() would be true, for at most `timeout_ns`. */
 crom_status_t crom_in_wait(crom_in_t * input, int64_t timeout_ns, bool * updated);
 
-/* How old the sample handed out last (crom_in_take, crom_in_latest, crom_in_drain) is, by its
- * source timestamp and the clock of the domain (a simulator's or a recording's when they
- * drive it); 0 if it is stamped ahead. `available` is false before any sample. */
+/* How old the value the input holds (what it accepted last: crom_in_take, crom_in_latest,
+ * crom_in_drain) is, by its source timestamp and the clock of the domain (a simulator's or a
+ * recording's when they drive it). `available` is false before any value, for a value stamped
+ * ahead of the clock (its time is invalid) and for one of before the clock started again. */
 crom_status_t crom_in_age(const crom_in_t * input, int64_t * age_ns, bool * available);
 
-/* Whether the sample handed out last is at most `max_age_ns` old, as crom_in_age() counts,
+/* Whether the value the input holds is at most `max_age_ns` old, as crom_in_age() counts,
  * and still good by what its writer said (valid_for_ns): false before any sample. What
  * `get_fresh` is in every language. Inside a cycle, as when it began. */
 crom_status_t crom_in_fresh(const crom_in_t * input, int64_t max_age_ns, bool * fresh);
 
-/* Whether the value handed out last is past what its writer said it is good for
+/* Whether the value the input holds is past what its writer said it is good for
  * (valid_for_ns): a value a binding keeps is not handed out by its `get` then. False before
  * any sample, and for a writer that said nothing. Inside a cycle, as when it began. */
 crom_status_t crom_in_expired(const crom_in_t * input, bool * expired);
 
 /* The newest sample, if it has not been taken yet: `*available` tells. `*data` points
- * into shared memory and stays valid and unchanged until the next call on this input. */
+ * into shared memory and stays valid and unchanged until the next call on this input.
+ * A value is accepted whole or not at all (D-166): what is handed out becomes the value of
+ * the input, unless crom_in_settle() refuses it before any other call on the input (a
+ * decoder that could not read it); then the input keeps what it had. */
 crom_status_t crom_in_take(
   crom_in_t * input, const uint8_t ** data, size_t * len, crom_sample_info_t * info,
   bool * available);
@@ -575,10 +583,36 @@ crom_status_t crom_in_latest(
   crom_in_t * input, const uint8_t ** data, size_t * len, crom_sample_info_t * info,
   bool * available);
 
-/* Calls `receive` with the new sample of every writer of the topic, oldest first.
- * `count` (may be null) gets how many there were. */
+/* Calls `receive` with the new sample of every writer of the topic: those of one writer in
+ * the order it wrote them, writers merged by when they wrote; one past what its writer said
+ * it is good for does not come. `count` (may be null) gets how many there were. */
 crom_status_t crom_in_drain(
   crom_in_t * input, crom_sample_fn receive, void * user, size_t * count);
+
+/* Decides on one sample of crom_in_drain_each(): CROM_OK accepts it (it becomes the value of
+ * the input); anything else refuses it. `data` is only valid during the call. It must not
+ * throw or long-jump. */
+typedef crom_status_t (* crom_decode_fn)(
+  const uint8_t * data, size_t len, const crom_sample_info_t * info, void * user);
+
+/* crom_in_drain() for code that decodes (ABI 1.14, D-166): each sample is accepted only if
+ * `decode` returns CROM_OK; one refused is counted, never offered again, and the input keeps
+ * what it had. `count` (may be null) gets how many were accepted. */
+crom_status_t crom_in_drain_each(
+  crom_in_t * input, crom_decode_fn decode, void * user, size_t * count);
+
+/* Ends the sample crom_in_take() or crom_in_latest() handed out (ABI 1.14, D-166): refused if
+ * `refuse` (the input keeps what it had before, and the refusal is counted; an error if
+ * nothing was handed out since the last call), accepted otherwise. Then gives what the input
+ * holds: `*info` (with its generation, also when there is no value) and `*available`. */
+crom_status_t crom_in_settle(
+  crom_in_t * input, bool refuse, crom_sample_info_t * info, bool * available);
+
+/* How long something lasts (valid_for, max_age, periods, deadlines) from seconds: the one
+ * conversion of every language (ABI 1.14, D-166). Rounded to the nearest nanosecond; a
+ * negative value, NaN, infinity, more than 64 bits of nanoseconds, or a positive value that
+ * would round to zero is an error naming `what`. */
+crom_status_t crom_duration_ns(double seconds, const char * what, int64_t * ns);
 
 /* Points the input at another topic of the same type: at once with CROM_REMAP_AT_ONCE, or
  * only once the new topic has data, within `wait_ns`; `switched` (may be null) tells. */

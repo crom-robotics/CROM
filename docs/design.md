@@ -696,8 +696,9 @@ isolation of D-3 is unchanged: a writer that dies or blocks does not affect the 
 - `get()` returns the value most recently published by anyone, ordered by the monotonic write
   stamp, which is common to the machine;
 - `updated()` and `wait()` respond to any writer;
-- `drain()` delivers what is new from **each** writer, oldest first. This is what a topic such
-  as `/tf` needs, where every writer contributes different data;
+- `drain()` delivers what is new from **each** writer: those of one writer in sequence order,
+  writers merged by the monotonic write time (D-166). This is what a topic such as `/tf`
+  needs, where every writer contributes different data;
 - `SampleInfo` (`seq`, `stamp`, `writer`) says which writer each sample comes from. The
   sequence number is per writer.
 
@@ -1297,14 +1298,16 @@ system file. With both, the shorter holds.
 
 - The time counts from the **publication**, on the monotonic clock of the machine, not from
   the stamp of the message: a stamp in the past (a recording) does not expire it early.
-- It is fixed per writer and lives in the slot header (`valid_for_ns`, slot format 6); a slot
+- It is fixed per writer and lives in the slot header (`valid_for_ns`, slot format 6, with a
+  local header check since slot format 8, D-166); a slot
   that grows keeps it.
 - Every CROM reader on the machine applies it without declaring anything. An input keeps when
   the sample it took expires (write time plus `valid_for`). Outside a cycle `get` gives
   nothing once expired; in a cycle it is looked at when the snapshot is taken and holds for
   the whole step: the input is stale, the cycle is held as with `max_age`, and it counts for
   the `on_stale` reactions. What `drain` brought last is what `get` gives afterwards, for the
-  same time. A binding that keeps a value asks `crom_in_expired`.
+  same time. A binding that keeps a value asks `crom_in_expired`. Each message of a history
+  carries its own write time, so a drain does not deliver one that already expired (D-166).
 - The writer may stop publishing, block or die: the message expires all the same.
 - `crom check` says it is an error when a message expires before its writer writes the next
   one (a `valid_for` shorter than the period of the writer).
@@ -1576,13 +1579,13 @@ cycles. The smallest failing case was two messages and a `drain` that returned n
 | Call | Meaning |
 |---|---|
 | `updated()` | a sample has arrived since the previous read (inside a cycle: since the previous cycle) |
-| `info()` | the `SampleInfo` of the value in hand: `seq` (per writer, from 1), `stamp` (origin, in the domain clock), `writer` |
-| `age()` | how old the value in hand is, by the domain clock |
+| `info()` | the `SampleInfo` of the value in hand (the one the input accepted, D-166): `seq` (per writer, from 1), `stamp` (origin, in the domain clock), `writer` |
+| `age()` | how old the value in hand is, by the domain clock; none for a stamp ahead of the clock or a value of before the clock started again (D-166) |
 | `get_fresh(max_age)` | the value only if it is at most that old; the manual check |
 | `set_max_age(...)` / `max_age` | declares the freshness contract of the input (D-6) |
 | `drain(f)` | every unseen message, each with its `SampleInfo` |
 | `wait(timeout)` | sleeps until there is new data; **refused inside a step** |
-| `refused()` | how many samples the input discarded for failing the integrity check (D-110) |
+| `refused()` | how many samples the input discarded: failing the integrity check (D-110), a damaged header, or one that could not be decoded (D-166) |
 | `readers()` on an output | how many readers the output has |
 | `has_writer()` / `writers()` | whether, and how many, writers the topic has (remembered for 100 ms, D-47) |
 
@@ -1641,8 +1644,9 @@ accepts any age; an output that declares `valid_for` closes that gap from the wr
 ### 6.7 The per-cycle snapshot (D-7)
 
 When a cycle begins, the core fixes the inputs: for the whole step, `get`, `view`, `updated`
-and `info` return what was there at that instant. Decoding is lazy: a message is decoded only
-if the step reads it. Time is fixed the same way (`ctx.now()` is the instant the cycle
+and `info` return what was there at that instant. A typed input decodes and accepts its new
+sample when the cycle begins, before the freshness contract is judged (D-166): a sample that
+cannot be decoded is refused there and the step reads what the input had. Time is fixed the same way (`ctx.now()` is the instant the cycle
 began), parameters are a single value during a step of the main cycle, and a TF buffer is a
 port that changes only between steps. The byte-level input remembers the sample a cycle took
 and nobody read, so that a language binding that reads later does not lose it.
@@ -1762,8 +1766,9 @@ outputs (Aud-8) also changes what `get()` returns for readers without a contract
 
 ### 6.12 A value is accepted whole, or not at all (D-166)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
-2026-12-24 (I01, MEM-07, I18, I19, I06, I07, TIME-01, I20) and its verification on `e15cd32`.
+**Status.** Implemented. Accepted by fmrico (2026-12-25). From the independent audit of
+2026-12-24 (I01, MEM-07, I18, I19, I06, I07, TIME-01, I20, I09, MEM-04) and its verification
+on `e15cd32`.
 
 **The problem.** What an input holds is four things that must belong to the same sample: the
 value, its `SampleInfo` (writer, sequence, stamps), its expiry (`valid_for`, 5.16) and the
@@ -1843,7 +1848,44 @@ outside; a stamp 10 s ahead; a clock reset; `drain` after the clock went back; `
 binding. Clearing the value on any decode error: a single malformed sample would erase a valid
 command that has not expired.
 
-**Open.** The exact ABI names, to be fixed at implementation, within ABI 1.14.
+**As implemented.**
+- Core (`crates/crom/src/io.rs`): `RawIn` keeps `Accepted` (information, expiry, clock epoch)
+  and a binding generation; `RawIn::candidate` gives a `Candidate`, `accept` and `refuse` end
+  it. `Typed<V>` is the one reading of `In<T>` and `DynIn` (get, drain, the picture, view);
+  `BytesIn` accepts what `take` and `latest` hand out and `BytesIn::reject` puts back what it
+  had (inside a step the input then has no value for the rest of it); `drain_decoding` is the
+  drain of code that decodes. A refused sample is remembered per writer (`declined`) and not
+  offered again by `take`, `latest` or `drain`. Freshness, age and the contract are judged on
+  `Accepted`: `PortState::InvalidTime` holds a cycle like a stale input; `invalid_times()`
+  counts, and the refusals' teller says them (Kind `Late`). `CLOCK_UNCERTAINTY_NS` is zero:
+  the gateway already stamps what comes from outside at most at its arrival (D-28).
+- Header check (`crom-shm`): `BufHeader.meta` = `header_check(seq, write_mono, valid_for_ns,
+  nonce)`, written by the writer, checked by the reader (`Sample::intact`, refusal `Header`);
+  history records carry `Written { mono, meta }`. Slot format 8, history 3, store format 9. A
+  reshape copies only intact history records and seals them again. The gateway does not send a
+  history record that expired or whose header is damaged.
+- Durations: `crom::lasting(seconds, what)`, C `crom_duration_ns(seconds, what, &ns)`; the
+  bindings convert `valid_for`, `max_age`, periods and deadlines through it (C++ and Ada check
+  their integral and fixed-point values through it too). Waits keep their own rule (D-118:
+  infinity is no limit).
+- Tables: `validity::declared` and `integrity::declared` return an error with the path of a
+  damaged table or seal; the error of the port being opened (`Error::Options`); only a good
+  read is kept.
+- C interface, ABI 1.14: `crom_in_settle(input, refuse, &info, &available)` ends what
+  `crom_in_take` or `crom_in_latest` handed out (refusing it, or accepting it) and gives what
+  the input holds; any other call accepts it, so a program written for 1.13 that does not
+  decode keeps working. `crom_in_drain_each(input, decode, user, &count)` with
+  `crom_decode_fn` (`CROM_OK` accepts). `crom_sample_info_t.generation` (40 bytes).
+  `crom_in_topic` is made again when the generation moved. Eight `unsafe` more than the budget
+  of crom-sys (608: two per new function, the call of the decoder, the type `crom_decode_fn`),
+  awaiting fmrico's OK.
+- Bindings: each keeps only the decoded copy, keyed by (generation, writer, sequence) from
+  `crom_in_settle`; `info`, `age`, freshness and expiry come from the core. A drain's callback
+  runs once the decode accepted the sample; what it raises does not change the acceptance.
+- Removed: the caches of `last`/`info` in Python, C++, Ada and TypeScript and the `last`/`value`
+  split of TypeScript; `RawIn::take`, `take_borrowed`, `note_expiry`; `Snapshot::pending`,
+  `In::settle`, `DynIn::settle` and the freshness on pending samples; `Clock::age_of` (age zero
+  for a stamp ahead); `_positive_ns` and the binding-side conversions of durations.
 
 ## 7. Interfaces: message types
 
@@ -2334,7 +2376,7 @@ The cycle is a core object, `crom::Cycle`, with two primitives, `begin` and `end
 In Rust the ports are **lent** to the cycle: a `&mut` to one input or output, a tuple of up to twelve, or a vector. The compiler guarantees that nobody else touches them while the cycle runs, so there is no shared ownership and no lock. Each cycle does, in order:
 
 1. **Wait** for its instant (on the system clock, or on the domain clock when a simulator or a recording drives it; see D-59). During the wait the core does the *between-cycles work*: serving parameters and life-cycle requests, rediscovering writers, updating TF buffers.
-2. **Snapshot of the inputs**: `get`, `view`, `updated`, `info` return what was there when the cycle began. Decoding is lazy: a message is decoded only if it is read.
+2. **Snapshot of the inputs**: `get`, `view`, `updated`, `info` return what was there when the cycle began. A typed input accepts its new sample here, decoding it (D-166); a bytes input accepts the bytes, and a binding that cannot decode them refuses them in the step.
 3. **Freshness contract** per input (`set_max_age`). If it fails, the cycle is held and counted (policy *hold*).
 4. **Step**, only if the component is active.
 5. **Deadline** check (`Schedule::deadline`) when the step ends, with the monotonic clock.
@@ -4006,7 +4048,9 @@ The pin is the file `.cromd.clock_pin` in the domain; the daemon deletes at star
 
 - **Periodic activations follow the domain clock.** With a source other than the system, cycles are scheduled at logical instants and sleep on the page's futex. A 100 Hz component runs 100 times per *simulated* second: at half speed it runs at 50 real Hz, and paused it does not run. With rate 0 (ticks), a coarse tick gives a single cycle and counts the skipped instants. The same binary works on the robot, in simulation and in replay.
 - **Deadlines and step times follow the monotonic clock.** Computation takes what it takes regardless of simulation speed. The reactions of D-82 only act with the system clock.
-- **Freshness follows the domain clock.** Pausing a simulator makes no data stale.
+- **Freshness follows the domain clock.** Pausing a simulator makes no data stale. A stamp
+  later than the clock by more than its uncertainty (zero on one machine) has no age: invalid
+  time, never fresh (D-166).
 - **What comes from outside** is stamped by the gateway with the domain time on arrival (D-28).
 - **Stages with their own rate** (D-65) count their instants in the time of their sequence.
 - The schedule table of D-49 (2) places cycles on the grid of the monotonic clock plus their offset.
@@ -4018,7 +4062,7 @@ The pin is the file `.cromd.clock_pin` in the domain; the daemon deletes at star
 
 ### 10.5 The epoch, and telling code that time started again (D-59, D-101)
 
-The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew, and `TfBuffer` forgets what moves (static transforms stay). No component ever sees a negative interval.
+The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew (every input keeps its value, stale until a sample of the new epoch arrives, D-166), and `TfBuffer` forgets what moves (static transforms stay). No component ever sees a negative interval.
 
 The core knowing is not enough: component code that keeps a "last stamp" and discards data "not newer than the last" would discard everything for ever after a switch from system time (about 1.79·10⁹ s) to simulator time (from 0). So the cycle tells the code:
 

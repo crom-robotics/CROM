@@ -163,7 +163,7 @@ none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 | `wait(timeout)` | sleep until there is one, for at most that many seconds |
 | `get_fresh(max_age)` | the value only if it is at most that many seconds old |
 | `age()` | how many seconds old the last value is, by the clock of the domain |
-| `drain()` | the new value of every writer, oldest first, as a list of `(message, info)` |
+| `drain()` | the new value of every writer (each in its order, writers merged by when they wrote), as a list of `(message, info)`; one that cannot be decoded is refused (D-166) |
 | `drain(receive)` | the same through `receive(message, info)`; returns how many there were |
 | `info` | sequence number, source timestamp and writer of the value last read |
 | `has_writer`, `writers` | whether the topic has live writers, and how many |

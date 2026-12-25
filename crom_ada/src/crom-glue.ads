@@ -28,6 +28,10 @@ private package Crom.Glue is
    --  Text for C: Argument_Error if it holds a NUL, which C would cut it at.
    function To_C (Text : String; What : String) return Interfaces.C.char_array;
 
+   --  How long something lasts (Valid_For, Max_Age, periods, deadlines), in the nanoseconds
+   --  of the library: converted and judged by the core, as in every language (D-166).
+   function Lasting (D : Duration; What : String) return Interfaces.Integer_64;
+
    --  The options of a connection, as the C interface takes them.
    function To_C (Opt : Options) return Crom.C.Options;
 
@@ -85,5 +89,14 @@ private package Crom.Glue is
    --  crom_action_server_accept with Code, or without it (null: the first is taken unread):
    --  whether one was taken.
    function Accept_Goal (Server : System.Address; Code : access Decide_Code'Class) return Boolean;
+
+   --  Decodes one sample of a drain (crom_in_drain_each, D-166): Status_Message refuses it.
+   type Decode_Code is abstract new Callback_Code with null record;
+   function Decode
+     (Code : in out Decode_Code; Data : System.Address; Len : Interfaces.C.size_t; Info : Crom.C.Sample_Info)
+      return Interfaces.C.int is abstract;
+
+   --  crom_in_drain_each with Code: how many it accepted; the first exception of Code raised.
+   function Drain_Each (Input : System.Address; Code : in out Decode_Code'Class) return Natural;
 
 end Crom.Glue;

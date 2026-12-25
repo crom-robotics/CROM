@@ -149,7 +149,7 @@ impl SlotReader {
             Err(crom_shm::Error::Held) => return Ok(()),
             got => got?.map(|s| s.seq()),
         };
-        let (taken, missed) = (&mut self.taken, &mut self.missed);
+        let (taken, missed, reader) = (&mut self.taken, &mut self.missed, &self.reader);
         let kept = self.history.is_some();
         // A number jumped over, with a history: what it kept no longer had it.
         let mut gap = |seq: u64, taken: u64| {
@@ -168,19 +168,22 @@ impl SlotReader {
                         seq: past.seq,
                         check: past.check,
                         slot: None,
-                        expired: false,
+                        // Each message of a history expires by its own write time (D-166); a
+                        // damaged header is not believed.
+                        expired: reader.expired(past.written.mono)
+                            || !reader.header_intact(past.seq, past.written.mono, past.written.meta),
                     });
                 }
             });
         }
         // Not in the history yet, or a writer without one: the sample pinned in the slot.
-        if let (Some(seq), Some(sample)) = (latest, self.reader.current()) {
+        if let (Some(seq), Some(sample)) = (latest, reader.current()) {
             if seq > *taken {
                 gap(seq, *taken);
                 *taken = seq;
                 let (bytes, stamp, check) = (sample.bytes(), sample.stamp(), sample.check());
-                let expired = self.reader.expired(sample.write_time());
-                f(Message { bytes, stamp, seq, check, slot: Some(&self.reader), expired });
+                let expired = reader.expired(sample.write_time()) || !sample.intact();
+                f(Message { bytes, stamp, seq, check, slot: Some(reader), expired });
             }
         }
         Ok(())

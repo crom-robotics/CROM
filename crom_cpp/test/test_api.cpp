@@ -517,6 +517,86 @@ TEST(Api, a_message_that_cannot_be_decoded_is_reported_once)
   crom_component_destroy(raw);
 }
 
+// D-166: a value is accepted whole, or not at all; the core keeps what the input holds.
+TEST(Api, a_stale_value_never_comes_back_and_a_value_keeps_its_own_expiry)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect_in<String>("/cmd");
+  auto out = component.connect_out<String>(
+    "/cmd", crom::Options{}.with_valid_for(std::chrono::milliseconds(100)));
+  crom_component_t * raw = nullptr;
+  ASSERT_EQ(crom_component_create_in("raw", nullptr, 6, domain.dir().c_str(), &raw), CROM_OK);
+  crom_out_t * bad = nullptr;
+  ASSERT_EQ(crom_connect_out(raw, "/cmd", String::TYPE, nullptr, &bad), CROM_OK);
+  const std::uint8_t garbage[] = {0x00, 0x01, 0x00, 0x00, 0xff, 0xff, 0xff, 0x7f, 'x'};
+  // A, then garbage from a writer without validity: A kept until its own expiry.
+  out.set(text("A"));
+  ASSERT_NE(input.get(), nullptr);
+  const auto first = input.info();
+  ASSERT_EQ(crom_out_set(bad, garbage, sizeof(garbage), nullptr), CROM_OK);
+  EXPECT_EQ(status_of([&] {input.get();}), crom::Status::Message);
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "A");
+  EXPECT_EQ(input.info()->seq, first->seq);
+  std::this_thread::sleep_for(std::chrono::milliseconds(160));
+  EXPECT_EQ(input.get(), nullptr) << "A expires when its own writer said";
+  // Expired, then garbage: never back.
+  ASSERT_EQ(crom_out_set(bad, garbage, sizeof(garbage), nullptr), CROM_OK);
+  EXPECT_EQ(status_of([&] {input.get();}), crom::Status::Message);
+  EXPECT_EQ(input.get(), nullptr);
+  // Ten bad ones, then a good one: accepted with its own number.
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_EQ(crom_out_set(bad, garbage, sizeof(garbage), nullptr), CROM_OK);
+    EXPECT_EQ(status_of([&] {input.get();}), crom::Status::Message);
+  }
+  out.set(text("C"));
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "C");
+  EXPECT_EQ(input.info()->seq, 2u);
+  ASSERT_TRUE(input.age().has_value());
+  crom_out_destroy(bad);
+  crom_component_destroy(raw);
+}
+
+TEST(Api, take_drain_and_remap_leave_get_with_what_was_accepted)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  crom::Options kept;
+  kept.history = 4;
+  auto out = component.connect_out<String>("/cmd", kept);
+  auto input = component.connect_in<String>("/cmd");
+  out.set(text("A"));
+  ASSERT_NE(input.get(), nullptr);
+  out.set(text("B"));
+  out.set(text("C"));
+  std::vector<std::pair<std::string, std::uint64_t>> drained;
+  input.drain([&](const String & m, const crom::SampleInfo & i) {drained.emplace_back(m.data, i.seq);});
+  // A drain brings every message of the history once, also what get read.
+  EXPECT_EQ(drained, (std::vector<std::pair<std::string, std::uint64_t>>{{"A", 1}, {"B", 2}, {"C", 3}}));
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "C");
+  EXPECT_EQ(input.info()->seq, 3u);
+  input.remap("/empty");
+  EXPECT_EQ(input.get(), nullptr);
+  EXPECT_FALSE(input.info().has_value());
+  EXPECT_EQ(input.topic(), "/empty");
+}
+
+TEST(Api, a_duration_the_core_refuses)
+{
+  // I20: the core judges every duration; a negative one is an error, never "none".
+  Domain domain;
+  auto component = domain.component("node");
+  EXPECT_EQ(status_of([&] {
+      component.connect_out<String>("/neg", crom::Options{}.with_valid_for(std::chrono::milliseconds(-1)));
+    }), crom::Status::Argument);
+  auto input = component.connect_in<String>("/neg");
+  EXPECT_EQ(status_of([&] {input.set_max_age(std::chrono::milliseconds(-1));}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {input.get_fresh(std::chrono::milliseconds(-1));}), crom::Status::Argument);
+}
+
 TEST(Api, generated_messages)
 {
   // Defaults written in the definitions.

@@ -26,7 +26,7 @@ package body Crom is
 
    --  The interface this binding is written for (Aud-23): a library 1.M, M >= 0, speaks it.
    ABI_Major : constant := 1;
-   ABI_Minor : constant := 13;
+   ABI_Minor : constant := 14;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -231,10 +231,7 @@ package body Crom is
 
    procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration) is
    begin
-      if Max_Age < 0.0 then
-         raise Argument_Error with "the largest age of an input cannot be negative";
-      end if;
-      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), To_Ns (Max_Age))));
+      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), Crom.Glue.Lasting (Max_Age, "max_age"))));
    end Set_Max_Age;
 
    procedure Clear_Max_Age (I : in out Any_Input'Class) is
@@ -263,7 +260,7 @@ package body Crom is
    function Every (Period : Duration) return Schedule is
       Settings : aliased Crom.C.Schedule;
    begin
-      Check (Integer (Crom.C.Schedule_Every (To_Ns (Period), Settings'Access)));
+      Check (Integer (Crom.C.Schedule_Every (Crom.Glue.Lasting (Period, "the period"), Settings'Access)));
       return (Period => To_Duration (Settings.Period_Ns), others => <>);
    end Every;
 
@@ -415,8 +412,8 @@ package body Crom is
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
         (Size           => Crom.C.Schedule_Size,
-         Period_Ns      => To_Ns (S.Period),
-         Deadline_Ns    => To_Ns (S.Deadline),
+         Period_Ns      => Crom.Glue.Lasting (S.Period, "the period"),
+         Deadline_Ns    => Crom.Glue.Lasting (S.Deadline, "the deadline"),
          Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
          Handle_Signals => Boolean'Pos (S.Handle_Signals),
          Pin_Cpu        => Boolean'Pos (S.Cpu >= 0),
@@ -430,11 +427,11 @@ package body Crom is
          Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
          On_Stale       => Miss'Pos (S.On_Stale),
          Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
-         Budget_Ns      => To_Ns (S.Budget),
-         Stuck_After_Ns => To_Ns (S.Stuck_After),
+         Budget_Ns      => Crom.Glue.Lasting (S.Budget, "the budget"),
+         Stuck_After_Ns => Crom.Glue.Lasting (S.Stuck_After, "the time a step may go on"),
          On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
          On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
-         Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After),
+         Daemon_Lost_After_Ns => Crom.Glue.Lasting (S.Daemon_Lost_After, "the time the daemon may be gone"),
          On_Alloc             => Miss'Pos (S.On_Alloc),
          Lifecycle_Services   => Lifecycle_Services_Mode'Pos (S.Lifecycle_Services),
          Run_Flags            => 0,
@@ -930,6 +927,7 @@ package body Crom is
       Field ("crom_sample_info_t.seq", R1.Seq'Position, R1.Seq'Size / 8);
       Field ("crom_sample_info_t.stamp_ns", R1.Stamp_Ns'Position, R1.Stamp_Ns'Size / 8);
       Field ("crom_sample_info_t.writer", R1.Writer'Position, R1.Writer'Size / 8);
+      Field ("crom_sample_info_t.generation", R1.Generation'Position, R1.Generation'Size / 8);
       Size ("crom_remote_port_t", C.Remote_Port'Object_Size / 8, C.Remote_Port'Alignment);
       Field ("crom_remote_port_t.size", R2.Size'Position, R2.Size'Size / 8);
       Field ("crom_remote_port_t.kind", R2.Kind'Position, R2.Kind'Size / 8);

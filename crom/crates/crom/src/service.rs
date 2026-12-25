@@ -137,17 +137,22 @@ impl Inbox {
         }
         self.bytes.clear();
         let (bytes, items) = (&mut self.bytes, &mut self.items);
-        input.take_each(|message, _: SampleInfo| {
-            // What is too short to say who asked is not a request: it is left out.
-            if let Some((client, seq, body)) = split(message) {
-                if only_client.map_or(true, |me| me == client) {
-                    let start = bytes.len();
-                    bytes.extend_from_slice(body);
-                    items.push_back((client, seq, start, bytes.len()));
+        let mut state = (bytes, items);
+        input.take_each(
+            &mut state,
+            |(bytes, items), message, _: SampleInfo| {
+                // What is too short to say who asked is not a request: it is left out.
+                if let Some((client, seq, body)) = split(message) {
+                    if only_client.map_or(true, |me| me == client) {
+                        let start = bytes.len();
+                        bytes.extend_from_slice(body);
+                        items.push_back((client, seq, start, bytes.len()));
+                    }
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+            |_, _, _| {},
+        )?;
         Ok(())
     }
 
@@ -341,7 +346,7 @@ impl BytesServer {
             return Err(e);
         }
         // What was asked there before it came is not its business, as for a new server.
-        let _ = self.requests.take_each(|_, _| Ok(()));
+        let _ = self.requests.take_each(&mut (), |_, _, _| Ok(()), |_, _, _| {});
         Ok(())
     }
 
