@@ -36,6 +36,7 @@
 # raised 2026-12-25: D-163 (fmrico OK 2026-12-25): crom_server_serve, crom_reply_set, crom_action_server_accept, crom_schedule_at_most_hz, crom_trigger_has_new_topic, crom_testing_domain_create, crom_testing_fake_daemon_create/_destroy (one unsafe fn and one block each), and the types crom_answer_fn and crom_decide_fn (crom-sys 590 -> 608)
 # raised 2026-12-25: D-168: crom_guarded_poison/recover (fmrico OK 2026-12-25)
 # raised 2026-12-25: D-166: crom_in_settle, crom_in_drain_each, crom_duration_ns, crom_decode_fn (fmrico OK 2026-12-25)
+# raised 2026-12-25: tf parity, a view of TF per cycle, D-166 port state in every binding: crom_tf_velocity, crom_tf_view_of, crom_in_refused, crom_in_invalid_times, crom_in_max_age (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-25: D-174: crom_component_schedule, one unsafe fn and one block, the component's declared schedule in C (fmrico OK 2026-12-25, 1.0 plan)
 crom 0
 crom-cli 0
@@ -45,5 +46,5 @@ crom-formats 0
 crom-idl 0
 crom-shm 69
 crom-stress 0
-crom-sys 624
+crom-sys 634
 crom-zenoh 54

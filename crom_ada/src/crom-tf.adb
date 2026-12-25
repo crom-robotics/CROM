@@ -90,6 +90,55 @@ package body Crom.Tf is
       return (Long_Float (P (1)), Long_Float (P (2)), Long_Float (P (3)));
    end Apply;
 
+   function D (V : Long_Float) return Interfaces.C.double is (Interfaces.C.double (V));
+   function L (V : Interfaces.C.double) return Long_Float is (Long_Float (V));
+
+   function By_Value (T : Transform) return Crom.C.Transform_Value is
+      Given : constant Crom.C.Transform := To_C (T);
+   begin
+      return (Translation => Given.Translation, Rotation => Given.Rotation);
+   end By_Value;
+
+   function To_C (V : Vector3) return Crom.C.Vector3 is (D (V.X), D (V.Y), D (V.Z));
+   function From_C (V : Crom.C.Vector3) return Vector3 is (L (V.X), L (V.Y), L (V.Z));
+
+   function Rotate (T : Transform; V : Vector3) return Vector3 is
+     (From_C (Crom.C.Transform_Rotate (By_Value (T), To_C (V))));
+
+   function "*" (T : Transform; Q : Quaternion) return Quaternion is
+      R : constant Crom.C.Quaternion := Crom.C.Transform_Quaternion (By_Value (T), (D (Q.X), D (Q.Y), D (Q.Z), D (Q.W)));
+   begin
+      return (L (R.X), L (R.Y), L (R.Z), L (R.W));
+   end "*";
+
+   function As_Transform (P : Pose) return Transform is (Translation => P.Position, Rotation => P.Orientation);
+   function As_Pose (T : Transform) return Pose is (Position => T.Translation, Orientation => T.Rotation);
+
+   function "*" (T : Transform; P : Pose) return Pose is (As_Pose (Then_Apply (T, As_Transform (P))));
+
+   function "*" (T : Transform; W : Wrench) return Wrench is
+      R : constant Crom.C.Wrench := Crom.C.Transform_Wrench (By_Value (T), (To_C (W.Force), To_C (W.Torque)));
+   begin
+      return (From_C (R.Force), From_C (R.Torque));
+   end "*";
+
+   function "*" (T : Transform; P : Pose_With_Covariance) return Pose_With_Covariance is
+      Given : Crom.C.Pose_With_Covariance;
+      Made  : Crom.C.Pose_With_Covariance;
+      Out_P : Pose_With_Covariance;
+   begin
+      Given.Pose := By_Value (As_Transform (P.Mean));
+      for I in P.Spread'Range loop
+         Given.Covariance.Values (I) := D (P.Spread (I));
+      end loop;
+      Made := Crom.C.Transform_Pose_With_Covariance (By_Value (T), Given);
+      Out_P.Mean := As_Pose (From_C (Crom.C.Transform'(Made.Pose.Translation, Made.Pose.Rotation)));
+      for I in Out_P.Spread'Range loop
+         Out_P.Spread (I) := L (Made.Covariance.Values (I));
+      end loop;
+      return Out_P;
+   end "*";
+
    ----------------------------
    -- What a component knows --
    ----------------------------
@@ -170,6 +219,41 @@ package body Crom.Tf is
    begin
       Settle (B, Status, Got, Found, Known);
    end Lookup_Through;
+
+   procedure Move
+     (B     : in out Buffer; V : Value; Frame_Id : String; Stamp : Time; Target : String; Moved : out Value;
+      Used  : out Stamped_Transform; Known : out Boolean) is
+   begin
+      Lookup (B, Target, Frame_Id, Stamp, Used, Known);
+      Moved := (if Known then Used.Value * V else V);
+   end Move;
+
+   procedure Lookup_Velocity
+     (B         : in out Buffer; Tracking, Observation : String; At_Time : Time; Averaging : Time_Span;
+      Found     : out Velocity; Known : out Boolean; Reference : String := ""; Point : Vector3 := (others => 0.0);
+      Point_Frame : String := "")
+   is
+      Got        : aliased Crom.C.Velocity;
+      Reference_C : aliased Interfaces.C.char_array := To_C (Reference, "a frame");
+      Frame_C    : aliased Interfaces.C.char_array := To_C (Point_Frame, "a frame");
+      Status     : constant Interfaces.C.int :=
+        Crom.C.Tf_Velocity
+          (Checked (B.Handle, "transform buffer"), To_C (Tracking, "a frame"), To_C (Observation, "a frame"),
+           (if Reference = "" then System.Null_Address else Reference_C'Address), To_C (Point),
+           (if Point_Frame = "" then System.Null_Address else Frame_C'Address), Nanoseconds (At_Time),
+           Nanoseconds (Averaging), Got'Access);
+   begin
+      Known := Status = 0;
+      if Known then
+         Found := (From_C (Got.Linear), From_C (Got.Angular), To_Time (Got.Stamp_Ns));
+         Set_Unbounded_String (B.Reason, "");
+      elsif Integer (Status) = Transform_Missing then
+         Found := ((others => 0.0), (others => 0.0), To_Time (0));
+         Set_Unbounded_String (B.Reason, Interfaces.C.Strings.Value (Crom.C.Last_Error));
+      else
+         Check (Integer (Status));
+      end if;
+   end Lookup_Velocity;
 
    function Why (B : Buffer) return String is (To_String (B.Reason));
 

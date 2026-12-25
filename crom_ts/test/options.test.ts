@@ -15,6 +15,7 @@
 // Options of a connection and what an input knows of its value (Aud-11): the same as in
 // every other language, through the core.
 
+import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
@@ -356,6 +357,31 @@ test('a value is accepted whole: a stale one never comes back, and take, drain a
   raw.set(garbage);
   assert.throws(() => input.get(), (e: unknown) => e instanceof CromError && e.status === Status.Message);
   assert.equal(input.get(), undefined, 'a stale value never comes back');
+  // Counted by the core, which keeps the state of the input; the contract is its own too.
+  assert.deepEqual([input.refused(), input.invalidTimes(), input.maxAge], [2, 0, undefined]);
+  input.maxAge = 0.25;
+  assert.equal(input.maxAge, 0.25);
+  input.maxAge = 5e-10;
+  assert.equal(input.maxAge, 1e-9, 'what the core rounded to');
+  input.maxAge = undefined;
+  assert.equal(input.maxAge, undefined);
+  // TIME-01: a stamp 10 s ahead is invalid time, kept, never fresh, and counted.
+  // In a domain of its own: whether a process takes faults is decided once per domain.
+  const futureDir = `${dir}-future`;
+  process.once('exit', () => rmSync(futureDir, { recursive: true, force: true }));
+  process.env['CROM_SHM_DIR'] = futureDir;
+  process.env['CROM_FAULTS'] = '1';
+  const faulty = new Component('ts_future');
+  const future = faulty.connectOut('/ts_future', TEXT);
+  const ahead = faulty.connectIn('/ts_future', TEXT);
+  execFileSync('crom', ['fault', '/ts_future', 'stamp', '+10s'], { stdio: 'ignore', timeout: 30000 });
+  future.set({ data: 'future' });
+  assert.equal(ahead.getFresh(1), undefined);
+  assert.equal(ahead.get()?.['data'], 'future', 'kept, as a value');
+  assert.equal(ahead.invalidTimes(), 1);
+  faulty.close();
+  delete process.env['CROM_FAULTS'];
+  process.env['CROM_SHM_DIR'] = dir;
   // I18: take, drain and remap, then get.
   out.set({ data: 'B' });
   assert.equal(input.take()?.['data'], 'B');

@@ -205,6 +205,43 @@ class CStampedTransform(ctypes.Structure):
         ('transform', CTransform), ('stamp_ns', ctypes.c_int64), ('extrapolated', ctypes.c_bool)]
 
 
+class CVector3(ctypes.Structure):
+    """crom_vector3_t."""
+
+    _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double), ('z', ctypes.c_double)]
+
+
+class CQuaternion(ctypes.Structure):
+    """crom_quaternion_t."""
+
+    _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double), ('z', ctypes.c_double),
+                ('w', ctypes.c_double)]
+
+
+class CWrench(ctypes.Structure):
+    """crom_wrench_t."""
+
+    _fields_ = [('force', CVector3), ('torque', CVector3)]
+
+
+class CCovariance(ctypes.Structure):
+    """crom_covariance_t."""
+
+    _fields_ = [('values', ctypes.c_double * 36)]
+
+
+class CPoseWithCovariance(ctypes.Structure):
+    """crom_pose_with_covariance_t."""
+
+    _fields_ = [('pose', CTransform), ('covariance', CCovariance)]
+
+
+class CVelocity(ctypes.Structure):
+    """crom_velocity_t."""
+
+    _fields_ = [('linear', CVector3), ('angular', CVector3), ('stamp_ns', ctypes.c_int64)]
+
+
 class CParamOptions(Sized):
     """crom_param_options_t."""
 
@@ -395,6 +432,9 @@ def _declare(lib):
         'crom_in_remap': (c.c_int, [void_p, char_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_in_has_writer': (c.c_bool, [void_p]),
         'crom_in_writers': (size_t, [void_p]),
+        'crom_in_refused': (c.c_uint64, [void_p]),
+        'crom_in_invalid_times': (c.c_uint64, [void_p]),
+        'crom_in_max_age': (c.c_int64, [void_p]),
         'crom_out_capacity': (size_t, [void_p]),
         'crom_out_readers': (size_t, [void_p]),
         'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
@@ -526,6 +566,13 @@ def _declare(lib):
         'crom_transform_from_xy_yaw': (c.c_int, [
             c.c_double, c.c_double, c.c_double, c.POINTER(CTransform)]),
         'crom_transform_yaw': (c.c_double, [c.POINTER(CTransform)]),
+        'crom_transform_rotate': (CVector3, [CTransform, CVector3]),
+        'crom_transform_quaternion': (CQuaternion, [CTransform, CQuaternion]),
+        'crom_transform_wrench': (CWrench, [CTransform, CWrench]),
+        'crom_transform_covariance': (CCovariance, [CTransform, CCovariance]),
+        'crom_transform_pose_with_covariance': (CPoseWithCovariance, [CTransform, CPoseWithCovariance]),
+        'crom_tf_velocity': (c.c_int, [
+            void_p, char_p, char_p, char_p, CVector3, char_p, c.c_int64, c.c_int64, c.POINTER(CVelocity)]),
         'crom_init': (c.c_int, [c.c_int, c.POINTER(char_p)]),
         'crom_ok': (c.c_bool, []),
         'crom_shutdown': (c.c_int, [char_p]),

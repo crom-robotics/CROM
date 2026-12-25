@@ -43,7 +43,7 @@ import {
   type ParamOptions,
   type ParamValue,
 } from './param.ts';
-import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
+import { Tf, TfBroadcaster, TF_LAYOUT, stepOf } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
 import { takeSignals } from './lifetime.ts';
 import { Modes, MODES_LAYOUT } from './modes.ts';
@@ -208,6 +208,9 @@ const inExpired = lib.func('int crom_in_expired(void *, _Out_ bool *)');
 const inSetMaxAge = lib.func('int crom_in_set_max_age(void *, int64_t)');
 const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
 const inWriters = lib.func('size_t crom_in_writers(void *)');
+const inRefused = lib.func('uint64_t crom_in_refused(void *)');
+const inInvalidTimes = lib.func('uint64_t crom_in_invalid_times(void *)');
+const inMaxAge = lib.func('int64_t crom_in_max_age(void *)');
 const SampleFn = koffi.proto('void crom_sample_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
 const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _Out_ size_t *)');
 const DecodeFn = koffi.proto('int crom_decode_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
@@ -489,7 +492,6 @@ export class In<T = Message> {
   private value: T | undefined;
   private key: string | undefined;
   private waiting = 0;
-  private contract: number | undefined;
 
   // The name the core said last: what is shown once it is closed.
   private known: string;
@@ -687,12 +689,13 @@ export class In<T = Message> {
   /** The freshness contract, in seconds: a cycle runs its step only if this input has a
    * value at most this old. `undefined`: none. */
   get maxAge(): number | undefined {
-    return this.contract;
+    // As the core keeps it (D-166).
+    const ns = BigInt(inMaxAge(this.use()) as number | bigint);
+    return ns < 0n ? undefined : Number(ns) / 1e9;
   }
 
   set maxAge(seconds: number | undefined) {
     check(inSetMaxAge(this.use(), seconds === undefined ? -1n : nanos(seconds, 'maxAge')));
-    this.contract = seconds;
   }
 
   /** Whether the topic has a live writer now. */
@@ -703,6 +706,18 @@ export class In<T = Message> {
   /** How many live writers the topic has, as of the last read. */
   writers(): number {
     return Number(inWriters(this.use()));
+  }
+
+  /** How many messages of its topic it refused: a check that did not match, a damaged
+   * header, or bytes that could not be decoded (D-166). They were as if they had not come. */
+  refused(): number {
+    return Number(inRefused(this.use()));
+  }
+
+  /** How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+   * never fresh, and holding a cycle whose input asks for freshness. */
+  invalidTimes(): number {
+    return Number(inInvalidTimes(this.use()));
   }
 
   /** Points it at another topic of the same type, at once; or, with `whenReady` seconds,
@@ -1269,7 +1284,8 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
     };
     let result: unknown;
     try {
-      result = a.step(cycle);
+      // What it looks up in the transforms of its component is what its cycle took (8.25).
+      result = stepOf.run(a.handle, () => a.step(cycle));
     } catch (e) {
       threw(e);
       return undefined;

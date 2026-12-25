@@ -21,6 +21,8 @@ mod dynamics;
 mod faults;
 mod fleet;
 mod jsonl;
+mod network;
+mod ns;
 mod realtime;
 mod roles;
 mod scale;
@@ -37,7 +39,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Base {
     DevShm,
-    // The small tmpfs of `--shm-mount`, full level only.
+    // A small tmpfs of its own: `--shm-mount`, or one mounted in a mount namespace.
     ShmMount,
 }
 
@@ -48,6 +50,8 @@ struct Scenario {
     // Budget in seconds, quick and full.
     budget: (u64, u64),
     base: Base,
+    // Why it cannot run here, if something it needs is missing.
+    needs: Option<fn() -> Option<String>>,
     run: fn(&mut Scn) -> Result<(), String>,
 }
 
@@ -58,6 +62,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "P processes of T topics, each topic read by R others",
         budget: (60, 1200),
         base: Base::DevShm,
+        needs: None,
         run: scale::many_topics,
     },
     Scenario {
@@ -66,6 +71,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "one topic read up to the limit of its writer, one more refused, a place given back reused",
         budget: (60, 900),
         base: Base::DevShm,
+        needs: None,
         run: scale::max_readers,
     },
     Scenario {
@@ -74,6 +80,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "messages up to a fixed capacity, an elastic output growing, too large refused",
         budget: (90, 1200),
         base: Base::DevShm,
+        needs: None,
         run: scale::big_messages,
     },
     Scenario {
@@ -82,6 +89,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "S servers, C clients each, many requests in flight",
         budget: (90, 2400),
         base: Base::DevShm,
+        needs: None,
         run: scale::many_services,
     },
     Scenario {
@@ -90,6 +98,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "one writer flat out and at 10 kHz, several readers: rate and latency",
         budget: (60, 300),
         base: Base::DevShm,
+        needs: None,
         run: scale::high_rate,
     },
     Scenario {
@@ -98,6 +107,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "writers of big messages killed at random and replaced, readers go on",
         budget: (90, 3600),
         base: Base::DevShm,
+        needs: None,
         run: faults::kill_writers,
     },
     Scenario {
@@ -106,6 +116,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "readers killed at random, writers never block, places taken back",
         budget: (90, 3600),
         base: Base::DevShm,
+        needs: None,
         run: faults::kill_readers,
     },
     Scenario {
@@ -114,6 +125,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "cromd killed and started again while components run",
         budget: (90, 1200),
         base: Base::DevShm,
+        needs: None,
         run: faults::kill_daemon,
     },
     Scenario {
@@ -122,14 +134,16 @@ const SCENARIOS: &[Scenario] = &[
         about: "processes with few descriptors opening many topics",
         budget: (90, 600),
         base: Base::DevShm,
+        needs: None,
         run: faults::exhaustion,
     },
     Scenario {
         name: "shm_full",
         dimension: "faults",
-        about: "a full /dev/shm (full level, on a small dedicated tmpfs: --shm-mount, sudo)",
+        about: "a full /dev/shm, on a small tmpfs of its own (a mount namespace, or --shm-mount)",
         budget: (60, 600),
         base: Base::ShmMount,
+        needs: None,
         run: faults::shm_full,
     },
     Scenario {
@@ -138,6 +152,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "writers move and readers switch topics all the time, asked from inside and outside",
         budget: (90, 1800),
         base: Base::DevShm,
+        needs: None,
         run: dynamics::remap_storm,
     },
     Scenario {
@@ -146,6 +161,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "processes and components born and dying in a loop while others work",
         budget: (90, 3600),
         base: Base::DevShm,
+        needs: None,
         run: dynamics::churn,
     },
     Scenario {
@@ -154,6 +170,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "life-cycle transitions at 100 Hz through the status page and the services",
         budget: (90, 2400),
         base: Base::DevShm,
+        needs: None,
         run: dynamics::lifecycle_100hz,
     },
     Scenario {
@@ -162,6 +179,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "parameters changed as fast as they are taken, from several processes",
         budget: (60, 1200),
         base: Base::DevShm,
+        needs: None,
         run: dynamics::reconfigure,
     },
     Scenario {
@@ -170,6 +188,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "modes asked faster than they are reached; every component converges",
         budget: (90, 1800),
         base: Base::DevShm,
+        needs: None,
         run: dynamics::mode_storm,
     },
     Scenario {
@@ -179,6 +198,7 @@ const SCENARIOS: &[Scenario] = &[
         // Its budget follows its duration (soak::budget).
         budget: (0, 0),
         base: Base::DevShm,
+        needs: None,
         run: soak::soak,
     },
     Scenario {
@@ -187,6 +207,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "a real-time chain while stress-ng saturates CPU, memory and I/O, against cyclictest",
         budget: (60, 2400),
         base: Base::DevShm,
+        needs: None,
         run: realtime::rt_under_load,
     },
     Scenario {
@@ -195,6 +216,7 @@ const SCENARIOS: &[Scenario] = &[
         about: "ordinary cycles under the same load: late cycles counted and bounded, data whole",
         budget: (45, 600),
         base: Base::DevShm,
+        needs: None,
         run: realtime::nonrt_under_load,
     },
     Scenario {
@@ -203,7 +225,26 @@ const SCENARIOS: &[Scenario] = &[
         about: "a real-time chain under load while processes of its domain die, restart and flood",
         budget: (60, 900),
         base: Base::DevShm,
+        needs: None,
         run: realtime::rt_churn,
+    },
+    Scenario {
+        name: "two_machines",
+        dimension: "network",
+        about: "two machines (network namespaces) with their daemons and routers, the link under netem and cut",
+        budget: (90, 1200),
+        base: Base::DevShm,
+        needs: Some(network::two_machines_needs),
+        run: network::two_machines,
+    },
+    Scenario {
+        name: "ros2_bridge_load",
+        dimension: "network",
+        about: "ROS 2 nodes on another machine relaying CROM topics and serving both ways, under netem",
+        budget: (90, 900),
+        base: Base::DevShm,
+        needs: Some(network::ros2_bridge_needs),
+        run: network::ros2_bridge_load,
     },
 ];
 
@@ -329,21 +370,24 @@ fn run_one(bench: &Bench, s: &Scenario) -> Result<Option<bool>, String> {
     if s.name == "soak" {
         budget = soak::budget(bench.level);
     }
+    if let Some(why) = s.needs.and_then(|needs| needs()) {
+        println!("scenario {} : UNTESTED ({why})", s.name);
+        return Ok(None);
+    }
     let base = match s.base {
         Base::DevShm => PathBuf::from("/dev/shm"),
         Base::ShmMount => {
-            // Only at the full level, and only on a small tmpfs of its own: filling the real
-            // /dev/shm would hurt the whole machine.
-            let why = match (&bench.shm_mount, bench.level) {
-                (_, Level::Quick) => Some("full level only".to_string()),
-                (None, _) => Some("needs --shm-mount DIR, a small dedicated tmpfs mounted with sudo".to_string()),
-                (Some(m), _) => faults::dedicated_tmpfs(m).err(),
+            // Only on a small tmpfs of its own: filling the real /dev/shm would hurt the whole
+            // machine. Without --shm-mount, the bench runs itself in a mount namespace where it
+            // mounts one.
+            let Some(m) = &bench.shm_mount else {
+                return faults::shm_full_in_own_tmpfs(bench, budget);
             };
-            if let Some(why) = why {
+            if let Err(why) = faults::dedicated_tmpfs(m) {
                 println!("scenario {} : UNTESTED ({why})", s.name);
                 return Ok(None);
             }
-            bench.shm_mount.clone().unwrap_or_default()
+            m.clone()
         }
     };
     let mut scn = Scn::new(bench, s.name, budget, Path::new(&base))?;

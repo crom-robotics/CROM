@@ -186,7 +186,10 @@ pub use run::{
 };
 pub use service::{Answered, BytesClient, BytesServer, Client, Served, Server, Service, Ticket, SERVICE_TIMEOUT};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
-pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
+pub use tf::{
+    FrameInfo, Point, Pose, PoseWithCovariance, Quaternion, SharedTf, StampedTransform, Tf, TfBroadcaster, TfError,
+    TfTree, TfView, Transform, Transformable, Vector3, Velocity, WeakTf, Wrench,
+};
 pub use throttle::Throttle;
 pub use time::{lasting, ns_from_msg, ns_to_msg, Duration, Time};
 pub use trigger::{DataTrigger, InputPort, TopicNow, Trigger, Which, MOST_TOPICS};

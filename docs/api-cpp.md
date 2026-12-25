@@ -276,6 +276,7 @@ the examples) ([features](features.md#messages-that-expire)).
 | `drain(f)` | call `f(const T &, const crom::SampleInfo &)` with the new value of every writer (each in its order, writers merged by when they wrote); one that cannot be decoded is refused (D-166) |
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` | whether the topic has live writers, and how many |
+| `refused()`, `invalid_times()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `max_age()` is the contract the core keeps |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 ```cpp
@@ -974,13 +975,39 @@ component.run(schedule, [&](crom::Cycle & cycle) {
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return a `std::optional`: a transform that
-is not known is not an exception, and `tf.why()` says what is missing. `crom::Transform`
-has `translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply`, `yaw`,
-`from_translation` and `from_xy_yaw`.
+is not known is not an exception, and `tf.why()` says what is missing (of the last lookup of
+this thread). An instant of zero asks for the latest, as in `tf2`. `crom::Transform` has
+`translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply` (a point), `rotate` (a
+vector: turned, not moved), `yaw`, `from_translation` and `from_xy_yaw`.
+
+As with `tf2`, `operator*` composes transforms and moves the types of `geometry_msgs`:
+
+```cpp
+const auto robot = tf.latest("world", "robot");        // std::optional<StampedTransform>
+const crom::Transform to_world = robot->transform * laser_in_robot;  // a after b
+const auto ahead = robot->transform * std::array<double, 3>{1.0, 0.0, 0.0};  // a point
+const auto goal_in_world = robot->transform * goal;    // a Pose, Point, Vector3 (only turned),
+                                                       // Quaternion, Transform, Wrench or
+                                                       // PoseWithCovariance of CROM
+const auto seen = tf.transform(point_stamped, "map");  // stamped: by the transform at its
+                                                       // header (zero: the latest), never waiting
+const auto v = tf.lookup_velocity("base_link", "odom", cycle.now(), 100ms);  // linear, angular
+```
+
+`operator*` takes the generated types of CROM (`crom::geometry_msgs::msg::...`, known by
+their `TYPE`); a type it does not move does not compile. `tf.transform(msg, target)` takes
+`PointStamped`, `PoseStamped`, `Vector3Stamped`, `QuaternionStamped`, `TransformStamped`,
+`WrenchStamped` and `PoseWithCovarianceStamped` and gives a copy that says `target` and the
+instant of the transform used, or `std::nullopt` with `why()`. `lookup_velocity` has both
+signatures of `tf2`'s `lookupVelocity` (with the reference frame, the point and its frame);
+it gives what `tf2` documents, which `tf2`'s own formula does not for a frame that turns
+(design 14.9).
 
 A lookup never waits. `run()` takes in what arrived when each cycle begins, and the
 picture holds still during the step; so does an activity, for the component's buffer
-(`tf()`) and its own (`tf("name")`); a program with a loop of its own calls `tf.update()`.
+(`tf()`) and its own (`tf("name")`): with two activities, each sees what its cycle took when it
+began, whatever the other takes in meanwhile. A program with a loop of its own calls
+`tf.update()`.
 A little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found->extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

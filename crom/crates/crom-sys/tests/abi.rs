@@ -1241,6 +1241,15 @@ fn a_value_refused_by_its_decoder_leaves_the_input_as_it_was() {
         assert!(expired, "A keeps its own expiry");
         assert!(sample(crom_in_take, input).is_none(), "never offered again");
         assert!(sample(crom_in_latest, input).is_none(), "not even as the newest");
+        // Counted, as the core counts it (D-166): no state of the bindings.
+        assert_eq!((crom_in_refused(input), crom_in_invalid_times(input)), (1, 0));
+        assert_eq!((crom_in_refused(null()), crom_in_invalid_times(null())), (0, 0));
+        // The freshness contract, from the core.
+        assert_eq!(crom_in_max_age(input), -1);
+        assert_eq!(crom_in_set_max_age(input, 250_000_000), CROM_OK);
+        assert_eq!(crom_in_max_age(input), 250_000_000);
+        assert_eq!(crom_in_set_max_age(input, -1), CROM_OK);
+        assert_eq!((crom_in_max_age(input), crom_in_max_age(null())), (-1, -1));
         assert_eq!(crom_in_settle(null_mut(), false, &mut info, &mut available), CROM_ERR_ARGUMENT);
         assert_eq!(crom_in_settle(input, false, null_mut(), &mut available), CROM_ERR_ARGUMENT);
         assert_eq!(crom_in_settle(input, false, &mut info, null_mut()), CROM_ERR_ARGUMENT);
@@ -1296,6 +1305,7 @@ fn a_drain_each_accepts_only_what_its_decoder_reads() {
         let user = (&mut seen as *mut Vec<u64>).cast::<c_void>();
         assert_eq!(crom_in_drain_each(input, Some(decode), user, &mut count), CROM_OK, "{}", last_error());
         assert_eq!((seen.as_slice(), count), (&[1, 2][..], 1));
+        assert_eq!(crom_in_refused(input), 1, "what its decoder refused");
         assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
         assert!(available && info.seq == 1, "the last one it accepted");
         // Without a count, it drains all the same.

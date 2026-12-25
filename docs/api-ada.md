@@ -227,6 +227,7 @@ takes it as none, and `Get` says it is not available (`deadman` in the examples)
 | `Drain` (generic) | calls `Receive (M, Info)` with the new value of every writer (each in its order, writers merged by when they wrote); one that cannot be decoded is refused (D-166) |
 | `Info (I)`, `Has_Value (I)` | sequence number, source timestamp and writer of the value last read |
 | `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |
+| `Crom.Refused (I)`, `Crom.Invalid_Times (I)`, `Crom.Max_Age (I, Value, Has)` | how many messages it refused, how many values it took stamped ahead of the clock, and its freshness contract, as the core keeps them (D-166) |
 | `Remap (I, Topic)`, `Remap_When_Ready (I, Topic, Timeout)` | point the input at another topic |
 
 ```ada
@@ -809,8 +810,23 @@ The cycles of the component take in what arrived when each begins, and the pictu
 still during the step. A lookup never waits: `Known` is `False` when the transform is not
 there, and `Why` says why. A little ahead of the latest transform the answer is where the
 frames would be by going on at the speed they had, and `Extrapolated` says so.
-`Lookup_Through` goes through a frame that does not move; `Then_Apply`, `Inverse`, `Apply`
-and `Yaw` work on transforms. `Latest` gives the newest transform there is. `Create_For`
+An instant of zero asks for the latest, as in `tf2`. `Lookup_Through` goes through a frame that
+does not move; `Then_Apply`, `Inverse`, `Apply` (a point), `Rotate` (a vector: turned, not
+moved) and `Yaw` work on transforms. As in `tf2`, `"*"` composes (`A * B` is `A` after `B`) and
+moves a point (`T * P`), a `Quaternion`, a `Pose`, a `Wrench` (only turned) and a
+`Pose_With_Covariance` (its covariance turned). The generic procedure `Move` gives a stamped
+value in another frame, by the transform at the instant of its header (zero: the latest), as
+`tf2`'s `Buffer.transform`:
+
+```ada
+procedure Move_Pose is new Crom.Tf.Move (Crom.Tf.Pose, Crom.Tf."*");
+Move_Pose (Frames, Goal, "base_link", Stamp, "map", Moved, Used, Known);
+Crom.Tf.Lookup_Velocity (Frames, "base_link", "odom", Crom.Now (Cycle), Crom.To_Time_Span (0.1), Speed, Known);
+```
+
+`Lookup_Velocity` is `tf2`'s `lookupVelocity` (`Reference`, `Point` and `Point_Frame` are its
+other arguments), giving what `tf2` documents (design 14.9). With two activities, each sees
+what its cycle took when it began, whatever the other takes in meanwhile. `Latest` gives the newest transform there is. `Create_For`
 makes the buffer of a named cycle of the component (an activity), which updates it;
 `Update` takes in what arrived, for a program without cycles. `Set` tells this buffer alone
 where a frame is (`Fixed` for every instant). `Set_Future_Extrapolation` says how far ahead

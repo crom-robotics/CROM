@@ -1230,14 +1230,21 @@ fn watch(w: &mut Worker) -> Result<(), String> {
 // ---------- components born and dying ----------
 
 /// A client that asks without end, a window of requests in flight, until told to finish.
+/// With `rate` it asks at that pace instead of as fast as answered; with `timeout_ms` a
+/// request not answered in time is given up (`timed_out`, as an application would) and an
+/// answer that comes after is `late`; `network` lets its service cross machines.
 fn asker(w: &mut Worker) -> Result<(), String> {
     let a = w.args.clone();
     let window = u64_of(&a, "window").max(1) as usize;
     let id = u64_of(&a, "id") as i64;
+    let rate = f64_of(&a, "rate");
+    let timeout = Duration::from_millis(u64_of(&a, "timeout_ms"));
     let mut c = component(str_of(&a, "name"))?;
-    let o = Options { history: window as u32 + 4, ..Options::default().local() };
+    let base = if bool_of(&a, "network") { Options::default() } else { Options::default().local() };
+    let o = Options { history: window as u32 + 4, ..base };
     let mut client = c.client_with::<AddTwoInts>(str_of(&a, "service"), o).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let ready_within = Duration::from_secs(u64_of(&a, "ready_secs").max(20));
+    let deadline = Instant::now() + ready_within;
     while !client.server_ready() {
         if Instant::now() > deadline {
             return Err("no server for the asker".into());
@@ -1245,28 +1252,39 @@ fn asker(w: &mut Worker) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     say("ready");
-    let mut inflight: HashMap<u64, i64> = HashMap::new();
+    // Per request: the sum expected and when it was asked.
+    let mut inflight: HashMap<u64, (i64, Instant, u64)> = HashMap::new();
+    let mut given_up: HashMap<u64, (i64, Instant)> = HashMap::new();
     let (mut sent, mut answered, mut wrong, mut unexpected, mut errors) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut timed_out, mut late, mut lost_told) = (0u64, 0u64, 0u64);
+    // When each request given up was asked and given up (ns), for the scenario to place.
+    let mut timeouts: Vec<Value> = Vec::new();
+    let mut told_at: Vec<Value> = Vec::new();
+    let mut answers = crate::worker::Timeline::default();
     let mut first_error = String::new();
     let mut last_progress = Instant::now();
     let mut longest_wait = Duration::ZERO;
     let mut finishing: Option<Instant> = None;
+    let mut next_ask = Instant::now();
+    let mut latency = Histogram::default();
     loop {
         if w.too_old() {
             return Err("lived longer than its life".into());
         }
         match w.control.poll().as_deref() {
-            Some("finish") => finishing = Some(Instant::now() + Duration::from_secs(5)),
+            Some("finish") => {
+                finishing = Some(Instant::now() + timeout.max(Duration::from_secs(5)));
+            }
             Some("exit") => break,
             _ => {}
         }
         let mut busy = false;
-        while finishing.is_none() && inflight.len() < window {
+        while finishing.is_none() && inflight.len() < window && (rate <= 0.0 || Instant::now() >= next_ask) {
             sent += 1;
             let req = AddTwoIntsRequest { a: (id << 32) | sent as i64, b: (w.rng.next_u64() >> 33) as i64 };
             match client.call(&req) {
                 Ok(seq) => {
-                    inflight.insert(seq, req.a.wrapping_add(req.b));
+                    inflight.insert(seq, (req.a.wrapping_add(req.b), Instant::now(), now_ns()));
                     busy = true;
                 }
                 Err(e) => {
@@ -1275,28 +1293,65 @@ fn asker(w: &mut Worker) -> Result<(), String> {
                     break;
                 }
             }
+            if rate > 0.0 {
+                next_ask += Duration::from_secs_f64(1.0 / rate);
+                // Far behind (a full window): the pace taken again from now.
+                if Instant::now() > next_ask + Duration::from_secs(1) {
+                    next_ask = Instant::now();
+                }
+            }
         }
         loop {
             match client.take() {
                 Ok(Some((seq, r))) => {
                     busy = true;
                     match inflight.remove(&seq) {
-                        Some(sum) => {
+                        Some((sum, at, _)) => {
+                            answers.arrived(at.elapsed().as_nanos() as u64);
                             answered += 1;
+                            latency.add(at.elapsed().as_nanos() as u64);
                             if r.sum != sum {
                                 wrong += 1;
                             }
                             longest_wait = longest_wait.max(last_progress.elapsed());
                             last_progress = Instant::now();
                         }
-                        None => unexpected += 1,
+                        None => match given_up.remove(&seq) {
+                            Some((sum, at)) => {
+                                answers.arrived(at.elapsed().as_nanos() as u64);
+                                late += 1;
+                                if r.sum != sum {
+                                    wrong += 1;
+                                }
+                            }
+                            None => unexpected += 1,
+                        },
                     }
                 }
                 Ok(None) => break,
+                Err(crom::Error::Lost { count, .. }) => {
+                    // Told, not silent: answers overwritten before it looked.
+                    lost_told += count;
+                    if timeouts.len() < 4096 {
+                        told_at.push(int(now_ns()));
+                    }
+                }
                 Err(e) => {
                     errors += 1;
                     first_of(&mut first_error, e);
                     break;
+                }
+            }
+        }
+        if !timeout.is_zero() {
+            let old: Vec<u64> = inflight.iter().filter(|(_, v)| v.1.elapsed() > timeout).map(|(k, _)| *k).collect();
+            for seq in old {
+                if let Some((sum, at, asked)) = inflight.remove(&seq) {
+                    timed_out += 1;
+                    given_up.insert(seq, (sum, at));
+                    if timeouts.len() < 4096 {
+                        timeouts.push(Value::List(vec![int(asked), int(now_ns())]));
+                    }
                 }
             }
         }
@@ -1307,25 +1362,37 @@ fn asker(w: &mut Worker) -> Result<(), String> {
             if inflight.is_empty() || Instant::now() >= until {
                 longest_wait =
                     longest_wait.max(if inflight.is_empty() { Duration::ZERO } else { last_progress.elapsed() });
-                w.log.event(
-                    "summary",
-                    vec![
-                        ("sent", int(sent)),
-                        ("answered", int(answered)),
-                        ("wrong", int(wrong)),
-                        ("unexpected", int(unexpected)),
-                        ("lost", int(inflight.len() as u64)),
-                        ("errors", int(errors)),
-                        ("first_error", text(first_error.clone())),
-                        ("longest_wait_ms", int(longest_wait.as_millis() as u64)),
-                    ],
-                );
+                let mut fields = vec![
+                    ("sent", int(sent)),
+                    ("answered", int(answered)),
+                    ("wrong", int(wrong)),
+                    ("unexpected", int(unexpected)),
+                    ("lost", int(inflight.len() as u64)),
+                    ("timed_out", int(timed_out)),
+                    ("late", int(late)),
+                    ("lost_told", int(lost_told)),
+                    ("told_at", Value::List(told_at.clone())),
+                    ("timeouts", Value::List(timeouts.clone())),
+                    ("errors", int(errors)),
+                    ("first_error", text(first_error.clone())),
+                    ("longest_wait_ms", int(longest_wait.as_millis() as u64)),
+                    ("p50_us", Value::Num(latency.quantile(0.5) as f64 / 1e3)),
+                    ("p99_us", Value::Num(latency.quantile(0.99) as f64 / 1e3)),
+                    ("max_us", Value::Num(latency.max() as f64 / 1e3)),
+                ];
+                fields.extend(answers.fields());
+                w.log.event("summary", fields);
                 say("done");
                 return until_exit(w, || Value::Null);
             }
         }
         if !busy {
-            std::thread::sleep(Duration::from_micros(300));
+            let nap = if rate > 0.0 {
+                next_ask.saturating_duration_since(Instant::now()).min(Duration::from_millis(2))
+            } else {
+                Duration::from_micros(300)
+            };
+            std::thread::sleep(nap.max(Duration::from_micros(100)));
         }
     }
     Ok(())

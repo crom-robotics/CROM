@@ -49,6 +49,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -782,6 +783,12 @@ public:
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(live_());}
   std::size_t writers() const {return crom_in_writers(live_());}
+  /// How many messages of its topic it refused: a check that did not match, a damaged
+  /// header, or bytes that could not be decoded (D-166). They were as if they had not come.
+  std::uint64_t refused() const {return crom_in_refused(live_());}
+  /// How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+  /// never fresh, and holding a cycle whose input asks for freshness.
+  std::uint64_t invalid_times() const {return crom_in_invalid_times(live_());}
 
   /// Points this input at another topic of the same type, while running. The value read
   /// from the old topic is forgotten. On failure nothing changes.
@@ -805,10 +812,14 @@ public:
   void set_max_age(std::optional<std::chrono::nanoseconds> max_age)
   {
     detail::check(crom_in_set_max_age(live_(), max_age ? detail::lasting(*max_age, "max_age") : -1));
-    max_age_ = max_age;
   }
 
-  std::optional<std::chrono::nanoseconds> max_age() const {return max_age_;}
+  /// The freshness contract, as the core keeps it (D-166).
+  std::optional<std::chrono::nanoseconds> max_age() const
+  {
+    const std::int64_t ns = crom_in_max_age(live_());
+    return ns < 0 ? std::nullopt : std::optional<std::chrono::nanoseconds>(std::chrono::nanoseconds(ns));
+  }
 
 private:
   friend class Component;
@@ -879,7 +890,6 @@ private:
   std::optional<T> value_;
   std::optional<T> spare_;
   std::optional<Key> key_;
-  std::optional<std::chrono::nanoseconds> max_age_;
   // Its handle, or what to do when it is not connected (D-160).
   crom_in_t * live_() const
   {
@@ -1055,6 +1065,12 @@ public:
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(live_());}
   std::size_t writers() const {return crom_in_writers(live_());}
+  /// How many messages of its topic it refused: a check that did not match, a damaged
+  /// header, or bytes that could not be decoded (D-166). They were as if they had not come.
+  std::uint64_t refused() const {return crom_in_refused(live_());}
+  /// How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+  /// never fresh, and holding a cycle whose input asks for freshness.
+  std::uint64_t invalid_times() const {return crom_in_invalid_times(live_());}
 
 private:
   friend class Inputs;
@@ -3023,6 +3039,14 @@ struct Transform
     return point;
   }
 
+  /// A vector (a direction, a velocity, a force) in the frame this transform goes to:
+  /// turned, not moved.
+  std::array<double, 3> rotate(const std::array<double, 3> & vector) const
+  {
+    const crom_vector3_t v = crom_transform_rotate(to_c(), crom_vector3_t{vector[0], vector[1], vector[2]});
+    return {v.x, v.y, v.z};
+  }
+
   /// The same transform for the C interface, and back.
   crom_transform_t to_c() const
   {
@@ -3038,6 +3062,150 @@ struct Transform
     std::copy(std::begin(c.rotation), std::end(c.rotation), made.rotation.begin());
     return made;
   }
+};
+
+/// `a * b`, as in tf2: `a` after `b` (see Transform::then).
+inline Transform operator*(const Transform & a, const Transform & b) {return a.then(b);}
+
+/// `t * p`: where the point `p` is after the transform (see Transform::apply).
+inline std::array<double, 3> operator*(const Transform & t, const std::array<double, 3> & point)
+{
+  return t.apply(point);
+}
+
+namespace detail
+{
+// Whether `M` is the CROM type of geometry_msgs `name` (its TYPE says it).
+template<class M, class = void>
+struct has_type_name : std::false_type {};
+template<class M>
+struct has_type_name<M, std::void_t<decltype(M::TYPE)>>: std::true_type {};
+
+template<class M>
+constexpr bool is_geometry(std::string_view name)
+{
+  if constexpr (has_type_name<M>::value) {
+    return std::string_view(M::TYPE) == name;
+  } else {
+    return false;
+  }
+}
+
+template<class M>
+constexpr bool moves_by_transform()
+{
+  return is_geometry<M>("geometry_msgs/msg/Point") || is_geometry<M>("geometry_msgs/msg/Vector3") ||
+         is_geometry<M>("geometry_msgs/msg/Quaternion") || is_geometry<M>("geometry_msgs/msg/Pose") ||
+         is_geometry<M>("geometry_msgs/msg/Transform") || is_geometry<M>("geometry_msgs/msg/Wrench") ||
+         is_geometry<M>("geometry_msgs/msg/PoseWithCovariance");
+}
+
+template<class V>
+crom_vector3_t xyz(const V & v) {return crom_vector3_t{v.x, v.y, v.z};}
+
+template<class V>
+void put_xyz(V & v, const crom_vector3_t & c) {v.x = c.x; v.y = c.y; v.z = c.z;}
+
+template<class P>
+crom_transform_t pose_c(const P & p)
+{
+  return crom_transform_t{{p.position.x, p.position.y, p.position.z},
+    {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}};
+}
+
+template<class P>
+void put_pose(P & p, const crom_transform_t & c)
+{
+  p.position.x = c.translation[0]; p.position.y = c.translation[1]; p.position.z = c.translation[2];
+  p.orientation.x = c.rotation[0]; p.orientation.y = c.rotation[1];
+  p.orientation.z = c.rotation[2]; p.orientation.w = c.rotation[3];
+}
+
+// `m` (a geometry_msgs type that is not stamped) in the frame `t` goes to, as tf2's doTransform.
+template<class M>
+M moved(const Transform & transform, const M & m)
+{
+  const crom_transform_t t = transform.to_c();
+  M out = m;
+  if constexpr (is_geometry<M>("geometry_msgs/msg/Point")) {
+    double p[3] = {m.x, m.y, m.z};
+    check(crom_transform_apply(&t, p));
+    out.x = p[0]; out.y = p[1]; out.z = p[2];
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Vector3")) {
+    put_xyz(out, crom_transform_rotate(t, xyz(m)));
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Quaternion")) {
+    const crom_quaternion_t q = crom_transform_quaternion(t, crom_quaternion_t{m.x, m.y, m.z, m.w});
+    out.x = q.x; out.y = q.y; out.z = q.z; out.w = q.w;
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Pose")) {
+    const crom_transform_t given = pose_c(m);
+    crom_transform_t c{};
+    check(crom_transform_then(&t, &given, &c));
+    put_pose(out, c);
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Transform")) {
+    const crom_transform_t given{{m.translation.x, m.translation.y, m.translation.z},
+      {m.rotation.x, m.rotation.y, m.rotation.z, m.rotation.w}};
+    crom_transform_t c{};
+    check(crom_transform_then(&t, &given, &c));
+    put_xyz(out.translation, crom_vector3_t{c.translation[0], c.translation[1], c.translation[2]});
+    out.rotation.x = c.rotation[0]; out.rotation.y = c.rotation[1];
+    out.rotation.z = c.rotation[2]; out.rotation.w = c.rotation[3];
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Wrench")) {
+    const crom_wrench_t w = crom_transform_wrench(t, crom_wrench_t{xyz(m.force), xyz(m.torque)});
+    put_xyz(out.force, w.force);
+    put_xyz(out.torque, w.torque);
+  } else {
+    static_assert(is_geometry<M>("geometry_msgs/msg/PoseWithCovariance"), "not moved by a transform");
+    crom_pose_with_covariance_t given{pose_c(m.pose), {}};
+    std::copy(std::begin(m.covariance), std::end(m.covariance), given.covariance.values);
+    const crom_pose_with_covariance_t c = crom_transform_pose_with_covariance(t, given);
+    put_pose(out.pose, c.pose);
+    std::copy(std::begin(c.covariance.values), std::end(c.covariance.values), std::begin(out.covariance));
+  }
+  return out;
+}
+
+// The field of a stamped geometry_msgs type that moves: what tf.transform() moves.
+template<class M>
+auto & moving_part(M & m)
+{
+  if constexpr (is_geometry<M>("geometry_msgs/msg/PointStamped")) {
+    return m.point;
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/Vector3Stamped")) {
+    return m.vector;
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/QuaternionStamped")) {
+    return m.quaternion;
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/TransformStamped")) {
+    return m.transform;
+  } else if constexpr (is_geometry<M>("geometry_msgs/msg/WrenchStamped")) {
+    return m.wrench;
+  } else {
+    static_assert(
+      is_geometry<M>("geometry_msgs/msg/PoseStamped") || is_geometry<M>("geometry_msgs/msg/PoseWithCovarianceStamped"),
+      "tf.transform() moves PointStamped, Vector3Stamped, QuaternionStamped, PoseStamped, "
+      "TransformStamped, WrenchStamped and PoseWithCovarianceStamped");
+    return m.pose;
+  }
+}
+}  // namespace detail
+
+/// `t * m`: a geometry_msgs message of CROM (Point, Vector3, Quaternion, Pose, Transform,
+/// Wrench, PoseWithCovariance) in the frame `t` goes to, as tf2's doTransform. A stamped one
+/// goes through Tf::transform().
+template<class M, class = std::enable_if_t<detail::moves_by_transform<M>()>>
+M operator*(const Transform & t, const M & m)
+{
+  return detail::moved(t, m);
+}
+
+/// How fast a frame moves: see Tf::lookup_velocity().
+struct Velocity
+{
+  /// Linear velocity, m/s.
+  std::array<double, 3> linear{0.0, 0.0, 0.0};
+  /// Angular velocity, rad/s.
+  std::array<double, 3> angular{0.0, 0.0, 0.0};
+  /// The middle of the stretch it was measured over.
+  Time stamp;
 };
 
 /// A transform between two frames at an instant.
@@ -3719,6 +3887,47 @@ public:
       found);
   }
 
+  /// A stamped geometry_msgs message of CROM in frame `target`, or nothing (why() says why),
+  /// as tf2's Buffer::transform: by the transform at the instant of its header (zero: the
+  /// latest), never waiting. The copy says `target` and the instant of that transform.
+  /// PointStamped, Vector3Stamped (only turned), QuaternionStamped, PoseStamped,
+  /// TransformStamped, WrenchStamped and PoseWithCovarianceStamped (its covariance turned).
+  template<class M>
+  std::optional<M> transform(const M & stamped, const std::string & target)
+  {
+    const auto found = at(target, stamped.header.frame_id, Time::from_msg(stamped.header.stamp));
+    if (!found) {
+      return std::nullopt;
+    }
+    M out = stamped;
+    auto & part = detail::moving_part(out);
+    part = detail::moved(found->transform, part);
+    out.header.frame_id = target;
+    out.header.stamp = found->stamp.template to_msg<std::decay_t<decltype(stamped.header.stamp)>>();
+    return out;
+  }
+
+  /// How fast `tracking` moves with respect to `observation` at `time` (zero: the latest),
+  /// measured over `averaging`, as tf2's lookupVelocity: the velocity of the origin of
+  /// `tracking`, and its angular velocity, in `observation`. Nothing if it cannot be told:
+  /// why() says why.
+  std::optional<Velocity> lookup_velocity(
+    const std::string & tracking, const std::string & observation, Time time,
+    std::chrono::nanoseconds averaging)
+  {
+    return velocity(tracking, observation, nullptr, {0.0, 0.0, 0.0}, nullptr, time, averaging);
+  }
+
+  /// Like lookup_velocity(), of the point `point` of `point_frame` that moves with
+  /// `tracking`, in `reference` (the arguments of tf2's).
+  std::optional<Velocity> lookup_velocity(
+    const std::string & tracking, const std::string & observation, const std::string & reference,
+    const std::array<double, 3> & point, const std::string & point_frame, Time time,
+    std::chrono::nanoseconds averaging)
+  {
+    return velocity(tracking, observation, &reference, point, &point_frame, time, averaging);
+  }
+
   /// Tells this buffer, and nobody else, where `child` is with respect to `parent` at an
   /// instant: what a component knows before it comes back on `/tf`. Returns whether it
   /// was kept: a transform that makes no sense, or older than what is kept, is not.
@@ -3733,8 +3942,8 @@ public:
     return told(parent, child, Time(), transform, true);
   }
 
-  /// Why the last lookup gave nothing; empty if it gave a transform.
-  const std::string & why() const {return why_;}
+  /// Why the last lookup of this thread gave nothing; empty if it gave a transform.
+  const std::string & why() const {return why_();}
 
   /// Takes in the transforms that arrived. run() does it when each cycle begins: this is
   /// for a program with a chain of its own.
@@ -3772,19 +3981,46 @@ private:
     return taken;
   }
 
-  std::optional<StampedTransform> looked_up(crom_status_t status, const crom_stamped_transform_t & found)
+  std::optional<Velocity> velocity(
+    const std::string & tracking, const std::string & observation, const std::string * reference,
+    const std::array<double, 3> & point, const std::string * point_frame, Time time,
+    std::chrono::nanoseconds averaging)
   {
+    crom_velocity_t found{};
+    const crom_status_t status = crom_tf_velocity(
+      live_(), tracking.c_str(), observation.c_str(), reference ? reference->c_str() : nullptr,
+      crom_vector3_t{point[0], point[1], point[2]}, point_frame ? point_frame->c_str() : nullptr,
+      time.nanoseconds(), averaging.count(), &found);
     if (status == CROM_ERR_TRANSFORM) {
-      why_ = crom_last_error();
+      why_() = crom_last_error();
       return std::nullopt;
     }
     detail::check(status);
-    why_.clear();
+    why_().clear();
+    return Velocity{{found.linear.x, found.linear.y, found.linear.z},
+      {found.angular.x, found.angular.y, found.angular.z}, Time::from_nanoseconds(found.stamp_ns)};
+  }
+
+  std::optional<StampedTransform> looked_up(crom_status_t status, const crom_stamped_transform_t & found)
+  {
+    if (status == CROM_ERR_TRANSFORM) {
+      why_() = crom_last_error();
+      return std::nullopt;
+    }
+    detail::check(status);
+    why_().clear();
     return StampedTransform{Transform::from_c(found.transform), Time::from_nanoseconds(found.stamp_ns), found.extrapolated};
   }
 
+  // Why the last lookup of this thread gave nothing: the activities that share a buffer
+  // look up from their own threads.
+  static std::string & why_()
+  {
+    static thread_local std::string why;
+    return why;
+  }
+
   std::unique_ptr<crom_tf_t, detail::TfDeleter> handle_;
-  std::string why_;
   // Its handle, or what to do when it is not connected (D-160).
   crom_tf_t * live_() const
   {

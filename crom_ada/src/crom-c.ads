@@ -238,6 +238,16 @@ private package Crom.C is
    function In_Writers (Input : System.Address) return size_t
      with Import, Convention => C, External_Name => "crom_in_writers";
 
+   --  (1.14, D-166) The state of an input, as the core keeps it.
+   function In_Refused (Input : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_in_refused";
+
+   function In_Invalid_Times (Input : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_in_invalid_times";
+
+   function In_Max_Age (Input : System.Address) return Integer_64
+     with Import, Convention => C, External_Name => "crom_in_max_age";
+
    function Out_Capacity (Output : System.Address) return size_t
      with Import, Convention => C, External_Name => "crom_out_capacity";
 
@@ -1258,6 +1268,68 @@ private package Crom.C is
 
    function Transform_Yaw (T : access constant Transform) return double
      with Import, Convention => C, External_Name => "crom_transform_yaw";
+
+   --  (1.14) Values of geometry_msgs moved by a transform, by value, and velocities.
+   type Transform_Value is record
+      Translation : Doubles_3;
+      Rotation    : Doubles_4;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Vector3 is record
+      X, Y, Z : double;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Quaternion is record
+      X, Y, Z, W : double;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Wrench is record
+      Force, Torque : Vector3;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Doubles_36 is array (1 .. 36) of double with Convention => C;
+
+   type Covariance is record
+      Values : Doubles_36;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Pose_With_Covariance is record
+      Pose       : Transform_Value;
+      Covariance : Crom.C.Covariance;
+   end record
+     with Convention => C_Pass_By_Copy;
+
+   type Velocity is record
+      Linear, Angular : Vector3;
+      Stamp_Ns        : Integer_64;
+   end record
+     with Convention => C;
+
+   function Transform_Rotate (T : Transform_Value; V : Vector3) return Vector3
+     with Import, Convention => C, External_Name => "crom_transform_rotate";
+
+   function Transform_Quaternion (T : Transform_Value; Q : Quaternion) return Quaternion
+     with Import, Convention => C, External_Name => "crom_transform_quaternion";
+
+   function Transform_Wrench (T : Transform_Value; W : Wrench) return Wrench
+     with Import, Convention => C, External_Name => "crom_transform_wrench";
+
+   function Transform_Covariance (T : Transform_Value; C : Covariance) return Covariance
+     with Import, Convention => C, External_Name => "crom_transform_covariance";
+
+   function Transform_Pose_With_Covariance (T : Transform_Value; P : Pose_With_Covariance) return Pose_With_Covariance
+     with Import, Convention => C, External_Name => "crom_transform_pose_with_covariance";
+
+   function Tf_Velocity
+     (Tf          : System.Address; Tracking : char_array; Observation : char_array; Reference : System.Address;
+      Point       : Vector3; Point_Frame : System.Address; Time_Ns : Integer_64; Averaging_Ns : Integer_64;
+      Found       : access Velocity) return int
+     with Import, Convention => C, External_Name => "crom_tf_velocity";
 
    --  (1.13, D-163) What the bindings did by themselves, in the core, and what was missing.
 
