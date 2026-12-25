@@ -1508,7 +1508,7 @@ fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
     let raises = [trigger];
     raising.raises = raises.as_ptr();
     raising.raises_count = 1;
-    let _plan = activity(component, "plan", 2, &raising);
+    let plan = activity(component, "plan", 2, &raising);
     let follow = Book::default();
     let mut listening = stage(&follow, &[]);
     listening.on = raises.as_ptr();
@@ -1532,6 +1532,7 @@ fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
     assert_ne!(unsafe { crom_activity_create(component, lname.as_ptr(), &schedule, &lonely, &mut never) }, CROM_OK);
     unsafe {
         crom_activity_destroy(made);
+        crom_activity_destroy(plan);
         crom_trigger_destroy(trigger);
         crom_component_destroy(component);
     }

@@ -3722,7 +3722,16 @@ quick scenarios in the battery.
   sanitizer of Rust, the C program of `crom-sys` and the gtests of `crom_cpp` with gcc's, and
   the tests of `crom-sys`: AddressSanitizer with UBSan and LeakSanitizer, then
   ThreadSanitizer (std rebuilt). Suppressions only for noise of third parties, each with why
-  (`tools/sanitizers/*.supp`).
+  (`tools/sanitizers/*.supp`); none so far. No memory error, no undefined behaviour and no data
+  race found. Found, open: LeakSanitizer, `crom::testing::TestDomain::keep` forgets itself and
+  so its path (`crom_testing_domain_create`); ThreadSanitizer, a "thread leak" at the exit of
+  every program: the discoverer thread ends itself when it has nothing to do and is joined only
+  when the next one starts (D-170, `discoverer.rs`, `state.retired`), so one finished thread is
+  never joined (bounded, but the job fails until it is joined at the end or accepted); under
+  AddressSanitizer and load, once in about 14 runs, the crom-sys test
+  `a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason` waits for ever: its
+  run (`crom_turns_run`) returned at once and the turns did not end, so `crom_turns_next` gives
+  `CROM_TICK_REST` for ever (and the test loops without a bound).
 
 **Rejected.** Only longer versions of the existing tests: they do not combine dimensions
 (faults during remaps under load) and do not check invariants across processes.
