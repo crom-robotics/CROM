@@ -122,8 +122,8 @@ pub struct Task {
     pub realtime: bool,
     /// The least separation of each stream of its steps, whose demands add; or what is missing.
     pub streams: Result<Vec<Duration>, String>,
-    /// How long a step may take.
-    pub deadline: Duration,
+    /// How long a step may take; `None` when nothing gives it (D-167).
+    pub deadline: Option<Duration>,
     /// Its `SCHED_FIFO` priority (0 without real time: below every real-time thread).
     pub priority: i32,
     /// The processors it may run on; `None`: any.
@@ -225,14 +225,23 @@ fn merge(into: &mut Vec<Lock>, from: &[Lock]) {
     into.sort();
 }
 
+/// An activity the system file activates on the data of a topic (`schedule: activation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnData {
+    /// The topic.
+    pub topic: String,
+    /// The least time between two activations, if the file says it (`at_most`).
+    pub at_most: Option<Duration>,
+}
+
 /// The threads of the components, each a task if it has real time: one per contract, one per
 /// chain (its steps merged). `on` gives the activities the schedule of the system activates on
-/// the data of a topic: their arrival has no least gap.
-pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>) -> Vec<Task> {
+/// the data of a topic: their arrival is the least gap the file gives (`at_most`), or unknown.
+pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnData>) -> Vec<Task> {
     tasks_with(cs, machines, on, &Rigor::default())
 }
 
-fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Task> {
+fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnData>, rigor: &Rigor) -> Vec<Task> {
     let mut out: Vec<Task> = Vec::new();
     let mut chains: BTreeMap<(String, String, String), Task> = BTreeMap::new();
     // The clock and the gaps of the steps of each chain, by its name.
@@ -260,11 +269,22 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, Strin
             } else {
                 Some(k.executor.cpus.clone())
             };
-            let streams = match on.get(&name) {
-                Some(topic) => {
-                    Err(format!("activated on the data of {topic} (schedule:): no least gap between its activations"))
+            // Activated by the system file on the data of a topic: its gap is the file's, its
+            // clock its own; its deadline, if its code gives none, that gap.
+            let (streams, deadline) = match on.get(&name) {
+                Some(OnData { at_most: Some(gap), .. }) => {
+                    let mut all: Vec<Duration> = k.arrival.period().into_iter().chain([*gap]).collect();
+                    all.sort();
+                    (Ok(all), k.deadline.or(Some(*gap)))
                 }
-                None => k.arrival.streams(),
+                Some(OnData { topic, at_most: None }) => (
+                    Err(format!(
+                        "activated on the data of {topic} (schedule:) with no at_most: no least gap between its \
+                         activations"
+                    )),
+                    k.deadline,
+                ),
+                None => (k.arrival.streams(), k.deadline),
             };
             let timing = machines.timing_of(&machine).unwrap_or_default();
             let mut locks = k.locks.clone();
@@ -279,7 +299,7 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, Strin
                 process: process.clone(),
                 realtime: k.executor.policy != Policy::Off,
                 streams,
-                deadline: k.deadline,
+                deadline,
                 priority: k.executor.priority.unwrap_or(0),
                 cpus,
                 cost,
@@ -309,13 +329,18 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, Strin
                     arrivals.0 = Some(arrivals.0.map_or(p, |q: Duration| q.min(p)));
                 }
                 match (on.get(&task.name), k.arrival.min_gap()) {
+                    (Some(OnData { at_most: Some(gap), .. }), _) => arrivals.1.push(Ok(*gap)),
                     (Some(_), _) => arrivals.1.push(task.streams.clone().map(|_| Duration::ZERO)),
                     (None, Some(gap)) => arrivals.1.push(
                         gap.ok_or_else(|| format!("{}: no least gap between its activations (at_most)", task.name)),
                     ),
                     (None, None) => {}
                 }
-                whole.deadline = whole.deadline.min(task.deadline);
+                // The strictest of its steps that has one.
+                whole.deadline = match (whole.deadline, task.deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
                 whole.priority = whole.priority.max(task.priority);
                 whole.realtime |= task.realtime;
                 whole.cpus = match (&whole.cpus, &task.cpus) {
@@ -434,15 +459,23 @@ pub fn response(task: &Task, others: &[&Task]) -> Outcome {
     let Some(cpu) = task.cpu() else {
         return unknown("not tied to one processor (cpu() for it, or cpus: of its process)".into());
     };
+    // Woken by data or requests with nothing that bounds it: said, never the look of its cycles.
+    let Some(deadline) = task.deadline else {
+        return unknown(
+            "woken by data or requests with neither at_most nor a deadline: how often it comes and when it must \
+             end are not known"
+                .into(),
+        );
+    };
     let streams = match &task.streams {
         Ok(s) => s.clone(),
         Err(e) => return unknown(e.clone()),
     };
     let Some(shortest) = streams.iter().min().copied() else { return unknown("no arrival".into()) };
-    if task.deadline > shortest {
+    if deadline > shortest {
         return unknown(format!(
             "its deadline {} is longer than the least time between its activations {} (D > T): outside the model",
-            duration_text(task.deadline),
+            duration_text(deadline),
             duration_text(shortest)
         ));
     }
@@ -470,7 +503,7 @@ pub fn response(task: &Task, others: &[&Task]) -> Outcome {
     }
     // w = n C + B + sum of ceil((w + Jj) / Tjk) Cj; R = J + w.
     let own = cost * streams.len() as u128 + ns(blocking);
-    let (deadline, jitter) = (ns(task.deadline), ns(task.jitter));
+    let (deadline, jitter) = (ns(deadline), ns(task.jitter));
     let as_duration = |n: u128| Duration::from_nanos(u64::try_from(n).unwrap_or(u64::MAX));
     let mut w = own;
     for _ in 0..MOST_ITERATIONS {
@@ -512,7 +545,7 @@ fn where_(machine: &str) -> String {
 
 /// The verdict on every property of every machine: each processor that is there, the
 /// utilization of each processor and of each machine, and the response of each task.
-pub fn analyse(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Property> {
+pub fn analyse(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnData>, rigor: &Rigor) -> Vec<Property> {
     let tasks = tasks_with(cs, machines, on, rigor);
     let mut out = Vec::new();
     let mut by_machine: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
@@ -589,7 +622,7 @@ pub fn analyse(cs: &[Component], machines: &Machines, on: &BTreeMap<String, Stri
                         "{} on processor {} of {at} can miss its deadline of {}: {why}",
                         t.name,
                         t.cpu().unwrap_or_default(),
-                        duration_text(t.deadline)
+                        t.deadline.map_or_else(|| "none".to_string(), duration_text)
                     ),
                 ),
                 Outcome::Unknown(why) => (Verdict::Unknown, format!("{} of {at}: not proven: {why}", t.name)),
@@ -602,7 +635,7 @@ pub fn analyse(cs: &[Component], machines: &Machines, on: &BTreeMap<String, Stri
 
 /// What the analysis finds, as findings: each property that fails or is not proven (an error
 /// if demanded, advice if not), and, for each processor, its table.
-pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Finding> {
+pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnData>, rigor: &Rigor) -> Vec<Finding> {
     let tasks = tasks_with(cs, machines, on, rigor);
     let mut out: Vec<Finding> = analyse(cs, machines, on, rigor)
         .iter()
@@ -676,7 +709,8 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
                     Outcome::Fail(_) => "can miss its deadline".to_string(),
                     Outcome::Unknown(_) => "not proven".to_string(),
                 };
-                lines.push(format!("  {}  {cost}, T {period}, D {}{extra}: {said}", t.name, duration_text(t.deadline)));
+                let deadline = t.deadline.map_or_else(|| "?".to_string(), duration_text);
+                lines.push(format!("  {}  {cost}, T {period}, D {deadline}{extra}: {said}", t.name));
             }
             out.push(Finding::note(lines.join("\n    ")));
             // Equal priorities on one processor do not preempt each other.
@@ -716,7 +750,7 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
 pub fn responses(
     cs: &[Component],
     machines: &Machines,
-    on: &BTreeMap<String, String>,
+    on: &BTreeMap<String, OnData>,
     rigor: &Rigor,
 ) -> BTreeMap<String, Outcome> {
     let tasks = tasks_with(cs, machines, on, rigor);

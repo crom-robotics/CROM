@@ -112,9 +112,15 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
             }
         };
         // Each starts when the one before must have ended: the deadlines must fit.
-        let total: Duration = found.iter().map(|(_, (_, y))| y.deadline()).sum();
-        let parts: Vec<String> =
-            found.iter().map(|(a, (_, y))| format!("{a} {}", duration_text(y.deadline()))).collect();
+        if let Some((a, _)) = found.iter().find(|(_, (_, y))| y.deadline().is_none()) {
+            out.push(error(format!("{at}: {a} has no deadline: each place of an order starts at the end of one")));
+            continue;
+        }
+        let total: Duration = found.iter().filter_map(|(_, (_, y))| y.deadline()).sum();
+        let parts: Vec<String> = found
+            .iter()
+            .map(|(a, (_, y))| format!("{a} {}", y.deadline().map_or_else(String::new, duration_text)))
+            .collect();
         if total > period {
             out.push(error(format!(
                 "{at}: the deadlines add up to {} and the period is {}: they do not fit ({})",
@@ -152,11 +158,11 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
                 period,
                 offset,
             });
-            offset += y.deadline();
+            offset += y.deadline().unwrap_or_default();
         }
         out.push(note(format!("{at}: every {}, {}", duration_text(period), parts.join(" → "))));
     }
-    for (activity, topic) in &decl.activation {
+    for crate::deploy::system::Activation { activity, topic, at_most } in &decl.activation {
         let at = format!("activation of {activity}");
         let (c, _) = match find(cs, activity) {
             Ok(pair) => pair,
@@ -173,7 +179,11 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
             out.push(warning(format!("{at}: nobody here writes {topic} (outside?): it runs when it comes")));
         }
         let machine = c.machine.clone().unwrap_or_default();
-        tables.entry(machine).or_default().entries.push(Entry::On { activity: activity.clone(), topic: topic.clone() });
+        tables.entry(machine).or_default().entries.push(Entry::On {
+            activity: activity.clone(),
+            topic: topic.clone(),
+            at_most: *at_most,
+        });
     }
     (out, tables)
 }

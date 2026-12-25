@@ -18,7 +18,7 @@
 use crom::schedule::{Entry, Table};
 use crom_cli::check::schedule::{parse, pick, show, Request};
 use crom_cli::check::{check, Component, Cycle, Finding, Level, Port, Setup};
-use crom_cli::deploy::system::{Chain, Order, ScheduleDecl, System};
+use crom_cli::deploy::system::{Activation, Chain, Order, ScheduleDecl, System};
 use std::time::Duration;
 
 fn ms(n: u64) -> Duration {
@@ -31,7 +31,7 @@ fn comp(fqn: &str, machine: &str, activities: &[(Option<&str>, u64, u64, &[&str]
         Component { fqn: fqn.into(), from: "test".into(), machine: Some(machine.into()), ..Component::default() };
     for (name, period, deadline, owns) in activities {
         let mut contract = crom::contract::ExecutionContract::periodic(ms(*period));
-        contract.deadline = ms(*deadline);
+        contract.deadline = Some(ms(*deadline));
         contract.identity.component = fqn.into();
         contract.identity.activity = name.map(str::to_string);
         for t in *owns {
@@ -86,11 +86,16 @@ fn with_rt(decl: ScheduleDecl, chains: Vec<Chain>) -> Setup {
     let mut s = with(decl, chains);
     for (cpu, c) in s.components.iter_mut().enumerate() {
         let y = &mut c.cycles[0];
-        y.contract.budget = Some(y.contract.deadline);
+        y.contract.budget = y.contract.deadline;
         y.contract.executor.cpus = vec![cpu];
         y.contract = y.contract.clone().with_policy(crom::contract::Policy::Try);
     }
     s
+}
+
+// An activation of the system file.
+fn act(activity: &str, topic: &str, at_most: Option<Duration>) -> Activation {
+    Activation { activity: activity.into(), topic: topic.into(), at_most }
 }
 
 #[test]
@@ -98,11 +103,15 @@ fn the_file_says_orders_and_activations_and_its_mistakes() {
     let base = "system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n";
     let ok = format!(
         "{base}schedule:\n  control:\n    order: [/sensor, /localizer:rt, /controller:rt]\n    period: 10ms\n  \
-         activation:\n    /planner: on /goals\n"
+         activation:\n    /planner: on /goals\n    /mapper:\n      on: /scan\n      at_most: 20\n"
     );
     let s = System::parse(&ok).unwrap();
     assert_eq!(s.schedule.orders, [order("control", &["/sensor", "/localizer:rt", "/controller:rt"], Some(10))]);
-    assert_eq!(s.schedule.activation, [("/planner".to_string(), "/goals".to_string())]);
+    assert_eq!(
+        s.schedule.activation,
+        [act("/planner", "/goals", None), act("/mapper", "/scan", Some(ms(50)))],
+        "at_most: 20 times a second is a least gap of 50 ms"
+    );
     assert_eq!(System::parse(base).unwrap().schedule, ScheduleDecl::default(), "nothing said, nothing scheduled");
     for (bad, says) in [
         ("schedule:\n  c:\n    order: [/a]\n", "one activity is no order"),
@@ -113,6 +122,10 @@ fn the_file_says_orders_and_activations_and_its_mistakes() {
         ("schedule:\n  c:\n    order: [/a, /b]\n  activation:\n    /a: on /x\n", "/a is scheduled twice"),
         ("schedule:\n  activation:\n    /a: when /x\n", "expected on <topic>"),
         ("schedule:\n  activation:\n    /a: on x\n", "'x' is not the full name of a topic"),
+        ("schedule:\n  activation:\n    /a:\n      on: /x\n      at_most: often\n", "'often' is not a rate in hertz"),
+        ("schedule:\n  activation:\n    /a:\n      on: /x\n      at_most: 0\n", "'0' is not a rate in hertz"),
+        ("schedule:\n  activation:\n    /a:\n      at_most: 20\n", "'on' is missing"),
+        ("schedule:\n  activation:\n    /a:\n      on: /x\n      every: 20\n", "unknown key 'every'"),
         ("schedule:\n  c:\n    orders: [/a, /b]\n", "orders"),
         ("schedule: [a]\n", "expected orders by name"),
     ] {
@@ -198,14 +211,14 @@ fn an_order_that_does_not_fit_is_said_with_its_figures() {
 // Verifies CK-67.
 #[test]
 fn activation_by_data_needs_the_topic_read_and_someone_who_writes_it() {
-    let act = |a: &str, t: &str| ScheduleDecl { orders: vec![], activation: vec![(a.into(), t.into())] };
+    let act = |a: &str, t: &str| ScheduleDecl { orders: vec![], activation: vec![act(a, t, None)] };
     let s = with(act("/controller:rt", "/pose"), vec![]);
     let f = check(&s);
     assert!(texts(&f, Level::Error).is_empty() && texts(&f, Level::Warning).is_empty(), "{f:#?}");
     let (_, tables) = crom_cli::check::schedule::check(&s.schedule, &s.components);
     assert_eq!(
         tables["robot"].of("/controller:rt"),
-        Some(&Entry::On { activity: "/controller:rt".into(), topic: "/pose".into() })
+        Some(&Entry::On { activity: "/controller:rt".into(), topic: "/pose".into(), at_most: None })
     );
     let x = texts(&check(&with(act("/controller:rt", "/scan"), vec![])), Level::Error);
     assert!(x.iter().any(|t| t.contains("/controller does not read /scan: it would never run")), "{x:#?}");
@@ -276,7 +289,7 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
     );
     // On the data of the localizer: data may come at any time, so the response of the
     // controller is not proven (no least gap), and neither is the chain.
-    let on = ScheduleDecl { orders: vec![], activation: vec![("/controller:rt".into(), "/pose".into())] };
+    let on = ScheduleDecl { orders: vec![], activation: vec![act("/controller:rt", "/pose", None)] };
     assert!(
         errs(on.clone())
             .iter()
@@ -320,11 +333,12 @@ fn a_release_carries_the_table_of_its_machine_and_its_processes_take_it() {
     let written = crom_cli::deploy::write_release_files(&system, "robot", &dir).unwrap();
     assert!(!written.iter().any(|p| p.ends_with("crom.schedule")));
     // Scheduled on this machine: its table, read back whole.
-    let table = Table { entries: vec![Entry::On { activity: "/c".into(), topic: "/x".into() }] };
+    let table = Table { entries: vec![Entry::On { activity: "/c".into(), topic: "/x".into(), at_most: None }] };
     system.tables.insert("robot".into(), table.clone());
-    system
-        .tables
-        .insert("other".into(), Table { entries: vec![Entry::On { activity: "/d".into(), topic: "/y".into() }] });
+    system.tables.insert(
+        "other".into(),
+        Table { entries: vec![Entry::On { activity: "/d".into(), topic: "/y".into(), at_most: None }] },
+    );
     let written = crom_cli::deploy::write_release_files(&system, "robot", &dir).unwrap();
     let file = written.iter().find(|p| p.ends_with("crom.schedule")).expect("the table in the release");
     assert_eq!(Table::decode(&std::fs::read_to_string(file).unwrap()), Ok(table));

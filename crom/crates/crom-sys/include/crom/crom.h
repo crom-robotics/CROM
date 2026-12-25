@@ -981,7 +981,8 @@ void crom_cycle_destroy(crom_cycle_t * cycle);
  * inputs it takes a picture of (they outlive the bridge). crom_bridge_next waits for the
  * next turn (at most `timeout_ns`, CROM_WAIT_FOREVER for no limit): CROM_TICK_STEP (make the
  * step, using the inputs only then, and answer crom_bridge_done(bridge, made, false)),
- * CROM_TICK_TRANSITION (answer crom_bridge_done(bridge, accepted, true)), CROM_TICK_STOP
+ * CROM_TICK_TRANSITION (answer crom_bridge_done(bridge, accepted, true); code that failed calls
+ * crom_transition_fail first, in the same thread: the error processing follows), CROM_TICK_STOP
  * (the end, again and again), or CROM_TICK_REST if none came in time; never call it from a
  * thread of a cycle of CROM. crom_bridge_stop ends the run; crom_bridge_destroy, once no
  * crom_bridge_next waits on it, gives what the cycles did in `report` (may be NULL). */
@@ -1031,8 +1032,10 @@ crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, s
 crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
 /* Called from code for a transition (of a cycle, a chain, a run or a follower) that
  * failed instead of refusing it, an exception for example, before it returns: the
- * transition is refused, and the run that drives it ends with this error (NULL: "an
- * error"). Refusing is returning false; failing is a fault. */
+ * transition is not made, the component goes through the error processing of ROS 2 (its
+ * code is called with CROM_TRANSITION_ERROR: accepted, unconfigured; otherwise finalized,
+ * to be made anew), and the run that drives it ends with this error (NULL: "an error").
+ * Refusing is returning false; failing is a fault. */
 crom_status_t crom_transition_fail(const char * reason);
 
 /* The state of the life cycle of the component: a crom_state_t. */
@@ -1809,7 +1812,8 @@ crom_status_t crom_turns_next(
  * CROM_ERR_ARGUMENT if `id` has no turn taken and not answered. */
 crom_status_t crom_turns_done(const crom_turns_t * turns, uint64_t id, bool ok, bool stop);
 /* Answers the turn of `id` with a failure and its reason: a step that failed, or code for a
- * transition that failed (not a refusal: crom_turns_done with ok false refuses). The run
+ * transition that failed (not a refusal: crom_turns_done with ok false refuses; a failed
+ * transition goes through the error processing, as with crom_transition_fail). The run
  * ends with that error. Never waits. */
 crom_status_t crom_turns_fail(const crom_turns_t * turns, uint64_t id, const char * reason);
 /* Runs `components` as crom_run_components with no lists (what each keeps) and ends `turns`

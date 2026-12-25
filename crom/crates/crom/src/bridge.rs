@@ -56,6 +56,8 @@ struct State {
     // Handed over and not taken yet; the last one stays once the run is over.
     turn: Option<Turn>,
     reply: Option<Reply>,
+    // Code for the transition failed (`crom_transition_fail` in the thread that answered).
+    failed: Option<String>,
     report: Option<RunReport>,
     over: bool,
     // A step was handed over and is not answered yet.
@@ -118,8 +120,10 @@ impl Bridge {
                 // The answer, or the end asked meanwhile (then the step counts as failed and a
                 // transition as refused).
                 let mut state = working.state();
+                let mut failed = None;
                 let reply = loop {
                     if let Some(reply) = state.reply.take() {
+                        failed = state.failed.take();
                         // The stretches the step named: in the trace of its cycle.
                         for (name, start, end) in state.spans.drain(..) {
                             cycle.trace_span(&name, start, end);
@@ -149,7 +153,13 @@ impl Bridge {
                         }
                         cycle.end(&mut ports);
                     }
-                    Reply::Transition(accepted) => cycle.transition_done(accepted),
+                    Reply::Transition(accepted) => {
+                        // Said in the thread that answered; the core takes it in this one.
+                        if let Some(reason) = failed {
+                            crate::group::fail_transition(&reason);
+                        }
+                        cycle.transition_done(accepted);
+                    }
                 }
             }
         })
@@ -181,9 +191,13 @@ impl Bridge {
         }
     }
 
-    /// Answers the turn taken last. Never waits.
+    /// Answers the turn taken last. Never waits. Code for a transition that failed says it
+    /// first in this thread (`fail_transition`): the transition then fails, as in the cycle.
     pub fn done(&self, reply: Reply) {
+        // A failure said in this thread for the transition (an exception), as if said there.
+        let failed = if matches!(reply, Reply::Transition(_)) { crate::group::take_failed() } else { None };
         let mut state = self.shared.state();
+        state.failed = failed;
         state.reply = Some(reply);
         state.stepping = false;
         drop(state);

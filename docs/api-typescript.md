@@ -217,7 +217,9 @@ Every component has the life cycle of a ROS 2 managed node, and its step only ru
 is active. `start: 'unconfigured'` (or `'inactive'`) makes it wait until it is taken further
 from outside (`crom lifecycle set`, or a manager). `onTransition(transition)` is its code for
 each transition (`'configure'`, `'activate'`...): it returns whether it is accepted, and may
-be `async`; what it throws is a failure, which ends the run. Without it, transitions are
+be `async`; what it throws is a failure: the transition is not made, the error processing of
+ROS 2 follows (`onTransition` gets `'error'`: `true`, unconfigured; otherwise finalized for
+good) and the run ends. Without it, transitions are
 simply made. `lifecycleServices: true` (or `false`) says whether it offers the services of a
 ROS 2 managed node; by default, when it has `onTransition` or does not start active.
 A class that extends `Component` gives its methods to `run` (`inheritance_ts`,
@@ -295,8 +297,8 @@ until it is taken further from outside (`crom lifecycle set`); `'active'` is the
 `component.setOnTransition(code)` gives its code for each transition (`'configure'`,
 `'activate'`...): it returns whether it is accepted, and may be `async`. Without it, a
 class that extends `Component` may have a method `onTransition(transition)`; otherwise they
-are simply made. A transition whose code throws counts as refused, and what it threw leaves
-`run` when the run ends.
+are simply made. A transition whose code throws is a failure (the error processing follows),
+and what it threw leaves `run` when the run ends.
 
 `run(a, b)` runs the activities of several components in one run, each component with its
 own life cycle; options go last: `run(node, { handleSignals: false })` leaves SIGINT and

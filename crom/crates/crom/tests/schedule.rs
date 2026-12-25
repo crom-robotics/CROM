@@ -307,7 +307,7 @@ fn two_activities_of_one_component_relay_too() {
 #[test]
 fn an_activity_on_data_runs_when_its_input_comes_and_at_its_period_without_it() {
     let t = TestDomain::new();
-    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into() }] }
+    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into(), at_most: None }] }
         .write(&t.domain())
         .unwrap();
     let delays: Arc<Mutex<Vec<u64>>> = Arc::default();
@@ -346,10 +346,54 @@ fn an_activity_on_data_runs_when_its_input_comes_and_at_its_period_without_it() 
     assert!(median < ms(10).as_nanos() as u64, "median {median} ns");
 }
 
+// With at_most in the system file, data that comes sooner than its least gap waits for it: what
+// crom check analyses is what runs (D-167).
+#[test]
+fn an_activity_on_data_keeps_the_least_gap_of_the_file() {
+    let t = TestDomain::new();
+    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into(), at_most: Some(ms(100)) }] }
+        .write(&t.domain())
+        .unwrap();
+    let starts: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let td = &t;
+        let (s, done) = (starts.clone(), &done);
+        let listener = scope.spawn(move || {
+            let mut listener = td.component("listener");
+            let input = listener.connect_in::<ExampleString>("/news").unwrap();
+            let report = listener
+                .run(every(1000).max_cycles(5), input, |_, input| {
+                    s.lock().unwrap().push(std::time::Instant::now());
+                    let _ = input.get()?;
+                    Ok(())
+                })
+                .unwrap();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            report
+        });
+        std::thread::sleep(ms(200));
+        let mut talker = td.component("talker");
+        let mut out = talker.connect_out::<ExampleString>("/news").unwrap();
+        // Ten times more often than it may run.
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            out.set(&ExampleString::new(now().to_string())).unwrap();
+            std::thread::sleep(ms(10));
+        }
+        assert_eq!(listener.join().unwrap().steps, 5);
+    });
+    let starts = starts.lock().unwrap().clone();
+    // The first may be by the clock or the data; from then on, never closer than the gap.
+    for pair in starts.windows(2).skip(1) {
+        let gap = pair[1].duration_since(pair[0]);
+        assert!(gap >= ms(95), "{gap:?} between two steps: {starts:?}");
+    }
+}
+
 #[test]
 fn an_activity_on_data_without_any_still_runs_at_its_period() {
     let t = TestDomain::new();
-    Table { entries: vec![Entry::On { activity: "/waiting".into(), topic: "/never".into() }] }
+    Table { entries: vec![Entry::On { activity: "/waiting".into(), topic: "/never".into(), at_most: None }] }
         .write(&t.domain())
         .unwrap();
     let mut c = t.component("waiting");
@@ -430,7 +474,7 @@ fn when_the_one_before_in_the_order_goes_the_next_is_no_longer_relayed() {
 #[test]
 fn an_activity_on_data_runs_on_the_input_it_names_among_others() {
     let t = TestDomain::new();
-    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into() }] }
+    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into(), at_most: None }] }
         .write(&t.domain())
         .unwrap();
     let steps = Arc::new(AtomicU32::new(0));

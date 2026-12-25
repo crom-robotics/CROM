@@ -2632,6 +2632,9 @@ schedule:
     period: 10ms                 # of all of them; if absent, the one they declare (must match)
   activation:
     /planner_node: on /goals     # runs when data arrives
+    /mapper_node:                # and at most 20 times a second: analysable (11.11)
+      on: /scan
+      at_most: 20
 ```
 
 What is ordered or activated is an **activity** (`/controller_node:rt`; the main activity is named as the component).
@@ -2641,7 +2644,7 @@ What is ordered or activated is an **activity** (`/controller_node:rt`; the main
 - **Between processes of one machine: a time table.** All activities are on the grid of the clock with an offset inside the period derived from the deadlines, `offset(i+1) = offset(i) + deadline(i)`. Precedence is guaranteed by the deadline, which CROM already watches. A stage that does not finish within its deadline and steps on the next is an ordinary missed deadline, with its cause.
 - **Inside one process: relay.** Each activity stays in its own thread and at its table offset, but if the previous activity of the order lives in the same process, the next starts **as soon as the previous finishes** its step of that period. The offset becomes the *latest* start: if the previous one did not finish (or did not run: inactive, held), the next starts at its offset. The following period goes back to the grid; the advance is not carried over. Mechanism: a per-process registry keyed by (order, position) holding a futex word (`crom_shm::Relay`, the number of the finished period plus one). On finishing the step the cycle writes it and wakes the waiter (one write and one `futex_wake` per period); the next activity waits on it with its offset as the timeout. No allocation in the loop.
 
-**`activation: on <topic>`.** The activity wakes when its input has new data (it waits on the existing slot, `Port::wait_data`), not by clock. Its period is the watch interval: if nothing arrives within a period, it counts as a stale input and the usual `on_stale` handling applies. It gives the minimum chain latency between processes with no coordinator.
+**`activation: on <topic>`.** The activity wakes when its input has new data (it waits on the existing slot, `Port::wait_data`), not by clock. Its period is the watch interval: if nothing arrives within a period, it counts as a stale input and the usual `on_stale` handling applies. It gives the minimum chain latency between processes with no coordinator. With `at_most: <hz>` (`{ on: <topic>, at_most: <hz> }`, the same rate in hertz as `at_most` in the code) data that comes sooner than the least gap waits for it, counted from the start of the last step woken by data (the core keeps it, `Entry::On::at_most`); `crom check` takes that gap, and the period of its clock, as its arrival, and the gap as its deadline when its code gives none (11.11). Without it the arrival has no least gap and its response is `UNKNOWN`, saying so.
 
 **How the table reaches the processes.** `crom check` and `crom deploy` compile the section into a plain-text table (activity, order, offset, period, activation). It is written to `<shm>/.schedule` by `crom schedule set [crom.system.yaml]`; `crom schedule` shows it and `crom schedule clear` removes it. A deployed release carries it as `crom.schedule` and each launcher exports the environment variable `CROM_SCHEDULE` naming that file (so there is no race with `cromd`). The core reads the table when a cycle is created (`crom::schedule::{Table, Entry, Place, Relays}`): in an order it **imposes the period** and starts the cycle on the grid plus its offset. **No component is touched or recompiled, in any language**; only the core interprets the table. A changed table takes effect at the next start of each process.
 
@@ -3768,7 +3771,7 @@ Every component that hands its loop to CROM has the life cycle of a ROS 2 manage
 - **Own code per transition, which can refuse.** `run_managed` (Rust), fourth argument of `run` (C++), `on_transition=` (Python), a `Transition_Handler` (Ada), `onTransition` (TypeScript). The code receives the transition and answers accept, refuse (the component stays in the previous state and the requester is told) or fail (D-91). A run ends with `Stop::Finalized` when the component is shut down.
 - **Requests from outside go through a mailbox in the status page** (`crom_shm::request`): one requester at a time, with a claim that can be stolen from a dead requester. The component looks at it between cycles and, if it is not active, at least 20 times per second, with no system call. The same function serves `crom lifecycle set`, the modes (D-105) and supervised restart (D-112), through `crom::manage`.
 - **CLI.** `crom lifecycle list`, `crom lifecycle get [<machine>:]<component>`, `crom lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout T]` (5 s by default); `crom ps` shows the state. `component.state()` says where a component is; from a program, `observe` and `manager` (D-123) look at and ask other components without waiting.
-- **`Fault`** is expressed as ROS 2's `ErrorProcessing`: the transition `Error` (60), raised only by a reaction (D-82), never requestable from outside.
+- **`Fault`** is expressed as ROS 2's `ErrorProcessing`: the transition `Error` (60), raised only by a reaction (D-82) or by transition code that failed (9.6), never requestable from outside. Not recovered, the component is finalized for good: neither a run nor a transition takes it further, it is made anew (as a finalized node of ROS 2).
 
 **Why.** The ROS 2 life cycle is what existing tools and managers already speak, so the standard part is kept exactly. Making it universal and free removes the split between two kinds of node, and enforcing "the step only runs in `Active`" in the core removes a class of errors (publishers that must be activated by hand, callbacks that must check the state).
 
@@ -3843,7 +3846,7 @@ Decisions:
 
 With D-71 a follower brings its own code for the group's transitions: `follow_with(leader, code)` in Rust, C and Python; `follow(leader, code)` in C++; `Follow_With` with a `Transition_Handler` in Ada; in TypeScript `follow` without code, with the members' code in the leader's `onTransition`. `transition()` by hand works without any group cycles, for programs without a loop and for tests.
 
-- **Going up** (`configure`, `activate`): the leader first, then the followers in the order in which they started following. If one refuses (or throws, or panics), everything already done is **undone in reverse order, including the leader** (its cycle receives the inverse transition, with no state change), and nobody changes state.
+- **Going up** (`configure`, `activate`): the leader first, then the followers in the order in which they started following. If one refuses, everything already done is **undone in reverse order, including the leader** (its cycle receives the inverse transition, with no state change), and nobody changes state. If one fails (throws, panics), nothing is undone: the group goes to its error processing (9.6).
 - **Going down** (`deactivate`, `cleanup`, `shutdown`): the group stops starting steps and waits for the steps in flight on any thread. The mechanism is an atomic counter incremented **before** looking at the state, so either the transition sees the step or the step sees the transition. Then the followers run in reverse order and the leader last. **The group goes down even if somebody refuses**; the refusal is reported.
 
 Going down regardless of a refusal is a deliberate difference from the usual ROS 2 convention, where a refused transition leaves the node where it was: stopping must never depend on one component's consent. In EasyNav the order going up is sensors, maps manager, localizer, planner, recovery, controller; going down the controller goes first, because it brakes the robot.
@@ -3863,13 +3866,17 @@ Boundary with other languages: the `unsafe` stays in `crom-sys`; the context poi
 
 Transition code has three answers: accept, refuse and **fail**.
 
-- **Fail** is an exception (C++, Python, Ada), any error but a refusal in Rust, a panic, or `crom::fail_transition` / `crom_transition_fail` (C). Returning `false` is a refusal; in Rust a refusal is said explicitly, `Err(crom::refuse("why"))`, and any other `Err` is a failure, the same answer in the core for `run_managed`, sequences, activities, `follow_with` and `transition_with` (D-136).
-- A failed transition is refused and undone like a refusal, **and the run that drives it ends with that error**. Before this, a refused `configure` left `crom::run` waiting for ever with an unconfigured component.
-- One mechanism: a per-thread flag, cleared when the transition is delivered (so that something said outside does not blame the next one) and collected in `Cycle::transition_done`. The first failure of a follower is kept in `Life` and collected by whoever drives. The next `begin` (or `begin_within`) returns the error, so `run_managed`, stages, loops and the driver of `crom::run` all end.
-- A transition by hand returns the error; C++ and Python re-raise the original exception of the leader's code. Whoever asked from outside is told it failed, not that it was refused: the answer `TRANSITION_ERROR` (`Refused::Errored`, "failed to <t>: its code failed and its run ends").
+- **Fail** is an exception (C++, Python, Ada, TypeScript), any error but a refusal in Rust, a panic, or `crom::fail_transition` / `crom_transition_fail` (C). Returning `false` is a refusal; in Rust a refusal is said explicitly, `Err(crom::refuse("why"))`, and any other `Err` is a failure, the same answer in the core for `run_managed`, sequences, activities, `follow_with` and `transition_with` (D-136). A panic is caught wherever transition code runs (the leader's and the followers'), never left to unwind through the run.
+- **A failure is ROS 2's `ErrorProcessing`**, as an exception or `ERROR` in a callback of `rclcpp_lifecycle`: the transition is not made and nothing is undone; the component (its group: followers first, in reverse order, then the leader) receives `Error` (60), the same transition a `Fault` reaction raises (D-82). Its code for `error` decides: accepted, the component is `Unconfigured`; refused or failed again, it is `Finalized` **for good**: the core keeps why, and neither a run (`Error::Cycle`, "make the component anew") nor a transition takes it further until it is made anew. A `Fault` reaction that is not recovered ends the same way. The cause of the component says `error: its code for <t> failed: ...`.
+- **The run that drives it still ends with that error** once the error processing is over, recovered or not: an exception in configuration code is a defect that ends the program visibly instead of leaving it idle. Recovered, a new run starts from `Unconfigured`. Before this, a refused `configure` left `crom::run` waiting for ever with an unconfigured component.
+- **A panic leaves no lock poisoned behind** (D-168, 8.30). The code a run of activities holds for a component's transitions is behind a lock; a panic in it is caught while it is held, so the lock is never left half way, and what the panic may have left half done is what the error processing is for: its code for `error` validates or rebuilds the state (as `Guarded::recover` does for a guarded state), or the component is finalized and never used again.
+- One mechanism: a per-thread flag, cleared when the transition is delivered (so that something said outside does not blame the next one) and collected in `Cycle::transition_done`, which raises `Error` as a reaction would and keeps the failure until it is done. The first failure of a follower is kept in `Life` and collected by whoever drives. The next `begin` (or `begin_within`) hands out `Error`, and the one after returns the failure, so `run_managed`, stages, loops and the driver of `crom::run` all end.
+- A transition by hand makes the error processing in the same way and returns the error; C++ and Python re-raise the original exception of the leader's code. Whoever asked from outside is told it failed, not that it was refused: the answer `TRANSITION_ERROR` (`Refused::Errored`, "failed to <t>: its code failed and its run ends").
 - `bring_up` of the supervisor looks again, within its deadline, at a component that starts inactive and makes its own first transitions, instead of losing it for asking one it had just made.
 
-**Why.** "No" and "this is broken" are different answers. A refusal is a legitimate state of a managed system; an exception in configuration code is a defect that must end the program visibly instead of leaving it idle.
+**Why.** "No" and "this is broken" are different answers. A refusal is a legitimate state of a managed system; a failure leaves the component's state unknown, so it goes where ROS 2 sends it, and its own code says whether it can be trusted again.
+
+**Tests.** `crom/tests/group.rs`: a panic in a run's code recovered or not (usable again, or refused until made anew), a panic in the code of a run of activities (poisoned, `error` still runs), a follower that fails in a run (no undo, everybody told), a hook that panics by hand (group finalized); `reactions.rs`: a transition asked from outside whose code panics (`TRANSITION_ERROR`, unconfigured), a `Fault` not recovered that a new run refuses.
 
 **Status.** Implemented in every language.
 
@@ -5275,6 +5282,22 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   clock (`ClockState::until`, I15).
 - Holds per step are carried (`Lock::per_step`) but nothing declares them yet: no API gives
   them, so they read as unknown and the blocking formula does not use them.
+- **No invented deadline.** The deadline of a contract is the one declared, its period, or its
+  least gap (`at_most`); a step woken by data or requests with neither has none
+  (`ExecutionContract::deadline` is `None`, the description writes no `deadline:`), never the
+  look of its cycles (100 ms). Its response is `UNKNOWN`, saying what is missing ("neither
+  at_most nor a deadline"), and a chain through it is `UNKNOWN` ("not known: ... has no
+  deadline"), never a bound with the look in it. The runtime still watches such a step against
+  how often it looks (`Cycle::watched_deadline`), and its priority comes from it: neither is a
+  promise. A version 1 description without a deadline nor a rate has none either.
+- **`schedule: activation` with `at_most`.** The system file says how often at most an activity
+  it activates on data may run (`{ on: <topic>, at_most: <hz> }`, read with the one conversion
+  of rates, `contract::gap_of_hz`); the core keeps that gap at runtime (8.10), and the analysis
+  takes it, with its clock, as its arrival (`timing::OnData`), and as its deadline when its code
+  gives none. Tests: `an_activity_activated_by_data_with_at_most_in_the_file_is_analysed`,
+  `a_sporadic_step_with_neither_at_most_nor_a_deadline_is_unknown_and_says_why`,
+  `an_activity_on_data_keeps_the_least_gap_of_the_file` (the core), and the file's mistakes in
+  `the_file_says_orders_and_activations_and_its_mistakes`.
 
 ## 12. Names, namespaces and rewiring
 
@@ -11023,8 +11046,9 @@ again. A malformed event is ignored, never drawn. Tests: server 72; pages 115, 9
 The console says only what it knows (D-169, 20.13): a deploy has an absolute deadline and its
 success needs a `done` event, exit code 0 and no timeout together, anything else read back
 from the robot; every watch retries one way; a view without current evidence is `unknown`, and
-after a reconnection old data is labelled old and changes wait for the identity. Tests: server
-81; pages 142, 99 % of lines.
+after a reconnection old data is labelled old and changes wait for the identity; each change
+carries that identity and the server refuses (`409`) one that is not the identity it serves.
+Tests: server 82; pages 145.
 Next: the Dashboard, what the system costs, live, on every machine (D-154,
 19.18); then an MCP server on the same API.
 
@@ -11936,7 +11960,10 @@ outside the signature, as 21.9 already says, and its digest is recorded.
   cancels.
 - Each view shows the age of its evidence: no data, or data older than its window, is
   `unknown`, never healthy; after a reconnection old data stays visible, labelled old, and
-  actions that need the current identity wait until it is confirmed.
+  actions that need the current identity wait until it is confirmed. Every action carries the
+  identity it was confirmed for (the header `x-crom-identity`: instance, process, start and
+  domain), and the server answers `409` to one that is not the identity it serves: none, a server
+  started again, another domain.
 
 **What it replaces.** The `?` exits of `flow.rs` around the switch, the separate rollback
 paths, `stop_script`'s `; true`, the count of five readings, the local manifest, the verifier
@@ -12008,7 +12035,10 @@ extra file, are each rejected before any code of the release runs. The audit's M
   data of before (`old`) apart; evidence is `none`, `failed`, `old`, `stale` (older than 5 s)
   or `current`, aged by a one-second clock; a component's health without current evidence is
   `unknown`; every change goes through one confirmation that waits, with its reason, until the
-  identity is confirmed. Deployments show what the signature covers and the last switch.
+  identity is confirmed; every POST of the pages goes through one `post` that carries the
+  identity confirmed on the connection (`identityOf` of `protocol.ts`, shared by the server and
+  the pages), and the server checks it before reading the body (`409` otherwise). Deployments
+  show what the signature covers and the last switch.
 
 **Tests.** `deploy_switch` (`crom-switch` with a `systemctl` that keeps each unit and fails or
 reboots the machine after a chosen step, and a clock that only `sleep` moves): a failed
@@ -12023,7 +12053,8 @@ installed unit; a release signed before. `deploy_machine`: whole deploys through
 link cut for 8 s in the middle of a switch, a cut switch finished by `status`, a stop with ssh
 down said as not known. `tools/fake_robot/e2e.sh` adds a changed library and an added file
 (said by `status`, and by `cromd` when it starts), a switch killed on the robot finished at
-once, and a stop with sshd down. Manager: server 81, pages 142 (see 19.15).
+once, and a stop with sshd down. Manager: server 82, pages 145 (see 19.15), the identity of a
+change included (none, another server, started again, another domain or instance: `409`).
 
 **Rejected.** A distributed transaction across machines: 1.0 deploys one machine at a time and
 says so (DEP-05). Signing the environment's packages: they come from the lock file and their

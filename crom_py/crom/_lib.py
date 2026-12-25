@@ -627,7 +627,8 @@ if lib.crom_abi_major() != ABI_MAJOR or lib.crom_abi_minor() < ABI_MINOR:
 
 def fail_transition(error):
     """Tell the core that code for a transition failed with ``error`` (an exception): the
-    transition is refused, and the run that drives it ends with this error."""
+    transition is not made, the error processing of ROS 2 follows, and the run that drives it
+    ends with this error."""
     text = f'{type(error).__name__}: {error}'.encode('utf-8', 'replace').replace(b'\0', b' ')
     lib.crom_transition_fail(text)
 

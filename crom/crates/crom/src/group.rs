@@ -51,6 +51,9 @@ pub(crate) struct Life {
     // The first code for a transition that failed, and why: the run of whoever drives the
     // group ends with it (`take_failure`).
     failure: Mutex<Option<String>>,
+    // Finalized by an error processing that did not recover it, and why: nothing makes it
+    // work again, it is made anew (ROS 2's ErrorProcessing).
+    broken: Mutex<Option<String>>,
     // How many times the group became active: the rates a stage asks for are asked again.
     activations: AtomicU64,
     // Work to do with no step of the group in progress (D-147), and whether there is any.
@@ -140,8 +143,9 @@ thread_local! {
 }
 
 /// Says that the code for the transition in progress in this thread failed, instead of
-/// refusing it: an exception in another language. The transition is refused, and the run
-/// of whoever drives it ends with this error. For the bindings (`crom_transition_fail`).
+/// refusing it: an exception in another language. As a panic or an error, the transition is
+/// not made, the component goes through the error processing of ROS 2, and the run of
+/// whoever drives it ends with this error. For the bindings (`crom_transition_fail`).
 #[doc(hidden)]
 pub fn fail_transition(reason: &str) {
     FAILED.with(|failed| {
@@ -151,7 +155,9 @@ pub fn fail_transition(reason: &str) {
 
 /// What code for a transition answers with when it refuses it (D-136): the component stays in
 /// the state it was in, and whoever asked is told why. Any other error of that code is a
-/// failure: the transition is refused and the run that drives it ends with that error.
+/// failure, as a panic is: the transition is not made, the component goes through the error
+/// processing of ROS 2 ([`crate::Transition::Error`]: accepted, unconfigured; refused or
+/// failed, finalized, to be made anew) and the run that drives it ends with that error.
 ///
 /// ```ignore
 /// Event::Transition(Transition::Activate) if too_hot => Err(crom::refuse("still too hot")),
@@ -173,13 +179,25 @@ pub(crate) fn answer(result: Result<(), crate::Error>) -> bool {
     }
 }
 
+// Runs code for a transition of whoever drives a life cycle, as the core takes its answer: a
+// panic is a failure, as an error or `fail_transition` is, kept for `Cycle::transition_done`.
+pub(crate) fn run_code(code: impl FnOnce() -> Result<(), crate::Error>) -> bool {
+    match outcome(|| answer(code())) {
+        Ok(accepted) => accepted,
+        Err(reason) => {
+            fail_transition(&reason);
+            false
+        }
+    }
+}
+
 // What `fail_transition` said in this thread, taken.
 pub(crate) fn take_failed() -> Option<String> {
     FAILED.with(|failed| failed.borrow_mut().take())
 }
 
 // Why a panic happened, as text.
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
         (Some(text), _) => format!("it panicked: {text}"),
         (_, Some(text)) => format!("it panicked: {text}"),
@@ -217,6 +235,7 @@ impl Life {
             followers: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
+            broken: Mutex::new(None),
             activations: AtomicU64::new(0),
             work: Mutex::new(std::collections::VecDeque::new()),
             has_work: std::sync::atomic::AtomicBool::new(false),
@@ -251,6 +270,26 @@ impl Life {
     /// The first code for a transition of the group that failed, taken.
     pub(crate) fn take_failure(&self) -> Option<String> {
         self.failure.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    // Keeps `reason` as the first failure, taken out a moment before.
+    fn keep_failure(&self, reason: String) {
+        self.failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(reason);
+    }
+
+    /// Whether a failure of code for a transition is kept, not taken.
+    pub(crate) fn has_failure(&self) -> bool {
+        self.failure.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Finalized by an error processing that did not recover it: why, for good.
+    pub(crate) fn break_for(&self, why: &str) {
+        self.broken.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| why.to_string());
+    }
+
+    /// Why it cannot be used again, if its error processing did not recover it.
+    pub(crate) fn broken(&self) -> Option<String> {
+        self.broken.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn members(&self) -> MutexGuard<'_, Vec<Member>> {
@@ -469,6 +508,10 @@ impl Life {
                 continue;
             }
             let refused = members[i].name.clone();
+            // A failure is not undone: the group goes to its error processing instead.
+            if self.has_failure() {
+                return Err(refused);
+            }
             if let Some(back) = undo(transition) {
                 for member in members[..i].iter_mut().rev() {
                     if !self.is_gone(member.id) && !self.call(member, back) {
@@ -518,24 +561,57 @@ pub(crate) fn transition(
     };
     if goes_down(transition) {
         life.down(transition, name);
-        if !lead(transition) {
+        let made = lead(transition);
+        if !made && !life.has_failure() {
             life.report(name, &format!("refused to {}; the group made it all the same", transition.name()));
         }
-        life.store(target);
-        life.made_in_work(transition, before, target);
+        if life.has_failure() && transition != Transition::Error {
+            return error_processing(life, name, before, &mut lead);
+        }
+        let target = if transition == Transition::Error && !made { State::Finalized } else { target };
+        settle(life, transition, before, target);
         return true;
     }
     if !lead(transition) {
-        return false;
+        return life.has_failure() && error_processing(life, name, before, &mut lead);
     }
     if let Err(refused) = life.up(transition) {
+        if life.has_failure() {
+            return error_processing(life, name, before, &mut lead);
+        }
         life.report(name, &format!("{refused} refused to {}: nobody made it", transition.name()));
         if let Some(back) = undo(transition) {
             lead(back);
         }
         return false;
     }
+    settle(life, transition, before, target);
+    true
+}
+
+// The group is where `transition` took it, said to the work in progress; finalized by an
+// error processing that did not recover it, for good.
+fn settle(life: &Life, transition: Transition, before: State, target: State) {
+    if transition == Transition::Error && target == State::Finalized {
+        life.break_for(&format!("its error processing did not recover it from {}", before.name()));
+    }
     life.store(target);
     life.made_in_work(transition, before, target);
-    true
+}
+
+// Code for a transition failed: the error processing of ROS 2, as a fault (D-82). Everybody
+// is told, the followers first; recovered by the leader's code, unconfigured, otherwise
+// finalized for good. The transition asked for was not made.
+fn error_processing(life: &Life, name: &str, before: State, lead: &mut dyn FnMut(Transition) -> bool) -> bool {
+    // The failure that started it is what the caller is told; one of the error processing
+    // itself (already said) means it did not recover.
+    let first = life.take_failure();
+    life.down(Transition::Error, name);
+    let recovered = lead(Transition::Error) && life.take_failure().is_none();
+    if let Some(first) = first {
+        life.keep_failure(first);
+    }
+    let target = if recovered { State::Unconfigured } else { State::Finalized };
+    settle(life, Transition::Error, before, target);
+    false
 }

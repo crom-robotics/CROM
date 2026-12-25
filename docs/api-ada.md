@@ -396,8 +396,9 @@ handlers, the ports and the activities and chains must outlive the run.
 The task that calls `Run` drives the life cycle of the component, with no step of it in
 progress. Before the run, `Crom.Start_In (Base, Crom.Unconfigured)` says the state it starts
 in (active by default) and `Crom.Set_On_Transition (Base, Handler'Access)` its code for the
-transitions (a `Crom.Transition_Handler`: `False` refuses, an exception fails and ends the
-run). Several components run in one task with `Run (Nodes, Chains, Reports)`; a list
+transitions (a `Crom.Transition_Handler`: `False` refuses, an exception fails: the error
+processing of ROS 2 follows, `On_Transition` gets `Error`, accepted unconfigured or else
+finalized for good, and the run ends). Several components run in one task with `Run (Nodes, Chains, Reports)`; a list
 written in place is qualified:
 
 ```ada
@@ -629,8 +630,9 @@ a run ended by a shutdown says `By_Finalized`.
 Several components of one process can have one life cycle: `Crom.Follow (Sensors, System)`,
 before `Sensors` has any cycle. With `Crom.Follow_With (Arm, Robot, Arm_Code'Access)` the
 follower brings its own code: a type derived from `Crom.Transition_Handler` whose
-`On_Transition (H, T)` says whether it accepts `T` (an exception fails: refused, and the run
-that drives it ends with that error; `Make_Transition` raises it). The
+`On_Transition (H, T)` says whether it accepts `T` (an exception fails: the group goes
+through its error processing, and the run that drives it ends with that error;
+`Make_Transition` raises it). The
 handler must live as long as the component. Going up (configure, activate) the leader makes
 it first and then its followers, in their order; if one refuses, those that made it are taken
 back in reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) no

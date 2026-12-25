@@ -1378,9 +1378,11 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
         try {
           accepted = options.onTransition ? await options.onTransition(TRANSITIONS[tick.stop] ?? 'unknown') : true;
         } catch (e) {
-          thrown = e;
+          // A failure, not a refusal: the core runs the error processing, and the run ends
+          // with it; the first one is thrown then.
+          thrown = thrown ?? e;
           accepted = false;
-          bridgeStop(bridge);
+          transitionFail(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
         }
         check(bridgeDone(bridge, accepted, true));
         continue;

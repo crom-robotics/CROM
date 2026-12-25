@@ -63,7 +63,7 @@ fn comp(fqn: &str) -> Component {
 
 fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
     let mut contract = ExecutionContract::periodic(MS(period_ms));
-    contract.deadline = MS(deadline_ms);
+    contract.deadline = Some(MS(deadline_ms));
     contract.identity.component.clone_from(&c.fqn);
     c.cycles.push(Cycle::of(contract));
     c
@@ -209,7 +209,7 @@ fn a_description_is_read_whole() {
     // weaker), the triggers it runs on as names.
     let main = &c.cycles[0].contract;
     assert_eq!(main.identity.name(), "/controller");
-    assert_eq!((main.arrival.clone(), main.deadline), (Arrival::Periodic { period: MS(10) }, MS(5)));
+    assert_eq!((main.arrival.clone(), main.deadline), (Arrival::Periodic { period: MS(10) }, Some(MS(5))));
     assert_eq!((main.executor.policy, main.executor.cpus.clone()), (Policy::Try, vec![2]));
     assert_eq!(main.executor.priority, Some(crom::rt::priority_for(5_000_000)));
     assert_eq!((main.budget, main.raises.clone()), (Some(Duration::from_micros(1500)), vec!["news".to_string()]));
@@ -226,7 +226,7 @@ fn a_description_is_read_whole() {
     );
     assert_eq!(
         (slow.deadline, slow.start, slow.chains.clone()),
-        (MS(2000), crom::State::Inactive, vec!["background".to_string()])
+        (Some(MS(2000)), crom::State::Inactive, vec!["background".to_string()])
     );
     assert_eq!(
         slow.owns,

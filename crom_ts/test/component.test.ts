@@ -296,16 +296,19 @@ test('a life cycle by hand: made, refused, failed, and from the wrong state not 
   // Refused going up: it stays where it was.
   assert.equal(node.transition('activate', () => false), false);
   assert.equal(node.state, 'inactive');
-  // What the code throws is thrown here, and the transition is not made.
+  // What the code throws is thrown here: the transition is not made, and its error processing
+  // (which accepts) takes it back to unconfigured.
   const broken = new Error('no camera');
-  assert.throws(() => node.transition('activate', () => { throw broken; }), (e) => e === broken);
-  assert.equal(node.state, 'inactive');
-  // The code runs at once: it cannot be async.
-  assert.throws(
-    () => node.transition('activate', (() => Promise.resolve(true)) as unknown as () => boolean),
-    (e) => e instanceof CromError && e.status === Status.Argument,
-  );
-  assert.equal(node.state, 'inactive');
+  const told: string[] = [];
+  const camera = (t: string) => {
+    told.push(t);
+    if (t === 'activate') throw broken;
+    return true;
+  };
+  assert.throws(() => node.transition('activate', camera), (e) => e === broken);
+  assert.deepEqual(told, ['activate', 'error']);
+  assert.equal(node.state, 'unconfigured');
+  assert.equal(node.transition('configure'), true);
   assert.equal(node.transition('activate'), true);
   assert.equal(node.state, 'active');
   // Not from where it is: not made, nothing run.
@@ -323,6 +326,16 @@ test('a life cycle by hand: made, refused, failed, and from the wrong state not 
   node.close();
   assert.throws(() => node.state, (e) => e instanceof CromError && e.status === Status.Closed);
   assert.throws(() => node.transition('configure'), (e) => e instanceof CromError && e.status === Status.Closed);
+  // The code runs at once: it cannot be async. A failure, and its error processing (async too)
+  // fails: finalized for good, made anew to be used again.
+  const hasty = new Component('ts_by_hand_async');
+  assert.throws(
+    () => hasty.transition('configure', (() => Promise.resolve(true)) as unknown as () => boolean),
+    (e) => e instanceof CromError && e.status === Status.Argument,
+  );
+  assert.equal(hasty.state, 'finalized');
+  assert.throws(() => hasty.transition('configure'), (e) => e instanceof CromError && /make the component anew/.test(e.message));
+  hasty.close();
 });
 
 // `crom lifecycle set`, as a program that manages others asks it.
@@ -549,4 +562,28 @@ node.close();
   const done = spawnSync(process.execPath, ['-e', code], { env: process.env, encoding: 'utf8', timeout: 30000 });
   assert.equal(done.status, 0, done.stderr);
   assert.deepEqual(JSON.parse(done.stdout.trim()), ['ts_renamed', '/ts_talk', '/ts_talk', true, 2.5, true, false]);
+});
+
+test('a run whose code for a transition throws goes through the error processing, then rejects', async () => {
+  const node = new Component('ts_run_error_processing');
+  const told: string[] = [];
+  const broken = new Error('no camera');
+  await assert.rejects(
+    node.run(
+      {
+        hz: 100,
+        handleSignals: false,
+        onTransition: async (t) => {
+          told.push(t);
+          if (t === 'activate') throw broken;
+          return true;
+        },
+      },
+      () => {},
+    ),
+    (e) => e === broken,
+  );
+  assert.deepEqual(told, ['configure', 'activate', 'error']);
+  assert.equal(node.state, 'unconfigured', 'its error processing recovered it');
+  node.close();
 });

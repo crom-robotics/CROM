@@ -285,7 +285,7 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
                 Ok(())
             });
             std::mem::forget(t);
-            report
+            (report, c)
         });
         if recovers {
             // Recovered: unconfigured, saying why, and no step runs until it is set up again.
@@ -299,15 +299,52 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
             std::thread::sleep(30 * MS);
             assert_eq!(n.load(Ordering::SeqCst), 3, "no step after the fault");
             assert_eq!(t.ask("/faulty", Transition::Shutdown), TRANSITION_OK);
-            assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
+            assert_eq!(runner.join().unwrap().0.unwrap().stop, Stop::Finalized);
         } else {
-            // Not recovered: finalized, and the run ends.
-            assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
+            // Not recovered: finalized, the run ends, and it is not used again: made anew.
+            let (report, mut c) = runner.join().unwrap();
+            assert_eq!(report.unwrap().stop, Stop::Finalized);
             assert_eq!(n.load(Ordering::SeqCst), 3);
+            match c.run(every(5), (), |_, ()| Ok(())) {
+                Err(Error::Cycle { reason, .. }) => assert!(reason.contains("make the component anew"), "{reason}"),
+                other => panic!("{other:?}"),
+            }
         }
         let seen = seen.lock().unwrap().clone();
         assert!(seen.contains(&Transition::Error), "{seen:?}");
     }
+}
+
+// Verifies SR-26.
+#[test]
+fn a_transition_asked_from_outside_whose_code_panics_is_answered_as_failed() {
+    // Whoever asked is told it failed; the component goes through its error processing, and
+    // its run ends with the failure.
+    let t = TestDomain::new();
+    let dir = t.dir.clone();
+    let runner = std::thread::spawn(move || {
+        let t = TestDomain { dir };
+        let mut c = t.component("arm");
+        c.start_in(State::Inactive);
+        c.on_transition(|tr| {
+            assert_ne!(tr, Transition::Activate, "the arm is stuck");
+            Ok(())
+        });
+        let report = c.run(every(5), (), |_, ()| Ok(()));
+        let state = c.state();
+        std::mem::forget(t);
+        (report, state)
+    });
+    wait_for("inactive", || t.status("/arm").is_some_and(|i| i.status.lifecycle == State::Inactive as u64));
+    assert_eq!(t.ask("/arm", Transition::Activate), crom::TRANSITION_ERROR);
+    let (report, state) = runner.join().unwrap();
+    match report {
+        Err(Error::Cycle { reason, .. }) => {
+            assert!(reason.contains("its code for activate failed: it panicked"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state, State::Unconfigured);
 }
 
 // Verifies SR-26.

@@ -2013,8 +2013,9 @@ class Component(_Handle):
 
         ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
         ``'deactivate'``, ``'cleanup'`` or ``'shutdown'``; returning ``False`` refuses. An
-        exception is a failure, not a refusal: the transition is refused and the run of the
-        leader ends with that error. Going up (configure, activate) the leader
+        exception is a failure, not a refusal: the transition is not made, the group goes
+        through the error processing of ROS 2 (``'error'``) and the run of the leader ends
+        with that error. Going up (configure, activate) the leader
         makes it first and then its followers, in the order they followed; if one refuses,
         those that made it are taken back (cleanup, deactivate) in reverse order and
         nobody changes state. Going down (deactivate, cleanup, shutdown) the group stops
@@ -3061,8 +3062,13 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
     with _Signals(schedule, handle_signals):
         try:
             _create_cycle(component, cycle, schedule, pointer)
+            thrown = None
             while True:
-                _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
+                begun = lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick))
+                # The run ends with the failure of a transition: its exception leaves run.
+                if begun != 0 and thrown is not None:
+                    raise thrown
+                _lib.check(begun)
                 if tick.kind == _lib.TICK_STOP:
                     break
                 if tick.kind == _lib.TICK_STEP:
@@ -3074,10 +3080,16 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
                 elif tick.kind == _lib.TICK_TRANSITION:
                     accepted = False
                     try:
-                        # Refused by returning False; an exception fails it and leaves run.
+                        # Refused by returning False; an exception fails it: the core runs the
+                        # error processing, and the first one leaves run once it is over.
                         accepted = on_transition(_TRANSITIONS.get(tick.stop, 'unknown')) is not False
+                    except BaseException as error:  # noqa: B902 - raised when the run ends
+                        thrown = thrown or error
+                        _lib.fail_transition(error)
                     finally:
                         lib.crom_cycle_transition_done(pointer, accepted)
+            if thrown is not None:
+                raise thrown
             return _report(pointer)
         finally:
             if pointer:

@@ -345,8 +345,10 @@ pub struct ExecutionContract {
     pub executor: Executor,
     /// When its steps come.
     pub arrival: Arrival,
-    /// How long a step may take from its release (`D ≤ T` for a periodic real-time one).
-    pub deadline: Duration,
+    /// How long a step may take from its release (`D ≤ T` for a periodic real-time one): the
+    /// one declared, its period, or its least gap; `None` when nothing gives it (woken by data
+    /// or requests with neither `at_most` nor a deadline), never how often it looks.
+    pub deadline: Option<Duration>,
     /// How long its step takes at most, as its code says (D-99).
     pub budget: Option<Duration>,
     /// The state its component starts in, when it drives it.
@@ -384,14 +386,16 @@ impl ExecutionContract {
             sources.push(Source::Requests);
         }
         let clock = schedule.has_clock().then(|| schedule.period());
-        let deadline = schedule.deadline_or_period();
+        let deadline = schedule.deadline_declared();
         let policy = Policy::from(schedule.realtime_policy());
+        // The priority needs a time: without a deadline, how often it looks (only its priority).
+        let paced = schedule.deadline_or_period();
         ExecutionContract {
             identity: Identity::default(),
             executor: Executor {
                 policy,
                 cpus: schedule.cpu_asked().into_iter().collect(),
-                priority: (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(deadline))),
+                priority: (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(paced))),
             },
             arrival: Arrival::of(clock, wake.and_then(|w| w.at_most), sources),
             deadline,
@@ -412,7 +416,7 @@ impl ExecutionContract {
             identity: Identity::default(),
             executor: Executor::default(),
             arrival: Arrival::Periodic { period },
-            deadline: period,
+            deadline: Some(period),
             budget: None,
             start: State::Active,
             locks: Vec::new(),
@@ -426,8 +430,8 @@ impl ExecutionContract {
     /// The same under real time `policy`, with the priority its deadline gives.
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.executor.policy = policy;
-        self.executor.priority =
-            (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(self.deadline)));
+        let paced = self.deadline.or(self.arrival.period()).unwrap_or(Duration::from_secs(1));
+        self.executor.priority = (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(paced)));
         self
     }
 
@@ -445,28 +449,32 @@ impl ExecutionContract {
         if let Some(Some(gap)) = self.arrival.min_gap() {
             period_of(gap).map_err(|_| format!("at_most: a least gap of {} makes no sense", duration_text(gap)))?;
         }
-        if self.deadline.is_zero() || self.deadline > Duration::from_secs(86_400) {
-            return Err(format!(
-                "deadline: {} makes no sense: more than zero and at most a day",
-                duration_text(self.deadline)
-            ));
-        }
-        if let (Policy::Try | Policy::Required, Arrival::Periodic { period }) = (self.executor.policy, &self.arrival) {
-            if self.deadline > *period {
+        if let Some(deadline) = self.deadline {
+            if deadline.is_zero() || deadline > Duration::from_secs(86_400) {
                 return Err(format!(
-                    "deadline: {} is longer than its period ({}): a periodic real-time cycle must end before the next \
-                     one starts (D <= T)",
-                    duration_text(self.deadline),
-                    duration_text(*period)
+                    "deadline: {} makes no sense: more than zero and at most a day",
+                    duration_text(deadline)
                 ));
+            }
+            if let (Policy::Try | Policy::Required, Arrival::Periodic { period }) =
+                (self.executor.policy, &self.arrival)
+            {
+                if deadline > *period {
+                    return Err(format!(
+                        "deadline: {} is longer than its period ({}): a periodic real-time cycle must end before the \
+                         next one starts (D <= T)",
+                        duration_text(deadline),
+                        duration_text(*period)
+                    ));
+                }
             }
         }
         if let Some(budget) = self.budget {
-            if budget.is_zero() || budget > self.deadline {
+            if budget.is_zero() || self.deadline.is_some_and(|d| budget > d) {
                 return Err(format!(
                     "budget: {} makes no sense: more than zero, and at most the deadline ({})",
                     duration_text(budget),
-                    duration_text(self.deadline)
+                    self.deadline.map_or_else(|| "none".to_string(), duration_text)
                 ));
             }
         }
@@ -544,7 +552,9 @@ impl ExecutionContract {
             let sources: Vec<String> = self.arrival.sources().iter().map(Source::text).collect();
             let _ = writeln!(out, "{indent}sources: [{}]", list(&sources));
         }
-        let _ = writeln!(out, "{indent}deadline: {}", duration_text(self.deadline));
+        if let Some(deadline) = self.deadline {
+            let _ = writeln!(out, "{indent}deadline: {}", duration_text(deadline));
+        }
         if self.executor.policy != Policy::Off {
             let _ = writeln!(out, "{indent}realtime: {}", self.executor.policy.word());
         }
@@ -656,7 +666,7 @@ impl ExecutionContract {
                 }
             };
         let rate = |key: &str, v: &Yaml, errors: &mut Vec<String>| match scalar(v) {
-            Some(t) => match t.parse::<f64>().map_err(|e| e.to_string()).and_then(period_of_hz) {
+            Some(t) => match gap_of_hz(&t) {
                 Ok(p) => Some(p),
                 Err(_) => {
                     errors.push(format!("{at}.{key}: '{t}' is not a rate in hertz (one a day to 1e9)"));
@@ -819,10 +829,12 @@ impl ExecutionContract {
         if period.is_none() && sources.is_empty() {
             errors.push(format!("{at}: neither a period nor sources: it would never run"));
         }
-        // Version 1 had no priority: it is the one its deadline gives.
-        let deadline = deadline.or(period).unwrap_or(Duration::from_secs(1));
+        // Its deadline is the one written, or its period, or its least gap: never made up.
+        let deadline = deadline.or(period).or(gap);
+        // Version 1 had no priority: it is the one its deadline gives (a second without one).
         if version == 1 && policy != Policy::Off {
-            priority = Some(crate::rt::priority_for(crom_shm::ns_of(deadline)));
+            let paced = deadline.unwrap_or(Duration::from_secs(1));
+            priority = Some(crate::rt::priority_for(crom_shm::ns_of(paced)));
         }
         if !errors.is_empty() {
             return Err(errors);
@@ -843,6 +855,12 @@ impl ExecutionContract {
         contract.validate().map_err(|e| vec![format!("{at}: {e}")])?;
         Ok(contract)
     }
+}
+
+/// The least time between two activations of `text` times per second at most (`at_most`, in
+/// the code and in the files alike), or why it is not a rate: one a day to 1e9.
+pub fn gap_of_hz(text: &str) -> Result<Duration, String> {
+    text.trim().parse::<f64>().map_err(|e| e.to_string()).and_then(period_of_hz)
 }
 
 // `300us`, `unknown`, `300us x 2`, `unknown open`.

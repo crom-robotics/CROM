@@ -298,6 +298,9 @@ impl Transitions {
         if self.follows {
             return Err(wrong("it follows another component: its life cycle is the leader's to change"));
         }
+        if let Some(why) = self.life.broken() {
+            return Err(wrong(&format!("finalized, {why}: make the component anew")));
+        }
         if self.life.has_cycles() && !self.life.in_quiet_work() {
             return Err(wrong("cycles of its group exist: the transitions are asked of them"));
         }

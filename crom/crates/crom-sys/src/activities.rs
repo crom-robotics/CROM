@@ -27,7 +27,7 @@ use crom::{
     Ports, RunReport, SharedBytes, SharedBytesReader, SharedBytesWriter, State, Transition,
 };
 use std::ffi::{c_char, c_void};
-use std::sync::{PoisonError, Weak};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 /// An input of a stage or an activity (a `crom_in_t`).
@@ -292,10 +292,7 @@ impl Ports for RawPorts {
                 f(port);
             }
         }
-        let buffers = self.tfs.lock().unwrap_or_else(PoisonError::into_inner);
-        for buffer in buffers.iter().filter_map(Weak::upgrade) {
-            f(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner));
-        }
+        self.tfs.each(f);
     }
 }
 

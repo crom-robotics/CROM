@@ -172,7 +172,7 @@ fn every_way_of_running_says_its_contract_and_is_one_task_of_it() {
         assert_eq!(&k.arrival, arrival, "{variant}");
         assert_eq!((k.executor.policy, k.executor.cpus.clone()), (Policy::Required, vec![0]), "{variant}");
         assert_eq!(k.executor.priority, Some(crom::rt::priority_for(5_000_000)), "{variant}");
-        assert_eq!((k.deadline, k.budget), (ms(5), Some(ms(2))), "{variant}");
+        assert_eq!((k.deadline, k.budget), (Some(ms(5)), Some(ms(2))), "{variant}");
         // One task, with its identity and its policy.
         let ts = tasks(&cs, &Machines::default(), &BTreeMap::new());
         let rt: Vec<&str> = ts.iter().filter(|t| t.realtime).map(|t| t.name.as_str()).collect();

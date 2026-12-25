@@ -231,6 +231,7 @@ test('code for a transition that throws ends the run with what it threw', async 
   });
   await assert.rejects(run(node, { handleSignals: false }), /no calibration file/);
   assert.equal(steps, 0, 'never configured, never active');
+  assert.equal(node.state, 'unconfigured', 'its error processing recovered it');
   node.close();
 });
 

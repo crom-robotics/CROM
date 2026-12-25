@@ -417,8 +417,8 @@ component.run(crom::hz(10.0), crom::Inputs(input), [&](crom::Cycle & cycle) {wor
 ```
 
 Returning `false` refuses the transition: the component stays in the state it was in, and
-whoever asked is told. An exception is not a refusal but a failure: the transition is refused
-and the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
+whoever asked is told. An exception is not a refusal but a failure: the transition is not made and the component goes through the error processing of ROS 2 (`on_transition` gets `crom::Transition::Error`: accepted, unconfigured; refused or thrown, finalized, and made anew to be used again), and then
+the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
 waiting for ever). The run ends with `crom::Stop::Finalized` when the component is shut
 down. `heater.cpp` in `crom_examples` is a complete program.
 
@@ -485,8 +485,8 @@ runs code for them. `component.state()` tells where a component is; `component.n
 `component.node_namespace()`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow(system,
-[](crom::Transition t) {return ...;})` (an exception fails: refused, and the run of the
-leader ends with that error). Going up
+[](crom::Transition t) {return ...;})` (an exception fails: the group goes through its
+error processing, and the run of the leader ends with that error). Going up
 (configure, activate) the leader makes it first and then its followers, in the order they
 followed; if one refuses, those that made it are taken back (cleanup, deactivate) in
 reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) the
@@ -570,7 +570,7 @@ crom::run(camera, detector, tracker);           // several components, each with
 ```
 
 A class overrides `on_transition()` instead. Returning `false` refuses a transition; an
-exception fails it and ends the run. Several components run in one `crom::run`, each with
+exception fails it (error processing) and ends the run. Several components run in one `crom::run`, each with
 its own life cycle, or one for all of them with `follow` (the leader must be in the run
 too). An activity given to the run must be of one of its components.
 

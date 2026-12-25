@@ -2151,8 +2151,9 @@ enum class Stuck
 namespace detail
 {
 
-// Tells the core that code for a transition failed with the exception being handled: it
-// is refused, and the run that drives it ends with this error (crom_transition_fail).
+// Tells the core that code for a transition failed with the exception being handled: it is
+// not made, the error processing follows, and the run that drives it ends with this error
+// (crom_transition_fail).
 inline void fail_transition() noexcept
 {
   try {
@@ -3931,8 +3932,9 @@ public:
 
   /// Like follow(), with code of this component for the transitions of the group:
   /// `on_transition(crom::Transition)` returns whether it accepts each one. An exception
-  /// is a failure, not a refusal: the transition is refused and the run of the leader
-  /// ends with that error.
+  /// is a failure, not a refusal: the transition is not made, the group goes through the
+  /// error processing of ROS 2 (Transition::Error) and the run of the leader ends with that
+  /// error.
   ///
   /// Going up (configure, activate) the leader makes it first and then its followers, in
   /// the order they followed; if one refuses, those that made it are taken back (cleanup,
@@ -4510,9 +4512,15 @@ private:
       crom_cycle_create(handle_.get(), &schedule, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
+    std::exception_ptr thrown;
     for (;; ) {
       crom_tick_t tick = CROM_TICK_INIT;
-      detail::check(crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick));
+      const auto begun = crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick);
+      // The run ends with the failure of a transition: its exception leaves run().
+      if (begun != CROM_OK && thrown) {
+        std::rethrow_exception(thrown);
+      }
+      detail::check(begun);
       if (tick.kind == CROM_TICK_STOP) {
         break;
       }
@@ -4522,8 +4530,20 @@ private:
         step(context);
       } else if (tick.kind == CROM_TICK_TRANSITION) {
         Answer answer{cycle.get(), false};
-        answer.accepted = on_transition(static_cast<Transition>(tick.stop));
+        try {
+          answer.accepted = on_transition(static_cast<Transition>(tick.stop));
+        } catch (...) {
+          // A failure, not a refusal: the core runs the error processing, and the first one
+          // leaves run() once it is over.
+          if (!thrown) {
+            thrown = std::current_exception();
+          }
+          detail::fail_transition();
+        }
       }
+    }
+    if (thrown) {
+      std::rethrow_exception(thrown);
     }
     return report_of(cycle.get());
   }

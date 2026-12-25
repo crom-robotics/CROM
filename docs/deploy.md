@@ -166,7 +166,9 @@ Who integrates a system decides when its activities run, without touching their 
   declare, which must be the same.
 - **`activation: <activity>: on <topic>`**: the activity runs when its input has new data
   instead of by the clock; with none in a period it runs at its period anyway, and the
-  input counts as stale.
+  input counts as stale. `<activity>: { on: <topic>, at_most: <hz> }` says how often at most
+  (times per second, as `at_most` in the code): data that comes sooner waits for the least
+  gap, and `crom check` can then prove its response (without it, it says it cannot).
 
 `crom check` says whether it fits (every activity there, one machine, one period, the
 deadlines within it, an order against the flow of data, a topic nobody writes) and bounds

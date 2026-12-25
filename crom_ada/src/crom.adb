@@ -409,6 +409,9 @@ package body Crom is
       Handle   : aliased System.Address := System.Null_Address;
       Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      --  The first exception of code for a transition, kept to leave Run once its run ends.
+      Failed   : Boolean := False;
+      Failure  : Ada.Exceptions.Exception_Occurrence;
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
@@ -448,7 +451,15 @@ package body Crom is
       Check (Integer (Crom.C.Cycle_Create (Node.Handle, Settings'Access, Handle'Access)));
       begin
          loop
-            Check (Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access)));
+            declare
+               Begun : constant Integer := Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access));
+            begin
+               --  The run ends with the failure of a transition: its exception leaves Run.
+               if Begun /= 0 and then Failed then
+                  Ada.Exceptions.Reraise_Occurrence (Failure);
+               end if;
+               Check (Begun);
+            end;
             exit when Tick.Kind = Crom.C.Tick_Stop;
             if Tick.Kind = Crom.C.Tick_Transition then
                --  The code of the component for it: no step in progress.
@@ -463,10 +474,15 @@ package body Crom is
                   end loop;
                   Check (Integer (Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.C_bool (Accepted))));
                exception
-                  when others =>
-                     --  A failure, not a refusal: answered, and it leaves Run.
+                  when Error : others =>
+                     --  A failure, not a refusal: told to the core, which runs the error
+                     --  processing; the first one leaves Run when the run ends with it.
+                     if not Failed then
+                        Ada.Exceptions.Save_Occurrence (Failure, Error);
+                        Failed := True;
+                     end if;
+                     Fail_Transition (Error);
                      Ignored := Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.False);
-                     raise;
                end;
             elsif Tick.Kind = Crom.C.Tick_Step then
                declare
@@ -492,6 +508,9 @@ package body Crom is
                end;
             end if;
          end loop;
+         if Failed then
+            Ada.Exceptions.Reraise_Occurrence (Failure);
+         end if;
          Check (Integer (Crom.C.Cycle_Report (Handle, Result'Access)));
       exception
          when others =>

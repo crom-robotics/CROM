@@ -197,8 +197,10 @@ package Crom is
    procedure Follow (C : in out Component; Leader : Component'Class);
 
    --  Code of a component for the transitions of its group: whether it accepts each one.
-   --  An exception is a failure, not a refusal: the transition is refused and the run that
-   --  drives it ends with that error (Make_Transition raises it).
+   --  An exception is a failure, not a refusal: the transition is not made, the error
+   --  processing of ROS 2 follows (Error: accepted, unconfigured; otherwise
+   --  finalized, made anew) and the run that drives it ends with that error
+   --  (Make_Transition raises it).
    type Transition_Handler is abstract tagged limited null record;
 
    function On_Transition (H : in out Transition_Handler; T : Transition) return Boolean is abstract;

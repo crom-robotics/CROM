@@ -247,7 +247,7 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
 }
 
 #[test]
-fn each_cycle_of_a_component_keeps_its_own_picture_of_the_frames() {
+fn a_cycle_takes_in_its_own_buffer_and_those_of_the_component() {
     let t = Test::new();
     let schedule =
         crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), period_ns: MS, ..Default::default() };
@@ -274,10 +274,15 @@ fn each_cycle_of_a_component_keeps_its_own_picture_of_the_frames() {
     assert_eq!(t.send("odom", "base", T0, planar(1.0, 0.0, 0.0)), CROM_OK);
     step(main, &mut tick);
     assert_eq!((latest(t.tf), latest(fast_tf)), (Some(1.0), None));
-    // And the other way around.
+    // A cycle with a name takes in its own buffer, and those of the whole component: an
+    // activity reads a buffer made with crom_tf_create without updating it by hand (8.25).
     assert_eq!(t.send("odom", "base", T0 + MS, planar(2.0, 0.0, 0.0)), CROM_OK);
     step(fast, &mut tick);
-    assert_eq!((latest(t.tf), latest(fast_tf)), (Some(1.0), Some(2.0)));
+    assert_eq!((latest(t.tf), latest(fast_tf)), (Some(2.0), Some(2.0)));
+    // And the main cycles still leave the buffer of another cycle alone.
+    assert_eq!(t.send("odom", "base", T0 + 2 * MS, planar(3.0, 0.0, 0.0)), CROM_OK);
+    step(main, &mut tick);
+    assert_eq!((latest(t.tf), latest(fast_tf)), (Some(3.0), Some(2.0)));
 
     // Misuse.
     let (mut none, empty_name) = (null_mut(), c(""));

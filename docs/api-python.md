@@ -291,7 +291,9 @@ component.on_transition = on_transition
 component.run(step, hz=10.0)
 ```
 
-An exception in `on_transition` is a failure, not a refusal: the transition is refused and
+An exception in `on_transition` is a failure, not a refusal: the transition is not made, the
+component goes through the error processing of ROS 2 (`on_transition` gets `'error'`: `True`,
+unconfigured; `False` or an exception, finalized for good, made anew to be used again), and
 the exception leaves the run, also from `crom.run` and from the code of a follower (the run of
 its leader ends with it). The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
 `crom_examples` is a complete program.
@@ -333,7 +335,7 @@ is asked for transitions. `component.state` tells where a component is; `compone
 and `component.namespace`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow_with(system,
-on_transition)` (`False` refuses; an exception fails, and the run of the leader ends with it). Going up (configure, activate) the
+on_transition)` (`False` refuses; an exception fails: error processing, and the run of the leader ends with it). Going up (configure, activate) the
 leader makes it first and then its followers, in the order they followed; if one refuses,
 those that made it are taken back (cleanup, deactivate) in reverse order and nobody
 changes state. Going down (deactivate, cleanup, shutdown) the group stops starting steps
@@ -400,7 +402,7 @@ crom.run(camera, detector, tracker)            # several components, each with i
 ```
 
 A class defines `on_transition(self, name)` instead. `False` refuses a transition; an
-exception fails it and leaves the run. Several components run in one `crom.run`, each with
+exception fails it (error processing) and leaves the run. Several components run in one `crom.run`, each with
 its own life cycle, or one for all of them with `follow` (the leader must be in the run
 too). An activity given to the run must be of one of its components.
 

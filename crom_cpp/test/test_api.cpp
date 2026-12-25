@@ -1275,14 +1275,23 @@ TEST(Run, a_stage_runs_its_code_for_its_transitions)
   EXPECT_EQ(again.run(every(1ms).max_cycles(2)).stages[0].steps, 2u);
   EXPECT_TRUE(log.empty());
 
-  // An exception in the code of a transition fails it: refused, and it leaves run().
+  // An exception in the code of a transition fails it: its error processing (which throws
+  // too: finalized for good), and it leaves run().
   auto d = domain.component("d");
   crom::Sequence failing;
   failing.add(
     d, crom::Inputs(), [](crom::Cycle &) {},
     [](crom::Transition) -> bool {throw std::runtime_error("in the transition");});
   EXPECT_THROW(failing.run(every(1ms).max_cycles(1)), std::runtime_error);
-  EXPECT_EQ(d.state(), crom::State::Unconfigured);
+  EXPECT_EQ(d.state(), crom::State::Finalized);
+  crom::Sequence anew;
+  anew.add(d, crom::Inputs(), [](crom::Cycle &) {});
+  try {
+    anew.run(every(1ms).max_cycles(1));
+    ADD_FAILURE() << "a component finalized by its error processing ran again";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("make the component anew"), std::string::npos) << e.what();
+  }
 }
 
 TEST(Run, components_of_a_process_share_one_life_cycle)
@@ -1362,7 +1371,8 @@ struct GroupLog
              const auto entry = who + ":" + name_of(transition);
              std::lock_guard<std::mutex> lock(mutex);
              said.push_back(entry);
-             if (refused.count(who + ":throws") > 0) {
+             // Its error processing recovers it.
+             if (refused.count(who + ":throws") > 0 && transition != crom::Transition::Error) {
                throw std::runtime_error("the code of " + who);
              }
              return refused.count(entry) == 0;
@@ -1398,7 +1408,8 @@ TEST(Group, the_code_of_each_member_runs_in_order_all_or_none_going_up)
   EXPECT_EQ(
     log.take(), (Said{"system:activate", "a:activate", "b:activate", "a:deactivate", "system:deactivate"}));
   EXPECT_EQ(b.state(), crom::State::Inactive);
-  // An exception is a failure: refused and undone like a refusal, and an error.
+  // An exception is a failure: nothing is undone, the group goes to its error processing
+  // (followers first), which recovers it: unconfigured, and an error.
   log.refused = {"a:throws"};
   try {
     leader.transition(crom::Transition::Activate, system);
@@ -1407,13 +1418,14 @@ TEST(Group, the_code_of_each_member_runs_in_order_all_or_none_going_up)
     EXPECT_NE(std::string(e.what()).find("its code for activate failed: the code of a"), std::string::npos)
       << e.what();
   }
-  EXPECT_EQ(log.take(), (Said{"system:activate", "a:activate", "system:deactivate"}));
-  EXPECT_EQ(a.state(), crom::State::Inactive);
+  EXPECT_EQ(log.take(), (Said{"system:activate", "a:activate", "b:error", "a:error", "system:error"}));
+  EXPECT_EQ(a.state(), crom::State::Unconfigured);
   // The leader's own code: its exception leaves as it was thrown.
   log.refused = {"system:throws"};
-  EXPECT_THROW(leader.transition(crom::Transition::Activate, system), std::runtime_error);
-  log.take();
+  EXPECT_THROW(leader.transition(crom::Transition::Configure, system), std::runtime_error);
+  EXPECT_EQ(log.take(), (Said{"system:configure", "b:error", "a:error", "system:error"}));
   log.refused = {};
+  EXPECT_TRUE(leader.transition(crom::Transition::Configure, system));
   EXPECT_TRUE(leader.transition(crom::Transition::Activate, system));
   log.take();
   EXPECT_EQ(a.state(), crom::State::Active);
@@ -1615,10 +1627,21 @@ TEST(Run, the_life_cycle_of_a_run)
   EXPECT_EQ(log, std::vector<std::string>{"shutdown"});
   EXPECT_EQ(report.stop, crom::Stop::Finalized);
 
-  // An exception in the code of a transition fails it: refused, and it leaves run().
+  // An exception in the code of a transition fails it: its error processing, recovered here,
+  // and it leaves run().
   component.start_in(crom::State::Active);
-  component.set_on_transition([](crom::Transition) -> bool {throw std::runtime_error("in the transition");});
+  std::vector<crom::Transition> told;
+  component.set_on_transition(
+    [&told](crom::Transition t) -> bool {
+      told.push_back(t);
+      if (t == crom::Transition::Configure) {
+        throw std::runtime_error("in the transition");
+      }
+      return true;
+    });
   EXPECT_THROW(component.run(every(1ms), crom::Inputs(), [](crom::Cycle &) {}), std::runtime_error);
+  EXPECT_EQ(told, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Error}));
+  EXPECT_EQ(component.state(), crom::State::Unconfigured);
 }
 
 TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
