@@ -3763,7 +3763,7 @@ panic inside `Guarded::with` (the next access is `Poisoned`).
 
 ### 8.31 A component says how it runs (D-174)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found writing the site's code examples
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found writing the site's code examples
 (each a ROS 2 program and the same in CROM, D-173 rule 2).
 
 **The problem.** The simplest form, a class that overrides `step()` and is run with its rate
@@ -14490,4 +14490,4 @@ When you add a decision, add its row.
 | D-171 | 14.15 Each client its own answers, and nothing lost in silence | 14.2, 14.3, 14.6, 5.6 |
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
-| D-174 | 8.31 A component says how it runs (proposed) | 8.25, D-157, D-173 |
+| D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
