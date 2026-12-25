@@ -1500,7 +1500,7 @@ changes, as the audit suggests for a strict profile; proposed after 1.0.
 
 ### 5.20 A real-time input of a writer that grows (D-177)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found by the EasyNav port: its safety
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the EasyNav port: its safety
 mode (`realtime: Required`) does not start on CROM main.
 
 **The problem.** D-170 made a real-time input whose writer gives no help (an elastic output)
@@ -5621,7 +5621,7 @@ priority inheritance across CPUs: outside what can be proven simply; such system
 
 ### 11.12 The description of a binary built for another machine (D-176, A-11)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Closes A-11 (11.10), planned for 1.0.
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Closes A-11 (11.10), planned for 1.0.
 
 **The problem.** With `build_on: here` (the deploy builds the robot's binaries on this machine,
 for the robot's platform), `crom check` cannot run them to ask `--crom-describe`. Today such a
@@ -6930,7 +6930,7 @@ D-140 (21.11).
 
 ### 13.20 What crosses machines is lost only where it is counted (D-175)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench's network
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench's network
 dimension (D-164, `two_machines`).
 
 **The problem.** The gateway publishes on Zenoh with Zenoh's default congestion control, which
@@ -7389,7 +7389,7 @@ waiting (`TfView::transform`, `tf.transform(msg, target)` in the bindings), and 
 carries the target frame and the instant of the transform used. `lookup_velocity` is `tf2`'s
 `lookupVelocity` with its window (centred on the instant, ending at the latest transform at
 most, stamped at its middle), with the reference frame, the point and its frame of the full
-form. It gives what `tf2` documents, the velocity of the point in the reference frame. `tf2`'s
+form. It gives what `tf2` documents, the velocity of the point in the reference frame (fmrico's decision, 2026-12-25: the documented meaning, not a copy of a defect). `tf2`'s
 own formula rotates the velocity by the orientation of the tracking frame and multiplies two
 vectors element by element; both agree for a frame that does not turn with respect to the
 reference and for a turn about an axis through the point, and the tests compare with `tf2`
@@ -14891,6 +14891,6 @@ When you add a decision, add its row.
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
 | D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
-| D-175 | 13.20 What crosses machines is lost only where it is counted (proposed) | 13.x, D-171, D-164 |
-| D-176 | 11.12 The description of a binary built for another machine (proposed) | 11.3, 11.10, 20.3, D-169 |
-| D-177 | 5.20 A real-time input of a writer that grows (proposed) | 5.19, D-166, D-171 |
+| D-175 | 13.20 What crosses machines is lost only where it is counted | 13.x, D-171, D-164 |
+| D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
+| D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
