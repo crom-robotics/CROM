@@ -176,7 +176,9 @@ package Crom.Tf is
 
    type Broadcaster is new Ada.Finalization.Limited_Controlled with private;
 
-   procedure Create (B : in out Broadcaster; C : in out Component'Class);
+   --  Its outputs take Opt: capacity, fixed, readers, local, integrity, valid_for; depth and
+   --  durability are those of TF. Fixed, a real-time reader of /tf reads it wait-free (D-177).
+   procedure Create (B : in out Broadcaster; C : in out Component'Class; Opt : Options := Default_Options);
 
    --  Tells where Child is with respect to Parent at an instant.
    procedure Send (B : in out Broadcaster; Parent, Child : String; Stamp : Time; T : Transform);

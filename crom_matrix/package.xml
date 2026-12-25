@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_matrix</name>
+  <version>0.0.1</version>
+  <description>The matrix of D-173: every feature a step uses, in every execution model, in every language, run with a peer; not part of the released packages.</description>
+  <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+  <author email="fmrico@gmail.com">Francisco Martín Rico</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>python3-yaml</buildtool_depend>
+
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>python3-yaml</test_depend>
+  <test_depend>crom</test_depend>
+  <test_depend>crom_cpp</test_depend>
+  <test_depend>crom_py</test_depend>
+  <test_depend>crom_ada</test_depend>
+  <test_depend>crom_ts</test_depend>
+  <test_depend>crom_std_msgs</test_depend>
+  <test_depend>crom_example_interfaces</test_depend>
+  <test_depend>crom_tf2_msgs</test_depend>
+  <test_depend>crom_lifecycle_msgs</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

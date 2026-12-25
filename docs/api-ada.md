@@ -214,6 +214,8 @@ topic must add it ([features](features.md#checked-messages)). With `Valid_For =>
 message of an output is good for 0.3 s after it is published: older, every reader of CROM
 takes it as none, and `Get` says it is not available (`rt_deadman` in the examples)
 ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). With `Wait_Free => True` such an input asks for wait-free reads only: an elastic writer
+is then refused when its cycle starts, and `crom check` says it as an error.
 
 ## Inputs
 
@@ -229,6 +231,7 @@ takes it as none, and `Get` says it is not available (`rt_deadman` in the exampl
 | `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |
 | `Crom.Refused (I)`, `Crom.Invalid_Times (I)`, `Crom.Max_Age (I, Value, Has)` | how many messages it refused, how many values it took stamped ahead of the clock, and its freshness contract, as the core keeps them (D-166) |
 | `Crom.Lost (I)` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `Lost` of the `Sample_Info` of the next message of that writer |
+| `Crom.Busy (I)` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `Remap (I, Topic)`, `Remap_When_Ready (I, Topic, Timeout)` | point the input at another topic |
 
 ```ada
@@ -345,6 +348,12 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 - **Traces.** Every step is traced without asking. A `Crom.Span` marks a stretch inside
   the step, from `Crom.Start (Planning, Cycle, "plan")` to `Crom.Finish (Planning)` or to
   the end of the scope where it is declared. `crom trace` shows both.
+
+With `On_New_Data` (or `Without_Clock`) in its schedule, the step given to `Run` wakes on its
+inputs as an activity of one step with the name of the component, run in this task (D-161), as
+`Set_Schedule` does; woken by requests, or in the calling task, it names its servers in an
+activity (`Set_Schedule`): `Run` raises `Argument_Error` for `On_Request` and
+`In_Calling_Thread`.
 
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
 `Cycle.Now` (a `Crom.Time`) and `Cycle.Late` tell the step about its cycle. As in
@@ -465,6 +474,14 @@ Node.Follow.Create
 H.Node.Path_Ready.Raise_It;
 ```
 
+An activity (or `Set_Schedule`) also wakes on inputs it does not own, `Data_Of => Inputs'Access`
+(a `Crom.Input_Set`: they go on being read where the program keeps them, and are followed when
+they move, D-162), and on topics by name, without reading them, `Topics => (1 =>
+To_Unbounded_String ("/scan"))`. `Hz_From => Rate'Access` (a `Rate_Source`) is its rate asked of
+the configuration each time the component becomes active, never more often than its schedule
+(D-147). A server of one goal at a time (`Crom.Actions.Server`) is a port, as a service server
+is: an activity owns it with `Own` and wakes on it with `On_Request`.
+
 Only a step made with the trigger in `Raises` raises it (`Crom.Argument_Error` anywhere
 else); `Run` refuses a trigger that nobody raises or nobody runs on. A component of a chain
 can raise a trigger of its component too (`Add ... Raises`), and an activity run on it.
@@ -521,6 +538,7 @@ trigger nobody raises or nobody listens to).
 Scans.Create (Fast, "scans", (To_Unbounded_String ("/scan"), To_Unbounded_String ("/imu")));
 Fast.Add (Perception, Scan_Ports, Perceiver'Access, On => (1 => Scans'Unchecked_Access), At_Most => 0.02);
 Fast.Add (Sensors, Sensor_Ports, Reader'Access, On_New_Data => True);   --  on its own inputs
+Fast.Add (Server, Server_Ports, Answerer'Access, On_Request => True);   --  on requests to its servers
 ...   --  in the step of Perceiver:
 if Scans.Has_New ("/scan") then ...       --  or Has_New (1), Fired
 ```
@@ -626,7 +644,8 @@ overriding procedure On_State (W : in out Paint; S : in out Costmap);
 `Use_State` calls `On_State` holding the state; what it raises leaves `Use_State` once the
 state is given back, and poisons it: every later `Use_State` raises `Crom.Poisoned_Error`
 until `Recover_State (Grid, Work)` gives the work the state as it was left, to check it or
-build it again (said in the log). Only the activities and chains given (created, before they run) use
+build it again (said in the log). Only the activities and chains given (created, before they run, of
+any component: a state of several components lists those of each) use
 it while they run (`Crom.Activity_Error` from anywhere else); before and after, any task. A
 `Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
 other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
@@ -637,7 +656,8 @@ what it measured. The package may be instantiated anywhere. `shared_costmap.adb`
 program. A name that ends with `*` is a family (D-150): it stands for itself and for every
 other guarded state of the process whose name starts the same (`nav_state*`:
 `nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it
-once, with one `Set_Max_Hold` for any of them.
+once, with one `Set_Max_Hold` for any of them. One of a family is used by the users of its
+family, and `Create` refuses one of a live family with users of its own.
 
 ## Messages for people, and events
 
@@ -851,7 +871,9 @@ makes the buffer of a named cycle of the component (an activity), which updates 
 where a frame is (`Fixed` for every instant). `Set_Future_Extrapolation` says how far ahead
 of the latest transform a lookup is still answered (50 ms by default; zero turns it off),
 `Set_Extrapolation_Window` the stretch of the past the speed of the frames is measured over
-(50 ms), and `Set_Cache` how long transforms are kept (10 s). `tf_broadcaster_ada` and `tf_listener_ada` in
+(50 ms), and `Set_Cache` how long transforms are kept (10 s). `Create (Told, Node, (Capacity => 4096,
+Fixed => True, others => <>))` makes a broadcaster whose outputs are fixed, read wait-free by
+real-time readers of `/tf` (D-177). `tf_broadcaster_ada` and `tf_listener_ada` in
 `crom_examples` are complete programs.
 
 ## Rewiring from outside: `Crom.Remote`

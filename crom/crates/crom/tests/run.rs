@@ -1880,19 +1880,19 @@ fn a_new_writer_of_a_real_time_input_is_read_within_one_change_of_the_discoverer
     drop(out);
 }
 
-// A real-time input whose writer gives it no help (an elastic writer) reads with retries
-// that have no bound (MEM-01): its run does not start when its cycles require real time,
-// and starts saying so when they only ask for it (D-170).
+// A real-time input whose writer gives it no help (an elastic writer) reads it in a bounded
+// number of tries, whatever its cycles require, and says so; one that asks for wait-free reads
+// refuses it: its run does not start (D-177).
 // Verifies SR-32.
 #[test]
-fn a_writer_without_help_of_a_real_time_input_is_refused_when_required_and_said_otherwise() {
+fn a_writer_without_help_of_a_real_time_input_is_read_bounded_and_refused_when_wait_free_is_asked() {
     let t = TestDomain::new();
     let mut writer_side = t.component("writer");
     let mut elastic = writer_side.connect_out::<Text>("/elastic").unwrap();
     elastic.set(&text("grows")).unwrap();
     let mut c = t.component("reader");
-    let mut input = c.connect_in::<Text>("/elastic").unwrap();
-    let refused = c.run(every(5).max_cycles(3).realtime(Realtime::Required), &mut input, |_, _| Ok(()));
+    let mut input = c.connect_in_with::<Text>("/elastic", Options::default().wait_free()).unwrap();
+    let refused = c.run(every(5).max_cycles(3).realtime(Realtime::IfPermitted), &mut input, |_, _| Ok(()));
     match refused {
         Err(Error::Options { topic, reason }) => {
             assert_eq!(topic, "/elastic");
@@ -1900,7 +1900,7 @@ fn a_writer_without_help_of_a_real_time_input_is_refused_when_required_and_said_
         }
         other => panic!("not refused: {other:?}"),
     }
-    // Asked for, not required: it runs, and reads it.
+    // Not asked: it runs, and reads it.
     let mut c = t.component("lenient");
     let mut input = c.connect_in::<Text>("/elastic").unwrap();
     let mut got = None;
@@ -1910,4 +1910,5 @@ fn a_writer_without_help_of_a_real_time_input_is_refused_when_required_and_said_
     })
     .unwrap();
     assert_eq!(got, Some(text("grows")));
+    assert_eq!(input.busy(), 0);
 }

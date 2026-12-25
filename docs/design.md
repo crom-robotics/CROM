@@ -672,7 +672,8 @@ ends in a counted number of steps, with help from the writer:
 The cost is buffers: a reader can hold two buffers for an instant, so a fixed topic keeps
 `2 × wait_free_readers + 2` (an image of 6 MB with 4 readers takes 60 MB instead of 36). Other
 topics keep the old retry, which is cheap in memory, and **count** it: retries per reader,
-shown by `crom ps` (column `RETRY`). The proof is written in `crom_shm::protocol`, with `loom`
+shown by `crom ps` (column `RETRY`); a real-time reader of them tries a bounded number of
+times and is then *busy* (5.20, D-177). The proof is written in `crom_shm::protocol`, with `loom`
 models of one and two readers under a fast writer, and negative models (a writer that does
 not help, one that helps a served token again, one that reads `hazard` before `ann`, `R + 2`
 buffers): each of them rewrites a pinned buffer or loses wait-freedom. A writer that does not
@@ -697,8 +698,9 @@ isolation of D-3 is unchanged: a writer that dies or blocks does not affect the 
   stamp, which is common to the machine;
 - `updated()` and `wait()` respond to any writer;
 - `drain()` delivers what is new from **each** writer: those of one writer in sequence order,
-  writers merged by the monotonic write time (D-166). This is what a topic such as `/tf`
-  needs, where every writer contributes different data;
+  writers merged by the monotonic write time (D-166), a merge of the heads of their histories
+  that copies and reserves nothing (8.22). This is what a topic such as `/tf` needs, where
+  every writer contributes different data;
 - `SampleInfo` (`seq`, `stamp`, `writer`) says which writer each sample comes from. The
   sequence number is per writer.
 
@@ -1442,7 +1444,8 @@ asked to the discoverer's table, not under the step's lock (N07).
 **Real-time inputs read writers with help.** A real-time input whose writer gives no help
 (`fixed: false`) is an error at connection when the input's contract declares rigor
 (`realtime: Required`, D-167) and a warning otherwise; `crom check` reports the pair before
-running (MEM-01).
+running (MEM-01). *Replaced by D-177 (5.20): such a writer is read in a bounded number of
+tries under any contract; only an input that asks for wait-free reads refuses it.*
 
 **Non-real-time cycles** use the same discoverer: one way to find writers, not two. A process
 that never had a port has no discoverer.
@@ -1485,9 +1488,10 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
-- `require_help`: a real-time input of cycles that require real time refuses a writer that
-  gives it no help (`Error::Options` when it is readied, not read if it comes later), and
-  says it otherwise; `crom check` reports the pair (CK-19 warning, CK-78 error).
+- `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
+  before, one of cycles that require real time) refuses a writer that gives it no help
+  (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;
+  `crom check` reports the pair (CK-19 warning, CK-78 error).
 - Measured (`crom-stress/tests/rt_discovery.rs`, release, 2000 topics in another process, a
   writer replaced every 300 ms, 1 kHz, 600 us of work, 6000 cycles): before, 8 to 11 late
   cycles a run, starts up to 3.9 ms late, and 4 or 5 of the 17 writers ever read; after, all
@@ -1497,6 +1501,89 @@ port: N threads for N ports, against "CROM is light".
 
 **Open.** Whether a fixed system (`closed: true`) freezes its tables at activation and refuses
 changes, as the audit suggests for a strict profile; proposed after 1.0.
+
+### 5.20 A real-time input of a writer that grows (D-177)
+
+**Status.** Implemented. Accepted by fmrico (2026-12-25). Found by the EasyNav port: its safety
+mode (`realtime: Required`) did not start on CROM main.
+
+**The problem.** D-170 made a real-time input whose writer gives no help (an elastic output)
+an error when its contract requires real time, because reading such a slot retries without a
+bound (MEM-01: lock-free, not wait-free). But some writers a real-time cycle must read cannot
+be made fixed today:
+- `/tf`: `tf_broadcaster()` takes no options in any language (`crom_tf_broadcaster_create`
+  neither), and a `TFMessage` has no bound;
+- the gateway's writers (`gw-…`) bring data from other machines and ROS 2: their size is not
+  known before the first message.
+So a real-time controller that reads TF or a topic from outside cannot run under `Required`.
+
+**Decision: a bounded read, said as such.** A real-time input reads an elastic
+writer with a bounded number of attempts (the same bound for every input, fixed by the core,
+small): if a write overtakes it every time, the read gives *busy* for that cycle — the input
+keeps what it accepted before (D-166), the cycle's freshness rules decide as for a sample that
+did not come, and the busy read is counted (`busy()` with the other port counters, `crom ps`,
+the status page). The step's time stays bounded, nothing is refused, and nothing is silent
+(D-171 rule 2). Writers that can be fixed still should: `tf_broadcaster` takes `Options`
+(capacity, fixed) in every language, and a fixed writer keeps the wait-free read.
+- `crom check` reports a real-time input of an elastic writer as a *warning* with the bound
+  of the read (no longer an error), and as an error only where the system asks for wait-free
+  reads (a per-input `wait_free` option in the contract, for whoever needs it).
+
+**Rejected.** Making the gateway guess a fixed capacity: wrong for the first large message,
+and the error would land on the remote writer. Keeping the refusal: a safety mode that cannot
+read TF is not usable.
+
+**Open.** The number of attempts (measured under contention by the stress bench) and whether a
+writer that grows while a real-time reader holds its old slot needs anything more (D-165).
+Both answered below.
+
+**As implemented.**
+- **The bound: 16 tries** (`crom_shm::protocol::BOUNDED_ATTEMPTS`, `crom::BOUNDED_READ_ATTEMPTS`).
+  `protocol::pin_within` is the one pin of a slot without help, `pin_counted` the same without a
+  bound; `Reader::try_get_bounded` gives `Error::Busy` when every try was overtaken, with nothing
+  pinned (the hazard is cleared: the buffer read before cannot be kept, 5.4). Measured
+  (`crom-shm/tests/bounded.rs`, release, a writer publishing flat out from another core, far
+  faster than any real topic): with 64-byte messages (8.3 million a second) 58 % of reads take
+  one try, 34 % two, and 0.3 % more than 16; with 4 KiB messages (6.9 million a second) none of
+  50 million reads took more than 10. A writer of CROM in a debug build (0.7 million a second,
+  `crom/tests/bounded_reads.rs`) overtook none of 31 million reads 16 times. Sixteen tries cost
+  a step a few microseconds at most.
+- **Busy.** An input of a real-time cycle (readied with `prepare_realtime`) reads every writer
+  with the bound; a busy read is a sample that did not come: the input keeps what it accepted
+  (D-166), the snapshot of the cycle judges freshness on it, and `busy()` counts it (`In`,
+  `DynIn`, `BytesIn`; C `crom_in_busy`; Python `busy`, C++ `busy()`, Ada `Busy`, TypeScript
+  `busy()`). The cycle sums its ports (`Port::port_busy`) into its status page
+  (`CycleStatus.busy`, word 22, zero on a page of before), which `crom ps` shows (`BUSY`, and
+  `busy` in the JSON of the cycle), the picture carries and the Manager's inspector says. A
+  remap keeps the count and the way the input reads.
+- **Said, not refused.** An input of a real-time cycle says once per writer that it reads it
+  bounded (with the bound). `Options::wait_free` (C `crom_options_t.wait_free`, appended, ABI
+  1.14; Python `wait_free`, C++ `wait_free`/`as_wait_free()`, Ada `Wait_Free`, TypeScript
+  `waitFree`) asks an input for wait-free reads only: an elastic writer is then refused (an
+  error when the cycle starts, not read if it comes later), as D-170 did for every input of a
+  cycle that required real time. The description says it (`wait_free: true` under the input),
+  and `crom check` warns of a real-time reader of an elastic writer with the bound (CK-19), a
+  node of ROS 2 included (the gateway's writers grow), and makes it an error only for an input
+  that asks for wait-free reads (CK-78). The thread-local `REQUIRED` of the run went.
+- **TF.** `Component::tf_broadcaster_with(options)` (C `crom_tf_broadcaster_create_with`, Python
+  `tf_broadcaster(options)`, C++ `tf_broadcaster(options)`, Ada `Create (B, C, Opt)`, TypeScript
+  `tfBroadcaster(options)`): its outputs take the options (capacity, fixed, readers, local,
+  integrity, valid_for), depth and durability stay those of TF. Fixed, a real-time reader of
+  `/tf` reads it wait-free; a message larger than its capacity is an error.
+- **A writer that grows while a real-time reader holds its old slot (D-165)** needs nothing
+  more: the reader keeps its pin in the old slot for the rest of the step (its mapping stays),
+  the new slot is taken between cycles, and no read is busy
+  (`a_writer_that_grows_while_a_real_time_reader_holds_its_old_slot`).
+- **Tests.** `crom-shm/tests/bounded.rs` (a pin overtaken every time pins nothing; a bounded
+  reader of a writer publishing flat out: never more than 16 tries, a busy read pins nothing,
+  what it missed is read next; the measure, `#[ignore]`); `crom/tests/bounded_reads.rs` (busy
+  counted and the value kept under a writer that never stops; the status page and `crom ps`
+  say it; the writer that grows; the wait-free refusal; a fixed TF broadcaster read
+  wait-free); `run.rs` (SR-32); `crom check` (CK-19, CK-78); every binding. `rt_churn` reads, in
+  its real-time chain (`Realtime::Required`), an elastic writer at 10 kHz like a busy `/tf` and
+  one whose messages grow from 64 bytes to 64 KiB like a writer of the gateway: quick run, 0 late
+  cycles, 0 busy reads, the longest read of either 8 us. A busy read is forced in the tests of
+  `crom` with one try (`Reader::bound_reads_for_tests`, never more than the bound).
 
 ## 6. Reading and writing: the get/set model
 
@@ -2485,7 +2572,7 @@ The C interface exposes the two primitives **instead of a callback** for the sim
 | 100 ms | 60 |
 | 1 s | 50 |
 
-Ten less per decade, rounded, never above 90 and never below 1. Besides the priority, the process memory is locked (`mlockall`) and the thread can be tied to a processor with `Schedule::cpu(n)`.
+Ten less per decade, rounded, never above 90 and never below 1. Besides the priority, the process memory is locked (`mlockall`, once per process: the first thread that enters real time does it, and it stays so for what is mapped later) and the thread can be tied to a processor with `Schedule::cpu(n)`.
 
 Details that are part of the design:
 
@@ -2642,11 +2729,11 @@ is only for messages so far.
 
 1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
-3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them.
+3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known.
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
 5. **Measured and visible.** Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
 6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
-7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
+7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does; a family is named as in the code, `nav_state*: 1ms`, and its section holds for each of it). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
 
 Implementation: `crom_shm::PiLock` is a word holding the owner's thread id (compare-and-swap 0→tid uncontended; the PI futex otherwise). `crom::Guarded<T>` itself has no `unsafe`: the `PiLock` stands in front of a `std::Mutex` that is never contended and only hands over the value. In C: `crom_guarded_create`, `crom_guarded_share`, `crom_guarded_with`, `crom_guarded_stats`, `crom_guarded_destroy`. `share` is a separate call because in C++ an activity is a description whose C handle is born inside `crom::run()`, while the `Guarded` is made before (the steps capture it).
 
@@ -2668,7 +2755,10 @@ Usage guide: `Shared` for the latest small or medium value; `Mailbox` for notice
 every other of the process whose name begins the same, made or still to be made. The
 description says the family once, with one `max_hold` for all. As the number of its members
 is not known, the analysis bounds their blocking by the lower-priority tasks (each can hold
-one, since they do not nest), not by the states.
+one, since they do not nest), not by the states. One of a family is used by the users of its
+family, whether it is made before or after the family is shared (the core keeps the states of
+the process by name); it takes no users of its own (`Error::Argument`), so what the
+description says of the family holds for each of it.
 
 ### 8.10 Declared global order and activation (D-49, D-49 (2))
 
@@ -2974,6 +3064,28 @@ The core itself allocates nothing under the mark (`no_alloc.rs`, and `tests/watc
 exact counts); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
 nothing in a step. Python and TypeScript have the field and it stays 0 (they are never real
 time).
+
+4. **What one cycle brings is bounded where it is kept, and room is made before the step.**
+   A drain merges the heads of the histories of its writers: each history holds the bytes of
+   its next message, the earliest written goes out, and nothing is copied, sorted or reserved
+   however much came (a backlog included). Where what a cycle brings is kept (the transforms
+   of TF, the requests and answers of a service), room for what one drain can bring (what
+   each writer's history keeps, and its latest value) is made when real time is prepared and
+   between cycles, never in the step. No name is copied per message: an error names its topic
+   when it is made. `no_alloc.rs` covers, in steady state: real-time cycles that share a TF
+   buffer (a view each) with several writers and outputs set every cycle, drains of histories
+   that lose messages with samples refused by the core and expired, a client and a server in
+   real-time steps; `crom-sys/tests/no_alloc.rs` the same through the C interface.
+5. **The first cycle is on time.** What a cycle does once is done before its first period:
+   the memory of the process is locked by the first thread that enters real time, once (it
+   stays locked for what comes later; locking again from each thread walked all of it, tens
+   of milliseconds per gigabyte, while the other real-time threads already ran), and TF takes
+   in what arrived between cycles and when real time is prepared, so a backlog (the first
+   cycle, the first after activation) is not taken inside a step. A cycle that is not active
+   attends its ports in every wait, and on activation its schedule starts once they are
+   attended. A stage keeps the instant of its sequence through a transition: what the
+   transition took is its lateness. Test: `first_cycle.rs`, `crom-shm/tests/rt.rs`
+   (`the_memory_of_a_process_is_locked_once`).
 
 **How: what the analysis was missing (Aud-5).** See 11.6 for the equation.
 
@@ -3310,7 +3422,12 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
    - Who shares a `Guarded` is gathered by the core (decided 2026-12-24): a `Guarded` is
      registered with its component (`component.guarded(name, value)`), and at the start of
      a run the core shares it among the activities of that component and the chains that
-     have a step of it. The program lists no users.
+     have a step of it. The program lists no users. A state of several components (EasyNav's
+     navigation state) is registered with each that uses it (`component.uses(&state)`, C
+     `crom_component_uses_guarded`, D-167): the run shares it among the activities and the
+     chains with a step of every component of the run that uses it, once each. Declared so,
+     the code of the transitions does not reach it while they run, as with any declared
+     state.
    - The calling thread drives the life cycles of every component in the run that has
      activities: this is the main new work in the core. A declared schedule drives its own
      (8.31).
@@ -3407,7 +3524,7 @@ things are new:
 - **A rate from the configuration** (row 13): `Activity::hz_from(f)` in Rust,
   `Schedule::hz_from(f)` in C++, the `rate` of the stage of an activity in C: asked each time
   the component becomes active; its schedule is the most often it runs. Such an activity runs
-  as a chain of one step, which asks rates. Python, Ada and TypeScript: pending.
+  as a chain of one step, which asks rates. Python `hz_from=` and Ada `Hz_From` since D-173; TypeScript: pending (the core asks the rate in a thread of CROM, which may not call JavaScript; see 16.22).
 - **`crom::Trigger` declared empty** (D-160, C++): a member made later with
   `Component::trigger()` or the `trigger()` of a chain.
 - **The process.** Its code for transitions and its starting state are given before the run:
@@ -3543,6 +3660,11 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
   port (by its place in the list) has data the step has not had.
 - **An activity too.** `crom::on_new_data_of(ports...)` in the schedule of an activity: it
   wakes on those ports without owning them (where `crom::on_new_data(inputs...)` owns them).
+  Implemented with D-173 (the matrix found it missing): Rust `Activity::on_new_data_of` and
+  `Activity::on_topics` (on topics by name, D-161 use case 3), C `crom_activity_on_new_data_of`
+  and `crom_activity_on_topics` on an activity made with a NULL stage before its step, C++
+  `Schedule::on_new_data_of` and `on_topics`, Python `on_new_data_of=` and `on_topics=`, Ada
+  `Data_Of` and `Topics`, TypeScript `onNewDataOf` and `onTopics`.
 
 **How.**
 - A port keeps the topic it reads now in a small shared cell (an `Arc` with a lock that is
@@ -4895,7 +5017,8 @@ Per component, under `crom:`:
 
 - `cycle` (the main cycle) and `cycles` (named cycles and activities), each its execution
   contract (11.11, D-167): `period` (with a clock), `min_gap` and `sources` (what wakes it:
-  `data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or `required`) with its
+  `data`, `requests`, `trigger <name>` of a component, `chain trigger <name>` of its chain),
+  `deadline`, `realtime` (`try` or `required`) with its
   `priority`, `cpus`, `budget` (D-99), `start`, the reactions that are not the default
   (`on_miss: deactivate 3/10`...). An activity or a step of a chain also says what is its own
   and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` and
@@ -5078,6 +5201,13 @@ It differs from the static check in three ways:
 - **Jitter seen.** The largest start delay of each real-time cycle is compared with the
   `jitter:` its machine declares, and a cycle that started later is said (CK-75).
 
+What the system says around its components (`external:`, `multi:`, `integrity:`,
+`valid_for:`) comes from its system file (`--file F`, or `crom.system.yaml` here), else from
+the seal of the domain. With neither, the report says so in its first line, and what would
+depend on them is a warning, not an error: a topic read that nobody writes (CK-79), one with
+several writers (CK-80). A running system is never reported wrong for what a file that was
+not given might declare.
+
 `--live` cannot be combined with `--seal`: a running domain is not sealed from what it
 happens to show; a seal comes from checking what the processes declare.
 
@@ -5125,14 +5255,19 @@ The analysis reads each cycle's contract and gives a verdict per property: `PASS
   (D-46); a step of a chain runs at the priority of its chain.
 - Processor: the contract's CPU set (`cpu(n)`), or the `cpus:` of its process in the file
   (by the process of its identity, a field); otherwise any.
-- Arrival: `Periodic` by its period; `Sporadic` (on data, requests or triggers) by its least
-  gap, `at_most`, or `UNKNOWN` without one; `Mixed` adds the demand of both: its clock and its
+- Arrival: `Periodic` by its period; `Sporadic` (on data, requests or triggers of a
+  component) by its least gap, `at_most`, or `UNKNOWN` without one; `Mixed` adds the demand of both: its clock and its
   least gap each bring a step, and a step of each may wait at once. An activity the schedule of
   the system activates `on <topic>` has no least gap: `UNKNOWN`. The time between looks of a
   step without a clock is never a period.
 - A chain is one task: its steps merged by union (the sum of their costs; the most frequent
   clock and every least gap; the strictest deadline; the longest hold per guarded state, an
-  unknown one dominating), so that no order of declarations changes a verdict.
+  unknown one dominating), so that no order of declarations changes a verdict. Its arrivals
+  are what wakes its thread from outside: its clock, data, requests, triggers of a component.
+  A trigger of the chain, raised by a step for a later step of the same cycle, is no arrival
+  (the runtime refuses one that no stage before raises): EasyNav's sensors raise
+  `perceptions` for the localizer and the controller, and the chain comes by its clock and
+  the data of its sensors, not once more per trigger.
 - Offsets of a time table are ignored (a safe bound).
 
 **The analysis.**
@@ -5157,7 +5292,8 @@ equation adds to C and to the interference:
 
 - **B, blocking** by guarded states (8.9), whose locks inherit priority and never nest. For
   task i, over the states that i or a task of higher or equal priority uses (push-through
-  blocking) and the holders j of lower priority in the same process, `B_i = min(Σ_k max_j
+  blocking) and the holders j of lower priority in the same process (other threads: the steps
+  of a chain are one thread and never block each other), `B_i = min(Σ_k max_j
   h_jk, Σ_j max_k h_jk)`, where h is the declared most held (`max_hold`, or `sections:` in the
   file). The holders are all the contracts that declare the state, with real time or not.
   A family of states (D-150) counts once per lower-priority holder. `UNKNOWN` when a holder's
@@ -5597,6 +5733,31 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   clock (`ClockState::until`, I15).
 - Holds per step are carried (`Lock::per_step`) but nothing declares them yet: no API gives
   them, so they read as unknown and the blocking formula does not use them.
+- **A chain is one thread (fixes found by the EasyNav port).** A trigger of a chain or
+  sequence is described as `chain trigger <name>` (`contract::Source::ChainTrigger`), one of a
+  component as `trigger <name>`; only what wakes the thread from outside is an arrival
+  (`Source::arrives`, `Arrival::arrives_besides_clock`), so a step woken only by triggers of
+  its chain adds no stream to its chain (EasyNav: utilization 2.32 became 1.16, its clock and
+  the data of its sensors). The blocking already counted a chain once, as one holder however
+  many of its steps hold the state; the four sections EasyNav saw are four other threads
+  (`/sensors_node:sense`, `/system_node:supervise`, `/system_node:goals`, the chain `slow`).
+  `sections:` takes families (`nav_state*: 1ms`, by `describe::guarded_name`, the rule of the
+  code), and a section holds for the state it names and each of its family, the longest when
+  several do. A state of several components is declared with `Component::uses` (C
+  `crom_component_uses_guarded`, C++ `component.uses(state)`; Ada lists the activities and
+  sequences of any component at `Create`, Python and TypeScript have no `Guarded`), and one
+  of a family takes the users of its family, so its description is never `open`. A run
+  shares a state with the chains that have a step of its component also when the C interface
+  names that step by its cycle (`/system_node:safety`): before, the chains of C++ were left
+  out. Tests:
+  `a_trigger_of_the_chain_is_no_arrival_of_the_chain`,
+  `holders_of_a_lock_in_one_chain_never_block_each_other_only_other_threads_do`,
+  `the_section_of_a_family_in_the_file_holds_for_each_of_it`,
+  `the_response_of_a_chain_with_triggers_of_its_own_is_never_below_what_a_simulator_sees`
+  (a simulator of the chain thread, cycle by cycle), `only_what_wakes_the_thread_from_outside_is_an_arrival`,
+  `a_guarded_state_used_by_several_components_is_shared_by_all_of_them_and_by_nobody_else`,
+  `a_state_used_by_several_components_is_held_by_their_cycles_only`, and the C and C++ tests
+  of the same name.
 - **No invented deadline.** The deadline of a contract is the one declared, its period, or its
   least gap (`at_most`); a step woken by data or requests with neither has none
   (`ExecutionContract::deadline` is `None`, the description writes no `deadline:`), never the
@@ -5616,7 +5777,7 @@ priority inheritance across CPUs: outside what can be proven simply; such system
 
 ### 11.12 The description of a binary built for another machine (D-176, A-11)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Closes A-11 (11.10), planned for 1.0.
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Closes A-11 (11.10), planned for 1.0.
 
 **The problem.** With `build_on: here` (the deploy builds the robot's binaries on this machine,
 for the robot's platform), `crom check` cannot run them to ask `--crom-describe`. Today such a
@@ -6925,7 +7086,7 @@ D-140 (21.11).
 
 ### 13.20 What crosses machines is lost only where it is counted (D-175)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench's network
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench's network
 dimension (D-164, `two_machines`).
 
 **The problem.** The gateway publishes on Zenoh with Zenoh's default congestion control, which
@@ -7384,7 +7545,7 @@ waiting (`TfView::transform`, `tf.transform(msg, target)` in the bindings), and 
 carries the target frame and the instant of the transform used. `lookup_velocity` is `tf2`'s
 `lookupVelocity` with its window (centred on the instant, ending at the latest transform at
 most, stamped at its middle), with the reference frame, the point and its frame of the full
-form. It gives what `tf2` documents, the velocity of the point in the reference frame. `tf2`'s
+form. It gives what `tf2` documents, the velocity of the point in the reference frame (fmrico's decision, 2026-12-25: the documented meaning, not a copy of a defect). `tf2`'s
 own formula rotates the velocity by the orientation of the tracking frame and multiplies two
 vectors element by element; both agree for a frame that does not turn with respect to the
 reference and for a turn about an axis through the point, and the tests compare with `tf2`
@@ -9698,6 +9859,13 @@ A contribution is complete when:
   format has its version and its entry in `docs/formats.md`; a changed command has its
   row in the grammar table and in `docs/cli.md`;
 - it has tests that fail without it, including the invalid inputs and the failure paths;
+- a new feature a step uses, or a new execution model, has its row or column in
+  `crom_matrix/matrix.yaml` and its code in every language's cell, and the matrix passes
+  (16.22); a program of the site's examples changed is changed in `crom_acceptance` too;
+- the battery runs the timing-sensitive suites a second time under load (`stress-ng` on part
+  of the cores, 16.22 rule 4); a test that fails there either assumed timing it must not (it is
+  made deterministic: a clock of its own, an order instead of a duration) or found a defect;
+  never a wider margin;
 - it adds no periodic wake-up, no allocation in steady state and no thread outside
   `Worker`;
 - this document describes it.
@@ -9739,7 +9907,7 @@ next caller would undo; one rule closes the whole class.
 
 ### 16.22 Tested from what the user wants, in every combination (D-173)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented.
+**Status.** Implemented (2026-12-25). Accepted by fmrico (2026-12-25). See "As implemented".
 
 **Why.** On 2026-12-25, with more than 3000 tests passing, the audit, the stress bench and the
 first examples written from a user's goal found defects in basic things: TF never updated in
@@ -9774,6 +9942,75 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
 - A feature or execution model is not done until its row or column of the matrix passes.
 - A defect found outside the tests gets the test that would have found it, in the matrix
   when it is a combination.
+
+**As implemented.**
+- **The matrix: `crom_matrix`**, a colcon package that is a test of CROM (nothing installed).
+  `matrix.yaml` is the one table: 21 features (topic, drain, service, action, parameter,
+  rate_param (`hz_from`), tf, tf_view (the per-cycle view), lifecycle, lifecycle_error, modes,
+  shared (`Shared` and `Mailbox`), trigger_data, trigger_port, trigger_topic, trigger_named,
+  trigger_request, max_age, valid_for, integrity, acceptance (D-166)) by 7 models (`run`,
+  `schedule` (D-174), `activity`, `calling_thread`, `chain`, `on_data`, `on_data_calling`) by
+  5 languages. What does not apply says why, per model, language or both (a model may say it
+  for a language: TypeScript has no chains); `open` marks a cell that fails for a reason being
+  worked on, and its test expects the failure, so a fix is seen. `generate.py` gives the cells
+  and writes, per language, the table its program dispatches on: a feature or a model added to
+  the table does not build until each language has it. One program per language
+  (`cells/<language>`) runs any `<feature> <model>`; `peer.py` plays the other side (data,
+  requests, goals, parameters, transforms, transitions, the cromd of the modes) and judges by
+  orders, values, counts and stamps, never by how fast a machine is, except where a wake-up is
+  told from a slow clock (a factor of ten). `test/test_matrix.py` runs the cells of a language
+  four at a time and reports each (one ctest per language: `matrix_rust`, `matrix_cpp`,
+  `matrix_python`, `matrix_ada`, `matrix_typescript`), about a minute each; a summary per
+  language is written next to the build (`matrix_<language>.txt`) and shown by the CI.
+- **What the matrix found** (each fixed in the core, with its test there):
+  - a server, a client or an action owned by one of several activities did not make its reply
+    topics (opened later, per client) the activity's: every answer was refused;
+  - in the calling thread the driver of the life cycle ran as the activity it shares the thread
+    with: the answers of the component's services (parameters) were refused;
+  - an activity could not wake on inputs it does not own nor on topics by name, as D-161 and
+    D-162 say it does: `Activity::on_new_data_of`, `Activity::on_topics`, C
+    `crom_activity_on_new_data_of`, `crom_activity_on_topics` (ABI 1.14, additive), and in
+    every language;
+  - a step of a chain could not wake on requests from the C interface:
+    `crom_chain_add_on_request`;
+  - cycles driven by the program (`crom_cycle_create`) ignored a schedule that wakes on data or
+    requests: refused now; C++, Python, Ada and TypeScript run a step given to `run()` that
+    wakes on its own inputs or servers as an activity of one step, as Rust does; a rate from
+    the configuration and waking on what it does not own are refused there (an activity's);
+  - Python, Ada had no `hz_from` for an activity; the Ada single-goal action server was not a
+    port an activity could own;
+  - a step asleep on its requests with a slow clock did not see a new client until its next
+    cycle: the data watch says when writers came and the sequence attends its servers (the
+    client is told the server is there at once); its requests still wake the step only at the
+    clock (open: `a_server_asleep_on_its_requests_attends_a_client_that_comes_later`, ignored
+    with the reason);
+  - a component that declares nothing was described as an empty block that `crom check` could
+    not read: now `crom: {}`.
+- **Open** (in the table, with why): `acceptance` in the languages that decode their own types
+  (C++, Python, Ada, TypeScript): a sample that does not decode is refused in the step with an
+  error that ends the run, where Rust's picture refuses it before the step, which reads the value
+  it had; the core checks the CDR of byte inputs with a freshness contract only (D-171), and
+  should check it for every input a binding will decode. `rate_param` in TypeScript: the core
+  asks the rate in a thread of CROM, which may not call JavaScript (a turn for it, or a rate the
+  core reads from a parameter: a decision).
+- **Examples: `crom_acceptance`**, a colcon package with the ten programs of the site's "Code
+  examples", as the page shows them, for ROS 2 (`ros2/`, the reference, built on Rolling) and
+  for CROM (`crom/`), in C++ and Python. Each is started as a user starts it (a second program
+  1 s after the first), stopped with SIGINT, must end with code 0, and its output is judged by
+  what it is for: it talks and is heard, a service answers with the sums, an action ends with
+  its sequence after its feedback, the rates keep their order, the transforms are on their
+  circle, the transitions come in order. They were kept apart from `crom_examples` (another
+  repository): they gate CROM's own CI, as the guide does (`crom_guide_test`).
+- **Round trips.** For every model, `test_matrix.py` takes a program with a clock (topic) and
+  one woken by requests (trigger_request) through what it describes (`--crom-describe`), what
+  `crom check` reads of that (every component, nothing of the file refused) and what runs
+  (`crom ps --json`): the same cycles, with the same identities, periods and deadlines. What a
+  port accepted is what every binding shows: the `acceptance` row (D-166).
+- **Under load.** The battery runs its timing-sensitive suites again with background load
+  (16.20). The load-sensitive failures seen so far were tests that assumed timing (fixed: the
+  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own) or
+  defects (fixed: a parameter was counted as changed after its answer was given, so whoever was
+  answered could still read the value before).
 
 ## 17. Packages, build, distribution and platforms
 
@@ -14688,7 +14925,8 @@ down (`tools/unsafe_budget.sh`); one way to do each thing (`tools/one_way.sh`); 
 internals from the command line, which only go down (`tools/public_api.sh`); the count of
 system calls on the data path; the reproducible build; that [formats.md](formats.md)
 matches the header of the C interface, and that the layout of the C interface only adds
-within 1.x; the pages of Crom Manager; every fuzz target for a few seconds, and the C interface
+within 1.x; the matrix of features, execution models and languages, with its round trips, and
+the site's code examples, ROS 2 and CROM (16.22); the pages of Crom Manager; every fuzz target for a few seconds, and the C interface
 and the C and C++ bindings under AddressSanitizer, UBSan and ThreadSanitizer. Every week, Miri
 and `cargo fuzz` for longer.
 
@@ -14888,5 +15126,6 @@ When you add a decision, add its row.
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
 | D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
-| D-175 | 13.20 What crosses machines is lost only where it is counted (proposed) | 13.x, D-171, D-164 |
-| D-176 | 11.12 The description of a binary built for another machine (proposed) | 11.3, 11.10, 20.3, D-169 |
+| D-175 | 13.20 What crosses machines is lost only where it is counted | 13.x, D-171, D-164 |
+| D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
+| D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |

@@ -158,6 +158,8 @@ outside, even when a ROS 2 node publishes the topic (`data_local_talker` in the 
 `Options::default().valid_for(d)` makes each message of an output good for `d` after it is
 published: older, every reader of CROM takes it as none, whether it declared a `max_age` or
 not (`rt_deadman` in the examples) ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `Options::default().wait_free()` asks such an input for wait-free reads only: an elastic
+writer is then refused when its cycle starts, and `crom check` says it as an error.
 `Options::default().integrity()` checks the messages of a topic: an output adds a CRC-32C
 to each, an input refuses what does not match, and `refused()` counts it; every writer of
 the topic must declare it (`data_checked_talker`, `data_guarded_listener`).
@@ -187,6 +189,7 @@ writes it.
 | `refused()` | how many messages it refused: a check that did not match (integrity on), a damaged header, or bytes that could not be decoded (D-166) |
 | `invalid_times()` | how many values it took stamped ahead of the clock of the domain: kept, never fresh (D-166) |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
@@ -521,6 +524,10 @@ answer.step(service, |_, service| service.serve(add).map(|_| ()))?;
 - **On a request** to a server among its ports (a service or an action):
   `Schedule::on_requests()` has no clock; `.on_request()` adds it to a clock.
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `activity.on_new_data_of(&[&scan])?` wakes it on
+  inputs another part of the program reads (it follows them when they move), and
+  `activity.on_topics(&["/scan"])?` on topics by name, without reading them. Said before the
+  step.
 
 ```rust
 let path_ready = planner.trigger("path_ready")?;
@@ -618,6 +625,9 @@ while the component is active; `component.state()` tells). No step of any of the
 while a transition is made or a change of parameters is applied: one that would start
 meanwhile holds its cycle instead of waiting. A component has one cycle with each name at
 a time. `run_activities.rs` in `crom_examples` is a complete program.
+
+`.on_request()` of a step makes it run as soon as a server among its ports is asked, also
+between the cycles of the chain.
 
 A step also runs when a step before it asks, with a trigger of the chain:
 
@@ -764,7 +774,10 @@ poisons it (D-168): the state may be half updated, so every later `with` is
 `Error::Poisoned` until `recover(|state| ...)` gets it as it was left, to check it or build it
 again (said in the log); `poisoned()` asks. One made with `component.guarded(name, value)` is shared, when a
 run starts, by the activities of that component and the chains with a step of it: nobody
-lists its users. `Guarded::new(name, value, &[map.owner(), control.owner()])` names them
+lists its users. A state of several components is registered with each other that uses it,
+`controller.uses(&nav_state)`: a run shares it among the activities and the chains with a step
+of every component of the run that uses it, so `crom check` knows each of its holders.
+`Guarded::new(name, value, &[map.owner(), control.owner()])` names them
 instead (the `owner()` of an `Activity` or a `Chain`). Only they use it while they run;
 before and after, any thread, to prepare it or read what is left. A `with` inside another one, of this state or of another, is `Error::Activity` and runs
 nothing: guarded states never lock each other. Its lock inherits priority (a futex with
@@ -781,6 +794,8 @@ A name that ends with `*` is a family (D-150): it stands for itself and for ever
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
+One of a family is used by the users of its family (made with none of its own), so what is
+declared of the family holds for each of it.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
@@ -950,6 +965,8 @@ use crom::Transform;
 
 // Telling where frames are.
 let mut tf = component.tf_broadcaster()?;
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+let mut fixed = component.tf_broadcaster_with(Options::with_capacity(4096).fixed())?;
 tf.send_static("base_link", "laser", Transform::from_translation(0.2, 0.0, 0.3))?;   // once
 tf.send("odom", "base_link", ctx.now(), Transform::from_xy_yaw(x, y, yaw))?;       // in the step
 

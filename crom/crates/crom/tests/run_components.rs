@@ -505,6 +505,99 @@ fn a_guarded_state_of_a_component_is_shared_by_its_activities_and_by_nobody_else
     assert!(reached.load(Ordering::SeqCst));
 }
 
+// A state of several components (EasyNav's navigation state): each that uses it says so, and
+// a run shares it among the activities and the chains with a step of all of them, once each.
+#[test]
+fn a_guarded_state_used_by_several_components_is_shared_by_all_of_them_and_by_nobody_else() {
+    let t = TestDomain::new();
+    let (planner, controller, stranger) = (t.component("planner"), t.component("controller"), t.component("stranger"));
+    let map = planner.guarded("map", 0u64).unwrap();
+    controller.uses(&map);
+    controller.uses(&map);
+    // One made by nobody, used by both.
+    let board = crom::Guarded::new("board*", 0u64, &[]).unwrap();
+    planner.uses(&board);
+    controller.uses(&board);
+    // One of its family, made before: used by the users of the family, never of its own.
+    let early = crom::Guarded::new("board_early", 0u64, &[]).unwrap();
+    let mut someone = stranger.activity("someone", every(2)).unwrap();
+    let err = crom::Guarded::new("board_mine", 0u64, &[someone.owner()]).unwrap_err();
+    assert!(matches!(err, Error::Argument(ref e) if e.contains("those of its family")), "{err}");
+    someone.step((), |_, _| Ok(())).unwrap();
+    drop(someone);
+    let both = |activity: &mut crom::Activity<'static>, map: &crom::Guarded<u64>, board: &crom::Guarded<u64>| {
+        let (map, board, steps) = (map.clone(), board.clone(), Arc::new(AtomicU64::new(0)));
+        activity
+            .step((), move |ctx, _| {
+                map.with(|v| *v += 1)?;
+                board.with(|v| *v += 1)?;
+                if steps.fetch_add(1, Ordering::SeqCst) + 1 >= 10 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+    let mut update = planner.activity("update", every(2)).unwrap();
+    both(&mut update, &map, &board);
+    let mut follow = controller.activity("follow", every(2)).unwrap();
+    both(&mut follow, &map, &board);
+    // And a chain with a step of the controller.
+    let mut rt = Chain::new("rt", every(2).max_cycles(10));
+    let (m, b) = (map.clone(), board.clone());
+    rt.add(&controller, (), move |_, _| {
+        m.with(|v| *v += 1)?;
+        b.with(|v| *v += 1).map(|_| ())
+    })
+    .unwrap()
+    .cycle("rt");
+    // One made while they run is of the family too.
+    let late: Arc<std::sync::Mutex<Option<crom::Guarded<u64>>>> = Arc::default();
+    let mut maker = planner.activity("maker", every(2)).unwrap();
+    let (l, e) = (late.clone(), early.clone());
+    maker
+        .step((), move |_, _| {
+            let mut made = l.lock().unwrap();
+            if made.is_none() {
+                e.with(|v| *v += 1)?;
+                *made = Some(crom::Guarded::new("board_late", 0u64, &[])?);
+            }
+            Ok(())
+        })
+        .unwrap();
+    crom::run(&[&planner, &controller], vec![update, follow, maker], vec![rt]).unwrap();
+    assert_eq!(early.with(|v| *v).unwrap(), 1, "a user of the family reached one of it");
+    let late = late.lock().unwrap().clone().expect("made in the run");
+    assert_eq!(late.users().len(), 4, "{:?}", late.users());
+    assert_eq!(early.users().len(), 4, "{:?}", early.users());
+    let total = map.with(|v| *v).unwrap();
+    assert!(total >= 10, "the steps of the three reached it: {total}");
+    assert_eq!(board.with(|v| *v).unwrap(), total);
+    let mut users = map.users();
+    users.sort();
+    assert_eq!(users.len(), 4, "once each, though said twice: {users:?}");
+    assert!(users.iter().any(|u| u.contains("update")) && users.iter().any(|u| u.contains("follow")), "{users:?}");
+    assert_eq!(board.users().len(), 4, "{:?}", board.users());
+    // An activity of a component of the run that does not use it is refused while they run.
+    let (m, e, reached) = (map.clone(), early.clone(), Arc::new(AtomicBool::new(false)));
+    let mut strange = stranger.activity("strange", every(2)).unwrap();
+    let r = reached.clone();
+    strange
+        .step((), move |_, _| {
+            r.store(true, Ordering::SeqCst);
+            // One of the family is refused as the family is.
+            assert!(matches!(e.with(|_| ()), Err(Error::Activity { .. })));
+            m.with(|v| *v += 1).map(|_| ())
+        })
+        .unwrap();
+    let mut owner = controller.activity("owner", every(2)).unwrap();
+    let m = map.clone();
+    owner.step((), move |_, _| m.with(|_| ()).map(|_| ())).unwrap();
+    let err = crom::run(&[&planner, &controller, &stranger], vec![owner, strange], vec![]).unwrap_err();
+    assert!(matches!(err, Error::Activity { .. }), "{err}");
+    assert!(reached.load(Ordering::SeqCst));
+}
+
 #[test]
 fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     let t = TestDomain::new();

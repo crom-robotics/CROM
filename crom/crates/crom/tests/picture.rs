@@ -118,8 +118,9 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             // What real-time steps allocated, and that it is watched (Aud-4): carried.
             allocations: 7,
             watched: 1,
-            // What its inputs lost (D-171): carried.
+            // What its inputs lost (D-171) and found busy (D-177): carried.
             lost: 5,
+            busy: 9,
         },
         cause: "deadline\tmissed".into(),
         role: "chain rt".into(),
@@ -128,6 +129,11 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
     let back = Picture::decode(&p.encode()).unwrap();
     assert_eq!(back, p);
     assert_eq!(back.cycles[0].name, "/odd\tname\nwith\\slashes");
+    // A cycle from a machine of before the busy reads (22 numbers): none.
+    let older = p.encode().replace(" 5 9\n", " 5\n");
+    assert_ne!(older, p.encode());
+    let back = Picture::decode(&older).unwrap();
+    assert_eq!((back.cycles[0].status.lost, back.cycles[0].status.busy), (5, 0));
 }
 
 #[test]

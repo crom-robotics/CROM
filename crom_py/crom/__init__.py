@@ -109,6 +109,11 @@ class Options:
     #: Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that
     #: reads it is held, as with a stale input. ``None`` (the default): for ever.
     valid_for: float | None = None
+    #: For an input of a real-time cycle: it reads only writers that help it, every read in a
+    #: counted number of steps. A writer that gives no help (an elastic one) is then refused
+    #: when the cycle starts. False (the default): such a writer is read in a bounded number
+    #: of tries, and a read overtaken at every try is busy (``busy``).
+    wait_free: bool = _DEFAULTS.wait_free
 
     def _to_c(self):
         for name, limit in (
@@ -122,7 +127,8 @@ class Options:
             reliable=bool(self.reliable), transient_local=bool(self.transient_local),
             local=bool(self.local), history=self.history,
             wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed),
-            integrity=bool(self.integrity), valid_for_ns=self._valid_for_ns())
+            integrity=bool(self.integrity), valid_for_ns=self._valid_for_ns(),
+            wait_free=bool(self.wait_free))
 
     def _valid_for_ns(self):
         if self.valid_for is None:
@@ -457,6 +463,13 @@ class In(_Handle):
         of the next message of the same writer."""
         return _lib.lib.crom_in_lost(self._get())
 
+    @property
+    def busy(self):
+        """How many of its reads in a real-time cycle found nothing because a writer that gives
+        it no help (an elastic one) overtook every try (D-177): the input kept what it held,
+        and the cycle judged freshness as for a sample that did not come."""
+        return _lib.lib.crom_in_busy(self._get())
+
     def remap(self, topic):
         """Point this input at another topic of the same type, while running."""
         self._remap(topic, _REMAP_AT_ONCE)
@@ -564,6 +577,13 @@ class GenericIn(_Handle):
         before a drain read them (D-171). A drain says them too, in the ``lost`` of the info
         of the next message of the same writer."""
         return _lib.lib.crom_in_lost(self._get())
+
+    @property
+    def busy(self):
+        """How many of its reads in a real-time cycle found nothing because a writer that gives
+        it no help (an elastic one) overtook every try (D-177): the input kept what it held,
+        and the cycle judged freshness as for a sample that did not come."""
+        return _lib.lib.crom_in_busy(self._get())
 
 
 class GenericOut(_Handle):
@@ -2474,10 +2494,19 @@ class Component(_Handle):
         a :class:`crom.manage.Manager`. Made before the component runs (a thread of its own)."""
         return _system_manager(self._get(), timeout)
 
-    def tf_broadcaster(self):
-        """Return what tells where frames are: a :class:`TfBroadcaster`."""
+    def tf_broadcaster(self, options=None):
+        """Return what tells where frames are: a :class:`TfBroadcaster`.
+
+        Its outputs take ``options`` (an :class:`Options`): capacity, fixed, readers, local,
+        integrity, valid_for; depth and durability are those of TF. Fixed, a real-time reader
+        of /tf reads it wait-free (D-177).
+        """
+        if options is not None and not isinstance(options, Options):
+            raise Error(Status.ARGUMENT, 'options must be a crom.Options')
+        c_options = (options or Options())._to_c()
         pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_tf_broadcaster_create(self._get(), ctypes.byref(pointer)))
+        _lib.check(_lib.lib.crom_tf_broadcaster_create_with(
+            self._get(), ctypes.byref(c_options), ctypes.byref(pointer)))
         return TfBroadcaster(pointer)
 
     def param_given(self, name):
@@ -2608,7 +2637,7 @@ class Component(_Handle):
     def run(self, step=None, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
             on=(), raises=(), at_most=None, deadline=None, max_cycles=None, handle_signals=True,
             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
-            lifecycle_services=None):
+            lifecycle_services=None, on_new_data_of=(), on_topics=(), hz_from=None):
         """Run this component until it ends; return a RunReport.
 
         A component written as a class (D-157, D-174) runs the schedule it declared with
@@ -2630,8 +2659,11 @@ class Component(_Handle):
         ``'deactivate'``, ``'fault'`` or ``'stop'``, or a tuple with how often. It ends when
         the step calls ``cycle.stop()``, on SIGINT or SIGTERM (``handle_signals=False`` leaves
         them alone), after ``max_cycles``, when the component is shut down, or when the step
-        raises: the exception leaves ``run``. Waking on data, requests and triggers is of a
-        schedule (:meth:`schedule`, :meth:`activity`).
+        raises: the exception leaves ``run``. With what else wakes it (``on_new_data``,
+        ``on_request``, ``on``), the step runs as an activity of one step with the component's
+        name, as in every language (D-161); a rate asked of the configuration (``hz_from``) and
+        waking on what it does not own (``on_new_data_of``, ``on_topics``) are of an activity
+        or a schedule.
 
         Every component has the life cycle of a ROS 2 managed node, and its step only runs
         while it is active. It starts in the state :meth:`start_in` said (``'active'`` by
@@ -2644,7 +2676,8 @@ class Component(_Handle):
             hz=hz, period=period, inputs=inputs, outputs=outputs, on_new_data=on_new_data,
             on_request=on_request, on=on, raises=raises, at_most=at_most, deadline=deadline,
             max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck,
-            on_daemon_lost=on_daemon_lost, lifecycle_services=lifecycle_services)
+            on_daemon_lost=on_daemon_lost, lifecycle_services=lifecycle_services,
+            on_new_data_of=on_new_data_of, on_topics=on_topics, hz_from=hz_from)
         if step is None:
             if handle_signals is not True:
                 raise Error(Status.ARGUMENT, 'a run of a component takes the signals, as crom.run does: '
@@ -2652,9 +2685,23 @@ class Component(_Handle):
             if any(value not in (None, ()) for value in schedule.values()):
                 self.schedule(**schedule)
             return self._run_declared()
-        if outputs or on_new_data or on_request or on or raises or at_most is not None:
-            raise Error(Status.ARGUMENT, 'a step given to run() runs by its clock: outputs, on_new_data, '
-                        'on_request, on, raises and at_most are of a schedule (schedule(), activity())')
+        if any(schedule[k] not in (None, ()) for k in ('on_new_data_of', 'on_topics', 'hz_from')):
+            raise Error(Status.ARGUMENT, 'a step given to run() runs by its schedule and its own inputs: a rate '
+                        'asked of the configuration (hz_from) and waking on what it does not own are of an '
+                        'activity (activity(), schedule())')
+        if any(schedule[k] not in (None, ()) for k in ('outputs', 'on_new_data', 'on_request', 'on', 'raises',
+                                                       'at_most')):
+            # Woken by something besides its clock, or with a rate it asks: an activity of one step,
+            # with the component's name, run here (D-161, D-167), as in every language.
+            if handle_signals is not True:
+                raise Error(Status.ARGUMENT, 'a step that wakes on data, requests or triggers runs as an activity, '
+                            'which takes the signals as crom.run does')
+            given = {k: v for k, v in schedule.items() if v not in (None, ())}
+            given['lifecycle_services'] = _BY_START if lifecycle_services is None else lifecycle_services
+            made = _activity(self, None, step, **given)
+            self.__dict__.setdefault('_activities', []).append(made)
+            self.__dict__['_declared'] = made
+            return self._run_declared()
         on_transition = getattr(self, 'on_transition', None)
         start = self.__dict__.get('_start', 'active')
         return _run(
@@ -2665,7 +2712,7 @@ class Component(_Handle):
     def schedule(self, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
                  on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None, max_cycles=None,
                  on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
-                 lifecycle_services=None):
+                 lifecycle_services=None, on_new_data_of=(), on_topics=(), hz_from=None):
         """How a component written as a class runs, when it runs in one way (D-174): its
         ``step(self, cycle)`` and when, said in its ``__init__`` after its ports::
 
@@ -2691,7 +2738,8 @@ class Component(_Handle):
             on_new_data=listed(on_new_data), on_request=listed(on_request), on=listed(on), raises=listed(raises),
             at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline, max_cycles=max_cycles,
             on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck, on_daemon_lost=on_daemon_lost,
-            lifecycle_services=_BY_START if lifecycle_services is None else lifecycle_services)
+            lifecycle_services=_BY_START if lifecycle_services is None else lifecycle_services,
+            on_new_data_of=listed(on_new_data_of), on_topics=listed(on_topics), hz_from=hz_from)
         self.__dict__.setdefault('_activities', []).append(made)
         self.__dict__['_declared'] = made
         return made
@@ -2717,7 +2765,7 @@ class Component(_Handle):
     def activity(self, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
                  on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
                  max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
-                 on_daemon_lost=None):
+                 on_daemon_lost=None, on_new_data_of=(), on_topics=(), hz_from=None):
         """An activity of this component (D-161): a step, ``step(cycle)``, and when it runs.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
@@ -2736,7 +2784,8 @@ class Component(_Handle):
                          on_new_data=on_new_data, on_request=on_request, on=on, raises=raises,
                          at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline,
                          max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
-                         on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
+                         on_stuck=on_stuck, on_daemon_lost=on_daemon_lost, on_new_data_of=on_new_data_of,
+                         on_topics=on_topics, hz_from=hz_from)
         self.__dict__.setdefault('_activities', []).append(made)
         return made
 
@@ -3439,7 +3488,7 @@ class Sequence:
 
     def add(self, component, step=None, inputs=(), *, cycle=None, hz=None, period=None,
             deadline=None, start=None, on_transition=None, raises=(), on=(), at_most=None,
-            on_new_data=False):
+            on_new_data=False, on_request=False):
         """Add a component at the end of the sequence, with its step and its ports.
 
         Without ``step``, a component written as a class (D-157) runs its ``step(cycle)``
@@ -3469,8 +3518,9 @@ class Sequence:
         wait are one. See :class:`Trigger`.
 
         ``on`` may also name a trigger by data (:meth:`trigger_on`), and ``on_new_data``
-        makes it run as soon as one of its own ``inputs`` has new data: in both, also between
-        the cycles of the sequence, which wakes up for it (D-156). For data, ``at_most`` is
+        makes it run as soon as one of its own ``inputs`` has new data, and ``on_request`` as
+        soon as a server among them is asked: in all, also between the cycles of the sequence,
+        which wakes up for it (D-156, D-161). For data, ``at_most`` is
         the most runs for data, besides those of its own rate; without it, as many as the
         sequence has cycles.
 
@@ -3520,7 +3570,7 @@ class Sequence:
                     'main ones that take start and on_transition')
         self._stages.append(
             (component, step, ports, count, (cycle, own, deadline, start, on_transition),
-             (raises, on, at_most, bool(on_new_data))))
+             (raises, on, at_most, bool(on_new_data), bool(on_request))))
         return self
 
     def __len__(self):
@@ -3538,7 +3588,7 @@ class Sequence:
                 trigger._make(pointer)
             for component, step, ports, count, setup, triggered in self._stages:
                 cycle, own, deadline, start, on_transition = setup
-                raises, on, at_most, on_new_data = triggered
+                raises, on, at_most, on_new_data, on_request = triggered
                 stage = _lib.CStage()
                 stage.raises, stage.raises_count = _trigger_list(raises)
                 stage.on, stage.on_count = _trigger_list(on)
@@ -3560,7 +3610,8 @@ class Sequence:
                 stage.step = runner.step(step)
                 stage.transition = runner.transition(on_transition)
                 runner.keep_alive(stage, ports)
-                _lib.check(_lib.lib.crom_chain_add(pointer, ctypes.byref(stage)))
+                add = _lib.lib.crom_chain_add_on_request if on_request else _lib.lib.crom_chain_add
+                _lib.check(add(pointer, ctypes.byref(stage)))
         except BaseException:
             _lib.lib.crom_chain_destroy(pointer)
             raise
@@ -3839,12 +3890,18 @@ class DataTrigger(Trigger):
 def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
               on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
               max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
-              on_daemon_lost=None, lifecycle_services=None):
+              on_daemon_lost=None, lifecycle_services=None, on_new_data_of=(), on_topics=(), hz_from=None):
     # No name: the schedule of the component, its one cycle (D-174).
     if name is not None:
         _lib.text(name, 'the name of the activity')
     on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
-    woken = bool(on_new_data or on_request or on)
+    on_new_data_of, on_topics = tuple(on_new_data_of), tuple(on_topics)
+    for given in on_new_data_of:
+        if not isinstance(given, (In, GenericIn)):
+            raise Error(Status.ARGUMENT, 'on_new_data_of takes inputs (crom.In)')
+    if hz_from is not None and not callable(hz_from):
+        raise Error(Status.ARGUMENT, 'hz_from is a function that gives the rate in hertz')
+    woken = bool(on_new_data or on_request or on or on_new_data_of or on_topics)
     # No clock: no period either, the core looks between wake-ups at a pace of its own.
     clockless = hz is None and period is None and woken
     ports, count = _ports(step, (*inputs, *outputs, *on_new_data, *on_request))
@@ -3870,7 +3927,8 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
     for trigger in (*on, *raises):
         if not getattr(trigger, '_shared', False):
             raise Error(Status.ARGUMENT, 'an activity takes triggers of its component (Component.trigger)')
-    return Activity(component, name, step, schedule, ports, count, on, raises)
+    wakes = (on_new_data_of, [_lib.text(t, 'a topic') for t in on_topics], hz_from)
+    return Activity(component, name, step, schedule, ports, count, on, raises, wakes)
 
 
 def activity(name, step, **schedule):
@@ -3923,7 +3981,7 @@ class Activity:
     Made with :meth:`Component.activity`, which keeps it in its component, or with
     :func:`crom.activity` for the component of the process; run with :func:`crom.run`."""
 
-    def __init__(self, component, name, step, schedule, ports, count, on=(), raises=()):
+    def __init__(self, component, name, step, schedule, ports, count, on=(), raises=(), wakes=((), (), None)):
         # No name: the schedule of its component, its one cycle (D-174).
         declared = name is None
         if declared:
@@ -3944,21 +4002,42 @@ class Activity:
                 return Status.INTERNAL
 
         self._call = _lib.STEP_FN(call)
+        data_of, topics, hz_from = wakes
+
+        def rate(_user):
+            # Asked each time its component becomes active: what it raises leaves the run.
+            try:
+                return float(hz_from())
+            except BaseException as error:  # noqa: B902 - raised when the run is over
+                if activity._runner is not None:
+                    activity._runner._keep(error)
+                return math.nan
+
+        self._rate = _lib.RATE_FN(rate) if hz_from is not None else _lib.RATE_FN()
         stage = _lib.CStage()
         stage.ports, stage.port_count = ports, count
         stage.step = self._call
+        stage.rate = self._rate
         stage.raises, stage.raises_count = _trigger_list(raises)
         stage.on, stage.on_count = _trigger_list(on)
-        self._alive = (ports, schedule, stage, on, raises)
+        inputs = (ctypes.c_void_p * max(len(data_of), 1))(*[i._get() for i in data_of])
+        names = (ctypes.c_char_p * max(len(topics), 1))(*topics)
+        self._alive = (ports, schedule, stage, on, raises, data_of, inputs, names)
         made = ctypes.c_void_p()
+        # Made first, told what else wakes it, then given its step (D-162).
         if declared:
             _lib.check(_lib.lib.crom_component_schedule(
-                component._get(), ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
+                component._get(), ctypes.byref(schedule), None, ctypes.byref(made)))
         else:
             _lib.check(_lib.lib.crom_activity_create(
                 None if component is None else component._get(), _lib.text(name, 'the name of the activity'),
-                ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
+                ctypes.byref(schedule), None, ctypes.byref(made)))
         self._made = made
+        if data_of:
+            _lib.check(_lib.lib.crom_activity_on_new_data_of(made, inputs, len(data_of)))
+        if topics:
+            _lib.check(_lib.lib.crom_activity_on_topics(made, names, len(topics)))
+        _lib.check(_lib.lib.crom_activity_set_step(made, ctypes.byref(stage)))
 
     @property
     def name(self):

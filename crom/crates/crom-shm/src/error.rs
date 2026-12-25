@@ -62,6 +62,9 @@ pub enum Error {
     NoFreeBuffer,
     /// The sequence counter reached its maximum.
     SeqExhausted,
+    /// A bounded read was overtaken by a publication at every try (D-177): nothing was read,
+    /// and the sample it missed is still there for the next read.
+    Busy,
     /// Operating system error.
     Io(io::Error),
 }
@@ -91,6 +94,7 @@ impl fmt::Display for Error {
             ),
             Self::NoFreeBuffer => write!(f, "no free buffer in the slot"),
             Self::SeqExhausted => write!(f, "sequence counter exhausted"),
+            Self::Busy => write!(f, "the read was overtaken by its writer at every try"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
         }
     }

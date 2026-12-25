@@ -255,17 +255,27 @@ package body Crom.Activities is
       Handler  : not null access Step_Handler'Class;
       Raises   : Trigger_List := No_Triggers;
       On       : Trigger_List := No_Triggers;
-      Declared : Boolean := False)
+      Declared : Boolean := False;
+      Hz_From  : access Rate_Source'Class := null;
+      Data_Of  : access constant Input_Set := null;
+      Topics   : Topic_List := No_Topics)
    is
+      use Ada.Strings.Unbounded;
+      type Text_Array is array (Positive range <>) of Interfaces.C.Strings.chars_ptr with Convention => C;
       Settings : aliased constant Crom.C.Schedule := To_C (S);
       Stage    : aliased Crom.C.Stage;
       Handle   : aliased System.Address := System.Null_Address;
       Raised   : aliased constant Handle_List := Handles_Of (Raises);
       Waking   : aliased constant Handle_List := Handles_Of (On);
+      Of_Count : constant Natural := (if Data_Of = null then 0 else Data_Of.Count);
+      Inputs   : Handle_List (1 .. Natural'Max (Of_Count, 1)) := (others => System.Null_Address);
+      Given    : Text_Array (1 .. Topics'Length) := (others => Interfaces.C.Strings.Null_Ptr);
+      Status   : Integer := 0;
    begin
       Finalize (A);
       A.Code.Step := Handler.all'Unchecked_Access;
       A.Code.Transition := null;
+      A.Code.Rate := (if Hz_From = null then null else Hz_From.all'Unchecked_Access);
       A.Code.Failed := False;
       A.Code.Kept := Handle_C /= System.Null_Address;
       Stage := Stage_Of (A.Code'Access, Ports);
@@ -277,16 +287,33 @@ package body Crom.Activities is
          Stage.On := Waking'Address;
          Stage.On_Count := Interfaces.C.size_t (Waking'Length);
       end if;
+      --  Made first, told what else wakes it, then given its step (D-162).
       if Declared then
-         Check (Integer (Crom.C.Component_Schedule (Handle_C, Settings'Access, Stage'Access, Handle'Access)));
+         Check (Integer (Crom.C.Component_Schedule (Handle_C, Settings'Access, null, Handle'Access)));
       else
          Check
            (Integer
               (Crom.C.Activity_Create
-                 (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
-                  Handle'Access)));
+                 (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, null, Handle'Access)));
       end if;
       A.Handle := Handle;
+      for Index in 1 .. Of_Count loop
+         Inputs (Index) := Data_Of.Items (Index).Handle;
+      end loop;
+      if Of_Count > 0 then
+         Check (Integer (Crom.C.Activity_On_New_Data_Of (Handle, Inputs'Address, Interfaces.C.size_t (Of_Count))));
+      end if;
+      if Topics'Length > 0 then
+         for Index in Topics'Range loop
+            Given (Index - Topics'First + 1) := Interfaces.C.Strings.New_String (To_String (Topics (Index)));
+         end loop;
+         Status := Integer (Crom.C.Activity_On_Topics (Handle, Given'Address, Interfaces.C.size_t (Given'Length)));
+         for Text of Given loop
+            Interfaces.C.Strings.Free (Text);
+         end loop;
+         Check (Status);
+      end if;
+      Check (Integer (Crom.C.Activity_Set_Step (Handle, Stage'Access)));
    end Create_Of;
 
    procedure Create
@@ -297,9 +324,12 @@ package body Crom.Activities is
       Ports   : Port_Set;
       Handler : not null access Step_Handler'Class;
       Raises  : Trigger_List := No_Triggers;
-      On      : Trigger_List := No_Triggers) is
+      On      : Trigger_List := No_Triggers;
+      Hz_From : access Rate_Source'Class := null;
+      Data_Of : access constant Input_Set := null;
+      Topics  : Topic_List := No_Topics) is
    begin
-      Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler, Raises, On);
+      Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler, Raises, On, False, Hz_From, Data_Of, Topics);
    end Create;
 
    procedure Set_Schedule
@@ -309,9 +339,12 @@ package body Crom.Activities is
       Ports   : Port_Set;
       Handler : not null access Step_Handler'Class;
       Raises  : Trigger_List := No_Triggers;
-      On      : Trigger_List := No_Triggers) is
+      On      : Trigger_List := No_Triggers;
+      Hz_From : access Rate_Source'Class := null;
+      Data_Of : access constant Input_Set := null;
+      Topics  : Topic_List := No_Topics) is
    begin
-      Create_Of (A, Handle_Of (Node), "", S, Ports, Handler, Raises, On, Declared => True);
+      Create_Of (A, Handle_Of (Node), "", S, Ports, Handler, Raises, On, True, Hz_From, Data_Of, Topics);
    end Set_Schedule;
 
    procedure Create (T : in out Trigger; Node : in out Component'Class; Name : String) is
@@ -487,7 +520,8 @@ package body Crom.Activities is
       On            : Trigger_List := No_Triggers;
       At_Most       : Duration := 0.0;
       At_Most_From  : access Rate_Source'Class := null;
-      On_New_Data   : Boolean := False)
+      On_New_Data   : Boolean := False;
+      On_Request    : Boolean := False)
    is
       Name   : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
       Stage  : aliased Crom.C.Stage;
@@ -520,7 +554,11 @@ package body Crom.Activities is
       Stage.On_Count := Heard'Length;
       Stage.At_Most_Every_Ns := To_Ns (At_Most);
       Stage.On_New_Data := Interfaces.C.C_bool (On_New_Data);
-      Check (Integer (Crom.C.Chain_Add (Q.Handle, Stage'Access)));
+      if On_Request then
+         Check (Integer (Crom.C.Chain_Add_On_Request (Q.Handle, Stage'Access)));
+      else
+         Check (Integer (Crom.C.Chain_Add (Q.Handle, Stage'Access)));
+      end if;
       Q.Count := Q.Count + 1;
    end Add;
 

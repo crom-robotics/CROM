@@ -105,6 +105,8 @@ struct Registry {
     cycles: Vec<CycleEntry>,
     // The freshness contracts of the inputs, by component and topic.
     max_ages: BTreeMap<(String, String), Duration>,
+    // The inputs that ask for wait-free reads in real time (D-177), by component and topic.
+    wait_frees: std::collections::BTreeSet<(String, String)>,
     // What each output takes in the store, by component and topic: now, at most, and once
     // a real-time cycle fixes it (D-102).
     memory: BTreeMap<(String, String), Bytes>,
@@ -227,6 +229,13 @@ pub(crate) fn max_age(node: &str, topic: &str, max_age: Option<Duration>) {
     touch(&mut r);
 }
 
+/// The input of `node` on `topic` asks for wait-free reads in real time (D-177).
+pub(crate) fn wait_free(node: &str, topic: &str) {
+    let mut r = registry();
+    r.wait_frees.insert((node.to_string(), topic.to_string()));
+    touch(&mut r);
+}
+
 /// What an output takes in the store (D-102), for the description.
 pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
     let Ok(node) = crom_core::names::node_fqn(&record.namespace, &record.node) else { return };
@@ -250,6 +259,13 @@ pub(crate) fn guarded(name: &str, users: Vec<crate::activity::Described>) {
 /// Whether the guarded state `name` is one of `family` (a name that ends with `*`).
 pub fn in_family(name: &str, family: &str) -> bool {
     family.strip_suffix('*').is_some_and(|start| name.starts_with(start))
+}
+
+/// Whether `name` names a guarded state: letters, digits and `_`, with a last `*` for a
+/// family (D-150). The one rule for the code and for the system file (`sections:`).
+pub fn guarded_name(name: &str) -> Result<(), String> {
+    crom_core::names::validate_token(name.strip_suffix('*').unwrap_or(name))
+        .map_err(|_| format!("'{name}' is not a name for a guarded state (letters, digits, _; a last * for a family)"))
 }
 
 /// The most a guarded state is held, declared.
@@ -434,6 +450,7 @@ struct Port {
     local: bool,
     fixed: bool,
     integrity: bool,
+    wait_free: bool,
 }
 
 fn text(r: &Registry) -> String {
@@ -455,6 +472,7 @@ fn text(r: &Registry) -> String {
     fqns.dedup();
     for fqn in fqns {
         let _ = writeln!(out, "{fqn}:\n  crom:");
+        let declared_from = out.len();
         // Its cycles, the main one and those with a name, each as its contract with the
         // guarded states it may hold.
         let cycles: Vec<(usize, &CycleEntry)> =
@@ -503,6 +521,7 @@ fn text(r: &Registry) -> String {
                     local: rec.local,
                     fixed: rec.fixed,
                     integrity: rec.integrity,
+                    wait_free: kind == "inputs" && r.wait_frees.contains(&key),
                 },
             );
         }
@@ -528,6 +547,9 @@ fn text(r: &Registry) -> String {
                 }
                 if p.integrity {
                     out.push_str("        integrity: true\n");
+                }
+                if p.wait_free {
+                    out.push_str("        wait_free: true\n");
                 }
                 // What it takes in the store (D-102): now, at most, once fixed for real time.
                 if let (true, Some((now, most, realtime))) =
@@ -577,6 +599,12 @@ fn text(r: &Registry) -> String {
                     out.push_str("        required: true\n");
                 }
             }
+        }
+        // A component that declares nothing (only its life cycle) is said as such: a block
+        // with nothing below it is not what `crom check` reads (D-173, found by the matrix).
+        if out.len() == declared_from {
+            out.truncate(declared_from - "\n".len());
+            out.push_str(" {}\n");
         }
         if !params.is_empty() {
             out.push_str("  ros__parameters:\n");

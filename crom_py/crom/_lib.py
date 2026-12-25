@@ -92,6 +92,7 @@ class COptions(Sized):
         ('fixed', ctypes.c_bool),
         ('integrity', ctypes.c_bool),
         ('valid_for_ns', ctypes.c_uint64),
+        ('wait_free', ctypes.c_bool),
     ]
 
 
@@ -437,6 +438,7 @@ def _declare(lib):
         'crom_in_refused': (c.c_uint64, [void_p]),
         'crom_in_invalid_times': (c.c_uint64, [void_p]),
         'crom_in_lost': (c.c_uint64, [void_p]),
+        'crom_in_busy': (c.c_uint64, [void_p]),
         'crom_server_lost': (c.c_uint64, [void_p]),
         'crom_client_lost': (c.c_uint64, [void_p]),
         'crom_in_max_age': (c.c_int64, [void_p]),
@@ -561,6 +563,7 @@ def _declare(lib):
         'crom_tf_set': (c.c_int, [
             void_p, char_p, char_p, c.c_int64, c.POINTER(CTransform), c.c_bool, c.POINTER(c.c_bool)]),
         'crom_tf_broadcaster_create': (c.c_int, [void_p, out_ptr]),
+        'crom_tf_broadcaster_create_with': (c.c_int, [void_p, c.POINTER(COptions), out_ptr]),
         'crom_tf_broadcaster_destroy': (None, [void_p]),
         'crom_tf_send': (c.c_int, [void_p, char_p, char_p, c.c_int64, c.POINTER(CTransform)]),
         'crom_tf_send_static': (c.c_int, [void_p, char_p, char_p, c.POINTER(CTransform)]),
@@ -613,6 +616,10 @@ def _declare(lib):
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_activity_destroy': (None, [void_p]),
+        'crom_activity_set_step': (c.c_int, [void_p, c.POINTER(CStage)]),
+        'crom_activity_on_new_data_of': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
+        'crom_activity_on_topics': (c.c_int, [void_p, c.POINTER(char_p), c.c_size_t]),
+        'crom_chain_add_on_request': (c.c_int, [void_p, c.POINTER(CStage)]),
         'crom_component_schedule': (c.c_int, [void_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_run': (c.c_int, [
             void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,

@@ -65,12 +65,27 @@ package Crom.Activities is
 
    No_Triggers : constant Trigger_List (1 .. 0) := (others => null);
 
+   --  A rate that is part of the configuration, in cycles per second (D-147).
+   type Rate_Source is abstract tagged limited null record;
+
+   function Hertz (R : in out Rate_Source) return Long_Float is abstract;
+
+   --  The topics of a trigger by data (D-156); a relative name as the component of the first
+   --  component that listens resolves it.
+   type Topic_List is array (Positive range <>) of Ada.Strings.Unbounded.Unbounded_String;
+
+   No_Topics : constant Topic_List (1 .. 0) := (others => Ada.Strings.Unbounded.Null_Unbounded_String);
+
    --  An activity of Node called Name (letters, digits and '_'; `/component:name` in
    --  `crom ps`) with its schedule, its ports and its step; Node keeps it, and Run (Node, ...)
    --  runs it. The schedule's Handle_Signals is not used: Run takes the signals. With
    --  S.On_New_Data it also runs as soon as one of its input Ports has new data, with
    --  S.On_Request as soon as a server among them is asked; Raises: the triggers of Node
-   --  its step may raise; On: those that make it run (D-161). A has to outlive the run.
+   --  its step may raise; On: those that make it run (D-161). Hz_From: its rate, asked each
+   --  time Node becomes active, never more often than S (D-147); it must outlive the run.
+   --  Data_Of: inputs it does not own whose new data wakes it, followed when they move;
+   --  Topics: topics by name whose new data wakes it, without reading them (D-162). A has to
+   --  outlive the run.
    procedure Create
      (A       : in out Activity;
       Node    : in out Component'Class;
@@ -79,7 +94,10 @@ package Crom.Activities is
       Ports   : Port_Set;
       Handler : not null access Step_Handler'Class;
       Raises  : Trigger_List := No_Triggers;
-      On      : Trigger_List := No_Triggers);
+      On      : Trigger_List := No_Triggers;
+      Hz_From : access Rate_Source'Class := null;
+      Data_Of : access constant Input_Set := null;
+      Topics  : Topic_List := No_Topics);
 
    --  How Node runs when it runs in one way (D-174): the one cycle of Node (`/node` in `crom ps`,
    --  `crom check` and the trace), which drives its life cycle itself, with every option of S
@@ -87,7 +105,7 @@ package Crom.Activities is
    --  it in this task; Run with several components runs each with its schedule in a task of
    --  its own. A component that also has activities is refused by the run: its step is then
    --  one more activity. S.Lifecycle_Services says whether Node offers the services of a ROS 2
-   --  managed node. A has to outlive the run.
+   --  managed node. Hz_From, Data_Of and Topics as in Create. A has to outlive the run.
    procedure Set_Schedule
      (A       : in out Activity;
       Node    : in out Component'Class;
@@ -95,7 +113,10 @@ package Crom.Activities is
       Ports   : Port_Set;
       Handler : not null access Step_Handler'Class;
       Raises  : Trigger_List := No_Triggers;
-      On      : Trigger_List := No_Triggers);
+      On      : Trigger_List := No_Triggers;
+      Hz_From : access Rate_Source'Class := null;
+      Data_Of : access constant Input_Set := null;
+      Topics  : Topic_List := No_Topics);
 
    --  A trigger of Node called Name (D-161), for its activities: one that names it in Raises
    --  raises it in its step, and those that name it in On wake at once, whatever task they
@@ -119,21 +140,12 @@ package Crom.Activities is
    --  A sequence called Name with the rate, deadline and real time of S.
    procedure Create (Q : in out Sequence; Name : String; S : Schedule);
 
-   --  A rate that is part of the configuration, in cycles per second (D-147).
-   type Rate_Source is abstract tagged limited null record;
-
-   function Hertz (R : in out Rate_Source) return Long_Float is abstract;
-
    --  A trigger of Q called Name, made before the components that name it are added.
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String);
 
    --  Raises it, never waiting (`raise` is a word of Ada): only in the step of a component
    --  or an activity made with it in Raises, Argument_Error anywhere else.
    procedure Raise_It (T : Trigger);
-
-   --  The topics of a trigger by data (D-156); a relative name as the component of the first
-   --  component that listens resolves it.
-   type Topic_List is array (Positive range <>) of Ada.Strings.Unbounded.Unbounded_String;
 
    --  A trigger of Q called Name that the core raises when new data comes on Topics (at most
    --  64), made before the components that name it are added (D-156). A component added with
@@ -172,8 +184,8 @@ package Crom.Activities is
    --  rate, its next cycle by the clock a whole period later. At_Most: with On, the least
    --  time between two of its cycles (zero: none), a trigger that comes sooner waits for the
    --  first cycle that is not; At_Most_From: the most often, in hertz, asked as Hz_From is.
-   --  On_New_Data: it also runs as soon as one of its own Ports has new data (D-156).
-   --  At most 32 components.
+   --  On_New_Data: it also runs as soon as one of its own Ports has new data (D-156);
+   --  On_Request: as soon as a server among them is asked (D-161). At most 32 components.
    procedure Add
      (Q             : in out Sequence;
       Node          : in out Component'Class;
@@ -188,7 +200,8 @@ package Crom.Activities is
       On            : Trigger_List := No_Triggers;
       At_Most       : Duration := 0.0;
       At_Most_From  : access Rate_Source'Class := null;
-      On_New_Data   : Boolean := False);
+      On_New_Data   : Boolean := False;
+      On_Request    : Boolean := False);
 
    --  How many components it has.
    function Length (Q : Sequence) return Natural;

@@ -488,6 +488,25 @@ pub unsafe extern "C" fn crom_chain_create(
 /// Adds a component at the end of a chain.
 #[no_mangle]
 pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *const crom_stage_t) -> crom_status_t {
+    // SAFETY: the header's contract, passed on.
+    unsafe { chain_add(chained, stage, false) }
+}
+
+/// Adds a component at the end of a chain, as crom_chain_add, whose step also runs as soon as
+/// a server among its ports is asked (1.14, D-161, D-173).
+#[no_mangle]
+pub unsafe extern "C" fn crom_chain_add_on_request(
+    chained: *mut crom_chain_t,
+    stage: *const crom_stage_t,
+) -> crom_status_t {
+    // SAFETY: the header's contract, passed on.
+    unsafe { chain_add(chained, stage, true) }
+}
+
+// Adds the stage `stage` to `chained`, also on the requests to its servers if `on_request`.
+//
+// SAFETY: the header's contract of crom_chain_add.
+unsafe fn chain_add(chained: *mut crom_chain_t, stage: *const crom_stage_t, on_request: bool) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a readable stage.
         let (chained, stage) = unsafe { (handle(chained, "chain")?, stage_of(stage, true)) };
@@ -529,6 +548,9 @@ pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *cons
         }
         if given.on_new_data {
             cycle.on_new_data();
+        }
+        if on_request {
+            cycle.on_request();
         }
         if let Some(gap) = duration_of(given.at_most_every_ns, "stage: at most every")? {
             cycle.at_most_every(gap);
@@ -890,6 +912,54 @@ pub unsafe extern "C" fn crom_activity_set_step(
         let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
         give_step(inner, stage, triggers, &activity.label, activity.tfs.clone(), Stepper::Code)
+    })
+}
+
+/// An activity made with a null stage also runs as soon as one of `inputs`, which it does
+/// not own, has new data (1.14, D-162, D-173): `count` of them, at most 64, each once. They
+/// go on being read where the program keeps them. Before its step.
+#[no_mangle]
+pub unsafe extern "C" fn crom_activity_on_new_data_of(
+    activity: *mut crom_activity_t,
+    inputs: *const *const crom_in_t,
+    count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library (`count` of them in
+        // `inputs`, alive while the activity is).
+        let (activity, inputs) = unsafe {
+            let inputs: Vec<&crom_in_t> = handles(inputs.cast(), count)?.iter().map(|p| &**p).collect();
+            (shared(activity, "activity")?, inputs)
+        };
+        let ports: Vec<&dyn crom::InputPort> = inputs.iter().map(|i| &i.inner as &dyn crom::InputPort).collect();
+        let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
+        inner.on_new_data_of(&ports)?;
+        Ok(())
+    })
+}
+
+/// An activity made with a null stage also runs as soon as one of `topics` (`count` names, at
+/// most 64, each once) has new data, without reading them (1.14, D-161, D-173). Before its
+/// step.
+#[no_mangle]
+pub unsafe extern "C" fn crom_activity_on_topics(
+    activity: *mut crom_activity_t,
+    topics: *const *const c_char,
+    count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and `count`
+        // NUL-terminated texts in `topics`.
+        let (activity, topics) = unsafe {
+            let topics: Result<Vec<&str>, Fail> =
+                crate::array(topics, count, "topics")?.iter().map(|t| text(*t, "a topic")).collect();
+            (shared(activity, "activity")?, topics?)
+        };
+        let mut kept = activity.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = kept.as_mut().ok_or_else(|| argument("the activity already ran"))?;
+        inner.on_topics(&topics)?;
+        Ok(())
     })
 }
 
@@ -1358,6 +1428,22 @@ pub unsafe extern "C" fn crom_component_guarded(
             unsafe { (shared(component, "component")?, text(name, "name")?, out(created, "guarded")?) };
         let inner = component.locked().guarded(name, ())?;
         created.put(Box::into_raw(Box::new(crom_guarded_t { inner })));
+        Ok(())
+    })
+}
+
+/// This component uses `guarded` too (1.14, D-167): one made by another component or by
+/// nobody. A run shares it among the activities and the chains with a step of every
+/// component of the run that uses it. Said again, nothing changes.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_uses_guarded(
+    component: *mut crom_component_t,
+    guarded: *const crom_guarded_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library.
+        let (component, guarded) = unsafe { (shared(component, "component")?, shared(guarded, "guarded")?) };
+        component.locked().uses(&guarded.inner);
         Ok(())
     })
 }

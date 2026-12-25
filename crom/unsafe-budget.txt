@@ -39,6 +39,9 @@
 # raised 2026-12-25: tf parity, a view of TF per cycle, D-166 port state in every binding: crom_tf_velocity, crom_tf_view_of, crom_in_refused, crom_in_invalid_times, crom_in_max_age (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-25: D-174: crom_component_schedule, one unsafe fn and one block, the component's declared schedule in C (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-25: D-171 rule 2: crom_in_lost, crom_server_lost, crom_client_lost (crom-sys 634 -> 640 with D-174; fmrico OK 2026-12-25, 1.0 plan)
+# raised 2026-12-25: D-173 (unsafe raises granted for D-173 by fmrico 2026-12-25): crom_activity_on_new_data_of, crom_activity_on_topics, crom_chain_add_on_request, what the matrix found missing, one unsafe fn and one block each, and the stage of crom_chain_add read by one helper (crom-sys 640 -> 648)
+# raised 2026-12-25: D-167 shared guarded: crom_component_uses_guarded, one unsafe fn and one block (fmrico OK 2026-12-25, 1.0 plan)
+# raised 2026-12-25: D-177: crom_in_busy, crom_tf_broadcaster_create_with, crom_tf_broadcaster_create forwarding (crom-sys 650 -> 654 with the others; fmrico OK 2026-12-25, 1.0 plan)
 crom 0
 crom-cli 0
 crom-core 0
@@ -47,5 +50,5 @@ crom-formats 0
 crom-idl 0
 crom-shm 69
 crom-stress 0
-crom-sys 640
+crom-sys 654
 crom-zenoh 54

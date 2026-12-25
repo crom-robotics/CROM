@@ -159,20 +159,89 @@ struct Source {
     superseded: bool,
     // When the discoverer connected it.
     joined: Instant,
+    // In a drain: the next message of its history to hand out (its bytes held by the
+    // history), and where its writer was when the drain began.
+    head: Option<Event>,
+    end: u64,
 }
 
-// One message of a drain: where it comes from, when it was published and where its bytes are.
+// One message of a drain: when it was published, and whether its bytes are held by the
+// history or are the latest value.
 #[derive(Debug, Clone, Copy)]
 struct Event {
     // Monotonic time of its publication: what writers are merged by (D-166).
     written: u64,
     stamp: i64,
-    source: usize,
     seq: u64,
     // Messages of its writer lost just before it (D-171).
     lost: u64,
-    // In the arena of the drain; `None` for the latest value of a writer without history.
-    range: Option<(usize, usize)>,
+    from_history: bool,
+}
+
+// Refusals counted in a drain, said once it ends: how many, and why the last one.
+type Refusals = Option<(u64, Refusal)>;
+
+impl Source {
+    // Moves the head of its history to the next message a drain hands out, past what was
+    // handed out or refused, up to where its writer was when the drain began. Nothing is
+    // copied: the history holds its bytes. Returns how many were lost meanwhile.
+    fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
+        self.head = None;
+        let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, .. } = self else {
+            return 0;
+        };
+        let mut lost_here = 0;
+        while let Some(past) = history.next_before(*end) {
+            lost_here += past.lost;
+            if past.seq <= *taken || past.seq == *declined {
+                // Said with the next message of its writer that comes out.
+                *lost += past.lost;
+                continue;
+            }
+            // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
+            let why = if reader.header_intact(past.seq, past.written.mono, past.written.meta) {
+                match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
+                    None | Some(Verdict::Good) => None,
+                    Some(Verdict::Unchecked) => Some(Refusal::Unchecked),
+                    Some(Verdict::Wrong) => Some(Refusal::Wrong),
+                }
+            } else {
+                Some(Refusal::Header)
+            };
+            if let Some(why) = why {
+                *lost += past.lost;
+                if past.seq > *refused {
+                    *refused = past.seq;
+                    reader.note_rejected();
+                    *refusals = Some((refusals.map_or(0, |(n, _)| n) + 1, why));
+                }
+                continue;
+            }
+            let (written, stamp, seq, lost) = (past.written.mono, past.stamp, past.seq, past.lost);
+            *head = Some(Event { written, stamp, seq, lost, from_history: true });
+            break;
+        }
+        // Counted where the tools see it (D-171).
+        reader.note_lost(lost_here);
+        lost_here
+    }
+
+    // What a drain hands out next from this writer: the head of its history, or once that
+    // has nothing more, its latest value if no drain handed it out yet (a writer without
+    // history, or one that was there before this reader).
+    fn next_event(&self) -> Option<Event> {
+        self.head.or_else(|| {
+            let current = self.reader.current()?;
+            let seq = current.seq();
+            (seq > self.taken && seq != self.declined).then(|| Event {
+                written: current.write_time(),
+                stamp: current.stamp(),
+                seq,
+                lost: 0,
+                from_history: false,
+            })
+        })
+    }
 }
 
 /// A writer the discoverer connected for an input (D-170): handed over whole.
@@ -205,16 +274,17 @@ struct Delta {
     dropped: Vec<Source>,
 }
 
-// How an input in a real-time cycle takes a writer that gives it no help (D-170, MEM-01).
+// How an input in a real-time cycle takes a writer that gives it no help: read in a bounded
+// number of tries, said once (D-177); refused where the input asks for wait-free reads.
 const NOT_REALTIME: u8 = 0;
-const REALTIME_WARN: u8 = 1;
-const REALTIME_REQUIRED: u8 = 2;
+const REALTIME_BOUNDED: u8 = 1;
+const REALTIME_WAIT_FREE: u8 = 2;
 
 /// The discoverer's side of an input: the writers of its topic, as the directory says.
 #[derive(Debug)]
 struct InputJob {
     giving: std::sync::Mutex<Giving>,
-    // How the input runs: NOT_REALTIME, REALTIME_WARN or REALTIME_REQUIRED.
+    // How the input runs: NOT_REALTIME, REALTIME_BOUNDED or REALTIME_WAIT_FREE.
     realtime: std::sync::atomic::AtomicU8,
 }
 
@@ -336,9 +406,9 @@ impl Giving {
                 // later, as if the writer had left in order. Whoever was reading it keeps it.
                 Ok(reader) if !reader.writer_alive() => {}
                 Ok(reader) => {
-                    // A real-time input reads in a counted number of steps only with help (MEM-01).
+                    // Without help a real-time read is bounded, not wait-free (D-177, MEM-01).
                     if realtime != NOT_REALTIME && !reader.helped() {
-                        let required = realtime == REALTIME_REQUIRED;
+                        let required = realtime == REALTIME_WAIT_FREE;
                         if required || !self.warned.contains(writer) {
                             self.say(&unhelped(&self.topic, writer, required));
                         }
@@ -422,8 +492,15 @@ impl Giving {
 }
 
 // What is said of a writer that gives no help to a real-time input (D-170, MEM-01).
-fn unhelped(topic: &str, writer: &str, required: bool) -> String {
-    let fate = if required { "it is not read" } else { "a read may retry without bound" };
+fn unhelped(topic: &str, writer: &str, wait_free: bool) -> String {
+    let fate = if wait_free {
+        "the input asks for wait-free reads, so it is not read".to_string()
+    } else {
+        format!(
+            "a read tries at most {} times and is busy (counted) if overtaken every time",
+            crate::BOUNDED_READ_ATTEMPTS
+        )
+    };
     format!(
         "the real-time input of {topic} reads writer {writer}, which gives it no help (not fixed, or more \
          readers than it helps): {fate}; declare the output fixed (Options::fixed)"
@@ -469,9 +546,6 @@ struct Sources {
     watch: std::cell::RefCell<Option<crom_shm::lifeline::WatchView>>,
     // Where the daemon's beat is: looked for again without reserving anything.
     watch_path: PathBuf,
-    // What a drain is delivering, and the bytes of what came from histories; reused.
-    events: Vec<Event>,
-    arena: Vec<u8>,
     // Read by a real-time cycle: what the discoverer prepared is taken between cycles, never
     // inside one (D-85, point 7).
     deferred: bool,
@@ -482,6 +556,8 @@ struct Sources {
     // With integrity (D-110): what the topic is in the checks, and what was refused.
     check: Option<u32>,
     refused: crate::integrity::Refused,
+    // Real-time reads overtaken at every try (D-177).
+    busy: u64,
 }
 
 impl Sources {
@@ -536,13 +612,12 @@ impl Sources {
             // Found when connecting, not in a cycle; looked for again off the data path.
             watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
             watch_path: crom_shm::lifeline::WatchView::path(base),
-            events: Vec::new(),
-            arena: Vec::new(),
             deferred: false,
             delay: None,
             withheld: None,
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
+            busy: 0,
         };
         let start = Instant::now();
         loop {
@@ -647,6 +722,8 @@ impl Sources {
                     left: false,
                     superseded,
                     joined: at,
+                    head: None,
+                    end: 0,
                 });
                 *changes += 1;
             }
@@ -663,6 +740,10 @@ impl Sources {
         if taken.is_some() {
             // The writers may have changed: what was known about them is forgotten.
             self.alive.set(None);
+            // Room for one sample of each, made here and not when they all have news at once.
+            if self.fresh.capacity() < self.list.len() {
+                self.fresh.reserve(self.list.len() - self.fresh.len());
+            }
         }
         taken.is_some()
     }
@@ -738,7 +819,9 @@ impl Sources {
             if only_updated && !source.reader.updated() {
                 continue;
             }
-            let (written, seq, intact, verdict) = match source.reader.try_get() {
+            // A real-time input reads in a bounded number of tries (D-177).
+            let read = if self.deferred { source.reader.try_get_bounded() } else { source.reader.try_get() };
+            let (written, seq, intact, verdict) = match read {
                 Ok(Some(sample)) => {
                     let verdict = self
                         .check
@@ -746,6 +829,11 @@ impl Sources {
                     (sample.write_time(), sample.seq(), sample.intact(), verdict)
                 }
                 Ok(None) => continue,
+                // Overtaken at every try: as a sample that did not come, counted (D-177).
+                Err(crom_shm::Error::Busy) => {
+                    self.busy += 1;
+                    continue;
+                }
                 Err(e) => return Err(Error::Shm(e)),
             };
             // A header that does not match its local check cannot say how long it lives (D-166).
@@ -834,126 +922,73 @@ impl Sources {
     ) -> Result<usize, Error> {
         // The latest values are taken too, so that they do not count as news afterwards.
         self.collect(true)?;
-        let (mut events, mut arena) = (std::mem::take(&mut self.events), std::mem::take(&mut self.arena));
-        events.clear();
-        arena.clear();
         let check = self.check;
-        let mut refused: Option<(u64, Refusal)> = None;
-        let mut lost_now = 0u64;
-        for (index, source) in self.list.iter_mut().enumerate() {
-            let Source { history, reader, taken, refused: highest_refused, declined, lost, .. } = source;
-            let declined = *declined;
-            if let Some(history) = history {
-                let (taken_before, before) = (*taken, events.len());
-                let (mut bad, mut highest) = (0u64, *highest_refused);
-                let lost_here = history.read(|past| {
-                    if past.seq <= taken_before || past.seq == declined {
-                        // Said with the next message of its writer that comes out.
-                        *lost += past.lost;
-                        return;
-                    }
-                    // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
-                    let why = if reader.header_intact(past.seq, past.written.mono, past.written.meta) {
-                        match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
-                            None | Some(Verdict::Good) => None,
-                            Some(Verdict::Unchecked) => Some(Refusal::Unchecked),
-                            Some(Verdict::Wrong) => Some(Refusal::Wrong),
-                        }
-                    } else {
-                        Some(Refusal::Header)
-                    };
-                    if let Some(why) = why {
-                        *lost += past.lost;
-                        if past.seq > highest {
-                            highest = past.seq;
-                            bad += 1;
-                            refused = Some((refused.map_or(0, |(n, _)| n) + 1, why));
-                        }
-                        return;
-                    }
-                    let start = arena.len();
-                    arena.extend_from_slice(past.bytes);
-                    events.push(Event {
-                        written: past.written.mono,
-                        stamp: past.stamp,
-                        source: index,
-                        seq: past.seq,
-                        lost: past.lost,
-                        range: Some((start, arena.len())),
-                    });
-                });
-                // Counted where the tools see it, and by the port (D-171).
-                reader.note_lost(lost_here);
-                lost_now += lost_here;
-                // What the history brought counts as taken, so that the latest value is
-                // not delivered once more below.
-                if let Some(last) = events[before..].last() {
-                    *taken = (*taken).max(last.seq);
-                }
-                *highest_refused = highest;
-                for _ in 0..bad {
-                    reader.note_rejected();
-                }
-            }
-        }
-        if let Some((n, why)) = refused {
-            for _ in 0..n {
-                self.refused.note(why);
-            }
-        }
-        self.refused.note_lost(lost_now);
-        // The latest value of the writers that keep no history, and of the ones whose
-        // history brought nothing newer (a writer that was there before this reader): the
-        // one read now, or the one `get` read before, if no drain handed it out yet.
-        for (index, source) in self.list.iter().enumerate() {
-            let Some(current) = source.reader.current() else { continue };
-            if current.seq() > source.taken && current.seq() != source.declined {
-                let (written, stamp, seq) = (current.write_time(), current.stamp(), current.seq());
-                events.push(Event { written, stamp, source: index, seq, lost: 0, range: None });
-            }
+        let (mut refusals, mut lost_now) = (None, 0u64);
+        for source in &mut self.list {
+            source.end = source.history.as_ref().map_or(0, HistoryReader::end);
+            lost_now += source.advance(check, &mut refusals);
         }
         // Each writer in sequence order (its write times never go back), writers merged by
-        // when they wrote: a total order, whatever the stamps say (D-166).
-        events.sort_by_key(|e| (e.written, e.source, e.seq));
+        // when they wrote: a total order, whatever the stamps say (D-166). A merge of the
+        // heads: nothing copied, sorted or reserved, however much came.
         let now = crom_shm::monotonic_now_ns();
         let (mut first_error, mut accepted) = (None, 0);
-        for event in &events {
-            let source = &mut self.list[event.source];
+        loop {
+            let mut next: Option<(usize, Event)> = None;
+            for (index, source) in self.list.iter().enumerate() {
+                if let Some(e) = source.next_event() {
+                    if next.map_or(true, |(i, n)| (e.written, index, e.seq) < (n.written, i, n.seq)) {
+                        next = Some((index, e));
+                    }
+                }
+            }
+            let Some((index, event)) = next else { break };
+            let source = &mut self.list[index];
             source.taken = source.taken.max(event.seq);
             // What was lost before it, and before the ones of its writer that did not come out.
             let lost = event.lost + std::mem::take(&mut source.lost);
             // Expired: not data any more (D-166); it counts as taken.
             let expires = expiry_of(source.reader.valid_for(), event.written);
-            if expires.is_some_and(|at| now > at) {
-                source.lost = lost;
-                continue;
-            }
-            self.current = Some(event.source);
-            let key = source.key;
-            let info = SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key, lost };
-            let bytes = match event.range {
-                Some((start, end)) => &arena[start..end],
-                None => match self.list[event.source].reader.current() {
-                    Some(sample) => sample.bytes(),
-                    None => continue,
-                },
+            let bytes = match (&source.history, event.from_history) {
+                _ if expires.is_some_and(|at| now > at) => None,
+                (Some(history), true) => Some(history.held()),
+                _ => source.reader.current().map(|sample| sample.bytes()),
             };
-            match f(bytes, info, expires) {
-                Ok(()) => accepted += 1,
+            let result = bytes.map(|bytes| {
+                let info =
+                    SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: source.key, lost };
+                f(bytes, info, expires)
+            });
+            if event.from_history {
+                lost_now += self.list[index].advance(check, &mut refusals);
+            }
+            match result {
+                None => self.list[index].lost = lost,
+                Some(Ok(())) => {
+                    self.current = Some(index);
+                    accepted += 1;
+                }
                 // A bad sample does not hide the others; it counts as taken. What was lost
                 // before it is said by the next one of its writer.
-                Err(e) => {
-                    self.list[event.source].lost = lost;
+                Some(Err(e)) => {
+                    self.current = Some(index);
+                    let source = &mut self.list[index];
+                    source.lost = lost;
                     if matches!(e, Error::Message { .. }) {
-                        self.list[event.source].declined = event.seq;
-                        self.list[event.source].reader.note_rejected();
+                        source.declined = event.seq;
+                        source.reader.note_rejected();
                         self.refused.note(Refusal::Malformed);
                     }
                     first_error.get_or_insert(e);
                 }
             }
         }
-        (self.events, self.arena) = (events, arena);
+        if let Some((n, why)) = refusals {
+            for _ in 0..n {
+                self.refused.note(why);
+            }
+        }
+        self.refused.note_lost(lost_now);
         match first_error {
             Some(e) => Err(e),
             None => Ok(accepted),
@@ -1191,6 +1226,8 @@ pub(crate) struct RawIn {
     generation: u64,
     // The topic it reads now, for a trigger on its data in another thread (D-162).
     now: Arc<crate::trigger::TopicNow>,
+    // In a real-time cycle, it reads only writers that help it (`Options::wait_free`, D-177).
+    wait_free: bool,
 }
 
 impl RawIn {
@@ -1233,7 +1270,18 @@ impl RawIn {
             accepted: None,
             generation: 0,
             now: Arc::new(crate::trigger::TopicNow::new(record_topic)),
+            wait_free: false,
         })
+    }
+
+    /// In a real-time cycle, read only writers that help it (`Options::wait_free`, D-177).
+    pub(crate) fn ask_wait_free(&mut self, wait_free: bool) {
+        self.wait_free = wait_free;
+        if wait_free && crate::describe::requested() {
+            if let Ok(node) = crom_core::names::node_fqn(&self.record.namespace, &self.record.node) {
+                crate::describe::wait_free(&node, &self.record.topic);
+            }
+        }
     }
 
     pub(crate) fn topic(&self) -> &str {
@@ -1283,7 +1331,13 @@ impl RawIn {
     }
 
     fn switch(&mut self, topic: String, mut candidate: Sources) -> Result<(), Error> {
+        // Read as the old topic was: in real time, bounded or wait-free; its count goes on.
+        let realtime = self.sources.job.realtime.load(Ordering::SeqCst);
+        if realtime != NOT_REALTIME {
+            candidate.read_in_realtime(realtime)?;
+        }
         candidate.deferred = self.sources.deferred;
+        candidate.busy = self.sources.busy;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = crate::record::Announced::publish(&self.endpoints, &record)?;
@@ -1556,6 +1610,13 @@ impl RawIn {
         self.sources.writers()
     }
 
+    /// About the most messages one drain can bring now: what each writer's history keeps,
+    /// and its latest value.
+    pub(crate) fn most_per_drain(&self) -> usize {
+        let each = |s: &Source| s.history.as_ref().map_or(0, HistoryReader::depth).saturating_add(1);
+        self.sources.list.iter().map(each).fold(0u64, u64::saturating_add).try_into().unwrap_or(usize::MAX)
+    }
+
     /// How many messages of its topic it refused because their check did not match (D-110).
     pub(crate) fn refused(&self) -> u64 {
         self.sources.refused.total()
@@ -1565,6 +1626,11 @@ impl RawIn {
     /// before it read them (D-171, rule 2).
     pub(crate) fn lost(&self) -> u64 {
         self.sources.refused.lost()
+    }
+
+    /// How many of its real-time reads were overtaken by a writer at every try (D-177).
+    pub(crate) fn busy(&self) -> u64 {
+        self.sources.busy
     }
 
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
@@ -1584,20 +1650,28 @@ impl RawIn {
         self.sources.deferred = true;
     }
 
-    /// A real-time input reads in a counted number of steps only from writers that help it
-    /// (MEM-01, D-170): one that does not is refused when its cycles require real time (an
-    /// error now, and not read if it comes later) and said otherwise.
+    /// A real-time input reads a writer that gives it no help (an elastic one) in a bounded
+    /// number of tries (D-177), and says so once; one that asks for wait-free reads
+    /// (`Options::wait_free`) refuses it: an error now, and not read if it comes later.
     pub(crate) fn require_help(&mut self) -> Result<(), Error> {
-        let required = crate::run::realtime_required();
-        let mode = if required { REALTIME_REQUIRED } else { REALTIME_WARN };
-        self.sources.job.realtime.store(mode, Ordering::SeqCst);
+        let mode = if self.wait_free { REALTIME_WAIT_FREE } else { REALTIME_BOUNDED };
+        self.sources.read_in_realtime(mode)
+    }
+}
+
+impl Sources {
+    // Reads its writers in real time as `mode` says: bounded (an unhelped writer is said
+    // once) or wait-free (an unhelped writer is an error). Its job, from now on, too.
+    fn read_in_realtime(&mut self, mode: u8) -> Result<(), Error> {
+        self.job.realtime.store(mode, Ordering::SeqCst);
         // Its job now also looks for who died, for it (D-170).
         crom_shm::discoverer::poke();
-        let mut giving = self.sources.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for source in self.sources.list.iter().filter(|s| !s.left && !s.reader.helped()) {
-            let text = unhelped(&self.record.topic, &source.writer, required);
+        let required = mode == REALTIME_WAIT_FREE;
+        let mut giving = self.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for source in self.list.iter().filter(|s| !s.left && !s.reader.helped()) {
+            let text = unhelped(&self.topic, &source.writer, required);
             if required {
-                return Err(Error::Options { topic: self.record.topic.clone(), reason: text });
+                return Err(Error::Options { topic: self.topic.clone(), reason: text });
             }
             if !giving.warned.contains(&source.writer) {
                 giving.say(&text);
@@ -2262,6 +2336,14 @@ impl<T: Message> In<T> {
         self.inner.raw.lost()
     }
 
+    /// How many of its reads in a real-time cycle found nothing because a writer that gives
+    /// it no help (an elastic one) overtook every try (D-177). Such a read tries a bounded
+    /// number of times; when it is busy the input keeps what it held, and the cycle judges
+    /// freshness as for a sample that did not come.
+    pub fn busy(&self) -> u64 {
+        self.inner.raw.busy()
+    }
+
     /// Calls `f` with the new value of every writer of the topic and returns how many there
     /// were. Afterwards [`In::get`] returns the last one.
     ///
@@ -2334,6 +2416,10 @@ impl<T: Message> Port for In<T> {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2518,6 +2604,11 @@ impl DynIn {
         self.inner.raw.lost()
     }
 
+    /// How many of its real-time reads were busy. See [`In::busy`].
+    pub fn busy(&self) -> u64 {
+        self.inner.raw.busy()
+    }
+
     /// Calls `f` with the new value of every writer of the topic. See [`In::drain`].
     pub fn drain(&mut self, f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
         self.inner.drain(decode_value(&self.codec), f)
@@ -2542,6 +2633,10 @@ impl Port for DynIn {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2822,6 +2917,11 @@ impl BytesIn {
         self.raw.writers()
     }
 
+    // About the most messages one drain can bring now (TF makes room for them between cycles).
+    pub(crate) fn most_per_drain(&self) -> usize {
+        self.raw.most_per_drain()
+    }
+
     /// How many messages of its topic it refused. See [`In::refused`].
     pub fn refused(&self) -> u64 {
         self.raw.refused()
@@ -2830,6 +2930,11 @@ impl BytesIn {
     /// How many messages of its topic were lost. See [`In::lost`].
     pub fn lost(&self) -> u64 {
         self.raw.lost()
+    }
+
+    /// How many of its real-time reads were busy. See [`In::busy`].
+    pub fn busy(&self) -> u64 {
+        self.raw.busy()
     }
 
     // What was asked from outside (`crom remap`), done between cycles; what the old topic
@@ -2869,6 +2974,10 @@ impl Port for BytesIn {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -3061,13 +3170,13 @@ impl BytesOut {
     /// CDR message. An elastic output that was too small grows to the size `fill` reported
     /// and calls it again.
     pub fn set_with(&mut self, mut fill: impl FnMut(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
-        let topic = self.raw.topic().to_string();
+        // The topic is named by set_in_place when it refuses: nothing is copied per message.
         self.raw.set_in_place(|buffer| {
             let written = fill(buffer)?;
             // More than fits is not judged here: the output grows, or says it is too large.
             match buffer.get(..written).map_or(true, is_cdr) {
                 true => Ok(written),
-                false => Err(MessageError(not_cdr(&topic).to_string())),
+                false => Err(MessageError("not a little-endian CDR message".into())),
             }
         })
     }
@@ -3087,14 +3196,14 @@ mod tests {
 
     const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
 
-    // A writer without help that comes after a real-time input that requires real time was
-    // readied is not read; one with help is (D-170, MEM-01).
+    // A writer without help that comes after a real-time input that asks for wait-free reads
+    // was readied is not read; one with help is (D-177, MEM-01).
     #[test]
-    fn a_writer_without_help_that_comes_later_is_not_read_by_a_required_real_time_input() {
+    fn a_writer_without_help_that_comes_later_is_not_read_by_a_wait_free_real_time_input() {
         let t = TestDomain::new();
         let mut c = Component::builder("rt").domain(t.domain()).build().unwrap();
-        let mut input = c.connect_in_bytes("/later", TYPE, Options::default()).unwrap();
-        crate::run::requiring_realtime(|| input.prepare_realtime()).unwrap();
+        let mut input = c.connect_in_bytes("/later", TYPE, Options::default().wait_free()).unwrap();
+        input.prepare_realtime().unwrap();
         let mut w = Component::builder("writers").domain(t.domain()).build().unwrap();
         let mut elastic = w.connect_out_bytes("/later", TYPE, Options::with_capacity(64)).unwrap();
         let fixed = Options { fixed: true, ..Options::with_capacity(64) };

@@ -276,6 +276,8 @@ pub struct HistoryReader {
     // Sequence number of the last message handed out.
     last_seq: Option<u64>,
     scratch: Vec<u8>,
+    // How much of `scratch` the last message given fills.
+    held: usize,
     pid: u32,
     start: u64,
 }
@@ -329,6 +331,7 @@ impl HistoryReader {
             cursor,
             last_seq: None,
             scratch: vec![0; padded(max_payload) as usize],
+            held: 0,
             pid,
             start,
         };
@@ -400,13 +403,36 @@ impl HistoryReader {
     /// allocation.
     pub fn read(&mut self, mut f: impl FnMut(Past<'_>)) -> u64 {
         let mut lost = 0;
+        while let Some(past) = self.next() {
+            lost += past.lost;
+            f(past);
+        }
+        lost
+    }
+
+    /// Where the writer is now: [`HistoryReader::next_before`] it, a reader that drains does
+    /// not chase a writer faster than itself.
+    pub fn end(&self) -> u64 {
+        word(&self.map, OFF_HEAD).load(SeqCst)
+    }
+
+    /// The next message written since the last one this reader got, if any; what was lost
+    /// before it is in [`Past::lost`]. No allocation: the bytes are this reader's until the
+    /// next call.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<Past<'_>> {
+        self.next_before(u64::MAX)
+    }
+
+    /// The same, of what was written before `end` (from [`HistoryReader::end`]) only.
+    pub fn next_before(&mut self, end: u64) -> Option<Past<'_>> {
         // A file that lies cannot keep us here for ever: this many tries without getting
         // a message, and we leave.
         let mut patience = 10_000u32;
         loop {
             let head = word(&self.map, OFF_HEAD).load(SeqCst);
-            if self.cursor >= head || patience == 0 || head % 8 != 0 {
-                return lost;
+            if self.cursor >= head.min(end) || patience == 0 || head % 8 != 0 {
+                return None;
             }
             patience -= 1;
             let tail = word(&self.map, OFF_TAIL).load(SeqCst);
@@ -414,7 +440,7 @@ impl HistoryReader {
             // first: a writer that moves meanwhile only narrows it). More is a file that
             // lies, which could hand out the same records for ever.
             if head.saturating_sub(tail) > self.ring {
-                return lost;
+                return None;
             }
             if self.cursor < tail {
                 // What was here is gone; how many it was shows in the next sequence number.
@@ -422,7 +448,7 @@ impl HistoryReader {
                 continue;
             }
             if self.cursor % 8 != 0 {
-                return lost;
+                return None;
             }
             let position = self.cursor;
             let length = self.at(position);
@@ -435,7 +461,7 @@ impl HistoryReader {
             }
             if length > self.max_payload {
                 // Not a history.
-                return lost;
+                return None;
             }
             let (seq, stamp) = (self.at(position + 8), self.at(position + 16) as i64);
             let check = Check::from_word(self.at(position + 24));
@@ -449,11 +475,15 @@ impl HistoryReader {
             }
             self.cursor = position + RECORD_HEADER + padded(length);
             let gap = self.last_seq.map_or(0, |last| seq.saturating_sub(last).saturating_sub(1));
-            lost += gap;
             self.last_seq = Some(seq);
-            patience = 10_000;
-            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written, lost: gap });
+            self.held = length as usize;
+            return Some(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written, lost: gap });
         }
+    }
+
+    /// The bytes of the message [`HistoryReader::next`] gave last (empty before any).
+    pub fn held(&self) -> &[u8] {
+        &self.scratch[..self.held]
     }
 }
 

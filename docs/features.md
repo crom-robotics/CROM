@@ -816,8 +816,10 @@ every process; the memory of the process is kept in RAM, and the cycles can be t
 processor. Where the system does not allow it, the error says what to change. New writers
 and readers are found by one thread of each process, off the real-time thread: between its
 cycles a real-time input only swaps a table that was prepared for it. A real-time input reads
-in a bounded number of steps only from writers that help it (fixed ones): with real time
-required, it refuses a writer that does not ([memory](memory.md#fixed-for-real-time)). The
+wait-free from writers that help it (fixed ones), and others in at most 16 tries: a read
+overtaken every time is busy, counted, and the input keeps its value; an input that asks for
+wait-free reads (`wait_free`) refuses a writer that does not help it
+([memory](memory.md#fixed-for-real-time)). The
 threads that watch (the watch of stuck steps, the threads of activities, the modes of the
 daemon) answer ready or failed before the program goes on: one that cannot start is an error
 of the start, never a line in a log. A real-time
@@ -956,8 +958,9 @@ crom check: 4 components in 5 processes (not described: camera)
   without `network:`, makes it not proven: the output says on which hypotheses it would hold
   (`not proven: if ..., it is at most 25ms`), and since a chain declares rigor, that is an
   error.
-- A real-time input that reads a writer that gives it no help (not fixed): an error when its
-  cycles require real time (the input would refuse it), a warning otherwise.
+- A real-time input that reads a writer that gives it no help (not fixed, or a node of ROS 2
+  through the gateway): a warning with the bound of the read (16 tries), an error when the
+  input asks for wait-free reads (it would refuse it).
 - Guarded states: one shared by a real-time activity and one that is not (the real-time one
   waits as long as the other holds it), or by real-time ones with deadlines ten times apart,
   is a warning. The most each is held (`max_hold`, or `sections:` in the file) is the
@@ -990,7 +993,8 @@ warning, never hidden; what it might write makes a missing writer a warning that
 program, or by hand). What runs to describe itself is kept off the network: ROS 2
 discovery off, no Zenoh router. `crom check a.yaml b.yaml` checks descriptions alone;
 `crom check --live` checks the running domain as it is (without ages, which are only in
-descriptions). `crom deploy` runs `crom check` first: what it finds is said, and stops the
+descriptions), with what its system file (`--file F`) or the seal of the domain says around it;
+with neither, it says so and what they would decide is a warning. `crom deploy` runs `crom check` first: what it finds is said, and stops the
 deploy only in a system that declares rigor (`closed: true`, `chains:`). Simple by default,
 strict when declared.
 

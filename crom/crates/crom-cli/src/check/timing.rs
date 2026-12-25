@@ -288,9 +288,17 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnDat
             };
             let timing = machines.timing_of(&machine).unwrap_or_default();
             let mut locks = k.locks.clone();
+            // The file wins over the code: the section of the state, or of a family it is
+            // of (D-150); the longest when several say it.
             for lock in &mut locks {
-                if let Some(d) = machines.sections.get(&lock.name) {
-                    lock.max_hold = Some(*d);
+                let said = machines
+                    .sections
+                    .iter()
+                    .filter(|(name, _)| **name == lock.name || crom::describe::in_family(&lock.name, name))
+                    .map(|(_, d)| *d)
+                    .max();
+                if said.is_some() {
+                    lock.max_hold = said;
                 }
             }
             let task = Task {
@@ -328,13 +336,16 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnDat
                 if let Some(p) = k.arrival.period() {
                     arrivals.0 = Some(arrivals.0.map_or(p, |q: Duration| q.min(p)));
                 }
+                // A trigger of the chain, raised by a step before it in the same cycle, is no
+                // arrival: only what wakes the thread from outside is (its clock, data,
+                // requests, a trigger of a component).
                 match (on.get(&task.name), k.arrival.min_gap()) {
                     (Some(OnData { at_most: Some(gap), .. }), _) => arrivals.1.push(Ok(*gap)),
                     (Some(_), _) => arrivals.1.push(task.streams.clone().map(|_| Duration::ZERO)),
-                    (None, Some(gap)) => arrivals.1.push(
+                    (None, Some(gap)) if k.arrival.arrives_besides_clock() => arrivals.1.push(
                         gap.ok_or_else(|| format!("{}: no least gap between its activations (at_most)", task.name)),
                     ),
-                    (None, None) => {}
+                    (None, _) => {}
                 }
                 // The strictest of its steps that has one.
                 whole.deadline = match (whole.deadline, task.deadline) {

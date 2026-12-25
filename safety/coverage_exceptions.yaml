@@ -220,7 +220,7 @@ CE-34:
   reason: "A history of files that is made and then cannot be reserved or mapped: an error of the system."
 CE-35:
   file: "crom/crates/crom-shm/src/history.rs"
-  condition: "if self.cursor >= head || patience == 0 || head % 8 != 0 {"
+  condition: "if self.cursor >= head.min(end) || patience == 0 || head % 8 != 0 {"
   never: "true"
   kind: defensive
   reason: "The checks of the ring end every read of a file that lies before the patience runs out; it bounds the loop if one is ever missed."
@@ -267,12 +267,6 @@ CE-42:
   never: "false"
   kind: defensive
   reason: "A delay is looked at only for a source that holds a sample."
-CE-43:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "if past.seq > highest {"
-  never: "false"
-  kind: defensive
-  reason: "A history gives each message once: one refused is not read again."
 CE-45:
   file: "crom/crates/crom/src/io.rs"
   condition: "if crate::describe::requested() {"

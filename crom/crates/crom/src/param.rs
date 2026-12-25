@@ -502,10 +502,8 @@ impl ParamShared {
         };
         if asked {
             quiet(&mut || {
-                let changed = self.lock().serve_changes();
-                if changed > 0 {
-                    self.changes.fetch_add(changed, Ordering::SeqCst);
-                }
+                // Counted before each answer goes: whoever is told it is done reads it (D-173).
+                self.lock().serve_changes(&self.changes);
             });
         }
     }
@@ -902,7 +900,7 @@ impl State {
     }
 
     // Applies the changes asked for. Returns how many parameters changed.
-    fn serve_changes(&mut self) -> u64 {
+    fn serve_changes(&mut self, changes: &AtomicU64) -> u64 {
         let Some(mut services) = self.services.take() else { return 0 };
         let mut buffer = std::mem::take(&mut self.buffer);
         // The changes: each on its own, or all of them or none.
@@ -915,8 +913,16 @@ impl State {
         let text = |name: &str, value: &Option<ParamValue>| {
             format!("{name}:={}", value.as_ref().map_or_else(|| "(unset)".to_string(), ParamValue::to_text))
         };
+        // A change is counted before its answer is given, while the state is still held: a
+        // handle read by whoever was answered sees the new value (D-173, found under load).
+        let count = |changed: &Vec<(String, ParamValue)>, before: usize| {
+            if changed.len() > before {
+                changes.fetch_add((changed.len() - before) as u64, Ordering::SeqCst);
+            }
+        };
         answer_each_by(&mut services.set, &mut buffer, |r, out, pid| {
             let asked = wire::read_parameters(r)?;
+            let before = changed.len();
             let mut w = Writer::new(out);
             w.len(asked.len())?;
             for (name, value) in asked {
@@ -925,6 +931,7 @@ impl State {
                 audited.push((pid, detail, crate::audit::result_of(&result)));
                 wire::put_result(&mut w, &result)?;
             }
+            count(&changed, before);
             Ok(())
         });
         answer_each_by(&mut services.set_atomically, &mut buffer, |r, out, pid| {
@@ -937,11 +944,13 @@ impl State {
                 (None, _) => Some(format!("parameter '{name}' was not declared")),
                 (_, None) => Some(format!("parameter '{name}' cannot be undeclared")),
             });
+            let before = changed.len();
             if refused.is_none() {
                 for (name, value) in asked {
                     let _ = apply(entries, &name, value, &mut changed);
                 }
             }
+            count(&changed, before);
             let result: Result<(), String> = refused.map_or(Ok(()), Err);
             audited.push((pid, details.join(" "), crate::audit::result_of(&result)));
             wire::put_result(&mut Writer::new(out), &result)

@@ -262,6 +262,8 @@ topic must add it ([features](features.md#checked-messages)). With `valid_for`
 (`.with_valid_for(std::chrono::milliseconds(300))`) each message of an output is good for
 that long after it is published: older, every reader of CROM takes it as none (`rt_deadman` in
 the examples) ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `wait_free = true` (`.as_wait_free()`) asks such an input for wait-free reads only: an
+elastic writer is then refused when its cycle starts, and `crom check` says it as an error.
 
 ## Inputs: `crom::In<T>`
 
@@ -278,6 +280,7 @@ the examples) ([features](features.md#messages-that-expire)).
 | `has_writer()`, `writers()` | whether the topic has live writers, and how many |
 | `refused()`, `invalid_times()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `max_age()` is the contract the core keeps |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 ```cpp
@@ -656,6 +659,11 @@ activity("work", crom::hz(5.0).on_request(fibonacci_), &Server::work);
 - **On a request** to a server (`Server`, `ActionServer`, `GoalsServer`):
   `crom::on_request(servers...)` has no clock; `.on_request(servers...)` adds it to a clock.
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `.on_new_data_of(scan)` wakes it on inputs another
+  part of the program reads (it follows them when they move), and `.on_topics({"/scan"})` on
+  topics by name, without reading them. A step given to `run()` wakes on its own inputs and
+  servers only (it then runs as an activity of one step); these and `hz_from` are of an
+  activity.
 
 ```cpp
 class Planner : public crom::Component
@@ -754,6 +762,8 @@ What `add` returns says more about a step:
   cycle: its main cycles take it through it, and the others follow. A component has one
   cycle with each name at a time; `component.tf("rt")` is the picture of the frames those
   cycles keep.
+- **On requests.** `.on_request()`: the step also runs as soon as a server among its ports is
+  asked, also between the cycles of the chain.
 - **Code for its transitions.** A last argument to `add`, as in `Component::run`: in a cycle
   of the chain a component is first taken through the transitions asked of it, and then its
   step runs, if it is active. `.start_in(state)` is where it starts.
@@ -882,9 +892,12 @@ state is given back, and poisons it: it may be half updated, so every later `wit
 `crom::Status::Poisoned` until `recover(f)` gives `f` the state as it was left, to check it or
 build it again (said in the log). One made with `component.guarded(name, value)` is shared, when a run
 starts, by the activities of that component and the chains with a step of it: nobody lists
-its users. Only they use it while they run (`crom::Status::Activity` from anywhere else);
-before and after, any thread. One made with `crom::Guarded<T>(name, value)`, of no
-component, is anybody's at any time (a blackboard the whole program shares): the description
+its users. A state of several components is registered with each other that uses it,
+`controller.uses(nav_state)` (one made by a component or by nobody): a run shares it among
+the activities and the chains with a step of every component of the run that uses it, so
+`crom check` knows each of its holders. Only they use it while they run
+(`crom::Status::Activity` from anywhere else); before and after, any thread. One made with
+`crom::Guarded<T>(name, value)` that no component uses is anybody's at any time (a blackboard the whole program shares): the description
 of the program gives it to every one of its cycles, and `crom check` counts the most it is
 held (`max_hold`) as what any of them may wait. A `with` inside
 another one throws too: guarded states never lock each other. Its lock inherits priority,
@@ -897,6 +910,8 @@ A name that ends with `*` is a family (D-150): it stands for itself and for ever
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
+One of a family is used by the users of its family (made with none of its own), so what is
+declared of the family holds for each of it.
 
 ## Actions
 
@@ -976,6 +991,8 @@ step: what the step keeps with stamps of the time before is of another time.
 ```cpp
 // Telling where frames are.
 auto told = component.tf_broadcaster();
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+auto fixed = component.tf_broadcaster(crom::Options::with_capacity(4096).as_fixed());
 told.send_static("base_link", "laser", crom::Transform::from_translation(0.2, 0.0, 0.3));  // once
 told.send("odom", "base_link", cycle.now(), crom::Transform::from_xy_yaw(x, y, yaw));    // in the step
 

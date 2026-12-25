@@ -51,6 +51,7 @@ fn all(value: u64) -> CycleStatus {
         allocations: 0,
         watched: 0,
         lost: value,
+        busy: value,
     }
 }
 
@@ -92,6 +93,7 @@ fn what_is_written_is_what_is_read() {
         allocations: 0,
         watched: 0,
         lost: 6,
+        busy: 7,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

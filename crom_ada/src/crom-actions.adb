@@ -62,6 +62,8 @@ package body Crom.Actions is
                Handle'Access)));
       Close (S);
       S.Handle := Handle;
+      --  crom_port_kind_t: a server of one goal at a time.
+      S.Kind := 8;
    end Serve;
 
    procedure Set_When_Busy (S : in out Server; Busy : When_Busy) is
@@ -181,6 +183,7 @@ package body Crom.Actions is
       Handle : constant System.Address := S.Handle;
    begin
       S.Handle := System.Null_Address;
+      S.Kind := 0;
       if Handle /= System.Null_Address then
          Crom.C.Action_Server_Destroy (Handle);
       end if;

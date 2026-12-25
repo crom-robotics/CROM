@@ -64,6 +64,11 @@
 //!
 //! A reader retries only when the writer publishes in between: it is lock-free.
 //!
+//! **Bounded readers ([`pin_within`], D-177).** A real-time reader of a slot without help
+//! tries at most [`BOUNDED_ATTEMPTS`] times: if a publication overtakes every try it pins
+//! nothing ([`Overtaken`]) and the caller counts the read as *busy*. Its step stays bounded;
+//! the sample it missed is still the latest one at its next read.
+//!
 //! # Wait-free readers (Aud-1), for the slots that declare it
 //!
 //! In a slot of a real-time or `fixed` topic the reader ends in a bounded number of steps,
@@ -187,22 +192,48 @@ pub fn pin(latest: &AtomicU64, hazard: &AtomicU64) -> Option<u64> {
 
 /// [`pin`], and how many times it had to try again (a publication came in between).
 pub fn pin_counted(latest: &AtomicU64, hazard: &AtomicU64) -> (Option<u64>, u64) {
+    match pin_within(latest, hazard, u64::MAX) {
+        Ok(pinned) => pinned,
+        // u64::MAX tries are never all overtaken.
+        Err(Overtaken) => (None, u64::MAX),
+    }
+}
+
+/// Tries a real-time read of a slot without help makes before it gives *busy* (D-177).
+/// Measured (`crom-shm/tests/bounded.rs`, release) against a writer publishing flat out
+/// from another core, far more than any real topic: with 64-byte messages (8 million a
+/// second) 0.3 % of reads needed more than 16 tries; with 4 KiB ones (7 million a second)
+/// none of 50 million needed more than 10. A writer at a few kHz overtakes a try (some
+/// 100 ns) about once in a thousand reads. Sixteen tries cost a step at most a few us.
+pub const BOUNDED_ATTEMPTS: u64 = 16;
+
+/// [`pin_counted`] that tries at most `attempts` times (at least once): [`Overtaken`] when
+/// a publication came in between every time, with nothing pinned.
+pub fn pin_within(latest: &AtomicU64, hazard: &AtomicU64, attempts: u64) -> Result<(Option<u64>, u64), Overtaken> {
     let mut retries = 0;
     loop {
         let word = latest.load(SeqCst);
         if seq_of(word) == 0 {
             hazard.store(NO_HAZARD, SeqCst);
-            return (None, retries);
+            return Ok((None, retries));
         }
         hazard.store(u64::from(idx_of(word)), SeqCst);
         barrier();
         // Validation: the buffer was still the latest after the hazard was visible.
         if latest.load(SeqCst) == word {
-            return (Some(word), retries);
+            return Ok((Some(word), retries));
         }
         retries += 1;
+        if retries >= attempts {
+            hazard.store(NO_HAZARD, SeqCst);
+            return Err(Overtaken);
+        }
     }
 }
+
+/// Every try of a bounded pin was overtaken by a publication (D-177): nothing is pinned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overtaken;
 
 /// Releases the pin held through `hazard`.
 pub fn unpin(hazard: &AtomicU64) {
