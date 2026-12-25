@@ -23,7 +23,9 @@ itself), it ended with code 0.
 
 import concurrent.futures
 import itertools
+import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -33,6 +35,7 @@ import tempfile
 import time
 
 import pytest
+import yaml
 
 HERE = os.environ.get('MATRIX_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, HERE)
@@ -197,4 +200,120 @@ def test_cell(cell, results):
         if passed:
             pytest.fail(f"it passes now: remove its 'open' from matrix.yaml ({cell['why']})")
         pytest.xfail(cell['why'])
+    assert passed, why
+
+
+def _crom():
+    for prefix in os.environ.get('AMENT_PREFIX_PATH', '').split(':'):
+        found = os.path.join(prefix, 'bin', 'crom')
+        if os.path.exists(found):
+            return found
+    return shutil.which('crom') or 'crom'
+
+
+def _seconds(text):
+    """A duration as the description writes it ("100ms", "1s", "2.5us"), in seconds."""
+    match = re.fullmatch(r'([\d.]+)\s*(ns|us|µs|ms|s|min|h)', str(text).strip())
+    if not match:
+        raise ValueError(f'not a duration: {text!r}')
+    scale = {'ns': 1e-9, 'us': 1e-6, 'µs': 1e-6, 'ms': 1e-3, 's': 1.0, 'min': 60.0, 'h': 3600.0}
+    return float(match.group(1)) * scale[match.group(2)]
+
+
+def _described(text):
+    """identity -> (period, deadline) of every cycle a description says (None: not said)."""
+    start = text.find('# What this program declares')
+    table = yaml.safe_load(text[start:])
+    cycles = {}
+    for fqn, block in table.items():
+        if fqn == 'crom__describe' or not isinstance(block, dict):
+            continue
+        crom_block = block.get('crom') or {}
+        named = [(fqn, crom_block['cycle'])] if 'cycle' in crom_block else []
+        named += [(f'{fqn}:{name}', c) for name, c in (crom_block.get('cycles') or {}).items()]
+        for identity, c in named:
+            cycles[identity] = tuple(_seconds(c[k]) if k in c else None for k in ('period', 'deadline'))
+    return cycles
+
+
+def round_trip(model, feature):
+    """Rule 3 for one model: (passed, why)."""
+    number = next(_domains)
+    directory = f'/dev/shm/crom-matrix-{os.getpid()}-{number}'
+    shutil.rmtree(directory, ignore_errors=True)
+    env = _environment(directory, number)
+    logs = tempfile.mkdtemp(prefix='crom-matrix-')
+    try:
+        description = os.path.join(logs, 'described.yaml')
+        said = subprocess.run([*PROGRAM, feature, model], env=dict(env, CROM_DESCRIBE=description),
+                              capture_output=True, text=True, timeout=60, check=False)
+        if not os.path.exists(description):
+            return False, f'it described nothing (code {said.returncode}): {said.stdout[-500:]}{said.stderr[-500:]}'
+        with open(description) as f:
+            text = f.read()
+        described = _described(text)
+        checked = subprocess.run([_crom(), 'check', description], env=env, capture_output=True, text=True,
+                                 timeout=60, check=False)
+        read = checked.stdout + checked.stderr
+        # What crom check could not read of the description is said of the file itself.
+        unread = [line for line in read.splitlines() if line.strip().startswith(f'! {description}')]
+        components = {fqn for fqn in yaml.safe_load(text[text.find('# What'):]) if fqn != 'crom__describe'}
+        counted = re.search(r'crom check: (\d+) components? in 1 file', read)
+        if unread or not counted or int(counted.group(1)) != len(components):
+            return False, f'crom check does not read what the program described:\n{read}\n--- described:\n{text}'
+        # What runs, as crom ps sees it.
+        program = subprocess.Popen([*PROGRAM, feature, model], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        running, seen = {}, ''
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not set(described) <= set(running):
+            time.sleep(0.3)
+            seen = subprocess.run([_crom(), 'ps', '--json'], env=env, capture_output=True, text=True, timeout=30,
+                                  check=False).stdout
+            try:
+                nodes = json.loads(seen).get('nodes', [])
+            except ValueError:
+                continue
+            running = {n['node']: n['cycle'] for n in nodes if n.get('cycle') and n['cycle'].get('role') !=
+                       'drives the life cycle'}
+        code = _stop(program)
+        problems = []
+        for identity, (period, deadline) in described.items():
+            cycle = running.get(identity)
+            if cycle is None:
+                problems.append(f'{identity} is described and does not run')
+                continue
+            for what, said_, runs in (('period', period, cycle.get('period')), ('deadline', deadline,
+                                                                                 cycle.get('deadline'))):
+                if said_ is not None and (runs is None or abs(said_ - runs) > 1e-9):
+                    problems.append(f'{identity}: described with {what} {said_}, runs with {runs}')
+        for identity in running:
+            if identity not in described and 'chain.' not in identity:
+                problems.append(f'{identity} runs and is not described')
+        if code != 0:
+            problems.append(f'it ended with code {code}')
+        if problems:
+            return False, '; '.join(problems) + f'\n--- described:\n{text}\n--- crom ps:\n{seen[-3000:]}'
+        return True, ''
+    except subprocess.TimeoutExpired as late:
+        return False, f'{late.cmd} did not end'
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        shutil.rmtree(logs, ignore_errors=True)
+
+
+# A model with a clock and one woken by requests, in every model that can run it.
+TRIPS = [(m, f) for f in ('topic', 'trigger_request') for m in generate.load()['models']
+         if any(c['feature'] == f and c['model'] == m and c['status'] == 'run' for c in CELLS)]
+
+
+@pytest.fixture(scope='session')
+def trips():
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+        return dict(zip(TRIPS, pool.map(lambda t: round_trip(*t), TRIPS)))
+
+
+@pytest.mark.parametrize('trip', TRIPS, ids=[f'{m}-{f}' for m, f in TRIPS])
+def test_round_trip(trip, trips):
+    passed, why = trips[trip]
     assert passed, why

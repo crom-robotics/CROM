@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_acceptance</name>
+  <version>0.0.1</version>
+  <description>The site's code examples, ROS 2 and CROM, run as acceptance tests (D-173); not part of the released packages.</description>
+  <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+  <author email="fmrico@gmail.com">Francisco Martín Rico</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>crom</test_depend>
+  <test_depend>crom_cpp</test_depend>
+  <test_depend>crom_py</test_depend>
+  <test_depend>crom_std_msgs</test_depend>
+  <test_depend>crom_example_interfaces</test_depend>
+  <test_depend>crom_geometry_msgs</test_depend>
+  <test_depend>crom_tf2_msgs</test_depend>
+  <test_depend>crom_lifecycle_msgs</test_depend>
+  <!-- The ROS 2 programs, the reference; skipped where ROS 2 is not installed. -->
+  <test_depend>rclcpp</test_depend>
+  <test_depend>rclcpp_action</test_depend>
+  <test_depend>rclcpp_lifecycle</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+  <test_depend>example_interfaces</test_depend>
+  <test_depend>tf2_ros</test_depend>
+  <test_depend>tf2_geometry_msgs</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

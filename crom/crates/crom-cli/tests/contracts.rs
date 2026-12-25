@@ -63,7 +63,15 @@ fn run_program(variant: &str) {
         .insert("t/srv/Add", "int64 a\nint64 b\n---\nint64 sum")
         .insert("t/msg/Text", "string data");
     let domain = crom::Domain::with_dir(7, std::env::var("CROM_TEST_DOMAIN").unwrap()).unwrap();
-    let mut c = Component::builder("audit").domain(domain).interfaces(source).build().unwrap();
+    let mut c = Component::builder("audit").domain(domain.clone()).interfaces(source.clone()).build().unwrap();
+    // A component of the run that declares nothing but its life cycle, next to it.
+    let idle = Component::builder("idle").domain(domain).interfaces(source).build().unwrap();
+    if variant == "idle_neighbour" {
+        let mut a = c.activity("work", Schedule::every(ms(100)).handle_signals(false)).unwrap();
+        a.step((), never).unwrap();
+        crom::run(&[&c, &idle], vec![a], vec![]).unwrap();
+        return;
+    }
     let schedule = schedule(variant);
     let requests = variant.ends_with("request") || variant.ends_with("both");
     let activity = variant.starts_with("act_");
@@ -228,4 +236,13 @@ fn try_and_required_are_told_apart_from_the_description() {
     let found = check(&s);
     assert!(found.iter().all(|f| f.level != Level::Error), "{found:#?}");
     assert!(found.iter().any(|f| f.level == Level::Warning && f.text.contains("not proven")), "{found:#?}");
+}
+
+// A component that declares nothing but its life cycle is described so that `crom check` reads
+// it (D-173: the matrix found `crom:` with nothing below it, which the reader refused).
+#[test]
+fn a_component_that_declares_nothing_is_read_back() {
+    let found = described("idle_neighbour");
+    let names: Vec<&str> = found.iter().map(|c| c.fqn.as_str()).collect();
+    assert!(names.contains(&"/idle") && names.contains(&"/audit"), "{names:?}");
 }

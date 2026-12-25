@@ -455,6 +455,7 @@ fn text(r: &Registry) -> String {
     fqns.dedup();
     for fqn in fqns {
         let _ = writeln!(out, "{fqn}:\n  crom:");
+        let declared_from = out.len();
         // Its cycles, the main one and those with a name, each as its contract with the
         // guarded states it may hold.
         let cycles: Vec<(usize, &CycleEntry)> =
@@ -577,6 +578,12 @@ fn text(r: &Registry) -> String {
                     out.push_str("        required: true\n");
                 }
             }
+        }
+        // A component that declares nothing (only its life cycle) is said as such: a block
+        // with nothing below it is not what `crom check` reads (D-173, found by the matrix).
+        if out.len() == declared_from {
+            out.truncate(declared_from - "\n".len());
+            out.push_str(" {}\n");
         }
         if !params.is_empty() {
             out.push_str("  ros__parameters:\n");
