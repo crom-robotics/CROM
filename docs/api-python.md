@@ -437,7 +437,8 @@ domain. A run takes either components or activities of the process: mixing them 
 ### Waking on data, on requests and on triggers
 
 An activity runs by its clock (`hz` or `period`), and can also run as soon as something
-happens. Its thread sleeps until then:
+happens. Its thread sleeps until then. A component that runs in one way says the same with
+`self.schedule(...)` in its `__init__` (D-174): `self.schedule(on_new_data=self.chatter)`.
 
 ```python
 self.activity('listen', self.listen, on_new_data=[self.chatter])          # no clock

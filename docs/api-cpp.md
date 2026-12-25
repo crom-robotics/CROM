@@ -622,7 +622,8 @@ components or activities of the process: mixing them throws (`Status::Argument`)
 ### Waking on data, on requests and on triggers
 
 An activity runs by its clock, and can also run as soon as something happens. Its thread
-sleeps until then, with no CPU while it waits:
+sleeps until then, with no CPU while it waits. The same schedules serve a component that runs
+in one way, with `schedule(...)` in its constructor (D-174):
 
 ```cpp
 activity("process", crom::on_new_data(chatter_), &Listener::process);       // no clock
@@ -1110,8 +1111,8 @@ asked to nobody, and a server does not do what was asked before it started. Ever
 gets only its own answers. `Options::capacity` is the largest request and the largest
 response. A server with no rate of its own waits for its requests:
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
-step, which looks with `serve`). An activity that only serves wakes when it is asked, and
-sleeps otherwise: `activity("answer", crom::on_request(service_), &Adder::answer)` (see
+step, which looks with `serve`). A server that runs in one way wakes when it is asked, and
+sleeps otherwise: `schedule(crom::on_request(service_))` in its constructor (D-174; see
 Waking on data, on requests and on triggers). `add_two_ints_server.cpp`,
 `add_two_ints_server_class.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
 complete programs.

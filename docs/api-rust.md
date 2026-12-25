@@ -478,7 +478,8 @@ it), for a program that only wants activities. Its activities run with `crom::ru
 ### Waking on data, on requests and on triggers
 
 An activity runs by its clock, and can also run as soon as something happens. Its thread
-sleeps until then, with no CPU while it waits:
+sleeps until then, with no CPU while it waits. A component that runs in one way takes the
+same schedules with `node.schedule(...)` (D-174):
 
 ```rust
 let mut listen = node.activity("listen", Schedule::on_data())?;            // no clock
