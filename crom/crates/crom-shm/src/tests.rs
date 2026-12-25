@@ -22,7 +22,7 @@ use crate::layout::*;
 use crate::proc::{encode_name, parse_stat, Paths};
 use crate::protocol::{idx_of, pack, pick_free, pin, publish, seq_of, unpin, AtomicU64, MAX_SEQ, NO_HAZARD};
 use crate::registry::Registry;
-use crate::{reclaim_dead_readers, remove_stale, Error, Reader, Writer, WriterConfig};
+use crate::{reclaim_dead_readers, remove_orphan_hazards, remove_stale, Error, Reader, Writer, WriterConfig};
 
 const HASH: [u8; 32] = [7; 32];
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -913,6 +913,57 @@ fn dead_reader_is_reclaimed_in_every_state() {
     // The entry is usable again.
     let mut again = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     assert_eq!(again.get().unwrap().bytes(), b"three");
+}
+
+// Verifies SR-8.
+// Found by the stress bench (kill_readers under load): a writer that closes before the daemon
+// has seen its readers die takes their places with it, or nobody does.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_writer_that_closes_takes_the_places_of_its_dead_readers_with_it() {
+    let dir = TestDir::new("closedead");
+    let writer = slot(&dir, 2);
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    let registry = Registry::open(&paths.registry(writer.nonce()), writer.nonce()).unwrap();
+    // A reader killed before anyone took its place back.
+    let doomed = std::mem::ManuallyDrop::new(Reader::connect(dir.path(), "/s", &HASH).unwrap());
+    let entry = registry.entry(0);
+    let word = entry.word.load(SeqCst);
+    entry.word.store(entry_word(entry_id(word), dead_pid(), ENTRY_ACTIVE), SeqCst);
+    // A live one keeps its file until it goes.
+    let live = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    drop(registry);
+    drop(writer);
+    assert_eq!(dir.files().len(), 1, "only the live reader's file is left: {:?}", dir.files());
+    drop(live);
+    assert!(dir.files().is_empty(), "nothing is left: {:?}", dir.files());
+    let _ = &doomed;
+}
+
+// Verifies SR-8.
+// A reader that dies after its slot closed (a zombie still looks alive when the writer goes):
+// its file is found by the topic, as no slot is left to find it by.
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn a_reader_that_dies_after_its_slot_closed_leaves_nothing_behind() {
+    let dir = TestDir::new("orphanhaz");
+    let name = crate::topic::slot_name("/t", "1-1_1").unwrap();
+    let writer = Writer::create(dir.path(), &name, &HASH, WriterConfig::new(64, 2)).unwrap();
+    // Alive when the writer goes, then killed: it never drops.
+    let late = std::mem::ManuallyDrop::new(Reader::connect(dir.path(), &name, &HASH).unwrap());
+    // Another topic's reader of a live slot is not touched.
+    let other_name = crate::topic::slot_name("/u", "1-1").unwrap();
+    let other = Writer::create(dir.path(), &other_name, &HASH, WriterConfig::new(64, 2)).unwrap();
+    let kept = Reader::connect(dir.path(), &other_name, &HASH).unwrap();
+    drop(writer);
+    assert_eq!(remove_orphan_hazards(dir.path(), "/u").unwrap(), 0, "a live slot keeps its readers");
+    assert_eq!(remove_orphan_hazards(dir.path(), "/t").unwrap(), 1);
+    assert_eq!(remove_orphan_hazards(dir.path(), "/t").unwrap(), 0, "said once");
+    drop(kept);
+    drop(other);
+    assert!(dir.files().is_empty(), "nothing is left: {:?}", dir.files());
+    assert_eq!(remove_orphan_hazards(&dir.path().join("none"), "/t").unwrap(), 0, "no directory, nothing");
+    let _ = &late;
 }
 
 // Verifies SR-7.

@@ -1171,7 +1171,8 @@ These are the consequences, each covered by tests with real processes:
 | Its node, publishers and subscribers in the ROS graph | Withdrawn | `cromd` |
 | Its endpoint records | Deleted | `cromd` |
 | Forwarding of its topics to Zenoh | Stops | `cromd` |
-| Its reader seat and the buffer it had pinned | Released; the writer was never blocked by it | `cromd`, or the writer when it finds the dead reader |
+| Its reader seat and the buffer it had pinned | Released; the writer was never blocked by it | `cromd`, or the writer when it finds the dead reader or closes |
+| Its reader seat in a slot that closed before it was found dead | Its file removed: a seat whose slot incarnation (its registry) is gone is a leftover | `cromd`, by the topic, when it finds the reader dead |
 | Its slot, if nobody reads it | Removed | `cromd`; with sealed memory the kernel frees the data and only the link is removed |
 | Its slot, if somebody reads it | Readers that were attached keep the last value and see that the writer is gone; new readers do not get it. Removed when no longer read or when another writer arrives | `cromd`, a reader between cycles, or the arriving writer |
 | Other writers of the same topic | Unaffected | by design |
@@ -1187,6 +1188,13 @@ and readers clean dangling links between cycles.
 
 A process is identified by its PID and its start time (lifelines, sealed links, history
 headers), so a PID reused by the kernel is not taken for the dead process.
+
+A killed reader may still look alive (a zombie not yet reaped) when its writer closes or moves
+(D-165): the writer frees the seats of the readers it finds dead as it closes, and the daemon,
+when it finds the reader dead later, removes its seats in every slot of the topic whose
+registry is gone. Unlinking the file of a reader that is still alive is harmless: its memory
+stays mapped and its own removal finds nothing. Found by the stress bench (`kill_readers` under
+load).
 
 Two moments of a death are easy to misread, and are not: while a process is torn down,
 opening the link to its sealed memory says "permission denied", not "not found"; a link to

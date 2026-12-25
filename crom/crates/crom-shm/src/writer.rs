@@ -481,6 +481,12 @@ impl Drop for Writer {
         if ours {
             let _ = std::fs::remove_file(self.paths.data());
         }
+        // Readers that died before anyone took their places back: once the slot is gone,
+        // nobody else could (the daemon finds them through the slot).
+        // Opened again and checked: its header may have been damaged since (then nothing is done).
+        if let Ok(registry) = Registry::open(&self.paths.registry(self.nonce), self.nonce) {
+            crate::registry::free_dead(&registry, &self.paths, self.nonce);
+        }
         let _ = std::fs::remove_file(self.paths.registry(self.nonce));
         self.epoch.bump();
     }

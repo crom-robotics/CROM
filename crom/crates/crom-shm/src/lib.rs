@@ -238,7 +238,7 @@ pub use proc::{pid_runs, random_bytes, Identity};
 #[cfg(not(loom))]
 pub use reader::{Held, Reader, Sample, Watcher};
 #[cfg(not(loom))]
-pub use registry::reclaim_dead_readers;
+pub use registry::{reclaim_dead_readers, remove_orphan_hazards};
 #[cfg(not(loom))]
 pub use status::{
     read_status, request, request_within, scan_status, wait_rung, CycleStatus, RequestError, StatusInfo, StatusPages,

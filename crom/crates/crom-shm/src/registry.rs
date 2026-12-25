@@ -167,6 +167,40 @@ pub fn reclaim_dead_readers(base: &Path, name: &str) -> Result<usize> {
     let paths = Paths::new(base, name)?;
     let nonce = read_nonce(&paths)?;
     let registry = Registry::open(&paths.registry(nonce), nonce)?;
+    Ok(free_dead(&registry, &paths, nonce))
+}
+
+/// Removes the hazard files of the slots of `topic` whose incarnation is gone (its registry is
+/// gone with it): readers that died after their slot closed, which nobody else can find.
+/// A live reader of a closed slot loses only the name of its file, which it removes anyway.
+/// Returns how many were removed.
+pub fn remove_orphan_hazards(base: &Path, topic: &str) -> Result<usize> {
+    let prefix = format!("{}%{:02X}", crate::proc::encode_name(topic)?, crate::topic::WRITER_SEPARATOR as u8);
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(Error::Io(err)),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let name = entry.map_err(Error::Io)?.file_name();
+        let Some(name) = name.to_str().filter(|n| n.starts_with(&prefix)) else { continue };
+        // `<slot>.<nonce>.h<id>`: an encoded slot has no '.'.
+        let mut parts = name.rsplitn(3, '.');
+        let (Some(id), Some(nonce), Some(slot)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let is_hazard = id.strip_prefix('h').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if is_hazard
+            && !base.join(format!("{slot}.{nonce}.reg")).exists()
+            && std::fs::remove_file(base.join(name)).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+// Frees the entries of dead readers in `registry` and removes their hazard files.
+pub(crate) fn free_dead(registry: &Registry, paths: &Paths, nonce: u64) -> usize {
     let mut reclaimed = 0;
     for index in 0..registry.max_readers() {
         let entry = registry.entry(index);
@@ -184,5 +218,5 @@ pub fn reclaim_dead_readers(base: &Path, name: &str) -> Result<usize> {
             reclaimed += 1;
         }
     }
-    Ok(reclaimed)
+    reclaimed
 }

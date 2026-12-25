@@ -1063,6 +1063,8 @@ impl State {
                             n += crom_shm::reclaim_dead_readers(&base, &slot).unwrap_or(0);
                         }
                     }
+                    // And its places in slots that closed before it was found dead.
+                    n += crom_shm::remove_orphan_hazards(&base, &record.topic).unwrap_or(0);
                     if n > 0 {
                         self.log(&format!("reclaimed {n} dead reader place(s) of {}", record.topic));
                     }
