@@ -555,8 +555,30 @@ TEST(Api, a_stale_value_never_comes_back_and_a_value_keeps_its_own_expiry)
   EXPECT_EQ(input.get()->data, "C");
   EXPECT_EQ(input.info()->seq, 2u);
   ASSERT_TRUE(input.age().has_value());
+  // Counted by the core, which keeps the state of the input (D-166).
+  EXPECT_EQ(input.refused(), 12u);
+  EXPECT_EQ(input.invalid_times(), 0u);
   crom_out_destroy(bad);
   crom_component_destroy(raw);
+}
+
+TEST(Api, a_stamp_from_the_future_has_no_age_and_is_counted)
+{
+  // TIME-01: a stamp 10 s ahead is invalid time, kept as a value, never fresh (D-166).
+  Domain domain;
+  ASSERT_EQ(setenv("CROM_FAULTS", "1", 1), 0);
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/f");
+  auto input = component.connect_in<String>("/f");
+  const std::string fault = "CROM_SHM_DIR=" + domain.dir() + " ROS_DOMAIN_ID=6 crom fault /f stamp +10s > /dev/null";
+  ASSERT_EQ(std::system(fault.c_str()), 0);
+  out.set(text("future"));
+  EXPECT_EQ(input.get_fresh(std::chrono::seconds(1)), nullptr);
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "future");
+  EXPECT_FALSE(input.age().has_value());
+  EXPECT_EQ(input.invalid_times(), 1u);
+  unsetenv("CROM_FAULTS");
 }
 
 TEST(Api, take_drain_and_remap_leave_get_with_what_was_accepted)

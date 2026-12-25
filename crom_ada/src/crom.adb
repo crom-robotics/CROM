@@ -240,6 +240,18 @@ package body Crom is
       Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), -1)));
    end Clear_Max_Age;
 
+   procedure Max_Age (I : Any_Input'Class; Value : out Duration; Has : out Boolean) is
+      Ns : constant Interfaces.Integer_64 := Crom.C.In_Max_Age (Open_Handle (I));
+   begin
+      Has := Ns >= 0;
+      Value := (if Has then Duration (Long_Float (Ns) / 1.0E9) else 0.0);
+   end Max_Age;
+
+   function Refused (I : Any_Input'Class) return Interfaces.Unsigned_64 is (Crom.C.In_Refused (Open_Handle (I)));
+
+   function Invalid_Times (I : Any_Input'Class) return Interfaces.Unsigned_64 is
+     (Crom.C.In_Invalid_Times (Open_Handle (I)));
+
    procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class) is
    begin
       if Set.Count = Set.Items'Last then
@@ -946,6 +958,12 @@ package body Crom is
       R11 : C.Port;
       R12 : C.Stage;
       R13 : C.Guarded_Stats;
+      V3 : C.Vector3;
+      Q4 : C.Quaternion;
+      Wr : C.Wrench;
+      Cv : C.Covariance;
+      Pc : C.Pose_With_Covariance;
+      Ve : C.Velocity;
       R14 : C.Cycle_View;
       R15 : C.Component_View;
       R16 : C.Topic_View;
@@ -1130,6 +1148,27 @@ package body Crom is
       Field ("crom_guarded_stats_t.max_wait_ns", R13.Max_Wait_Ns'Position, R13.Max_Wait_Ns'Size / 8);
       Field ("crom_guarded_stats_t.max_hold_ns", R13.Max_Hold_Ns'Position, R13.Max_Hold_Ns'Size / 8);
       Field ("crom_guarded_stats_t.hold_overruns", R13.Hold_Overruns'Position, R13.Hold_Overruns'Size / 8);
+      Size ("crom_vector3_t", C.Vector3'Object_Size / 8, C.Vector3'Alignment);
+      Field ("crom_vector3_t.x", V3.X'Position, V3.X'Size / 8);
+      Field ("crom_vector3_t.y", V3.Y'Position, V3.Y'Size / 8);
+      Field ("crom_vector3_t.z", V3.Z'Position, V3.Z'Size / 8);
+      Size ("crom_quaternion_t", C.Quaternion'Object_Size / 8, C.Quaternion'Alignment);
+      Field ("crom_quaternion_t.x", Q4.X'Position, Q4.X'Size / 8);
+      Field ("crom_quaternion_t.y", Q4.Y'Position, Q4.Y'Size / 8);
+      Field ("crom_quaternion_t.z", Q4.Z'Position, Q4.Z'Size / 8);
+      Field ("crom_quaternion_t.w", Q4.W'Position, Q4.W'Size / 8);
+      Size ("crom_wrench_t", C.Wrench'Object_Size / 8, C.Wrench'Alignment);
+      Field ("crom_wrench_t.force", Wr.Force'Position, Wr.Force'Size / 8);
+      Field ("crom_wrench_t.torque", Wr.Torque'Position, Wr.Torque'Size / 8);
+      Size ("crom_covariance_t", C.Covariance'Object_Size / 8, C.Covariance'Alignment);
+      Field ("crom_covariance_t.values", Cv.Values'Position, Cv.Values'Size / 8);
+      Size ("crom_pose_with_covariance_t", C.Pose_With_Covariance'Object_Size / 8, C.Pose_With_Covariance'Alignment);
+      Field ("crom_pose_with_covariance_t.pose", Pc.Pose'Position, Pc.Pose'Size / 8);
+      Field ("crom_pose_with_covariance_t.covariance", Pc.Covariance'Position, Pc.Covariance'Size / 8);
+      Size ("crom_velocity_t", C.Velocity'Object_Size / 8, C.Velocity'Alignment);
+      Field ("crom_velocity_t.linear", Ve.Linear'Position, Ve.Linear'Size / 8);
+      Field ("crom_velocity_t.angular", Ve.Angular'Position, Ve.Angular'Size / 8);
+      Field ("crom_velocity_t.stamp_ns", Ve.Stamp_Ns'Position, Ve.Stamp_Ns'Size / 8);
       return To_String (Out_Text);
    end ABI_Layout;
 

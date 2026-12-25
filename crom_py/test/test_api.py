@@ -2751,6 +2751,9 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
         'crom_remote_change_t': remote._Change, 'crom_remote_rule_t': remote._Rule,
         'crom_cycle_view_t': manage._CycleView, 'crom_component_view_t': manage._ComponentView,
         'crom_topic_view_t': manage._TopicView,
+        'crom_vector3_t': lib.CVector3, 'crom_quaternion_t': lib.CQuaternion, 'crom_wrench_t': lib.CWrench,
+        'crom_covariance_t': lib.CCovariance, 'crom_pose_with_covariance_t': lib.CPoseWithCovariance,
+        'crom_velocity_t': lib.CVelocity,
     }
     # Of what Python does not have, on purpose: guarded states (D-98), as its own lock
     # already serializes everything.

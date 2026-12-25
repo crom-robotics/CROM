@@ -911,8 +911,25 @@ component.run(schedule, &mut tf, |ctx, tf| {
 `tf.at(target, source, when)` is what takes data in `source` to `target` at an instant,
 interpolated between the two transforms that surround it, as `tf2` does;
 `tf.latest(target, source)` is the latest there is; `tf.tree().at_through(...)` goes
-through a frame that does not move, for "where is now what I saw then". `Transform` has
-`then`, `inverse`, `apply`, `yaw`, `from_translation`, `from_xy_yaw`.
+through a frame that does not move, for "where is now what I saw then". An instant of zero
+asks for the latest, as in `tf2`. `Transform` has `then`, `inverse`, `apply` (a point),
+`rotate` (a vector), `rotate_quaternion`, `rotate_covariance`, `yaw`, `from_translation`,
+`from_xy_yaw`, and `a * b` as in `tf2`: a transform after another, or a value of the
+`Transformable` types (`Point`, `Vector3`, `Quaternion`, `Pose`, `Transform`, `Wrench`,
+`PoseWithCovariance`) in the frame it goes to, as `doTransform`.
+
+```rust
+let robot = tf.latest("world", "robot")?;
+let goal_in_world = robot.transform * Pose { position, orientation };
+let (seen, used) = tf.view().transform(&Point(p), "laser", stamp, "map")?;   // by a header
+let v = tf.view().lookup_velocity("base_link", "odom", ctx.now(), Duration::from_millis(100))?;
+```
+
+`lookup_velocity` (and `lookup_velocity_full`, with the reference frame, the point and its
+frame) is `tf2`'s `lookupVelocity` with its window, giving what `tf2` documents (design 14.9).
+A buffer two activities read is shared: `component.tf()?.share()` gives a `SharedTf`, a clone
+for each activity's ports; each cycle takes in what arrived when it begins and, until it
+ends, `shared.view(|tf| ...)` sees what was known then, whatever the other takes in.
 
 A lookup never waits. Handed to `run`, the buffer takes in what arrived when each cycle
 begins and holds still during the step; with a loop of its own a component calls

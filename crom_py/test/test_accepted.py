@@ -86,6 +86,8 @@ def test_a_stale_value_never_comes_back(domain):
     refuses(reader.get)
     assert reader.get() is None
     assert reader.info == first
+    # Counted by the core, which keeps the state of the input (D-166).
+    assert (reader.refused, reader.invalid_times) == (1, 0)
 
 
 def test_a_value_keeps_its_own_expiry_when_another_writer_sends_garbage(domain):
@@ -194,6 +196,7 @@ def test_a_stamp_from_the_future_has_no_age(domain):
         out.set(String(data='future'))
         assert reader.get_fresh(1.0) is None and reader.age() is None
         assert reader.get().data == 'future'
+        assert reader.invalid_times == 1
     finally:
         os.environ.pop('CROM_FAULTS', None)
 
@@ -204,6 +207,14 @@ def test_a_duration_that_would_round_to_nothing_is_refused(domain):
     for bad in (1e-10, 4e-10, -1.0, float('nan'), float('inf')):
         refuses(lambda bad=bad: c.connect_out(String, '/tiny', crom.Options(valid_for=bad)))
     reader = c.connect_in(String, '/tiny')
+    # The contract is the core's: what it rounded to, never a copy kept here.
+    assert reader.max_age is None
+    reader.max_age = 0.25
+    assert reader.max_age == 0.25
+    reader.max_age = 5e-10
+    assert reader.max_age == 1e-9
+    reader.max_age = None
+    assert reader.max_age is None
     for bad in (1e-10, -0.5, float('inf')):
         with pytest.raises(crom.Error):
             reader.max_age = bad
