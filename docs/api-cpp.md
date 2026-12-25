@@ -495,9 +495,13 @@ followers make it in reverse order and the leader last, and the group goes down 
 refuses: a refusal is said, it does not leave part of the group behind. No code for a
 transition runs during a step of the group. Code that tries to change its own group
 (another transition, a new member) is told no; a member dropped from it is left out at
-once. A transition can also be made by hand, with no cycle of the group running:
-`system.transition(crom::Transition::Configure, code)`, for programs without cycles and
-for tests. A run goes on from where the component is. `group_cpp` in `crom_examples` is a
+once. A transition can also be made by hand while no run drives the group:
+`system.transition(crom::Transition::Configure, code)`, or `transition(t)` with the
+component's own code (what `set_on_transition` gave, or the `on_transition()` of its class).
+Made before `run()`, the run goes on from where they left it, up to its `start_in` and never
+back down (design 9.11): a program configures and activates itself, runs, and deactivates and
+shuts itself down after. `crom::to_string(state)` and `crom::to_string(transition)` (and
+`<<`) give the words of the core: `"inactive"`, `"configure"`. `group_cpp` in `crom_examples` is a
 complete program.
 
 ### Activities and `crom::run`
@@ -956,7 +960,8 @@ has `translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply`, `yaw`
 `from_translation` and `from_xy_yaw`.
 
 A lookup never waits. `run()` takes in what arrived when each cycle begins, and the
-picture holds still during the step; a program with a loop of its own calls `tf.update()`.
+picture holds still during the step; so does an activity, for the component's buffer
+(`tf()`) and its own (`tf("name")`); a program with a loop of its own calls `tf.update()`.
 A little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found->extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

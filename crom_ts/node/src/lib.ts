@@ -110,6 +110,14 @@ export function durationNs(seconds: unknown, what: string): bigint {
 }
 
 /** Text for the C interface: refused if it has a NUL in it. */
+// The words of the core for the states and transitions of the life cycle, by their numbers.
+const stateName = lib.func('const char * crom_state_name(int32_t)');
+const transitionName = lib.func('const char * crom_transition_name(int32_t)');
+/** The word of the core for the state `n` (a crom_state_t), or undefined. */
+export const stateWord = (n: number): string | undefined => (stateName(n) as string | null) ?? undefined;
+/** The word of the core for the transition `n` (a crom_transition_t), or undefined. */
+export const transitionWord = (n: number): string | undefined => (transitionName(n) as string | null) ?? undefined;
+
 export function text(value: string, what: string): string {
   if (typeof value !== 'string') throw new CromError(Status.Argument, `${what} is not a string`);
   if (value.includes('\0')) throw new CromError(Status.Argument, `${what} contains a NUL character`);

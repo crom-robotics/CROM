@@ -449,3 +449,37 @@ test('onRequest wakes an activity when its server of several goals is asked', as
   server.close();
   asker.close();
 });
+
+test('a class makes its transitions by hand before its run, with its own onTransition', async () => {
+  class Blinker extends Component {
+    seen: string[] = [];
+    refuse = '';
+    constructor() {
+      super('ts_blinker');
+      this.startIn('unconfigured');
+    }
+
+    onTransition(transition: string): boolean {
+      this.seen.push(transition);
+      return transition !== this.refuse;
+    }
+  }
+  const node = new Blinker();
+  assert.equal(node.transition('configure'), true);
+  assert.equal(node.transition('activate'), true);
+  let steps = 0;
+  const report = await node.run({ hz: 1000, maxCycles: 3, handleSignals: false }, () => {
+    steps++;
+  });
+  assert.equal(report.steps, 3);
+  assert.equal(steps, 3);
+  assert.deepEqual(node.seen, ['configure', 'activate']);
+  // Its code refuses to activate again; code given by hand is used instead of its own.
+  assert.equal(node.transition('deactivate'), true);
+  node.refuse = 'activate';
+  assert.equal(node.transition('activate'), false);
+  assert.equal(node.transition('activate', () => true), true);
+  assert.deepEqual(node.seen, ['configure', 'activate', 'deactivate', 'activate']);
+  assert.equal(node.state, 'active');
+  node.close();
+});

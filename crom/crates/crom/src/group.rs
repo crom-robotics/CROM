@@ -38,8 +38,11 @@ pub(crate) struct Life {
     // Asked by whoever drives the group for something no step may overlap (a change of
     // parameters): steps that would start now are held instead, and never wait (D-87).
     barrier: AtomicU64,
-    // Cycles of the group that exist: a transition by hand is only made without them.
-    cycles: AtomicU64,
+    // Cycles that drive the life cycle of the group (a main cycle of its leader, a stage of
+    // it): a transition by hand is only made without them, or in their work between cycles.
+    drivers: AtomicU64,
+    // Moved by hand since a run last took it: the next run goes on from where it is.
+    moved: std::sync::atomic::AtomicBool,
     // The followers with code for the transitions, in the order they followed.
     members: Mutex<Vec<Member>>,
     // The parameters of its followers: the leader serves those of a follower that has no
@@ -230,7 +233,8 @@ impl Life {
             state: AtomicU64::new(State::Unconfigured as u64),
             steps: AtomicU64::new(0),
             barrier: AtomicU64::new(0),
-            cycles: AtomicU64::new(0),
+            drivers: AtomicU64::new(0),
+            moved: std::sync::atomic::AtomicBool::new(false),
             members: Mutex::new(Vec::new()),
             followers: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
@@ -419,16 +423,27 @@ impl Life {
         members.retain(|m| !gone.contains(&m.id));
     }
 
-    pub(crate) fn cycle_started(&self) {
-        self.cycles.fetch_add(1, Ordering::SeqCst);
+    pub(crate) fn driver_started(&self) {
+        self.drivers.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub(crate) fn cycle_ended(&self) {
-        self.cycles.fetch_sub(1, Ordering::SeqCst);
+    pub(crate) fn driver_ended(&self) {
+        self.drivers.fetch_sub(1, Ordering::SeqCst);
     }
 
-    pub(crate) fn has_cycles(&self) -> bool {
-        self.cycles.load(Ordering::SeqCst) > 0
+    /// Whether a cycle drives the life cycle of the group: transitions are asked of it.
+    pub(crate) fn has_drivers(&self) -> bool {
+        self.drivers.load(Ordering::SeqCst) > 0
+    }
+
+    /// A transition was made by hand with nothing driving the group.
+    pub(crate) fn moved_by_hand(&self) {
+        self.moved.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether it was moved by hand since a run last took it, and it is taken now.
+    pub(crate) fn take_moved(&self) -> bool {
+        self.moved.swap(false, Ordering::SeqCst)
     }
 
     /// A step starts, if the group is active and nothing is under way that no step may

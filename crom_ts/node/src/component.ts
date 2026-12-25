@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, decodeList, durationNs, koffi, lib, sized, text, toldError, waitNs } from './lib.ts';
+import { check, copied, decodeList, durationNs, koffi, lib, sized, stateWord, text, toldError, transitionWord, waitNs } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ACTION_LAYOUT, ActionClient, ActionServer, GoalsServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -279,13 +279,14 @@ const TICK_TRANSITION = 3;
 const TICK_REST = 4;
 const WAIT_FOREVER = 9223372036854775807n;
 const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'daemon_lost', 'allocated'];
-const TRANSITIONS: Record<number, string> = { 1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error' };
+// The words of the core for the states and transitions of the life cycle, by their numbers.
+const TRANSITIONS = Object.fromEntries([1, 2, 3, 4, 5, 60].map((n) => [n, transitionWord(n) ?? 'unknown'])) as Record<number, string>;
 /** Where a component is in its life. */
 export type State = 'unconfigured' | 'inactive' | 'active' | 'finalized';
-const STATES: Record<State, number> = { unconfigured: 1, inactive: 2, active: 3, finalized: 4 };
+const STATES = Object.fromEntries([1, 2, 3, 4].map((n) => [stateWord(n), n])) as Record<State, number>;
 /** A transition asked from outside (`crom lifecycle set`) or by hand. */
 export type Transition = 'configure' | 'cleanup' | 'activate' | 'deactivate' | 'shutdown';
-const ASKED: Record<Transition, number> = { configure: 1, cleanup: 2, activate: 3, deactivate: 4, shutdown: 5 };
+const ASKED = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [TRANSITIONS[n], n])) as Record<Transition, number>;
 
 /** What a run did. */
 export interface RunReport {
@@ -1799,10 +1800,12 @@ export class Component {
     return found;
   }
 
-  /** Makes a transition of its life cycle by hand, with `onTransition` as its code: for
-   * programs without cycles, and for tests. Whether it was made: not if it does not start
-   * from the state it is in, nor if the code refuses it going up. The code runs at once,
-   * here: it cannot be async. Refused while it runs. */
+  /** Makes a transition of its life cycle by hand, with `onTransition` as its code; without it,
+   * the component's own (setOnTransition, or the onTransition of its class), which the core
+   * uses. Before a run (which then goes on from where they left it), for programs without
+   * cycles, and for tests. Whether it was made: not if it does not start from the state it is
+   * in, nor if the code refuses it going up. The code runs at once, here: it cannot be async.
+   * Refused while a run drives it. */
   transition(name: Transition, onTransition?: (transition: string) => boolean): boolean {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
     if (!(name in ASKED)) throw new CromError(Status.Argument, `'${String(name)}' is not a transition`);
@@ -1810,11 +1813,12 @@ export class Component {
       throw new CromError(Status.Argument, 'onTransition is not a function');
     }
     let thrown: unknown = undefined;
+    const given = onTransition ?? this.transitionCode();
     // Called back in this thread, while the call below lasts: no thread of CROM calls it.
-    const code = onTransition
+    const code = given
       ? koffi.register((_context: unknown, transition: number) => {
           try {
-            const accepted: unknown = onTransition(TRANSITIONS[transition] ?? 'unknown');
+            const accepted: unknown = given(TRANSITIONS[transition] ?? 'unknown');
             if (accepted instanceof Promise) throw new CromError(Status.Argument, 'onTransition of transition() cannot be async');
             return accepted !== false;
           } catch (e) {
@@ -1825,11 +1829,16 @@ export class Component {
           }
         }, koffi.pointer(TransitionFn))
       : null;
+    // Without code given, its own: handed to the core as the component's, which uses it.
+    const own = onTransition === undefined && code !== null;
+    if (own) check(componentOnTransition(this.handle, code, null));
     const made = [false];
     let status: number;
     try {
-      status = componentTransition(this.handle, ASKED[name], code, null, made);
+      status = componentTransition(this.handle, ASKED[name], own ? null : code, null, made);
     } finally {
+      // Only for this call: the core keeps nothing of it once it returns.
+      if (own) componentOnTransition(this.handle, null, null);
       if (code) koffi.unregister(code);
     }
     if (thrown !== undefined) throw thrown;

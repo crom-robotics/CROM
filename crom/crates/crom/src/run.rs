@@ -344,7 +344,17 @@ impl Transition {
         Self::ALL.into_iter().find(|t| *t as u64 == code)
     }
 
-    /// `configure`, `activate`, `deactivate`, `cleanup` or `shutdown`.
+    /// The transition a number stands for, the error processing included (`from_code` takes
+    /// only those that can be asked).
+    pub fn of_number(code: u64) -> Option<Self> {
+        if code == Transition::Error as u64 {
+            Some(Transition::Error)
+        } else {
+            Self::from_code(code)
+        }
+    }
+
+    /// `configure`, `activate`, `deactivate`, `cleanup`, `shutdown` or `error`.
     pub fn name(self) -> &'static str {
         match self {
             Transition::Configure => "configure",
@@ -1363,6 +1373,8 @@ pub struct Cycle {
     // Code for a transition failed, and its error processing is under way: the run ends with
     // this once it is over (D-91).
     erring: Option<String>,
+    // It drives the life cycle of its component (counted in its `Life`).
+    drives: bool,
     // When the last step woken by the data of its planned topic started, or is to start: the
     // least gap of the system file counts from it (D-167).
     on_data_start: Option<Instant>,
@@ -1391,7 +1403,9 @@ impl Drop for Cycle {
         self.leave_step();
         self.release();
         if let Some(life) = &self.life {
-            life.cycle_ended();
+            if self.drives {
+                life.driver_ended();
+            }
             if !self.follows {
                 life.drop_work();
             }
@@ -1574,6 +1588,7 @@ impl Cycle {
             watched: None,
             reaction: None,
             erring: None,
+            drives: false,
             on_data_start: None,
             on_data_pending: false,
             daemon_bell: None,
@@ -1668,7 +1683,6 @@ impl Cycle {
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
-        component.life().cycle_started();
         cycle.life = Some(component.life().clone());
         if cycle_name.is_none() {
             // The parameters are served by the main cycle, whoever leads the life cycle.
@@ -1688,14 +1702,20 @@ impl Cycle {
                 // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
                 cycle.lifecycle = LifecycleServices::create(component);
             }
-            // It goes on from where the component is (a finalized one starts over).
+            component.life().driver_started();
+            cycle.drives = true;
+            // It goes on from where the component is (a finalized one starts over); moved by
+            // hand before the run, up to the state it says to start in, never down (9.11).
+            let moved = component.life().take_moved();
             let mut now = component.state();
-            if now == State::Finalized {
+            let finalized = now == State::Finalized;
+            if finalized {
                 now = State::Unconfigured;
                 component.life().store(now);
             }
             cycle.state = now;
-            cycle.startup = path(now, schedule.start);
+            let past = (now as u64) >= (schedule.start as u64);
+            cycle.startup = if moved && !finalized && past { [None, None] } else { path(now, schedule.start) };
         }
         // Seen from outside only once it says where the component is: made here, and the
         // state written at once.

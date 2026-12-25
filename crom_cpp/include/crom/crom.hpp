@@ -2120,10 +2120,32 @@ enum class Transition
   Deactivate = CROM_TRANSITION_DEACTIVATE,
   /// From any state to finalized: the run ends.
   Shutdown = CROM_TRANSITION_SHUTDOWN,
-  /// The error processing of ROS 2, after Miss::Fault: accepted, the component is
-  /// unconfigured; refused, finalized. Never asked for from outside.
+  /// The error processing of ROS 2, after Miss::Fault or code for a transition that
+  /// failed: accepted, the component is unconfigured; refused, finalized. Never asked for
+  /// from outside.
   Error = CROM_TRANSITION_ERROR,
 };
+
+/// The word of the core for a state: "unconfigured", "inactive", "active" or "finalized".
+inline std::string to_string(State state)
+{
+  const char * word = crom_state_name(static_cast<std::int32_t>(state));
+  return word != nullptr ? word : "unknown";
+}
+
+/// The word of the core for a transition: "configure", "cleanup", "activate",
+/// "deactivate", "shutdown" or "error".
+inline std::string to_string(Transition transition)
+{
+  const char * word = crom_transition_name(static_cast<std::int32_t>(transition));
+  return word != nullptr ? word : "unknown";
+}
+
+inline std::ostream & operator<<(std::ostream & out, State state) {return out << to_string(state);}
+inline std::ostream & operator<<(std::ostream & out, Transition transition)
+{
+  return out << to_string(transition);
+}
 
 /// What the cycles do when they keep missing their deadline, or an input keeps being stale.
 enum class Miss
@@ -3956,10 +3978,10 @@ public:
 
   /// Makes a transition of the life cycle by hand, with `on_transition(crom::Transition)`
   /// as the code of this component and that of its followers, as its main cycles would
-  /// (see follow()): for programs without cycles, and for tests. Whether it was made: not
-  /// if it does not start from the state the group is in, nor if it is refused going up.
-  /// An error if this component follows another, or while cycles of its group exist, but
-  /// inside when_quiet().
+  /// (see follow()): before run() (which then goes on from where they left it), for
+  /// programs without cycles, and for tests. Whether it was made: not if it does not start
+  /// from the state the group is in, nor if it is refused going up. An error if this
+  /// component follows another, or while a run drives its group, but inside when_quiet().
   template<typename OnTransition>
   bool transition(Transition transition, OnTransition && on_transition)
   {
@@ -3973,13 +3995,23 @@ public:
     return made;
   }
 
-  /// transition() for a component with no code of its own for it.
+  /// transition() with the code of the component: what set_on_transition() gave, or the
+  /// on_transition() of its class (the core uses the component's own code when none is
+  /// given; without any, it is simply made).
   bool transition(Transition transition)
   {
+    // Given to the core as the component's own code: the core chooses it.
+    own_code_ = std::make_unique<detail::TransitionCode>(
+      [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
+    detail::check(crom_component_on_transition(handle_.get(), &detail::TransitionCode::call, own_code_.get()));
     bool made = false;
-    detail::check(
-      crom_component_transition(
-        handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made));
+    const crom_status_t status = crom_component_transition(
+      handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made);
+    // Only for this call: the core keeps no pointer to this object once it returns.
+    crom_component_on_transition(handle_.get(), nullptr, nullptr);
+    // What the code threw leaves as it was thrown; then what the core says.
+    own_code_->rethrow();
+    detail::check(status);
     return made;
   }
 
@@ -4627,6 +4659,8 @@ private:
     return own;
   }
   std::shared_ptr<detail::StageCode> transitions_;
+  // Its own code for transitions by hand, as the core holds it.
+  std::unique_ptr<detail::TransitionCode> own_code_;
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
   // The activities it made (D-161): each kept by the core in the component until a run
   // takes it, and no longer kept once it goes.

@@ -225,8 +225,10 @@ ROS 2 managed node; by default, when it has `onTransition` or does not start act
 A class that extends `Component` gives its methods to `run` (`inheritance_ts`,
 `inheritance_lifecycle_ts`, `inheritance_activities_ts` in `crom_examples`).
 `component.state` says where it is. `component.transition(name, code)` makes
-one by hand, for programs without cycles and for tests: the code runs at once there, so it
-cannot be `async`.
+one by hand while no run drives it, and `transition(name)` with its own code (`setOnTransition`,
+or the `onTransition` of its class): the code runs at once there, so it cannot be `async`.
+Made before a run, the run goes on from where they left it, never back down (design 9.11). A
+`Tf` read in an activity is taken in when its cycle begins.
 
 ### Without a component
 

@@ -545,6 +545,71 @@ fn a_follower_that_fails_in_a_run_takes_its_group_to_the_error_processing() {
 }
 
 #[test]
+fn a_transition_by_hand_without_code_uses_the_code_of_the_component() {
+    // Its own code (on_transition), as a run would use it; without any, simply made.
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    assert!(c.transition(Transition::Configure).unwrap(), "no code: made");
+    let said: Log = Arc::default();
+    let said2 = said.clone();
+    c.on_transition(move |transition| {
+        said2.lock().unwrap().push(transition.name().to_string());
+        match transition {
+            Transition::Activate => Err(crom::refuse("not yet")),
+            _ => Ok(()),
+        }
+    });
+    assert!(!c.transition(Transition::Activate).unwrap(), "its code refused it");
+    assert!(c.transition(Transition::Cleanup).unwrap());
+    assert_eq!(*said.lock().unwrap(), ["activate", "cleanup"]);
+    assert_eq!(c.state(), State::Unconfigured);
+    // Code given by hand is used instead.
+    assert!(c.transition_with(Transition::Configure, |_| Ok(())).unwrap());
+    assert_eq!(said.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn transitions_by_hand_before_a_run_are_where_the_run_goes_on_from() {
+    // A component that starts unconfigured, taken to work by its program before its run: the
+    // run goes on from there, without undoing them to reach its start_in (9.11).
+    let t = TestDomain::new();
+    let mut c = t.component("blinker");
+    c.start_in(State::Unconfigured);
+    let said: Log = Arc::default();
+    let said2 = said.clone();
+    c.on_transition(move |transition| {
+        said2.lock().unwrap().push(transition.name().to_string());
+        Ok(())
+    });
+    assert!(c.transition(Transition::Configure).unwrap());
+    assert!(c.transition(Transition::Activate).unwrap());
+    let report = c.run(every(1).max_cycles(3), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.steps, 3, "active from the start");
+    assert_eq!(*said.lock().unwrap(), ["configure", "activate"]);
+    // After the run, by hand again; the next run with nothing moved starts as it says.
+    assert!(c.transition(Transition::Deactivate).unwrap());
+    assert!(c.transition(Transition::Shutdown).unwrap());
+    assert_eq!(c.state(), State::Finalized);
+    // With activities, which have cycles before the run: by hand is not refused, only while
+    // a run drives the group.
+    let t = TestDomain::new();
+    let a = t.component("worker");
+    a.start_in(State::Unconfigured);
+    let mut work = a.activity("work", every(1).max_cycles(3)).unwrap();
+    let steps = Arc::new(AtomicU32::new(0));
+    let steps2 = steps.clone();
+    work.step((), move |_, ()| {
+        steps2.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .unwrap();
+    assert!(a.transition(Transition::Configure).unwrap());
+    assert!(a.transition(Transition::Activate).unwrap());
+    crom::run(&[&a], vec![work], vec![]).unwrap();
+    assert_eq!(steps.load(Ordering::SeqCst), 3);
+}
+
+#[test]
 fn a_transition_that_does_not_start_from_where_the_group_is_is_not_made() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a"]);
@@ -564,22 +629,23 @@ fn a_transition_that_does_not_start_from_where_the_group_is_is_not_made() {
 }
 
 #[test]
-fn transitions_by_hand_are_the_leaders_and_only_without_cycles() {
+fn transitions_by_hand_are_the_leaders_and_only_while_no_run_drives_the_group() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a"]);
     assert!(wrong(g.followers[0].transition(Transition::Configure)).contains("leader's to change"));
-    // Any cycle of the group: the leader's, a follower's, one with a name.
-    for which in 0..3 {
-        let cycle = match which {
-            0 => Cycle::for_component(&g.leader, every(5)).unwrap(),
-            1 => Cycle::for_component(&g.followers[0], every(5)).unwrap(),
-            _ => Cycle::for_component_as(&g.followers[0], "fast", every(1)).unwrap(),
-        };
-        assert!(wrong(g.leader.transition(Transition::Configure)).contains("cycles of its group exist"));
-        drop(cycle);
-    }
+    // A cycle that drives the group (the leader's main one): asked of it.
+    let driving = Cycle::for_component(&g.leader, every(5)).unwrap();
+    assert!(wrong(g.leader.transition(Transition::Configure)).contains("a run drives its group"));
+    drop(driving);
     assert!(g.said().is_empty());
+    // Cycles that only follow (a follower's, one with a name: activities made before their
+    // run) drive nothing: by hand, as before a run.
+    let follows = [
+        Cycle::for_component(&g.followers[0], every(5)).unwrap(),
+        Cycle::for_component_as(&g.followers[0], "fast", every(1)).unwrap(),
+    ];
     assert!(g.make(Transition::Configure));
+    drop(follows);
     // A component on its own, without code: it just changes state.
     let alone = t.component("alone");
     assert!(alone.transition(Transition::Configure).unwrap());

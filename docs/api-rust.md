@@ -396,9 +396,10 @@ every thread; then the followers make it in reverse order and the leader last, a
 group goes down whoever refuses: a refusal is said, it does not leave part of the group
 behind. No code for a transition runs during a step of the group. Code that tries to
 change its own group (another transition, a new member) is told no; a member dropped from
-it is left out at once. A transition can also be made by hand, with no cycle of the group
-running: `system.transition_with(Transition::Configure, |t| ...)?`, for programs without
-cycles and for tests. A run goes on from where the component is. `group` in
+it is left out at once. A transition can also be made by hand while no run drives the group:
+`system.transition_with(Transition::Configure, |t| ...)?`, or `system.transition(t)?` with the
+code given to `on_transition` (none: simply made). Made before a run, the run goes on from
+where they left it, up to its `start_in` and never back down (design 9.11). `group` in
 `crom_examples` is a complete program.
 
 ### Activities and `crom::run`

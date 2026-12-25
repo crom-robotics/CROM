@@ -344,8 +344,10 @@ order and the leader last, and the group goes down whoever refuses: a refusal is
 does not leave part of the group behind. No code for a transition runs during a step of
 the group. Code that tries to change its own group (another transition, a new member) is
 told no; a member dropped from it is left out at once. A transition can also be made by
-hand, with no cycle of the group running: `system.transition('configure', on_transition)`,
-for programs without cycles and for tests. A run goes on from where the component is.
+hand while no run drives the group: `system.transition('configure', on_transition)`, or
+`transition('configure')` with the component's own `on_transition` (a method of its class, or
+what was given to it). Made before a run, the run goes on from where they left it, up to its
+start state and never back down (design 9.11).
 `group_py` in `crom_examples` is a complete program.
 
 ### Activities and `crom.run`
@@ -725,7 +727,8 @@ known, which is not an error, and `tf.why` says what is missing. `crom.Transform
 `from_translation` and `from_xy_yaw`.
 
 A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
-holds still during the step; a program with a loop of its own calls `tf.update()`. A
+holds still during the step; so does an activity, for the component's buffer (`tf()`) and its
+own (`tf('name')`); a program with a loop of its own calls `tf.update()`. A
 little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found.extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

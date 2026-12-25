@@ -3202,7 +3202,8 @@ activity("plan", crom::hz([this] {return frequency_.get();}), &Planner::plan);
 auto reports = crom::run(node);   // per activity; a chain as a whole and each step
 std::cout << reports;             // cycle.stop(), max_cycles(n), handle_signals(false)
 
-// 16. TF in an activity: taken in when its cycle begins.
+// 16. TF in an activity: taken in when its cycle begins, the component's buffer (tf()) and
+//     its own (tf("name")); nothing to update by hand.
 // 17. Without scheduling: while (crom::ok()) {...} with wait(), Rate or Throttle.
 
 // 18. In the calling thread: a run with one activity runs it here (no thread is made);
@@ -3855,7 +3856,7 @@ Boundary with other languages: the `unsafe` stays in `crom-sys`; the context poi
 
 **Rules.**
 - No transition code ever runs concurrently with a step of its group.
-- A main cycle continues from the component's current state; it never re-configures a configured component.
+- A main cycle continues from the component's current state; it never re-configures a configured component, and never undoes what was made by hand before its run (9.11).
 - `transition()` does not hold the component while user code runs.
 - Code that touches its own group from inside a transition (another transition, a `follow`) gets an error instead of a deadlock; a member destroyed from inside transition code leaves the group at once.
 - A follower whose cycles are all named stages of loops or activities has no main cycle to serve its parameters: its leader serves them between its own cycles, as it serves its own. A step still sees one value from start to end, and no real-time loop answers anybody.
@@ -3968,6 +3969,51 @@ inside, with that reason; `unfreeze_parameters()` undoes it.
 
 **Status.** Implemented in every language. `crom param list` does not say yet that the
 parameters are frozen.
+
+### 9.11 A program that makes its own transitions: by hand before its run, with its own code
+
+A component driven only by its life cycle, written as ROS 2 programs write one (configure,
+activate, run, deactivate, shut down), had no evident way to do it: transitions made by hand
+before `run` were undone (the run took it back to its `start_in`), refused as soon as the
+component had activities ("cycles of its group exist", activities have cycles from the moment
+they are made), and `transition(t)` without code did not use the class's own `on_transition`.
+The web examples had to use `when_quiet` with a dummy step and pass a lambda. Three rules in
+the core, nothing in the bindings:
+
+- **By hand is refused only while a run drives the group.** The life cycle counts the cycles
+  that drive it (a main cycle of its leader, a stage of it: `Life::drivers`), not every cycle:
+  an activity made and not running yet drives nothing. While a run drives it, a transition by
+  hand is an error, but inside `when_quiet` (D-147), as before: transitions are asked of it.
+- **A run goes on from where the program left it.** A transition made by hand marks the
+  component as moved (`Life::moved`); the next run takes it, from where it is, *up* to its
+  `start_in`, never down: what the program made is not undone. Without anything made by hand
+  a run starts as before (from where it is to `start_in`, both ways).
+- **Without code, the component's own.** `transition(t)` with no code uses the component's
+  own code for its transitions (`Component::on_transition` in Rust, what the C interface
+  registers with `crom_component_on_transition`), and without any simply makes it
+  (`Transitions::make_own`, which takes the code out while it runs so it may use the
+  component). C++, Python and TypeScript give the core the class's `on_transition`
+  (`onTransition`) or what was set for the length of the call; Ada its `Set_On_Transition`
+  handler, already registered. What that code raises is raised by `transition`.
+- **The words of the states and transitions are the core's**: `crom_state_name`,
+  `crom_transition_name` (ABI 1.14, additive), behind `crom::to_string` and `operator<<` in
+  C++, `Crom.To_String` in Ada, and the strings of Python and TypeScript.
+
+```cpp
+Blinker node;                                  // start_in(Unconfigured), on_transition()
+node.transition(crom::Transition::Configure);  // its on_transition("configure")
+node.transition(crom::Transition::Activate);
+node.run(crom::hz(1.0));                       // active from its first cycle
+node.transition(crom::Transition::Deactivate);
+```
+
+**Tests.** `crom/tests/group.rs`: a transition by hand without code uses the component's code;
+transitions by hand before a run (also with activities) are where it goes on from; by hand is
+refused only while a run drives the group; the main cycle completes the way up from where it
+was taken by hand. `crom-sys/tests/cycle.rs`: without code, the component's own; the words of
+the core. In each language a class (a handler in Ada) taken to work by hand before its run.
+
+**Status.** Implemented in every language.
 
 ## 10. Time
 

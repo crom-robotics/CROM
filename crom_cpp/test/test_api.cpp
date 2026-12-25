@@ -1168,7 +1168,8 @@ TEST(Run, the_activities_of_a_component_have_a_name_and_follow_its_life_cycle)
   auto again = component.activity("again", every(1ms), [] {});
   EXPECT_EQ(status_of([&] {component.activity("again", every(1ms), [] {});}), crom::Status::Argument);
 
-  // Each of its activities has its own picture of the frames.
+  // An activity takes in, when its cycle begins, its own buffer and the component's (tf()):
+  // nothing to update by hand.
   auto told = domain.component("teller").tf_broadcaster();
   auto main_tf = component.tf();
   auto own_tf = component.tf("frames");
@@ -1176,7 +1177,7 @@ TEST(Run, the_activities_of_a_component_have_a_name_and_follow_its_life_cycle)
   bool seen = false;
   component.activity(
     "frames", every(1ms).max_cycles(3), [&] {
-      seen = seen || (own_tf.latest("odom", "base") && !main_tf.latest("odom", "base"));
+      seen = seen || (own_tf.latest("odom", "base") && main_tf.latest("odom", "base"));
     });
   crom::run(component);
   EXPECT_TRUE(seen);
@@ -4855,4 +4856,57 @@ TEST(Ports, a_port_is_declared_empty_and_connected_later)
   // Given to a run, refused when it is put together, not at the first step.
   EXPECT_EQ(status_of([&] {crom::Inputs taken(empty_in);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {crom::every(1ms).inputs(empty_in);}), crom::Status::Argument);
+}
+
+// A component written as a class, taken to work by its program before its run (9.11):
+// transition() without code is its own on_transition(), and the run goes on from there.
+class Blinker : public crom::Component
+{
+public:
+  explicit Blinker(crom::Component && base)
+  : crom::Component(std::move(base))
+  {
+    start_in(crom::State::Unconfigured);
+  }
+
+  void step(crom::Cycle &) override {++steps;}
+
+  bool on_transition(crom::Transition transition) override
+  {
+    said.push_back(crom::to_string(transition));
+    return transition != refuse;
+  }
+
+  crom::Transition refuse = crom::Transition::Error;
+  std::vector<std::string> said;
+  int steps = 0;
+};
+
+TEST(Lifecycle, a_class_makes_its_transitions_by_hand_before_its_run_with_its_own_code)
+{
+  Domain domain;
+  Blinker node(domain.component("blinker"));
+  EXPECT_TRUE(node.transition(crom::Transition::Configure));
+  EXPECT_TRUE(node.transition(crom::Transition::Activate));
+  const auto report = node.run(every(1ms).max_cycles(3));
+  EXPECT_EQ(report.steps, 3u);
+  EXPECT_EQ(node.steps, 3);
+  EXPECT_EQ(node.said, (std::vector<std::string>{"configure", "activate"}));
+  // Its code refuses to activate again; code given by hand is used instead of its own.
+  EXPECT_TRUE(node.transition(crom::Transition::Deactivate));
+  node.refuse = crom::Transition::Activate;
+  EXPECT_FALSE(node.transition(crom::Transition::Activate));
+  EXPECT_TRUE(node.transition(crom::Transition::Activate, [](crom::Transition) {return true;}));
+  EXPECT_EQ(node.said, (std::vector<std::string>{"configure", "activate", "deactivate", "activate"}));
+  EXPECT_EQ(node.state(), crom::State::Active);
+}
+
+TEST(Lifecycle, states_and_transitions_say_the_words_of_the_core)
+{
+  EXPECT_EQ(crom::to_string(crom::State::Inactive), "inactive");
+  EXPECT_EQ(crom::to_string(crom::Transition::Error), "error");
+  std::ostringstream out;
+  out << crom::State::Finalized << " " << crom::Transition::Configure;
+  EXPECT_EQ(out.str(), "finalized configure");
+  EXPECT_EQ(crom::to_string(static_cast<crom::State>(9)), "unknown");
 }

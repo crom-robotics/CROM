@@ -776,6 +776,12 @@ private package Crom.C is
      (Component : System.Address; On_Transition : Transition_Fn; User : System.Address) return int
      with Import, Convention => C, External_Name => "crom_component_on_transition";
 
+   function State_Name (State : Interfaces.Integer_32) return Interfaces.C.Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_state_name";
+
+   function Transition_Name (Transition : Interfaces.Integer_32) return Interfaces.C.Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_transition_name";
+
    function Component_Trigger (Component : System.Address; Name : char_array; Trigger : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_component_trigger";
 

@@ -264,11 +264,13 @@ crom_status_t crom_component_follow_with(
   void * context);
 
 /* Makes a transition (a CROM_TRANSITION_ value) of the life cycle of `component` by hand,
- * with its code `on_transition` (null: none) and that of its followers, as its main cycles
- * would: for programs without cycles, and for tests. `made` says whether it was made: not
- * if it does not start from the state the group is in, nor if it is refused going up.
- * CROM_ERR_ARGUMENT if `component` follows another, or while cycles of its group exist. The
- * component is not held while the code runs: it may use it. */
+ * with its code `on_transition` (null: the component's own, crom_component_on_transition,
+ * or none) and that of its followers, as its main cycles would: before a run (which then
+ * goes on from where they left it, whatever its start state says), for programs without
+ * cycles, and for tests. `made` says whether it was made: not if it does not start from the
+ * state the group is in, nor if it is refused going up. CROM_ERR_ARGUMENT if `component`
+ * follows another, or while a run drives its group (but inside crom_component_when_quiet).
+ * The component is not held while the code runs: it may use it. */
 crom_status_t crom_component_transition(
   crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
   void * context, bool * made);
@@ -1030,6 +1032,11 @@ crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, s
 /* Accepts or refuses the transition the last crom_cycle_begin() handed out. Refused, the
  * component stays in the state it was in, and whoever asked for the transition is told. */
 crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
+/* The word of the core for a state (a crom_state_t: "unconfigured", "inactive", "active",
+ * "finalized") or a transition (a crom_transition_t: "configure", "cleanup", "activate",
+ * "deactivate", "shutdown", "error"); NULL for another number. Static text (ABI 1.14). */
+const char * crom_state_name(int32_t state);
+const char * crom_transition_name(int32_t transition);
 /* Called from code for a transition (of a cycle, a chain, a run or a follower) that
  * failed instead of refusing it, an exception for example, before it returns: the
  * transition is not made, the component goes through the error processing of ROS 2 (its

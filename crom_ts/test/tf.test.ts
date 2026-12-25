@@ -19,7 +19,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status, Transform } from '@crom/node';
+import { Component, CromError, run, Status, Transform } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-tf-${process.pid}`;
 // Gone when the process ends: what closes after the tests does not make it again.
@@ -99,6 +99,26 @@ test('what one component tells, the cycles of another take in', async () => {
   await telling;
   assert(stable, 'the buffer changed during a step');
   near(found ?? 0, 2.5, 'moon in world');
+  teller.close();
+  asker.close();
+});
+
+test('a Tf read in the step of an activity is up to date, with nothing by hand', async () => {
+  const teller = new Component('ts_tf_teller_act');
+  const asker = new Component('ts_tf_reader_act');
+  const broadcaster = teller.tfBroadcaster();
+  const tf = asker.tf();
+  broadcaster.sendStatic('world', 'robot', Transform.fromTranslation(1, 0, 0));
+  let found: number | undefined;
+  asker.activity('read', { hz: 100, maxCycles: 300 }, (cycle) => {
+    const f = tf.latest('world', 'robot');
+    if (f) {
+      found = f.transform.translation[0];
+      cycle.stop();
+    }
+  });
+  await run(asker, { handleSignals: false });
+  near(found ?? 0, 1, 'robot in world, read in an activity');
   teller.close();
   asker.close();
 });

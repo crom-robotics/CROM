@@ -638,8 +638,12 @@ it first and then its followers, in their order; if one refuses, those that made
 back in reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) no
 step of the group is in progress, in any task, and the followers make it in reverse order,
 the leader last; the group goes down whoever refuses. `Crom.Make_Transition (Robot,
-Crom.Configure, Robot_Code'Access)` makes a transition by hand, with no cycle of the group
-running. `group_ada` in `crom_examples` is a complete program.
+Crom.Configure, Robot_Code'Access)` makes a transition by hand while no run drives the group,
+and `Crom.Make_Transition (Robot, Crom.Configure)` with its own handler (`Set_On_Transition`).
+Made before a run, the run goes on from where they left it, never back down (design 9.11).
+`Crom.To_String (Crom.Inactive)` and `Crom.To_String (Crom.Configure)` give the words of the
+core. A `Crom.TF.Buffer` of the component read in an activity is taken in when its cycle
+begins. `group_ada` in `crom_examples` is a complete program.
 
 ## Services: `Crom.Services`
 

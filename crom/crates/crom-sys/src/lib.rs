@@ -949,10 +949,50 @@ pub unsafe extern "C" fn crom_component_transition(
         // SAFETY: the header's contract: a handle made by this library and a writable `made`.
         let (mut made, wanted, component) = unsafe { (out(made, "made")?, wanted?, shared(component, "component")?) };
         let transitions = component.locked().transitions()?;
-        // Without holding the component: its code may use it.
-        let hook = on_transition.map(|code| OnTransition { code, context });
-        made.put(transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?);
+        // Without holding the component: its code may use it. Without code, its own (the core's
+        // choice: crom_component_on_transition), or none.
+        made.put(match on_transition {
+            Some(code) => {
+                let hook = OnTransition { code, context };
+                transitions.make(wanted, |t| hook.call(t))?
+            }
+            None => transitions.make_own(wanted)?,
+        });
         Ok(())
+    })
+}
+
+// The names of the states and transitions of the life cycle as C text, made once from the
+// core's words.
+fn life_name(
+    code: i32,
+    names: &'static std::sync::OnceLock<Vec<(i32, CString)>>,
+    all: fn() -> Vec<(i32, &'static str)>,
+) -> *const c_char {
+    let names =
+        names.get_or_init(|| all().into_iter().map(|(n, word)| (n, CString::new(word).unwrap_or_default())).collect());
+    names.iter().find(|(n, _)| *n == code).map_or(std::ptr::null(), |(_, word)| word.as_ptr())
+}
+
+/// The word of the core for a state of the life cycle (a CROM_STATE_ value):
+/// `unconfigured`, `inactive`, `active` or `finalized`; NULL for another number. Static text
+/// (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_state_name(state: i32) -> *const c_char {
+    static NAMES: std::sync::OnceLock<Vec<(i32, CString)>> = std::sync::OnceLock::new();
+    life_name(state, &NAMES, || {
+        (1..=4).filter_map(|n| crom::State::from_code(n).map(|s| (n as i32, s.name()))).collect()
+    })
+}
+
+/// The word of the core for a transition (a CROM_TRANSITION_ value): `configure`, `cleanup`,
+/// `activate`, `deactivate`, `shutdown` or `error`; NULL for another number. Static text
+/// (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transition_name(transition: i32) -> *const c_char {
+    static NAMES: std::sync::OnceLock<Vec<(i32, CString)>> = std::sync::OnceLock::new();
+    life_name(transition, &NAMES, || {
+        (1..=60).filter_map(|n| crom::Transition::of_number(n).map(|t| (n as i32, t.name()))).collect()
     })
 }
 

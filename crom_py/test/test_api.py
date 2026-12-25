@@ -715,7 +715,7 @@ def test_a_component_has_activities_at_their_own_rates(domain):
     # A component runs no cycles with a name of its own any more (D-161): chains have them.
     assert 'cycle' not in inspect.signature(component.run).parameters
 
-    # Each stage with a name has its own picture of the frames.
+    # A stage with a name takes in its own picture of the frames and the component's (tf()).
     told = domain.component('teller').tf_broadcaster()
     main_tf, fast_tf = component.tf(), component.tf('fast')
     told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
@@ -723,7 +723,20 @@ def test_a_component_has_activities_at_their_own_rates(domain):
     crom.Chain('see', period=0.001, max_cycles=1).add(
         component, lambda cycle: seen.append((fast_tf.latest('odom', 'base'), main_tf.latest('odom', 'base'))),
         cycle='fast').run_alone(handle_signals=False)
-    assert seen[0][0] is not None and seen[0][1] is None
+    assert seen[0][0] is not None and seen[0][1] is not None
+    # And so does an activity: a Tf read in its step is up to date, nothing by hand.
+    reader = domain.component('tf_reader')
+    tf = reader.tf()
+    found = []
+
+    def read(cycle):
+        found.append(tf.latest('odom', 'base'))
+        if cycle.number >= 3:
+            cycle.stop()
+
+    reader.activity('read', read, period=0.001)
+    crom.run(reader)
+    assert found and found[-1] is not None and found[-1].transform.translation[0] == 1
     assert status_of(component.tf, '') == crom.Status.ARGUMENT
     assert status_of(component.tf, 7) == crom.Status.ARGUMENT
 
@@ -3858,3 +3871,36 @@ def test_the_testing_kit_takes_its_domain_and_daemon_from_the_core():
             pass
         left = a.dir
     assert not left.exists()
+
+
+class Blinker(crom.Component):
+    """Taken to work by its program before its run (9.11), with its own on_transition."""
+
+    def __init__(self, directory):
+        super().__init__('blinker', '/', domain_id=8, shm_dir=directory)
+        self.start_in('unconfigured')
+        self.said, self.steps, self.refuse = [], 0, None
+
+    def step(self, cycle):
+        self.steps += 1
+
+    def on_transition(self, name):
+        self.said.append(name)
+        return name != self.refuse
+
+
+def test_a_class_makes_its_transitions_by_hand_before_its_run_with_its_own_code(domain):
+    node = Blinker(domain.dir)
+    assert node.transition('configure') and node.transition('activate')
+    report = node.run(hz=1000, max_cycles=3, handle_signals=False)
+    assert (report.steps, node.steps, node.said) == (3, 3, ['configure', 'activate'])
+    # Its code refuses to activate again; code given by hand is used instead of its own.
+    assert node.transition('deactivate')
+    node.refuse = 'activate'
+    assert not node.transition('activate')
+    assert node.transition('activate', lambda name: True)
+    assert node.said == ['configure', 'activate', 'deactivate', 'activate']
+    assert node.state == 'active'
+    # The words of the states and transitions are the core's.
+    assert crom._STATES == {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
+    assert crom._TRANSITIONS[60] == 'error'

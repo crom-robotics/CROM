@@ -31,7 +31,7 @@ import json
 from . import _lib
 from ._lib import Error, Status
 
-_STATES = {1: 'unconfigured', 2: 'inactive', 3: 'active', 4: 'finalized'}
+_STATES = {n: _lib.lib.crom_state_name(n).decode() for n in range(1, 5)}
 _HOWS = {1: 'failed', 2: 'withdrawn', 3: 'in_progress', 4: 'superseded'}
 _CODES = {'configure': 1, 'cleanup': 2, 'activate': 3, 'deactivate': 4, 'shutdown': 5}
 PENDING, DONE, NOT_DONE = 0, 1, 2
