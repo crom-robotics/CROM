@@ -61,8 +61,10 @@ A topic can have any number of writers and readers, CROM components and ROS 2 no
 
 ## Isolation and failures
 
-- **Each writer owns its memory**; readers map it read-only. A component cannot corrupt the
-  data of another one.
+- **Each writer owns its memory**; readers map it read-only, and on Linux 5.1 or newer the
+  kernel lets no other process write it. A mistake in one component cannot corrupt the data
+  of another one; a process of the same user that means harm can
+  ([threat model](threat-model.md)).
 - **A reader never blocks a writer**, and a slow or stopped reader does not make it wait.
 - **When a component dies** (even with `kill -9`), `cromd` removes it from the ROS 2 graph,
   frees what it held and deletes its records, within a fraction of a second. The other

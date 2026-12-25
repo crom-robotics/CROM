@@ -13579,7 +13579,8 @@ gate.
 
 ### 22.16 What 1.0 promises for safety, and how a safety function is integrated (D-172)
 
-**Status.** Accepted by fmrico (2026-12-25). From the independent audits of 2026-12-23 and
+**Status.** Accepted by fmrico (2026-12-25); documentation part done (items 1, 2 and 4; the
+example of item 3 is pending). From the independent audits of 2026-12-23 and
 2026-12-24 (SAFE-02 to SAFE-05, RT-06, RT-08, gate G3, and the review of the site's claims).
 
 **The question.** Should CROM 1.0 carry the means to *be* the safety path (a command lease

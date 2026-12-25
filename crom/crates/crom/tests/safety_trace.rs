@@ -36,6 +36,10 @@ const FILES: [(&str, &[&str]); 6] = [
 // What a test may say it verifies: requirements, tools and the rules of a tool (D-138).
 const VERIFIED: [&str; 3] = ["SR", "TL", "CK"];
 
+// How an assumption of use is covered (D-172): before it runs, when it is deployed, while it
+// runs, or by the integrator alone.
+const COVERED: [&str; 4] = ["check", "deploy", "runtime", "integrator"];
+
 // Why a branch of the safety core may stay without a test that takes it (CE-n).
 const EXCEPTION_KINDS: [&str; 4] = ["interleaving", "system", "defensive", "outside"];
 
@@ -45,7 +49,7 @@ fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
         "UCA" => (&["text", "hazards"], &[]),
         "FM" => (&["module", "failure", "effect", "detection"], &["hazards"]),
         "SR" => (&["text", "controls", "code"], &["from", "analysis"]),
-        "AoU" => (&["text"], &["controls"]),
+        "AoU" => (&["text", "covered", "method", "consequence"], &["controls", "evidence"]),
         "CE" => (&["file", "condition", "never", "kind", "reason"], &["shown_by"]),
         "TL" => (&["name", "class", "trust"], &["code", "analysis"]),
         "CK" => (&["tool", "finding", "text", "code"], &[]),
@@ -143,8 +147,8 @@ impl Evidence {
                     Node::List(l) => Value::List(l.iter().map(|i| yaml::unquoted(i).trim().to_string()).collect()),
                     Node::Map(_) => return Err(format!("{file}: {key}.{name} cannot hold names")),
                 };
-                let is_list =
-                    !may_cite(kind, &name).is_empty() || ["from", "code", "shown_by"].contains(&name.as_str());
+                let is_list = !may_cite(kind, &name).is_empty()
+                    || ["from", "code", "shown_by", "covered", "evidence"].contains(&name.as_str());
                 match (&value, is_list) {
                     (Value::Text(t), false) if !t.is_empty() => {}
                     (Value::List(l), true) if !l.is_empty() && l.iter().all(|i| !i.is_empty()) => {}
@@ -193,6 +197,9 @@ impl Evidence {
             if item.kind == "CE" {
                 errors.extend(exception_errors(root, &id, item));
             }
+            if item.kind == "AoU" {
+                errors.extend(self.assumption_errors(root, &id, item));
+            }
             if VERIFIED.contains(&item.kind) {
                 for code in item.list("code") {
                     if let Err(e) = code_is_there(root, code) {
@@ -230,6 +237,26 @@ impl Evidence {
                     "{}:{} says it verifies {id}, which is not a requirement, tool or rule",
                     tag.file, tag.line
                 ));
+            }
+        }
+        errors
+    }
+
+    // An assumption of use says how it is covered, and its evidence is there: a requirement,
+    // tool or rule of the analysis, or a test (`path::name`).
+    fn assumption_errors(&self, root: &Path, id: &str, item: &Item) -> Vec<String> {
+        let mut errors = Vec::new();
+        for how in item.list("covered").iter().filter(|h| !COVERED.contains(&h.as_str())) {
+            errors.push(format!("{id}.covered: '{how}' is not one of {}", COVERED.join(", ")));
+        }
+        for cite in item.list("evidence") {
+            if id_of(cite, &VERIFIED).is_some() {
+                if !self.has(cite, &VERIFIED) {
+                    errors
+                        .push(format!("{id}.evidence cites {cite}, which is not a requirement, tool or rule there is"));
+                }
+            } else if !test_is_there(root, cite) {
+                errors.push(format!("{id}.evidence: '{cite}' is neither SR-n, TL-n, CK-n nor a test (path::name)"));
             }
         }
         errors
@@ -318,9 +345,28 @@ impl Evidence {
                 ]
             },
         );
-        table(&mut d, "Assumptions of use", "AoU", &["Id", "Assumption", "Controls"], &|id, i| {
-            vec![id.into(), i.text("text").into(), ids(i.list("controls"))]
-        });
+        table(
+            &mut d,
+            "Assumptions of use",
+            "AoU",
+            &["Id", "Assumption", "Controls", "Covered by", "How", "Evidence", "When it does not hold"],
+            &|id, i| {
+                let evidence: Vec<String> = i
+                    .list("evidence")
+                    .iter()
+                    .map(|e| if id_of(e, &VERIFIED).is_some() { e.clone() } else { format!("`{e}`") })
+                    .collect();
+                vec![
+                    id.into(),
+                    i.text("text").into(),
+                    ids(i.list("controls")),
+                    ids(i.list("covered")),
+                    i.text("method").into(),
+                    evidence.join("<br>"),
+                    i.text("consequence").into(),
+                ]
+            },
+        );
         table(
             &mut d,
             "Coverage exceptions",
@@ -392,15 +438,18 @@ fn exception_errors(root: &Path, id: &str, item: &Item) -> Vec<String> {
         errors.push(format!("{id} is an {}: say which tests show it (shown_by)", item.text("kind")));
     }
     for test in item.list("shown_by") {
-        let found = test.split_once("::").is_some_and(|(path, name)| {
-            std::fs::read_to_string(root.join(path))
-                .is_ok_and(|t| t.lines().any(|l| test_name(l).as_deref() == Some(name)))
-        });
-        if !found {
+        if !test_is_there(root, test) {
             errors.push(format!("{id}.shown_by: no test '{test}' (path::name)"));
         }
     }
     errors
+}
+
+// `path::name`: a test `name` in the file `path`, from the root of the repository.
+fn test_is_there(root: &Path, test: &str) -> bool {
+    test.split_once("::").is_some_and(|(path, name)| {
+        std::fs::read_to_string(root.join(path)).is_ok_and(|t| t.lines().any(|l| test_name(l).as_deref() == Some(name)))
+    })
 }
 
 // `path#name`: the file is there, from the root of the repository, and defines `name`.
@@ -619,7 +668,7 @@ fn what_goes_wrong_and_is_controlled_by_nothing_is_a_gap() {
         "{errors:?}"
     );
     // An assumption of use controls as a requirement does.
-    let aou = "AoU-1:\n  text: \"the integrator declares freshness\"\n  controls: [UCA-1, FM-1]\n";
+    let aou = "AoU-1:\n  text: \"the integrator declares freshness\"\n  controls: [UCA-1, FM-1]\n  covered: [integrator]\n  method: m\n  consequence: c\n";
     e.read("assumptions.yaml", &["AoU"], aou).unwrap();
     e.tags.clear();
     assert_eq!(e.check(&repository()), Vec::<String>::new());
@@ -742,7 +791,8 @@ fn tests_say_what_they_verify_in_every_language() {
 #[test]
 fn the_manual_explains_every_assumption_of_use_and_no_other() {
     let mut e = complete();
-    e.read("assumptions.yaml", &["AoU"], "AoU-1:\n  text: t\nAoU-2:\n  text: u\n").unwrap();
+    let aou = "AoU-1:\n  text: t\n  covered: [runtime]\n  method: m\n  consequence: c\nAoU-2:\n  text: u\n  covered: [integrator]\n  method: m\n  consequence: c\n";
+    e.read("assumptions.yaml", &["AoU"], aou).unwrap();
     assert_eq!(manual_gaps(&e, "| AoU-1 | a |\n| AoU-2 | b |\n"), Vec::<String>::new());
     assert_eq!(
         manual_gaps(&e, "| AoU-1 | a |\nsee AoU-7.\n"),
@@ -835,4 +885,53 @@ fn code_is_found_by_its_definition_not_by_a_mention() {
         }
     }
     assert_eq!(code_is_there(&root, "crom/crates/crom-sys/include/crom/crom.h#crom_options_default"), Ok(()));
+}
+
+#[test]
+fn an_assumption_of_use_says_how_it_is_covered_and_its_evidence_is_there() {
+    let root = repository();
+    let me = "crom/crates/crom/tests/safety_trace.rs";
+    let mut e = complete();
+    let good = format!(
+        "AoU-1:\n  text: t\n  controls: [UCA-1]\n  covered: [check, runtime, integrator]\n  method: \"how\"\n  \
+         evidence: [SR-1, \"{me}::an_assumption_of_use_says_how_it_is_covered_and_its_evidence_is_there\"]\n  \
+         consequence: \"what then\"\n"
+    );
+    e.read("assumptions.yaml", &["AoU"], &good).unwrap();
+    assert_eq!(e.check(&root), Vec::<String>::new());
+    let d = e.document();
+    assert!(d.contains("| Id | Assumption | Controls | Covered by | How | Evidence | When it does not hold |"), "{d}");
+    assert!(d.contains("| AoU-1 | t | UCA-1 | check, runtime, integrator | how | SR-1<br>`crom/crates/crom/tests/safety_trace.rs::an_assumption"), "{d}");
+    assert!(d.contains("| what then |"), "{d}");
+    // Each of what it must say is required.
+    for missing in ["covered", "method", "consequence"] {
+        let text: String =
+            good.lines().filter(|l| !l.trim_start().starts_with(missing)).map(|l| format!("{l}\n")).collect();
+        assert_eq!(
+            made_up(&[("assumptions.yaml", &text)]).unwrap_err(),
+            format!("assumptions.yaml: AoU-1 has no '{missing}'")
+        );
+    }
+    assert_eq!(
+        made_up(&[("assumptions.yaml", "AoU-1:\n  text: t\n  covered: runtime\n  method: m\n  consequence: c\n")])
+            .unwrap_err(),
+        "assumptions.yaml: AoU-1.covered must be a list, not empty"
+    );
+    // A way of covering that is not one, and evidence that is not there.
+    let bad = format!(
+        "AoU-1:\n  text: t\n  controls: [UCA-1]\n  covered: [hope, runtime]\n  method: m\n  \
+         evidence: [SR-9, CK-1, \"{me}::not_a_test\", \"nowhere.rs::x\", H-1]\n  consequence: c\n"
+    );
+    e.read("assumptions.yaml", &["AoU"], &bad).unwrap();
+    let errors = e.check(&root);
+    for expected in [
+        "AoU-1.covered: 'hope' is not one of check, deploy, runtime, integrator".to_string(),
+        "AoU-1.evidence cites SR-9, which is not a requirement, tool or rule there is".to_string(),
+        "AoU-1.evidence cites CK-1, which is not a requirement, tool or rule there is".to_string(),
+        format!("AoU-1.evidence: '{me}::not_a_test' is neither SR-n, TL-n, CK-n nor a test (path::name)"),
+        "AoU-1.evidence: 'nowhere.rs::x' is neither SR-n, TL-n, CK-n nor a test (path::name)".to_string(),
+        "AoU-1.evidence: 'H-1' is neither SR-n, TL-n, CK-n nor a test (path::name)".to_string(),
+    ] {
+        assert!(errors.contains(&expected), "missing '{expected}' in {errors:?}");
+    }
 }
