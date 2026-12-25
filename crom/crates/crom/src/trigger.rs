@@ -17,8 +17,8 @@
 //! data comes on some topics, also between the cycles of the sequence (D-156).
 
 use crate::error::Error;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crom_shm::exchange::Published;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The most topics a trigger by data watches: one bit each in what a step is told.

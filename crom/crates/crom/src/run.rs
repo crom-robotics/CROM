@@ -509,7 +509,6 @@ struct DaemonWatch {
 /// How often, at most, the cycles say they missed their deadline.
 const WARN_EVERY: Duration = Duration::from_secs(10);
 
-
 /// Longest window of cycles [`Schedule::on_miss`] counts in.
 pub const MAX_MISS_WINDOW: u32 = 64;
 

@@ -446,7 +446,8 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
             changes
         })
     };
-    let schedule = Schedule::every(Duration::from_micros(500)).realtime(crom::Realtime::IfPermitted).handle_signals(false);
+    let schedule =
+        Schedule::every(Duration::from_micros(500)).realtime(crom::Realtime::IfPermitted).handle_signals(false);
     until_watched(&dir);
     let (steps, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();

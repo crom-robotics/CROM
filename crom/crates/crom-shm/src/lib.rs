@@ -138,10 +138,10 @@ pub mod sealed;
 mod clock;
 #[cfg(not(loom))]
 pub mod control;
-mod error;
 /// The discoverer of a process: who joins is prepared off the threads that use it (D-170).
 #[cfg(not(loom))]
 pub mod discoverer;
+mod error;
 /// How what the discoverer prepared is handed over without waiting (D-170).
 #[cfg(not(loom))]
 pub mod exchange;

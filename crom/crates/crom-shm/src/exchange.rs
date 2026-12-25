@@ -43,7 +43,11 @@ pub struct Published<T> {
 impl<T> Published<T> {
     /// `value` is current; `spare` is the copy the first replacement writes into.
     pub fn new(value: T, spare: T) -> Self {
-        Published { copies: [RwLock::new(value), RwLock::new(spare)], current: AtomicUsize::new(0), version: AtomicU64::new(0) }
+        Published {
+            copies: [RwLock::new(value), RwLock::new(spare)],
+            current: AtomicUsize::new(0),
+            version: AtomicU64::new(0),
+        }
     }
 
     /// Calls `f` with the current value. Never waits, never enters the kernel: a copy being

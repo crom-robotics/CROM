@@ -43,7 +43,10 @@ fn whole(got: &Read) {
     if let Read::Good(r, _) = got {
         let h = head(r.kind);
         assert!(r.kind <= 6 && r.bytes.is_empty(), "{r:?}");
-        assert_eq!((r.level, r.pid, r.mono_ns, r.wall_ns, r.domain_ns), (h.level, h.pid, h.mono_ns, h.wall_ns, h.domain_ns));
+        assert_eq!(
+            (r.level, r.pid, r.mono_ns, r.wall_ns, r.domain_ns),
+            (h.level, h.pid, h.mono_ns, h.wall_ns, h.domain_ns)
+        );
     }
 }
 

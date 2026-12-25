@@ -575,7 +575,8 @@ impl Sources {
                 // before kept, read from where that one was left; the one before gives nothing
                 // more.
                 let before = history.as_ref().and_then(|_| {
-                    next.iter().position(|s| s.history.is_some() && !s.superseded && lineage(&s.writer) == lineage(&writer))
+                    next.iter()
+                        .position(|s| s.history.is_some() && !s.superseded && lineage(&s.writer) == lineage(&writer))
                 });
                 let (key, taken, good, refused, declined) = match before.map(|i| &mut next[i]) {
                     Some(s) => {
@@ -587,7 +588,19 @@ impl Sources {
                         (*next_key - 1, 0, 0, 0, 0)
                     }
                 };
-                next.push(Source { writer, key, reader, history, taken, good, refused, declined, left: false, superseded: false, joined: at });
+                next.push(Source {
+                    writer,
+                    key,
+                    reader,
+                    history,
+                    taken,
+                    good,
+                    refused,
+                    declined,
+                    left: false,
+                    superseded: false,
+                    joined: at,
+                });
                 *changes += 1;
             }
             // The old list goes back with the place left, with what was dropped.

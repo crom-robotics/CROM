@@ -590,12 +590,11 @@ create and size the segments; that was replaced by "each writer creates its own 
   process of the same user opening the file for writing is sealed memory (5.11, D-113). Keep
   both.
 - The segments with several writers by design (reader registry, hazard segments, status and
-  control pages, mailbox) are validated on every read. If the registry is corrupted the
-  writer **fails with an error instead of publishing blind**; data is never damaged through
-  them.
-- Mapping a new reader is not a real-time operation: the first publication after a reader
-  arrives or leaves does `open` and `mmap`. Real-time code is kept away from it by D-85
-  (fixed ports) and D-47 (discovery between cycles).
+  control pages, mailbox) are validated on every read. A reader whose segment cannot be
+  mapped is **never taken** into its writer's table, so it pins nothing and the writer never
+  publishes blind; data is never damaged through them.
+- Mapping a new reader is not a real-time operation: the discoverer of the writer's process
+  does `open` and `mmap`, off the publishing path (D-170, 5.19).
 
 **Status.** Implemented.
 
@@ -612,14 +611,15 @@ own segment, naming the buffer it is reading.
 - **Reader (`pin`)**: load `latest`, store its buffer index in `hazard`, load `latest` again.
   If it has not changed, the buffer is pinned and can be read in place for as long as the
   hazard stands. Otherwise retry.
-- **Writer**: (1) load the generation of the reader registry and map the segments of new
-  readers; (2) `pick_free` a buffer that is neither `latest` nor named in any hazard; (3) fill
-  it; (4) `publish` it by storing `latest`.
+- **Writer**: (1) take the table of readers the discoverer of its process published last
+  (D-170, 5.19); (2) `pick_free` a buffer that is neither `latest` nor named in any hazard of
+  the table; (3) fill it; (4) `publish` it by storing `latest`.
 
 All accesses are sequentially consistent, so they form one total order; the module carries
-the argument of why a pinned buffer is never rewritten. A reader registers (entry active,
-generation raised) *before* its first hazard store, so the writer always maps a reader's
-segment before that reader can hold a pin.
+the argument of why a pinned buffer is never rewritten. A reader pins only once its writer
+**took** it (an ack word in the registry holds its id): the discoverer of the writer's
+process maps its segment, makes a table with it current, and only then stores the ack, so
+every publication that begins after the ack scans that reader's hazard (D-170).
 
 **Progress.** With `readers + 2` buffers the writer is **wait-free**: each reader makes at
 most one buffer busy, one more is the latest, so one is always free. The reader is
@@ -632,8 +632,8 @@ wakes sleepers only if some `waiting` is set, so a publication with nobody aslee
 system call. The ordering of the stores guarantees that no wake-up is lost.
 
 **Costs.** A slot header is 384 bytes (256 of them the name) and each buffer header 64 bytes;
-payloads are aligned to 64 bytes. A reader costs a 16-byte registry entry and a 64-byte
-hazard record that occupies one page.
+payloads are aligned to 64 bytes. A reader costs a 16-byte registry entry, an 8-byte ack
+word (D-170) and a 64-byte hazard record that occupies one page.
 
 **Why.** The writer of a control loop must never wait for a reader, and a reader of a large
 message must be able to read it in place. Hazard words in the reader's own memory give both
@@ -662,8 +662,8 @@ ends in a counted number of steps, with help from the writer:
   reader moves that index into its `hazard` and clears `ann`.
 - The writer, in its scan of the readers (each word read once), loads `ann` before `hazard`;
   a reader that announced a token not yet served gets the current latest buffer. It never
-  helps before the first publication, and clears the help of a registry entry it maps for a
-  new reader.
+  helps before the first publication. A token carries its reader's id (D-170), so the help
+  left for whoever had a registry entry before never matches the new reader's.
 - Why two tries are enough: if the second one fails, a publication stored `latest` after the
   reader's second load; the scan of the publication before it ran after the reader stored
   `ann`, so it left the help. At most two validations and one read: wait-free, and nobody
@@ -965,7 +965,8 @@ refusal at start, with the text of what to declare, is cheaper than a late cycle
 robot.
 
 **Rules.**
-- Real-time cycles use fixed ports only and discover only between cycles.
+- Real-time cycles use fixed ports only and take what the discoverer prepared only between
+  cycles (D-170).
 - `run` refuses to start rather than guess a capacity.
 - Preparation happens before the real-time regime is entered, never inside it.
 
@@ -974,9 +975,11 @@ robot.
 ### 5.10 Bounded-time primitives (D-47)
 
 In steady state, `get`, `set`, `updated`, `drain` and the start of a cycle **allocate no
-memory and make no system calls**. Rediscovery of writers happens outside the data path:
-between cycles, at a bounded cost, or not at all in a closed system (D-48). This closes gap
-C-3 of the critical-systems review. Both properties are tests that run in CI.
+memory and make no system calls**. Rediscovery of writers and readers happens off the data
+path and off the threads of the cycles: the discoverer of the process does it, and a port
+only swaps the table it prepared, between cycles (D-170, 5.19). This closes gap C-3 of the
+critical-systems review. Both properties are tests that run in CI; the test of system calls
+includes readers that join and leave and writers replaced during real-time cycles.
 
 **No allocation.** `crates/crom/tests/no_alloc.rs` installs a counting allocator and counts
 the allocations of reading, writing, `drain` and thousands of full cycles with their status
@@ -1002,16 +1005,16 @@ fresh **and** the lifeline says this watcher already has the process in hand. Th
 writer that dies before `cromd` has seen it, and a `cromd` that restarts. Answers to
 `has_writer` and `writers` are remembered for 100 ms.
 
-**Without `cromd`** the look at `/proc` is done between cycles, in the wait, and only if it
-fits in the time left (`Port::between_cycles`, with its measured cost). Inside the step the
-answer is what is already known.
+**Without `cromd`** the look at `/proc` is done between cycles by an input outside real
+time (`Port::between_cycles`), and for a real-time input by the discoverer of the process,
+every 100 ms while it has writers (a read of `/proc` can block for milliseconds on a process
+being torn down, D-170). Inside the step the answer is what is already known.
 
 **One place for between-cycle work.** All of it goes through `Cycle::between_cycles`, which
 is called in **every** kind of wait: an inactive component, a clock driven by a simulator or a
-recording, lockstep, and the system clock. It runs once per wait if it fits, and **at least
-once per second even if it does not**: one late cycle, counted and visible, is better than an
-input that stays blind. Its cost estimate is the recent one (it decays), not the worst ever
-seen.
+recording, lockstep, and the system clock. It runs once per wait: what it does no longer
+grows with the domain (the discoverer finds the writers, D-170), so it is not admitted by a
+cost estimate any more.
 
 **Worst case, measured.** `crom_bench_wcet` (package `crom_bench`) times `set` and `get` of a
 string and of an image, and the start delay of a 1 kHz cycle, giving median, p99, p99.99 and
@@ -1033,10 +1036,10 @@ data path and Zenoh's threads are not real-time code).
 **Rules.**
 - Any change to the data path keeps `no_alloc` and `no_syscalls` green. A new feature on the
   data path adds its own cases to both, and a row to `crom_bench_wcet`.
-- Rediscovery, cleaning and anything that touches the file system happen in
-  `Cycle::between_cycles`, never in the step, and that function is reached from every wait.
-- Between-cycle work is bounded and its cost is measured; it must not grow with the size of
-  the domain without a bound.
+- Rediscovery, cleaning and anything that touches the file system happen in the discoverer
+  of the process (D-170), never in the step nor on the thread of a real-time cycle; what a
+  port takes from it, it takes in `Cycle::between_cycles`, reached from every wait.
+- Between-cycle work is bounded; it must not grow with the size of the domain.
 - No busy polling: everything wakes by event (D-31).
 
 **Measures kept, and limits (Aud-7).** `crom_bench_wcet [rt] [seconds] --save DIR` writes a
@@ -1398,7 +1401,7 @@ wake-up of the forwarder, is addressed by D-134 (19.16).
 
 ### 5.19 Who joins is prepared off the real-time thread (D-170)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench (D-164,
+**Status.** Implemented. Found by the stress bench (D-164,
 `rt_churn`, test `crom-stress/tests/rt_discovery.rs`); the same root as audit findings N07,
 MEM-01, MEM-02 and I17.
 
@@ -1456,6 +1459,33 @@ real-time input is refused when declared, warned otherwise.
 **Rejected.** Admitting discovery between cycles by a better cost estimate: the cost is
 proportional to the domain and cannot be bounded on the real-time thread. One discoverer per
 port: N threads for N ports, against "CROM is light".
+
+**As implemented.**
+- `crom_shm::discoverer`: the thread (`crom-discoverer`, a `Worker`) sleeps on two words of
+  the counter of each domain, the slots and their readers (a word added for D-170, moved when
+  a reader joins or leaves), on a bell that asks for a round and on its stop; it reads the
+  directory once per change, whoever asks. It ends when it has no job left. Its jobs: a
+  writer's table of readers (`crom-shm/src/writer.rs`), an input's writers (`crom/src/io.rs`)
+  and the slots a sequence's triggers watch (`crom/src/data_watch.rs`).
+- `crom_shm::exchange`: `Published` (two copies, read under a read lock that never waits,
+  replaced by one thread) for a writer's table and the names of a trigger; an exchange of
+  three places (`Giver`, `Taker`) for what a port takes and owns, its old list and what it
+  dropped going back to the discoverer with the place it leaves.
+- A reader pins only once its writer took it (the ack word in the registry, a bell in its
+  header rings when the discoverer takes readers; store format 11). `Reader::connect` waits
+  up to a second for it; the discoverer uses `Reader::register`, which does not wait.
+- An input outside real time that sees the counter of the domain move waits, at most a
+  second, for the discoverer to have seen it and for the writers it connected to take it:
+  what a program reads right after a writer comes is what it read before (one way).
+- `require_help`: a real-time input of cycles that require real time refuses a writer that
+  gives it no help (`Error::Options` when it is readied, not read if it comes later), and
+  says it otherwise; `crom check` reports the pair (CK-19 warning, CK-78 error).
+- Measured (`crom-stress/tests/rt_discovery.rs`, release, 2000 topics in another process, a
+  writer replaced every 300 ms, 1 kHz, 600 us of work, 6000 cycles): before, 8 to 11 late
+  cycles a run, starts up to 3.9 ms late, and 4 or 5 of the 17 writers ever read; after, all
+  17 read and 0 late cycles in most runs. The rare late cycle left (one in some runs, a start
+  some 400 to 700 us late) is the jitter of the generic kernel of the machine under other load:
+  the same run with no writer at all shows it too.
 
 **Open.** Whether a fixed system (`closed: true`) freezes its tables at activation and refuses
 changes, as the audit suggests for a strict profile; proposed after 1.0.
@@ -2399,7 +2429,7 @@ In the other languages:
 
 The C interface exposes the two primitives **instead of a callback** for the simple cycle, so each language drives its own loop and its exceptions never cross the foreign-function boundary. (Activities and loops are different: there the core owns the threads and calls the step back; see D-87.) A cycle always belongs to a component (`Cycle::for_component`, `crom_cycle_create(component, ...)`, `Crom.Run (Node, ...)`), which is what lets `crom ps` name it. The byte-level input used by the bindings remembers the sample a cycle took and nobody read, so that a `get` in the language binding does not lose it.
 
-**Between-cycles work is a single point.** `Cycle::between_cycles` is called in **every** kind of wait: inactive component, clock driven by another source, lockstep or not, system clock. It runs once per wait if its estimated cost fits in the wait, and **at least once per second even if it does not**: one late cycle, counted and visible, is better than an input that never finds its writer. The cost estimate is the recent one (it decays), not the all-time worst. This rule came from a defect: the work used to be done only when waiting on the system clock, so with a simulator driving the clock a real-time input never found a writer that arrived later.
+**Between-cycles work is a single point.** `Cycle::between_cycles` is called in **every** kind of wait: inactive component, clock driven by another source, lockstep or not, system clock. It runs once per wait: the ports take what the discoverer of the process prepared (D-170), which costs a swap. This rule came from a defect: the work used to be done only when waiting on the system clock, so with a simulator driving the clock a real-time input never found a writer that arrived later.
 
 **Steady state** (D-47): `get`, `set`, `updated` and the start of a cycle allocate no memory and make no system call. Two tests enforce it in CI: one counts allocations over thousands of full cycles, the other counts system calls of the thread with a seccomp filter (zero, except the wait itself and the warning line of a late cycle).
 
@@ -2997,11 +3027,10 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
    `topic info`, no lag (`inspect` counts it apart, `watchers`). It takes a place of the slot's
    readers (`max_readers`). The slot format goes to 7 and the store to 8: an older process
    would take the new state for a dead reader and free it. A counter of watchers in the slot
-   header was rejected: sealed slots (D-113) let nobody but their writer map them for writing. Writers that come and go are followed through the
-   domain directory, read once per change and never in a real-time step (D-152): a writer
-   that comes later is watched from the next listing between cycles (`IDLE_AT_LEAST`, D-155),
-   and until then its first samples are seen at the cycles of the loop, as without the
-   trigger. Nothing of D-155 changes for this.
+   header was rejected: sealed slots (D-113) let nobody but their writer map them for writing. Writers that come and go are followed by
+   the discoverer of the process (D-170): it opens the watchers of new slots and the sequence
+   takes its table between cycles; until then the first samples of a writer that comes later
+   are seen at the cycles of the loop, as without the trigger.
 3. **Raised at the beginning of a cycle.** The sequence compares the newest sequence number of
    each slot with what each listening stage had of it when it last ran: a topic is new for a
    stage if a sample came since **that stage's** last run (not the loop's), so a stage held

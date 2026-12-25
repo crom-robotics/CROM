@@ -21,7 +21,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 
+use crate::discoverer::{Change, Job};
 use crate::error::{Error, Result};
+use crate::exchange::Published;
 use crate::futex;
 use crate::history::{history_path, HistoryWriter};
 use crate::integrity::{header_check, Check};
@@ -33,8 +35,6 @@ use crate::map::Map;
 use crate::proc::{self, Paths};
 use crate::protocol::{self, AtomicU32, AtomicU64, MAX_SEQ};
 use crate::registry::Registry;
-use crate::discoverer::{Change, Job};
-use crate::exchange::Published;
 use crate::topic::Epoch;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

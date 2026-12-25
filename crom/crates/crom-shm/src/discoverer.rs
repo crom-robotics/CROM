@@ -29,8 +29,8 @@ use crate::{Error, Result, Worker};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -278,8 +278,14 @@ fn work(stop: &Stop) {
                 if !(*first || *due || slots_moved || readers_moved || asked) {
                     continue;
                 }
-                let change =
-                    Change { first: *first, slots: slots_moved, readers: readers_moved, asked, due: *due, domain: &round };
+                let change = Change {
+                    first: *first,
+                    slots: slots_moved,
+                    readers: readers_moved,
+                    asked,
+                    due: *due,
+                    domain: &round,
+                };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&change)));
                 // A job that panics is looked at again in a while, as one that failed.
                 let again = ran.unwrap_or(Some(Duration::from_secs(1)));
@@ -371,7 +377,8 @@ mod tests {
     fn a_job_runs_when_it_joins_and_on_each_change_of_its_domain() {
         let dir = std::env::temp_dir().join(format!("crom-discoverer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let job = Arc::new(Counting { runs: AtomicUsize::new(0), slots: AtomicUsize::new(0), readers: AtomicUsize::new(0) });
+        let job =
+            Arc::new(Counting { runs: AtomicUsize::new(0), slots: AtomicUsize::new(0), readers: AtomicUsize::new(0) });
         let dynamic: Arc<dyn Job> = job.clone();
         let domain = join(&dir, &dynamic).unwrap();
         assert!(running());

@@ -1329,7 +1329,10 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     let writer = output(cycle(comp("/driver"), 100, 100), "/scan");
     let w = warnings(&setup(vec![reader.clone(), writer.clone()]));
     one(&w, said);
-    one(&w, "a real-time read of it may retry without bound; declare the output fixed, or write it from a real-time cycle");
+    one(
+        &w,
+        "a real-time read of it may retry without bound; declare the output fixed, or write it from a real-time cycle",
+    );
     // Declared fixed, or written from a real-time cycle (fixed when it runs): nothing to say.
     let mut fixed = writer.clone();
     port(&mut fixed, "outputs", "/scan").fixed = true;

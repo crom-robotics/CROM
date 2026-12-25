@@ -20,14 +20,14 @@
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 
 use crate::error::{Error, Result};
 use crate::layout::{
-    ack_offset, entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader, DATA_MAGIC,
-    ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, ENTRY_WATCHING, HEADER_SIZE, MAX_ID, MAX_PID, REG_HEADER_SIZE, REG_MAGIC,
-    VERSION,
+    ack_offset, entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader,
+    DATA_MAGIC, ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, ENTRY_WATCHING, HEADER_SIZE, MAX_ID, MAX_PID,
+    REG_HEADER_SIZE, REG_MAGIC, VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
