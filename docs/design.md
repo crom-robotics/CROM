@@ -7256,7 +7256,9 @@ same way.
 
 **External changes are applied between cycles** by the cycle, every 10 ms while the component
 works. Inside a step a parameter is a single value. A component with its own loop calls
-`serve_parameters()`.
+`serve_parameters()`. The count of changes a read looks at moves before the
+answer to the change is given (2026-12-25): whoever was told "done" reads the new value at
+once, from any thread (before, a read right after the answer could keep the old value).
 
 **Several cycles.** Parameters are served by the main cycle, between its steps. A step of
 another activity of the same component may see a parameter change between two reads; if it
