@@ -429,7 +429,7 @@ impl Gateway {
             described_stale: true,
             locals: BTreeMap::new(),
             outbound: BTreeMap::new(),
-            writers_seen: None,
+            last_look: None,
             inbound: BTreeMap::new(),
             services: Services::default(),
             service_gid: None,
@@ -525,6 +525,14 @@ struct Outbound {
     writer: (u32, String),
 }
 
+// What one look of the outbound side saw.
+struct LastLook {
+    // The ids of the local writers.
+    writers: BTreeSet<String>,
+    // What subscribers outside listened to: (topic, type).
+    listened: BTreeSet<(String, String)>,
+}
+
 struct Inbound {
     ros_type: String,
     capacity: u64,
@@ -618,8 +626,9 @@ struct State {
     locals: BTreeMap<RecordKey, Local>,
     // One forwarder per local writer, by its id (the slots it grows to share it).
     outbound: BTreeMap<String, Outbound>,
-    // The local writers of the last look; `None` before the first: what was there then is not new.
-    writers_seen: Option<BTreeSet<String>>,
+    // What the last look saw: the local writers and what was listened to outside; `None` before
+    // the first (what is there then is not new).
+    last_look: Option<LastLook>,
     inbound: BTreeMap<String, Inbound>,
     // The services bridged, and who the gateway is when it asks outside for a local client.
     services: Services,
@@ -1409,12 +1418,13 @@ impl State {
         }
     }
 
-    fn has_external_subscriber(&self, record: &EndpointRecord) -> bool {
+    // What subscribers outside listen to: (topic, type).
+    fn listened_outside(&self) -> BTreeSet<(String, String)> {
         let map = self.external.lock().unwrap_or_else(|e| e.into_inner());
-        map.values().any(|e| {
-            e.kind == EntityKind::Subscription
-                && e.endpoint.as_ref().is_some_and(|ep| ep.name == record.topic && ep.ros_type == record.ros_type)
-        })
+        map.values()
+            .filter(|e| e.kind == EntityKind::Subscription)
+            .filter_map(|e| e.endpoint.as_ref().map(|ep| (ep.name.clone(), ep.ros_type.clone())))
+            .collect()
     }
 
     // A bridge per local service that can be asked from outside, and per outside service
@@ -1443,11 +1453,12 @@ impl State {
     }
 
     // A forwarder per local writer of a topic that someone outside subscribes to, reading the
-    // newest slot of that writer. It sends from the first message of a writer that came while
+    // newest slot of that writer. It sends from the first message of a writer that came after
     // someone outside listened (as a local reader reads a writer that comes after it, 14.2),
     // from where the forwarder of its last slot was when the writer grew (as D-165's readers),
     // and from now otherwise (from the oldest for a latched topic).
     fn sync_outbound(&mut self) {
+        let listened = self.listened_outside();
         let mut wanted: BTreeMap<String, (RecordKey, EndpointRecord, u32)> = BTreeMap::new();
         let mut writers = BTreeSet::new();
         for (path, local) in &self.locals {
@@ -1457,14 +1468,14 @@ impl State {
             }
             let writer = lineage(&record.slot).to_string();
             writers.insert(writer.clone());
-            if !self.has_external_subscriber(record)
+            if !listened.contains(&(record.topic.clone(), record.ros_type.clone()))
                 || wanted.get(&writer).is_some_and(|(_, w, _)| w.grown >= record.grown)
             {
                 continue;
             }
             wanted.insert(writer, (path.clone(), record.clone(), local.entity_id));
         }
-        let seen = self.writers_seen.replace(writers);
+        let before = self.last_look.replace(LastLook { writers, listened });
         // A writer gone, or no longer listened to outside, takes its forwarder with it.
         self.outbound.retain(|writer, _| wanted.contains_key(writer));
         for (writer, (path, record, entity_id)) in wanted {
@@ -1475,7 +1486,11 @@ impl State {
             };
             // The forwarder of its last slot stops (joined) before this one starts after it.
             self.outbound.remove(&writer);
-            let new = seen.as_ref().is_some_and(|seen| !seen.contains(&writer));
+            // New: not there at the last look, while someone outside already listened.
+            let new = before.as_ref().is_some_and(|last| {
+                !last.writers.contains(&writer)
+                    && last.listened.contains(&(record.topic.clone(), record.ros_type.clone()))
+            });
             let start = match grew_from {
                 Some(sent) => Some(sent.load(Ordering::SeqCst)),
                 None => (new || record.transient_local).then_some(0),
