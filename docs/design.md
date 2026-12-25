@@ -3379,6 +3379,57 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 
 **Rejected.** Keeping the checks in the bindings as well as in the core: they drift.
 
+### 8.28 A bench that takes CROM to its limits (D-164)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. fmrico: "CROM tiene que ser robusto
+como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
+comprobar que no falla." With sudo; the full level at most 8 hours.
+
+**Why.** What exists checks pieces: the models (loom, proptest) of the store and the rings,
+fuzzing of CDR, messages and YAML, `crom_bench` (latency, throughput, the worst case of each
+primitive), fault injection (`crom fault`), the fake robot. Nothing takes the whole system to
+its limits at once and checks that it does not fail. The bench does, with invariants checked,
+not only numbers measured.
+
+**What.** A package `crom_stress`: scenarios, each a set of processes started from a
+description (counts, rates, sizes, durations, faults, seed), a checker that reads what they
+report and what the system shows, and a report. Every scenario is reproducible from its seed.
+
+| Dimension | Scenarios |
+|---|---|
+| Scale | hundreds of components and processes, thousands of topics; readers of a topic up to its limit; many servers, clients, action servers and goals at once; messages up to their capacity and elastic outputs growing; rates from 1 to 10 kHz |
+| Duration | hours of the scenarios above, watching memory (RSS), file descriptors, threads and what is left in `/dev/shm` |
+| Real time under load | latency, jitter and late cycles with CPU, memory and I/O saturated (stress-ng); zero late cycles where real time is granted |
+| Faults | SIGKILL at random of writers, readers and the daemon, also in the middle of a write; restarts; a full `/dev/shm`, few file descriptors, no memlock (ulimit, cgroups) |
+| Dynamics | remaps all the time under load; components born and dying in a loop; life-cycle transitions at 100 Hz; reconfigurations; mode changes |
+| Network | zenoh between two machines (two network namespaces) with loss, delay, reordering and cuts (netem); the bridge to ROS 2 (DDS) under load |
+| Concurrency and memory | loom and miri extended; fuzzing of the C interface's arguments, system files and recordings; TSAN and ASAN on the C and C++ bindings |
+| Bindings | the same scenarios with components in C++, Python, Ada and TypeScript (many asynchronous activities on turns) |
+| Tools under load | `crom ps`, `top`, `trace`, `graph` and Crom Manager with thousands of topics |
+
+**Invariants checked** (a failure stops the scenario, keeps its logs and its seed):
+- sequence numbers grow per writer; no torn read; nothing lost beyond what the options allow
+  (history, latest-only), and what is lost is counted;
+- every request answered once, every goal ends once;
+- no crash, no hang (a watchdog per process), every process ends cleanly when told;
+- deadlines: no late cycle where real time is granted; elsewhere, counted and bounded;
+- resources bounded: RSS, descriptors and threads stop growing after warm-up; nothing left in
+  `/dev/shm` or the domain directory after the end; the daemon cleans after killed processes;
+- what the tools show matches what the scenario did.
+
+**Levels.**
+- **quick**: a few minutes, every dimension at a small size, no sudo; part of the full battery.
+- **full**: up to 8 hours, every dimension at its limit; announced and launched by hand. The
+  parts that need root (netem and network namespaces, stress-ng's limits, cgroups) run under
+  sudo configured without a password for those commands, or are launched by fmrico.
+
+**Order.** Scale and faults first (where a middleware breaks), then dynamics, duration, real
+time, network, bindings, tools; concurrency tooling alongside. Each dimension lands with its
+quick scenarios in the battery.
+
+**Rejected.** Only longer versions of the existing tests: they do not combine dimensions
+(faults during remaps under load) and do not check invariants across processes.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -13387,3 +13438,4 @@ When you add a decision, add its row.
 | D-161 | 8.25 One execution model: components, activities, `crom::run` | 8.7, 8.11, 8.21, 8.23, 15.15, 15.16, 3.2 |
 | D-162 | 8.26 Waking on the data of ports a step does not own | 8.23, 8.25 |
 | D-163 | 8.27 What the bindings did by themselves, in the core | 8.25, 15.5 |
+| D-164 | 8.28 A bench that takes CROM to its limits (proposed) | 8.27, 16 |
