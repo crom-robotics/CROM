@@ -45,8 +45,16 @@ Between components on the same machine the data never leaves shared memory.
 A topic can have any number of writers and readers, CROM components and ROS 2 nodes alike.
 
 - `get()` returns the value published last, whoever wrote it.
-- `drain()` gives the new value of **each** writer, oldest first: what a topic fed by
-  several sources with different data needs. Each value says which writer it comes from.
+- `drain()` gives the new value of **each** writer, those of one writer in the order it
+  wrote them and writers merged by when they wrote: what a topic fed by several sources with
+  different data needs. Each value says which writer it comes from; one past what its writer
+  said it is good for is not data any more and does not come.
+- A value is accepted whole, or not at all: a message that cannot be decoded is an error,
+  counted, never offered again, and the input keeps the value it had, with its own expiry and
+  information. A message stamped ahead of the clock has no age and is never fresh; when the
+  time of the domain starts again, every input keeps its value but forgets its freshness until
+  a new message comes. A duration that would round to no time (`valid_for` of 0.1 ns) is an
+  error, in every language.
 - Each writer admits a maximum number of readers (64 by default; `max_readers` in the
   options of the output). One reader too many is told so, with what to change, and the
   others are not disturbed. The transforms of a broadcaster admit as many.

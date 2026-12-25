@@ -331,7 +331,8 @@ mod tests {
         assert_eq!(lasting(1e-9, "x").unwrap(), std::time::Duration::from_nanos(1));
         assert_eq!(lasting(5e-10, "x").unwrap(), std::time::Duration::from_nanos(1), "half rounds up");
         assert_eq!(lasting(0.3, "x").unwrap(), std::time::Duration::from_millis(300));
-        assert_eq!(lasting(9_223_372_036.854_775_807, "x").unwrap(), std::time::Duration::from_nanos(i64::MAX as u64));
+        // The longest: 2^63 ns as a float (the nearest to what 64 bits hold).
+        assert_eq!(lasting(9_223_372_036.854_776, "x").unwrap(), std::time::Duration::from_nanos(i64::MAX as u64));
         for bad in [1e-10, 4e-10, -1e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
             let e = lasting(bad, "valid_for").unwrap_err().to_string();
             assert!(e.contains("valid_for"), "{bad}: {e}");

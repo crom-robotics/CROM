@@ -313,7 +313,8 @@ impl Sources {
                             (self.next_key - 1, 0, 0, 0, 0)
                         }
                     };
-                    let source = Source { writer: writer.clone(), key, reader, history, taken, good, refused, declined };
+                    let source =
+                        Source { writer: writer.clone(), key, reader, history, taken, good, refused, declined };
                     self.list.push(source);
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -518,9 +519,9 @@ impl Sources {
         // The latest value of the writers that keep no history, and of the ones whose
         // history brought nothing newer (a writer that was there before this reader): the
         // one read now, or the one `get` read before, if no drain handed it out yet.
-        for index in 0..self.list.len() {
-            let Some(current) = self.list[index].reader.current() else { continue };
-            if current.seq() > self.list[index].taken && current.seq() != self.list[index].declined {
+        for (index, source) in self.list.iter().enumerate() {
+            let Some(current) = source.reader.current() else { continue };
+            if current.seq() > source.taken && current.seq() != source.declined {
                 let (written, stamp, seq) = (current.write_time(), current.stamp(), current.seq());
                 events.push(Event { written, stamp, source: index, seq, range: None });
             }
