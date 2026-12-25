@@ -3772,11 +3772,13 @@ quick scenarios in the battery.
   thread ended itself when it had nothing to do and was joined only when the next one started
   (D-170), against D-168 (a worker never ends unasked). Now it never ends unasked: with no job
   it holds nothing and sleeps on the bell a new job rings (5.19), so no thread of it is left
-  finished and unjoined. Both runs are clean with no suppression. Open (another work): under
-  AddressSanitizer and load, once in about 14 runs, the crom-sys test
-  `a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason` waits for ever: its
-  run (`crom_turns_run`) returned at once and the turns did not end, so `crom_turns_next` gives
-  `CROM_TICK_REST` for ever (and the test loops without a bound).
+  finished and unjoined; and with std rebuilt (its checks of preconditions on), the crom-sys
+  test `misuse_is_an_error_and_changes_nothing` passed a schedule in a byte array that need
+  not be aligned (undefined behaviour of the test, not of CROM: now aligned). Both runs are
+  clean with no suppression. Under AddressSanitizer and load, once in about 14 runs, a crom-sys
+  test of turns waited for ever: its run (`crom_turns_run`) returned at once and the turns did
+  not end, so `crom_turns_next` gave `CROM_TICK_REST` for ever; fixed with turns (8.25: a run
+  through turns always runs and always ends its turns; their tests wait with a deadline).
 
 **Rejected.** Only longer versions of the existing tests: they do not combine dimensions
 (faults during remaps under load) and do not check invariants across processes.
@@ -9486,7 +9488,8 @@ twenty; counting them means the number is a decision and not an accident.
 - No `pub unsafe` in the API of `crom-zenoh`; no safe function of `crom-sys` that
   dereferences a caller's pointer.
 
-**Status.** Implemented. The sanitizers run in the CI on every push, Miri every week.
+**Status.** Implemented. The sanitizers run in the CI on every push, Miri every week. Both
+sanitizer runs are clean, with no suppression of CROM's (what they found is fixed, 8.28).
 
 ### 16.17 Panics (Aud-13)
 
