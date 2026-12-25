@@ -2156,3 +2156,82 @@ fn every_run_through_turns_runs_and_ends_its_turns() {
     }
     assert_eq!(lost, 0, "{lost} of {n} runs left their turns waiting");
 }
+
+// What a declared schedule saw of itself: when each cycle was due (monotonic ns), the pages of
+// status of its domain in each step, and its transitions.
+struct Declared {
+    status: PathBuf,
+    due: Mutex<Vec<u64>>,
+    pages: Mutex<Vec<usize>>,
+    transitions: Mutex<Vec<(i32, std::thread::ThreadId)>>,
+    threads: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+unsafe extern "C" fn due_step(user: *mut c_void, step: *mut crom_step_t, tick: *const crom_tick_t) -> crom_status_t {
+    let seen = unsafe { &*(user as *const Declared) };
+    let tick = unsafe { &*tick };
+    let due = crom_shm::monotonic_now_ns() - tick.late_ns as u64;
+    seen.due.lock().unwrap().push(due);
+    let pages = std::fs::read_dir(&seen.status).unwrap().flatten().filter(|e| e.path().extension().is_some()).count();
+    seen.pages.lock().unwrap().push(pages);
+    seen.threads.lock().unwrap().push(std::thread::current().id());
+    if tick.cycle >= 10 {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+unsafe extern "C" fn declared_transition(user: *mut c_void, transition: i32) -> bool {
+    let seen = unsafe { &*(user as *const Declared) };
+    seen.transitions.lock().unwrap().push((transition, std::thread::current().id()));
+    true
+}
+
+// D-174: from C too, a declared schedule is one cycle, its component's, which makes its
+// transitions between its steps; alone in its run it keeps its place in an order.
+#[test]
+fn a_declared_schedule_from_c_is_one_cycle_that_keeps_its_place_in_an_order() {
+    let t = TestDir::new();
+    // An order of one place, at +7 ms of 20 ms, written as `crom schedule set` writes it.
+    std::fs::create_dir_all(&t.0).unwrap();
+    std::fs::write(t.0.join(".schedule"), "crom-schedule\t1\norder\tc\t0\t/talker\t20000000\t7000000\n").unwrap();
+    let component = t.component("talker");
+    let seen = Declared {
+        status: t.0.join("status"),
+        due: Mutex::default(),
+        pages: Mutex::default(),
+        transitions: Mutex::default(),
+        threads: Mutex::default(),
+    };
+    let user = &seen as *const Declared as *mut c_void;
+    assert_eq!(unsafe { crom_component_on_transition(component, Some(declared_transition), user) }, CROM_OK);
+    let book = Book::default();
+    let mut given = stage(&book, &[]);
+    given.step = Some(due_step);
+    given.user = user;
+    let (schedule, mut own) = (every_ms(50), null_mut());
+    assert_eq!(unsafe { crom_component_schedule(component, &schedule, &given, &mut own) }, CROM_OK, "{}", last_error());
+    // Half a period away from its place when it starts.
+    let p = 20_000_000u64;
+    let past = |at: u64| (at + p - 7_000_000) % p;
+    std::thread::sleep(std::time::Duration::from_nanos((p / 2 + p - past(crom_shm::monotonic_now_ns())) % p));
+    let mut reports = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }; 1];
+    let status =
+        unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, reports.as_mut_ptr(), reports.len()) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(reports[0].steps, 10);
+    // Each cycle due at its place, give or take the time between its start and its step.
+    let off: Vec<u64> = seen.due.lock().unwrap().iter().map(|d| past(*d)).collect();
+    assert!(off.iter().all(|d| *d < 1_000_000 || *d > p - 1_000_000), "{off:?}");
+    // One page while it ran: the component's, no cycle that only drives it.
+    assert!(seen.pages.lock().unwrap().iter().all(|n| *n == 1), "{:?}", seen.pages.lock().unwrap());
+    // Its transitions made by its own cycle, in the thread of its steps.
+    let steps = seen.threads.lock().unwrap();
+    let made = seen.transitions.lock().unwrap();
+    assert_eq!(made.iter().map(|(t, _)| *t).collect::<Vec<_>>(), [CROM_TRANSITION_CONFIGURE, CROM_TRANSITION_ACTIVATE]);
+    assert!(made.iter().all(|(_, id)| *id == steps[0]), "{made:?}");
+    unsafe {
+        crom_activity_destroy(own);
+        crom_component_destroy(component);
+    }
+}

@@ -2586,7 +2586,7 @@ Entry points in Rust: `crom::run(&component, activities)`; `crom::run_managed(&c
 
 How it is built:
 
-- The calling thread drives the life cycle with a step-less main cycle every 10 ms (`crom::activity::driver`/`drive`; shown as the cycle that `[drives the life cycle]`).
+- The calling thread drives the life cycle with a step-less main cycle every 10 ms (`crom::activity::driver`/`drive`; shown as the cycle that `[drives the life cycle]`). A component that declares its schedule has no such cycle: its schedule's cycle drives it (D-174, 8.31).
 - `Life` (the shared life state of a component) carries the barrier: `hold`/`release` for transitions, `quiet` for parameters; `enter_step` returns `Entered`, `Inactive` or `Barrier`. Parameter changes are applied under the barrier, so a step that starts afterwards sees the new value from its beginning.
 - Each core port carries the identifier of its activity (0 = no owner); `Port::adopt` sets it when the step is given; outputs check the owner (own thread, or nobody while not running). A real-time activity prepares **all** its ports (`prepare_realtime`), including outputs never passed to `begin`.
 - The core takes the input snapshot: the activity knows its ports, so the loop freezes and releases them without the program passing them. In Rust the step is a closure that keeps the ports (`activity.step(ports, |ctx, ports| ...)`).
@@ -3172,16 +3172,17 @@ with three concepts.
      them;
    - how: deadline, real time, processor, budget, reactions, limits.
 4. **`crom::run(...)`** runs every activity of the components and activities it is given,
-   until Ctrl-C or until one of them ends. The calling thread drives the life cycles and
-   runs no step, unless one activity asks for it (use case 18).
+   until Ctrl-C or until one of them ends. The calling thread drives the life cycles of the
+   components with activities and runs no step, unless one activity asks for it (use case
+   18); a component that declares its schedule is driven by that schedule's own cycle (8.31).
 
 Leaving the API: `Sequence`, `Loop`, `run_as` (Python `run(cycle=)`), the lists of
 `crom::run(component, {activities}, {loops})`, and `start`/`on_transition` as arguments of a
 run.
 Staying:
 - `step()` + `schedule(s)` (D-157, D-174): a component with one way of executing declares it, and
-  that is exactly an activity with its name; `node.run()` runs it, `node.run(schedule)` is the
-  short form, `crom::run(a, b, c)` runs several, each with its own;
+  that is its one cycle, `/node`, which also drives its life cycle; `node.run()` runs it,
+  `node.run(schedule)` is the short form, `crom::run(a, b, c)` runs several, each with its own;
 - the program's own loop with `crom::ok()`, `In::wait()`, `Rate` and `Throttle`;
 - the cycle driven by the program (`crom_cycle_begin`/`end` in C, `Cycle::begin`/`end` in
   Rust), the layer the bindings and the TypeScript bridge are built on.
@@ -3286,7 +3287,8 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 2. **One writer, one thread; no `std::thread`; one life cycle per component with its
    barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of
    their components.
-3. **The calling thread.** It drives the life cycles. It also runs a step when the run has
+3. **The calling thread.** It drives the life cycles of the components with activities (a
+   declared schedule drives its own, 8.31). It also runs a step when the run has
    a single activity, or the one activity marked `in_calling_thread()`; two marked are
    refused before anything runs. Then the transitions happen between its steps, as with
    `component.run` today, and it may be real time as it is today.
@@ -3299,9 +3301,9 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
      everything else, an activity on data, triggers or requests included, run as a chain of
      one step. Such a lone step is the cycle of its owner, with its execution contract
      (identity, policy, deadline, budget), its whole made from that contract, and one report
-     with the step's measures and the thread's (D-167, 11.11). Merging the engines fully
-     waits: a stage does not yet keep its place in the schedule table of D-49 and its relays,
-     and that needs tests on the schedule table first.
+     with the step's measures and the thread's (D-167, 11.11). A lone step keeps its place
+     in the schedule table of D-49 and its relays: its whole takes them from it (D-174, the
+     order of `system_ordered`). A stage of a chain of several does not yet.
    - The trigger by data, the trigger raised by a step and the wake on a request are one
      wait (`futex_waitv` on the words of the slots, the triggers and the servers), whatever
      the activity.
@@ -3309,8 +3311,9 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
      registered with its component (`component.guarded(name, value)`), and at the start of
      a run the core shares it among the activities of that component and the chains that
      have a step of it. The program lists no users.
-   - The calling thread drives the life cycles of every component in the run: this is the
-     main new work in the core.
+   - The calling thread drives the life cycles of every component in the run that has
+     activities: this is the main new work in the core. A declared schedule drives its own
+     (8.31).
 6. **Bare numbers are not schedules.** `crom::hz(10.0)` and `crom::every(1s)`
    (`std::chrono`), in place of a `Schedule(10.0)` whose unit a reader must guess.
 
@@ -3942,9 +3945,13 @@ class Listener(crom.Component):
 crom.run(Talker(), Listener(), Server())
 ```
 
-- `schedule(s)` is exactly `activity(<component name>, s, step)`: one activity, made by the
-  core, with the component's name; describe, check, reports and the trace see an activity, as
-  today. No second execution path.
+- `schedule(s)` is the component's one way of executing, so it is **one entry**: one cycle,
+  `/listener`, made by the core, that runs the step and drives the component's life cycle
+  itself (no separate cycle or thread that only drives it); `crom ps` and `crom lifecycle
+  list` show one line, the logs and reports are signed `/listener`, it has one page of status,
+  and describe, check and the trace see the component's own cycle, as for `run(schedule)`; an
+  order of the system file names it `/listener` (one name for one thing). It is given its step
+  and runs on the same engines as an activity: no second execution path.
 - `run()` without arguments runs the declared schedule; `run(schedule)` stays as the short form
   of `schedule(schedule)` + `run()` for programs that set the rate from outside.
 - A component that declares a schedule and also has activities is an error at `run`, saying
@@ -3962,15 +3969,34 @@ before its ports exist in some languages; a call in the constructor, after the p
 same everywhere.
 
 **As implemented.**
-- **Core.** `Component::schedule(schedule)` is `activity(<its name>, schedule)` with a mark: the
-  activity is the component's declared schedule. A second one is refused when it is made (its
-  cycle has the component's name); a run refuses a component whose declared schedule comes with
-  other activities of it, given or kept, saying to make the step one more activity. The run takes
-  it as any activity: alone, in the calling thread. The declared schedule's `lifecycle_services`
-  says whether the component offers the services of a managed node (the run that drives it takes
-  it); its `handle_signals` is not used, the run takes the signals as any run.
+- **Core.** `Component::schedule(schedule)` makes an `Activity` (to give it its step, triggers,
+  rates and what it owns, as any) whose cycle is the component's main cycle
+  (`Cycle::declared_for`, label `/component`, `Activity::label`); it follows the life cycle
+  until a run gives it the life cycle (`Cycle::take_life`: the start state and code the
+  component says, the services of a managed node as its `lifecycle_services` says, the
+  signals). The run makes no driver for that component: the declared cycle makes the
+  transitions between its own steps, with the component's code, in its thread (`run_steps` on
+  the direct engine, `StageOf` on the chain engine); finalized, it ends the run (`Stop::Finalized`
+  in its report). A run of only declared schedules has nothing in the calling thread: it waits
+  for their threads and ends when one ends. A second schedule is refused when it is made (the
+  component has a main cycle); a run refuses a component whose declared schedule comes with
+  other activities of it, given or kept, saying to make the step one more activity; the driver
+  the C interface makes for lists of activities (`crom::driver`) refuses a component with a
+  declared schedule. `crom check` finds `/c` only as the component's own cycle, never as its
+  only activity (one name for one thing), and the schedule table keeps the name the cycle runs
+  with.
+- **The order of a declared schedule (found with `system_ordered`).** An activity alone in its
+  run runs as a chain of one step in the calling thread; the whole of that chain kept time on
+  its own phase, so the schedule of the system never placed it (`crom check` and the table
+  said `+40 ms`, the pilot read data about 100 ms old). The whole now takes the place of its
+  lone step (`Cycle::take_place`: the entry of the order and the relays, the role on the step's
+  page); a stage begins with a whole that a relay started before its instant; and a stage
+  leaves the activation by data of the table to its whole. Tests:
+  `a_declared_schedule_alone_in_its_run_starts_at_its_place_in_the_order` (started half a
+  period away, every cycle due at its offset, by the clock or on data),
+  `declared_schedules_of_one_process_relay_alone_or_in_one_run`.
 - **C (additive in ABI 1.14).** `crom_component_schedule(component, schedule, stage, &activity)`:
-  `crom_activity_create` with the component's name, kept as its declared schedule; the step is
+  the component's declared schedule, kept by it as an activity; the step is
   given then or later (`crom_activity_set_step`, `crom_activity_take_turns`). Two unsafe items in
   crom-sys (fmrico's OK, 2026-12-25).
 - **Rust.** No `step()` to override: `node.schedule(s)?` gives the activity, which is given its
@@ -5546,7 +5572,8 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   ones too), with no second counter: a step whose cycles are over (its `max_cycles`, a
   reaction that stops) ends its chain, and the report says why (`Stop::MaxCycles`...).
 - The thread that only drives the life cycle of a component of a run (`driver`) runs no step:
-  it has no contract to say or to seal, and is not described.
+  it has no contract to say or to seal, and is not described. A component that declares its
+  schedule has none: that schedule's cycle is described as the component's own (8.31).
 - The description (`crom__describe` version 2) writes the contract: `period`, `min_gap`,
   `sources` (`data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or
   `required`), `priority`, `cpus`, `budget`, `start`, `chains`, `raises`, `owns`, `locks`
@@ -8676,7 +8703,7 @@ crom::run(main_loop);                   // loops of the process (D-124)
    [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
    call them; each one only hands the existing overload a closure, so there is no second
    path. Since D-174 (8.31) the class says how it runs with `schedule(s)` in its constructor,
-   an activity with its name, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
+   its one cycle, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
    (with ports first, if any), and so may the step of a stage, when one component has
    several steps in several loops: `rt.add(controller, &Controller::cycle_rt)`, or a method
    of another object for that component, `rt.add(sensors, *this, &System::sense_rt)` (the

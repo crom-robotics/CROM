@@ -199,19 +199,20 @@ fn run_program(which: &str) {
             let _pose = crom::Guarded::new("state_pose", 0u8, &[]).unwrap();
             crom::run(&[&base], vec![control], vec![rt]).unwrap();
         }
-        // D-174: a declared schedule, and the activity it is (D-173 rule 3).
-        "declared" | "declared_activity" => {
+        // D-174: a declared schedule is the component's own cycle, as a run of the component by
+        // its clock (D-173 rule 3).
+        "declared" | "own_cycle" => {
             let mut c = component("listener");
             let input = text_in(&mut c, "/chatter");
             let out = text_out(&mut c, "/heard");
             let schedule = hz(10.0).on_new_data().at_most(50.0).deadline(Duration::from_millis(20));
-            let mut own = if which == "declared" {
-                c.schedule(schedule).unwrap()
+            if which == "declared" {
+                let mut own = c.schedule(schedule).unwrap();
+                own.step((input, out), never).unwrap();
+                crom::run(&[&c], vec![own], vec![]).unwrap();
             } else {
-                c.activity("listener", schedule).unwrap()
-            };
-            own.step((input, out), never).unwrap();
-            crom::run(&[&c], vec![own], vec![]).unwrap();
+                c.run(schedule, (input, out), never).unwrap();
+            }
         }
         "asked_rates" => {
             // Stages whose rates are asked (D-147): one that can be, and one that cannot yet.
@@ -445,18 +446,25 @@ fn activities_and_chains_say_what_is_their_own() {
 }
 
 #[test]
-fn a_declared_schedule_is_described_as_the_activity_it_is() {
+fn a_declared_schedule_is_described_as_the_cycle_of_its_component() {
     let of = |which: &str| {
         let d = describe(which, &[("CROM_DESCRIBE", "1")], &[]);
         assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
         let text = d.stdout();
         nothing_left(&d.real);
-        // The program line names the test that ran: only the components are compared.
+        // One cycle, `/listener` (no `/listener:listener`), and no cycle that only drives.
         let y = description(&text);
-        assert_eq!(keys(&y, &["/listener", "crom", "cycles"]), ["listener"], "{text}");
+        assert_eq!(scalar(&y, &["/listener", "crom", "cycle", "period"]), "100ms", "{text}");
+        assert!(get(&y, &["/listener", "crom", "cycles"]).is_none(), "{text}");
+        assert!(!text.contains("listener:listener"), "{text}");
+        // The program line names the test that ran: only the components are compared.
         text.split_once("\n/listener:").map(|(_, rest)| rest.to_string()).unwrap_or_else(|| panic!("{text}"))
     };
-    assert_eq!(of("declared"), of("declared_activity"));
+    // The same, and the ports its step was given are its own, as for any activity.
+    let declared = of("declared");
+    let owns = "      owns: [\"input /chatter\", \"output /heard\"]\n";
+    assert!(declared.contains(owns), "{declared}");
+    assert_eq!(declared.replace(owns, ""), of("own_cycle"));
 }
 
 #[test]

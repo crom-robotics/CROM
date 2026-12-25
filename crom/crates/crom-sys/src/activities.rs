@@ -838,8 +838,10 @@ fn make_activity(
             Some(name) => locked.activity(name, schedule)?,
             None => locked.schedule(schedule)?,
         };
-        let own = made.name().to_string();
-        (made, format!("{}:{own}", crom_core_name(&locked)?), own)
+        let label = made.label().to_string();
+        // A declared schedule is the component's main cycle: its transforms are the component's.
+        let own = if name.is_some() { made.name().to_string() } else { String::new() };
+        (made, label, own)
     };
     let tfs = component.tfs_of(&own);
     if let Some((stage, triggers)) = stage {

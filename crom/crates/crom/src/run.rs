@@ -857,14 +857,6 @@ impl Schedule {
         self
     }
 
-    // Its life-cycle services as `declared` says them (D-174): the schedule a component
-    // declared says them for the run that drives it.
-    pub(crate) fn life_of(mut self, declared: &Schedule) -> Self {
-        self.lifecycle_services = declared.lifecycle_services;
-        self.services_by_start = declared.services_by_start;
-        self
-    }
-
     fn offers_lifecycle_services(&self) -> bool {
         let by_rule = if self.services_by_start { false } else { self.managed };
         self.lifecycle_services.unwrap_or(by_rule || self.start != State::Active)
@@ -1236,6 +1228,8 @@ pub struct Cycle {
     // The cycles this one keeps time for: the stages of a sequence. It speaks for them
     // to a source of time in lockstep.
     led: Vec<Arc<StatusWriter>>,
+    // The page of the activity whose place in an order this cycle keeps (`take_place`).
+    place_page: Option<Arc<StatusWriter>>,
     last_step: Duration,
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for, and a
@@ -1538,6 +1532,7 @@ impl Cycle {
             clock: None,
             logical: None,
             led: Vec::new(),
+            place_page: None,
             life: None,
             follows: false,
             entered: false,
@@ -1607,7 +1602,13 @@ impl Cycle {
     /// from outside while they run (`crom ps`), and they are the ones that take the
     /// component through its life cycle. A component has one main cycle at a time.
     pub fn for_component<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
-        Self::of(component, None, schedule)
+        Self::of(component, None, schedule, true)
+    }
+
+    // The main cycle of `component` for the schedule it declares (D-174): it takes the life
+    // cycle when a run gives it to it (`Cycle::take_life`); until then it only follows.
+    pub(crate) fn declared_for<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
+        Self::of(component, None, schedule, false)
     }
 
     /// Like [`Cycle::for_component`], for cycles of `component` besides its main ones,
@@ -1623,10 +1624,16 @@ impl Cycle {
         name: &str,
         schedule: Schedule,
     ) -> Result<Self, Error> {
-        Self::of(component, Some(name), schedule)
+        Self::of(component, Some(name), schedule, true)
     }
 
-    fn of<S: Source>(component: &Component<S>, cycle_name: Option<&str>, schedule: Schedule) -> Result<Self, Error> {
+    // `leads`: a main cycle of a component that follows nobody drives its life cycle now.
+    fn of<S: Source>(
+        component: &Component<S>,
+        cycle_name: Option<&str>,
+        schedule: Schedule,
+        leads: bool,
+    ) -> Result<Self, Error> {
         let mut name = crom_core::names::node_fqn(component.namespace(), component.name())?;
         let wrong = |reason: String| Error::Cycle { name: name.clone(), reason };
         if let Some(cycle_name) = cycle_name {
@@ -1698,29 +1705,11 @@ impl Cycle {
         if let Some(why) = component.life().broken() {
             return Err(Error::Cycle { name, reason: format!("finalized, {why}: make the component anew") });
         }
-        if cycle_name.is_some() || component.follows() {
-            cycle.follows = true;
-            cycle.startup = [None, None];
-            cycle.state = component.state();
-        } else {
-            if schedule.offers_lifecycle_services() {
-                // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
-                cycle.lifecycle = LifecycleServices::create(component);
-            }
-            component.life().driver_started();
-            cycle.drives = true;
-            // It goes on from where the component is (a finalized one starts over); moved by
-            // hand before the run, up to the state it says to start in, never down (9.11).
-            let moved = component.life().take_moved();
-            let mut now = component.state();
-            let finalized = now == State::Finalized;
-            if finalized {
-                now = State::Unconfigured;
-                component.life().store(now);
-            }
-            cycle.state = now;
-            let past = (now as u64) >= (schedule.start as u64);
-            cycle.startup = if moved && !finalized && past { [None, None] } else { path(now, schedule.start) };
+        cycle.follows = true;
+        cycle.startup = [None, None];
+        cycle.state = component.state();
+        if leads && cycle_name.is_none() && !component.follows() {
+            cycle.lead_life(component);
         }
         // Seen from outside only once it says where the component is: made here, and the
         // state written at once.
@@ -1741,6 +1730,51 @@ impl Cycle {
             cycle.set_role(&planned.describe());
         }
         Ok(cycle)
+    }
+
+    // It drives the life cycle of `component`, as its schedule says: from where the component
+    // is (a finalized one starts over); moved by hand before the run, up to the state it says
+    // to start in, never down (9.11).
+    fn lead_life<S: Source>(&mut self, component: &Component<S>) {
+        if self.schedule.offers_lifecycle_services() {
+            // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
+            self.lifecycle = LifecycleServices::create(component);
+        }
+        component.life().driver_started();
+        self.follows = false;
+        self.drives = true;
+        let moved = component.life().take_moved();
+        let mut now = component.state();
+        let finalized = now == State::Finalized;
+        if finalized {
+            now = State::Unconfigured;
+            component.life().store(now);
+        }
+        self.state = now;
+        let past = (now as u64) >= (self.schedule.start as u64);
+        self.startup = if moved && !finalized && past { [None, None] } else { path(now, self.schedule.start) };
+    }
+
+    // The main cycle of a declared schedule takes the life cycle of `component` for a run
+    // (D-174): from `start`, telling its code of the transitions when `managed`, with the
+    // services of a managed node as `services` says, and the signals, as any run takes them.
+    pub(crate) fn take_life<S: Source>(
+        &mut self,
+        component: &Component<S>,
+        start: State,
+        managed: bool,
+    ) -> Result<(), Error> {
+        if !self.follows || self.params.is_none() || component.follows() {
+            return Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: "only the declared schedule of a component that follows nobody takes its life cycle".into(),
+            });
+        }
+        shutdown::install()?;
+        self.schedule = self.schedule.start_in(start).managed(managed);
+        self.lead_life(component);
+        self.publish(CYCLE_RUNNING);
+        Ok(())
     }
 
     /// Makes this cycle keep time for `stage`, a cycle that starts with
@@ -2195,7 +2229,8 @@ impl Cycle {
             // period, at the period anyway, and the input is stale as always.
             // With a least gap (`at_most`), data that comes sooner waits for it: a start already
             // set for the data that came is waited for by the clock.
-            let gap_kept = self.on_data_pending;
+            // A stage leaves it to the cycle that keeps its place (`take_place`).
+            let gap_kept = self.on_data_pending || self.driven;
             if let Some(crate::schedule::Entry::On { topic, at_most, .. }) = self.planned.as_ref().filter(|_| !gap_kept)
             {
                 let mut came = None;
@@ -2581,9 +2616,17 @@ impl Cycle {
     /// Says what these cycles are in their process, for `crom ps`: `chain rt`, `drives the
     /// life cycle`.
     pub(crate) fn set_role(&self, role: &str) {
-        if let Some(status) = &self.status {
+        if let Some(status) = self.status.as_ref().or(self.place_page.as_ref()) {
             status.set_role(role);
         }
+    }
+
+    // It keeps the place of `stage`, the activity it runs alone, in an order of the schedule of
+    // the system (D-49 (2)): its cycles start there and relay, and the stage follows them.
+    fn take_place(&mut self, stage: &mut Cycle) {
+        self.planned.clone_from(&stage.planned);
+        self.relays = stage.relays.take();
+        self.place_page.clone_from(&stage.status);
     }
 
     // Keeps the first failure of code for a transition: the next `begin` gives it.
@@ -2845,7 +2888,8 @@ impl Cycle {
         self.driven = true;
         // A cycle woken by data begins when it woke, not at the next instant of the clock.
         self.by_data = whole.by_data;
-        self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled };
+        // A whole relayed in an order begins before its instant (D-49 (2)): its stages with it.
+        self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled.min(Instant::now()) };
         // Its lateness, in a cycle woken by data, counts from when the whole woke: not from
         // an instant of its own that nothing moves.
         if whole.by_data {
@@ -4199,9 +4243,13 @@ impl<'a> Sequence<'a> {
             );
             whole.trace = Some(trace.map_err(Error::Shm)?);
         }
-        // An activity alone keeps its name: what the thread says is said of it (D-167).
+        // An activity alone keeps its name: what the thread says is said of it (D-167); and
+        // its place in the schedule of the system, which its whole keeps.
         if let Some(label) = alone {
             whole.label = label.to_string();
+            if let Some((_, stage)) = stages.iter_mut().find(|(name, stage)| name == label && !stage.is_driver()) {
+                whole.take_place(stage.cycle_mut());
+            }
         }
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
@@ -4251,7 +4299,15 @@ impl<'a> Sequence<'a> {
                     }
                     drop(watch);
                     whole.end(&mut ());
-                    if stop {
+                    // An activity alone that drives the life of its component (a declared
+                    // schedule, D-174) ends with it, as a cycle alone does.
+                    let finalized = alone.is_some()
+                        && stages.iter().any(|(_, s)| s.cycle().drives && s.cycle().state == State::Finalized);
+                    if finalized {
+                        if whole.over.is_none() {
+                            whole.finish(Stop::Finalized);
+                        }
+                    } else if stop {
                         whole.stop();
                     }
                 }
@@ -4390,12 +4446,13 @@ impl<S: Source> Component<S> {
 }
 
 impl Cycle {
-    // The cycles of a step that follows the life cycle of its component, until they end:
-    // what an activity does.
+    // The cycles of a step until they end: what an activity does. It follows the life cycle of
+    // its component, or drives it with `on_transition` (a declared schedule, D-174).
     pub(crate) fn run_steps<P: Ports + ?Sized>(
         &mut self,
         ports: &mut P,
         step: &mut dyn FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
+        mut on_transition: Option<&mut crate::activity::OnTransition>,
     ) -> Result<RunReport, Error> {
         let period = self.schedule.period;
         loop {
@@ -4413,7 +4470,15 @@ impl Cycle {
                         self.stop();
                     }
                 }
-                Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
+                Begin::Transition(transition) => {
+                    // `crom::refuse` refuses it; any other error is a failure (9.6).
+                    let accepted = crate::group::run_code(|| match on_transition.as_mut() {
+                        Some(code) => code(transition),
+                        None => Ok(()),
+                    });
+                    self.transition_done(accepted);
+                }
+                Begin::Held(_) | Begin::Rest => {}
                 Begin::Stop(_) => return Ok(self.report()),
             }
         }
