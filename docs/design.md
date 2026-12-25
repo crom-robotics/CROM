@@ -7056,6 +7056,61 @@ installed package (18.2). A-28 is closed by this.
   with the same requirement of tests (`docs/extending.md`).
 
 **Status.** Implemented in Rust; the C interface of `crom-formats` is pending (D-125).
+### 14.15 Each client its own answers, and nothing lost in silence (D-171)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench (D-164,
+`churn`): a call of a client made a moment before got no answer in 5 s, 4 runs of 24 under
+load. Root cause found with an instrumented copy and a deterministic test.
+
+**The problem.** All the answers of a server go through one reply topic with one history ring
+(14.2): 64 entries by default (class "responses", 14.6). Every client reads the whole ring and
+keeps its own. If the server answers other clients more times than the ring holds between a
+client's call and its next look, that client's answer is overwritten. With a busy client at
+40 000 answers per second, 256 entries last about 6 ms, and a client woken late under load
+loses its answer. The history reader counts the loss (`HistoryReader::read`), but
+`Sources::take_each` drops the count, so the client only sees a timeout. This breaks 14.2
+("a reply must not be lost") for a reason that has nothing to do with the client: someone
+else's traffic. And every client copies and filters every answer of everybody.
+
+**Decision 1: each client is answered on its own topic.** The server answers a client on
+`<service>/_crom_reply/<client>`, a reply output it opens when it first takes a request of
+that client and closes when that client's request writer is gone. The client reads only its
+own reply topic; its history (class "responses", 16) is bounded by its own calls, not by the
+server's load. What one client does can no longer cost another its answers, and nobody
+filters the traffic of the others.
+- **Ready.** A server is ready when its request reader is registered (it discards pending
+  requests first, as today); a client's first call is answered on its topic, which the server
+  opens before it answers, so no answer is written where nobody reads.
+- **Leaving.** A server that leaves after answering leaves the client's topic as any writer
+  that leaves does (5.6): an attached reader keeps what it had, so 14.2's rule holds.
+- **Remapping and bridging** see one port, as today (D-83): the per-client topics live under
+  the service's name and move with it. The gateway answers a ROS 2 client through its own
+  CROM client, so nothing changes outside.
+- **Actions (14.3)** use the same delivery for what belongs to one client (goal acceptance,
+  result); feedback stays a shared topic, whose losses are counted by rule 2.
+
+**Decision 2: a loss is never silent.** What a history reader counts as lost reaches whoever
+reads: `drain` returns it with the events, `SampleInfo` and the port's counters carry it,
+`crom ps` and the status page show it. A client whose own answer was overwritten (it made
+more calls than its history without looking) gets `Error::Lost` from `take`, not a timeout.
+
+**Cost.** A server holds one small reply output per client that has called it (elastic, 4 KiB
+to start, 16 entries); a client holds one reader. Measured before and after on the bench:
+memory per client, and the copy work that disappears from every client.
+
+**What it replaces.** The single `<service>/_crom_reply` topic with a client tag filtered by
+every client (`Inbox::refill`), and the dropped loss count of `Sources::take_each`.
+
+**Tests.** The deterministic test of the investigation (a server with history 4, a slow client
+and 16 calls of a busy one: the slow client still gets its answer); a client that makes more
+calls than its history without looking gets `Lost`; `churn` 24 runs under load with no
+unanswered call; the bridge tests of services and actions both ways; a server that leaves
+after answering (the client still takes its answer); memory per client measured.
+
+**Rejected.** A deeper reply history: moves the threshold, keeps the defect. A server that
+keeps unread answers until each client acknowledges: a cross-process protocol where a topic
+per client already gives it.
+
 ## 15. Languages and the C interface
 
 CROM programs are written in five languages: Rust, C++, Python, Ada and TypeScript. A sixth,
@@ -13892,3 +13947,4 @@ When you add a decision, add its row.
 | D-168 | 8.30 What watches never fails in silence | 8.9, 10.2, 22.3 |
 | D-169 | 20.13 A deploy is a transaction, and the operator is told the truth | 17.11, 20.3, 20.4 |
 | D-170 | 5.19 Who joins is prepared off the real-time thread | 5.4, 5.10, 8.26, D-47 |
+| D-171 | 14.15 Each client its own answers, and nothing lost in silence (proposed) | 14.2, 14.3, 14.6, 5.6 |
