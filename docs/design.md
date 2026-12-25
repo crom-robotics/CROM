@@ -1498,6 +1498,40 @@ port: N threads for N ports, against "CROM is light".
 **Open.** Whether a fixed system (`closed: true`) freezes its tables at activation and refuses
 changes, as the audit suggests for a strict profile; proposed after 1.0.
 
+### 5.20 A real-time input of a writer that grows (D-177)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Found by the EasyNav port: its safety
+mode (`realtime: Required`) does not start on CROM main.
+
+**The problem.** D-170 made a real-time input whose writer gives no help (an elastic output)
+an error when its contract requires real time, because reading such a slot retries without a
+bound (MEM-01: lock-free, not wait-free). But some writers a real-time cycle must read cannot
+be made fixed today:
+- `/tf`: `tf_broadcaster()` takes no options in any language (`crom_tf_broadcaster_create`
+  neither), and a `TFMessage` has no bound;
+- the gateway's writers (`gw-…`) bring data from other machines and ROS 2: their size is not
+  known before the first message.
+So a real-time controller that reads TF or a topic from outside cannot run under `Required`.
+
+**Decision (proposed): a bounded read, said as such.** A real-time input reads an elastic
+writer with a bounded number of attempts (the same bound for every input, fixed by the core,
+small): if a write overtakes it every time, the read gives *busy* for that cycle — the input
+keeps what it accepted before (D-166), the cycle's freshness rules decide as for a sample that
+did not come, and the busy read is counted (`busy()` with the other port counters, `crom ps`,
+the status page). The step's time stays bounded, nothing is refused, and nothing is silent
+(D-171 rule 2). Writers that can be fixed still should: `tf_broadcaster` takes `Options`
+(capacity, fixed) in every language, and a fixed writer keeps the wait-free read.
+- `crom check` reports a real-time input of an elastic writer as a *warning* with the bound
+  of the read (no longer an error), and as an error only where the system asks for wait-free
+  reads (a per-input `wait_free` option in the contract, for whoever needs it).
+
+**Rejected.** Making the gateway guess a fixed capacity: wrong for the first large message,
+and the error would land on the remote writer. Keeping the refusal: a safety mode that cannot
+read TF is not usable.
+
+**Open.** The number of attempts (measured under contention by the stress bench) and whether a
+writer that grows while a real-time reader holds its old slot needs anything more (D-165).
+
 ## 6. Reading and writing: the get/set model
 
 A component communicates through **ports**. An input port (`In<T>`) reads a topic; an output
@@ -14859,3 +14893,4 @@ When you add a decision, add its row.
 | D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
 | D-175 | 13.20 What crosses machines is lost only where it is counted (proposed) | 13.x, D-171, D-164 |
 | D-176 | 11.12 The description of a binary built for another machine (proposed) | 11.3, 11.10, 20.3, D-169 |
+| D-177 | 5.20 A real-time input of a writer that grows (proposed) | 5.19, D-166, D-171 |
