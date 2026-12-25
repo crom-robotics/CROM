@@ -3761,6 +3761,64 @@ panic inside `Guarded::with` (the next access is `Poisoned`).
 **Rejected.** Raising the watch's frequency: more CPU, the same race. Clearing a poisoned
 `Guarded` automatically: hides exactly what the poison says.
 
+### 8.31 A component says how it runs (D-174)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Found writing the site's code examples
+(each a ROS 2 program and the same in CROM, D-173 rule 2).
+
+**The problem.** The simplest form, a class that overrides `step()` and is run with its rate
+(`node.run(crom::hz(10.0))`, use case 12), stops being enough as soon as:
+- its schedule names its own ports (`on_new_data(chatter_)`, `on_request(sum_)`), which only
+  the class knows, while `run(schedule)` is called from outside it;
+- several such components with different rates run in one process: `crom::run(a, b, c)`
+  takes components with activities, not a rate for each;
+- in Python, `run(...)` has no `on_new_data` nor `on_request`.
+So five of the ten examples had to use activities for a component that executes in one way,
+which is what activities are not for (they are for a component with several ways of
+executing).
+
+**Decision.** A component with `step()` declares, in its constructor, how it runs:
+
+```cpp
+Listener() : crom::Component("listener")
+{
+  chatter_ = connect_in<String>("/chatter");
+  schedule(crom::on_new_data(chatter_));     // or crom::hz(2.0), crom::on_request(sum_), ...
+}
+...
+crom::run(talker, listener, server);          // each with its own schedule, its own thread
+listener.run();                                // alone, in the calling thread (use case 18)
+```
+
+```python
+class Listener(crom.Component):
+    def __init__(self):
+        super().__init__('listener')
+        self.chatter = self.connect_in(String, '/chatter')
+        self.schedule(on_new_data=self.chatter)   # or hz=2, on_request=self.sum, ...
+
+crom.run(Talker(), Listener(), Server())
+```
+
+- `schedule(s)` is exactly `activity(<component name>, s, step)`: one activity, made by the
+  core, with the component's name; describe, check, reports and the trace see an activity, as
+  today. No second execution path.
+- `run()` without arguments runs the declared schedule; `run(schedule)` stays as the short form
+  of `schedule(schedule)` + `run()` for programs that set the rate from outside.
+- A component that declares a schedule and also has activities is an error at `run`, saying
+  to make the step one more activity: one way to say how a component runs.
+- Every language gets the same: `schedule` with every option of a `Schedule` (rates, data,
+  requests, triggers, deadlines, real time), decided in the core; Python's `run`/`schedule`
+  take `on_new_data` and `on_request` like `activity` does.
+
+**Rules.**
+- One way of executing: `step()` + `schedule`. Several: activities.
+- The site's examples use the simplest form that fits.
+
+**Rejected.** A `schedule()` virtual method returning the schedule: the class would build it
+before its ports exist in some languages; a call in the constructor, after the ports, works the
+same everywhere.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -3869,7 +3927,7 @@ Transition code has three answers: accept, refuse and **fail**.
 
 - **Fail** is an exception (C++, Python, Ada, TypeScript), any error but a refusal in Rust, a panic, or `crom::fail_transition` / `crom_transition_fail` (C). Returning `false` is a refusal; in Rust a refusal is said explicitly, `Err(crom::refuse("why"))`, and any other `Err` is a failure, the same answer in the core for `run_managed`, sequences, activities, `follow_with` and `transition_with` (D-136). A panic is caught wherever transition code runs (the leader's and the followers'), never left to unwind through the run.
 - **A failure is ROS 2's `ErrorProcessing`**, as an exception or `ERROR` in a callback of `rclcpp_lifecycle`: the transition is not made and nothing is undone; the component (its group: followers first, in reverse order, then the leader) receives `Error` (60), the same transition a `Fault` reaction raises (D-82). Its code for `error` decides: accepted, the component is `Unconfigured`; refused or failed again, it is `Finalized` **for good**: the core keeps why, and neither a run (`Error::Cycle`, "make the component anew") nor a transition takes it further until it is made anew. A `Fault` reaction that is not recovered ends the same way. The cause of the component says `error: its code for <t> failed: ...`.
-- **The run that drives it still ends with that error** once the error processing is over, recovered or not: an exception in configuration code is a defect that ends the program visibly instead of leaving it idle. Recovered, a new run starts from `Unconfigured`. Before this, a refused `configure` left `crom::run` waiting for ever with an unconfigured component.
+- **The run that drives it still ends with that error** once the error processing is over, recovered or not (confirmed by fmrico, 2026-12-25): an exception in configuration code is a defect that ends the program visibly instead of leaving it idle. Recovered, a new run starts from `Unconfigured`. Before this, a refused `configure` left `crom::run` waiting for ever with an unconfigured component.
 - **A panic leaves no lock poisoned behind** (D-168, 8.30). The code a run of activities holds for a component's transitions is behind a lock; a panic in it is caught while it is held, so the lock is never left half way, and what the panic may have left half done is what the error processing is for: its code for `error` validates or rebuilds the state (as `Guarded::recover` does for a guarded state), or the component is finalized and never used again.
 - One mechanism: a per-thread flag, cleared when the transition is delivered (so that something said outside does not blame the next one) and collected in `Cycle::transition_done`, which raises `Error` as a reaction would and keeps the failure until it is done. The first failure of a follower is kept in `Life` and collected by whoever drives. The next `begin` (or `begin_within`) hands out `Error`, and the one after returns the failure, so `run_managed`, stages, loops and the driver of `crom::run` all end.
 - A transition by hand makes the error processing in the same way and returns the error; C++ and Python re-raise the original exception of the leader's code. Whoever asked from outside is told it failed, not that it was refused: the answer `TRANSITION_ERROR` (`Refused::Errored`, "failed to <t>: its code failed and its run ends").
@@ -14432,3 +14490,4 @@ When you add a decision, add its row.
 | D-171 | 14.15 Each client its own answers, and nothing lost in silence | 14.2, 14.3, 14.6, 5.6 |
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
+| D-174 | 8.31 A component says how it runs (proposed) | 8.25, D-157, D-173 |
