@@ -601,7 +601,7 @@ test('a server declares its schedule on its requests; a schedule next to an acti
 test('waits that fill the pool of libuv never hold a run up, in either form', async () => {
   const node = new Component('ts_pool_full');
   const silent = [1, 2, 3, 4, 5].map((i) => node.connectIn(`/ts_pool_silent${i}`, 'std_msgs/msg/String'));
-  const waits = silent.map((i) => i.wait(3));
+  const waits = silent.map((i) => i.wait(2));
   let t0 = Date.now();
   const declared = new Component('ts_pool_declared');
   declared.schedule({ hz: 100, maxCycles: 5 }, () => undefined);

@@ -2360,3 +2360,126 @@ fn turns_refuse_a_late_run_and_destroying_them_ends_the_one_they_have() {
         crom_component_destroy(component);
     }
 }
+
+// Waits off the caller's threads (1.14): fifty waits on inputs at once each end at their own
+// deadline (none queued behind another), one with no deadline ends when data comes, and each
+// end is rung on the socket and taken without waiting; what cannot be a wait is refused.
+#[test]
+fn waits_run_each_in_a_thread_of_their_own_and_are_rung_when_they_end() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let t = TestDir::new();
+    let (writer, reader) = (t.component("w_writer"), t.component("w_reader"));
+    let ty = c(TYPE);
+    let (mut waits, mut fd) = (null_mut(), -1);
+    assert_eq!(unsafe { crom_waits_create(&mut waits, &mut fd) }, CROM_OK);
+    // SAFETY: the socket was given to this test.
+    let mut heard = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    heard.set_nonblocking(false).unwrap();
+    heard.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut inputs = Vec::new();
+    let mut deadlines = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    for i in 0..50 {
+        let topic = c(&format!("/silent{i}"));
+        let mut input = null_mut();
+        assert_eq!(unsafe { crom_connect_in(reader, topic.as_ptr(), ty.as_ptr(), null(), &mut input) }, CROM_OK);
+        let ms = 300 + 20 * (i % 5);
+        let mut token = 0;
+        let started =
+            unsafe { crom_wait_start(waits, CROM_WAIT_IN, input.cast(), ms * 1_000_000, null(), 0, &mut token) };
+        assert_eq!(started, CROM_OK, "{}", last_error());
+        deadlines.insert(token, ms);
+        inputs.push(input);
+    }
+    // One with no deadline, on a topic that gets data later.
+    let news = c("/news_w");
+    let (mut input, mut out) = (null_mut(), null_mut());
+    let mut forever = 0;
+    unsafe {
+        assert_eq!(crom_connect_in(reader, news.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_OK);
+        assert_eq!(crom_connect_out(writer, news.as_ptr(), ty.as_ptr(), null(), &mut out), CROM_OK);
+        assert_eq!(
+            crom_wait_start(waits, CROM_WAIT_IN, input.cast(), CROM_WAIT_FOREVER, null(), 0, &mut forever),
+            CROM_OK
+        );
+        let mut refused = 0;
+        assert_eq!(crom_wait_start(waits, 42, input.cast(), 0, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, null_mut(), 0, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, input.cast(), -5, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, input.cast(), 0, null(), 3, &mut refused), CROM_ERR_ARGUMENT);
+    }
+    let (mut ended, mut buf, mut forever_ended) = (0, [0u8; 128], false);
+    while ended < 50 {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+        loop {
+            let (mut token, mut last, mut status, mut code, mut taken) = (0u64, false, -1, -1, false);
+            let mut error = null_mut();
+            let r = unsafe {
+                crom_wait_take(
+                    waits,
+                    &mut token,
+                    &mut last,
+                    &mut status,
+                    &mut code,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut error,
+                    &mut taken,
+                )
+            };
+            assert_eq!(r, CROM_OK);
+            if !taken {
+                break;
+            }
+            assert!(last && status == CROM_OK && code == 0 && error.is_null(), "{token}: nothing came, in time");
+            let ms = deadlines.remove(&token).expect("one of the fifty, once");
+            let took = t0.elapsed().as_millis() as i64;
+            assert!(took >= ms && took < ms + 1500, "{token}: ended at {took} ms, its deadline {ms} ms");
+            ended += 1;
+        }
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "together: {:?}", t0.elapsed());
+    let mut running = 99;
+    assert_eq!(unsafe { crom_waits_running(waits, &mut running) }, CROM_OK);
+    assert_eq!(running, 1, "the one with no deadline still waits");
+    let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+    assert_eq!(unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+    while !forever_ended {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung for the data");
+        let (mut token, mut code, mut taken) = (0u64, 0, false);
+        unsafe {
+            crom_wait_take(
+                waits,
+                &mut token,
+                null_mut(),
+                null_mut(),
+                &mut code,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut taken,
+            )
+        };
+        if taken {
+            assert_eq!((token, code), (forever, 1), "ended by its event");
+            forever_ended = true;
+        }
+    }
+    unsafe {
+        crom_waits_destroy(waits);
+        for i in inputs {
+            crom_in_destroy(i);
+        }
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(reader);
+        crom_component_destroy(writer);
+    }
+}

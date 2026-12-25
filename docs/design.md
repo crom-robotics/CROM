@@ -3589,8 +3589,23 @@ things are new:
     answer that comes after the run is over says `CROM_ERR_CLOSED`, not an error of the
     run. ABI 1.14, additive. Rejected: a larger pool (`UV_THREADPOOL_SIZE`, still a
     limit and set before the pool is first used), a thread of the pool per activity (D-161
-    already rejected it). The waits of the program stay asynchronous calls in the pool: each
-    holds a thread only until its own deadline, and no run depends on them.
+    already rejected it).
+  - **No wait of the program in the pool of libuv either** (2026-12-25). `input.wait`,
+    `server.wait`, `client.wait` and `ask`, an action client's `wait` and `ask` (with its
+    news), `rate.sleep` and the waits of a mode request and of a request to another component
+    went through `.async` of koffi: a fifth one queued behind four that went on, and one with
+    no limit (`Infinity`) might never start. One mechanism now: `crom::waits::Waits` runs each
+    wait in a thread of CROM of its own, made when it starts (none waits for another), keeps
+    what it says (news while it goes on, then its end) and rings the `Notifier` of the program;
+    C `crom_waits_create` (with the socket), `crom_wait_start(kind, handle, timeout, data)`
+    for any of them (`CROM_WAIT_*`), `crom_wait_take` (never waits), `crom_waits_running`,
+    `crom_waits_destroy`; ABI 1.14, additive. Each wait keeps its own deadline, or ends by its
+    event or when the process is asked to stop, as the waits of the core do (D-168). TypeScript
+    (`waitOff`, one `Waiter` per process, whose socket keeps Node alive only while a wait is in
+    flight) has no call of CROM left in the pool. Test: fifty waits at once each end at their
+    own deadline, and one with no limit ends by its data. Rejected: a start/notify variant per
+    wait (ten functions), a readiness registry per kind of handle (each kind would need a
+    watcher of its own in the core).
 
 **Rejected.**
 - `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
@@ -8408,9 +8423,9 @@ The design, point by point:
 2. **No CROM thread ever calls JavaScript.** A callback invoked from another thread would
    stay blocked until Node's event loop attends it, which is exactly what a core thread
    must never do. So TypeScript has no C callbacks: cycles are driven from JavaScript, and
-   whatever waits (data, a reply) is an asynchronous koffi call in the libuv pool that
-   returns a Promise; the turns of a run are rung on a socket the event loop watches (item
-   6, 8.25), so no run holds a thread of that pool. The step runs on the event loop; a slow step only
+   whatever waits (data, a reply, the turns of a run) runs in a thread of CROM and is rung
+   on a socket the event loop watches (item 6, 8.25), and a Promise resolves when it ends:
+   nothing of CROM holds a thread of the pool of libuv. The step runs on the event loop; a slow step only
    misses its own deadline, which is reported as everywhere, and never stops a core thread
    or another component. Consequence: no real time and no `Guarded` in TypeScript, as in
    Python (one interpreter thread); `crom check` warns by language when such a component is

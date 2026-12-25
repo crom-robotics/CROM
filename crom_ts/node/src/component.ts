@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, decodeList, durationNs, koffi, lib, sized, stateWord, text, toldError, transitionWord, waitNs, Watched } from './lib.ts';
+import { check, copied, decodeList, durationNs, koffi, lib, sized, stateWord, text, toldError, transitionWord, WAIT, waitNs, waitOff, Watched } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ACTION_LAYOUT, ActionClient, ActionServer, GoalsServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -229,7 +229,6 @@ const inSettle = lib.func('int crom_in_settle(void *, bool, _Inout_ crom_sample_
 const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
-const inWait = lib.func('int crom_in_wait(void *, int64_t, _Out_ bool *)');
 const inLatest = lib.func('int crom_in_latest(void *, _Out_ void **, _Out_ size_t *, _Inout_ crom_sample_info_t *, _Out_ bool *)');
 const inRemap = lib.func('int crom_in_remap(void *, const char *, int64_t, _Out_ bool *)');
 const outRemap = lib.func('int crom_out_remap(void *, const char *)');
@@ -565,18 +564,9 @@ export class In<T = Message> {
     }
     const handle = this.use();
     this.waiting++;
-    return new Promise((resolve, reject) => {
-      const updated = [false];
-      inWait.async(handle, ns, updated, (error: unknown, code: number) => {
-        this.waiting--;
-        if (error) return reject(error);
-        try {
-          check(code);
-          resolve(updated[0] === true);
-        } catch (e) {
-          reject(e);
-        }
-      });
+    const waited = waitOff(WAIT.in, handle, ns).then((end) => end.code === 1);
+    return waited.finally(() => {
+      this.waiting--;
     });
   }
 

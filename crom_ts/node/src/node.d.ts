@@ -32,6 +32,8 @@ declare module 'node:net' {
     on(event: 'data', f: (data: Uint8Array) => void): this;
     on(event: 'error', f: (error: Error) => void): this;
     destroy(): this;
+    ref(): this;
+    unref(): this;
   }
 }
 declare function structuredClone<T>(value: T): T;

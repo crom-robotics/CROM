@@ -16,11 +16,10 @@
 // sleep waits away from the thread of Node (D-120).
 
 import { CromError, Status } from '@crom/types';
-import { check, lib } from './lib.ts';
+import { check, lib, WAIT, waitOff } from './lib.ts';
 
 const rateCreateHz = lib.func('int crom_rate_create_hz(double, _Out_ void **)');
 const rateCreate = lib.func('int crom_rate_create(int64_t, _Out_ void **)');
-const rateSleep = lib.func('int crom_rate_sleep(void *)');
 const rateMissed = lib.func('uint64_t crom_rate_missed(void *)');
 const ratePeriodNs = lib.func('int64_t crom_rate_period_ns(void *)');
 const rateDestroy = lib.func('void crom_rate_destroy(void *)');
@@ -77,18 +76,12 @@ export class Rate {
       return Promise.reject(e);
     }
     this.sleeping = true;
-    return new Promise((resolve, reject) => {
-      rateSleep.async(handle, (error: unknown, code: number) => {
+    // No timeout of its own: its next tick.
+    return waitOff(WAIT.rate, handle, 0n)
+      .then(() => undefined)
+      .finally(() => {
         this.sleeping = false;
-        if (error) return reject(error);
-        try {
-          check(code);
-          resolve();
-        } catch (e) {
-          reject(e);
-        }
       });
-    });
   }
 
   /** Lets go of it. Refused while it sleeps. */

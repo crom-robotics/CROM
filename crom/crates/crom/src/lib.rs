@@ -86,6 +86,7 @@ pub mod msg;
 pub mod notify;
 pub mod param;
 pub mod turns;
+pub mod waits;
 // The YAML of parameter files and systems lives with the other formats (crom-core).
 use crom_core::yaml as param_file;
 pub mod process;

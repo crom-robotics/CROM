@@ -45,9 +45,11 @@ use crom::{
 mod activities;
 mod modes;
 mod observe;
+mod waits;
 pub use activities::*;
 pub use modes::*;
 pub use observe::*;
+pub use waits::*;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

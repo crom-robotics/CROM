@@ -1914,6 +1914,48 @@ crom_status_t crom_turns_trace(
 /* Ends the turns: what waits for an answer is refused (a step fails, a transition is refused),
  * and crom_turns_next gives CROM_TICK_STOP from then on. */
 crom_status_t crom_turns_end(const crom_turns_t * turns);
+/* ---- Waits off the caller's threads (1.14, D-168) ----
+ * For a program that must never wait inside a call (Node): each wait runs in a thread of CROM
+ * of its own, made when it starts, so none waits for another; a socket becomes readable when
+ * one says something, and crom_wait_take gives it without waiting. Each wait has the deadline
+ * it was given, or ends by its event (data, an answer) or when the process is asked to stop. */
+typedef struct crom_waits_t crom_waits_t;
+typedef enum crom_wait_kind_t
+{
+  CROM_WAIT_IN = 1,              /* crom_in_wait on a crom_in_t: `code` whether something came */
+  CROM_WAIT_SERVER = 2,          /* crom_server_wait: `code` whether a request is pending */
+  CROM_WAIT_CLIENT = 3,          /* crom_client_wait: `code` whether an answer arrived */
+  CROM_WAIT_CLIENT_ASK = 4,      /* crom_client_ask, `data` the request: `data` the answer */
+  CROM_WAIT_ACTION_CLIENT = 5,   /* crom_action_client_wait: `code` whether something happened */
+  CROM_WAIT_ACTION_ASK = 6,      /* crom_action_client_ask, `data` the goal: news (`last` false,
+                                  * `data` the feedback), then `code` the status, `data` the result */
+  CROM_WAIT_RATE = 7,            /* crom_rate_sleep on a crom_rate_t (no timeout: its next tick) */
+  CROM_WAIT_MODE_REQUEST = 8,    /* crom_mode_request_wait: `code` the phase, `how`, `now`, `why` */
+  CROM_WAIT_ASKED = 9            /* crom_asked_wait: `code` the phase, `how`, `why` */
+} crom_wait_kind_t;
+/* Makes the waits of a program; `fd`, the socket rung when one of them says something, is the
+ * caller's, closed after crom_waits_destroy. */
+crom_status_t crom_waits_create(crom_waits_t ** waits, int * fd);
+/* Starts a wait of `kind` on `handle` (of the type the kind says) with `timeout_ns`
+ * (CROM_WAIT_FOREVER: until its event) and gives its `token` at once; `data` (`len` bytes,
+ * copied) is the request of an ask. The handle is kept alive and not used otherwise until the
+ * wait ended. */
+crom_status_t crom_wait_start(
+  const crom_waits_t * waits, int32_t kind, void * handle, int64_t timeout_ns, const uint8_t * data,
+  size_t len, uint64_t * token);
+/* What a wait said, oldest first, never waiting: `taken` false when nothing is left. `last`
+ * false for news; its end otherwise: `status` of the wait, `code`, `how`, `data` (`len` bytes,
+ * lent until the next take) and the texts `now`, `why`, `error` (the caller frees them with
+ * crom_string_free). Every output but `taken` may be NULL. */
+crom_status_t crom_wait_take(
+  const crom_waits_t * waits, uint64_t * token, bool * last, int32_t * status, int32_t * code,
+  int32_t * how, const uint8_t ** data, size_t * len, char ** now, char ** why, char ** error,
+  bool * taken);
+/* How many waits have not ended. */
+crom_status_t crom_waits_running(const crom_waits_t * waits, size_t * running);
+/* Destroys the waits once none is running. */
+void crom_waits_destroy(crom_waits_t * waits);
+
 /* Destroys turns once no crom_turns_next waits on them and the runs that use them ended. */
 void crom_turns_destroy(crom_turns_t * turns);
 void crom_activity_destroy(crom_activity_t * activity);
