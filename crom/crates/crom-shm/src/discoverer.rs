@@ -160,8 +160,6 @@ struct Joined {
 struct State {
     jobs: Vec<Joined>,
     worker: Option<Worker>,
-    // A worker that ended because it had nothing left: joined by the next start.
-    retired: Option<Worker>,
 }
 
 struct Shared {
@@ -199,9 +197,10 @@ pub fn join(base: &Path, job: &Arc<dyn Job>) -> Result<Arc<Domain>> {
     });
     state.jobs.push(Joined { domain: domain.clone(), job: Arc::downgrade(job), first: true, again: None });
     if state.worker.as_ref().map_or(true, Worker::finished) {
-        // One that ended is joined here: it has let go of everything.
-        drop(state.retired.take());
-        drop(state.worker.take());
+        // It never ends unasked (D-168): one that ended died, and is said and started again.
+        if let Some(why) = state.worker.take().and_then(|dead| dead.died()) {
+            eprintln!("crom: the discoverer of this process ended ({why}); started again");
+        }
         let worker = Worker::start("crom-discoverer", Worker::READY_WITHIN, |_| Ok(()), |stop, ()| work(stop));
         match worker {
             Ok(worker) => state.worker = Some(worker),
@@ -286,7 +285,9 @@ const SLEEP: Duration = Duration::from_secs(3600);
 // When the counters cannot all be slept on at once (an old kernel, too many domains).
 const POLL: Duration = Duration::from_millis(10);
 
-// The thread of the discoverer: a round on each change, until it has nothing left to do.
+// The thread of the discoverer: a round on each change, until it is stopped. With no job it
+// holds nothing and sleeps on the bell that asks (a new job rings it): it never ends unasked,
+// so no thread of it is left unjoined (D-168).
 fn work(stop: &Stop) {
     let shared = shared();
     let mut asked_seen = shared.asked.rung();
@@ -296,11 +297,6 @@ fn work(stop: &Stop) {
         let (jobs, domains) = {
             let mut state = lock(&shared.state);
             state.jobs.retain(|j| j.job.strong_count() > 0);
-            if state.jobs.is_empty() {
-                // Nothing to do: it ends, and the next port starts another (D-170).
-                state.retired = state.worker.take();
-                return;
-            }
             let jobs: Vec<Due> = state
                 .jobs
                 .iter_mut()

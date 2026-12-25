@@ -21,6 +21,7 @@
 //! never a read or write outside what was given. `cargo +nightly fuzz run abi`.
 #![no_main]
 
+use crom::MAX_EXCHANGE_BYTES;
 use crom_c::*;
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
@@ -93,6 +94,24 @@ impl Odd {
 
     fn len(&self) -> usize {
         self.0.len() - self.1
+    }
+}
+
+// The capacity of a shared value: small, or any (usize::MAX, the bound and around it: whether
+// it is any).
+fn room(u: &mut Unstructured) -> (usize, bool) {
+    match u.int_in_range(0..=5u8).unwrap_or(0) {
+        0 => (usize::arbitrary(u).unwrap_or(usize::MAX), true),
+        1 => (MAX_EXCHANGE_BYTES / 18 + usize::from(u8::arbitrary(u).unwrap_or(0)), true),
+        _ => (usize::from(u16::arbitrary(u).unwrap_or(0)) << u.int_in_range(0..=4u8).unwrap_or(0), false),
+    }
+}
+
+// Making an exchange never fails inside; more than its bound is an argument refused.
+fn bounded(status: crom_status_t, over: bool) {
+    assert_ne!(status, CROM_ERR_INTERNAL, "{:?}", unsafe { CStr::from_ptr(crom_last_error()) });
+    if over {
+        assert_eq!(status, CROM_ERR_ARGUMENT, "more than the bound is refused");
     }
 }
 
@@ -273,12 +292,17 @@ fn step(u: &mut Unstructured, live: &mut Live) -> bool {
             }
             9 => {
                 let n = text(u);
-                // Up to 1 MiB: a capacity of usize::MAX panics inside and a huge one is taken at
-                // once (fuzz_found.rs, ignored until fixed).
-                let capacity = usize::from(u16::arbitrary(u).unwrap_or(0)) << u.int_in_range(0..=4u8).unwrap_or(0);
+                let (capacity, any) = room(u);
                 let mut s = null_mut();
-                if crom_shared_create(ptr(&n), capacity, &mut s) == CROM_OK {
-                    live.shared.push(s);
+                let status = crom_shared_create(ptr(&n), capacity, &mut s);
+                bounded(status, capacity > MAX_EXCHANGE_BYTES);
+                if status == CROM_OK {
+                    // Any size is made and let go at once: the harness does not pile them up.
+                    if any {
+                        crom_shared_destroy(s)
+                    } else {
+                        live.shared.push(s)
+                    }
                 }
             }
             10 => {
@@ -312,12 +336,25 @@ fn step(u: &mut Unstructured, live: &mut Live) -> bool {
             }
             12 => {
                 let n = text(u);
-                // Not huge: a capacity of usize::MAX / 2 panics inside (fuzz_found.rs).
-                let capacity = usize::from(u.int_in_range(0..=64u8).unwrap_or(0));
-                let size = usize::from(u.int_in_range(0..=512u16).unwrap_or(0));
+                let (capacity, size, any) = if u.ratio(1, 4).unwrap_or(false) {
+                    (usize::arbitrary(u).unwrap_or(usize::MAX), usize::arbitrary(u).unwrap_or(usize::MAX), true)
+                } else {
+                    (
+                        usize::from(u.int_in_range(0..=64u8).unwrap_or(0)),
+                        usize::from(u.int_in_range(0..=512u16).unwrap_or(0)),
+                        false,
+                    )
+                };
                 let mut m = null_mut();
-                if crom_mailbox_create(ptr(&n), capacity, size, &mut m) == CROM_OK {
-                    live.mailboxes.push(m);
+                let status = crom_mailbox_create(ptr(&n), capacity, size, &mut m);
+                let over = capacity.checked_mul(size).map_or(true, |bytes| bytes > MAX_EXCHANGE_BYTES);
+                bounded(status, over);
+                if status == CROM_OK {
+                    if any {
+                        crom_mailbox_destroy(m)
+                    } else {
+                        live.mailboxes.push(m)
+                    }
                 }
             }
             13 => {

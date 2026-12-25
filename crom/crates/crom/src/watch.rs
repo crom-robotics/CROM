@@ -30,7 +30,7 @@
 
 use crate::log::Level;
 use crom_shm::{Stop, Worker};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -78,6 +78,8 @@ impl Watched {
     pub(crate) fn leave(&self) -> bool {
         let started = self.started.swap(0, Ordering::AcqRel);
         if started & SAID != 0 {
+            // Pairs with the fence of `publish` (see there).
+            fence(Ordering::SeqCst);
             let took = Duration::from_nanos(crom_shm::monotonic_now_ns().saturating_sub(started & !SAID));
             say(&self.teller, Level::Warn, &self.label, &format!("its step ended after all, after {}", text(took)));
             if let Some(status) = &self.status {
@@ -119,9 +121,14 @@ impl Watched {
     // Says the step of generation `started` stuck in its page, and checks after writing it
     // that the step is still that one: one that ended meanwhile is undone (its end may have
     // cleared the page before this wrote it). Whether it is still stuck. `written` runs
-    // between the writing and the check (a test forces the race there).
+    // between the writing and the check (a test forces the race there). The check and the
+    // swap of `leave` are a store-buffering pair: a SeqCst fence on each side orders them, so
+    // this sees the end or the end clears after this wrote (loom: `verify/tests/loom_watch.rs`).
     fn publish(&self, started: u64, took: Duration, written: impl FnOnce()) -> bool {
-        let still = || self.started.load(Ordering::Acquire) == started | SAID;
+        let still = || {
+            fence(Ordering::SeqCst);
+            self.started.load(Ordering::Acquire) == started | SAID
+        };
         let Some(status) = &self.status else {
             written();
             return still();

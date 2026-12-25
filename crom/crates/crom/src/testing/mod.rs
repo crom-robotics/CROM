@@ -53,11 +53,10 @@ impl TestDomain {
 
     /// Its directory, made private, and its number, kept when it goes: for whoever removes
     /// the directory (the bindings' tests, D-163).
-    pub fn keep(self) -> (PathBuf, u32) {
+    pub fn keep(mut self) -> (PathBuf, u32) {
         let _ = self.domain();
-        let kept = (self.dir.clone(), self.id);
-        std::mem::forget(self);
-        kept
+        // Its path moves out: dropped without one, it removes nothing (and leaks nothing).
+        (std::mem::take(&mut self.dir), self.id)
     }
 
     /// The domain, made private (its directory exists).
@@ -76,7 +75,9 @@ impl Default for TestDomain {
 
 impl Drop for TestDomain {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if !self.dir.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 

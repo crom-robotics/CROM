@@ -30,7 +30,7 @@ use crate::error::Error;
 use crate::io::Message;
 use crate::run::{Port, PortState};
 use crate::shared::{adopt, check};
-use crate::words::Words;
+use crate::words::{refused, room, try_boxed, Words};
 use crate::Owner;
 use crom_shm::ring::{self, AtomicU64};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -106,18 +106,20 @@ impl std::fmt::Debug for MailboxBytes {
 impl MailboxBytes {
     /// A mailbox called `name` (what errors say) for `capacity` messages at a time, each
     /// of `size` bytes at most: its memory is taken now and never grows.
+    /// [`Error::Argument`] if its cells would take more than
+    /// [`MAX_EXCHANGE_BYTES`](crate::MAX_EXCHANGE_BYTES), or the system refuses them.
     pub fn new(name: &str, capacity: usize, size: usize) -> Result<Self, Error> {
         if capacity == 0 {
             return Err(Error::Argument(format!("mailbox '{name}' needs room for one message at least")));
         }
-        let inner = Inner {
-            name: name.into(),
-            size,
-            tail: AtomicU64::new(0),
-            stamps: (0..capacity as u64).map(|i| AtomicU64::new(ring::initial(i))).collect(),
-            cells: (0..capacity).map(|_| Words::new(size)).collect(),
-            receiver: AtomicBool::new(false),
-        };
+        // Each cell: its words, its stamp and the cell itself.
+        let extra = std::mem::size_of::<AtomicU64>() + std::mem::size_of::<Words>();
+        room("mailbox", name, capacity, size, extra)?;
+        let stamps = try_boxed(capacity, |i| Some(AtomicU64::new(ring::initial(i as u64))));
+        let cells = try_boxed(capacity, |_| Words::new(size));
+        let (Some(stamps), Some(cells)) = (stamps, cells) else { return Err(refused("mailbox", name)) };
+        let inner =
+            Inner { name: name.into(), size, tail: AtomicU64::new(0), stamps, cells, receiver: AtomicBool::new(false) };
         Ok(MailboxBytes { inner: Arc::new(inner) })
     }
 

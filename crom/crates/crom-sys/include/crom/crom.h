@@ -1934,7 +1934,8 @@ crom_status_t crom_step_trace(crom_step_t * step, const char * name, uint64_t st
 crom_status_t crom_type_room(const char * name, const char * ros_type, size_t given, size_t * room);
 
 /* The latest value of something between activities: one writer, up to 16 readers, nobody
- * waits. Messages of `capacity` bytes at most (more is CROM_ERR_TOO_LARGE). */
+ * waits. Messages of `capacity` bytes at most (more is CROM_ERR_TOO_LARGE). Its 18 buffers
+ * take 1 GiB at most: a larger `capacity`, or memory the system refuses, is CROM_ERR_ARGUMENT. */
 crom_status_t crom_shared_create(const char * name, size_t capacity, crom_shared_t ** shared);
 crom_status_t crom_shared_writer(crom_shared_t * shared, crom_shared_writer_t ** writer);
 crom_status_t crom_shared_reader(crom_shared_t * shared, crom_shared_reader_t ** reader);
@@ -1960,7 +1961,8 @@ void crom_shared_reader_destroy(crom_shared_reader_t * reader);
 
 /* Notices between activities: any sends, the one that holds the receiver takes them in
  * order, each once; sending never waits (`*sent` false when full). One sender may be used
- * from several threads at once. */
+ * from several threads at once. Its `capacity` cells of `size` bytes take 1 GiB at most: more,
+ * or memory the system refuses, is CROM_ERR_ARGUMENT. */
 crom_status_t crom_mailbox_create(const char * name, size_t capacity, size_t size, crom_mailbox_t ** mailbox);
 crom_status_t crom_mailbox_sender(crom_mailbox_t * mailbox, crom_mailbox_sender_t ** sender);
 crom_status_t crom_mailbox_receiver(crom_mailbox_t * mailbox, crom_mailbox_receiver_t ** receiver);

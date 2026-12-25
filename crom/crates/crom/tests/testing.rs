@@ -29,6 +29,17 @@ fn each_test_domain_is_its_own_and_goes_when_dropped() {
     assert!(!dir.exists(), "removed when dropped");
 }
 
+// Kept, its directory stays for whoever takes it, and nothing of it is forgotten (LeakSanitizer).
+#[test]
+fn a_kept_test_domain_leaves_its_directory_to_whoever_keeps_it() {
+    let t = TestDomain::new();
+    let (expected, id) = (t.dir.clone(), t.id);
+    let (dir, number) = t.keep();
+    assert_eq!((dir.as_path(), number), (expected.as_path(), id));
+    assert!(dir.is_dir(), "made and not removed");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_fake_daemon_is_found_by_what_needs_one() {
     let t = TestDomain::new();

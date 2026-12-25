@@ -498,7 +498,11 @@ fn misuse_is_an_error_and_changes_nothing() {
         assert!(cycle.is_null() && !last_error().is_empty(), "{what}");
     }
     // A flag that is neither true nor false, as C code may leave it.
-    let mut raw = [0u8; std::mem::size_of::<crom_schedule_t>()];
+    // Aligned as the struct (a plain byte array may not be: reading it is undefined behaviour).
+    #[repr(C, align(8))]
+    struct Aligned([u8; std::mem::size_of::<crom_schedule_t>()]);
+    let mut aligned = Aligned([0u8; std::mem::size_of::<crom_schedule_t>()]);
+    let raw = &mut aligned.0;
     raw[..8].copy_from_slice(&std::mem::size_of::<crom_schedule_t>().to_ne_bytes());
     raw[8..16].copy_from_slice(&MS.to_ne_bytes());
     // Its size (8 bytes), period (8), deadline (8) and max_cycles (8) come first.

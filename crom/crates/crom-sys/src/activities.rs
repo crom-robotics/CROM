@@ -1655,7 +1655,7 @@ pub unsafe extern "C" fn crom_shared_create(
     guard(|| {
         // SAFETY: the header's contract: a NUL-terminated text and a writable `shared`.
         let (mut shared, name) = unsafe { (out(shared, "shared")?, text(name, "name")?) };
-        shared.put(Box::into_raw(Box::new(crom_shared_t { inner: SharedBytes::new(name, capacity) })));
+        shared.put(Box::into_raw(Box::new(crom_shared_t { inner: SharedBytes::new(name, capacity)? })));
         Ok(())
     })
 }

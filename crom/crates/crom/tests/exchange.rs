@@ -237,6 +237,34 @@ fn a_mailbox_hands_its_messages_in_order_and_says_when_it_is_full() {
     assert_eq!(raw_receiver.take().unwrap(), None);
 }
 
+// Memory no exchange may take is an argument refused saying why, never a panic nor memory
+// taken at once (found by fuzzing the C interface, D-164): in bytes and typed.
+#[test]
+fn an_exchange_larger_than_its_bound_is_refused_before_taking_memory() {
+    fn refused<T: std::fmt::Debug>(made: Result<T, Error>, name: &str) {
+        match made {
+            Err(Error::Argument(why)) => {
+                assert!(why.contains(name) && why.contains(&crom::MAX_EXCHANGE_BYTES.to_string()), "{why}")
+            }
+            other => panic!("{name}: not refused: {other:?}"),
+        }
+    }
+    let most = crom::MAX_EXCHANGE_BYTES;
+    refused(crom::SharedBytes::new("/huge", usize::MAX), "'/huge'");
+    // Counted with all the buffers its readers may add (16 + 2), not only the first two.
+    refused(crom::SharedBytes::new("/readers", most / (MAX_READERS + 2) + 8), "'/readers'");
+    refused(Shared::with_capacity("/typed", Pair::default(), most), "'/typed'");
+    refused(crom::MailboxBytes::new("/huge", usize::MAX / 2, 3), "'/huge'");
+    refused(crom::MailboxBytes::new("/product", 1 << 20, 1 << 20), "'/product'");
+    // Messages of no bytes still take their cells.
+    refused(crom::MailboxBytes::kept("/cells", most), "'/cells'");
+    refused(Mailbox::with_size("/typed", usize::MAX, Pair::default(), 64), "'/typed'");
+    // Within it, made as before.
+    let shared = crom::SharedBytes::new("/fits", 1 << 16).unwrap();
+    assert_eq!(shared.capacity(), 1 << 16);
+    assert_eq!(crom::MailboxBytes::new("/fits", 64, 1 << 12).unwrap().capacity(), 64);
+}
+
 #[test]
 fn readers_never_see_a_value_half_written_nor_go_back() {
     let shared = Shared::with_capacity("/pair", Pair::default(), 20 + 100).unwrap();
@@ -532,7 +560,7 @@ fn what_does_not_encode_or_decode_is_an_error_that_names_it() {
 fn every_port_says_what_it_is_and_of_what() {
     let shared = Shared::with_capacity("/target", Pair::default(), 20).unwrap();
     let mailbox = Mailbox::with_size("/events", 2, Pair::default(), 20).unwrap();
-    let shared_bytes = crom::SharedBytes::new("/speed", 16);
+    let shared_bytes = crom::SharedBytes::new("/speed", 16).unwrap();
     let mailbox_bytes = crom::MailboxBytes::new("/notes", 3, 8).unwrap();
     assert_eq!((shared_bytes.name(), shared_bytes.capacity()), ("/speed", 16));
     assert_eq!((mailbox_bytes.name(), mailbox_bytes.capacity(), mailbox_bytes.size()), ("/notes", 3, 8));
@@ -557,7 +585,7 @@ fn every_port_says_what_it_is_and_of_what() {
         format!("{shared_bytes:?}"),
         format!("{mailbox_bytes:?}"),
         format!("{:?}", mailbox_bytes.sender()),
-        format!("{:?}", crom::SharedBytes::new("/speed", 16).writer().unwrap()),
+        format!("{:?}", crom::SharedBytes::new("/speed", 16).unwrap().writer().unwrap()),
         format!("{:?}", shared_bytes.reader().unwrap()),
     ] {
         assert!(shown.contains("/speed") || shown.contains("/notes"), "{shown}");
@@ -569,7 +597,7 @@ fn every_port_says_what_it_is_and_of_what() {
 fn a_writer_or_a_receiver_belongs_to_one_activity() {
     let t = TestDomain::new();
     let c = t.component("base");
-    let shared = crom::SharedBytes::new("/target", 8);
+    let shared = crom::SharedBytes::new("/target", 8).unwrap();
     let mailbox = crom::MailboxBytes::new("/events", 2, 8).unwrap();
     let writer = Arc::new(Mutex::new(shared.writer().unwrap()));
     let receiver = Arc::new(Mutex::new(mailbox.receiver().unwrap()));
@@ -604,7 +632,7 @@ fn a_writer_or_a_receiver_belongs_to_one_activity() {
 fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
     let t = TestDomain::new();
     let c = t.component("base");
-    let shared = crom::SharedBytes::new("/target", 8);
+    let shared = crom::SharedBytes::new("/target", 8).unwrap();
     let mailbox = crom::MailboxBytes::new("/events", 64, 8).unwrap();
     let mut plan = c.activity("plan", every(1)).unwrap();
     plan.step((shared.writer().unwrap(), mailbox.sender()), |ctx, (target, events)| {

@@ -176,7 +176,7 @@ fn run_program(which: &str) {
             // an output (D-87).
             let mut base = component("base");
             let cmd = text_out(&mut base, "/cmd");
-            let speed = crom::SharedBytes::new("speed", 64);
+            let speed = crom::SharedBytes::new("speed", 64).unwrap();
             let mut control = base.activity("control", hz(500.0)).unwrap();
             control.step((cmd, speed.reader().unwrap()), never).unwrap();
             let mut sensor = component("sensor");

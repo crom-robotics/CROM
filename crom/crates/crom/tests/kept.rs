@@ -136,7 +136,7 @@ fn a_reader_that_goes_gives_its_buffer_back() {
 #[test]
 fn the_place_of_a_reader_that_goes_is_for_the_next_one() {
     // As many readers as it can have at a time, not in its whole life.
-    for shared in [SharedBytes::kept("/kept"), SharedBytes::new("/bytes", 8)] {
+    for shared in [SharedBytes::kept("/kept"), SharedBytes::new("/bytes", 8).unwrap()] {
         let mut writer = shared.writer().unwrap();
         let kept = shared.capacity() == 0;
         let publish = |writer: &mut crom::SharedBytesWriter, n: u64| {
@@ -177,7 +177,7 @@ fn the_place_of_a_reader_that_goes_is_for_the_next_one() {
 #[test]
 fn what_is_for_one_kind_of_state_is_refused_by_the_other() {
     // A state of bytes has no buffers of the program.
-    let bytes = SharedBytes::new("/bytes", 8);
+    let bytes = SharedBytes::new("/bytes", 8).unwrap();
     let (mut writer, mut reader) = (bytes.writer().unwrap(), bytes.reader().unwrap());
     argument(writer.begin(), "keeps the bytes of its messages");
     argument(reader.pin(), "keeps the bytes of its messages");

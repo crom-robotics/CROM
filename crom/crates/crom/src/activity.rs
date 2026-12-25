@@ -801,6 +801,15 @@ enum Done {
 }
 
 impl Work<'_, '_> {
+    // The activity or chain it runs: its thread is called by its name.
+    fn owner(&self) -> &Owner {
+        match self {
+            Work::Activity(activity) => &activity.0,
+            Work::Chain(one) => &one.owner,
+            Work::Steps(chained) => &chained.owner,
+        }
+    }
+
     // Runs it in this thread until the run ends; `of` is the domain and the name of the
     // component that drives the run, under which a chain is traced as a whole.
     fn run(self, together: &Arc<AtomicBool>, of: Option<(&crom_core::domain::Domain, &str)>) -> Result<Done, Error> {
@@ -1199,6 +1208,7 @@ fn drive_all(
         let mut handles = Vec::new();
         let mut unmade = None;
         for (made, (a, l, work)) in work.enumerate() {
+            let name = work.owner().name().to_string();
             let (together, gate) = (together.clone(), &gate);
             let body = move || {
                 // However it ends, a panic included, the others are told (D-118).
@@ -1208,7 +1218,7 @@ fn drive_all(
                 }
                 work.run(&together, run_domain.map(|domain| (domain, run_owner))).map(Some)
             };
-            match make_thread(threads, made, body) {
+            match make_thread(threads, made, &name, body) {
                 Ok(handle) => handles.push((a, l, handle)),
                 Err(e) => {
                     unmade = Some(Error::Io(std::io::Error::new(
@@ -1324,10 +1334,12 @@ thread_local! {
     static FAIL_THREAD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-// Makes the thread at place `made` of a run: an error, not a panic, if it cannot be.
+// Makes the thread at place `made` of a run, called `name`: an error, not a panic, if it
+// cannot be.
 fn make_thread<'scope, 'env, T: Send + 'scope>(
     threads: &'scope std::thread::Scope<'scope, 'env>,
     made: usize,
+    name: &str,
     body: impl FnOnce() -> T + Send + 'scope,
 ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
     #[cfg(test)]
@@ -1335,7 +1347,7 @@ fn make_thread<'scope, 'env, T: Send + 'scope>(
         return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "no more threads (a test)"));
     }
     let _ = made;
-    std::thread::Builder::new().spawn_scoped(threads, body)
+    crom_shm::Worker::scoped(threads, name, body)
 }
 
 // What runs in the calling thread (D-161): an activity as a chain of one step, or a chain.

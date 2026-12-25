@@ -34,7 +34,7 @@ RULES = [
     ("keys of the daemons on Zenoh", r'"@crom_(rewire|modes)', ["crom-core/src/keys.rs"]),
     ("a domain made without its checks", r'create_dir_all\((self\.)?(config\.)?domain\.shm_dir\(\)\)', []),
     ("a file of a domain named by hand", r'shm_dir\(\)\.join\("', []),
-    ("a thread of its own", r'std::thread::(Builder::new\(\)|spawn\()', ["crom-shm/src/worker.rs"]),
+    ("a thread of its own", r'\bthread::(Builder::new\(\)|spawn\()|\.spawn_scoped\(', ["crom-shm/src/worker.rs"]),
     ("the state of a component, by its text", r'starts_with\("stuck', []),
 ]
 LIST = pathlib.Path("tools/one_way.txt")
@@ -43,10 +43,29 @@ def sources():
     for path in sorted(pathlib.Path("crom/crates").glob("*/src/**/*.rs")):
         if path.name == "tests.rs":
             continue
-        lines = []
+        lines, skip, depth, after_cfg = [], False, 0, False
         for line in path.read_text(errors="replace").splitlines():
-            if line.strip().startswith("#[cfg(test)]"):
-                break
+            stripped = line.strip()
+            # Only the test modules are left out (`#[cfg(test)] mod x { ... }` or `mod x;`):
+            # code under `#[cfg(test)]` elsewhere in a function is still read.
+            if skip:
+                depth += line.count("{") - line.count("}")
+                if depth <= 0:
+                    skip = False
+                continue
+            if stripped.startswith("#[cfg(test)]"):
+                after_cfg = True
+                continue
+            if after_cfg and stripped.startswith("#["):
+                continue
+            if after_cfg and re.match(r'(pub(\([^)]*\))? )?mod \w+', stripped):
+                after_cfg = False
+                if stripped.endswith(";"):
+                    continue
+                depth = line.count("{") - line.count("}")
+                skip = depth > 0
+                continue
+            after_cfg = False
             code = line.split("//")[0] if "//" in line and '"' not in line.split("//")[0] else line
             if code.strip().startswith("//"):
                 continue
