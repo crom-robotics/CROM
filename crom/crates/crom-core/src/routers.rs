@@ -199,6 +199,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "locks a file with fcntl in a way Miri does not emulate")]
     fn a_machine_is_written_down_once_and_the_latest_comes_first() {
         let dir = std::env::temp_dir().join(format!("crom-routers-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

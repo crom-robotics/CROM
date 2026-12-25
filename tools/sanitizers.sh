@@ -34,6 +34,9 @@ modes=("$@")
 [ ${#modes[@]} -gt 0 ] || modes=(address thread)
 supp="$root/tools/sanitizers"
 failed=()
+# Reports with file and line: llvm-symbolizer where there is one (the runtime of Rust needs it).
+symbolizer="$(command -v llvm-symbolizer || ls /usr/lib/llvm-*/bin/llvm-symbolizer 2>/dev/null | tail -1 || true)"
+if [ -n "$symbolizer" ]; then export ASAN_SYMBOLIZER_PATH="$symbolizer" TSAN_SYMBOLIZER_PATH="$symbolizer"; fi
 
 for mode in "${modes[@]}"; do
   case "$mode" in
@@ -49,7 +52,9 @@ for mode in "${modes[@]}"; do
       rust=(-Zsanitizer=thread)
       cflags=(-fsanitize=thread)
       build_std=(-Zbuild-std)
-      export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=$supp/tsan.supp"
+      # die_after_fork=0: the death tests of gtest fork a process with threads, which TSan
+      # refuses by default (a limit of the tool, not a finding).
+      export TSAN_OPTIONS="${TSAN_SYMBOLIZER_PATH:+external_symbolizer_path=$TSAN_SYMBOLIZER_PATH:}die_after_fork=0:halt_on_error=1:second_deadlock_stack=1:suppressions=$supp/tsan.supp"
       ;;
     *) echo "unknown sanitizer: $mode (address or thread)" >&2; exit 2 ;;
   esac
@@ -58,12 +63,13 @@ for mode in "${modes[@]}"; do
   export CARGO_TARGET_DIR="$target"
   export RUSTFLAGS="${rust[*]} -Cforce-frame-pointers=yes"
   export RUSTDOCFLAGS="$RUSTFLAGS"
-  cargo_args=(+nightly --config profile.dev.debug=1 "${build_std[@]}" --target "$host")
+  pre=(+nightly --config profile.dev.debug=1 "${build_std[@]}")
+  post=(--target "$host")
   out="$target/$host/debug"
 
   # The library and the generator of the C++ headers, with the sanitizer.
-  cargo "${cargo_args[@]}" build -p crom-sys --lib
-  cargo "${cargo_args[@]}" build -p crom-cli --bin crom
+  cargo "${pre[@]}" build "${post[@]}" -p crom-sys --lib
+  cargo "${pre[@]}" build "${post[@]}" -p crom-cli --bin crom
   work="$target/c"
   rm -rf "$work" && mkdir -p "$work"
   ln -sf "$out/libcrom_c.so" "$work/libcrom_c.so.0"
@@ -96,7 +102,8 @@ for mode in "${modes[@]}"; do
       -I"$gtest/include" -DCROM_TF2_FIXTURES="\"$root/crom/crates/crom/tests/fixtures/tf2_parity.txt\"" \
       "$root/crom_cpp/test/$t.cpp" "$work/gtest-all.o" "$work/gtest_main.o" "${link[@]}" -pthread -o "$work/$t"
     rm -rf "$shm" && mkdir -p "$shm"
-    if (cd "$work" && CROM_SHM_DIR="$shm" CROM_AUTOSTART=0 "./$t" --gtest_brief=1 > "$work/$t.log" 2>&1); then
+    # The tests that drive the command line (crom fault) find the one built here.
+    if (cd "$work" && timeout -s KILL 900 env PATH="$out:$PATH" CROM_SHM_DIR="$shm" CROM_AUTOSTART=0 "./$t" --gtest_brief=1 > "$work/$t.log" 2>&1); then
       echo "ok   $mode $t"
     else
       echo "FAIL $mode $t (see $work/$t.log)"; tail -40 "$work/$t.log"; failed+=("$mode $t")
@@ -105,7 +112,8 @@ for mode in "${modes[@]}"; do
 
   # The Rust tests of the C interface (the C program above stands for c_program.rs, which
   # builds its own library without the sanitizer's runtime).
-  if cargo "${cargo_args[@]}" test -p crom-sys --no-fail-fast -- --test-threads=4 \
+  # Bounded: a test that hangs is a finding, not a job that never ends.
+  if timeout -s KILL 1800 cargo "${pre[@]}" test "${post[@]}" -p crom-sys --no-fail-fast -- --test-threads=4 \
       --skip a_c_program_uses_the_library --skip the_header_is_valid_cpp_too; then
     echo "ok   $mode crom-sys tests"
   else

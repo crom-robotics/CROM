@@ -2326,8 +2326,9 @@ with `proptest` (`crom/verify/tests/fuzz.rs`): random and mutated bytes into the
 of a type with nesting, strings and bounded and unbounded sequences, and text into the parser
 of `.msg` files and the YAML of parameter and system files. Never a panic; what decodes
 re-encodes to the same bytes; a length longer than the message takes no memory. Guided by
-coverage, with `cargo fuzz` (`crom/fuzz`, nightly Rust), the same three targets every week and
-by hand. The YAML reader lives in `crom-core` (`crom_core::yaml`, re-exported as `crom::yaml`)
+coverage, with `cargo fuzz` (`crom/fuzz`, nightly Rust, `tools/fuzz.sh`), the same three
+targets and, since D-164, the system file and the description, recordings and the arguments of
+the C interface (8.28): 20 s each on every push, 10 minutes every week and by hand. The YAML reader lives in `crom-core` (`crom_core::yaml`, re-exported as `crom::yaml`)
 so that it is fuzzed without the runtime.
 
 **Status.** Implemented. The first runs (14 million inputs to the `.msg` parser, 2.6 million
@@ -3620,9 +3621,10 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 ### 8.28 A bench that takes CROM to its limits (D-164)
 
 **Status.** Accepted by fmrico (2026-12-25); scale, faults, dynamics, duration, real time
-under load and network implemented (`crates/crom-stress`, its README lists each scenario, its
-invariants and its levels; the bridge to DDS, `crom_dds_bridge`, a colcon-built program, is not
-started by the bench). Bindings, tools and concurrency tooling are next. What the bench found is
+under load, network and concurrency and memory implemented (`crates/crom-stress`, its README
+lists each scenario, its invariants and its levels, and the tools of concurrency and memory; the
+bridge to DDS, `crom_dds_bridge`, a colcon-built program, is not started by the bench). Bindings
+and tools are next. What the bench found is
 fixed (D-165; the seat of a reader that dies after its slot closed, 8.2) or kept as an ignored
 regression test until fixed: `Modes` keeps every request it sent; a writer killed but not yet
 collected is taken for corrupt sealed memory; writer discovery reads the whole directory from a
@@ -3683,6 +3685,44 @@ report and what the system shows, and a report. Every scenario is reproducible f
 **Order.** Scale and faults first (where a middleware breaks), then dynamics, duration, real
 time, network, bindings, tools; concurrency tooling alongside. Each dimension lands with its
 quick scenarios in the battery.
+
+**Concurrency and memory, as implemented.**
+- **loom** (`crom/verify`): models of the protocols added since the first ones, each with
+  broken variants whose `should_panic` tests show the model catches what the ordering
+  prevents: `loom_reshape` (D-165: the writer opens its new slot, copies its history, then
+  closes the old one; the reader inherits by lineage; caught: no copy, closing first, no
+  inheritance), `loom_accept` (D-166, on the real pin of the store: caught: the expiry set
+  before decoding, the information read again when accepting, a refused sample not consumed),
+  `loom_watch` (D-168: caught: marking without compare-and-swap, no check after writing the
+  page, a wait that ignores the generation), `loom_clock` (D-168: caught: a reader without
+  its second load, a source that wakes before its even store), `loom_reply` (D-171: caught:
+  the reply topic opened at the first request, a listing read before its epoch). They copy the
+  words of files that need the whole crate (`io.rs`, `watch.rs`, `clock.rs`, `service.rs`);
+  every one passes without a preemption bound too. A finding of `loom_watch`: the check after
+  publishing "stuck" (`Watched::publish`, an Acquire load) and the swap of `leave` (AcqRel)
+  are ordered by the hardware (the SeqCst store of `set_stuck` is a full barrier on x86 and
+  `stlr`/`ldar` are not reordered on ARMv8) but not by the language's rules alone, which allow
+  the page to stay "stuck" (`the_language_alone_lets_the_page_stay_stuck`); SeqCst on both
+  makes it the rule.
+- **Miri** (`tools/miri.sh`, weekly `miri.yml`): `crom-core` and `crom-formats` added to
+  `crom-idl`, `crom-shm` and `crom`. No undefined behaviour. Every test Miri skips was run
+  with `--include-ignored` to check its reason: all need what Miri does not emulate (shared
+  mappings, futex, `memfd_create`, `fcntl` locks, the scheduler, pidfd) or real time.
+- **Fuzzing** (`crom/fuzz`, `tools/fuzz.sh`, seeds in `crom/fuzz/seeds`): `abi` (the C
+  interface: NULLs, text that is not UTF-8, sized structures of every smaller size in blocks
+  of exactly that size, odd addresses, huge lengths with NULL, any interleaving of making,
+  using and destroying components, ports, shared values and mailboxes), `system` (the system
+  file with its modes, the description of versions 1 and 2, the modes table), `recording`
+  (MCAP, QoS, traces, the frames of the black box), `cdr` over several types; the CI runs
+  each for 20 s, `fuzz.yml` for 10 minutes. Found: `crom_shared_create` and
+  `crom_mailbox_create` take any capacity (`Words::new`, `MailboxBytes::new`): one no memory
+  holds panics inside ("capacity overflow", caught at the boundary as `CROM_ERR_INTERNAL`)
+  and a large one is taken at once (`crom-sys/tests/fuzz_found.rs`, ignored until fixed).
+- **Sanitizers** (`tools/sanitizers.sh`, CI job `sanitizers`): libcrom_c built with the
+  sanitizer of Rust, the C program of `crom-sys` and the gtests of `crom_cpp` with gcc's, and
+  the tests of `crom-sys`: AddressSanitizer with UBSan and LeakSanitizer, then
+  ThreadSanitizer (std rebuilt). Suppressions only for noise of third parties, each with why
+  (`tools/sanitizers/*.supp`).
 
 **Rejected.** Only longer versions of the existing tests: they do not combine dimensions
 (faults during remaps under load) and do not check invariants across processes.
@@ -9240,13 +9280,14 @@ not added.
 **Checks beyond the compiler.**
 
 - **Miri**, through `tools/miri.sh`, over everything that runs without the operating
-  system: the library tests of `crom-idl`, those of `crom`, and the tests of `crom-shm`
-  that touch only words, layouts and protocol steps. It reports no undefined behaviour.
-  The tests that use `mmap`, futex or pidfd are left out, because Miri does not emulate
-  them. Miri needs the nightly toolchain and about ten minutes, so it is run by hand and
-  is not a CI job.
-- **AddressSanitizer** over the tests of `crom-sys`, `crom-shm` and `crom`: no reports. It
-  is also run by hand.
+  system: the library tests of `crom-core`, `crom-idl` and `crom`, the tests of
+  `crom-formats`, and the tests of `crom-shm` that touch only words, layouts and protocol
+  steps. It reports no undefined behaviour. The tests that use `mmap`, futex or pidfd are
+  left out, because Miri does not emulate them. Miri needs the nightly toolchain and is
+  slow: it runs every week (`miri.yml`) and by hand.
+- **AddressSanitizer** with UBSan and LeakSanitizer, and **ThreadSanitizer**, over
+  libcrom_c, the C program of `crom-sys`, the gtests of `crom_cpp` and the tests of
+  `crom-sys` (`tools/sanitizers.sh`, the CI job `sanitizers`, 8.28).
 - **`loom`** over the lock-free protocols (section 16.18).
 
 **Why.** A middleware for critical systems cannot ask its users to trust several hundred
@@ -9277,7 +9318,7 @@ twenty; counting them means the number is a decision and not an accident.
 - No `pub unsafe` in the API of `crom-zenoh`; no safe function of `crom-sys` that
   dereferences a caller's pointer.
 
-**Status.** Implemented. Miri and AddressSanitizer are not in CI.
+**Status.** Implemented. The sanitizers run in the CI on every push, Miri every week.
 
 ### 16.17 Panics (Aud-13)
 
@@ -9324,8 +9365,8 @@ A test that cannot fail (one that would pass with the feature removed) does not 
 | Unit | Each function: limits, errors, tables of cases | `cargo test` |
 | External truth | What ROS defines is compared with what ROS generates (type hashes, CDR), for every installed interface | `gentest/`, and fixtures generated from rclpy (`tools/gen_cdr_fixtures.py`) |
 | Properties | Random sequences of operations against a reference model | `proptest`, in `verify/` (`model`, `ring_model`) |
-| Concurrency | The interleavings of the lock-free protocols: the store, the mailbox ring, requests, the black-box ring | `loom`, in `verify/` (`loom`, `loom_ring`, `loom_request`, `loom_box`), with `LOOM_MAX_PREEMPTIONS=3`. It includes a variant broken on purpose that the test must detect |
-| Memory | Undefined behaviour in `unsafe` code | Miri, AddressSanitizer (section 16.16) |
+| Concurrency | The interleavings of the lock-free protocols: the store, the mailbox ring, requests, the black-box ring, a writer that moves, the acceptance of an input, the stuck watch, the clock, a client's reply topic | `loom`, in `verify/` (`loom`, `loom_ring`, `loom_request`, `loom_box`, `loom_reshape`, `loom_accept`, `loom_watch`, `loom_clock`, `loom_reply`), with `LOOM_MAX_PREEMPTIONS=3`. Each includes a variant broken on purpose that the test must detect |
+| Memory | Undefined behaviour in `unsafe` code; races and memory errors across the C interface | Miri, AddressSanitizer with UBSan, ThreadSanitizer (section 16.16, `tools/sanitizers.sh`) |
 | Several processes | Memory permissions, `kill -9` of readers and writers, late readers | real child processes (`crom-shm/tests/process.rs`, `full.rs`) |
 | Stress | Readers and writers under contention for a time; priority inversion | `crom-shm/tests/stress.rs`, `pilock_inversion.rs` |
 | No allocation | The hot path does not allocate | a counting global allocator (`crom-shm/tests/no_alloc.rs`) |
@@ -9334,8 +9375,8 @@ A test that cannot fail (one that would pass with the feature removed) does not 
 | Languages | The same behaviour in every language | the tests of `crom_cpp`, `crom_py`, `crom_ada`, `crom_ts` under `colcon test`; the common fixtures |
 | Documentation | The first package of the guide builds and runs as written | `crom_guide_test` |
 | Build | The oldest supported Rust, without network; `colcon build`; reproducible binaries | the `msrv`, `colcon` and `reproducible` jobs |
-| Fuzzing | The parsers of `.msg`, CDR and YAML | `proptest` on every push, `cargo fuzz` every week (7.13, Aud-19) |
-| Undefined behaviour | The lib tests of `crom-idl`, `crom-shm` and `crom` | Miri, every week and by hand, one job per crate; a test that needs what Miri does not emulate (shared mappings, futex, processes) says so with `cfg_attr(miri, ignore = why)` (Aud-20) |
+| Fuzzing | The parsers of `.msg`, CDR and YAML, the system file and the description, recordings, the arguments of the C interface | `proptest` on every push, `cargo fuzz` 20 s per target on every push and 10 minutes every week (7.13, Aud-19, 8.28) |
+| Undefined behaviour | The lib tests of `crom-core`, `crom-idl`, `crom-shm` and `crom`, the tests of `crom-formats` | Miri, every week and by hand, one job per crate; a test that needs what Miri does not emulate (shared mappings, futex, processes) says so with `cfg_attr(miri, ignore = why)` (Aud-20) |
 | Safety evidence | Each safety requirement has its tests, and each rule of `crom check` the test that seeds its error | `safety_trace.rs` (22.14, 22.15) |
 
 **Rules of the harness.**
@@ -9703,7 +9744,9 @@ the unprivileged user `ci`.
 | `test` | with stable Rust: `cargo build -p crom-sys`, `cargo test --no-fail-fast --workspace`; the memory budgets in release (5.17); the tests of `crom_bench` with their limits (5.10, 13.7); the tests against real ROS 2 nodes, also with a secured `rmw_zenohd` (`-p crom-zenoh -p cromd --test ros_interop -- --ignored`) |
 | `reproducible` | `tools/reproducible.sh crom`: builds twice in two places and compares the binaries; then `crom sbom` writes the SPDX file, kept as an artifact (D-114) |
 | `msrv` | Rust 1.75, `--workspace --locked --offline` from `vendor/`: build and tests of the core, tests of `crom_bench` |
-| `verify` | the model tests (`model`, `ring_model`), the `loom` interleavings in release mode with `--cfg loom`, and `gentest` (the generated code of the installed interfaces) |
+| `verify` | the model tests (`model`, `ring_model`), the `loom` interleavings in release mode with `--cfg loom` (the store, the rings, requests, the black box, and the models of D-165, D-166, D-168 and D-171), and `gentest` (the generated code of the installed interfaces) |
+| `fuzz_smoke` | every `cargo fuzz` target for 20 s from its seeds (`tools/fuzz.sh 20`); what breaks one is kept as an artifact (8.28) |
+| `sanitizers` | `tools/sanitizers.sh address` then `thread`: libcrom_c with the sanitizer of Rust, the C program of `crom-sys`, the gtests of `crom_cpp` and the tests of `crom-sys` (8.28) |
 | `lyrical`, `jazzy` | the `colcon` job in the image of that distribution (13.10) |
 | `cross` | everything compiles for `aarch64` and `armv7` with Ubuntu's cross compilers (what links `libzenohc` is checked, not linked); the tests of `crom-shm`, `crom-core`, `crom-idl` and `crom-formats` run there under `qemu-user` (Aud-28) |
 | `coverage_core` | branch and condition coverage of the safety core with nightly Rust, against its exceptions (22.14) |
@@ -14413,7 +14456,9 @@ down (`tools/unsafe_budget.sh`); one way to do each thing (`tools/one_way.sh`); 
 internals from the command line, which only go down (`tools/public_api.sh`); the count of
 system calls on the data path; the reproducible build; that [formats.md](formats.md)
 matches the header of the C interface, and that the layout of the C interface only adds
-within 1.x; and the pages of Crom Manager. Every week, Miri and `cargo fuzz`.
+within 1.x; the pages of Crom Manager; every fuzz target for a few seconds, and the C interface
+and the C and C++ bindings under AddressSanitizer, UBSan and ThreadSanitizer. Every week, Miri
+and `cargo fuzz` for longer.
 
 ### 26.4 Things not to do
 

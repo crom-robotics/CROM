@@ -937,6 +937,7 @@ fn registry_claim_and_free_edges() {
 
 // Verifies SR-10.
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_registry_whose_reader_ids_ran_out_admits_nobody_and_says_so() {
     let dir = TestDir::new("ids");
     let writer = slot(&dir, 2);

@@ -13,16 +13,18 @@
 // limitations under the License.
 
 //! Every interleaving of a writer that moves (D-165, `crom/src/io.rs`: `RawOut::reshape`,
-//! `Sources::refresh`) while a reader with history looks at the directory. The writer makes
-//! a new slot of its lineage, copies the old slot's history into it with the same sequence
-//! numbers, then closes the old slot, and writes on in the new one; it moves twice, so a slot
-//! can live between two looks of the reader. The reader lists the directory after loading its
-//! epoch; a new slot of a lineage it reads inherits what the old source had taken (the old one
-//! gives nothing more); a slot gone is forgotten once nothing unread is left in it. Whatever
-//! the order: every sequence is delivered once, in order, and none is lost.
+//! `Sources::take_prepared`; the listing is the discoverer's, D-170) while a reader with
+//! history looks at the directory. The writer makes a new slot of its lineage, copies the
+//! old slot's history into it with the same sequence numbers, then closes the old slot,
+//! and writes on in the new one; it moves twice, so a slot can live between two looks of
+//! the reader. The reader lists the directory after loading its epoch (the discoverer's
+//! round, `crom-shm/src/discoverer.rs`); a new slot of a lineage it reads inherits what
+//! the old source had taken (the old one gives nothing more); a slot gone is forgotten
+//! once nothing unread is left in it. Whatever the order: every sequence is delivered
+//! once, in order, and none is lost.
 //!
-//! The words are those of the directory (epoch, the slots present) and of the history rings
-//! (entries, then their count); `io.rs` is not built here, its steps are copied.
+//! The words are those of the directory (epoch, the slots present) and of the history
+//! rings (entries, then their count); `io.rs` is not built here, its steps are copied.
 
 #![cfg(loom)]
 
@@ -125,7 +127,7 @@ impl Reader {
     }
 
     fn look(&mut self, d: &Domain, kind: Kind) {
-        // Loaded before listing: a change during the listing is seen next time.
+        // Loaded before listing (a round of the discoverer): a change during it is seen next time.
         let epoch = d.epoch.load(Acquire);
         if self.seen != Some(epoch) {
             let present = d.present.load(Acquire);

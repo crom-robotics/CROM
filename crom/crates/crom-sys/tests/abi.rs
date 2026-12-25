@@ -240,6 +240,11 @@ fn a_message_is_good_for_what_its_writer_says() {
     assert_eq!(sample(crom_in_latest, input), None, "past its 40 ms");
     set(out, b"again");
     assert_eq!(sample(crom_in_take, input).unwrap().0, b"again");
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
 }
 
 // Verifies SR-42.

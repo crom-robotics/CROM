@@ -453,6 +453,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
     fn a_reader_knows_the_depth_its_history_was_made_with() {
         let d = dir("depth");
         for (depth, said) in [(16, 16), (64, 64), (1, 3)] {

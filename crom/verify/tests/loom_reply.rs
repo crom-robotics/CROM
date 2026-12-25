@@ -14,15 +14,15 @@
 
 //! Every interleaving of the reply topic of one client (D-171, `crom/src/service.rs`).
 //!
-//! - **Opened when the client is seen.** The server opens a client's reply topic as soon as
-//!   it sees the client's request writer; the client is ready when its reply topic has a
-//!   writer, attaches to it and only then asks. The server answers and leaves at once.
+//! - **Opened when the client is seen.** The server opens a client's reply topic as soon
+//!   as it sees the client's request writer; the client is ready when its reply topic has
+//!   a writer, attaches to it and only then asks. The server answers and leaves at once.
 //!   Whatever the order, the client gets its answer: it was attached before the answer
 //!   existed, and an attached reader keeps what a writer that left had written (5.6).
 //! - **Closed when the client goes.** The server follows the directory (its epoch loaded
-//!   before the listing, as `Directory::read`) and closes the reply topic of a client whose
-//!   request writer is gone. Whatever the order, after the client left and the server looked
-//!   again, no reply topic is left open for it.
+//!   before the listing, as a round of the discoverer does, D-170) and closes the reply
+//!   topic of a client whose request writer is gone. Whatever the order, after the client
+//!   left and the server looked again, no reply topic is left open for it.
 //!
 //! The words are those of the directory and of the reply slot's life (open, attached,
 //! closed); `service.rs` is not built here, its steps are copied.
