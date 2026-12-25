@@ -805,6 +805,16 @@ pub unsafe extern "C" fn crom_activity_create(
     })
 }
 
+/// From now on, what this thread looks up in the transforms of a component is what the cycle
+/// of `activity` took when it began: for a step of it made outside the threads of CROM
+/// (crom_turns_next). Null: what the cycles of this thread took (ABI 1.14).
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_view_of(activity: *const crom_activity_t) {
+    // SAFETY: a non-null handle was created by this library.
+    let owner = unsafe { activity.as_ref() }.map(|a| &*a.owner);
+    crom::tf::view_as(owner);
+}
+
 /// Destroys an activity (one that ran, or never did).
 #[no_mangle]
 pub unsafe extern "C" fn crom_activity_destroy(activity: *mut crom_activity_t) {
