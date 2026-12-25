@@ -20,11 +20,9 @@
 --     ...
 --     Crom.Generic_Topics.Take (Scan, Bytes, Available);
 
-with Ada.Finalization;
 with Ada.Streams;
 with Interfaces;
 with Crom.Bytes;
-private with System;
 
 package Crom.Generic_Topics is
 
@@ -35,7 +33,9 @@ package Crom.Generic_Topics is
    --  What is installed, as JSON: {"version":1,"interfaces":[...],"types":[...]}, sorted.
    function Installed_Types return String;
 
-   type Generic_Input is new Ada.Finalization.Limited_Controlled with private;
+   --  An input of CROM as any other (Crom.Any_Input): a port of a schedule, owned with Own,
+   --  woken on with On_New_Data, watched with On_New_Data_Of and Watch.
+   type Generic_Input is new Crom.Any_Input with private;
 
    --  Reads Topic, of type Type_Name ("nav_msgs/msg/Odometry"). It does not need to exist yet.
    procedure Connect
@@ -52,7 +52,8 @@ package Crom.Generic_Topics is
 
    procedure Close (I : in out Generic_Input);
 
-   type Generic_Output is new Ada.Finalization.Limited_Controlled with private;
+   --  An output of CROM as any other (Crom.Any_Port): an activity owns it with Own.
+   type Generic_Output is new Crom.Any_Port with private;
 
    procedure Connect
      (O : in out Generic_Output; C : in out Component'Class; Topic, Type_Name : String;
@@ -69,15 +70,11 @@ package Crom.Generic_Topics is
 
 private
 
-   type Generic_Input is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Generic_Input is new Crom.Any_Input with null record;
 
    overriding procedure Finalize (I : in out Generic_Input);
 
-   type Generic_Output is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Generic_Output is new Crom.Any_Port with null record;
 
    overriding procedure Finalize (O : in out Generic_Output);
 

@@ -238,4 +238,42 @@ package body Crom.Glue is
       return Boolean (Taken);
    end Accept_Goal;
 
+   package News_Codes is new System.Address_To_Access_Conversions (News_Code'Class);
+
+   type News_Access is access procedure (Data : System.Address; Len : Interfaces.C.size_t; User : System.Address)
+     with Convention => C;
+
+   function Action_Client_Ask
+     (Client : System.Address; Goal : System.Address; Len : Interfaces.C.size_t; Timeout_Ns : Interfaces.Integer_64;
+      News   : News_Access; User : System.Address; Status : access Interfaces.Integer_32;
+      Result : access System.Address; Result_Len : access Interfaces.C.size_t; Error : System.Address)
+      return Interfaces.C.int
+     with Import, Convention => C, External_Name => "crom_action_client_ask";
+
+   procedure On_News_C (Data : System.Address; Len : Interfaces.C.size_t; User : System.Address)
+     with Convention => C;
+
+   --  No exception crosses into C: the first is kept, and the news after it are not given.
+   procedure On_News_C (Data : System.Address; Len : Interfaces.C.size_t; User : System.Address) is
+      Code : constant News_Codes.Object_Pointer := News_Codes.To_Pointer (User);
+   begin
+      if not Code.Failed then
+         Code.Heard (Data, Len);
+      end if;
+   exception
+      when Error : others =>
+         Keep (Code.all, Error);
+   end On_News_C;
+
+   function Ask_With_News
+     (Client : System.Address; Goal : System.Address; Len : Interfaces.C.size_t; Timeout_Ns : Interfaces.Integer_64;
+      Code   : in out News_Code'Class; Status : access Interfaces.Integer_32; Result : access System.Address;
+      Result_Len : access Interfaces.C.size_t) return Interfaces.C.int
+   is
+   begin
+      return Action_Client_Ask
+          (Client, Goal, Len, Timeout_Ns, On_News_C'Access, Code'Address, Status, Result, Result_Len,
+           System.Null_Address);
+   end Ask_With_News;
+
 end Crom.Glue;

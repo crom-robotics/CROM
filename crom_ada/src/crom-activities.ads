@@ -48,6 +48,12 @@ package Crom.Activities is
    --  Gives P to the set. P must outlive it.
    procedure Own (Set : in out Port_Set; P : in out Any_Port'Class);
 
+   --  (D-162) I wakes the activity as soon as it has new data, and is not given to it: it
+   --  goes on being read, drained and checked by whoever reads it, from any task. Activities
+   --  only (a component of a sequence wakes on what it does not own through a trigger on
+   --  ports); with a schedule Without_Clock (Crom.On_Trigger), only then. I must outlive it.
+   procedure On_New_Data_Of (Set : in out Port_Set; I : in out Any_Input'Class);
+
    --  The code of a step. An exception ends the run, and leaves Run once everything stopped.
    type Step_Handler is abstract tagged limited null record;
 

@@ -181,6 +181,14 @@ package Crom.Actions is
    --  The same within Crom.Action_Timeout (60 s), as in every language.
    procedure Ask (Cl : in out Client; G : Goal; Status : out Goal_Status; R : out Result);
 
+   --  Ask, handing each news of the goal (its feedback) to News, in this task, while it
+   --  waits, as ask with news in the other languages. What News raises stops the news and
+   --  leaves here once the goal ended.
+   generic
+      with procedure News (F : Feedback);
+   procedure Ask_With_News
+     (Cl : in out Client; G : Goal; Timeout : Duration; Status : out Goal_Status; R : out Result);
+
    procedure Close (Cl : in out Client);
 
 private

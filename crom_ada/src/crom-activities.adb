@@ -226,6 +226,20 @@ package body Crom.Activities is
       Set.Items (Set.Count) := (Kind => P.Kind, Handle => P.Handle);
    end Own;
 
+   procedure On_New_Data_Of (Set : in out Port_Set; I : in out Any_Input'Class) is
+      --  crom_port_kind_t: an input watched, not owned (1.14).
+      Watched : constant Interfaces.Integer_32 := 10;
+   begin
+      if I.Handle = System.Null_Address or else I.Kind = 0 then
+         raise Argument_Error with "this input is not open, or was closed";
+      end if;
+      if Set.Count = Max_Ports then
+         raise Argument_Error with "at most" & Integer'Image (Max_Ports) & " ports";
+      end if;
+      Set.Count := Set.Count + 1;
+      Set.Items (Set.Count) := (Kind => Watched, Handle => I.Handle);
+   end On_New_Data_Of;
+
    ----------------
    -- Activities --
    ----------------

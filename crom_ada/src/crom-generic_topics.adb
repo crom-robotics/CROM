@@ -52,6 +52,7 @@ package body Crom.Generic_Topics is
               (Handle_Of (C), To_C (Topic, "the topic"), To_C (Type_Name, "the type"), C_Opt'Access, Handle'Access)));
       Close (I);
       I.Handle := Handle;
+      I.Kind := 1;
    end Connect;
 
    procedure Take (I : in out Generic_Input; Data : out Crom.Bytes.Buffer; Available : out Boolean) is
@@ -111,6 +112,7 @@ package body Crom.Generic_Topics is
               (Handle_Of (C), To_C (Topic, "the topic"), To_C (Type_Name, "the type"), C_Opt'Access, Handle'Access)));
       Close (O);
       O.Handle := Handle;
+      O.Kind := 2;
    end Connect;
 
    function Set (O : in out Generic_Output; Data : Ada.Streams.Stream_Element_Array) return Interfaces.Unsigned_64 is

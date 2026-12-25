@@ -1333,6 +1333,7 @@ procedure Test_Api is
       Check (Good and then M = Text ("again"), "a new one is good again");
    end A_Message_Is_Good_For_What_Its_Writer_Says;
 
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -5095,7 +5096,118 @@ procedure Test_Api is
       Check (not Fresh, "no value");
    end Losses_Are_Never_Silent;
 
+   --  D-162 "an activity too": woken by the data of inputs it does not own, a generic one
+   --  too; and a generic input is a port of a schedule as any other.
+   procedure An_Activity_Wakes_On_Inputs_It_Does_Not_Own is
+      Dir      : constant String := New_Domain;
+      Listener : Crom.Component;
+      Writer   : aliased Crom.Component;
+      News     : Strings.Input;
+      Raw      : Crom.Generic_Topics.Generic_Input;
+      Sink     : Crom.Generic_Topics.Generic_Output;
+      Sense    : aliased Crom.Activities.Activity;
+      Heard    : aliased Counts_Runs;
+      Ports    : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 1);
+      Started  : Ada.Calendar.Time;
+   begin
+      Create (Listener, Dir, "watcher");
+      Create (Writer, Dir, "writer");
+      Strings.Connect (News, Listener, "/news161");
+      Crom.Generic_Topics.Connect (Raw, Listener, "/raw162", "std_msgs/msg/String");
+      Crom.Generic_Topics.Connect (Sink, Listener, "/raw162_out", "std_msgs/msg/String");
+      Crom.Activities.On_New_Data_Of (Ports, News);
+      Crom.Activities.On_New_Data_Of (Ports, Raw);
+      Crom.Activities.Own (Ports, Sink);
+      Heard.Stop_At := 1;
+      Sense.Create (Listener, "sense", Crom.On_Trigger, Ports, Heard'Access);
+      Started := Ada.Calendar.Clock;
+      declare
+         Later : Late_Writer;
+      begin
+         Later.Start (Writer'Unchecked_Access, 0.2);
+         Crom.Activities.Run (Listener, Reports);
+      end;
+      Check (Heard.Runs = 1 and then Reports (1).Steps = 1, "once, for the data of an input it does not own");
+      Check (Ada.Calendar.Clock - Started >= 0.15, "not before the data came");
+      --  Not its own: read where it is, after the run as before.
+      Check (Strings.Updated (News), "the input is still the program's to read");
+      --  A generic input owned and woken on, as any input.
+      declare
+         Relay   : aliased Crom.Activities.Activity;
+         Relayed : aliased Counts_Runs;
+         Owned   : Crom.Activities.Port_Set;
+         Again   : Crom.Activities.Report_List (1 .. 1);
+         Out_Raw : Strings.Output;
+         Seq     : Interfaces.Unsigned_64;
+      begin
+         Crom.Activities.Own (Owned, Raw);
+         Relayed.Stop_At := 1;
+         Relay.Create (Listener, "relay", Crom.On_New_Data, Owned, Relayed'Access);
+         Strings.Connect (Out_Raw, Writer, "/raw162");
+         Strings.Set (Out_Raw, Text ("raw"), Seq);
+         Crom.Activities.Run (Listener, Again);
+         Check (Relayed.Runs = 1, "a generic input wakes the activity that owns it");
+      end;
+   end An_Activity_Wakes_On_Inputs_It_Does_Not_Own;
+
+   --  Ask with its news, as in the other languages.
+   procedure An_Ask_Is_Told_The_News is
+      Node   : aliased Crom.Component;
+      Client : Fibonaccis.Client;
+      R      : Example_Interfaces.Fibonacci_Result.Message;
+      Status : Fibonaccis.Goal_Status;
+      Told   : Natural := 0;
+      Last   : Integer := -1;
+
+      procedure Heard (F : Example_Interfaces.Fibonacci_Feedback.Message) is
+      begin
+         Told := Told + 1;
+         Last := Integer (F.sequence.Length);
+      end Heard;
+
+      procedure Ask is new Fibonaccis.Ask_With_News (Heard);
+
+      task Serving is
+         entry Go;
+      end Serving;
+      task body Serving is
+         Server : Fibonaccis.Server;
+         F      : Example_Interfaces.Fibonacci_Feedback.Message;
+         Done   : Example_Interfaces.Fibonacci_Result.Message;
+         Begun  : Ada.Calendar.Time;
+      begin
+         accept Go;
+         Begun := Ada.Calendar.Clock;
+         Fibonaccis.Serve (Server, Node, "/fib_news");
+         while not Fibonaccis.Accept_Next (Server) and then Ada.Calendar.Clock - Begun < 10.0 loop
+            delay 0.01;
+         end loop;
+         for K in 1 .. 3 loop
+            F.sequence.Append (Interfaces.Integer_32 (K));
+            Fibonaccis.Send_Feedback (Server, F);
+            delay 0.05;
+         end loop;
+         Done.sequence.Append (Interfaces.Integer_32'(7));
+         Fibonaccis.Finish (Server, Fibonaccis.Succeeded, Done);
+         delay 0.3;
+         Fibonaccis.Close (Server);
+      exception
+         when Error : others =>
+            Check (False, "server task: " & Ada.Exceptions.Exception_Information (Error));
+      end Serving;
+   begin
+      Create (Node, New_Domain, "asker_news");
+      Serving.Go;
+      Fibonaccis.Connect (Client, Node, "/fib_news");
+      Ask (Client, (order => 3), 10.0, Status, R);
+      Check (Fibonaccis."=" (Status, Fibonaccis.Succeeded) and then Integer (R.sequence.Length) = 1, "the result");
+      Check (Told >= 1 and then Last >= 1, "the news were told:" & Natural'Image (Told));
+   end An_Ask_Is_Told_The_News;
+
    procedure T66 is new Test (Losses_Are_Never_Silent);
+   procedure T67 is new Test (An_Activity_Wakes_On_Inputs_It_Does_Not_Own);
+   procedure T68 is new Test (An_Ask_Is_Told_The_News);
 
    procedure T63 is new Test (Every_Kind_Moves_As_Tf2_Moves_It);
    procedure T64 is new Test (Stamped_Velocities_And_A_View_Per_Activity);
@@ -5301,6 +5413,8 @@ begin
    T64 ("stamped values, velocities, and a view of the frames per activity");
    T65 ("a component says how it runs");
    T66 ("a loss is never silent, and the core checks what a cycle with a contract accepts");
+   T67 ("an activity wakes on inputs it does not own; generic inputs are ports");
+   T68 ("an ask is told the news of its goal");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");
