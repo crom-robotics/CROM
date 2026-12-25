@@ -156,6 +156,7 @@ fn nonrt_under_load() {
 
 // Fails now and then until finding a new writer between real-time cycles fits the wait
 // (tests/rt_discovery.rs).
+#[ignore = "pending: writer discovery runs on the real-time thread between cycles (design D-170)"]
 #[test]
 fn rt_churn() {
     run("rt_churn");

@@ -1392,6 +1392,70 @@ wake-up of the forwarder, is addressed by D-134 (19.16).
 
 **Status.** Implemented.
 
+### 5.19 Who joins is prepared off the real-time thread (D-170)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench (D-164,
+`rt_churn`, test `crom-stress/tests/rt_discovery.rs`); the same root as audit findings N07,
+MEM-01, MEM-02 and I17.
+
+**The problem.** When the set of writers or readers changes, the work of finding and mapping
+them is done by whoever notices first, and that can be a real-time thread:
+- **A reader** whose domain epoch changed reads the whole directory between cycles
+  (`Directory::read`, cost proportional to the size of the domain) and maps the new writers.
+  With 2000 topics in another process, a 1 kHz cycle with real time granted misses its
+  deadline by up to 4.4 ms; the cost it learned then blocks the next attempts for up to a
+  second, so a new writer of its input is unseen and its samples are lost.
+- **A writer** maps the hazard segments of new readers inside `loan` (MEM-02, I17): opens,
+  `fstat`, `mmap`, on the publishing path.
+- **The trigger** of data ports takes a mutex shared with name lookups (N07), and following a
+  remap rebuilds vectors on the cycle's thread.
+- **A real-time input** reading a writer without help (an elastic one) retries without bound
+  (MEM-01): lock-free, not wait-free, while 5.4 says real-time topics take a counted number of
+  steps.
+
+**Decision: one discoverer per process; the hot paths only swap.** Each process has one
+discoverer, a `crom::Worker` started with its first port, that waits on the domain epoch
+(a futex, no polling) and does all the work of a change: reading the directory, opening and
+mapping new writers' slots and new readers' hazard segments, closing the ones that left. It
+publishes, per port, an immutable table (the writers to read, or the readers to scan) with a
+generation. Between cycles, a port compares the generation and, if it moved, swaps its table:
+a pointer exchange, no system call, no allocation, no directory. The old table is released by
+the discoverer. A writer's `loan` scans the readers of its current table; a reader that joined
+is in the next table, within one change of the discoverer.
+
+The trigger of data ports reads the topics of its table by index, without a lock; names are
+asked to the discoverer's table, not under the step's lock (N07).
+
+**Real-time inputs read writers with help.** A real-time input whose writer gives no help
+(`fixed: false`) is an error at connection when the input's contract declares rigor
+(`realtime: Required`, D-167) and a warning otherwise; `crom check` reports the pair before
+running (MEM-01).
+
+**Non-real-time cycles** use the same discoverer: one way to find writers, not two. A process
+with no port has no discoverer.
+
+**Cost.** The discoverer sleeps on the epoch and runs once per change of the domain; what a
+cycle pays for a change is one comparison and, when it moved, one swap. 3.3 "Light"
+is kept: nothing polls.
+
+**What it replaces.** `Look::Idle` reading the directory, `idle_cost` and `IDLE_AT_LEAST`
+(the admission of discovery work between cycles), `sync_readers` in `loan`, the trigger's
+mutex for names, the per-port rebuilds of `DataWatch::follow`.
+
+**Tests.** `rt_discovery.rs` without `#[ignore]` (no late cycle with 2000 topics elsewhere and
+a writer replaced every 300 ms, debug and release); the quick `rt_churn` without `#[ignore]`;
+`no_syscalls.rs` extended with readers joining and leaving and writers replaced during the
+cycles (zero system calls in the step and between cycles of a real-time thread); a new writer
+of a real-time input is read within one change of the discoverer; an elastic writer of a
+real-time input is refused when declared, warned otherwise.
+
+**Rejected.** Admitting discovery between cycles by a better cost estimate: the cost is
+proportional to the domain and cannot be bounded on the real-time thread. One discoverer per
+port: N threads for N ports, against "CROM is light".
+
+**Open.** Whether a fixed system (`closed: true`) freezes its tables at activation and refuses
+changes, as the audit suggests for a strict profile; proposed after 1.0.
+
 ## 6. Reading and writing: the get/set model
 
 A component communicates through **ports**. An input port (`In<T>`) reads a topic; an output
@@ -1695,6 +1759,91 @@ input: one more field in every language for a bound that `max_age` already gives
 
 **Status.** Discarded, with this reason; `docs/features.md` says it to users. Expiry of
 outputs (Aud-8) also changes what `get()` returns for readers without a contract: see 5.16.
+
+### 6.12 A value is accepted whole, or not at all (D-166)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+2026-12-24 (I01, MEM-07, I18, I19, I06, I07, TIME-01, I20) and its verification on `e15cd32`.
+
+**The problem.** What an input holds is four things that must belong to the same sample: the
+value, its `SampleInfo` (writer, sequence, stamps), its expiry (`valid_for`, 5.16) and the
+topic it was read from. Today each is updated at a different moment, so they can describe
+different samples:
+- `RawIn::take` consumes a sample and sets the expiry before the value is decoded. A sample
+  that does not decode keeps the old value with the new expiry: a stale command comes back to
+  life (I01). With a second writer that has no `valid_for`, the old value never expires.
+- In a cycle, `Snapshot::state` judges freshness on the pending sample before it is decoded,
+  so a malformed sample makes a cycle with `max_age` run on the old value.
+- The bindings keep their own cache: `last` changes before decoding, `take` and `drain` do not
+  update `get`, and a remap, theirs or one made from outside (`crom remote remap`), does not
+  clear it (I18, I19). `crom_in_topic` keeps the old name.
+- `view()` does not look at the expiry; `drain` delivers events that already expired (I07) and,
+  with the clock going back, two messages of one writer in the wrong order (I06).
+- A stamp from the future has age zero (TIME-01): design rule 10.4 says a component "does not
+  keep a stamp from the future", and the core did.
+- A positive `valid_for` that rounds to zero nanoseconds means "no limit" (I20).
+
+**Decision: one acceptance, in the core, in two phases.**
+1. **Candidate.** Taking a sample (`get`, `take`, `drain`, the cycle's snapshot, `view`) gives
+   a candidate: the bytes, their `SampleInfo`, the expiry computed from that sample, the topic
+   generation. Nothing the port holds changes yet; the sample is consumed (it is never offered
+   again), as today.
+2. **Accept or reject.** A decode that succeeds accepts the candidate: value, info, expiry and
+   topic generation are replaced together. A decode that fails rejects it: the port keeps what
+   it held, with *its* expiry, and counts the refusal, as a sample with a wrong check already
+   does (6.9, "refreshes nothing"). The error goes to the caller as today.
+
+The cycle's freshness (6.6) is judged on accepted values only: the snapshot accepts its inputs
+before the step decides whether to run, so `max_age` and `on_stale` see what the step will
+read.
+
+**The bindings keep no state of their own.** A binding asks the core for the value it accepted.
+Where it must decode (its own types), it uses the same two phases through the C ABI:
+`crom_in_take` gives the candidate, `crom_in_accept` or `crom_in_reject` ends it, and
+`crom_in_fresh`, `crom_in_age`, `crom_in_info` and `crom_in_topic` speak of the accepted value.
+Each input carries a **binding generation**, bumped by the core whenever what the port is bound
+to changes (its own remap, a remap from outside, a reconnection); a binding compares it at
+each read and drops its decoded copy when it changed. `drain` accepts each event the same way,
+and the user's callback runs after acceptance in every language.
+
+**Time.** An age is never negative by accident: a stamp later than *now* by more than the
+declared clock uncertainty (D-27, zero locally) is `InvalidTime`, not fresh, and is counted.
+When the domain clock changes epoch (a reset, a jump back), every input forgets the freshness
+it had: values are kept and flagged stale until a sample of the new epoch arrives.
+`drain` gives the events of one writer in sequence order and merges writers by monotonic write
+time, as `get` already chooses the newest; each history entry carries its own write time, so
+an event that expired is not delivered as data (a history read that wants it asks for it).
+
+**Durations.** One conversion, in the core, for every duration that crosses an API
+(`valid_for`, `max_age`, periods, deadlines): a positive value that rounds to zero, a negative
+one, NaN or infinity is an error, in every binding (I20, and the analysis side in D-167).
+
+**Integrity of the header (MEM-04).** The end-to-end check of 6.9 covers topic, sequence,
+stamp, length and bytes. The fields that decide expiry locally (`write_mono`, `valid_for_ns`)
+and the writer's generation get a local header check written with them, so a corrupted header
+cannot make a value live longer.
+
+**Declarations read from the domain (I09).** The tables of `valid_for` and `integrity:` that a
+process reads from the domain are absent, valid or damaged, never "damaged, so empty": a
+damaged table is an error at the opening of the port that needs it, with its path, and nothing
+is memorised from a failed read.
+
+**What it replaces.** The binding caches (Python, C++, Ada, TypeScript), the `last`/`value`
+split of the TypeScript port, the separate expiry update in `RawIn::take`, the freshness on
+pending samples in `Snapshot::state`.
+
+**Tests.** Each audit probe becomes an assertion, in Rust and through every binding: A valid,
+expired, then B malformed (a stale value never comes back); B from a writer without
+`valid_for`; ten bad samples then a good one (accepted, with its own sequence and age); a
+malformed sample with a correct check; take, drain and remap followed by `get`; a remap from
+outside; a stamp 10 s ahead; a clock reset; `drain` after the clock went back; `valid_for` of
+0.1 ns.
+
+**Rejected.** Fixing each binding's cache: the same defect would come back with the next
+binding. Clearing the value on any decode error: a single malformed sample would erase a valid
+command that has not expired.
+
+**Open.** The exact ABI names, to be fixed at implementation, within ABI 1.14.
 
 ## 7. Interfaces: message types
 
@@ -3484,6 +3633,84 @@ failed before).
   would forget the old source before the new one inherits, and the copied history would be
   delivered twice; tmpfs lists in creation order, so it does not happen there.
 
+### 8.30 What watches never fails in silence (D-168)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+2026-12-24 (I03, RT-06 in its code part, SAFE-03 in its documented part, N08, I04, I05, I39,
+I16, TIME-03, I08, I10 = SAFE-06) and its verification on `e15cd32`.
+
+**The problem.** The parts of CROM that watch or decide for others can fail without anybody
+knowing, or wait without bound:
+- **The stuck watch** (`watch.rs`) sleeps a quarter of the shortest threshold it knew; a step
+  registered meanwhile with a shorter one is looked at only after that sleep, so a short step
+  that ends by itself is never marked (I03). A step that ends while the watch publishes it
+  can stay "stuck" for ever and drive the modes to safe. If its thread cannot be made, `start`
+  only records it, even with `Stuck::Exit` declared (RT-06).
+- **Activities** (`activity.rs`): if a thread cannot be made, the program hangs: the threads
+  already made wait for a start that never comes (N08).
+- **The modes manager** (`cromd/src/modes.rs`): a failed initialisation ends its thread
+  normally and nobody restarts it (I04); a board that cannot be read ends the evaluation of
+  every following rule (I05); with a stale topic and the system already in the target mode,
+  it wakes every millisecond (I39), against 3.3 "Light".
+- **The domain clock reader** (`crom-shm/src/clock.rs`) spins and yields while the source is
+  in the middle of a write: a real-time reader on the source's CPU may never let it finish;
+  an error querying the source's lock is taken for its death, and time jumps to the system
+  clock in the middle of a simulation (I16, TIME-03), against 10.2.
+- **Real-time guards** (`Pinned`, `RealTime`) are `Send`: dropped on another thread they
+  restore that thread and leave the first one pinned (I08).
+- **`Guarded<T>`** recovers a poisoned lock silently: after a panic in the middle of an update
+  the next user sees the half-written state as if it were whole (I10).
+
+**Decision: three rules, applied to each of them.**
+1. **Starting is a handshake.** Whatever watches or decides (the stuck watch, the modes
+   manager, the supervisor, each thread of an activity) answers `Ready` or `Failed(reason)`
+   before the caller goes on, within a bound. The caller turns `Failed` into an error of the
+   start, never a log line. A worker that ends without being asked is a failure, whether or
+   not it panicked, and its owner says so and restarts it where a restart is defined (the
+   modes manager). Threads are made through `crom::Worker` with a result, and a group of
+   threads is released only when all were made (N08).
+2. **Every wait has a deadline and a wake.** The stuck watch waits on a condition with the
+   next due time computed from a monotonic clock and a generation of its register, so a new
+   step with a shorter threshold wakes it (I03); publishing "stuck" is checked against the
+   step's generation after it is written, and undone if the step ended meanwhile. The clock
+   reader waits on the futex the source already wakes, with a bound, instead of yielding;
+   an error reading the source's lock is "unknown", the last coherent reading is kept with its
+   age, and only a source known dead hands the clock over (I16). The modes manager computes
+   its next wake with the same eligibility as its rules, so a rule that cannot change anything
+   does not wake it (I39).
+3. **Unknown is a state, not a default.** A rule of the modes whose input cannot be read is
+   "unknown" for that rule only; the others are still evaluated, and what an unknown
+   supervision input does is the table's choice (`on_unknown`, default: keep the mode and say
+   so) (I05). An age that cannot be measured is not zero.
+
+**Guards stay on their thread.** `Pinned` and `RealTime` are `!Send`, and a cycle gives them
+back on the thread that took them, when its run ends (I08).
+
+**A poisoned `Guarded` is poisoned.** After a panic inside `with`, the next access returns
+`Error::Poisoned` until the owner calls `recover(|state| ...)`, which validates or rebuilds
+the state and says so in the trace (I10). Internal locks of the core follow the same rule
+where a half-done update could be seen.
+
+**What the manual says (SAFE-03).** The safety manual's table of detection times shows, per
+mechanism, the threshold, the interval of observation and the scheduling it depends on, and
+that the watch runs as an ordinary thread: under a real-time task that never yields on every
+CPU it has no bound. Measured values stay labelled as measured.
+
+**What it replaces.** The sleep of `look`, the boolean `looking` of `start`, the spin of
+`state_of`, the early returns of `rule`, `next_stale`'s own filter, the silent `into_inner` of
+`Guarded`.
+
+**Tests.** The audit's probe C (a 20 ms step after a 4 s one is marked), the publish/leave race
+forced with barriers, a thread factory that fails at position k (the run returns an error and
+every thread ends), a modes manager whose `Keeper` fails (said and retried), an unreadable
+board with a stale topic in both rule orders, the modes manager in safe with a sensor
+unplugged (no wakes in 10 s), a clock source stopped in the middle of a write and an
+unreadable lock (bounded wait, no jump), a `compile_fail` sending a guard to another thread, a
+panic inside `Guarded::with` (the next access is `Poisoned`).
+
+**Rejected.** Raising the watch's frequency: more CPU, the same race. Clearing a poisoned
+`Guarded` automatically: hides exactly what the poison says.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -4823,6 +5050,101 @@ real-time cycle (D-93), the black-box history estimate (D-109 stage 2), and `max
 machines against the measured clock uncertainty (D-27).
 
 **Status.** Planned for 1.0.
+
+### 11.11 One execution contract, from the code to the verdict (D-167)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+2026-12-24 (N01, N02, N03, I02, I11 = RT-01, RT-02, I12, I13, I14, I15, I40, RT-03, RT-04,
+RT-05, RT-08 in part, SAFE-01 in part) and its verification on `e15cd32`.
+
+**The problem.** What a program asks of its execution (period or trigger, deadline, budget,
+CPU, real-time policy, locks it holds, outputs it owns) is rebuilt three times, by three sets
+of rules:
+- **The runtime** splits a `Schedule` into a whole and its stages (`whole_of_one`,
+  `for_stage`). A `Component::run` that also wakes on data or requests becomes a one-stage
+  sequence whose stage loses CPU, real-time policy and deadline (N01); its report is the
+  stage's, not the whole's (N03).
+- **The description** prints the cycle registered under the component, which can be that
+  stage, so the activity leaves the analysis; and it prints the internal look of 100 ms as
+  the rate of an activity woken by data (N02). `Try` and `Required` are described alike
+  (RT-03).
+- **`crom check`** parses with its own conversions (`rate: 1e-30` panics, `realtime: tru` is
+  false, I14), matches identities by text (I12, I13), takes lock holders only from real-time
+  tasks (I11: a non-real-time holder blocks for 0), merges a chain's locks keeping the first
+  one found (I02: the order of the stages changes the verdict), groups by CPU only tasks
+  pinned to it (I40), applies the response-time recurrence where it is not valid (`D > T`,
+  RT-05; 11.6 says `D ≤ T` is validated, and it is not), and turns "not known" into a note or
+  a deadline used as if it were a proven bound (RT-03, RT-04).
+
+The result can be a PASS that nothing supports: the worst outcome for a tool meant for
+critical systems.
+
+**Decision: an `ExecutionContract`, built once, used by the three.** When a cycle is made, the
+core builds its contract from the `Schedule` and the ports, validated once with one set of
+conversions:
+- **identity**: machine, process, component, activity, as fields, never parsed back from text;
+- **executor**: policy (`Off`, `Try`, `Required`), CPU set, priority;
+- **arrival**: `Periodic { period }`, `Sporadic { min_gap, sources }` (data or requests,
+  `min_gap` from `at_most`, or unknown), or `Mixed` (both);
+- **deadline** (`D ≤ T` for a periodic real-time contract, validated) and **budget**;
+- **locks**: each `Guarded` it may hold, with its longest hold and holds per step, or unknown;
+- **owns**: its ports as `{direction, name}`; the chains it is part of.
+
+The runtime derives the whole and its stages *from* the contract, so a lone stage runs with
+its owner's identity and policy, and one report carries the whole's measures and the step's,
+named apart (N03). `--crom-describe` serialises the contract as it is; `crom check`
+deserialises it into the same type (one crate, `crom`, owns the type and its validation).
+The same conversions serve the C ABI and the bindings, so a duration means the same in YAML,
+in Rust and in Python (I14, I15, and D-166).
+
+**The analysis gives a verdict per property**: `PASS`, `FAIL`, `UNKNOWN` (with what is
+missing) or `NA`. Its model, written in 11.6 and nothing beyond it:
+- tasks are the contracts with a policy other than `Off`; a sporadic arrival without a known
+  `min_gap` is `UNKNOWN`, a mixed one adds the demand of both sources;
+- the holders of a lock are **all** the contracts that declare it, real-time or not, and a
+  `Guarded` without declared users has an unknown holder: `UNKNOWN`;
+- merging a chain's stages is a union: the longest hold per lock, and unknown dominates; the
+  result does not depend on the order of anything;
+- a task not pinned to a CPU interferes with every CPU it may run on;
+- a lock shared by tasks on different CPUs, or a contract with `D > T`, is outside the model:
+  `UNKNOWN`, not a number;
+- a chain's bound is built from proven responses only; a stage whose response is not proven,
+  or a crossing without `network:`, makes the chain `UNKNOWN`, and the output says which
+  parts are hypotheses (a declared deadline is labelled as such, never printed as a bound).
+
+**Rigor decides what `UNKNOWN` does (11.9).** A system without declared rigor sees advice. A
+contract that declares rigor (`realtime: Required`, a deadline with `on_miss`, `chains:`,
+`closed: true`) turns `FAIL` and `UNKNOWN` of its properties into errors: `crom deploy` stops,
+and a closed system does not start. No global "strict" flag: the declaration is the switch, as
+11.9 requires.
+
+**The seal covers the contract (SAFE-01, in part).** A closed system's fingerprint includes the
+contracts, not only names and types: a binary whose period, policy, deadline, `max_age` or
+reactions changed does not match what was checked.
+
+**Properties tested on the analyser.** Permuting declarations never changes a verdict; raising
+a cost or a hold never improves one; adding an unknown holder never makes one better; the
+response-time result is checked against a discrete-time simulator on small task sets
+(including the case of Lehoczky with `D > T`, which must be `UNKNOWN`).
+
+**Also.** The stuck watch of a step starts when the cycle starts, before its inputs are taken,
+so a wait while taking them is watched (RT-08, the code part). Budgets stay watched, not
+enforced (D-103).
+
+**What it replaces.** The split attributes of `whole_of_one`/`for_stage`, the `Cycle` fields
+that mirror the `Schedule`, the reader of descriptions in `crom-cli/src/check` with its own
+conversions, `realtime_asked()` as a boolean, and the binary verdicts of `timing.rs`.
+
+**Tests.** The twelve variants of the verification (`Component::run` and activity, each
+periodic, on data, mixed, limited, on requests, both) from description to tasks, with the
+exact set of identities, policies and arrivals; a deliberately unfeasible one must `FAIL`;
+every probe of the audit (I02 permutations, I11 non-real-time holder, I13 owner of `/cmd`,
+I14 vectors, I40 free task) as a test of `crom check`; `Try` and `Required` told apart.
+
+**Rejected.** Patching `for_stage` to copy the attributes: the description, the analysis and
+the runtime would still disagree elsewhere. Extending the analyser to every variant of
+priority inheritance across CPUs: outside what can be proven simply; such systems get
+`UNKNOWN`.
 
 ## 12. Names, namespaces and rewiring
 
@@ -11281,6 +11603,77 @@ refusals; gathering and checking; a package rebuilt with the same name; installi
 package not installed), `deploy_machine` and the end-to-end test of the simulated robot with
 the real `pixi`. Pending: the measurement on a Pi.
 
+### 20.13 A deploy is a transaction, and the operator is told the truth (D-169)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+2026-12-24 (DEP-01, DEP-02, DEP-03, I21, I22, I23, I24, I25, I26, I29, N06, I30) and its
+verification on `e15cd32`.
+
+**The problem.**
+- **Switching is not a transaction.** Between stopping the running release and starting the
+  new one, `crom deploy` removes units, copies others, moves `current`, reloads and starts. An
+  ssh or `systemctl` error, or a timeout, inside the switch or the wait leaves with `?` before
+  the rollback: the robot is left stopped, with a half-copied set of units (DEP-03, I23). The
+  automatic rollback says the previous release "runs again" without checking it (I21); a stop
+  that failed is reported as done (I22); "steady for 5 s" is five readings, four seconds
+  apart at best (I24).
+- **The signature does not cover what runs.** The manifest lists what was written locally
+  (scripts, units, seal, tables); `install/` and `src/`, built on the robot or sent, are not
+  in it, and the check only verifies what is listed: a changed `.so` passes (DEP-01), against
+  17.11 and the threat model. The units `source` the release's environment before verifying
+  it (DEP-02).
+- **Crom Manager can say more than it knows.** A deploy timeout that the child ignores is not
+  enforced (I25); a `done` event followed by an error exit counts as success (I26); a failed
+  first watch of `usage` is not retried (I29); a view with no fresh evidence still shows
+  healthy, and a reconnection shows old data as current (N06, I30).
+
+**Decision: the switch is a state machine kept on the robot.** The release directory holds a
+small journal written before each step (`prepared`, `stopped`, `switched`, `started`,
+`verified`, `committed`, or `reverting`, `reverted`, `stopped-unverified`), with the release
+it comes from and the one it goes to. Every step is idempotent and the whole switch is one
+script on the robot, so a cut connection does not leave it half done: the next `crom deploy`,
+`status` or boot reconciles from the journal. Any failure after the old release stopped goes
+to **one** restore operation: switch back, then the same `wait_up` as a deploy; its outcome is
+`restored`, `failed` or `unknown`, and that is what is said. Stopping is confirmed by reading
+the units back (`stopped`, `failed`, `unknown`), never assumed. Steadiness is measured on a
+monotonic clock from the first good reading, reset by any restart.
+
+**What is signed is what runs.** The manifest is made of the release tree as it is on the
+robot after building (`install/`, `src/`, scripts, units, tables): every file with its hash,
+links as links, modes. A build on the robot produces it there and the deploy signs its digest;
+a build here signs it here. Verification rejects a listed file that changed and a file that is
+not listed (an explicit allowlist covers logs and caches), and it runs **before** anything of
+the release is sourced or executed: the units call a verifier that lives outside the release,
+installed with `cromd` itself, which then hands over to the release. The environment stays
+outside the signature, as 21.9 already says, and its digest is recorded.
+
+**Crom Manager tells what it knows.**
+- A deploy runs with an absolute deadline: SIGTERM to the process group, a grace, then SIGKILL;
+  the result is the robot's state read back, or `unknown` until it is read.
+- Success needs a `done` event, exit code 0 and no timeout together; a contradiction is shown
+  as such, with the release found on the robot.
+- Every watch (graph, top, usage) uses the same retry, with a generation that a newer demand
+  cancels.
+- Each view shows the age of its evidence: no data, or data older than its window, is
+  `unknown`, never healthy; after a reconnection old data stays visible, labelled old, and
+  actions that need the current identity wait until it is confirmed.
+
+**What it replaces.** The `?` exits of `flow.rs` around the switch, the separate rollback
+paths, `stop_script`'s `; true`, the count of five readings, the local manifest, the verifier
+inside the release, and the per-watch retry logic of the Manager server.
+
+**Tests.** On the fake robot (20.10), a fault injected after each step of the switch (ssh cut,
+`systemctl` failing, a reboot simulated), twice in a row: the result is always the old release
+verified, the new one verified, or an explicit "intervention needed"; a previous release that
+comes up and dies a second later is not called restored; a stop with ssh down is `unknown`. A
+byte changed in a binary, a library, a script of the environment, a link and a unit, and an
+extra file, are each rejected before any code of the release runs. The audit's Manager probes
+(F) become tests.
+
+**Rejected.** A distributed transaction across machines: 1.0 deploys one machine at a time and
+says so (DEP-05). Signing the environment's packages: they come from the lock file and their
+digest is recorded; signing them is after 1.0.
+
 ## 21. Security
 
 Security in CROM covers who can read and write the data of a machine, what crosses the
@@ -13494,3 +13887,8 @@ When you add a decision, add its row.
 | D-163 | 8.27 What the bindings did by themselves, in the core | 8.25, 15.5 |
 | D-164 | 8.28 A bench that takes CROM to its limits | 8.27, 16 |
 | D-165 | 8.29 A writer that moves keeps what it kept | 8.28 |
+| D-166 | 6.12 A value is accepted whole, or not at all (proposed) | 5.16, 6.6, 6.9, 10.4 |
+| D-167 | 11.11 One execution contract, from the code to the verdict (proposed) | 8.25, 11.3, 11.4, 11.6, 11.9 |
+| D-168 | 8.30 What watches never fails in silence (proposed) | 8.9, 10.2, 22.3 |
+| D-169 | 20.13 A deploy is a transaction, and the operator is told the truth (proposed) | 17.11, 20.3, 20.4 |
+| D-170 | 5.19 Who joins is prepared off the real-time thread (proposed) | 5.4, 5.10, 8.26, D-47 |
