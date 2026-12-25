@@ -317,6 +317,32 @@ holds only its own activity, whose next step waits for it, while the other activ
 So two async steps may be in progress at once, though their code never runs at the same
 instant. What a step throws ends the run, and `run` rejects with it once everything stopped.
 
+**A component that runs in one way** says so in its constructor, after its ports, with
+`schedule` (D-174): the options of an activity and `lifecycleServices`, and its step, by
+default its method `step(cycle)`. It is exactly `activity('<its name>', options, step)`;
+`await this.run()` runs it alone, and `run(a, b, c)` runs several, each with its schedule:
+
+```ts
+class Listener extends Component {
+  readonly chatter;
+  constructor() {
+    super('listener');
+    this.chatter = this.connectIn('/chatter', 'std_msgs/msg/String');
+    this.schedule({ onNewData: [this.chatter] });   // or { hz: 2 }, { onRequest: [this.sum] }
+  }
+  step(): void {
+    const m = this.chatter.get();
+    if (m) this.info(`I heard: ${m['data']}`);
+  }
+}
+
+await run(new Talker(), new Listener());
+```
+
+A second `schedule` is refused at once, and a run refuses a component with its schedule and
+activities, saying to make the step one more activity. `run()` with nothing declared rejects
+and says so.
+
 ### Named runs and groups
 
 A component may also run several ways at once with `run`: `run({ hz, name: 'plan' }, step)`

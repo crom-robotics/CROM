@@ -3296,7 +3296,7 @@ def _offers_lifecycle(domain, node):
 def test_a_class_runs_its_step_at_the_rate_asked_for(domain):
     counter = _Counter(domain, 'counter', stop_at=20)
     start = time.monotonic()
-    report = counter.run(period=0.01, handle_signals=False)
+    report = counter.run(period=0.01)
     took = time.monotonic() - start
     assert (report.steps, counter.steps, report.stop) == (20, 20, crom.Stop.STEP)
     # 20 cycles at 100 Hz: the first at once, the last 190 ms later.
@@ -3304,7 +3304,7 @@ def test_a_class_runs_its_step_at_the_rate_asked_for(domain):
     # With inputs and max_cycles; and the step given by hand is still there.
     again = _Counter(domain, 'again')
     text = again.connect_in('std_msgs/msg/String', '/inheritance_text')
-    assert again.run(period=0.001, inputs=[text], max_cycles=3, handle_signals=False).steps == 3
+    assert again.run(period=0.001, inputs=[text], max_cycles=3).steps == 3
     by_hand = []
     again.run(lambda cycle: by_hand.append(cycle.number), period=0.001, max_cycles=2, handle_signals=False)
     assert (again.steps, by_hand) == (3, [1, 2])
@@ -3312,13 +3312,13 @@ def test_a_class_runs_its_step_at_the_rate_asked_for(domain):
 
 def test_a_class_makes_its_transitions_and_offers_the_services_only_when_declared(domain):
     quiet = _Governed(domain, 'quiet', stop_at=3)
-    quiet.run(period=0.001, handle_signals=False)
+    quiet.run(period=0.001)
     assert quiet.told == ['configure', 'activate']
     assert not _offers_lifecycle(domain, '/quiet')
     asked = _Governed(domain, 'asked', stop_at=3)
     seen = []
     looking = threading.Thread(
-        target=lambda: asked.run(period=0.005, handle_signals=False, lifecycle_services=True))
+        target=lambda: asked.run(period=0.005, lifecycle_services=True))
     looking.start()
     deadline = time.monotonic() + 5
     while not seen and time.monotonic() < deadline:
@@ -3329,7 +3329,7 @@ def test_a_class_makes_its_transitions_and_offers_the_services_only_when_declare
     assert seen
     waiting = _Governed(domain, 'waiting')
     waiting.start_in('inactive')
-    waits = threading.Thread(target=lambda: waiting.run(period=0.001, max_cycles=1, handle_signals=False))
+    waits = threading.Thread(target=lambda: waiting.run(period=0.001, max_cycles=1))
     waits.start()
     deadline = time.monotonic() + 5
     while not _offers_lifecycle(domain, '/waiting') and time.monotonic() < deadline:
@@ -3350,7 +3350,7 @@ def test_a_class_makes_its_transitions_and_offers_the_services_only_when_declare
 def test_a_component_without_its_step_says_so(domain):
     plain = domain.component('plain')
     with pytest.raises(crom.Error) as caught:
-        plain.run(hz=100, max_cycles=1, handle_signals=False)
+        plain.run(hz=100, max_cycles=1)
     assert caught.value.status == crom.Status.ARGUMENT
     assert "component 'plain' has no step" in str(caught.value)
     chain = crom.Chain('rt', period=0.001)
@@ -3837,7 +3837,7 @@ def test_a_class_offers_the_lifecycle_services_by_where_it_starts(domain):
     unconfigured = _Governed(domain, 'unconfigured163')
     unconfigured.start_in('unconfigured')
     running = threading.Thread(
-        target=lambda: unconfigured.run(period=0.001, max_cycles=1, handle_signals=False))
+        target=lambda: unconfigured.run(period=0.001, max_cycles=1))
     running.start()
     deadline = time.monotonic() + 5
     while not _offers_lifecycle(domain, '/unconfigured163') and time.monotonic() < deadline:
@@ -3850,7 +3850,7 @@ def test_a_class_offers_the_lifecycle_services_by_where_it_starts(domain):
         crom.clear_shutdown()
     # Said by hand, it is what is said.
     told = _Governed(domain, 'told163', stop_at=2)
-    told.run(period=0.001, handle_signals=False, lifecycle_services=False)
+    told.run(period=0.001, lifecycle_services=False)
     assert told.told == ['configure', 'activate']
 
 
@@ -3895,7 +3895,7 @@ class Blinker(crom.Component):
 def test_a_class_makes_its_transitions_by_hand_before_its_run_with_its_own_code(domain):
     node = Blinker(domain.dir)
     assert node.transition('configure') and node.transition('activate')
-    report = node.run(hz=1000, max_cycles=3, handle_signals=False)
+    report = node.run(hz=1000, max_cycles=3)
     assert (report.steps, node.steps, node.said) == (3, 3, ['configure', 'activate'])
     # Its code refuses to activate again; code given by hand is used instead of its own.
     assert node.transition('deactivate')
@@ -3907,3 +3907,134 @@ def test_a_class_makes_its_transitions_by_hand_before_its_run_with_its_own_code(
     # The words of the states and transitions are the core's.
     assert crom._STATES == {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
     assert crom._TRANSITIONS[60] == 'error'
+
+
+# ---- A component says how it runs (D-174) ----
+
+class _Talker(crom.Component):
+
+    def __init__(self, domain, until):
+        super().__init__('talker', domain_id=8, shm_dir=domain.dir)
+        self.out = self.connect_out(String, '/declared_chatter')
+        self._until = until
+        self.schedule(period=0.02)
+
+    def step(self, cycle):
+        self.out.set(String(data=str(cycle.number)))
+        if cycle.number >= self._until:
+            cycle.stop()
+
+
+class _Listener(crom.Component):
+
+    def __init__(self, domain):
+        super().__init__('listener', domain_id=8, shm_dir=domain.dir)
+        self.chatter = self.connect_in(String, '/declared_chatter')
+        self.heard = []
+        self.schedule(on_new_data=self.chatter)
+
+    def step(self, cycle):
+        self.heard.extend(m.data for m, _ in self.chatter.drain())
+
+
+class _Adder(crom.Component):
+
+    def __init__(self, domain, answers):
+        super().__init__('adder', domain_id=8, shm_dir=domain.dir)
+        self.sum = self.serve(AddTwoInts, '/declared_add')
+        self.schedule(on_request=self.sum, max_cycles=answers)
+
+    def step(self, cycle):
+        self.sum.serve(add)
+
+
+class _Both(_Counter):
+
+    def __init__(self, domain):
+        super().__init__(domain, 'both')
+        self.schedule(period=0.001)
+        self.activity('report', lambda cycle: None, period=0.001)
+
+
+def test_a_class_declares_its_schedule_and_run_runs_it_here(domain):
+    counter = _Counter(domain, 'counter', stop_at=5)
+    own = counter.schedule(period=0.002)
+    assert own.name == 'counter'
+    report = counter.run()
+    assert (report.steps, report.stop, counter.steps) == (5, crom.Stop.STEP, 5)
+    # Used up by the run: run() again has nothing declared, and says how to say it.
+    with pytest.raises(crom.Error) as caught:
+        counter.run()
+    assert 'declares no schedule' in str(caught.value)
+    # Declared twice: said at once; and signals are of a run with its step.
+    twice = _Counter(domain, 'twice', stop_at=1)
+    twice.schedule(period=0.002)
+    assert status_of(twice.schedule, period=0.003) == crom.Status.ARGUMENT
+    assert status_of(lambda: twice.run(handle_signals=False)) == crom.Status.ARGUMENT
+    # A step given to run() runs by its clock: waking is of a schedule.
+    plain = domain.component('plain')
+    text = plain.connect_in(String, '/declared_plain')
+    assert status_of(lambda: plain.run(lambda c: None, on_new_data=[text])) == crom.Status.ARGUMENT
+
+
+def test_components_with_their_own_schedules_run_together_on_data_and_by_rate(domain):
+    talker, listener = _Talker(domain, 10), _Listener(domain)
+    reports = crom.run(talker, listener)
+    assert [r.stop for r in reports.activities] == [crom.Stop.STEP, crom.Stop.TOGETHER]
+    assert reports.activities[0].steps == 10
+    assert len(listener.heard) >= 8
+    assert listener.heard == [str(i + 1) for i in range(len(listener.heard))]
+
+
+def test_several_classes_with_different_rates_run_each_at_its_own(domain):
+    fast, middle, slow = _Counter(domain, 'fast', stop_at=50), _Counter(domain, 'middle'), _Counter(domain, 'slow')
+    fast.schedule(period=0.01)
+    middle.schedule(period=0.025)
+    slow.schedule(period=0.1)
+    steps = [r.steps for r in crom.run(fast, middle, slow).activities]
+    # Half a second: 50 at 100 Hz, about 20 at 40 Hz and 5 at 10 Hz.
+    assert steps[0] == 50
+    assert 14 <= steps[1] <= 26, steps
+    assert 3 <= steps[2] <= 7, steps
+
+
+def test_a_server_declares_its_schedule_on_its_requests(domain):
+    adder = _Adder(domain, 3)
+    client = domain.component('asking').client(AddTwoInts, '/declared_add')
+    answered = []
+
+    def ask():
+        for n in range(3):
+            time.sleep(0.03)
+            answered.append(client.ask(AddTwoInts.Request(a=n, b=1), timeout=5).sum)
+
+    asker = threading.Thread(target=ask)
+    asker.start()
+    report = adder.run()
+    asker.join(10)
+    assert (report.steps, report.stop) == (3, crom.Stop.MAX_CYCLES)
+    assert answered == [1, 2, 3]
+
+
+def test_a_trigger_wakes_a_declared_schedule_of_another_component(domain):
+    planner, follower = _Counter(domain, 'planner', stop_at=20), _Counter(domain, 'follower')
+    ready = planner.trigger('ready')
+    planner_step = planner.step
+
+    def plan(cycle):
+        if cycle.number % 2 == 0 and cycle.number <= 8:
+            ready.raise_()
+        planner_step(cycle)
+
+    planner.step = plan
+    planner.schedule(period=0.005, raises=ready)
+    follower.schedule(on=ready)
+    crom.run(planner, follower)
+    assert follower.steps == 4
+
+
+def test_a_schedule_and_activities_on_one_component_are_refused_by_the_run(domain):
+    with pytest.raises(crom.Error) as caught:
+        crom.run(_Both(domain))
+    assert caught.value.status == crom.Status.ARGUMENT
+    assert 'make its step one more activity' in str(caught.value)

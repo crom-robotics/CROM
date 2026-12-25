@@ -81,6 +81,22 @@ package Crom.Activities is
       Raises  : Trigger_List := No_Triggers;
       On      : Trigger_List := No_Triggers);
 
+   --  How Node runs when it runs in one way (D-174): exactly Create with the name of Node, an
+   --  activity as `crom ps`, `crom check` and the trace see it, with every option of S
+   --  (rates, On_New_Data, On_Request, triggers, deadlines, real time). Run (Node, Report) runs
+   --  it in this task; Run with several components runs each with its schedule in a task of
+   --  its own. A component that also has activities is refused by the run: its step is then
+   --  one more activity. S.Lifecycle_Services says whether Node offers the services of a ROS 2
+   --  managed node. A has to outlive the run.
+   procedure Set_Schedule
+     (A       : in out Activity;
+      Node    : in out Component'Class;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class;
+      Raises  : Trigger_List := No_Triggers;
+      On      : Trigger_List := No_Triggers);
+
    --  A trigger of Node called Name (D-161), for its activities: one that names it in Raises
    --  raises it in its step, and those that name it in On wake at once, whatever task they
    --  are in.
@@ -203,6 +219,9 @@ package Crom.Activities is
    --  ran is used up. With no activity and no chain, Node lives until the run is stopped.
    procedure Run (Node : in out Component'Class; Reports : out Report_List);
    procedure Run (Node : in out Component'Class; Chains : Sequence_List; Reports : out Report_List);
+
+   --  Runs the schedule Node declared (Set_Schedule, D-174), as Run (Node, Reports): its report.
+   procedure Run (Node : in out Component'Class; Report : out Run_Report);
 
    --  The same with several components (D-161), in this task. A list written in place is
    --  qualified, as Run (Component_List'(Camera'Access, Driver'Access), No_Sequences, Reports).

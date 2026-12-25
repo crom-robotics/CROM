@@ -244,7 +244,8 @@ package body Crom.Activities is
       end return;
    end Handles_Of;
 
-   --  An activity of the component of Handle_C (Null_Address: of the process, D-124).
+   --  An activity of the component of Handle_C (Null_Address: of the process, D-124), or its
+   --  declared schedule (Declared, D-174: Name is not used).
    procedure Create_Of
      (A        : in out Activity;
       Handle_C : System.Address;
@@ -253,7 +254,8 @@ package body Crom.Activities is
       Ports    : Port_Set;
       Handler  : not null access Step_Handler'Class;
       Raises   : Trigger_List := No_Triggers;
-      On       : Trigger_List := No_Triggers)
+      On       : Trigger_List := No_Triggers;
+      Declared : Boolean := False)
    is
       Settings : aliased constant Crom.C.Schedule := To_C (S);
       Stage    : aliased Crom.C.Stage;
@@ -275,11 +277,15 @@ package body Crom.Activities is
          Stage.On := Waking'Address;
          Stage.On_Count := Interfaces.C.size_t (Waking'Length);
       end if;
-      Check
-        (Integer
-           (Crom.C.Activity_Create
-              (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
-               Handle'Access)));
+      if Declared then
+         Check (Integer (Crom.C.Component_Schedule (Handle_C, Settings'Access, Stage'Access, Handle'Access)));
+      else
+         Check
+           (Integer
+              (Crom.C.Activity_Create
+                 (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
+                  Handle'Access)));
+      end if;
       A.Handle := Handle;
    end Create_Of;
 
@@ -295,6 +301,18 @@ package body Crom.Activities is
    begin
       Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler, Raises, On);
    end Create;
+
+   procedure Set_Schedule
+     (A       : in out Activity;
+      Node    : in out Component'Class;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class;
+      Raises  : Trigger_List := No_Triggers;
+      On      : Trigger_List := No_Triggers) is
+   begin
+      Create_Of (A, Handle_Of (Node), "", S, Ports, Handler, Raises, On, Declared => True);
+   end Set_Schedule;
 
    procedure Create (T : in out Trigger; Node : in out Component'Class; Name : String) is
       Handle : aliased System.Address := System.Null_Address;
@@ -636,6 +654,13 @@ package body Crom.Activities is
    procedure Run (Node : in out Component'Class; Reports : out Report_List) is
    begin
       Run_Of ((1 => Node'Unchecked_Access), No_Activities, No_Sequences, Reports);
+   end Run;
+
+   procedure Run (Node : in out Component'Class; Report : out Run_Report) is
+      Reports : Report_List (1 .. 1);
+   begin
+      Run (Node, Reports);
+      Report := Reports (1);
    end Run;
 
    procedure Run (Node : in out Component'Class; Chains : Sequence_List; Reports : out Report_List) is

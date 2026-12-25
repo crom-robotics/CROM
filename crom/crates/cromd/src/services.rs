@@ -109,6 +109,12 @@ impl SlotReader {
         Some(SlotReader { reader, history, taken, missed: 0 })
     }
 
+    /// Hands out only what comes after message `seq`: where another reader of its writer stopped.
+    pub(crate) fn after(mut self, seq: u64) -> Self {
+        self.taken = seq;
+        self
+    }
+
     pub(crate) fn reader(&self) -> &Reader {
         &self.reader
     }

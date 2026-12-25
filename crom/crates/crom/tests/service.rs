@@ -191,7 +191,8 @@ fn a_request_is_answered_and_the_answer_reaches_who_asked() {
     server.reply(second_ticket, &add(&second_request)).unwrap();
     server.reply(first_ticket, &add(&first_request)).unwrap();
     assert_eq!(client.take().unwrap(), Some((14, AddResponse { sum: 4 })));
-    // An answer older than one already handed out is not handed out: the client moved on.
+    // The older one still waited: handed out too, once.
+    assert_eq!(client.take().unwrap(), Some((13, AddResponse { sum: 2 })));
     assert_eq!(client.take().unwrap(), None);
 
     // Everything goes away with them.
@@ -1096,4 +1097,23 @@ fn memory_per_client_is_one_small_reply_topic() {
     );
     // A reply topic of its own (4 KiB to start, 16 answers) and its request topic.
     assert!(per_client < 160 << 10, "{per_client} B per client");
+}
+
+// D-174: a server that runs in one way declares its schedule on its requests.
+#[test]
+fn a_component_that_declares_its_schedule_on_requests_answers_when_it_is_asked() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let mut own = side.schedule(Schedule::on_requests().handle_signals(false).max_cycles(3)).unwrap();
+    own.step(server, |_, server| {
+        assert_eq!(server.serve(add)?, 1, "each run has one request to answer");
+        Ok(())
+    })
+    .unwrap();
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
+    let reports = crom::run(&[&side], vec![own], vec![]).map(|r| r.activities).unwrap();
+    let took = asking.join().unwrap();
+    assert_eq!(reports[0].steps, 3, "{reports:?}");
+    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }

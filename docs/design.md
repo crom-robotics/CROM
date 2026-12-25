@@ -783,7 +783,12 @@ They live in a ring next to the slot (`<slot>.hist`, `crom_shm::HistoryWriter` a
 - each reader copies a record and validates afterwards (`position >= tail`); it learns what it
   lost from the jump in sequence numbers;
 - the ring is reserved whole (`fallocate`), so a full `/dev/shm` gives an error at creation
-  instead of `SIGBUS` later.
+  instead of `SIGBUS` later. Every segment of the store is reserved so
+  (`crom_shm::map::reserve`), all or nothing: its memory first, its length after, and a
+  refusal leaves the file with the length it had, never a length without memory behind it,
+  which is a `SIGBUS` for whoever maps it (the clock page of a domain first used, for one).
+  A writer that cannot be made leaves nothing: its registry, its data and its history go by
+  one way out; a component whose clock page cannot be made is refused with the error.
 
 `drain()` delivers all the messages of the writers that keep history (and the last one of
 those that do not), ordered by time stamp. `get()` is still the last value.
@@ -3157,7 +3162,9 @@ Leaving the API: `Sequence`, `Loop`, `run_as` (Python `run(cycle=)`), the lists 
 `crom::run(component, {activities}, {loops})`, and `start`/`on_transition` as arguments of a
 run.
 Staying:
-- `node.run(schedule)` with the virtual `step()` (D-157), a component with one activity;
+- `step()` + `schedule(s)` (D-157, D-174): a component with one way of executing declares it, and
+  that is exactly an activity with its name; `node.run()` runs it, `node.run(schedule)` is the
+  short form, `crom::run(a, b, c)` runs several, each with its own;
 - the program's own loop with `crom::ok()`, `In::wait()`, `Rate` and `Throttle`;
 - the cycle driven by the program (`crom_cycle_begin`/`end` in C, `Cycle::begin`/`end` in
   Rust), the layer the bindings and the TypeScript bridge are built on.
@@ -3220,8 +3227,10 @@ crom::run(sensors, localizer, controller, rt);
 crom::run(camera, detector, tracker);
 robot.activity("drive", crom::hz(20.0).inputs(scan), [&](crom::Cycle &) {...});
 
-// 12. The simplest, like a ROS 2 timer (D-157): override step() and
-node.run(crom::hz(10.0));
+// 12. The simplest, like a ROS 2 timer (D-157): override step(), say how it runs in the
+//     constructor and run it (D-174); run(schedule) is the short form.
+schedule(crom::hz(10.0));                 // or crom::on_new_data(chatter_), crom::on_request(sum_)
+node.run();                               // crom::run(a, b, c): each with its schedule
 
 // 13. A ROS 2 program with CROM's scheduling, without a CROM component (D-124).
 crom::Activity control("control", crom::every(2ms).deadline(1ms), [&](crom::Cycle &) {...});
@@ -3334,7 +3343,7 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 | 30 | `Cycle`: `number`, `now`, `span`, `late`, `skipped`, `deadline_misses`, `mode_changed`, `transition_done` | unchanged | all |
 | 31 | `component.tf(cycle)`, transforms taken in when a cycle begins | per activity | 16 |
 | 32 | a server answered in a periodic step or in the program's own loop (`wait()` + `serve()`) | the same, and `crom::on_request(server)` (new) | 7 |
-| 33 | virtual `step()` + `node.run(schedule)`, `add(node)` (D-157) | unchanged | 12, 9 |
+| 33 | virtual `step()` + `node.run(schedule)`, `add(node)` (D-157) | `schedule(s)` in the constructor + `node.run()`, `run(schedule)` its short form (D-174); `add(node)` unchanged | 12, 9 |
 | 34 | the calling thread runs the step (`component.run`, `sequence.run`, `loop.run`) | one activity, or `in_calling_thread()` | 18 |
 | 35 | `while (crom::ok())` with `wait()`, `drain()`, `Rate`, `Throttle` | unchanged | 17 |
 | 36 | the cycle driven by the program: `crom_cycle_begin`/`end`, Rust `Cycle::begin`/`end` | unchanged (the layer of the bindings and the bridge) | 17 |
@@ -3625,19 +3634,21 @@ under load, network and concurrency and memory implemented (`crates/crom-stress`
 lists each scenario, its invariants and its levels, and the tools of concurrency and memory; the
 bridge to DDS, `crom_dds_bridge`, a colcon-built program, is not started by the bench). Bindings
 and tools are next. What the bench found is
-fixed (D-165; the seat of a reader that dies after its slot closed, 8.2) or kept as an ignored
-regression test until fixed: `Modes` keeps every request it sent; a writer killed but not yet
-collected is taken for corrupt sealed memory; writer discovery reads the whole directory from a
-real-time thread between cycles (late cycles, a new writer unseen for up to 1 s); a client
-keeps only the highest request number answered, so answers given in another order than asked
-are lost in silence, as the results of actions that end in another order, and the gateway
-never sends the first message of a slot (a writer that comes while a subscriber outside
-listens, an elastic output that grows) (`two_machines`); a component of a domain first used
-while `/dev/shm` is full dies of SIGBUS (a file given its length before its memory, kept when
-the memory is refused), and each output refused for want of memory leaves its registry file
-(`shm_full`; the four in `crom-stress/tests/found.rs`).
-The quick `soak` waits for the second fix; the quick `rt_churn` fails at times until the
-third; the quick `two_machines` and `shm_full` wait for the last ones. fmrico: "CROM tiene que ser robusto
+fixed or kept as an ignored regression test until fixed. Fixed: D-165; the seat of a reader
+that dies after its slot closed (8.2); a client kept only the highest request number
+answered, so answers given in another order than asked were lost in silence, as the results
+of actions that end in another order (14.15), and the gateway never sent the first message of
+a slot, of a writer that comes while a subscriber outside listens or of an elastic output that
+grows (13.6) (`two_machines`); a component of a domain first used while `/dev/shm` is full died
+of SIGBUS (a file given its length before its memory, kept when the memory was refused), and
+each output refused for want of memory left its registry file (5.7; `shm_full`; the four in
+`crom-stress/tests/found.rs`); a reader that takes the latest value got nothing more from a
+writer that grew, a regression of D-166 (two slots of one writer share its key, D-165, and the
+sample was looked for by the key alone; `soak`, `history.rs`). Pending: `Modes` keeps every
+request it sent; a writer killed but not yet collected is taken for corrupt sealed memory;
+writer discovery reads the whole directory from a real-time thread between cycles (late
+cycles, a new writer unseen for up to 1 s). The quick `soak` fails at times until the second;
+the quick `rt_churn` until the third. fmrico: "CROM tiene que ser robusto
 como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
 comprobar que no falla." Without sudo: the network (network namespaces, veth, netem) and a full
 `/dev/shm` (a small tmpfs) run in a user namespace of the bench's own; the full level at most
@@ -3857,8 +3868,8 @@ panic inside `Guarded::with` (the next access is `Poisoned`).
 
 ### 8.31 A component says how it runs (D-174)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found writing the site's code examples
-(each a ROS 2 program and the same in CROM, D-173 rule 2).
+**Status.** Implemented. Accepted by fmrico (2026-12-25). Found writing the site's code
+examples (each a ROS 2 program and the same in CROM, D-173 rule 2).
 
 **The problem.** The simplest form, a class that overrides `step()` and is run with its rate
 (`node.run(crom::hz(10.0))`, use case 12), stops being enough as soon as:
@@ -3912,6 +3923,45 @@ crom.run(Talker(), Listener(), Server())
 **Rejected.** A `schedule()` virtual method returning the schedule: the class would build it
 before its ports exist in some languages; a call in the constructor, after the ports, works the
 same everywhere.
+
+**As implemented.**
+- **Core.** `Component::schedule(schedule)` is `activity(<its name>, schedule)` with a mark: the
+  activity is the component's declared schedule. A second one is refused when it is made (its
+  cycle has the component's name); a run refuses a component whose declared schedule comes with
+  other activities of it, given or kept, saying to make the step one more activity. The run takes
+  it as any activity: alone, in the calling thread. The declared schedule's `lifecycle_services`
+  says whether the component offers the services of a managed node (the run that drives it takes
+  it); its `handle_signals` is not used, the run takes the signals as any run.
+- **C (additive in ABI 1.14).** `crom_component_schedule(component, schedule, stage, &activity)`:
+  `crom_activity_create` with the component's name, kept as its declared schedule; the step is
+  given then or later (`crom_activity_set_step`, `crom_activity_take_turns`). Two unsafe items in
+  crom-sys (fmrico's OK, 2026-12-25).
+- **Rust.** No `step()` to override: `node.schedule(s)?` gives the activity, which is given its
+  step (`.step(ports, f)`) and run with `crom::run(&[&node], vec![own], vec![])`; triggers with
+  `.on()`/`.raises()` as any activity.
+- **C++.** `schedule(s)` in the constructor (it returns the `Activity`, keeping it optional), with
+  every option of `Schedule`; `run()` runs it (an error says so when nothing was declared);
+  `run(schedule[, inputs])` is `schedule(...)` + `run()`. `run()` cannot tell whether
+  `on_transition()` was overridden, so a declared schedule offers the services by its start
+  unless it says `lifecycle_services` (D-157 rule 3).
+- **Python.** `self.schedule(hz=..., on_new_data=..., on_request=..., on=..., ...)` takes what
+  `activity` takes (a single port or trigger needs no list) and `lifecycle_services`; `run()` and
+  `run(hz=...)` (the short form, with the same keywords) run it. `handle_signals=False` is refused
+  there: it is of `run(step, ...)`.
+- **Ada.** `Crom.Activities.Set_Schedule (A, Node, S, Ports, Handler, Raises, On)` (`Schedule` is
+  the name of the type) and `Crom.Activities.Run (Node, Report)`.
+- **TypeScript.** `this.schedule(options, step?)`: the options of an activity and
+  `lifecycleServices`, the step by default its method `step(cycle)`; `await this.run()` runs it.
+- **Two gaps of D-161 found on the way, closed in the core.** A reaction of an activity
+  (`on_miss`, `on_stale` with `Deactivate` or `Fault`) was said but never made: a cycle that
+  follows only looked at where the driver took the component. It now posts the reaction to the
+  component's life (`Life::post_reaction`, the more serious kept) and the cycle that drives makes
+  it with the component's code, as a run of the component itself did. And a run of one activity
+  in the calling thread ended by a shutdown said `Stop::Step`; it says `Stop::Finalized`.
+- **The forms that are given their step** (`run(schedule, step)` in C++, `run(step, hz=...)` in
+  Python, `Component::run` in Rust, the generic `Run` in Ada, `run(options, step)` in
+  TypeScript) stay the run of the component's own cycle in the calling thread (8.25, row 1): a
+  component that is not a class, by its clock.
 
 ## 9. The life cycle
 
@@ -6152,7 +6202,7 @@ moves data between the store and Zenoh.
 | What | Outwards (CROM to ROS 2 and other machines) | Inwards |
 |---|---|---|
 | Graph | A node token per component, publisher/subscriber/server/client tokens per port. Withdrawn when the process ends or dies. | Outside nodes and their endpoints are kept by `cromd` and written to the domain's `.graph` file, where `crom graph`, `crom node list` and the others read them. |
-| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
+| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
 | Latched data | A late ROS 2 subscriber of a `transient_local` topic receives what the writer keeps. | A local reader that asks for `transient_local` receives what was published outside before it arrived: `cromd` makes the query `<key>/@adv/**?_max=N` of Zenoh's advanced subscribers, once per outside publisher with memory, without duplicating samples. This is how a `/tf_static` published once by `robot_state_publisher` reaches a component that starts later. |
 | Services and actions | A queryable per locally served service; each query becomes a local request (13.8). | A local client with no local server and a server outside is bridged to it (13.8). |
 | Time | `/clock` is published when a recording is replayed with `--clock`. | While somebody outside publishes `/clock`, `cromd` makes the domain clock follow it (see D-72). |
@@ -6885,6 +6935,9 @@ The simple forms that most programs use are in 14.4.
 - A server does not execute what was requested before it started. A restarted server must not
   repeat actions.
 - With two servers of one service, the client keeps one answer.
+- Answers come in any order: a server may answer its tickets in another order than they came
+  (an action server answers each `get_result` when its goal ends). The client knows which of
+  its requests still wait (14.15) and hands each answer out once.
 - A reply must not be lost if the server leaves before the client looks: `call` attaches to
   the servers present at that moment, which opened the client's reply topic before they can
   answer it.
@@ -7589,6 +7642,13 @@ from the text above:
   `Status::Lost`, TypeScript `Status.Lost`, Ada `Lost_Error`) once, then the answers kept.
   `ask`, `call_wait` and `answer` look for the newest answer, never the one overwritten, and
   do not stumble on an older loss. An action client says it through its `take` too.
+- **Every request answered once, in any order.** A client keeps which of its last 4096
+  requests still wait for their answer (a bit each, fixed, nothing allocated as it asks). An
+  answer to one of them is handed out once, whenever it comes; a second one (two servers), one
+  to a request older than that or to nothing it asked is dropped and counted (for the port
+  counters of D-166). Found by the stress bench (`two_machines`): keeping only the highest
+  number answered lost in silence the answers given in another order than asked, about 5 % of
+  the results of actions (`found.rs`).
 - **No shared seat.** The limit of clients of D-84 (`max_readers` when serving) went with the
   shared slot (14.6).
 - **Type.** A client of a service served with another type is refused when it is made, by the
@@ -8485,7 +8545,8 @@ crom::run(main_loop);                   // loops of the process (D-124)
    on_transition(Transition)` (accepts by default), and a virtual destructor. `run(schedule
    [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
    call them; each one only hands the existing overload a closure, so there is no second
-   path. The step of an activity may be a method too: `count_.step(this, &Node::count)`
+   path. Since D-174 (8.31) the class says how it runs with `schedule(s)` in its constructor,
+   an activity with its name, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
    (with ports first, if any), and so may the step of a stage, when one component has
    several steps in several loops: `rt.add(controller, &Controller::cycle_rt)`, or a method
    of another object for that component, `rt.add(sensors, *this, &System::sense_rt)` (the

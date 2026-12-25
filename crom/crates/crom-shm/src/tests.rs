@@ -906,6 +906,29 @@ fn reader_ids_are_never_reused() {
     assert_eq!(dir.files().len(), 3);
 }
 
+// A reservation refused leaves the file as it was: never a length without memory behind it,
+// a SIGBUS for whoever maps it.
+#[test]
+#[cfg_attr(miri, ignore = "reserves shared memory, which Miri does not emulate")]
+fn a_reservation_refused_leaves_the_file_as_it_was() {
+    let dir = TestDir::new("reserve");
+    let path = dir.path().join("f");
+    let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    // More than the file system holds: refused at once (a tmpfs without a size has no limit to pass).
+    let len = 1u64 << 50;
+    if !crate::sys::free_bytes(&file).is_some_and(|free| free > 0 && free < len) {
+        return;
+    }
+    let refused = crate::map::reserve(&file, len).unwrap_err();
+    assert!(refused.to_string().contains("no room in shared memory"), "{refused}");
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    crate::map::reserve(&file, 4096).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 4096);
+    assert!(crate::map::reserve(&file, len).is_err());
+    assert_eq!(file.metadata().unwrap().len(), 4096, "what it had, kept");
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn registry_claim_and_free_edges() {

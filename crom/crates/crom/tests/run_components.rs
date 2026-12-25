@@ -559,3 +559,112 @@ fn one_activity_that_did_its_cycles_says_max_cycles_and_one_that_stopped_says_st
     let reports = crom::run(&[&c], vec![asks], vec![]).unwrap();
     assert_eq!((reports.activities[0].steps, reports.activities[0].stop), (2, Stop::Step));
 }
+
+// A declared schedule (D-174) that counts its steps and ends the run after `steps`, saying in
+// which thread each ran.
+fn declared<'a>(
+    component: &Component<MemorySource>,
+    schedule: Schedule,
+    steps: u64,
+    threads: &Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>,
+) -> crom::Activity<'a> {
+    let mut own = component.schedule(schedule).unwrap();
+    let threads = threads.clone();
+    let count = AtomicU64::new(0);
+    own.step((), move |ctx, _| {
+        threads.lock().unwrap().push(std::thread::current().id());
+        if count.fetch_add(1, Ordering::SeqCst) + 1 >= steps {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    own
+}
+
+#[test]
+fn a_declared_schedule_is_an_activity_with_the_name_of_its_component_run_here_when_alone() {
+    let t = TestDomain::new();
+    let talker = t.component("talker");
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let own = declared(&talker, every(2), 10, &threads);
+    assert_eq!(own.name(), "talker");
+    assert_eq!(own.owner().name(), "talker");
+    let reports = crom::run(&[&talker], vec![own], vec![]).unwrap();
+    assert_eq!(reports.activities.len(), 1);
+    assert_eq!((reports.activities[0].stop, reports.activities[0].steps), (Stop::Step, 10), "{reports:?}");
+    let threads = threads.lock().unwrap();
+    assert!(threads.iter().all(|id| *id == std::thread::current().id()), "a step ran outside the calling thread");
+}
+
+#[test]
+fn several_components_with_their_own_schedules_run_each_in_its_thread_at_its_rate() {
+    let t = TestDomain::new();
+    let (fast, middle, slow) = (t.component("fast"), t.component("middle"), t.component("slow"));
+    let (f, m, s) = (
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+    );
+    // 100 Hz ends the run after 100 steps (about a second): 50 Hz and 20 Hz run meanwhile.
+    let reports = crom::run(
+        &[&fast, &middle, &slow],
+        vec![
+            declared(&fast, every(10), 100, &f),
+            declared(&middle, every(20), u64::MAX, &m),
+            declared(&slow, every(50), u64::MAX, &s),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let stops: Vec<Stop> = reports.activities.iter().map(|r| r.stop).collect();
+    assert_eq!(stops, [Stop::Step, Stop::Together, Stop::Together], "{reports:?}");
+    let (at50, at20) = (reports.activities[1].steps, reports.activities[2].steps);
+    assert!((40..=60).contains(&at50), "50 Hz for a second ran {at50} times");
+    assert!((15..=25).contains(&at20), "20 Hz for a second ran {at20} times");
+    // Each in a thread of its own, none in the calling thread.
+    let me = std::thread::current().id();
+    let one = |list: &std::sync::Mutex<Vec<std::thread::ThreadId>>| {
+        let list = list.lock().unwrap();
+        assert!(list.iter().all(|id| *id == list[0] && *id != me));
+        list[0]
+    };
+    let (a, b, c) = (one(&f), one(&m), one(&s));
+    assert!(a != b && b != c && a != c);
+}
+
+#[test]
+fn a_component_says_once_how_it_runs_its_schedule_or_activities() {
+    let t = TestDomain::new();
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // Its schedule and an activity: refused, saying to make the step one more activity.
+    let both = t.component("both");
+    let own = declared(&both, every(2), 1, &threads);
+    let other = telling(&both, "report", every(2), 1, &threads);
+    let refused = crom::run(&[&both], vec![own, other], vec![]);
+    assert!(
+        matches!(refused, Err(Error::Argument(ref e))
+            if e.contains("/both declares its schedule and also has activities")
+                && e.contains("one more activity (activity(\"both\", schedule, step))")),
+        "{refused:?}"
+    );
+    // The same when the component keeps them.
+    let kept = t.component("kept");
+    kept.keep(telling(&kept, "report", every(2), 1, &threads)).unwrap();
+    kept.keep(declared(&kept, every(2), 1, &threads)).unwrap();
+    let refused = crom::run(&[&kept], vec![], vec![]);
+    assert!(matches!(refused, Err(Error::Argument(ref e)) if e.contains("also has activities")), "{refused:?}");
+    // Declared twice: said at once.
+    let twice = t.component("twice");
+    let _first = declared(&twice, every(2), 1, &threads);
+    let again = twice.schedule(every(3));
+    assert!(
+        matches!(again, Err(Error::Cycle { ref reason, .. }) if reason.contains("already has a schedule")),
+        "{again:?}"
+    );
+    assert!(threads.lock().unwrap().is_empty(), "nothing ran");
+    // A schedule of nothing that wakes it is said when it is given its step, as for an activity.
+    let lone = t.component("lone");
+    let mut nothing = lone.schedule(Schedule::on_triggers()).unwrap();
+    assert!(nothing.step((), |_, _| Ok(())).is_err());
+}

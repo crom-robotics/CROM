@@ -22,7 +22,7 @@ use crom::blackbox::Kind;
 use crom::shape::Class;
 use crom::DomainTable as _;
 use crom_core::domain::Domain;
-use crom_core::endpoint::{scan, Direction, EndpointRecord};
+use crom_core::endpoint::{lineage, scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
@@ -429,6 +429,7 @@ impl Gateway {
             described_stale: true,
             locals: BTreeMap::new(),
             outbound: BTreeMap::new(),
+            last_look: None,
             inbound: BTreeMap::new(),
             services: Services::default(),
             service_gid: None,
@@ -511,11 +512,25 @@ struct Local {
 // A forwarder: its thread stopped and joined when dropped.
 struct Outbound {
     _worker: crom_shm::Worker,
+    // The record of the slot it reads, and how many times its writer had grown then.
+    path: RecordKey,
+    topic: String,
+    grown: u32,
+    // The number of the last message it sent: where the forwarder of its next slot starts.
+    sent: Arc<AtomicU64>,
     // The processor its writer's cycles are tied to, plus one; 0: none. The forwarder runs
     // there (D-134).
     cpu: Arc<AtomicU64>,
     // Who writes it: the process and the node whose cycles are looked at.
     writer: (u32, String),
+}
+
+// What one look of the outbound side saw.
+struct LastLook {
+    // The ids of the local writers.
+    writers: BTreeSet<String>,
+    // What subscribers outside listened to: (topic, type).
+    listened: BTreeSet<(String, String)>,
 }
 
 struct Inbound {
@@ -609,8 +624,11 @@ struct State {
     // Whether the local endpoints changed since the describer was told: told only then.
     described_stale: bool,
     locals: BTreeMap<RecordKey, Local>,
-    // One forwarder per local writer, by the path of its record.
-    outbound: BTreeMap<RecordKey, Outbound>,
+    // One forwarder per local writer, by its id (the slots it grows to share it).
+    outbound: BTreeMap<String, Outbound>,
+    // What the last look saw: the local writers and what was listened to outside; `None` before
+    // the first (what is there then is not new).
+    last_look: Option<LastLook>,
     inbound: BTreeMap<String, Inbound>,
     // The services bridged, and who the gateway is when it asks outside for a local client.
     services: Services,
@@ -1400,21 +1418,13 @@ impl State {
         }
     }
 
-    // The records of the local writers: (path, record, entity id).
-    fn local_publishers(&self) -> Vec<(RecordKey, EndpointRecord, u32)> {
-        self.locals
-            .iter()
-            .filter(|(_, local)| local.record.direction == Direction::Publisher)
-            .map(|(path, local)| (path.clone(), local.record.clone(), local.entity_id))
-            .collect()
-    }
-
-    fn has_external_subscriber(&self, record: &EndpointRecord) -> bool {
+    // What subscribers outside listen to: (topic, type).
+    fn listened_outside(&self) -> BTreeSet<(String, String)> {
         let map = self.external.lock().unwrap_or_else(|e| e.into_inner());
-        map.values().any(|e| {
-            e.kind == EntityKind::Subscription
-                && e.endpoint.as_ref().is_some_and(|ep| ep.name == record.topic && ep.ros_type == record.ros_type)
-        })
+        map.values()
+            .filter(|e| e.kind == EntityKind::Subscription)
+            .filter_map(|e| e.endpoint.as_ref().map(|ep| (ep.name.clone(), ep.ros_type.clone())))
+            .collect()
     }
 
     // A bridge per local service that can be asked from outside, and per outside service
@@ -1442,16 +1452,49 @@ impl State {
         }
     }
 
-    // A forwarder per local writer of a topic that someone outside subscribes to.
+    // A forwarder per local writer of a topic that someone outside subscribes to, reading the
+    // newest slot of that writer. It sends from the first message of a writer that came after
+    // someone outside listened (as a local reader reads a writer that comes after it, 14.2),
+    // from where the forwarder of its last slot was when the writer grew (as D-165's readers),
+    // and from now otherwise (from the oldest for a latched topic).
     fn sync_outbound(&mut self) {
-        let wanted: Vec<(RecordKey, EndpointRecord, u32)> =
-            self.local_publishers().into_iter().filter(|(_, record, _)| self.has_external_subscriber(record)).collect();
-        // A record that is gone (its writer left, died or moved) takes its forwarder with it.
-        self.outbound.retain(|path, _| wanted.iter().any(|(p, _, _)| p == path));
-        for (path, record, entity_id) in wanted {
-            if self.outbound.contains_key(&path) {
+        let listened = self.listened_outside();
+        let mut wanted: BTreeMap<String, (RecordKey, EndpointRecord, u32)> = BTreeMap::new();
+        let mut writers = BTreeSet::new();
+        for (path, local) in &self.locals {
+            let record = &local.record;
+            if record.direction != Direction::Publisher {
                 continue;
             }
+            let writer = lineage(&record.slot).to_string();
+            writers.insert(writer.clone());
+            if !listened.contains(&(record.topic.clone(), record.ros_type.clone()))
+                || wanted.get(&writer).is_some_and(|(_, w, _)| w.grown >= record.grown)
+            {
+                continue;
+            }
+            wanted.insert(writer, (path.clone(), record.clone(), local.entity_id));
+        }
+        let before = self.last_look.replace(LastLook { writers, listened });
+        // A writer gone, or no longer listened to outside, takes its forwarder with it.
+        self.outbound.retain(|writer, _| wanted.contains_key(writer));
+        for (writer, (path, record, entity_id)) in wanted {
+            let grew_from = match self.outbound.get(&writer) {
+                Some(out) if out.path == path => continue,
+                Some(out) if out.topic == record.topic && out.grown < record.grown => Some(out.sent.clone()),
+                _ => None,
+            };
+            // The forwarder of its last slot stops (joined) before this one starts after it.
+            self.outbound.remove(&writer);
+            // New: not there at the last look, while someone outside already listened.
+            let new = before.as_ref().is_some_and(|last| {
+                !last.writers.contains(&writer)
+                    && last.listened.contains(&(record.topic.clone(), record.ros_type.clone()))
+            });
+            let start = match grew_from {
+                Some(sent) => Some(sent.load(Ordering::SeqCst)),
+                None => (new || record.transient_local).then_some(0),
+            };
             let topic = record.topic.clone();
             let key = Self::data_key(self.config.domain.id(), &record);
             let publisher = key.ok().and_then(|k| self.session.declare_publisher(&k).ok());
@@ -1465,11 +1508,15 @@ impl State {
             let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
             let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
             let cpu = Arc::new(AtomicU64::new(0));
-            let writer = (record.pid, node_fqn(&record.namespace, &record.node).unwrap_or_default());
+            let cycles = (record.pid, node_fqn(&record.namespace, &record.node).unwrap_or_default());
+            let sent = Arc::new(AtomicU64::new(0));
+            let (topic_of, grown) = (record.topic.clone(), record.grown);
             let job = Forwarder {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 cpu: cpu.clone(),
                 record,
+                start,
+                sent: sent.clone(),
                 publisher,
                 gid: gid(&self.zid, entity_id),
                 counters: self.counters.clone(),
@@ -1481,7 +1528,8 @@ impl State {
             };
             match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
                 Ok(worker) => {
-                    self.outbound.insert(path, Outbound { _worker: worker, cpu, writer });
+                    let out = Outbound { _worker: worker, path, topic: topic_of, grown, sent, cpu, writer: cycles };
+                    self.outbound.insert(writer, out);
                 }
                 Err(e) => self.problem(format!("thread {topic}"), &format!("cannot start a forwarder: {e}")),
             }
@@ -1828,6 +1876,10 @@ struct Forwarder {
     // Where its writer's cycles run, plus one (0: anywhere), as the control thread found it (D-134).
     cpu: Arc<AtomicU64>,
     record: EndpointRecord,
+    // After which message it starts: `None` from now, `Some(0)` from the oldest it holds.
+    start: Option<u64>,
+    // The number of the last message it sent, for the forwarder of the slot its writer grows to.
+    sent: Arc<AtomicU64>,
     publisher: Publisher,
     gid: [u8; 16],
     counters: Arc<Counters>,
@@ -1861,6 +1913,8 @@ impl Forwarder {
     }
     fn run(self, stop: &crom_shm::Stop) {
         let mut reader: Option<SlotReader> = None;
+        // Connected again (its writer looked gone), it goes on after what it sent.
+        let mut start = self.start;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         let flow = self.outflow.flow(self.base.clone(), slot.clone(), self.record.type_hash.0);
@@ -1877,11 +1931,16 @@ impl Forwarder {
                 on = want;
             }
             let Some(r) = reader.as_mut() else {
-                // A volatile topic starts from now; a latched one sends what it holds.
-                match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
+                match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, start.is_some()) {
                     Some(r) => {
+                        let r = match start {
+                            Some(after) => r.after(after),
+                            None => r,
+                        };
                         // What was there before it came is not for it to send.
                         self.outflow.forwarded(&flow, r.taken());
+                        self.sent.store(r.taken(), Ordering::SeqCst);
+                        start = Some(r.taken());
                         reader = Some(r);
                     }
                     None => crate::services::until_slots_change(&self.base, stop),
@@ -1939,6 +1998,8 @@ impl Forwarder {
                 }
             });
             self.outflow.forwarded(&flow, r.taken());
+            self.sent.store(r.taken(), Ordering::SeqCst);
+            start = Some(r.taken());
             self.note_missed(r.missed() - missed_before);
             // If the writer is gone, so will be its record, and this forwarder. While data comes,
             // what is known without looking (a closed slot, a death the daemon saw); the

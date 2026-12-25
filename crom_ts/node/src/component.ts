@@ -249,6 +249,7 @@ const monotonicNs = lib.func('uint64_t crom_monotonic_ns(void)');
 const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Inout_ crom_run_report_t *)');
 const scheduleEvery = lib.func('int crom_schedule_every(int64_t, _Inout_ crom_schedule_t *)');
 const activityCreate = lib.func('int crom_activity_create(void *, const char *, const crom_schedule_t *, void *, _Out_ void **)');
+const componentSchedule = lib.func('int crom_component_schedule(void *, const crom_schedule_t *, void *, _Out_ void **)');
 const activityDestroy = lib.func('void crom_activity_destroy(void *)');
 const activityTakeTurns = lib.func('int crom_activity_take_turns(void *, const crom_stage_t *, void *, uint64_t)');
 const componentTakeTurns = lib.func('int crom_component_take_turns(void *, void *, uint64_t)');
@@ -993,6 +994,16 @@ const ACTIVITY_KEYS = new Set([
   'maxCycles', 'deadline', 'budget', 'onMiss', 'onStale', 'onStuck', 'onDaemonLost',
 ]);
 
+/** How a component runs when it runs in one way (D-174): what an activity takes, and whether
+ * it offers the services of a ROS 2 managed node. */
+export interface ScheduleOptions extends ActivityOptions {
+  /** Whether it offers them: by default, when it has code for its transitions or does not
+   * start active. `crom lifecycle` drives it either way. */
+  lifecycleServices?: boolean;
+}
+
+const SCHEDULE_KEYS = new Set([...ACTIVITY_KEYS, 'lifecycleServices']);
+
 // A list of an activity: an array of `kind`, each once.
 function listOf<T>(value: unknown, what: string, kind: (x: unknown) => x is T, of: string): T[] {
   if (value === undefined) return [];
@@ -1477,6 +1488,8 @@ export class Component {
   /** @internal */ runs = 0;
   // Its activities not run yet, in the order they were made (D-161).
   private readonly activities: Activity[] = [];
+  // Its declared schedule (D-174), one of the above, until a run takes it.
+  private declared: Activity | undefined;
   private onTransitionCode: TransitionCode | undefined;
 
   /** In the domain of the environment (ROS_DOMAIN_ID, CROM_SHM_DIR). */
@@ -1704,11 +1717,34 @@ export class Component {
     return this.keep(new ActionClient(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType)));
   }
 
-  /** Runs `step` at `options.hz` until a step stops it (`cycle.stop()`), the cycles given
-   * are done, or the component is shut down. The step runs in the thread of Node; it may be
-   * `async`, and the next cycle waits for it. What it throws ends the run and leaves here. */
-  async run(options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
-    return runOf(this, false, options, step);
+  /** Runs the schedule this component declared (`schedule()`, D-174) until it ends, and
+   * resolves to its report: the run of `run(component)` with this component alone, whose
+   * options it takes (`{ handleSignals: false }`).
+   *
+   * Given options and a step, runs `step` at `options.hz` until a step stops it
+   * (`cycle.stop()`), the cycles given are done, or the component is shut down. The step runs
+   * in the thread of Node; it may be `async`, and the next cycle waits for it. What it throws
+   * ends the run and leaves here. */
+  async run(options?: RunComponentsOptions): Promise<RunReport>;
+  async run(options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport>;
+  async run(options?: RunOptions | RunComponentsOptions, step?: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
+    if (step !== undefined) {
+      if (options === undefined || typeof step !== 'function') {
+        throw new CromError(Status.Argument, 'run() takes options and a step, or nothing to run what schedule() declared');
+      }
+      return runOf(this, false, options as RunOptions, step);
+    }
+    const given = (options ?? {}) as RunComponentsOptions;
+    knownOptions(given, RUN_COMPONENTS_KEYS, 'run');
+    if (given.handleSignals !== undefined && typeof given.handleSignals !== 'boolean') {
+      throw new CromError(Status.Argument, 'handleSignals is true or false');
+    }
+    if (!this.declared || !this.declared.handle) {
+      throw new CromError(Status.Argument, `component ${this.name} declares no schedule: schedule(...) in its constructor, or run(component) for its activities`);
+    }
+    const [report] = await runTurns([this], given);
+    this.declared = undefined;
+    return report!;
   }
 
   /** An activity of this component (D-161): `step(cycle)` and when it runs. `name` (letters,
@@ -1720,10 +1756,34 @@ export class Component {
    *     this.activity('listen', { onNewData: [chatter] }, () => this.listen());
    */
   activity(name: string, options: ActivityOptions, step: Step): Activity {
+    return this.makeActivity(text(name, 'the name of the activity'), options, step, ACTIVITY_KEYS);
+  }
+
+  /** How this component runs when it runs in one way (D-174): when, with what an activity
+   * takes, and its step, by default its method `step(cycle)`. Said in its constructor after
+   * its ports. It is exactly `activity(<its name>, options, step)`: `run()` runs it, and
+   * `run(a, b, c)` runs several components, each with its schedule. A component that also has
+   * activities is refused by the run: its step is then one more activity.
+   *
+   *     this.chatter = this.connectIn('std_msgs/msg/String', '/chatter');
+   *     this.schedule({ onNewData: [this.chatter] });   // or { hz: 2 }, { onRequest: [this.sum] }
+   */
+  schedule(options: ScheduleOptions, step?: Step): Activity {
+    const own = step ?? (this as { step?: unknown }).step;
+    if (typeof own !== 'function') {
+      throw new CromError(Status.Argument, `component ${this.name}: its schedule needs its step, a method step(cycle) or a function`);
+    }
+    const made = this.makeActivity(null, options, (cycle) => (own as Step).call(this, cycle), SCHEDULE_KEYS);
+    this.declared = made;
+    return made;
+  }
+
+  // An activity called `named`, or the schedule of the component (null, D-174).
+  private makeActivity(named: string | null, options: ScheduleOptions, step: Step, keys: Set<string>): Activity {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
-    const named = text(name, 'the name of the activity');
-    knownOptions(options, ACTIVITY_KEYS, `activity ${named}`);
-    if (typeof step !== 'function') throw new CromError(Status.Argument, `activity ${named}: the step is not a function`);
+    const what = named === null ? `the schedule of ${this.name}` : `activity ${named}`;
+    knownOptions(options, keys, what);
+    if (typeof step !== 'function') throw new CromError(Status.Argument, `${what}: the step is not a function`);
     const isIn = (x: unknown): x is In => x instanceof In;
     const isOut = (x: unknown): x is Out => x instanceof Out;
     const isServer = (x: unknown): x is Server | ActionServer | GoalsServer =>
@@ -1736,12 +1796,17 @@ export class Component {
     const on = listOf(options.on, 'on', isTrigger, 'triggers (Component.trigger)');
     const raises = listOf(options.raises, 'raises', isTrigger, 'triggers (Component.trigger)');
     for (const t of [...on, ...raises]) {
-      if (t.component !== this) throw new CromError(Status.Argument, `activity ${named}: trigger ${t.name} is of another component`);
+      if (t.component !== this) throw new CromError(Status.Argument, `${what}: trigger ${t.name} is of another component`);
     }
     let flags = 0;
     if (onNewData.length) flags |= RUN_ON_NEW_DATA;
     if (onRequest.length) flags |= RUN_ON_REQUEST;
     const schedule = activitySchedule(options, flags !== 0 || on.length > 0, flags);
+    if (options.lifecycleServices !== undefined) {
+      if (typeof options.lifecycleServices !== 'boolean') throw new CromError(Status.Argument, 'lifecycleServices is true or false');
+      schedule['lifecycle_services'] = options.lifecycleServices ? LIFECYCLE_SERVICES_OFFERED : LIFECYCLE_SERVICES_NOT_OFFERED;
+      check(scheduleCheck(schedule));
+    }
     // What it is woken by is its own too: an input once, whatever list names it.
     const ports: [number, Ported][] = [
       ...[...new Set([...inputs, ...onNewData])].map((i): [number, Ported] => [PORT_IN, i]),
@@ -1752,8 +1817,9 @@ export class Component {
       ]),
     ];
     const out: unknown[] = [null];
-    check(activityCreate(this.handle, named, schedule, null, out));
-    const made = this.keep(new Activity(out[0], named, step, ports, on, raises));
+    if (named === null) check(componentSchedule(this.handle, schedule, null, out));
+    else check(activityCreate(this.handle, named, schedule, null, out));
+    const made = this.keep(new Activity(out[0], named ?? this.name, step, ports, on, raises));
     this.activities.push(made);
     return made;
   }
