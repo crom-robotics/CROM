@@ -5596,7 +5596,10 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   several do. A state of several components is declared with `Component::uses` (C
   `crom_component_uses_guarded`, C++ `component.uses(state)`; Ada lists the activities and
   sequences of any component at `Create`, Python and TypeScript have no `Guarded`), and one
-  of a family takes the users of its family, so its description is never `open`. Tests:
+  of a family takes the users of its family, so its description is never `open`. A run
+  shares a state with the chains that have a step of its component also when the C interface
+  names that step by its cycle (`/system_node:safety`): before, the chains of C++ were left
+  out. Tests:
   `a_trigger_of_the_chain_is_no_arrival_of_the_chain`,
   `holders_of_a_lock_in_one_chain_never_block_each_other_only_other_threads_do`,
   `the_section_of_a_family_in_the_file_holds_for_each_of_it`,

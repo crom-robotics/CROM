@@ -1673,12 +1673,22 @@ fn a_guarded_state_used_by_several_components_is_shared_by_the_activities_of_eac
     steps.user = &using as *const Using as *mut c_void;
     let a = activity(planner, "plan", 2, &steps);
     let b = activity(controller, "follow", 2, &steps);
+    // And a chain whose step is a named cycle of the controller (`/controller:rt`).
+    let (chain_name, cycle) = (c("rt"), c("rt"));
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(chain_name.as_ptr(), &every_ms(2), &mut chained) }, CROM_OK);
+    let mut in_chain = steps;
+    in_chain.component = controller;
+    in_chain.cycle = cycle.as_ptr();
+    assert_eq!(unsafe { crom_chain_add(chained, &in_chain) }, CROM_OK, "{}", last_error());
     let components = [planner, controller];
-    let status = unsafe { crom_run_components(components.as_ptr(), 2, null(), 0, null(), 0, null_mut(), 0) };
+    let status =
+        unsafe { crom_run_components(components.as_ptr(), 2, null(), 0, [chained].as_ptr(), 1, null_mut(), 0) };
     assert_eq!(status, CROM_OK, "{}", last_error());
-    assert_eq!(using.failed.load(Ordering::SeqCst), CROM_OK, "an activity of a component that uses it was refused");
+    assert_eq!(using.failed.load(Ordering::SeqCst), CROM_OK, "a user of a component that uses it was refused");
     assert!(using.inside.load(Ordering::SeqCst) >= 10);
     unsafe {
+        crom_chain_destroy(chained);
         crom_activity_destroy(a);
         crom_activity_destroy(b);
         crom_guarded_destroy(guarded);

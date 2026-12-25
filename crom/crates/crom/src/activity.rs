@@ -1109,7 +1109,9 @@ pub fn plan_run<'a, 'l, S: Source>(
         let prefix = format!("{name}:");
         let mut users: Vec<&Arc<Owner>> =
             all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
-        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
+        // A stage is named by its component, or by its cycle (`/c:rt`, as the C interface adds it).
+        let of_it = |stage: &String| crom_core::names::Activity::component_of(stage) == name.as_str();
+        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| of_it(stage))).map(|l| &l.owner));
         for state in component.guarded_states() {
             let at = match states.iter().position(|(s, _)| s.key() == state.key()) {
                 Some(at) => at,
