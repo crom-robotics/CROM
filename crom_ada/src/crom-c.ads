@@ -69,6 +69,8 @@ private package Crom.C is
       Writer   : Unsigned_64;
       --  What the input was bound to when it gave it (1.14, D-166).
       Generation : Unsigned_64;
+      --  Messages of the same writer lost just before it (1.14, D-171).
+      Lost : Unsigned_64;
    end record
      with Convention => C;
 
@@ -245,6 +247,9 @@ private package Crom.C is
    function In_Invalid_Times (Input : System.Address) return Unsigned_64
      with Import, Convention => C, External_Name => "crom_in_invalid_times";
 
+   function In_Lost (Input : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_in_lost";
+
    function In_Max_Age (Input : System.Address) return Integer_64
      with Import, Convention => C, External_Name => "crom_in_max_age";
 
@@ -417,6 +422,12 @@ private package Crom.C is
 
    function Server_Wait (Server : System.Address; Timeout_Ns : Integer_64; Pending : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_server_wait";
+
+   function Server_Lost (Server : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_server_lost";
+
+   function Client_Lost (Client : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_client_lost";
 
    function Client_Create
      (Component : System.Address; Name : char_array; Service_Type : char_array; Opt : access constant Options;

@@ -182,8 +182,10 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
 const HEADER: [u8; 4] = [0, 1, 0, 0];
 
 // Publishes `text` as the payload of a CDR message.
+// A std_msgs/String, as CDR: a cycle with a freshness contract has it checked (D-166).
 fn set(out: *mut crom_out_t, text: &str) {
-    let message = [&HEADER[..], text.as_bytes()].concat();
+    let len = u32::try_from(text.len() + 1).unwrap().to_le_bytes();
+    let message = [&HEADER[..], &len[..], text.as_bytes(), &[0]].concat();
     assert_eq!(unsafe { crom_out_set(out, message.as_ptr(), message.len(), null_mut()) }, CROM_OK, "{}", last_error());
 }
 
@@ -199,7 +201,9 @@ fn read(f: Read, input: *mut crom_in_t) -> Option<String> {
     assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
     available.then(|| {
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-        String::from_utf8(bytes.strip_prefix(&HEADER[..]).unwrap_or(bytes).to_vec()).unwrap()
+        // The text after the header and its length, without its NUL.
+        let text = bytes.get(8..bytes.len().saturating_sub(1)).unwrap_or_default();
+        String::from_utf8(text.to_vec()).unwrap()
     })
 }
 

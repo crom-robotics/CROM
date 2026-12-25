@@ -50,6 +50,8 @@ pub struct ReaderInfo {
     pub rejected: u64,
     /// Pins that had to look again because a publication came in between (Aud-1).
     pub retries: u64,
+    /// Messages of the writer's history overwritten before it got to them (D-171, rule 2).
+    pub lost: u64,
 }
 
 /// The state of a slot at one instant.
@@ -302,6 +304,7 @@ impl Opened {
                     read_seq: hazard.read_seq.load(Relaxed),
                     rejected: hazard.rejected.load(Relaxed),
                     retries: hazard.retries.load(Relaxed),
+                    lost: hazard.lost.load(Relaxed),
                 });
                 hazards.insert(index, (word, map));
             }

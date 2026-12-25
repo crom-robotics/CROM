@@ -228,6 +228,9 @@ pub struct crom_sample_info_t {
     pub writer: u64,
     /// What the input was bound to when it was given (ABI 1.14, D-166): see `crom_in_settle`.
     pub generation: u64,
+    /// Messages of the same writer lost just before it, overwritten in its history before
+    /// they were read (ABI 1.14, D-171): only a drain says it.
+    pub lost: u64,
 }
 
 /// Fills a buffer with a message; returns its size or a negative number.
@@ -695,6 +698,7 @@ fn info(i: SampleInfo, generation: u64) -> crom_sample_info_t {
         stamp_ns: i.stamp.nanoseconds(),
         writer: i.writer,
         generation,
+        lost: i.lost,
     }
 }
 
@@ -1878,7 +1882,7 @@ pub unsafe extern "C" fn crom_in_settle(
             input.inner.reject()?;
         }
         let held = input.inner.info();
-        let given = held.unwrap_or(SampleInfo { seq: 0, stamp: crom::Time::from_nanoseconds(0), writer: 0 });
+        let given = held.unwrap_or(SampleInfo { seq: 0, stamp: crom::Time::from_nanoseconds(0), writer: 0, lost: 0 });
         sample_info.put(&info(given, input.inner.generation())).map_err(|e| argument(&format!("info: {e}")))?;
         available.put(held.is_some());
         Ok(())
@@ -1959,6 +1963,14 @@ pub unsafe extern "C" fn crom_in_max_age(input: *const crom_in_t) -> i64 {
 pub unsafe extern "C" fn crom_in_invalid_times(input: *const crom_in_t) -> u64 {
     // SAFETY: a non-null handle was created by this library.
     catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.invalid_times()))).unwrap_or(0)
+}
+
+/// How many messages of its topic the input lost: overwritten in their writer's history before
+/// they were read (D-171). 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_lost(input: *const crom_in_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.lost()))).unwrap_or(0)
 }
 
 /// Largest message the topic accepts; 0 for a null handle.
@@ -3445,6 +3457,21 @@ pub unsafe extern "C" fn crom_client_answer(
 #[no_mangle]
 pub extern "C" fn crom_in_step() -> bool {
     crom::in_step()
+}
+
+/// How many requests the server lost: overwritten in their clients' histories before it took
+/// them (D-171); each client is told. 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_lost(server: *const crom_server_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { server.as_ref() }.map_or(0, |s| s.inner.lost()))).unwrap_or(0)
+}
+
+/// How many of its calls the client was told were lost (D-171). 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_lost(client: *const crom_client_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { client.as_ref() }.map_or(0, |c| c.inner.lost()))).unwrap_or(0)
 }
 
 /// Blocks until an answer may have arrived.

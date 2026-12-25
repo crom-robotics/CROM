@@ -118,6 +118,8 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             // What real-time steps allocated, and that it is watched (Aud-4): carried.
             allocations: 7,
             watched: 1,
+            // What its inputs lost (D-171): carried.
+            lost: 5,
         },
         cause: "deadline\tmissed".into(),
         role: "chain rt".into(),
@@ -211,10 +213,13 @@ fn a_reader_from_an_older_or_a_newer_machine_is_read() {
     let r = reader("9:1:-:0:3");
     assert_eq!((r.pid, r.read_seq, r.rejected, r.retries), (9, 3, 0, 0));
     assert_eq!(reader("9:1:2:1:3:4").rejected, 4);
+    // Before the losses (D-171): zero.
+    let r = reader("9:1:2:1:3:4:5");
+    assert_eq!((r.pinned, r.waiting, r.rejected, r.retries, r.lost), (Some(2), true, 4, 5, 0));
     // Ours, and a newer one that adds: what it added is left.
-    for line in ["9:1:2:1:3:4:5", "9:1:2:1:3:4:5:6:7"] {
+    for line in ["9:1:2:1:3:4:5:6", "9:1:2:1:3:4:5:6:7"] {
         let r = reader(line);
-        assert_eq!((r.pinned, r.waiting, r.rejected, r.retries), (Some(2), true, 4, 5), "{line}");
+        assert_eq!((r.pinned, r.waiting, r.rejected, r.retries, r.lost), (Some(2), true, 4, 5, 6), "{line}");
     }
     assert!(Picture::decode(&slot("9:1:2")).unwrap_err().contains("a reader"));
 }

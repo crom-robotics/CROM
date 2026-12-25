@@ -243,6 +243,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "sets file times with futimens, which Miri does not emulate")]
     fn a_directory_changed_is_told_once_and_one_changed_within_a_second_every_time() {
         let d = dir("dirchanges");
         let mut changes = DirChanges::new();

@@ -216,6 +216,20 @@ impl Codec {
         Ok(walk.found)
     }
 
+    /// Whether `bytes` decode as this type, header included, without decoding them: what
+    /// [`Codec::decode`] accepts, and the same error when it does not. Nothing is allocated
+    /// for a message that is good (D-166: the core checks what a binding will decode).
+    pub fn validate(&self, bytes: &[u8]) -> Result<(), CdrError> {
+        let big_endian = match bytes.get(..4) {
+            Some([0x00, 0x00, _, _]) => true,
+            Some([0x00, 0x01, _, _]) => false,
+            _ => return Err(CdrError::BadHeader),
+        };
+        let mut r = Reader { buf: &bytes[4..], pos: 0, big_endian };
+        // Where it failed is found again by decoding: only for a message that is bad.
+        check_struct(&mut r, &self.fields).map_err(|e| self.decode(bytes).err().unwrap_or(e))
+    }
+
     /// Like [`Codec::decode`], also returning how many bytes the message took.
     pub fn decode_prefix(&self, bytes: &[u8]) -> Result<(Value, usize), CdrError> {
         let big_endian = match bytes.get(..4) {
@@ -663,6 +677,96 @@ impl Walk<'_> {
             }
             Elem::Prim(p) => self.take(r, p.size(), p.size(), path),
         }
+    }
+}
+
+// What `read_struct` accepts, read the same way and kept nowhere.
+fn check_struct(r: &mut Reader<'_>, fields: &[(String, Slot)]) -> Result<(), CdrError> {
+    if fields.is_empty() {
+        return r.take(1, 1, &[]).map(|_| ());
+    }
+    fields.iter().try_for_each(|(_, slot)| check_slot(r, slot))
+}
+
+fn check_slot(r: &mut Reader<'_>, slot: &Slot) -> Result<(), CdrError> {
+    let count = match slot.arity {
+        Arity::Single => return check_elem(r, &slot.elem),
+        Arity::Array(n) => n,
+        Arity::BoundedSequence(_) | Arity::UnboundedSequence => r.u32(&[])? as u64,
+    };
+    if let Arity::BoundedSequence(n) = slot.arity {
+        if count > n {
+            return Err(CdrError::Length { at: String::new(), limit: n, found: count });
+        }
+    }
+    let need = count.checked_mul(slot.elem.min_size() as u64);
+    if !matches!(need, Some(n) if n <= r.remaining() as u64) {
+        return Err(CdrError::Truncated { at: String::new() });
+    }
+    let count = count as usize;
+    match &slot.elem {
+        // Numbers in one go: each is aligned to its size, and so is the first; a boolean is
+        // looked at one by one.
+        Elem::Prim(p) if *p != Primitive::Bool && count > 0 => r.take(count * p.size(), p.size(), &[]).map(|_| ()),
+        elem => (0..count).try_for_each(|_| check_elem(r, elem)),
+    }
+}
+
+fn check_elem(r: &mut Reader<'_>, elem: &Elem) -> Result<(), CdrError> {
+    let invalid = || CdrError::InvalidString { at: String::new() };
+    match elem {
+        Elem::Struct(_, fields) => check_struct(r, fields),
+        Elem::Str(bound) => {
+            let len = r.u32(&[])? as usize;
+            let raw = r.take(len, 1, &[])?;
+            let text = match raw.split_last() {
+                None => &raw[..0],
+                Some((0, text)) => text,
+                Some(_) => return Err(invalid()),
+            };
+            let s = self::text(text).map_err(|_| invalid())?;
+            match bound {
+                Some(b) if s.chars().count() as u64 > *b => {
+                    Err(CdrError::Length { at: String::new(), limit: *b, found: s.chars().count() as u64 })
+                }
+                _ => Ok(()),
+            }
+        }
+        Elem::WStr(bound) => {
+            let units = r.u32(&[])? as usize;
+            if let Some(b) = bound {
+                if units as u64 > *b {
+                    return Err(CdrError::Length { at: String::new(), limit: *b, found: units as u64 });
+                }
+            }
+            if units > r.remaining() / 4 {
+                return Err(CdrError::Truncated { at: String::new() });
+            }
+            // UTF-16 that makes text without a NUL, as `read_elem` asks; read as it goes.
+            let mut failed = None;
+            let code = (0..units).map(|_| match r.u32(&[]).map(u16::try_from) {
+                Ok(Ok(unit)) => unit,
+                Ok(Err(_)) => {
+                    failed.get_or_insert_with(invalid);
+                    0
+                }
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    0
+                }
+            });
+            let good = char::decode_utf16(code).all(|c| c.is_ok_and(|c| c != '\0'));
+            match failed {
+                Some(e) => Err(e),
+                None if good => Ok(()),
+                None => Err(invalid()),
+            }
+        }
+        Elem::Prim(Primitive::Bool) => match r.take(1, 1, &[])?[0] {
+            0 | 1 => Ok(()),
+            _ => Err(CdrError::InvalidBool { at: String::new() }),
+        },
+        Elem::Prim(p) => r.take(p.size(), p.size(), &[]).map(|_| ()),
     }
 }
 
@@ -1231,6 +1335,68 @@ mod tests {
                 let _ = c.decode(&b);
             }
         }
+    }
+
+    // What validating says is what decoding says, for every cut and every byte changed of
+    // messages with each kind of field, in both byte orders.
+    #[test]
+    fn validating_says_what_decoding_says() {
+        let defs = [
+            ("p/msg/In", "bool a\nstring s\nwstring w"),
+            (
+                "p/msg/M",
+                "In[] items\nstring<=3 short\nwstring<=2 wide\nbool[3] flags\nbool[] more\nuint8[] blob\n\
+                 float32[<=3] f\nint64 last\nstring[] names\nIn[1] one",
+            ),
+        ];
+        let c = codec(&defs, "p/msg/M");
+        let inner = |a: bool, t: &str| st(vec![Value::Bool(a), Value::String(t.into()), Value::String("wé".into())]);
+        let v = st(vec![
+            Value::List(vec![inner(true, "x"), inner(false, "")]),
+            Value::String("abc".into()),
+            Value::String("zé".into()),
+            Value::List(vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)]),
+            Value::List(vec![Value::Bool(true)]),
+            Value::Bytes(vec![1, 2, 3]),
+            Value::List(vec![Value::F32(1.0), Value::F32(2.0)]),
+            Value::I64(-1),
+            Value::List(vec![Value::String("n".into())]),
+            Value::List(vec![inner(true, "y")]),
+        ]);
+        let little = c.encode(&v).unwrap();
+        assert_eq!(c.validate(&little), Ok(()));
+        let mut cases = vec![little.clone()];
+        for cut in 0..little.len() {
+            cases.push(little[..cut].to_vec());
+        }
+        for i in 0..little.len() {
+            for flip in [0x01u8, 0x02, 0x80, 0xff] {
+                let mut b = little.clone();
+                b[i] ^= flip;
+                cases.push(b);
+            }
+        }
+        for (n, bytes) in cases.iter().enumerate() {
+            assert_eq!(c.validate(bytes), c.decode(bytes).map(|_| ()), "case {n}: {bytes:?}");
+        }
+        // Big endian, as another machine may write it.
+        let numbers = codec(&[("p/msg/E", "uint32[] xs\nbool b")], "p/msg/E");
+        let mut big = vec![0x00, 0x00, 0x00, 0x00];
+        big.extend_from_slice(&2u32.to_be_bytes());
+        big.extend_from_slice(&7u32.to_be_bytes());
+        big.extend_from_slice(&9u32.to_be_bytes());
+        big.push(1);
+        assert_eq!(numbers.validate(&big), Ok(()));
+        for cut in 0..big.len() {
+            assert_eq!(numbers.validate(&big[..cut]), numbers.decode(&big[..cut]).map(|_| ()), "cut {cut}");
+        }
+        *big.last_mut().unwrap() = 2;
+        assert_eq!(numbers.validate(&big), numbers.decode(&big).map(|_| ()));
+        assert!(numbers.validate(&big).is_err());
+        // A huge count, refused before anything is read.
+        let mut huge = HEADER_LE.to_vec();
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(c.validate(&huge), c.decode(&huge).map(|_| ()));
     }
 
     #[test]

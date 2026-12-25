@@ -228,6 +228,7 @@ takes it as none, and `Get` says it is not available (`deadman` in the examples)
 | `Info (I)`, `Has_Value (I)` | sequence number, source timestamp and writer of the value last read |
 | `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |
 | `Crom.Refused (I)`, `Crom.Invalid_Times (I)`, `Crom.Max_Age (I, Value, Has)` | how many messages it refused, how many values it took stamped ahead of the clock, and its freshness contract, as the core keeps them (D-166) |
+| `Crom.Lost (I)` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `Lost` of the `Sample_Info` of the next message of that writer |
 | `Remap (I, Topic)`, `Remap_When_Ready (I, Topic, Timeout)` | point the input at another topic |
 
 ```ada
@@ -703,7 +704,10 @@ refused inside a step (`Would_Block_Error`): a step uses `Call` and `Answer`. Ou
 the next answer that arrived with the number of the request it answers, `Wait (Client,
 Timeout)` sleeps until one may have, and `Call_Wait (Client, R, Timeout, A, Available)` sends
 and waits for the answer (`Available` false if it did not come in time: `Take` hands it out
-if it comes later). With `crom_ada_add_executable`, give the parts of the service in `TYPES`
+if it comes later). A loss is never silent (D-171): answers overwritten before the client
+took them, or requests its server lost because it called faster than the server took them,
+make `Take` raise `Lost_Error` once for each loss, before the answers kept; `Lost (Server)`
+and `Lost (Client)` count them. With `crom_ada_add_executable`, give the parts of the service in `TYPES`
 (`example_interfaces/srv/AddTwoInts_Request example_interfaces/srv/AddTwoInts_Response`).
 `add_two_ints_server_ada` and `add_two_ints_client_ada` in `crom_examples` are complete
 programs; they serve and ask the programs of every other language, and ROS 2 nodes.

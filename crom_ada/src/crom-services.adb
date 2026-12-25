@@ -158,6 +158,11 @@ package body Crom.Services is
       Cl.Handle := Handle;
    end Connect;
 
+   function Lost (S : Server) return Interfaces.Unsigned_64 is (Crom.C.Server_Lost (Checked (S.Handle, "server")));
+
+   function Lost (Cl : Client) return Interfaces.Unsigned_64 is
+     (Crom.C.Client_Lost (Checked (Cl.Handle, "client")));
+
    function Ready (Cl : Client) return Boolean is
       Is_Ready : aliased Interfaces.C.unsigned_char := 0;
    begin

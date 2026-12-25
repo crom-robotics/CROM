@@ -798,3 +798,17 @@ CE-134:
   never: "true"
   kind: defensive
   reason: "An input past its validity when the cycle began holds the cycle: no step views it (tested: the step does not run)."
+CE-135:
+  file: "crom/crates/crom-shm/src/history.rs"
+  condition: "if position >= word(&self.map, OFF_HEAD).load(SeqCst) || position % 8 != 0 || !self.intact(position) {"
+  never: "true"
+  kind: interleaving
+  reason: "A message overwritten while a reader that opens looks for where it starts: the writer moves the tail past it between the reader's load of the tail and the check. The reader then has no start and the first gap is not counted (D-171)."
+  shown_by: ["crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it"]
+CE-136:
+  file: "crom/crates/crom-shm/src/history.rs"
+  condition: "return (length <= self.max_payload && self.intact(position)).then_some(seq);"
+  never: "false"
+  kind: interleaving
+  reason: "The same race, after the number was read: the writer moved the tail past the message meanwhile, and the number read is not trusted."
+  shown_by: ["crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it"]

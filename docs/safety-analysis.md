@@ -366,6 +366,8 @@ tests, or an assumption of use that the integrator must make true.
 | CE-132 | `crom/crates/crom/src/io.rs` | `if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {` | false | defensive: The history of the slot a writer leaves is its own, open and of its format. |  |
 | CE-133 | `crom/crates/crom/src/io.rs` | `if before.header_check(p.seq, p.written.mono) == p.written.meta {` | false | defensive: What a writer wrote in its own history is whole, unless the memory was damaged from outside, which only a reader can be tested against. |  |
 | CE-134 | `crom/crates/crom/src/io.rs` | `} else if inner.cycle.unusable(&inner.raw) {` | true | defensive: An input past its validity when the cycle began holds the cycle: no step views it (tested: the step does not run). |  |
+| CE-135 | `crom/crates/crom-shm/src/history.rs` | `if position >= word(&self.map, OFF_HEAD).load(SeqCst) \|\| position % 8 != 0 \|\| !self.intact(position) {` | true | interleaving: A message overwritten while a reader that opens looks for where it starts: the writer moves the tail past it between the reader's load of the tail and the check. The reader then has no start and the first gap is not counted (D-171). | `crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it` |
+| CE-136 | `crom/crates/crom-shm/src/history.rs` | `return (length <= self.max_payload && self.intact(position)).then_some(seq);` | false | interleaving: The same race, after the number was read: the writer moved the tail past the message meanwhile, and the number read is not trusted. | `crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it` |
 
 ## Tools
 

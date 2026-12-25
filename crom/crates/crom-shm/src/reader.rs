@@ -346,6 +346,7 @@ impl Reader {
                 rejected: AtomicU64::new(0),
                 ann: AtomicU64::new(protocol::NO_TOKEN),
                 retries: AtomicU64::new(0),
+                lost: AtomicU64::new(0),
             };
             map.write(0, header);
             Ok(map)
@@ -628,6 +629,14 @@ impl Reader {
     /// Counts a sample refused because its check did not match (D-110), for the tools.
     pub fn note_rejected(&self) {
         self.hazard.view::<HazHeader>(0).rejected.fetch_add(1, Relaxed);
+    }
+
+    /// Counts messages of the writer's history overwritten before this reader got to them
+    /// (D-171, rule 2), for the tools.
+    pub fn note_lost(&self, count: u64) {
+        if count > 0 {
+            self.hazard.view::<HazHeader>(0).lost.fetch_add(count, Relaxed);
+        }
     }
 
     /// Releases the pinned buffer without reading a new one. Nothing while a sample is lent.

@@ -190,6 +190,9 @@ fn activities_run_and_the_clock_without_a_component_are_of_the_process() {
     assert_eq!(unsafe { crom_activity_create(null_mut(), other.as_ptr(), &schedule, &stage, &mut again) }, CROM_OK);
     unsafe {
         crom_activity_destroy(again);
+        // The run ended: its activity and what its code was given go too (LeakSanitizer).
+        crom_activity_destroy(activity);
+        drop(Box::from_raw(book as *mut Book));
         crom_manager_destroy(manager);
         crom_component_destroy(observer);
     }

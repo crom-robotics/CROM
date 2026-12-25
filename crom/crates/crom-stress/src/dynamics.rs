@@ -557,6 +557,11 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
             == 0;
     scn.check("the long-lived client had every request answered once, right", fine, a.line().trim_end().to_string());
     scn.check(
+        "what the long-lived client was told lost is what the core counted (D-171)",
+        u64_of(&a, "lost_told") == u64_of(&a, "core_lost"),
+        format!("{} told, {} counted", u64_of(&a, "lost_told"), u64_of(&a, "core_lost")),
+    );
+    scn.check(
         "the long-lived client never waited 2 s for an answer",
         u64_of(&a, "longest_wait_ms") < 2000,
         format!("{} ms", u64_of(&a, "longest_wait_ms")),

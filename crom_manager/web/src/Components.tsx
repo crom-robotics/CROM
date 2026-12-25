@@ -48,6 +48,8 @@ function Inspector({ node, top }: { node: PsNode; top: TopAnswer | null }) {
         <dd>{node.inputs} topics in, {node.outputs} out{placeOf(node.where) === 'local' ? '' : `, ${node.services} services`}</dd>
         <dt>Reads looked again</dt>
         <dd>{node.retries}</dd>
+        <dt>Messages lost</dt>
+        <dd>{node.lost}</dd>
       </dl>
       <h3>Cycle</h3>
       {!c ? (

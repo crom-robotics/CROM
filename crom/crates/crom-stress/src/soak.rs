@@ -15,7 +15,7 @@
 //! Duration: the workloads of scale and faults mixed for a long time, with the resource
 //! watcher on (`watch`).
 
-use crate::check::{judge_reads, judge_writes, reads};
+use crate::check::{judge_history_losses, judge_reads, judge_writes, reads};
 use crate::faults::{dead_places, dead_slots};
 use crate::fleet::{Level, Scn};
 use crate::jsonl::{as_u64, int, list_of, str_of, text, u64_of, Value};
@@ -314,6 +314,8 @@ fn body(scn: &mut Scn, watcher: &Watcher, run: Duration) -> Result<(), String> {
     scn.expect_all(&all_readers, "done", secs(40.0))?;
     let r = reads(scn, &all_readers, &all_writers);
     judge_reads(scn, &r, true);
+    // The topic of the writer that lives all along, with history: every skip counted (D-171).
+    judge_history_losses(scn, &r, &[0]);
     judge_writes(scn, &all_writers);
     if let Some(s) = scn.event(sub_drain, "summary") {
         let gaps: u64 = list_of(&s, "ins").iter().filter(|i| u64_of(i, "tid") == 0).map(|i| u64_of(i, "gaps")).sum();

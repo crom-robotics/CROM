@@ -1,0 +1,2 @@
+# Suppressions of the ubsan run of tools/sanitizers.sh (D-164). Only noise of third parties,
+# each entry with why it is not CROM's; a finding in CROM is fixed, never suppressed.

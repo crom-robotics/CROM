@@ -74,13 +74,17 @@ pub enum Error {
         /// What happened.
         reason: String,
     },
-    /// Answers of a client were overwritten before it took them: it asked more than its
-    /// server keeps for it without looking (D-171). The ones left are still handed out.
+    /// Calls of a client that will never be answered (D-171): its answers were overwritten
+    /// before it took them (it asked more than its server keeps for it without looking), or
+    /// its server lost its requests (it called faster than the server took them). The
+    /// answers left are still handed out.
     Lost {
         /// Service or action involved.
         name: String,
-        /// How many answers were lost.
+        /// How many calls were lost.
         count: u64,
+        /// Whether its server lost the requests; otherwise, the answers were lost.
+        requests: bool,
     },
     /// A call that waits was made inside a step, which must not wait: it would break the
     /// pace of the component. Nothing was sent.
@@ -162,10 +166,15 @@ impl fmt::Display for Error {
             }
             Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
             Error::Unanswered { name, reason } => write!(f, "{name}: {reason}"),
-            Error::Lost { name, count } => write!(
+            Error::Lost { name, count, requests: false } => write!(
                 f,
                 "{name}: {count} answer(s) overwritten before they were taken: it asked more than its server \
                  keeps for it without looking (history in the options the service is served with)"
+            ),
+            Error::Lost { name, count, requests: true } => write!(
+                f,
+                "{name}: {count} request(s) lost by the server, overwritten before it took them: the client \
+                 called faster than the server serves (history in the options the client is made with)"
             ),
             Error::WouldBlock { name, what } => {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")

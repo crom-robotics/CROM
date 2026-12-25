@@ -130,6 +130,12 @@ pub trait Port {
         None
     }
 
+    /// How many messages of what the port reads were lost: overwritten in their writer's
+    /// history before it read them (D-171, rule 2). The status page sums them. 0 by default.
+    fn port_lost(&self) -> u64 {
+        0
+    }
+
     /// Bookkeeping done while the cycle waits for the next one, once per wait, never inside a
     /// step (D-47): taking what the discoverer prepared (D-170); without the daemon, a look at
     /// `/proc` for whether writers live. Nothing by default.
@@ -194,6 +200,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_max_age(&self) -> Option<Duration> {
         (**self).port_max_age()
+    }
+
+    fn port_lost(&self) -> u64 {
+        (**self).port_lost()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {
@@ -1347,6 +1357,8 @@ pub struct Cycle {
     // What the guarded states did to the thread of the steps: times it waited, its longest
     // wait and hold (ns), as of the last step.
     locks: (u64, u64, u64),
+    // Messages its ports lost, as of the last wait (D-171).
+    lost: u64,
     // The same for steps over their budget.
     over_budget: (Option<Instant>, u64, Duration),
     // Holds of guarded states past their declared most: when last said, and those since.
@@ -1570,6 +1582,7 @@ impl Cycle {
             step_wait: None,
             warned_wait: None,
             locks: (0, 0, 0),
+            lost: 0,
             over_budget: (None, 0, Duration::ZERO),
             over_hold: (None, None),
             alloc_mark: None,
@@ -1842,6 +1855,7 @@ impl Cycle {
             lock_max_hold_ns: self.locks.2,
             allocations: self.report.allocations,
             watched: u64::from(crom_shm::watch::watched()),
+            lost: self.lost,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -1862,7 +1876,12 @@ impl Cycle {
         }
         self.idled = true;
         self.watch_daemon();
-        ports.each(&mut |port| port.between_cycles());
+        let mut lost = 0u64;
+        ports.each(&mut |port| {
+            port.between_cycles();
+            lost = lost.saturating_add(port.port_lost());
+        });
+        self.lost = lost;
         true
     }
 
@@ -3553,6 +3572,10 @@ impl Port for OutsideTheStep<'_> {
 
     fn port_kind(&self) -> &'static str {
         self.0.port_kind()
+    }
+
+    fn port_lost(&self) -> u64 {
+        self.0.port_lost()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {

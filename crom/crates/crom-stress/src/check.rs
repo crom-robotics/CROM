@@ -47,6 +47,13 @@ pub struct Reads {
     pub silent: Vec<String>,
     /// The largest message read per topic id.
     pub max_size: HashMap<u64, u64>,
+    /// Messages the core counted lost (D-171), and what the drains said of them.
+    pub lost: u64,
+    /// Inputs whose losses do not add up: a drain that said more than the core counted, a
+    /// latest value that counted a loss.
+    pub unsaid: Vec<String>,
+    /// Per input that drains, by topic id: (what it skipped, what the core counted lost).
+    pub drained: Vec<(u64, u64, u64)>,
 }
 
 // The summary of a worker: at `done`, or when it exits.
@@ -86,6 +93,17 @@ pub fn reads(scn: &Scn, readers: &[usize], writers: &[usize]) -> Reads {
             let tid = u64_of(input, "tid");
             r.got += u64_of(input, "got");
             r.gaps += u64_of(input, "gaps");
+            // A loss is never silent (D-171): a drain says no more than the core counted (a
+            // loss is said with the next message of its writer), a latest value loses nothing.
+            let (lost, said) = (u64_of(input, "lost"), u64_of(input, "said_lost"));
+            r.lost += lost;
+            let drain = matches!(input.get("drain"), Some(Value::Bool(true)));
+            if (drain && said > lost) || (!drain && lost > 0) {
+                r.unsaid.push(format!("{name} topic {tid}: {lost} lost, {said} said"));
+            }
+            if drain {
+                r.drained.push((tid, u64_of(input, "gaps"), lost));
+            }
             let bad: u64 = match input.get("bad") {
                 Some(Value::Obj(kinds)) => kinds.iter().map(|(_, v)| as_u64(v)).sum(),
                 _ => 0,
@@ -137,6 +155,11 @@ pub fn judge_reads(scn: &mut Scn, r: &Reads, finals: bool) {
     scn.check("no refused message ever read", r.refused_seen == 0, format!("{}", r.refused_seen));
     scn.check("no error reading", r.errors == 0, format!("{} errors {}", r.errors, first(r)));
     scn.check("every reader left its summary", r.silent.is_empty(), r.silent.join(", "));
+    scn.check(
+        "what the core counted lost, the drains said, and a latest value lost nothing",
+        r.unsaid.is_empty(),
+        r.unsaid.iter().take(4).cloned().collect::<Vec<_>>().join("; "),
+    );
     if finals {
         let mut detail = r.missing.iter().take(6).cloned().collect::<Vec<_>>();
         detail.extend(r.mismatched.iter().take(6).cloned());
@@ -152,6 +175,23 @@ pub fn judge_reads(scn: &mut Scn, r: &Reads, finals: bool) {
     }
     scn.metric("messages_read", int(r.got));
     scn.metric("messages_skipped_latest_only", int(r.gaps));
+    scn.metric("messages_lost_in_histories", int(r.lost));
+}
+
+/// On the topics `tids`, whose writers live all along and keep a history: what each drain
+/// skipped is exactly what the core counted lost (D-171).
+pub fn judge_history_losses(scn: &mut Scn, r: &Reads, tids: &[u64]) {
+    let off: Vec<String> = r
+        .drained
+        .iter()
+        .filter(|(tid, gaps, lost)| tids.contains(tid) && gaps != lost)
+        .map(|(tid, gaps, lost)| format!("topic {tid}: {gaps} skipped, {lost} counted"))
+        .collect();
+    scn.check(
+        "what a drain skipped of a writer with history is what the core counted lost",
+        off.is_empty(),
+        off.join("; "),
+    );
 }
 
 /// Writes that failed, by the writers that said; with the slowest write.
