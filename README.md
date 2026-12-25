@@ -66,8 +66,10 @@ to grow next to the ROS 2 software you already have, not instead of it.
 - **Part of the ROS 2 graph.** The `cromd` daemon connects a CROM system with ROS 2 nodes
   running `rmw_zenoh`, in both directions, and announces every component as a node.
 - **Several writers and readers per topic**, mixing CROM components and ROS 2 nodes.
-- **Isolation.** Each writer owns its memory and readers map it read-only; when a component
-  crashes, the daemon cleans up after it and the rest keeps running.
+- **Fault containment between processes.** Each writer owns its memory and readers map it
+  read-only (sealed, on Linux 5.1 or newer); when a component crashes, the daemon cleans up
+  after it and the rest keeps running. Processes still share the user, the kernel, memory
+  and processors: see the [threat model](docs/threat-model.md).
 - **Monitoring that does not disturb.** `crom ps`, `crom top`, `crom graph` and
   `crom why <topic>` read the state of the system straight from shared memory: rates, ages,
   real connections and how far behind each reader is, without subscribing to anything.
@@ -79,8 +81,9 @@ to grow next to the ROS 2 software you already have, not instead of it.
   (`integrity`). A missed deadline, a stale input, a step that never ends, a daemon that is
   gone or an allocation in a real-time step is counted and said, with a declared reaction.
 - **Real time.** Priorities derived from deadlines, memory locked, cycles tied to a
-  processor, a data path that never allocates or calls the system, and allocations of your
-  own real-time steps watched.
+  processor, a data path that allocates nothing and makes no system call in steady state
+  (fixed topics; the exceptions are documented), and allocations of your own real-time steps
+  watched.
 - **Several activities in one program**, each at its rate in a thread CROM makes, sharing
   state without locks (`Shared`, `Mailbox`) or in place with priority inheritance
   (`Guarded`); several components in a declared order (`Sequence`), in one process or
@@ -89,19 +92,22 @@ to grow next to the ROS 2 software you already have, not instead of it.
   the managed life cycle, TF, logging to `/rosout`, recordings in MCAP that `ros2 bag`
   reads, simulated time and repeatable replays in lockstep.
 - **A system checked before it runs.** `crom check` asks every program what it declares and
-  says whether it fits: writers, types, freshness, chains, memory, and real-time cycles that
-  meet their deadlines on each processor. A sealed system refuses anything else. Modes say
+  says whether it fits: writers, types, freshness, chains, memory, and the schedulability of
+  real-time cycles on each processor, from their declared budgets (what it cannot prove, it
+  says). A sealed system refuses anything else. Modes say
   what it does when a part fails, `cromd` restarts what falls, and a black box keeps what
   happened before a failure.
 - **Evidence for safety.** A hazard and failure analysis of the core, with every requirement
-  traced to its code and its tests, a safety manual and a threat model, with IEC 61508-3 SIL
-  2 as the target of the evidence ([docs/safety-manual.md](docs/safety-manual.md)).
+  traced to its code and its tests, a safety manual with the assumptions of use and how to
+  integrate a safety function, and a threat model. IEC 61508-3 SIL 2 is the target of the
+  evidence; CROM is not certified, and it is not the safety path
+  ([docs/safety-manual.md](docs/safety-manual.md)).
 - **Secure when asked.** Mutual TLS between machines, `access:` rules per machine, signed
   releases.
 - **From the desk to the robot.** `crom deploy` installs a system on a robot from the pixi
   environment of the workspace, with its packages built here for the robot (or on it),
-  runs it as a service, and goes back to the release before when the new one does not
-  come up; `crom doctor` says what the robot needs
+  runs it as a service, checks that it comes up and goes back to the release before when it
+  does not (the cases covered are in [docs/deploy.md](docs/deploy.md#a-switch-is-a-transaction)); `crom doctor` says what the robot needs
   ([docs/deploy.md](docs/deploy.md)).
 
 ## A component

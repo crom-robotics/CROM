@@ -1,37 +1,85 @@
-# Assumptions of use (AoU-n): what the integrator must make true (D-137).
+# Assumptions of use (AoU-n): what the integrator must make true (D-137), and how each one
+# is covered (D-172, SAFE-04).
 #
 # AoU-n:
 #   text: "what the integrator must do or ensure"
 #   controls: [H-2, FM-7]     # optional: what it controls
+#   covered: [check, deploy, runtime, integrator]
+#       check: crom check verifies it before anything runs
+#       deploy: crom deploy (through crom doctor) refuses or warns before it starts
+#       runtime: the runtime of CROM enforces it while it runs
+#       integrator: no tool can tell: the integrator's duty
+#   method: "how each part named in covered is done"
+#   evidence: [SR-9, CK-7, "crom/crates/x/tests/y.rs::a_test"]   # optional: SR, CK, TL or path::test
+#   consequence: "what happens when it does not hold"
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
 
 AoU-1:
   text: "Every process of a domain runs as one user, and no process that is not trusted runs as that user (see the threat model): CROM keeps other users out, not a process of the same user that means harm."
   controls: [UCA-7, FM-8]
+  covered: [runtime, deploy, integrator]
+  method: "Runtime: the store of a domain is in directories and files only its user can open (0700, 0600), and the memory of a writer is read-only for every other process and sealed. Deploy: crom doctor warns when kernel.yama.ptrace_scope is 0. Integrator: one user for the robot software, nothing untrusted under it."
+  evidence: [SR-9, "crom/crates/crom-shm/src/tests.rs::file_permissions_enforce_who_writes", "crom/crates/crom-cli/tests/deploy.rs::the_doctor_says_whether_the_memory_of_the_components_is_sealed"]
+  consequence: "A process of the same user can read every topic, fill the shared memory, kill or stop components, and bypass the library (and so the seal of a closed system); with ptrace allowed it can write the memory of another process. Nothing in CROM detects it."
 AoU-2:
   text: "The kernel is Linux 5.1 or newer, so that memory can be sealed; a system that declares rigour (closed: true) requires it, and kernel.yama.ptrace_scope is 1 or more."
   controls: [FM-8]
+  covered: [deploy, runtime]
+  method: "Deploy: crom doctor, which crom deploy runs first, fails a closed system on a kernel that cannot seal (the deploy is refused) and warns otherwise; it warns when ptrace_scope is 0. Runtime: the store seals the memory of every writer when the kernel can, and a reader then refuses memory without its seals."
+  evidence: [SR-9, "crom/crates/crom-cli/tests/deploy.rs::the_doctor_says_whether_the_memory_of_the_components_is_sealed"]
+  consequence: "On an older kernel the memory of a writer is a file that any process of the user can write or truncate: a mistake of another process can change a value, seen only by integrity (AoU-3). A process started by hand, outside crom deploy, is not stopped by the doctor."
 AoU-3:
   text: "Topics that carry safety data declare integrity when a change of memory outside any bug of CROM is a concern (no ECC memory, radiation)."
   controls: [FM-11]
+  covered: [check, runtime, integrator]
+  method: "Check: the integrity declared is consistent (a reader that checks and a writer that does not, a ROS 2 node that writes a checked topic, a name declared and not used). Runtime: each sample of such a topic carries a CRC-32C, and a reader refuses one that does not match. Integrator: choosing which topics need it."
+  evidence: [SR-12, CK-7, CK-8, CK-9, CK-25]
+  consequence: "On a topic without integrity a bit changed in memory is read as a valid value; only its freshness is still checked. The check covers the identity, stamp, length and bytes of a sample of a topic, not services or actions (22.8)."
 AoU-4:
   text: "Real-time cycles run on a kernel with PREEMPT_RT, as a user allowed to lock memory and to take real-time priorities."
   controls: [FM-24]
+  covered: [runtime, deploy, check, integrator]
+  method: "Runtime: a cycle that requires real time gets its priority, processor, locked memory and stack before its first step or does not start, saying what to change; one that only asks for it goes on without and says so. Deploy: crom doctor fails when the real-time limit of the user is below what a process asks. Check: crom check --live warns when a cycle starts later than the jitter declared for its machine. Integrator: the PREEMPT_RT kernel and the tuning of the platform (interrupts, isolated processors, frequency), which no tool of CROM checks."
+  evidence: [SR-23, CK-75, "crom/crates/crom-cli/tests/deploy.rs::what_the_doctor_finds_and_what_it_says_to_do"]
+  consequence: "Without PREEMPT_RT the latency of a cycle has no bound: the response times of crom check rest on a jitter the kernel does not keep. Without the limits, a cycle that requires real time does not start; one that only asks for it runs with ordinary scheduling."
 AoU-5:
   text: "No safety function depends on data that crosses the network or the gateway to ROS 2: those carry observation and commands that the robot can do without."
   controls: [H-3]
+  covered: [runtime, check, integrator]
+  method: "Runtime: an output or input declared local is neither sent to nor fed from the network. Check: a chain across machines is not proven unless the network is in it. Integrator: keeping safety loops between CROM components of one machine, their topics local."
+  evidence: [CK-32, "crom/crates/cromd/tests/gateway.rs::a_local_output_is_neither_announced_nor_sent", "crom/crates/cromd/tests/gateway.rs::a_local_input_is_not_fed_from_outside_even_beside_one_that_is"]
+  consequence: "Data across the network can be late, lost or (without security: on) sent by anyone on it, and a ROS 2 node cannot add integrity: only the freshness contract of the reader sees it stop."
 AoU-6:
   text: "Every input that a safety function reads declares a freshness contract (max_age) and a reaction for when it persists (on_stale), and every safety loop declares its deadline and on_miss."
   controls: [UCA-9, UCA-10, UCA-11]
+  covered: [runtime, check, integrator]
+  method: "Runtime: a step never runs on an input older than its max_age; held cycles, misses and stuck steps are counted and reacted to as declared. Check: each declared max_age and valid_for is compared with the period of its writer, and the deadlines with the processors. Integrator: declaring them; crom check cannot tell a safety input from another and does not demand them."
+  evidence: [SR-25, SR-26, SR-27, SR-28, CK-20, CK-22, CK-23, CK-57]
+  consequence: "An input without max_age is used whatever its age; with no reaction declared, what persists is only said, at most every 10 s."
 AoU-7:
   text: "The system declares a safe mode that brings the robot to rest (for example a component that publishes zero velocity), and rules that lead to it."
   controls: [H-6, UCA-12]
+  covered: [check, runtime, integrator]
+  method: "Check: a table of modes holds together (its safe mode is there, fallbacks and rules only go to safer modes), and a safe mode that activates nothing is a warning. Runtime: a change that fails or runs out of time goes to the fallback and down to the safe mode, saying what was reached. Integrator: declaring the modes, and what the safe mode does physically."
+  evidence: [SR-34, SR-35, SR-36, SR-37, CK-66, CK-69]
+  consequence: "Without modes, a failure is said and reacted to in its component, and nothing brings the robot to rest. A safe mode reached is a configuration of the software, not the actuator acknowledged at rest (SAFE-02)."
 AoU-8:
   text: "On the robot, components run under systemd as crom deploy writes their units, so that a process that dies or ends a stuck step is started again within its limits."
   controls: [FM-31, FM-38]
+  covered: [deploy, runtime, integrator]
+  method: "Deploy: crom deploy writes a unit per process that starts it again on failure, limited by its restart policy. Runtime: on_stuck with exit ends the process of a stuck step; the daemon puts a fallen component back a bounded number of times. Integrator: starting safety components only through crom deploy."
+  evidence: [SR-28, SR-37, "crom/crates/crom-cli/tests/deploy.rs::the_units_say_order_priority_cpus_and_memory", "crom/crates/crom-cli/tests/restart.rs::a_release_limits_how_often_systemd_starts_a_process_and_carries_the_restarts"]
+  consequence: "A process started by hand that dies or ends a stuck step stays down: its readers see the writer gone and the modes see the component lost, and nothing starts it again."
 AoU-9:
   text: "A program that uses the C interface directly keeps the contract of the header on its handles: none is used after it is destroyed, nor from two threads at once unless the header says it may be. The bindings of CROM keep it for their users."
   controls: [FM-46]
+  covered: [runtime, integrator]
+  method: "Runtime: every pointer, text, length and count is checked at the entry of each call, and no panic crosses it. Integrator: a handle used after it is destroyed, or from two threads, cannot be told from a valid one: the program must not do it."
+  evidence: [SR-39, SR-40, SR-41, SR-42]
+  consequence: "Undefined behaviour in the process that breaks it: its components may fault, publish wrong values or die. Other processes keep their memory (SR-9) and see a writer that dies."
 AoU-10:
   text: "The compilers that build a system (Rust, C++, Ada) are chosen and qualified by its integrator for its standard; CROM builds with stable Rust, without nightly features, so that a qualified compiler can be used."
+  covered: [integrator]
+  method: "Integrator: choosing and qualifying the compilers. CROM declares the oldest Rust it supports (rust-version in crom/Cargo.toml), and the CI builds it with that stable compiler (job msrv)."
+  consequence: "An error of the compiler reaches the binary unseen: no evidence of CROM covers code that the compiler made wrong."

@@ -2,7 +2,8 @@
 
 For the engineer who builds a safety-related robot system with CROM. It says what CROM
 guarantees, what the system around it must make true, what CROM detects and how soon, what
-it does not detect, and how to configure a system for safety. The evidence behind each
+it does not detect, how to configure a system for safety, and how to integrate a safety
+function with it. The evidence behind each
 statement (hazards, failure modes, requirements, the code and the tests of each) is in the
 [safety analysis](safety-analysis.md).
 
@@ -27,21 +28,27 @@ falls behind or dies is seen and reacted to as declared.
 
 ## Assumptions of use
 
-What the system must make true. Each one has its identifier in the
-[analysis](safety-analysis.md#assumptions-of-use), with the failure modes it controls.
+What the system must make true, and how each assumption is covered: verified by `crom check`
+before anything runs (*check*), refused or warned by `crom deploy` through `crom doctor`
+before it starts (*deploy*), enforced by the runtime while it runs (*runtime*), or left to
+the integrator because no tool can tell (*integrator*). An assumption that is partly the
+integrator's is never a pass of a tool: the last column says what happens when it does not
+hold. The identifiers of the evidence (requirements SR-n, rules of `crom check` CK-n, and the
+tests) are in the [analysis](safety-analysis.md#assumptions-of-use), which is written from
+`safety/assumptions.yaml` and checked in every test run.
 
-| Id | Assumption | How to meet it |
-|---|---|---|
-| AoU-1 | Every process of a domain runs as one user, and no process that is not trusted runs as that user. | One user for the robot software; nothing else runs as it. See the [threat model](threat-model.md). |
-| AoU-2 | Linux 5.1 or newer, so that memory can be sealed; `kernel.yama.ptrace_scope` is 1 or more. | `crom doctor` says whether memory is sealed. Declare `closed: true` to require it. |
-| AoU-3 | Topics that carry safety data declare integrity when a change of memory outside any bug is a concern. | `integrity:` in the system file ([deploy](deploy.md#checked-messages-integrity)). |
-| AoU-4 | Real-time cycles run on a `PREEMPT_RT` kernel, as a user allowed to lock memory and to take real-time priorities. | `ulimit -l unlimited` and `ulimit -r` high enough (`crom doctor` checks the real-time limit); a cycle that requires real time refuses to start otherwise. |
-| AoU-5 | No safety function depends on data that crosses the network or the gateway to ROS 2. | Keep safety loops on one machine, between CROM components; mark their topics `local`. |
-| AoU-6 | Every input of a safety function declares `max_age` and `on_stale`; every safety loop declares its deadline and `on_miss`. | In the code of each component: see [cycles with a contract](features.md#cycles-with-a-contract). |
-| AoU-7 | The system declares a safe mode that brings the robot to rest, and rules that lead to it. | `modes:` with `safe:` and `when:` ([deploy](deploy.md#modes-of-the-system-modes)); the safe mode activates a component that stops the robot. |
-| AoU-8 | On the robot, components run under systemd as `crom deploy` writes their units. | Deploy with `crom deploy`; do not start safety components by hand. |
-| AoU-9 | A program that uses the C interface directly keeps the contract of the header on its handles: none used after it is destroyed, nor from two threads at once unless the header allows it. | Use the bindings of CROM (C++, Python, TypeScript, Ada), which keep it; in C, follow `crom.h`. |
-| AoU-10 | The compilers that build a system (Rust, C++, Ada) are chosen and qualified by its integrator. | CROM builds with stable Rust, without nightly features, so a qualified compiler can be used. |
+| Id | Assumption | Covered by | How | When it does not hold |
+|---|---|---|---|---|
+| AoU-1 | Every process of a domain runs as one user, and no process that is not trusted runs as that user. | runtime, deploy, integrator | Runtime: the store is open only to its user (0700, 0600); the memory of a writer is read-only for every other process and sealed (SR-9). Deploy: `crom doctor` warns when `kernel.yama.ptrace_scope` is 0. Integrator: one user for the robot software, nothing untrusted under it ([threat model](threat-model.md)). | A process of the same user can read every topic, fill the shared memory, kill or stop components and bypass the library, the seal included. Nothing in CROM detects it. |
+| AoU-2 | Linux 5.1 or newer, so that memory can be sealed; `kernel.yama.ptrace_scope` is 1 or more. | deploy, runtime | Deploy: `crom doctor`, which `crom deploy` runs first, fails a `closed: true` system on a kernel that cannot seal, and warns otherwise. Runtime: the store seals every writer's memory when the kernel can; a reader then refuses memory without its seals (SR-9). | The memory of a writer is a file any process of the user can write: only integrity (AoU-3) sees a change. A process started by hand skips the doctor. |
+| AoU-3 | Topics that carry safety data declare integrity when a change of memory outside any bug is a concern. | check, runtime, integrator | Check: the declarations agree (CK-7, CK-8, CK-9, CK-25). Runtime: a CRC-32C per sample, refused when it does not match (SR-12). Integrator: choosing the topics, with `integrity:` ([deploy](deploy.md#checked-messages-integrity)). | A changed bit is read as a valid value; only freshness is still checked. Services and actions carry no check yet (design 22.8). |
+| AoU-4 | Real-time cycles run on a `PREEMPT_RT` kernel, as a user allowed to lock memory and to take real-time priorities. | runtime, deploy, check, integrator | Runtime: a cycle that requires real time gets priority, processor, locked memory and stack before its first step, or does not start (SR-23). Deploy: `crom doctor` fails when the real-time limit is below what a process asks. Check: `crom check --live` warns of a cycle that starts later than the declared jitter (CK-75). Integrator: the `PREEMPT_RT` kernel and the tuning of the platform, which no tool of CROM checks. | Without `PREEMPT_RT` the latency of a cycle has no bound, and the response times of `crom check` rest on a jitter the kernel does not keep. |
+| AoU-5 | No safety function depends on data that crosses the network or the gateway to ROS 2. | runtime, check, integrator | Runtime: a port declared `local` is neither sent to nor fed from the network. Check: a chain across machines is not proven unless the network is in it (CK-32). Integrator: safety loops between CROM components of one machine, their topics `local`. | Data across the network can be late, lost, or sent by anyone on it without `security: on`; a ROS 2 node cannot add integrity, and `valid_for` is not applied by readers on other machines. |
+| AoU-6 | Every input of a safety function declares `max_age` and `on_stale`; every safety loop declares its deadline and `on_miss`. | runtime, check, integrator | Runtime: no step on an input older than its `max_age`; what persists is reacted to as declared (SR-25 to SR-28). Check: each `max_age` and `valid_for` against the period of its writer, the deadlines against the processors (CK-20, CK-22, CK-23, CK-57). Integrator: declaring them ([cycles with a contract](features.md#cycles-with-a-contract)); `crom check` cannot tell a safety input from another and does not demand them. | An input without `max_age` is used whatever its age; with no reaction declared, what persists is only said, at most every 10 s. |
+| AoU-7 | The system declares a safe mode that brings the robot to rest, and rules that lead to it. | check, runtime, integrator | Check: the table holds together and its safe mode is there (CK-69); a safe mode that activates nothing is a warning (CK-66). Runtime: a change that fails or runs out of time goes down to the safe mode, saying what was reached (SR-34 to SR-37). Integrator: `modes:` with `safe:` and `when:` ([deploy](deploy.md#modes-of-the-system-modes)), and what the safe mode does physically. | Without modes nothing brings the robot to rest. A safe mode reached is a configuration of the software, not the actuator acknowledged at rest. |
+| AoU-8 | On the robot, components run under systemd as `crom deploy` writes their units. | deploy, runtime, integrator | Deploy: a unit per process that starts it again on failure, within its restart policy. Runtime: `on_stuck` with `exit` ends the process of a stuck step (SR-28); a fallen component is put back a bounded number of times (SR-37). Integrator: starting safety components only through `crom deploy`. | A process started by hand that dies stays down: its readers see the writer gone and the modes see it lost. |
+| AoU-9 | A program that uses the C interface directly keeps the contract of the header on its handles: none used after it is destroyed, nor from two threads at once unless the header allows it. | runtime, integrator | Runtime: every pointer, text, length and count is checked at the entry of each call, and no panic crosses it (SR-39 to SR-42). Integrator: use the bindings of CROM, which keep the contract; in C, follow `crom.h`. | Undefined behaviour in that process. Other processes keep their memory and see a writer that dies. |
+| AoU-10 | The compilers that build a system (Rust, C++, Ada) are chosen and qualified by its integrator. | integrator | CROM declares the oldest Rust it supports (`rust-version`, 1.75) and the CI builds it with that stable compiler, without nightly features, so a qualified compiler can be used. | An error of the compiler reaches the binary unseen. |
 
 ## What CROM detects, and how soon
 
@@ -108,6 +115,99 @@ In `crom.system.yaml` ([deploy](deploy.md)):
   be put back.
 - `blackbox:`, so that what happened before a failure is kept.
 - `crom check` before every deploy; with modes declared, `crom deploy` does not skip it.
+
+## Integrating a safety function
+
+CROM 1.0 is the middleware of nominal control with verified contracts. It is not the safety
+path: a safety function (a protective stop, a speed and separation monitor, a limit on what an
+actuator may do) is external to it, and relies on what CROM checks and says (design 22.16).
+The acceptance of a safety path needs hardware that CROM cannot show on a computer: an
+independent supervisor, tests with the hardware in the loop, measured stopping times.
+
+### The reference architecture
+
+```
+ sensors --> [ CROM components: nominal control ] -- command (valid_for, integrity) --+
+                    |                                                                 v
+                    | status, modes, writers gone                      [ arbiter: actuator driver ] --> actuator
+                    v                                                                 ^
+             [ independent supervisor: own processor, own time base, own stop path ] -+--> stop (STO, contactor)
+```
+
+- **CROM as nominal control.** Perception, planning and control run as CROM components, with
+  their contracts declared and checked (AoU-6), and the modes of the system bring the software
+  to a safe configuration when a part fails (AoU-7).
+- **An arbiter in front of the actuator.** The last element before the actuator applies a
+  command only when it is *valid* (decoded, its integrity check passed), *unexpired* (within
+  its `valid_for`) and *intact*, and goes to its safe output when there is none. It measures
+  time on its own time base, not on a time that the nominal control gives it. It is best a
+  process of its own, on a processor without other real-time work, or a drive or
+  microcontroller outside the computer. The example `safe_actuator` of `crom_examples` (to
+  come, in every language) is an actuator driver that does this as a CROM component, and
+  shows where an external watchdog plugs in.
+- **An independent supervisor.** It does not share the causes of failure of the nominal
+  control: its own processor or controller, its own monitoring of power, a hardware watchdog
+  that the arbiter must keep alive, and a stop path that does not ask CROM (safe torque off, a
+  contactor). It may read what CROM says (the state of the components, the mode, the writers
+  that are gone) as information, never as its only input.
+
+### What CROM gives it
+
+| Mechanism | What it gives the arbiter and the supervisor | Design | Evidence |
+|---|---|---|---|
+| `valid_for` | A command that expires: counted from its publication on the monotonic clock of the machine, whatever its stamp; it expires even if its writer blocks or dies. A sample that cannot be decoded never brings an expired value back, nor gives it the expiry of another sample; the write time and `valid_for` of a sample are covered by a local header check. A stamp from the future is not fresh. Only CROM readers on the same machine apply it. | 5.16, 6.12 (D-166) | SR-5; tests `a_stale_value_never_comes_back_after_a_sample_that_cannot_be_decoded`, `a_value_keeps_its_own_expiry_when_another_writer_sends_what_cannot_be_decoded`, `a_drain_does_not_hand_out_what_already_expired`, `a_stamp_from_the_future_has_no_age_and_is_never_fresh` (`crom/crates/crom/tests/accepted.rs`) |
+| `max_age` and `on_stale` | A step that never runs on an input older than declared, judged on the clock of the domain; after a count of held cycles, the declared reaction. | 6.6 | SR-25, SR-26 |
+| Deadline and `on_miss` | A missed deadline counted when the step ends, and reacted to after a count within a window. It is seen after the step: what the step published before is already out. | 8.13 (D-82) | SR-26, SR-27 |
+| Modes and the safe mode | A declared table of modes; rules that only go to safer modes; a change that fails or runs out of time goes down to the safe mode, and what was reached is said. Complete on one machine; a change coordinated across machines is after 1.0. | 22.3 (D-105) | SR-34 to SR-37, CK-66, CK-69 |
+| Integrity | A CRC-32C per sample of a topic that declares it; a reader refuses what does not match, and it refreshes nothing. Topics only: services and actions carry no check yet. | 22.8 (D-110) | SR-12 |
+| Stuck watch and watchers | A step that never ends is seen by a watcher outside it, said with its cause, and with `exit` its process ends so that systemd starts it again. Whatever watches or decides starts with a handshake, or the start is an error; no failure of a watcher is silent. The [detection table](#what-crom-detects-and-how-soon) gives, for each mechanism, its threshold, its interval of observation and the scheduling it depends on. | 8.14, 8.30 (D-168) | SR-28, SR-33, SR-6 |
+
+### What CROM does not give it
+
+- **It is not the safety path.** There is no command lease checked by its receiver, and no
+  token of a cycle completed in time: a command published during a step that then misses its
+  deadline, or whose process then dies, stays valid for its readers until its `valid_for`
+  passes (RT-08). Keep `valid_for` of commands as short as the arbiter can bear. Both are
+  after 1.0 (design 22.16).
+- **No enforced time partitioning.** Budgets are watched and counted, not enforced (D-103,
+  design 8.19 and 22.11): a real-time step that runs away delays everything of lower priority
+  on its processor, the stuck watch and the threads of the daemon included, which run with
+  ordinary scheduling. Keep a processor free of real-time work, and the arbiter apart.
+- **A safe mode is a configuration, not a physical state.** The mode reached says which
+  components are active; it does not acknowledge that the actuator is at rest (SAFE-02). The
+  arbiter and the supervisor stop the actuator without waiting for a change of mode.
+- **Causes common to everything on the computer** (SAFE-05): its power, its kernel and its
+  hardware (memory, processors), the resources every process shares (memory, `/dev/shm`,
+  processor time), and every process of the same user (AoU-1). A process that dies takes all
+  its activities with it. CROM runs on Linux, which is not a certified operating system.
+- **Detection times are not fault-tolerant time intervals.** The times marked *measured* in
+  the detection table come from tests on a laptop; the interval of a safety function is
+  measured on its robot, with its supervisor.
+
+### Commissioning checklist
+
+For each system, signed by whoever is responsible for its safety case:
+
+- [ ] The hazards of the robot are analysed, and each safety function is assigned to a path
+      outside CROM: the arbiter, the supervisor, the stop path.
+- [ ] Every assumption of use (AoU-1 to AoU-10) is met, and each one that is the integrator's
+      is recorded with how.
+- [ ] Every command to an actuator declares `valid_for` and `integrity`, and the arbiter is a
+      CROM reader on the same machine as its writers (AoU-3, AoU-5).
+- [ ] Every safety input declares `max_age` and `on_stale`; every safety loop a deadline,
+      `on_miss` and `on_stuck` with `exit` (AoU-6).
+- [ ] `modes:` declares a safe mode that activates what stops the robot, and rules for every
+      lost component and stale topic that matters (AoU-7).
+- [ ] `closed: true`, a seal made with `crom check --seal`, and `crom check` with no errors.
+- [ ] `crom doctor` passes on every machine; the kernel is `PREEMPT_RT` (AoU-2, AoU-4).
+- [ ] Every component runs as `crom deploy` writes its units (AoU-8).
+- [ ] A processor is free of real-time work, and the arbiter runs apart from the nominal
+      control.
+- [ ] The arbiter goes to its safe output when commands stop, expire, are refused or
+      revived, and when its watchdog is not kept alive: each case tested on the robot.
+- [ ] The time from each fault to the actuator at rest is measured on the robot, with the
+      real supervisor, and is within the interval of its safety function.
+- [ ] `blackbox:` is on, so that what happened before a stop is kept.
 
 ## Tools
 
