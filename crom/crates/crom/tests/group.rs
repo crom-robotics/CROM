@@ -610,6 +610,59 @@ fn transitions_by_hand_before_a_run_are_where_the_run_goes_on_from() {
 }
 
 #[test]
+fn a_component_shut_down_by_hand_starts_over_in_its_next_run() {
+    // Finalized by hand (not by an error processing): the run starts it over, to its start_in.
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    assert!(c.transition(Transition::Configure).unwrap());
+    assert!(c.transition(Transition::Shutdown).unwrap());
+    let report = c.run(every(1).max_cycles(2), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.steps, 2);
+}
+
+#[test]
+fn a_group_whose_undoing_fails_ends_the_run_and_whose_leader_fails_going_down_is_its_error_processing() {
+    // A follower refuses to activate: the leader is undone (deactivate), and its code for it
+    // fails: the run ends with that failure.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a"]);
+    g.refuse("a:activate");
+    let mut sequence = Sequence::new();
+    sequence
+        .add_managed(&g.leader, (), |event, ()| match event {
+            Event::Transition(Transition::Deactivate) => Err(Error::Argument("the brakes do not answer".into())),
+            _ => Ok(()),
+        })
+        .unwrap()
+        .start_in(State::Active);
+    assert!(wrong(sequence.run(every(2))).contains("its code for deactivate failed: the brakes do not answer"));
+    // Asked from outside to go down, the leader's code fails: error processing, not a refusal.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a"]);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let leader = &g.leader;
+        let main = scope.spawn(move || {
+            let mut sequence = Sequence::new();
+            sequence
+                .add_managed(leader, (), |event, ()| match event {
+                    Event::Transition(Transition::Deactivate) => Err(Error::Argument("stuck".into())),
+                    _ => Ok(()),
+                })
+                .unwrap()
+                .start_in(State::Active);
+            sequence.run(every(2))
+        });
+        wait_for("active", || g.leader.state() == State::Active);
+        assert_eq!(t.ask("/system", Transition::Deactivate), crom::TRANSITION_ERROR);
+        let failed = main.join().unwrap();
+        assert!(wrong(failed).contains("its code for deactivate failed: stuck"));
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(g.leader.state(), State::Unconfigured);
+}
+
+#[test]
 fn a_transition_that_does_not_start_from_where_the_group_is_is_not_made() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a"]);

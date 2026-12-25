@@ -855,8 +855,23 @@ function reaction(value: unknown, what: string, counts: number): number[] {
 // What a run and an activity both say of their cycles: limits and reactions.
 type Limits = Pick<RunOptions, 'maxCycles' | 'deadline' | 'budget' | 'onMiss' | 'onStale' | 'onStuck' | 'onDaemonLost'>;
 
+// What a run takes: one rule with an activity, an option it does not know is an error.
+const RUN_KEYS = new Set([
+  'hz', 'maxCycles', 'inputs', 'name', 'start', 'onTransition', 'handleSignals', 'deadline', 'budget', 'onMiss',
+  'onStale', 'onStuck', 'onDaemonLost', 'lifecycleServices',
+]);
+
+// Refuses an option `known` does not have, said for `what` (a run, an activity).
+function knownOptions(options: unknown, known: Set<string>, what: string): void {
+  if (typeof options !== 'object' || options === null) throw new CromError(Status.Argument, `${what}: options is not an object`);
+  for (const key of Object.keys(options)) {
+    if (!known.has(key)) throw new CromError(Status.Argument, `${what}: unknown option '${key}'`);
+  }
+}
+
 // The schedule of a run: rate, limits and reactions, judged by the library.
 function scheduleOf(options: RunOptions): Record<string, unknown> {
+  knownOptions(options, RUN_KEYS, 'run');
   const schedule = sized(Schedule);
   check(scheduleHz(options.hz, schedule));
   limits(schedule, options);
@@ -1691,10 +1706,7 @@ export class Component {
   activity(name: string, options: ActivityOptions, step: Step): Activity {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
     const named = text(name, 'the name of the activity');
-    if (typeof options !== 'object' || options === null) throw new CromError(Status.Argument, `activity ${named}: options is not an object`);
-    for (const key of Object.keys(options)) {
-      if (!ACTIVITY_KEYS.has(key)) throw new CromError(Status.Argument, `activity ${named}: unknown option '${key}'`);
-    }
+    knownOptions(options, ACTIVITY_KEYS, `activity ${named}`);
     if (typeof step !== 'function') throw new CromError(Status.Argument, `activity ${named}: the step is not a function`);
     const isIn = (x: unknown): x is In => x instanceof In;
     const isOut = (x: unknown): x is Out => x instanceof Out;

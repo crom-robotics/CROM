@@ -221,7 +221,7 @@ be `async`; what it throws is a failure: the transition is not made, the error p
 ROS 2 follows (`onTransition` gets `'error'`: `true`, unconfigured; otherwise finalized for
 good) and the run ends. Without it, transitions are
 simply made. `lifecycleServices: true` (or `false`) says whether it offers the services of a
-ROS 2 managed node; by default, when it has `onTransition` or does not start active.
+ROS 2 managed node; by default, when it has `onTransition` or does not start active. An option a run does not know (`realtime`: Node is never real time) is an error, as it is for an activity.
 A class that extends `Component` gives its methods to `run` (`inheritance_ts`,
 `inheritance_lifecycle_ts`, `inheritance_activities_ts` in `crom_examples`).
 `component.state` says where it is. `component.transition(name, code)` makes

@@ -587,3 +587,11 @@ test('a run whose code for a transition throws goes through the error processing
   assert.equal(node.state, 'unconfigured', 'its error processing recovered it');
   node.close();
 });
+
+test('an option a run or an activity does not know is an error, the same rule for both', async () => {
+  const node = new Component('ts_unknown_options');
+  const unknown = (e: unknown) => e instanceof CromError && e.status === Status.Argument && /unknown option 'realtime'/.test(e.message);
+  await assert.rejects(node.run({ hz: 10, realtime: true } as never, () => {}), unknown);
+  assert.throws(() => node.activity('work', { hz: 10, realtime: true } as never, () => {}), unknown);
+  node.close();
+});
