@@ -34,6 +34,8 @@
 # raised 2026-12-24: D-162 (fmrico OK 2026-12-24): crom_chain_trigger_on_ports and crom_trigger_watch, triggers on input ports, one unsafe fn and one block each (crom-sys 566 -> 570)
 # raised 2026-12-24: D-161 TypeScript activities (fmrico approved the per-activity bridge and its unsafe on 2026-12-24): crom_turns_create/next/done/fail/trace/run/end/destroy, crom_activity_take_turns, crom_component_take_turns, one unsafe fn and one block each (crom-sys 570 -> 590)
 # raised 2026-12-25: D-163 (fmrico OK 2026-12-25): crom_server_serve, crom_reply_set, crom_action_server_accept, crom_schedule_at_most_hz, crom_trigger_has_new_topic, crom_testing_domain_create, crom_testing_fake_daemon_create/_destroy (one unsafe fn and one block each), and the types crom_answer_fn and crom_decide_fn (crom-sys 590 -> 608)
+# raised 2026-12-25: D-168: crom_guarded_poison/recover (fmrico OK 2026-12-25)
+# raised 2026-12-25: D-166: crom_in_settle, crom_in_drain_each, crom_duration_ns, crom_decode_fn (fmrico OK 2026-12-25)
 crom 0
 crom-cli 0
 crom-core 0
@@ -41,5 +43,6 @@ cromd 0
 crom-formats 0
 crom-idl 0
 crom-shm 69
-crom-sys 608
+crom-stress 0
+crom-sys 622
 crom-zenoh 54
