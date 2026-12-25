@@ -529,7 +529,7 @@ pub struct StampedTransform {
 }
 
 // What a lookup sees: everything taken in (`LIVE`), or what was taken in up to the moment a
-// cycle began (a view, D-174). An entry is seen by a view `b` if `since <= b < until`.
+// cycle began (a view, 8.25 case 16). An entry is seen by a view `b` if `since <= b < until`.
 const LIVE: u64 = u64::MAX - 1;
 // An entry not replaced yet.
 const NEVER: u64 = u64::MAX;
@@ -2164,7 +2164,7 @@ mod tests {
         assert_eq!((base.fixed, base.hz, base.newest), (true, None, None));
     }
 
-    // A view sees what was known when it was taken, whatever comes after (D-174).
+    // A view sees what was known when it was taken, whatever comes after (8.25, case 16).
     fn x_seen(view: TfView<'_>, at_ms: i64) -> Result<f64, TfError> {
         view.at("a", "b", Time::from_nanoseconds(at_ms * MS)).map(|s| s.transform.translation[0])
     }

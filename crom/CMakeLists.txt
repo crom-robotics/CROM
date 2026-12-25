@@ -121,6 +121,8 @@ install(FILES crates/crom-cli/completion/crom.fish DESTINATION share/fish/vendor
 install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt crates/crom-idl/tests/data/cdr_fixture_hashes.txt
   crates/crom-idl/tests/data/text_cases.txt
   DESTINATION share/${PROJECT_NAME}/test)
+# What tf2 answers, for the bindings to check their TF against (tools/tf2_fixtures.py)
+install(FILES crates/crom/tests/fixtures/tf2_parity.txt DESTINATION share/${PROJECT_NAME}/test)
 # The layout of the C interface, for the bindings to compare theirs with (D-118)
 install(FILES crates/crom-sys/abi/layout.txt DESTINATION share/${PROJECT_NAME}/test RENAME abi_layout.txt)
 

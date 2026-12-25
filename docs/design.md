@@ -1881,7 +1881,10 @@ command that has not expired.
   of crom-sys (608: two per new function, the call of the decoder, the type `crom_decode_fn`),
   awaiting fmrico's OK.
 - Bindings: each keeps only the decoded copy, keyed by (generation, writer, sequence) from
-  `crom_in_settle`; `info`, `age`, freshness and expiry come from the core. A drain's callback
+  `crom_in_settle`; `info`, `age`, freshness and expiry come from the core, and so do the
+  counts of refusals and invalid times and the freshness contract (`crom_in_refused`,
+  `crom_in_invalid_times`, `crom_in_max_age`: `refused`/`invalid_times`/`max_age` in every
+  language; the copies of `max_age` the bindings kept are gone). A drain's callback
   runs once the decode accepted the sample; what it raises does not change the acceptance.
 - Removed: the caches of `last`/`info` in Python, C++, Ada and TypeScript and the `last`/`value`
   split of TypeScript; `RawIn::take`, `take_borrowed`, `note_expiry`; `Snapshot::pending`,
@@ -3203,7 +3206,8 @@ auto reports = crom::run(node);   // per activity; a chain as a whole and each s
 std::cout << reports;             // cycle.stop(), max_cycles(n), handle_signals(false)
 
 // 16. TF in an activity: taken in when its cycle begins, the component's buffer (tf()) and
-//     its own (tf("name")); nothing to update by hand.
+//     its own (tf("name")); nothing to update by hand. With two activities each cycle sees
+//     the buffer as it was when it began (a view, 14.9).
 // 17. Without scheduling: while (crom::ok()) {...} with wait(), Rate or Throttle.
 
 // 18. In the calling thread: a run with one activity runs it here (no thread is made);
@@ -7028,8 +7032,35 @@ hand in the core.
 
 **As `tf2` does.** One parent per frame; samples ordered by instant; a 10 s cache;
 interpolation between the two samples around the requested instant (linear for translation,
-slerp for rotation); the latest common instant of a chain; lookup through a fixed frame;
-distinct errors for an unknown frame, frames that are not connected, and extrapolation.
+slerp along the whole arc for rotation); the latest common instant of a chain; an instant of
+zero asks for the latest; lookup through a fixed frame; distinct errors for an unknown frame,
+frames that are not connected, and extrapolation.
+
+**Values moved, velocities and operators, as `tf2` does (tf2 parity).** The core moves the
+values of `geometry_msgs` as `tf2`'s `doTransform` and `tf2_geometry_msgs` do: a point
+(rotation and translation), a vector (rotation only), a quaternion (the product), a pose and a
+transform (composition), a wrench (force and torque rotated) and a pose with its covariance
+(each 3x3 block rotated, R C R'). In Rust they are the `Transformable` types (`Point`,
+`Vector3`, `Quaternion`, `Pose`, `Transform`, `Wrench`, `PoseWithCovariance`), with
+`Transform::rotate`, `rotate_quaternion`, `rotate_covariance` and `a * b`. A stamped value is
+moved by the transform at the instant of its header, through the component's buffer, never
+waiting (`TfView::transform`, `tf.transform(msg, target)` in the bindings), and its result
+carries the target frame and the instant of the transform used. `lookup_velocity` is `tf2`'s
+`lookupVelocity` with its window (centred on the instant, ending at the latest transform at
+most, stamped at its middle), with the reference frame, the point and its frame of the full
+form. It gives what `tf2` documents, the velocity of the point in the reference frame. `tf2`'s
+own formula rotates the velocity by the orientation of the tracking frame and multiplies two
+vectors element by element; both agree for a frame that does not turn with respect to the
+reference and for a turn about an axis through the point, and the tests compare with `tf2`
+there. Operators: `*` in Rust, C++ (`operator*`, for the generated types of CROM) and Python
+(`__mul__`, for messages of CROM and of rclpy; no `@`: one operator for one thing, the one of
+`tf2`'s C++ and of PyKDL), `"*"` in Ada (with records of its own and a generic `Move` for
+stamped values), and `mul` and `transform(type, value)` in TypeScript, which has no operators
+and whose messages do not carry their type. The C functions of the math take and return
+structs by value (`crom_transform_rotate`, `_quaternion`, `_wrench`, `_covariance`,
+`_pose_with_covariance`): no pointers, no `unsafe`. Expected values are made with `tf2`,
+`tf2_geometry_msgs` and `tf_transformations` (`tools/tf2_fixtures.py`, installed as
+`share/crom/test/tf2_parity.txt`), and Rust, C and every binding are checked against them.
 
 **Forward extrapolation.** A control loop asks for "now", and "now" is always a little ahead
 of the last transform published. A query ahead of the latest common instant, within a margin
@@ -7043,9 +7074,16 @@ This is the technique of EasyNav's real-time TF buffer, built into the core.
 - **The buffer is a port.** It is updated when the cycle begins and does not change during the
   step, like an input. In no language does the program pass the buffer to `run`: a component's
   cycles update its buffers when they begin.
-- With several activities, a buffer belongs to the cycles that maintain it: `tf()` to the main
-  one, `tf("rt")` to the activity of that name (`crom_tf_create_for`). Each sees its own still
-  snapshot.
+- With several activities, a buffer belongs to the cycles that maintain it: `tf()` to every
+  cycle of the component, `tf("rt")` to the activity of that name (`crom_tf_create_for`). Each
+  cycle sees its own still snapshot: a shared buffer (`SharedTf`) gives each cycle a **view**,
+  the generation of the tree when that cycle began. Every entry of the tree carries the
+  generation it was taken in and the one it was replaced or let go at; a view sees the entries
+  alive at its generation. Nothing is copied: what an open view still sees (a sample said
+  again for one instant, one older than the cache, a frame that became fixed or moving, what a
+  reset of time forgets) is kept until the oldest open view ends, then let go. Who asks is the
+  activity of the thread, or, for a step made outside the threads of CROM (TypeScript), the
+  activity the binding names (`crom_tf_view_of`); outside a cycle a lookup sees everything.
 - When the domain clock's epoch changes (the time source changed, or time went backwards), the
   buffer forgets what moves; static transforms stay.
 - TF instants are in the domain clock, so TF works the same with real, simulated and replayed
@@ -7059,9 +7097,10 @@ its own tree (`Tf::set`, `set_static`), for tests.
 Python `None`, and `why` says what is missing. It is the normal case while a system starts.
 Misuse is an exception. In C the error is `CROM_ERR_TRANSFORM` (13).
 
-**API.** Rust `TfBuffer`, `TfBroadcaster`; C `crom_tf_*`, `crom_tf_broadcaster_*`,
-`crom_transform_*`; C++ `crom::Tf`, `crom::TfBroadcaster`; Python the same names; Ada
-`Crom.Tf`; TypeScript available. The transform math exists only in Rust.
+**API.** Rust `Tf`, `SharedTf`, `TfView`, `TfBroadcaster`; C `crom_tf_*` (with
+`crom_tf_velocity` and `crom_tf_view_of`), `crom_tf_broadcaster_*`, `crom_transform_*`; C++
+`crom::Tf`, `crom::TfBroadcaster`; Python the same names; Ada `Crom.Tf`; TypeScript available.
+The transform math exists only in Rust.
 
 **What `cromd` needed for TF.** Fetching what outside publishers with memory keep (13.6), and
 history in the inbound slot so that `drain` loses no TF message between two reads.
@@ -7081,8 +7120,9 @@ without the daemon". Waiting lookups (`waitForTransform`-style): a step waits fo
 - Math in the core only; bindings carry numbers.
 - Lookups and sends of transforms allocate nothing once the buffer is warm.
 
-**Status.** Implemented in the five languages and C. Verified with `tf2_echo` and
-`static_transform_publisher`.
+**Status.** Implemented in the five languages and C, tf2 parity and the view per cycle
+included. Verified with `tf2_echo` and `static_transform_publisher`, and against the answers
+of `tf2` (`tools/tf2_fixtures.py`).
 
 ### 14.10 TF extrapolation margin (A-29)
 

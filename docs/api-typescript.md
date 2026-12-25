@@ -61,6 +61,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `info()` | where the last value read comes from: `seq`, `stampNs`, `writer` |
 | `maxAge` | the freshness contract, in seconds: a cycle runs its step only if the input is at most that old (else it is held); `undefined` for none |
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
+| `refused()`, `invalidTimes()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `maxAge` is the contract the core keeps |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
 An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`,
@@ -511,10 +512,31 @@ tf.send('world', 'planet', cycle.nowNs, Transform.fromXyYaw(x, y, heading));
 to date: it takes in what arrived when each cycle begins, and holds still during the step.
 A lookup (`at`, `latest`, `atThrough`) never waits: it gives a `StampedTransform` or
 `undefined`, and then `why` says why. Instants are nanoseconds since the epoch, as `bigint`
-(`cycle.nowNs`). `set` tells the buffer alone; `update` takes in what arrived, for a program
-without cycles. `Transform` (a translation and a unit quaternion) has the core's math:
-`fromXyYaw`, `yaw`, `then`, `inverse`, `apply`. These are `tf_broadcaster_ts` and
-`tf_listener_ts` in `crom_examples`.
+(`cycle.nowNs`); zero asks for the latest, as in `tf2`. `set` tells the buffer alone; `update`
+takes in what arrived, for a program without cycles. `Transform` (a translation and a unit
+quaternion) has the core's math: `fromXyYaw`, `yaw`, `then`, `inverse`, `apply` (a point),
+`rotate` (a vector: turned, not moved). With two activities, each sees what its cycle took
+when it began, whatever the other takes in meanwhile, async steps included: the steps are
+made in the thread of Node, and the buffer knows whose step runs.
+
+What `tf2` writes with `*` is written with `mul`, and the messages of `geometry_msgs` are moved
+by their type (TypeScript has no operators, and its messages do not carry their type):
+
+```ts
+const toWorld = robot.transform.mul(laserInRobot);              // a after b
+const ahead = robot.transform.mul([1, 0, 0]);                    // a point
+const goal = robot.transform.transform('geometry_msgs/msg/Pose', goalInRobot);  // a copy
+const seen = tf.transform('geometry_msgs/msg/PointStamped', pointStamped, 'map'); // by its header
+const v = tf.lookupVelocity('base_link', 'odom', cycle.nowNs, 0.1);  // linear, angular, stampNs
+```
+
+`transform(type, value)` takes Point, Vector3 (only turned), Quaternion, Pose, Transform,
+Wrench and PoseWithCovariance (its covariance turned); `tf.transform(type, msg, target)` their
+stamped kinds, by the transform at the instant of the header (zero: the latest), never
+waiting: a copy that says `target` and that instant, or `undefined` with `why`.
+`lookupVelocity(tracking, observation, timeNs, averaging, { reference, point, pointFrame })`
+is `tf2`'s `lookupVelocity`, giving what `tf2` documents (design 14.9). These are
+`tf_broadcaster_ts` and `tf_listener_ts` in `crom_examples`.
 
 ## Rewiring
 

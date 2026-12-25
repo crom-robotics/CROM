@@ -20,6 +20,13 @@ declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
 }
+declare module 'node:async_hooks' {
+  export class AsyncLocalStorage<T> {
+    getStore(): T | undefined;
+    run<R>(store: T, f: () => R): R;
+  }
+}
+declare function structuredClone<T>(value: T): T;
 declare module 'node:path' {
   export function join(...parts: string[]): string;
   export function dirname(path: string): string;

@@ -4606,6 +4606,47 @@ procedure Test_Api is
       end;
       Strings.Get (In_1, M, Fresh);
       Check (not Fresh, "a stale value never comes back");
+      --  Counted by the core, which keeps the state of the input (D-166).
+      Check (Crom.Refused (In_1) = 2, "two refused:" & Interfaces.Unsigned_64'Image (Crom.Refused (In_1)));
+      Check (Crom.Invalid_Times (In_1) = 0, "no invalid time");
+      declare
+         Limit : Duration;
+         Has   : Boolean;
+      begin
+         Crom.Max_Age (In_1, Limit, Has);
+         Check (not Has, "no contract yet");
+         Crom.Set_Max_Age (In_1, 0.25);
+         Crom.Max_Age (In_1, Limit, Has);
+         Check (Has and then Limit = 0.25, "the contract the core keeps");
+         Crom.Clear_Max_Age (In_1);
+         Crom.Max_Age (In_1, Limit, Has);
+         Check (not Has, "no contract again");
+      end;
+      --  TIME-01: a stamp 10 s ahead is invalid time, kept, never fresh, and counted.
+      declare
+         function System_Call (Command : Interfaces.C.char_array) return Interfaces.C.int
+           with Import, Convention => C, External_Name => "system";
+         Dir    : constant String := New_Domain;
+         Future : Crom.Component;
+         Out_F  : Strings.Output;
+         In_F   : Strings.Input;
+      begin
+         Ada.Environment_Variables.Set ("CROM_FAULTS", "1");
+         Create (Future, Dir, "future");
+         Strings.Connect (Out_F, Future, "/f");
+         Strings.Connect (In_F, Future, "/f");
+         Check
+           (Integer
+              (System_Call
+                 (Interfaces.C.To_C
+                    ("CROM_SHM_DIR=" & Dir & " ROS_DOMAIN_ID=12 crom fault /f stamp +10s > /dev/null"))) = 0,
+            "crom fault");
+         Strings.Set (Out_F, Text ("future"));
+         Strings.Get (In_F, M, Fresh);
+         Check (M = Text ("future"), "kept, as a value");
+         Check (Crom.Invalid_Times (In_F) = 1, "an invalid time, counted");
+         Ada.Environment_Variables.Clear ("CROM_FAULTS");
+      end;
       --  A remap: what the old topic gave is forgotten.
       Strings.Remap (In_1, "/empty");
       Check (not Strings.Has_Value (In_1), "nothing after a remap");
@@ -4617,6 +4658,344 @@ procedure Test_Api is
          when Crom.Argument_Error => null;
       end;
    end A_Value_Is_Accepted_Whole;
+
+   --  TF against what tf2 answers: the fixtures of crom (tools/tf2_fixtures.py), given as the
+   --  second argument.
+   function Fixture_Lines return Unbounded_String is
+      use Ada.Text_IO;
+      File : File_Type;
+      All_Text : Unbounded_String;
+   begin
+      Open (File, In_File, Ada.Command_Line.Argument (2));
+      while not End_Of_File (File) loop
+         declare
+            Line : constant String := Get_Line (File);
+         begin
+            if Line'Length > 0 and then Line (Line'First) /= '#' then
+               Append (All_Text, Line & ASCII.LF);
+            end if;
+         end;
+      end loop;
+      Close (File);
+      return All_Text;
+   end Fixture_Lines;
+
+   --  The words of a line: its kind, and its words from the second on.
+   type Words is array (1 .. 128) of Unbounded_String;
+
+   procedure Split (Line : String; W : out Words; Count : out Natural) is
+      Start : Positive := Line'First;
+   begin
+      Count := 0;
+      W := (others => Null_Unbounded_String);
+      for I in Line'Range loop
+         if Line (I) = ' ' or else I = Line'Last then
+            Count := Count + 1;
+            W (Count) := To_Unbounded_String (Line (Start .. (if Line (I) = ' ' then I - 1 else I)));
+            Start := I + 1;
+         end if;
+      end loop;
+   end Split;
+
+   function Number (W : Unbounded_String) return Long_Float is (Long_Float'Value (To_String (W)));
+
+   function Near (A, B : Long_Float; Tolerance : Long_Float := 1.0E-9) return Boolean is
+     (abs (A - B) <= Tolerance * Long_Float'Max (abs B, 1.0));
+
+   function Near (A : Crom.TF.Vector3; X, Y, Z : Long_Float) return Boolean is
+     (Near (A.X, X) and then Near (A.Y, Y) and then Near (A.Z, Z));
+
+   --  A rotation is the same as its opposite quaternion.
+   function Near (Q : Crom.TF.Quaternion; X, Y, Z, W : Long_Float) return Boolean is
+     ((Near (Q.X, X) and then Near (Q.Y, Y) and then Near (Q.Z, Z) and then Near (Q.W, W))
+      or else (Near (Q.X, -X) and then Near (Q.Y, -Y) and then Near (Q.Z, -Z) and then Near (Q.W, -W)));
+
+   function Transform_At (W : Words; From : Positive) return Crom.TF.Transform is
+     (Translation => (Number (W (From)), Number (W (From + 1)), Number (W (From + 2))),
+      Rotation    => (Number (W (From + 3)), Number (W (From + 4)), Number (W (From + 5)), Number (W (From + 6))));
+
+   procedure Every_Kind_Moves_As_Tf2_Moves_It is
+      use type Crom.TF.Transform;
+      Text_All : constant String := To_String (Fixture_Lines);
+      Start    : Positive := Text_All'First;
+      Seen     : Natural := 0;
+      W        : Words;
+      Count    : Natural;
+   begin
+      for I in Text_All'Range loop
+         if Text_All (I) = ASCII.LF then
+            Split (Text_All (Start .. I - 1), W, Count);
+            Start := I + 1;
+            declare
+               Kind : constant String := To_String (W (1));
+               T    : Crom.TF.Transform;
+               V    : Natural;
+            begin
+               if Kind /= "set" and then Kind /= "velocity"
+                 and then (Kind'Length < 8 or else Kind (Kind'First .. Kind'First + 7) /= "stamped_")
+               then
+                  begin
+                     T := Transform_At (W, 2);
+                     V := 9;
+                     if Kind = "point" then
+                        Check (Near (T * Crom.TF.Vector3'(Number (W (V)), Number (W (V + 1)), Number (W (V + 2))),
+                               Number (W (V + 3)), Number (W (V + 4)), Number (W (V + 5))), "point");
+                     elsif Kind = "vector" then
+                        Check (Near (Crom.TF.Rotate (T, (Number (W (V)), Number (W (V + 1)), Number (W (V + 2)))),
+                               Number (W (V + 3)), Number (W (V + 4)), Number (W (V + 5))), "vector");
+                     elsif Kind = "quaternion" then
+                        declare
+                           Q : constant Crom.TF.Quaternion :=
+                             T * Crom.TF.Quaternion'(Number (W (V)), Number (W (V + 1)), Number (W (V + 2)),
+                                                     Number (W (V + 3)));
+                        begin
+                           Check (Near (Q.X, Number (W (V + 4))) and then Near (Q.W, Number (W (V + 7))), "quaternion");
+                        end;
+                     elsif Kind = "pose" then
+                        declare
+                           Given : constant Crom.TF.Transform := Transform_At (W, V);
+                           P     : constant Crom.TF.Pose := T * Crom.TF.Pose'(Given.Translation, Given.Rotation);
+                        begin
+                           Check (Near (P.Position, Number (W (V + 7)), Number (W (V + 8)), Number (W (V + 9)))
+                                  and then Near (P.Orientation, Number (W (V + 10)), Number (W (V + 11)),
+                                                 Number (W (V + 12)), Number (W (V + 13))), "pose");
+                        end;
+                     elsif Kind = "transform" or else Kind = "compose" then
+                        declare
+                           P : constant Crom.TF.Transform := T * Transform_At (W, V);
+                        begin
+                           Check (Near (P.Translation, Number (W (V + 7)), Number (W (V + 8)), Number (W (V + 9)))
+                                  and then Near (P.Rotation, Number (W (V + 10)), Number (W (V + 11)),
+                                                 Number (W (V + 12)), Number (W (V + 13))), Kind);
+                        end;
+                     elsif Kind = "inverse" then
+                        declare
+                           P : constant Crom.TF.Transform := Crom.TF.Inverse (T);
+                        begin
+                           Check (Near (P.Translation, Number (W (V)), Number (W (V + 1)), Number (W (V + 2)))
+                                  and then Near (P.Rotation, Number (W (V + 3)), Number (W (V + 4)),
+                                                 Number (W (V + 5)), Number (W (V + 6))), "inverse");
+                        end;
+                     elsif Kind = "wrench" then
+                        declare
+                           R : constant Crom.TF.Wrench :=
+                             T * Crom.TF.Wrench'((Number (W (V)), Number (W (V + 1)), Number (W (V + 2))),
+                                                 (Number (W (V + 3)), Number (W (V + 4)), Number (W (V + 5))));
+                        begin
+                           Check (Near (R.Force, Number (W (V + 6)), Number (W (V + 7)), Number (W (V + 8)))
+                                  and then Near (R.Torque, Number (W (V + 9)), Number (W (V + 10)),
+                                                 Number (W (V + 11))), "wrench");
+                        end;
+                     else
+                        Check (Kind = "pose_cov", "a known kind: " & Kind);
+                        declare
+                           Given : constant Crom.TF.Transform := Transform_At (W, V);
+                           P     : Crom.TF.Pose_With_Covariance;
+                           R     : Crom.TF.Pose_With_Covariance;
+                           Same  : Boolean := True;
+                        begin
+                           P.Mean := (Given.Translation, Given.Rotation);
+                           for K in 1 .. 36 loop
+                              P.Spread (K) := Number (W (V + 6 + K));
+                           end loop;
+                           R := T * P;
+                           for K in 1 .. 36 loop
+                              Same := Same and then Near (R.Spread (K), Number (W (V + 49 + K)));
+                           end loop;
+                           Check (Same and then Near (R.Mean.Position, Number (W (V + 43)), Number (W (V + 44)),
+                                  Number (W (V + 45))), "pose with covariance");
+                        end;
+                     end if;
+                     Seen := Seen + 1;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+      Check (Seen = 15 * 9, "every case:" & Natural'Image (Seen));
+   end Every_Kind_Moves_As_Tf2_Moves_It;
+
+   --  Reads the buffer in the step of a slow activity while a fast one takes in more.
+   type Still_Reader is new Crom.Activities.Step_Handler with record
+      Frames : access Crom.TF.Buffer;
+      Fast   : access Natural;
+      Still  : Boolean := True;
+      Rising : Boolean := True;
+      Last   : Interfaces.Integer_64 := 0;
+      Steps  : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Still_Reader; C : in out Crom.Cycle);
+
+   function Latest_Ns (Frames : in out Crom.TF.Buffer) return Interfaces.Integer_64 is
+      Seen  : Crom.TF.Stamped_Transform;
+      Known : Boolean;
+   begin
+      Crom.TF.Latest (Frames, "odom", "base", Seen, Known);
+      return (if Known then Crom.Nanoseconds (Seen.Stamp) else 0);
+   end Latest_Ns;
+
+   overriding procedure On_Step (H : in out Still_Reader; C : in out Crom.Cycle) is
+      Before : constant Interfaces.Integer_64 := Latest_Ns (H.Frames.all);
+      From   : constant Natural := H.Fast.all;
+      Tries  : Natural := 0;
+   begin
+      while H.Fast.all < From + 3 and then Tries < 5_000 loop
+         delay 0.001;
+         Tries := Tries + 1;
+      end loop;
+      H.Still := H.Still and then Latest_Ns (H.Frames.all) = Before and then H.Fast.all >= From + 3;
+      H.Rising := H.Rising and then Before > H.Last;
+      H.Last := Before;
+      H.Steps := H.Steps + 1;
+      if H.Steps >= 3 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   type Fast_Teller is new Crom.Activities.Step_Handler with record
+      Told  : access Crom.TF.Broadcaster;
+      Steps : access Natural;
+   end record;
+
+   overriding procedure On_Step (H : in out Fast_Teller; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Fast_Teller; C : in out Crom.Cycle) is
+   begin
+      H.Steps.all := H.Steps.all + 1;
+      Crom.TF.Send
+        (H.Told.all, "odom", "base", Crom.To_Time (1_000_000_000_000 + Interfaces.Integer_64 (H.Steps.all) * 1_000_000),
+         Crom.TF.Identity);
+   end On_Step;
+
+   procedure Stamped_Velocities_And_A_View_Per_Activity is
+      Dir     : constant String := New_Domain;
+      Asker   : Crom.Component;
+      Frames  : aliased Crom.TF.Buffer;
+      Text_All : constant String := To_String (Fixture_Lines);
+      Start   : Positive := Text_All'First;
+      W       : Words;
+      Count   : Natural;
+      Taken   : Boolean;
+      Points  : Natural := 0;
+      Speeds  : Natural := 0;
+      procedure Move_Point is new Crom.TF.Move (Crom.TF.Vector3, Crom.TF."*");
+      procedure Move_Pose is new Crom.TF.Move (Crom.TF.Pose, Crom.TF."*");
+   begin
+      Create (Asker, Dir, "asker");
+      Crom.TF.Create (Frames, Asker);
+      for I in Text_All'Range loop
+         if Text_All (I) = ASCII.LF then
+            Split (Text_All (Start .. I - 1), W, Count);
+            Start := I + 1;
+            declare
+               Kind : constant String := To_String (W (1));
+               Used : Crom.TF.Stamped_Transform;
+               Known : Boolean;
+            begin
+               if Kind = "set" then
+                  declare
+                     Stamp : constant Interfaces.Integer_64 := Interfaces.Integer_64'Value (To_String (W (4)));
+                  begin
+                     Crom.TF.Set
+                       (Frames, To_String (W (2)), To_String (W (3)), Crom.To_Time (Interfaces.Integer_64'Max (Stamp, 0)),
+                        Transform_At (W, 5), Stamp < 0, Taken);
+                     Check (Taken, "told");
+                  end;
+               elsif Kind = "stamped_point" then
+                  declare
+                     Moved : Crom.TF.Vector3;
+                  begin
+                     Move_Point
+                       (Frames, (Number (W (5)), Number (W (6)), Number (W (7))), To_String (W (3)),
+                        Crom.To_Time (Interfaces.Integer_64'Value (To_String (W (4)))), To_String (W (2)), Moved, Used,
+                        Known);
+                     Check (Known and then Near (Moved, Number (W (8)), Number (W (9)), Number (W (10)))
+                            and then Crom.Nanoseconds (Used.Stamp) = Interfaces.Integer_64'Value (To_String (W (11))),
+                            "stamped point " & Crom.TF.Why (Frames));
+                     Points := Points + 1;
+                  end;
+               elsif Kind = "stamped_pose" then
+                  declare
+                     Given : constant Crom.TF.Transform := Transform_At (W, 5);
+                     Moved : Crom.TF.Pose;
+                  begin
+                     Move_Pose
+                       (Frames, (Given.Translation, Given.Rotation), To_String (W (3)),
+                        Crom.To_Time (Interfaces.Integer_64'Value (To_String (W (4)))), To_String (W (2)), Moved, Used,
+                        Known);
+                     Check (Known and then Near (Moved.Position, Number (W (12)), Number (W (13)), Number (W (14)))
+                            and then Near (Moved.Orientation, Number (W (15)), Number (W (16)), Number (W (17)),
+                                           Number (W (18))), "stamped pose");
+                     Points := Points + 1;
+                  end;
+               elsif Kind = "velocity" then
+                  declare
+                     V : Crom.TF.Velocity;
+                     Stamp : constant Interfaces.Integer_64 := Interfaces.Integer_64'Value (To_String (W (12)));
+                  begin
+                     Crom.TF.Lookup_Velocity
+                       (Frames, To_String (W (2)), To_String (W (3)),
+                        Crom.To_Time (Interfaces.Integer_64'Value (To_String (W (4)))),
+                        Crom.To_Time_Span (Interfaces.Integer_64'Value (To_String (W (5)))), V, Known);
+                     Check (Known and then Near (V.Linear.X, Number (W (6)), 1.0E-7)
+                            and then Near (V.Linear.Y, Number (W (7)), 1.0E-7)
+                            and then Near (V.Angular.Z, Number (W (11)), 1.0E-7)
+                            and then (Stamp < 0 or else Crom.Nanoseconds (V.Stamp) = Stamp), "velocity");
+                     Speeds := Speeds + 1;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+      Check (Points = 12 and then Speeds = 7, "every stamped case and velocity");
+      --  Of a point of the frame, in another frame; what cannot be told.
+      declare
+         V     : Crom.TF.Velocity;
+         Known : Boolean;
+      begin
+         Crom.TF.Lookup_Velocity
+           (Frames, "spinner", "odom", Crom.To_Time (1_100_000_000), Crom.To_Time_Span (Interfaces.Integer_64'(100_000_000)),
+            V, Known, Reference => "map", Point => (1.0, 0.0, 0.0), Point_Frame => "spinner");
+         Check (Known and then Near (V.Angular.Z, 0.8, 1.0E-7) and then Near (V.Linear.Y, 0.8 * 0.9968017063026194, 1.0E-7),
+                "the velocity of a point");
+         Crom.TF.Lookup_Velocity
+           (Frames, "base", "nowhere", Crom.To_Time (1_500_000_000), Crom.To_Time_Span (Interfaces.Integer_64'(100_000_000)),
+            V, Known);
+         Check (not Known and then Ada.Strings.Fixed.Index (Crom.TF.Why (Frames), "nowhere") > 0, "nowhere");
+      end;
+      --  Two activities share the buffer of their component (8.25, case 16).
+      declare
+         Teller  : Crom.Component;
+         Planner : Crom.Component;
+         Told    : aliased Crom.TF.Broadcaster;
+         Shared_Frames : aliased Crom.TF.Buffer;
+         Fast_Steps : aliased Natural := 0;
+         Fast    : aliased Fast_Teller;
+         Slow    : aliased Still_Reader;
+         A, B    : aliased Crom.Activities.Activity;
+         None    : Crom.Activities.Port_Set;
+         Reports : Crom.Activities.Report_List (1 .. 2);
+      begin
+         Create (Teller, Dir, "teller");
+         Create (Planner, Dir, "planner");
+         Crom.TF.Create (Told, Teller);
+         Crom.TF.Create (Shared_Frames, Planner);
+         Crom.TF.Send (Told, "odom", "base", Crom.To_Time (1_000_000_000_000), Crom.TF.Identity);
+         Fast.Told := Told'Unchecked_Access;
+         Fast.Steps := Fast_Steps'Unchecked_Access;
+         Slow.Frames := Shared_Frames'Unchecked_Access;
+         Slow.Fast := Fast_Steps'Unchecked_Access;
+         A.Create (Planner, "fast", Every (0.001), None, Fast'Access);
+         B.Create (Planner, "slow", Every (0.005), None, Slow'Access);
+         Crom.Activities.Run (Planner, Reports);
+         Check (Slow.Steps >= 3 and then Slow.Still, "still during the step of the slow activity");
+         Check (Slow.Rising, "each step saw more, taken in when it began");
+      end;
+   end Stamped_Velocities_And_A_View_Per_Activity;
+
+   procedure T63 is new Test (Every_Kind_Moves_As_Tf2_Moves_It);
+   procedure T64 is new Test (Stamped_Velocities_And_A_View_Per_Activity);
 
    procedure T56 is new Test (Servers_Answer_What_They_Can);
    procedure T57 is new Test (Single_Goal_Servers_Take_The_First_Wanted);
@@ -4697,6 +5076,8 @@ begin
    T60 ("the core checks what the binding did");
    T61 ("a value is accepted whole, or not at all");
    T62 ("by hand before the run with its own code; the words of the core; frames in an activity");
+   T63 ("every kind of value moves as tf2 moves it");
+   T64 ("stamped values, velocities, and a view of the frames per activity");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

@@ -75,8 +75,9 @@ if(BUILD_TESTING)
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 300
     APPEND_LIBRARY_DIRS "${crom_prefix}/lib")
   get_filename_component(layout "${crom_DIR}/../test/abi_layout.txt" ABSOLUTE)
+  get_filename_component(tf2_fixtures "${crom_DIR}/../test/tf2_parity.txt" ABSOLUTE)
   ament_add_test(test_api
-    COMMAND ${ada_build}/test/test_api ${layout}
+    COMMAND ${ada_build}/test/test_api ${layout} ${tf2_fixtures}
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 300
     APPEND_LIBRARY_DIRS "${crom_prefix}/lib")
 endif()

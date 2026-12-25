@@ -29,6 +29,7 @@ objects may be used from different threads.
 """
 
 import contextlib
+import copy
 import ctypes
 import dataclasses
 import enum
@@ -63,7 +64,7 @@ __all__ = [
     'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'run', 'Why',
     'RunReport', 'RunReports', 'SampleInfo', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
-    'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
+    'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket', 'Velocity',
     'Transform', 'Trigger', 'DataTrigger',
     'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
     'set_on_transition', 'start_in',
@@ -225,7 +226,6 @@ class In(_Handle):
         # The decoded copy of what the core accepted, and which sample of which binding it is.
         self._value = None
         self._key = None
-        self._max_age = None
         # The memoryviews of the last view(), over shared memory: released at the next call.
         self._lent = []
 
@@ -264,18 +264,17 @@ class In(_Handle):
         """The freshness contract of this input, in seconds; ``None`` for none.
 
         A cycle of :meth:`Component.run` only runs its step if the input has a value at
-        most this old by its source timestamp.
+        most this old by its source timestamp. As the core keeps it (D-166).
         """
-        return self._max_age
+        ns = _lib.lib.crom_in_max_age(self._get())
+        return None if ns < 0 else ns / 1e9
 
     @max_age.setter
     def max_age(self, seconds):
         if seconds is None:
             _lib.check(_lib.lib.crom_in_set_max_age(self._get(), -1))
-            self._max_age = None
             return
         _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _lib.duration(seconds, 'max_age')))
-        self._max_age = float(seconds)
 
     def _held(self, refuse=False):
         """What the core holds: (info, key), info None if nothing; refusing what was handed out."""
@@ -431,6 +430,18 @@ class In(_Handle):
         """How many live writers the topic has, as of the last read."""
         return _lib.lib.crom_in_writers(self._get())
 
+    @property
+    def refused(self):
+        """How many messages of its topic it refused: a check that did not match, a damaged
+        header, or bytes that could not be decoded (D-166). They were as if they had not come."""
+        return _lib.lib.crom_in_refused(self._get())
+
+    @property
+    def invalid_times(self):
+        """How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+        never fresh, and holding a cycle whose input asks for freshness."""
+        return _lib.lib.crom_in_invalid_times(self._get())
+
     def remap(self, topic):
         """Point this input at another topic of the same type, while running."""
         self._remap(topic, _REMAP_AT_ONCE)
@@ -519,6 +530,18 @@ class GenericIn(_Handle):
     def writers(self):
         """How many live writers the topic has, as of the last read."""
         return _lib.lib.crom_in_writers(self._get())
+
+    @property
+    def refused(self):
+        """How many messages of its topic it refused: a check that did not match, a damaged
+        header, or bytes that could not be decoded (D-166). They were as if they had not come."""
+        return _lib.lib.crom_in_refused(self._get())
+
+    @property
+    def invalid_times(self):
+        """How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+        never fresh, and holding a cycle whose input asks for freshness."""
+        return _lib.lib.crom_in_invalid_times(self._get())
 
 
 class GenericOut(_Handle):
@@ -1325,6 +1348,27 @@ class Transform:
         _lib.check(_lib.lib.crom_transform_apply(ctypes.byref(self._to_c()), ctypes.byref(moved)))
         return tuple(moved)
 
+    def rotate(self, vector):
+        """Return a vector (x, y, z: a direction, a velocity, a force) turned, not moved."""
+        v = _lib.lib.crom_transform_rotate(self._to_c(), _lib.CVector3(*_numbers(vector, 3, 'a vector')))
+        return (v.x, v.y, v.z)
+
+    def __mul__(self, other):
+        """``a * b``, as in tf2: ``a`` after another transform ``b``; a point (x, y, z) moved;
+        or a ``geometry_msgs`` message (Point, Vector3, Quaternion, Pose, Transform, Wrench,
+        PoseWithCovariance, of CROM or of rclpy) in the frame this transform goes to, as
+        tf2's ``doTransform``. A stamped one goes through :meth:`Tf.transform`."""
+        if isinstance(other, Transform):
+            return self.then(other)
+        if isinstance(other, (tuple, list)):
+            return self.apply(other)
+        kind = _geometry_type(other)
+        if kind is None:
+            return NotImplemented
+        if kind.endswith('Stamped'):
+            raise Error(Status.ARGUMENT, f'{kind} says its frame: move it with tf.transform(msg, target)')
+        return _moved(self, other, kind)
+
     def _to_c(self):
         return _lib.CTransform(
             (ctypes.c_double * 3)(*self.translation), (ctypes.c_double * 4)(*self.rotation))
@@ -1332,6 +1376,93 @@ class Transform:
     @classmethod
     def _from_c(cls, c):
         return cls(tuple(c.translation), tuple(c.rotation))
+
+
+def _geometry_type(msg):
+    # 'geometry_msgs/msg/Point' of a message of CROM or of rclpy; None for anything else.
+    if isinstance(msg, Message):
+        return msg.TYPE[len('geometry_msgs/msg/'):] if msg.TYPE.startswith('geometry_msgs/msg/') else None
+    module = type(msg).__module__ or ''
+    return type(msg).__name__ if module.startswith('geometry_msgs.msg') else None
+
+
+def _xyz(v):
+    return _lib.CVector3(v.x, v.y, v.z)
+
+
+def _put_xyz(v, c):
+    v.x, v.y, v.z = c.x, c.y, c.z
+
+
+def _pose_c(p):
+    return _lib.CTransform((ctypes.c_double * 3)(p.position.x, p.position.y, p.position.z),
+                           (ctypes.c_double * 4)(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
+
+
+def _put_pose(p, c):
+    p.position.x, p.position.y, p.position.z = c.translation
+    p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w = c.rotation
+
+
+def _moved(transform, msg, kind):
+    # A copy of `msg` (a geometry_msgs message of type `kind`, not stamped) moved by `transform`.
+    t = transform._to_c()
+    out = copy.deepcopy(msg)
+    if kind in ('Point', 'Point32'):
+        moved = (ctypes.c_double * 3)(msg.x, msg.y, msg.z)
+        _lib.check(_lib.lib.crom_transform_apply(ctypes.byref(t), ctypes.byref(moved)))
+        out.x, out.y, out.z = (type(msg.x)(v) for v in moved)
+    elif kind == 'Vector3':
+        _put_xyz(out, _lib.lib.crom_transform_rotate(t, _xyz(msg)))
+    elif kind == 'Quaternion':
+        q = _lib.lib.crom_transform_quaternion(t, _lib.CQuaternion(msg.x, msg.y, msg.z, msg.w))
+        out.x, out.y, out.z, out.w = q.x, q.y, q.z, q.w
+    elif kind in ('Pose', 'Transform'):
+        given = _pose_c(msg) if kind == 'Pose' else Transform(
+            (msg.translation.x, msg.translation.y, msg.translation.z),
+            (msg.rotation.x, msg.rotation.y, msg.rotation.z, msg.rotation.w))._to_c()
+        moved = _lib.CTransform()
+        _lib.check(_lib.lib.crom_transform_then(ctypes.byref(t), ctypes.byref(given), ctypes.byref(moved)))
+        if kind == 'Pose':
+            _put_pose(out, moved)
+        else:
+            out.translation.x, out.translation.y, out.translation.z = moved.translation
+            out.rotation.x, out.rotation.y, out.rotation.z, out.rotation.w = moved.rotation
+    elif kind == 'Wrench':
+        w = _lib.lib.crom_transform_wrench(t, _lib.CWrench(_xyz(msg.force), _xyz(msg.torque)))
+        _put_xyz(out.force, w.force)
+        _put_xyz(out.torque, w.torque)
+    elif kind == 'PoseWithCovariance':
+        given = _lib.CPoseWithCovariance(_pose_c(msg.pose), _lib.CCovariance(
+            (ctypes.c_double * 36)(*_numbers(msg.covariance, 36, 'a covariance'))))
+        moved = _lib.lib.crom_transform_pose_with_covariance(t, given)
+        _put_pose(out.pose, moved.pose)
+        out.covariance = type(msg.covariance)(moved.covariance.values) if not isinstance(
+            msg.covariance, list) else list(moved.covariance.values)
+    else:
+        raise Error(Status.ARGUMENT, f'geometry_msgs/{kind} is not moved by a transform (tf2 does not either)')
+    return out
+
+
+# The field of each stamped type that holds what moves, and its type.
+_STAMPED = {
+    'PointStamped': ('point', 'Point'), 'Vector3Stamped': ('vector', 'Vector3'),
+    'QuaternionStamped': ('quaternion', 'Quaternion'), 'PoseStamped': ('pose', 'Pose'),
+    'TransformStamped': ('transform', 'Transform'), 'WrenchStamped': ('wrench', 'Wrench'),
+    'PoseWithCovarianceStamped': ('pose', 'PoseWithCovariance'),
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class Velocity:
+    """How fast a frame moves: see :meth:`Tf.lookup_velocity`."""
+
+    #: Linear velocity (x, y, z), m/s.
+    linear: tuple
+    #: Angular velocity (x, y, z), rad/s.
+    angular: tuple
+    #: The middle of the stretch it was measured over (a :class:`Time`).
+    stamp: 'Time'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1569,6 +1700,54 @@ class Tf(_Handle):
             self._get(), _lib.text(target, 'the target frame'), _instant(target_at, 'target_at'),
             _lib.text(source, 'the source frame'), _instant(source_at, 'source_at'),
             _lib.text(fixed, 'the fixed frame'), ctypes.byref(found)), found)
+
+    def transform(self, msg, target):
+        """Return a stamped ``geometry_msgs`` message in frame ``target``, or None.
+
+        As tf2's ``Buffer.transform``: by the transform at the instant of its header (zero: the
+        latest), never waiting; the copy says ``target`` and the instant of that transform.
+        PointStamped, PoseStamped, Vector3Stamped (only turned), QuaternionStamped,
+        TransformStamped, WrenchStamped and PoseWithCovarianceStamped (its covariance
+        turned), of CROM or of rclpy. When the transform is not known, :attr:`why` says why.
+        """
+        kind = _geometry_type(msg)
+        if kind not in _STAMPED:
+            raise Error(Status.ARGUMENT, 'tf.transform moves a stamped geometry_msgs message '
+                        f'({", ".join(_STAMPED)}), not {type(msg).__name__}')
+        found = self.at(target, msg.header.frame_id, Time.from_msg(msg.header.stamp))
+        if found is None:
+            return None
+        field, inner = _STAMPED[kind]
+        out = copy.copy(msg)
+        setattr(out, field, _moved(found.transform, getattr(msg, field), inner))
+        out.header = copy.deepcopy(msg.header)
+        out.header.frame_id = target
+        out.header.stamp = found.stamp.to_msg(type(msg.header.stamp))
+        return out
+
+    def lookup_velocity(self, tracking, observation, time, averaging, *, reference=None,
+                        point=(0.0, 0.0, 0.0), point_frame=None):
+        """Return how fast ``tracking`` moves with respect to ``observation``, or None.
+
+        As tf2's ``lookupVelocity``: at ``time`` (a :class:`Time`; zero, the latest), measured
+        over ``averaging`` seconds; the velocity of ``point`` of ``point_frame`` (by default
+        the origin of ``tracking``), and the angular velocity, in ``reference`` (by default
+        ``observation``). A :class:`Velocity`.
+        """
+        found = _lib.CVelocity()
+        given = (ctypes.c_double * 3)(*_numbers(point, 3, 'a point'))
+        status = _lib.lib.crom_tf_velocity(
+            self._get(), _lib.text(tracking, 'the tracking frame'), _lib.text(observation, 'the observation frame'),
+            None if reference is None else _lib.text(reference, 'the reference frame'), _lib.CVector3(*given),
+            None if point_frame is None else _lib.text(point_frame, 'the frame of the point'),
+            _instant(time, 'time'), _lib.duration(averaging, 'averaging'), ctypes.byref(found))
+        if status == Status.TRANSFORM:
+            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            return None
+        _lib.check(status)
+        self.why = ''
+        return Velocity((found.linear.x, found.linear.y, found.linear.z),
+                        (found.angular.x, found.angular.y, found.angular.z), Time(found.stamp_ns))
 
     def update(self):
         """Take in the transforms that arrived.

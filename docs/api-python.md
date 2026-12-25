@@ -167,6 +167,7 @@ none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 | `drain(receive)` | the same through `receive(message, info)`; returns how many there were |
 | `info` | sequence number, source timestamp and writer of the value last read |
 | `has_writer`, `writers` | whether the topic has live writers, and how many |
+| `refused`, `invalid_times` | how many messages it refused (a wrong check, a damaged header, bytes that do not decode) and how many values it took stamped ahead of the clock (D-166): counted by the core |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 A value returned by `get()` is yours: it does not change when the next one arrives.
@@ -722,13 +723,38 @@ def step(cycle):
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return `None` when the transform is not
-known, which is not an error, and `tf.why` says what is missing. `crom.Transform` has
-`translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply`, `yaw`,
+known, which is not an error, and `tf.why` says what is missing. An instant of zero asks for
+the latest, as in `tf2`. `crom.Transform` has `translation` and `rotation` (x, y, z, w),
+`then`, `inverse`, `apply` (a point), `rotate` (a vector: turned, not moved), `yaw`,
 `from_translation` and `from_xy_yaw`.
+
+As with `tf2`, transforms are multiplied, and they move the types of `geometry_msgs`:
+
+```python
+robot = tf.latest('world', 'robot')           # a StampedTransform, or None
+to_world = robot.transform * laser_in_robot   # composition: a * b is a after b
+ahead = robot.transform * (1.0, 0.0, 0.0)     # a point (x, y, z)
+goal_in_world = robot.transform * goal        # a Pose, Point, Vector3 (only turned), Quaternion,
+                                              # Transform, Wrench or PoseWithCovariance
+                                              # (its covariance turned), of CROM or of rclpy
+seen = tf.transform(point_stamped, 'map')     # a stamped one: by the transform at its header
+                                              # (frame_id, stamp; zero, the latest), never waiting
+v = tf.lookup_velocity('base_link', 'odom', cycle.now, 0.1)  # v.linear, v.angular, v.stamp
+```
+
+`*` is the operator of `tf2`'s C++ (`tf2::Transform`, KDL) and of PyKDL; there is no `@`, one
+operator for one thing. `tf.transform(msg, target)` moves `PointStamped`, `PoseStamped`,
+`Vector3Stamped`, `QuaternionStamped`, `TransformStamped`, `WrenchStamped` and
+`PoseWithCovarianceStamped`: a copy that says `target` and the instant of the transform used,
+or `None` with `tf.why`. `tf.lookup_velocity(tracking, observation, time, averaging,
+reference=None, point=(0, 0, 0), point_frame=None)` is `tf2`'s `lookupVelocity`, its window
+included; it gives what `tf2` documents (the velocity of the point, in `reference`), which
+`tf2`'s own formula does not for a frame that turns (design 14.9).
 
 A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
 holds still during the step; so does an activity, for the component's buffer (`tf()`) and its
-own (`tf('name')`); a program with a loop of its own calls `tf.update()`. A
+own (`tf('name')`): with two activities, each sees what its cycle took when it began, whatever
+the other takes in meanwhile. A program with a loop of its own calls `tf.update()`. A
 little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found.extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

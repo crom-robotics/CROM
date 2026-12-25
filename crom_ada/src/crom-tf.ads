@@ -70,6 +70,45 @@ package Crom.Tf is
    --  Where a point is after T.
    function Apply (T : Transform; Point : Vector3) return Vector3;
 
+   --  A vector (a direction, a velocity, a force) in the frame T goes to: turned, not moved.
+   function Rotate (T : Transform; V : Vector3) return Vector3;
+
+   --  A position and an orientation (geometry_msgs/Pose).
+   type Pose is record
+      Position    : Vector3;
+      Orientation : Quaternion;
+   end record;
+
+   --  A force and a torque (geometry_msgs/Wrench): both only turned, as tf2 does.
+   type Wrench is record
+      Force, Torque : Vector3;
+   end record;
+
+   --  The covariance of a pose: 6x6, row major (x, y, z, then the rotations about them).
+   type Covariance is array (1 .. 36) of Long_Float;
+
+   --  A pose and its covariance (geometry_msgs/PoseWithCovariance).
+   type Pose_With_Covariance is record
+      Mean   : Pose;
+      Spread : Covariance := (others => 0.0);
+   end record;
+
+   --  A * B as in tf2: A after B (Then_Apply); T * P: a point moved (Apply); T * Q: an
+   --  orientation, the rotation of T after it; T * X: a pose, a wrench or a pose with its
+   --  covariance in the frame T goes to, as tf2's doTransform.
+   function "*" (A, B : Transform) return Transform renames Then_Apply;
+   function "*" (T : Transform; Point : Vector3) return Vector3 renames Apply;
+   function "*" (T : Transform; Q : Quaternion) return Quaternion;
+   function "*" (T : Transform; P : Pose) return Pose;
+   function "*" (T : Transform; W : Wrench) return Wrench;
+   function "*" (T : Transform; P : Pose_With_Covariance) return Pose_With_Covariance;
+
+   --  How fast a frame moves: see Lookup_Velocity.
+   type Velocity is record
+      Linear, Angular : Vector3;
+      Stamp           : Time;
+   end record;
+
    ----------------------------
    -- What a component knows --
    ----------------------------
@@ -95,6 +134,24 @@ package Crom.Tf is
    procedure Lookup_Through
      (B : in out Buffer; Target : String; Target_Time : Time; Source : String; Source_Time : Time; Fixed : String;
       Found : out Stamped_Transform; Known : out Boolean);
+
+   --  A value in frame Frame_Id at instant Stamp (its header; zero: the latest) in frame
+   --  Target, as tf2's Buffer.transform: by the transform at that instant, never waiting.
+   --  Used is that transform: its stamp is the one of the result.
+   generic
+      type Value is private;
+      with function "*" (T : Transform; V : Value) return Value is <>;
+   procedure Move
+     (B     : in out Buffer; V : Value; Frame_Id : String; Stamp : Time; Target : String; Moved : out Value;
+      Used  : out Stamped_Transform; Known : out Boolean);
+
+   --  How fast Tracking moves with respect to Observation at an instant (zero: the latest),
+   --  measured over Averaging, as tf2's lookupVelocity: of the point Point of Point_Frame
+   --  (by default the origin of Tracking) and in Reference (by default Observation).
+   procedure Lookup_Velocity
+     (B         : in out Buffer; Tracking, Observation : String; At_Time : Time; Averaging : Time_Span;
+      Found     : out Velocity; Known : out Boolean; Reference : String := ""; Point : Vector3 := (others => 0.0);
+      Point_Frame : String := "");
 
    --  Why the last lookup found nothing.
    function Why (B : Buffer) return String;
