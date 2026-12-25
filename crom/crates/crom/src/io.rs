@@ -602,7 +602,8 @@ impl Sources {
     /// Counts the sample of writer `key` numbered `seq` as refused by whoever decoded it, and
     /// never offers it again (D-166).
     fn refuse(&mut self, key: u64, seq: u64) {
-        if let Some(source) = self.list.iter_mut().find(|s| s.key == key) {
+        if let Some(index) = self.holding(key, seq) {
+            let source = &mut self.list[index];
             source.declined = seq;
             source.reader.note_rejected();
         }
@@ -611,8 +612,13 @@ impl Sources {
 
     /// The pinned bytes of the sample of writer `key` numbered `seq`, if it is still pinned.
     fn pinned(&self, key: u64, seq: u64) -> Option<&[u8]> {
-        let sample = self.list.iter().find(|s| s.key == key)?.reader.current()?;
-        (sample.seq() == seq).then(|| sample.bytes())
+        self.list[self.holding(key, seq)?].reader.current().map(|sample| sample.bytes())
+    }
+
+    // The source that has pinned the sample of writer `key` numbered `seq`. A writer that grew
+    // is one key in two slots for a while (D-165): its numbers go on, so only one holds `seq`.
+    fn holding(&self, key: u64, seq: u64) -> Option<usize> {
+        self.list.iter().position(|s| s.key == key && s.reader.current().is_some_and(|c| c.seq() == seq))
     }
 
     /// Blocks until a newer sample is available, for at most `timeout`; with `writers`, also

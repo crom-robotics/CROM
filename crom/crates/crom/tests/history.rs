@@ -206,6 +206,31 @@ fn a_reader_that_missed_a_slot_between_two_looks_still_gets_what_it_held() {
     assert_eq!(late.drain(|m, i| assert_eq!((m.0.as_str(), i.seq), ("c", 6))).unwrap(), 1);
 }
 
+// Found by the stress bench (`soak`): a reader that takes the latest value of a writer that
+// grew got nothing more. Both slots of the writer share one key (D-165), and the sample was
+// looked for by that key alone, in the slot before (still kept: it was the one taken last).
+#[test]
+fn a_reader_that_takes_gets_the_values_of_a_writer_that_grew() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_with::<Text>("/grows", Options { history: 16, ..Options::with_capacity(16) }).unwrap();
+    let mut input = c.connect_in_bytes("/grows", TEXT, Options::default()).unwrap();
+    let mut typed = c.connect_in::<Text>("/grows").unwrap();
+    let taken = |input: &mut crom::BytesIn| input.take().unwrap().map(|(b, i)| (b.len(), i.seq));
+    out.set(&Text("a".into())).unwrap();
+    let first = taken(&mut input).expect("the first value");
+    assert_eq!(first.1, 1);
+    assert_eq!(typed.get().unwrap().map(|m| m.0.clone()), Some("a".to_string()));
+    for (n, m) in ["x".repeat(48), "b".into(), "y".repeat(200), "c".into()].into_iter().enumerate() {
+        out.set(&Text(m.clone())).unwrap();
+        // Each value of each slot it grows to, taken once, with its number.
+        let seq = n as u64 + 2;
+        assert_eq!(taken(&mut input).map(|(_, s)| s), Some(seq), "the value {seq}, after growing");
+        assert_eq!(taken(&mut input), None, "taken once");
+        assert_eq!(typed.get().unwrap().map(|m| m.0.clone()), Some(m));
+    }
+}
+
 #[test]
 fn writers_with_and_without_history_share_a_topic() {
     let t = TestDomain::new();
