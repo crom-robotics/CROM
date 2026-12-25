@@ -112,11 +112,14 @@ impl GatewaySlot {
                         return Ok(None);
                     }
                     let check = check_topic.map_or(Check::NONE, |topic| Check::of(topic, number, stamp, &loan));
+                    let seq = loan.commit_checked(stamp, check);
                     if let Some(history) = &self.history {
-                        // It fits: the topic is about to take it.
-                        let _ = history.push_checked(&loan, number, stamp, check);
+                        // After the topic took it: when it did, and its header check (D-166).
+                        let mono = self.writer.written_at();
+                        let written = crom_shm::Written { mono, meta: self.writer.header_check(seq, mono) };
+                        let _ = history.push_checked(self.writer.published(), seq, stamp, check, written);
                     }
-                    return Ok(Some(loan.commit_checked(stamp, check)));
+                    return Ok(Some(seq));
                 }
                 Err(e) => self.shape.grow_for(&e).ok_or(e)?,
             };

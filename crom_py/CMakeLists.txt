@@ -18,6 +18,7 @@ if(BUILD_TESTING)
   get_filename_component(layout "${crom_DIR}/../test/abi_layout.txt" ABSOLUTE)
   ament_add_pytest_test(test_api test/test_api.py TIMEOUT 300
     ENV "CROM_ABI_LAYOUT_FILE=${layout}")
+  ament_add_pytest_test(test_accepted test/test_accepted.py TIMEOUT 120)
 endif()
 
 ament_package()

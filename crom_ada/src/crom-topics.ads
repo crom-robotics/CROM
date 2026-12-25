@@ -86,7 +86,8 @@ package Crom.Topics is
 
    --  The latest value; Available is False if nothing was ever written (M is then left
    --  as it was). The value stays available after its writer is gone. With several
-   --  writers it is the value published last, whoever wrote it; see Drain.
+   --  writers it is the value published last, whoever wrote it; see Drain. A message that
+   --  cannot be decoded raises Message_Error, and the input keeps the value it had (D-166).
    procedure Get (I : in out Input; M : in out Message; Available : out Boolean);
 
    --  Like Get, but only if the value is at most Max_Age old by its source timestamp.
@@ -99,21 +100,23 @@ package Crom.Topics is
    --  Not for a task that must not block.
    function Wait (I : in out Input; Timeout : Duration) return Boolean;
 
-   --  Calls Receive with the new value of every writer of the topic, oldest first;
-   --  Count is how many there were. Afterwards Get returns the last one. If a value
-   --  cannot be decoded, or Receive raises, the others are still delivered and the first
-   --  exception is raised at the end.
+   --  Calls Receive with the new value of every writer of the topic (those of one writer in
+   --  the order it wrote them, writers merged by when they wrote); Count is how many there
+   --  were. Afterwards Get returns the last one. Each is accepted before Receive sees it; one
+   --  that cannot be decoded is refused and the input keeps the one before (D-166). The
+   --  others are still delivered and the first exception is raised at the end.
    generic
       with procedure Receive (M : Message; Info : Sample_Info);
    procedure Drain (I : in out Input; Count : out Natural);
 
-   --  Whether Get has ever had a value, and where the last one came from.
+   --  Whether the input holds a value, and where it came from (what the core accepted).
    function Has_Value (I : Input) return Boolean;
    function Info (I : Input) return Sample_Info;
 
-   --  How old the value last given by Get is, by its source timestamp and the clock of the
-   --  domain (a simulator's or a recording's when they drive it); zero if it is stamped
-   --  ahead. Available is False before any value.
+   --  How old the value the input holds is, by its source timestamp and the clock of the
+   --  domain (a simulator's or a recording's when they drive it). Available is False before
+   --  any value, for one stamped ahead of the clock (its time is invalid) and for one of
+   --  before the clock started again.
    procedure Age (I : Input; Value : out Duration; Available : out Boolean);
 
    --  Whether the topic has a live writer, and how many, as of the last read.
@@ -195,10 +198,16 @@ private
 
    overriding procedure Finalize (O : in out Output);
 
+   --  Which sample of which binding a decoded copy is: generation, writer, sequence (D-166).
+   type Key is record
+      Generation, Writer, Seq : Interfaces.Unsigned_64 := 0;
+   end record;
+
+   --  The core keeps what the input holds; this keeps only its decoded copy.
    type Input is new Crom.Any_Input with record
       Value     : Message;
       Has_Value : Boolean := False;
-      Last      : Sample_Info;
+      Held      : Key;
    end record;
 
    overriding procedure Finalize (I : in out Input);

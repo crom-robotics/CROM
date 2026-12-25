@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, decodeList, koffi, lib, sized, text, toldError, waitNs } from './lib.ts';
+import { check, copied, decodeList, durationNs, koffi, lib, sized, text, toldError, waitNs } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ACTION_LAYOUT, ActionClient, ActionServer, GoalsServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -109,7 +109,14 @@ const Report = koffi.struct('crom_run_report_t', {
   budget_overruns: 'uint64_t',
   allocations: 'uint64_t',
 });
-const SampleInfo = koffi.struct('crom_sample_info_t', { size: 'size_t', seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
+const SampleInfo = koffi.struct('crom_sample_info_t', {
+  size: 'size_t',
+  seq: 'uint64_t',
+  stamp_ns: 'int64_t',
+  writer: 'uint64_t',
+  // What the input was bound to when it gave it (1.14, D-166).
+  generation: 'uint64_t',
+});
 const COptions = koffi.struct('crom_options_t', {
   size: 'size_t',
   capacity: 'size_t',
@@ -203,6 +210,9 @@ const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
 const inWriters = lib.func('size_t crom_in_writers(void *)');
 const SampleFn = koffi.proto('void crom_sample_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
 const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _Out_ size_t *)');
+const DecodeFn = koffi.proto('int crom_decode_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
+const inDrainEach = lib.func('int crom_in_drain_each(void *, crom_decode_fn *, void *, _Out_ size_t *)');
+const inSettle = lib.func('int crom_in_settle(void *, bool, _Inout_ crom_sample_info_t *, _Out_ bool *)');
 const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
@@ -417,13 +427,8 @@ const OPTION_KEYS = new Set([
   'waitFreeReaders', 'fixed', 'integrity', 'validFor',
 ]);
 
-// Seconds to nanoseconds, refused unless a finite number, zero or more.
-function nanos(seconds: unknown, what: string): bigint {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
-    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds, zero or more`);
-  }
-  return BigInt(Math.round(seconds * 1e9));
-}
+// How long something lasts, in nanoseconds: the core converts and judges it (D-166).
+const nanos = durationNs;
 
 /** @internal The C options of `options`, every value checked; `null` for none. */
 export function cOptions(options: Options | undefined): Record<string, unknown> | null {
@@ -477,9 +482,10 @@ export class In<T = Message> {
   /** @internal */ handle: unknown;
   /** @internal */ runs = 0;
   /** @internal */ stepping = 0;
-  private last: SampleInfo | undefined;
-  // What get() took last: it stays after its writer is gone.
+  // The decoded copy of what the core accepted (the core keeps the rest, D-166), and which
+  // sample of which binding it is.
   private value: T | undefined;
+  private key: string | undefined;
   private waiting = 0;
   private contract: number | undefined;
 
@@ -492,8 +498,8 @@ export class In<T = Message> {
     this.codec = codec;
   }
 
-  /** The fully qualified topic name, as the core says: after remaps, and the namespace and
-   * the remaps of the arguments applied. */
+  /** The fully qualified topic name, as the core says: after remaps (also from outside), and
+   * the namespace and the remaps of the arguments applied. */
   get topic(): string {
     if (this.handle) this.known = inTopic(this.handle) as string;
     return this.known;
@@ -546,62 +552,106 @@ export class In<T = Message> {
     return out[0] === true;
   }
 
-  private read(fn: typeof inLatest): T | undefined {
+  // What the core holds: its information (none if nothing) and which sample of which binding
+  // it is; refusing what was handed out if `refuse`.
+  private held(refuse = false): [SampleInfo | undefined, string] {
+    const info = sized(SampleInfo);
+    const available = [false];
+    check(inSettle(this.use(), refuse, info, available));
+    const generation = String(info['generation']);
+    if (available[0] !== true) return [undefined, `${generation}:`];
+    const sample = {
+      seq: BigInt(info['seq'] as number | bigint),
+      stampNs: BigInt(info['stamp_ns'] as number | bigint),
+      writer: BigInt(info['writer'] as number | bigint),
+    };
+    return [sample, `${generation}:${sample.writer}:${sample.seq}`];
+  }
+
+  // A candidate (crom_in_take or crom_in_latest), decoded: refused through the core if it
+  // cannot be, and the failure thrown; `undefined` if there is none.
+  private candidate(fn: typeof inLatest): T | undefined {
     const data: unknown[] = [null];
     const len = [0];
     const info = sized(SampleInfo);
     const available = [false];
     check(fn(this.use(), data, len, info, available));
     if (!available[0]) return undefined;
-    this.last = {
-      seq: BigInt(info['seq'] as number | bigint),
-      stampNs: BigInt(info['stamp_ns'] as number | bigint),
-      writer: BigInt(info['writer'] as number | bigint),
-    };
-    // A copy out of shared memory: valid after the next read too.
-    return this.codec.decode(copied(data[0], len[0] as number));
+    try {
+      // A copy out of shared memory: valid after the next read too.
+      return this.codec.decode(copied(data[0], len[0] as number));
+    } catch (e) {
+      this.held(true);
+      throw e;
+    }
+  }
+
+  // Whether the core says the value may be used: not past what its writer said.
+  private usable(): boolean {
+    const expired = [false];
+    check(inExpired(this.use(), expired));
+    return expired[0] !== true;
+  }
+
+  // Takes what is new into the decoded copy, and drops a copy that is not the core's value.
+  private settle(): void {
+    const taken = this.candidate(inTake);
+    const [held, key] = this.held();
+    if (taken !== undefined) {
+      this.value = taken;
+      this.key = key;
+    } else if (held === undefined || key !== this.key) {
+      this.value = this.key = undefined;
+    }
   }
 
   /** The latest message the topic holds; in a step, the one of the start of its cycle. It
    * takes it, as in every language: `updated()` then says whether a newer one came. It stays
-   * after its writer is gone, and is none once past what its writer said it is good for. */
+   * after its writer is gone, and is none once past what its writer said it is good for. A
+   * message that cannot be decoded throws, and the input keeps the one it had (D-166). */
   get(): T | undefined {
-    const taken = this.read(inTake);
-    if (taken !== undefined) this.value = taken;
-    if (this.value === undefined) return undefined;
-    const expired = [false];
-    check(inExpired(this.use(), expired));
-    return expired[0] ? undefined : this.value;
+    this.settle();
+    return this.value !== undefined && this.usable() ? this.value : undefined;
   }
 
-  /** The newest message if it was not taken yet. */
+  /** The newest message if it was not taken yet; afterwards `get` gives it too. */
   take(): T | undefined {
-    return this.read(inTake);
+    const taken = this.candidate(inTake);
+    if (taken === undefined) return undefined;
+    this.value = taken;
+    this.key = this.held()[1];
+    return this.usable() ? taken : undefined;
   }
 
-  /** The new value of every writer of the topic, oldest first, with where each comes from:
-   * none is lost when several publish between two reads. If one cannot be decoded, the
-   * others are still taken and the first failure is thrown at the end. */
+  /** The new value of every writer of the topic (those of one writer in the order it wrote
+   * them, writers merged by when they wrote), with where each comes from: none is lost when
+   * several publish between two reads. Each is accepted when it is decoded; one that cannot
+   * be is refused, the others are still taken, and the first failure is thrown at the end. */
   drain(): [T, SampleInfo][] {
     const handle = this.use();
     const taken: [T, SampleInfo][] = [];
     let failed: unknown = undefined;
-    // Called before crom_in_drain returns, in this thread.
-    const receive = koffi.register((data: unknown, len: number | bigint, info: unknown) => {
+    // Called before crom_in_drain_each returns, in this thread.
+    const decode = koffi.register((data: unknown, len: number | bigint, info: unknown): number => {
       try {
         const i = koffi.decode(info, SampleInfo) as Record<string, number | bigint>;
         const sample = { seq: BigInt(i['seq']!), stampNs: BigInt(i['stamp_ns']!), writer: BigInt(i['writer']!) };
         taken.push([this.codec.decode(copied(data, len as number)), sample]);
+        return 0;
       } catch (e) {
         if (failed === undefined) failed = e ?? new Error('a value could not be taken');
+        return Status.Message;
       }
-    }, koffi.pointer(SampleFn));
+    }, koffi.pointer(DecodeFn));
     try {
-      check(inDrain(handle, receive, null, [0]));
+      check(inDrainEach(handle, decode, null, [0]));
     } finally {
-      koffi.unregister(receive);
+      koffi.unregister(decode);
     }
-    if (taken.length > 0) this.last = taken[taken.length - 1]![1];
+    if (taken.length > 0) {
+      this.value = taken[taken.length - 1]![0];
+      this.key = this.held()[1];
+    }
     if (failed !== undefined) throw failed;
     return taken;
   }
@@ -616,8 +666,9 @@ export class In<T = Message> {
     return fresh[0] === true ? value : undefined;
   }
 
-  /** Seconds the value last read is old, by its source timestamp and the clock of the domain;
-   * 0 if it is stamped ahead; `undefined` before any value. */
+  /** Seconds the value the input holds is old, by its source timestamp and the clock of the
+   * domain; `undefined` before any value, for one stamped ahead of the clock (its time is
+   * invalid) and for one of before the clock started again. */
   age(): number | undefined {
     const ns = [0n];
     const available = [false];
@@ -625,9 +676,10 @@ export class In<T = Message> {
     return available[0] === true ? Number(ns[0]) / 1e9 : undefined;
   }
 
-  /** Where the value last read comes from; `undefined` before any value. */
+  /** Where the value the input holds comes from (what the core accepted); `undefined` before
+   * any value. */
   info(): SampleInfo | undefined {
-    return this.last;
+    return this.held()[0];
   }
 
   /** The freshness contract, in seconds: a cycle runs its step only if this input has a
@@ -776,10 +828,9 @@ export interface RunOptions {
   lifecycleServices?: boolean;
 }
 
-// Seconds as nanoseconds for the schedule: a finite number, zero or more.
-// Infinity is no limit, as in every wait (D-118); whether it makes sense is the library's to say.
+// Seconds as nanoseconds for the schedule: how long something lasts, judged by the core (D-166).
 function scheduleNanos(seconds: unknown, what: string): bigint {
-  return waitNs(seconds, what);
+  return durationNs(seconds, what);
 }
 
 // A reaction as given to run: its name, or its name and `counts` whole numbers; what is

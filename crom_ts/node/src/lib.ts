@@ -22,7 +22,7 @@ import { CromError, Status } from '@crom/types';
 /** The version of the C interface this package was written for (Aud-23): it runs with a
  * library of the same major version and this minor or a later one. */
 export const ABI_MAJOR = 1;
-export const ABI_MINOR = 13;
+export const ABI_MINOR = 14;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');
@@ -93,6 +93,20 @@ export function waitNs(seconds: unknown, what: string): bigint {
   }
   const ns = Math.round(seconds * 1e9);
   return ns >= 2 ** 63 ? WAIT_FOREVER : BigInt(ns);
+}
+
+const durationNsC = lib.func('int crom_duration_ns(double, const char *, _Out_ int64_t *)');
+
+/** @internal How long something lasts (validFor, maxAge, periods, deadlines), in seconds, as
+ * the nanoseconds of the core: converted and judged by the core, as in every language (D-166):
+ * negative, NaN, infinite, or under half a nanosecond but not zero is refused. */
+export function durationNs(seconds: unknown, what: string): bigint {
+  if (typeof seconds !== 'number') {
+    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds`);
+  }
+  const out = [0n];
+  check(durationNsC(seconds, text(what, 'what'), out));
+  return BigInt(out[0] as bigint | number);
 }
 
 /** Text for the C interface: refused if it has a NUL in it. */

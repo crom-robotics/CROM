@@ -180,6 +180,15 @@ inline crom_status_t failed_status(const std::exception_ptr & thrown) noexcept
   }
 }
 
+// How long something lasts, judged by the core, as in every language (D-166): a negative
+// one is an error, never "none".
+inline std::int64_t lasting(std::chrono::nanoseconds duration, const char * what)
+{
+  std::int64_t ns = 0;
+  check(crom_duration_ns(static_cast<double>(duration.count()) * 1e-9, what, &ns));
+  return duration.count();
+}
+
 inline crom_options_t to_c(const Options & options)
 {
   crom_options_t c = options_default();
@@ -193,8 +202,7 @@ inline crom_options_t to_c(const Options & options)
   c.wait_free_readers = options.wait_free_readers;
   c.fixed = options.fixed;
   c.integrity = options.integrity;
-  // A negative one is none, as zero.
-  c.valid_for_ns = options.valid_for.count() > 0 ? static_cast<std::uint64_t>(options.valid_for.count()) : 0;
+  c.valid_for_ns = static_cast<std::uint64_t>(lasting(options.valid_for, "options: valid_for"));
   return c;
 }
 
@@ -614,7 +622,9 @@ public:
   ///
   /// The pointer is valid until the next call on this input. The value stays available
   /// after its writer is gone. With several writers it is the value published last,
-  /// whoever wrote it; see drain() to get one from each.
+  /// whoever wrote it; see drain() to get one from each. A message that cannot be decoded
+  /// throws, and the input keeps the value it had (D-166): the core keeps what the input
+  /// holds, this keeps only its decoded copy.
   const T * get()
   {
     const std::uint8_t * data = nullptr;
@@ -623,16 +633,18 @@ public:
     bool available = false;
     detail::check(crom_in_take(live_(), &data, &size, &info, &available));
     if (available) {
-      // The sample counts as taken even if it cannot be decoded: a bad one is not retried forever.
-      keep(data, size);
-      info_ = SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer};
+      decode_or_refuse(data, size);
     }
-    // Past what its writer said it is good for (Options::valid_for), the core says: none.
-    bool expired = false;
-    if (value_) {
-      detail::check(crom_in_expired(live_(), &expired));
+    const Key key = held().second;
+    if (available) {
+      std::swap(value_, spare_);
+      key_ = key;
+    } else if (!key_ || *key_ != key) {
+      // Nothing, or a value this did not decode (another binding): none.
+      value_.reset();
+      key_.reset();
     }
-    return value_ && !expired ? &*value_ : nullptr;
+    return value_ && usable() ? &*value_ : nullptr;
   }
 
   /// The latest value read in place, or nothing if nothing was ever written (D-128).
@@ -642,6 +654,7 @@ public:
   /// for images and point clouds this avoids copying the data. Inside a step it is the
   /// value the topic held when the cycle began. It is a reading, as get() is: updated()
   /// tells afterwards whether a newer value came. Read an input with get() or with view().
+  /// A message whose view cannot be read throws, and is refused (D-166).
   template<typename U = typename detail::Wire<T>::type>
   std::optional<typename U::View> view()
   {
@@ -653,25 +666,34 @@ public:
     if (!available) {
       return std::nullopt;
     }
-    cdr::Reader reader(data, size);
     typename U::View view;
-    view.decode(reader);
-    info_ = SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer};
+    try {
+      cdr::Reader reader(data, size);
+      view.decode(reader);
+    } catch (...) {
+      refuse();
+      throw;
+    }
+    if (!usable()) {
+      return std::nullopt;
+    }
     return view;
   }
 
   /// Like get(), but only if the value is at most `max_age` old (see age()).
   const T * get_fresh(std::chrono::nanoseconds max_age)
   {
-    get();
+    const std::int64_t limit = detail::lasting(max_age, "max_age");
+    const T * value = get();
     bool fresh = false;
-    detail::check(crom_in_fresh(live_(), detail::to_ns(max_age), &fresh));
-    return (fresh && value_) ? &*value_ : nullptr;
+    detail::check(crom_in_fresh(live_(), limit, &fresh));
+    return fresh ? value : nullptr;
   }
 
-  /// How old the value last returned by get() is, by its source timestamp and the clock of
-  /// the domain (a simulator's or a recording's when they drive it); zero if it is stamped
-  /// ahead. Nothing before any value.
+  /// How old the value the input holds is, by its source timestamp and the clock of the
+  /// domain (a simulator's or a recording's when they drive it). Nothing before any value,
+  /// for one stamped ahead of the clock (its time is invalid) and for one of before the
+  /// clock started again.
   std::optional<std::chrono::nanoseconds> age() const
   {
     std::int64_t ns = 0;
@@ -701,9 +723,11 @@ public:
   }
 
   /// Calls `receive(const T &, const SampleInfo &)` with the new value of every writer of
-  /// the topic, oldest first, and returns how many there were. Afterwards get() returns
-  /// the last one. If a value cannot be decoded, or `receive` throws, the others are still
-  /// delivered and the first exception is thrown at the end.
+  /// the topic (those of one writer in the order it wrote them, writers merged by when they
+  /// wrote), and returns how many there were. Afterwards get() returns the last one. Each is
+  /// accepted before `receive` sees it; one that cannot be decoded is refused and the input
+  /// keeps the one before (D-166). The others are still delivered, and the first exception
+  /// is thrown at the end.
   template<typename F>
   std::size_t drain(F && receive)
   {
@@ -712,33 +736,48 @@ public:
       In * self;
       typename std::remove_reference<F>::type * receive;
       std::exception_ptr failure;
+      bool any;
     };
-    Context context{this, &receive, nullptr};
-    const crom_sample_fn callback =
-      [](const std::uint8_t * data, std::size_t size, const crom_sample_info_t * info, void * user) {
+    Context context{this, &receive, nullptr, false};
+    const crom_decode_fn callback =
+      [](const std::uint8_t * data, std::size_t size, const crom_sample_info_t * info, void * user)
+      -> crom_status_t {
         Context * c = static_cast<Context *>(user);
         // Nothing may be thrown through the C interface.
         try {
-          c->self->keep(data, size);
+          c->self->decode_into_spare(data, size);
+        } catch (...) {
+          if (!c->failure) {
+            c->failure = std::current_exception();
+          }
+          return CROM_ERR_MESSAGE;
+        }
+        std::swap(c->self->value_, c->self->spare_);
+        c->any = true;
+        // Accepted by what decoding says: what `receive` does does not change it.
+        try {
           const SampleInfo sample{info->seq, Time::from_nanoseconds(info->stamp_ns), info->writer};
-          c->self->info_ = sample;
           (*c->receive)(static_cast<const T &>(*c->self->value_), sample);
         } catch (...) {
           if (!c->failure) {
             c->failure = std::current_exception();
           }
         }
+        return CROM_OK;
       };
     std::size_t count = 0;
-    detail::check(crom_in_drain(live_(), callback, &context, &count));
+    detail::check(crom_in_drain_each(live_(), callback, &context, &count));
+    if (context.any) {
+      key_ = held().second;
+    }
     if (context.failure) {
       std::rethrow_exception(context.failure);
     }
     return count;
   }
 
-  /// Sequence, timestamp and writer of the value last returned by get().
-  std::optional<SampleInfo> info() const {return info_;}
+  /// Sequence, timestamp and writer of the value the input holds (what the core accepted).
+  std::optional<SampleInfo> info() const {return held().first;}
 
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(live_());}
@@ -748,19 +787,15 @@ public:
   /// from the old topic is forgotten. On failure nothing changes.
   void remap(const std::string & topic)
   {
-    const std::string before = this->topic();
     detail::check(crom_in_remap(live_(), topic.c_str(), CROM_REMAP_AT_ONCE, nullptr));
-    forget_if_moved(before);
   }
 
   /// Like remap(), but switches only once the new topic has data, so that the input is never
   /// left without a value. Returns false, changing nothing, if none arrives within `timeout`.
   bool remap_when_ready(const std::string & topic, std::chrono::nanoseconds timeout)
   {
-    const std::string before = this->topic();
     bool switched = false;
     detail::check(crom_in_remap(live_(), topic.c_str(), detail::to_ns(timeout), &switched));
-    forget_if_moved(before);
     return switched;
   }
 
@@ -769,10 +804,7 @@ public:
   /// No value (the default) asks for nothing.
   void set_max_age(std::optional<std::chrono::nanoseconds> max_age)
   {
-    if (max_age && max_age->count() < 0) {
-      throw Error(Status::Argument, "the largest age of an input cannot be negative");
-    }
-    detail::check(crom_in_set_max_age(live_(), max_age ? max_age->count() : -1));
+    detail::check(crom_in_set_max_age(live_(), max_age ? detail::lasting(*max_age, "max_age") : -1));
     max_age_ = max_age;
   }
 
@@ -784,19 +816,13 @@ private:
   explicit In(crom_in_t * handle)
   : handle_(handle) {}
 
-  void forget_if_moved(const std::string & before)
-  {
-    if (topic() != before) {
-      value_.reset();
-      info_.reset();
-    }
-  }
-
   std::unique_ptr<crom_in_t, detail::InDeleter> handle_;
-  // Decodes into the spare value and makes it the value, the old one becoming the next
-  // spare: in steady state strings and sequences reuse what they hold. A message that
-  // cannot be decoded throws and leaves the value as it was.
-  void keep(const std::uint8_t * data, std::size_t size)
+  // Which sample of which binding the decoded copy is: (generation, writer, sequence).
+  using Key = std::array<std::uint64_t, 3>;
+
+  // Decodes into the spare value: in steady state strings and sequences reuse what they
+  // hold. A message that cannot be decoded throws and leaves the value as it was.
+  void decode_into_spare(const std::uint8_t * data, std::size_t size)
   {
     if (!spare_) {
       spare_.emplace();
@@ -809,12 +835,50 @@ private:
     } else {
       cdr::decode(data, size, *spare_);
     }
-    std::swap(value_, spare_);
+  }
+
+  // The same, and what cannot be decoded is refused through the core (D-166), then thrown.
+  void decode_or_refuse(const std::uint8_t * data, std::size_t size)
+  {
+    try {
+      decode_into_spare(data, size);
+    } catch (...) {
+      refuse();
+      throw;
+    }
+  }
+
+  void refuse()
+  {
+    crom_sample_info_t info = CROM_SAMPLE_INFO_INIT;
+    bool available = false;
+    detail::check(crom_in_settle(live_(), true, &info, &available));
+  }
+
+  // What the core holds: its information, if any, and which sample of which binding it is.
+  std::pair<std::optional<SampleInfo>, Key> held() const
+  {
+    crom_sample_info_t info = CROM_SAMPLE_INFO_INIT;
+    bool available = false;
+    detail::check(crom_in_settle(live_(), false, &info, &available));
+    if (!available) {
+      return {std::nullopt, Key{info.generation, 0, 0}};
+    }
+    return {SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer},
+      Key{info.generation, info.writer, info.seq}};
+  }
+
+  // Whether the core says the value may be used: not past what its writer said.
+  bool usable() const
+  {
+    bool expired = false;
+    detail::check(crom_in_expired(live_(), &expired));
+    return !expired;
   }
 
   std::optional<T> value_;
   std::optional<T> spare_;
-  std::optional<SampleInfo> info_;
+  std::optional<Key> key_;
   std::optional<std::chrono::nanoseconds> max_age_;
   // Its handle, or what to do when it is not connected (D-160).
   crom_in_t * live_() const

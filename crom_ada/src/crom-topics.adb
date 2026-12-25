@@ -163,56 +163,87 @@ package body Crom.Topics is
       Decode (M, R);
    end Decode_From;
 
-   --  Takes the newest sample, if there is one that was not taken yet, into I.Value.
+   --  What the core holds: whether it has a value, its information and which sample of which
+   --  binding it is; refusing what was handed out if Refuse.
+   procedure Settle
+     (I : Input; Refuse : Boolean; Available : out Boolean; Info : out Crom.C.Sample_Info; Which : out Key)
+   is
+      Flag : aliased Interfaces.C.unsigned_char := 0;
+      Got  : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0);
+   begin
+      Check
+        (Integer
+           (Crom.C.In_Settle (Checked (I.Handle, "input"), Boolean'Pos (Refuse), Got'Access, Flag'Access)));
+      Available := Flag /= 0;
+      Info := Got;
+      Which := (Generation => Got.Generation, Writer => Got.Writer, Seq => Got.Seq);
+   end Settle;
+
+   --  Takes the newest sample, if there is one that was not taken yet, into I.Value: refused
+   --  through the core if it cannot be decoded (and Message_Error raised), the value kept.
    procedure Take (I : in out Input) is
       Data      : aliased System.Address := System.Null_Address;
       Len       : aliased Interfaces.C.size_t := 0;
-      Info      : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0);
+      Info      : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0);
       Available : aliased Interfaces.C.unsigned_char := 0;
+      Holds     : Boolean;
+      Now       : Crom.C.Sample_Info;
+      Which     : Key;
    begin
       Check
         (Integer
            (Crom.C.In_Take
               (Checked (I.Handle, "input"), Data'Access, Len'Access, Info'Access, Available'Access)));
       if Available /= 0 then
-         --  The sample counts as taken even if it cannot be decoded: a bad one is not
-         --  retried for ever. The value read before stays if this one is bad.
          declare
             Decoded : Message;
          begin
-            Decode_From (Data, Len, Decoded);
+            begin
+               Decode_From (Data, Len, Decoded);
+            exception
+               when others =>
+                  Settle (I, True, Holds, Now, Which);
+                  raise;
+            end;
+            Settle (I, False, Holds, Now, Which);
             I.Value := Decoded;
             I.Has_Value := True;
-            I.Last := To_Info (Info);
+            I.Held := Which;
          end;
+      else
+         Settle (I, False, Holds, Now, Which);
+         if not Holds or else Which /= I.Held then
+            --  Nothing, or a value this did not decode (another binding): none.
+            I.Has_Value := False;
+         end if;
       end if;
    end Take;
+
+   --  Whether the core says the value may be used: not past what its writer said.
+   function Usable (I : Input) return Boolean is
+      Expired : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check (Integer (Crom.C.In_Expired (Checked (I.Handle, "input"), Expired'Access)));
+      return Expired = 0;
+   end Usable;
 
    procedure Get (I : in out Input; M : in out Message; Available : out Boolean) is
    begin
       Take (I);
-      Available := I.Has_Value;
-      if I.Has_Value then
-         --  Past what its writer said it is good for (Valid_For), the core says: none.
-         declare
-            Expired : aliased Interfaces.C.unsigned_char := 0;
-         begin
-            Check (Integer (Crom.C.In_Expired (Checked (I.Handle, "input"), Expired'Access)));
-            Available := Expired = 0;
-         end;
-      end if;
+      Available := I.Has_Value and then Usable (I);
       if Available then
          M := I.Value;
       end if;
    end Get;
 
    procedure Get_Fresh (I : in out Input; Max_Age : Duration; M : in out Message; Available : out Boolean) is
+      Limit : constant Interfaces.Integer_64 := Crom.Glue.Lasting (Max_Age, "max_age");
    begin
       Take (I);
       declare
          Fresh : aliased Interfaces.C.unsigned_char := 0;
       begin
-         Check (Integer (Crom.C.In_Fresh (Checked (I.Handle, "input"), To_Ns (Max_Age), Fresh'Access)));
+         Check (Integer (Crom.C.In_Fresh (Checked (I.Handle, "input"), Limit, Fresh'Access)));
          Available := I.Has_Value and then Fresh /= 0;
       end;
       if Available then
@@ -236,39 +267,75 @@ package body Crom.Topics is
 
    procedure Drain (I : in out Input; Count : out Natural) is
 
-      type Deliverer is new Crom.Calls.Receiver with null record;
+      type Decoder is new Crom.Glue.Decode_Code with record
+         Any : Boolean := False;
+      end record;
 
-      overriding procedure Receive
-        (R : in out Deliverer; Data : System.Address; Len : Interfaces.C.size_t; Info : Crom.C.Sample_Info);
+      overriding function Decode
+        (D : in out Decoder; Data : System.Address; Len : Interfaces.C.size_t; Info : Crom.C.Sample_Info)
+         return Interfaces.C.int;
 
-      overriding procedure Receive
-        (R : in out Deliverer; Data : System.Address; Len : Interfaces.C.size_t; Info : Crom.C.Sample_Info)
+      overriding function Decode
+        (D : in out Decoder; Data : System.Address; Len : Interfaces.C.size_t; Info : Crom.C.Sample_Info)
+         return Interfaces.C.int
       is
-         pragma Unreferenced (R);
          Decoded : Message;
       begin
-         Decode_From (Data, Len, Decoded);
-         Receive (Decoded, To_Info (Info));
+         begin
+            Decode_From (Data, Len, Decoded);
+         exception
+            when Error : others =>
+               Crom.Glue.Keep (D, Error);
+               return Crom.Glue.Status_Message;
+         end;
          I.Value := Decoded;
          I.Has_Value := True;
-         I.Last := To_Info (Info);
-      end Receive;
+         D.Any := True;
+         --  Accepted by what decoding says: what Receive does does not change it.
+         begin
+            Receive (Decoded, To_Info (Info));
+         exception
+            when Error : others =>
+               Crom.Glue.Keep (D, Error);
+         end;
+         return 0;
+      end Decode;
 
-      Call   : aliased Deliverer;
-      Number : aliased Interfaces.C.size_t := 0;
-      Status : Interfaces.C.int;
+      Code  : Decoder;
+      Holds : Boolean;
+      Now   : Crom.C.Sample_Info;
    begin
-      Status :=
-        Crom.C.In_Drain
-          (Checked (I.Handle, "input"), Crom.Calls.On_Sample'Access, Call'Address, Number'Access);
-      Crom.Calls.Reraise (Call);
-      Check (Integer (Status));
-      Count := Natural (Number);
+      begin
+         Count := Crom.Glue.Drain_Each (Checked (I.Handle, "input"), Code);
+      exception
+         when others =>
+            if Code.Any then
+               Settle (I, False, Holds, Now, I.Held);
+            end if;
+            raise;
+      end;
+      if Code.Any then
+         Settle (I, False, Holds, Now, I.Held);
+      end if;
    end Drain;
 
-   function Has_Value (I : Input) return Boolean is (I.Has_Value);
+   function Has_Value (I : Input) return Boolean is
+      Holds : Boolean;
+      Now   : Crom.C.Sample_Info;
+      Which : Key;
+   begin
+      Settle (I, False, Holds, Now, Which);
+      return Holds;
+   end Has_Value;
 
-   function Info (I : Input) return Sample_Info is (I.Last);
+   function Info (I : Input) return Sample_Info is
+      Holds : Boolean;
+      Now   : Crom.C.Sample_Info;
+      Which : Key;
+   begin
+      Settle (I, False, Holds, Now, Which);
+      return (if Holds then To_Info (Now) else (others => <>));
+   end Info;
 
    procedure Age (I : Input; Value : out Duration; Available : out Boolean) is
       Ns   : aliased Interfaces.Integer_64 := 0;
@@ -290,16 +357,12 @@ package body Crom.Topics is
 
    Remap_At_Once : constant Interfaces.Integer_64 := -1;
 
-   function Remap_With (I : in out Input; Topic : String; Wait_Ns : Interfaces.Integer_64) return Boolean is
-      Before   : constant String := Crom.Topics.Topic (I);
+   --  What it is bound to now says whether the decoded copy is still its value (Take).
+   function Remap_With (I : Input; Topic : String; Wait_Ns : Interfaces.Integer_64) return Boolean is
       Switched : aliased Interfaces.C.unsigned_char := 0;
    begin
       Check
         (Integer (Crom.C.In_Remap (Checked (I.Handle, "input"), To_C (Topic, "the topic"), Wait_Ns, Switched'Access)));
-      if Crom.Topics.Topic (I) /= Before then
-         I.Has_Value := False;
-         I.Last := (others => <>);
-      end if;
       return Switched /= 0;
    end Remap_With;
 

@@ -336,3 +336,41 @@ test('a component says what it has to say at its level, as a node of ROS 2 does'
   c.close();
   assert.throws(() => c.info('closed'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
 });
+
+// D-166: a value is accepted whole, or not at all; the core keeps what the input holds.
+test('a value is accepted whole: a stale one never comes back, and take, drain and remap agree with get', async () => {
+  const c = new Component('ts_accepted');
+  const out = c.connectOut('/ts_acc', TEXT, { validFor: 0.1, history: 4 });
+  const raw = c.connectOutGeneric('/ts_acc', TEXT);
+  const input = c.connectIn('/ts_acc', TEXT);
+  const garbage = new Uint8Array([0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, 120]);
+  out.set({ data: 'A' });
+  assert.equal(input.get()?.['data'], 'A');
+  const first = input.info()?.seq;
+  raw.set(garbage);
+  assert.throws(() => input.get(), (e: unknown) => e instanceof CromError && e.status === Status.Message);
+  assert.equal(input.get()?.['data'], 'A', 'kept until its own expiry');
+  assert.equal(input.info()?.seq, first);
+  await sleep(160);
+  assert.equal(input.get(), undefined);
+  raw.set(garbage);
+  assert.throws(() => input.get(), (e: unknown) => e instanceof CromError && e.status === Status.Message);
+  assert.equal(input.get(), undefined, 'a stale value never comes back');
+  // I18: take, drain and remap, then get.
+  out.set({ data: 'B' });
+  assert.equal(input.take()?.['data'], 'B');
+  assert.equal(input.get()?.['data'], 'B');
+  out.set({ data: 'C' });
+  out.set({ data: 'D' });
+  // Every message of the history once, A past its validity left out, the garbage never again.
+  assert.deepEqual(input.drain().map(([m]) => m['data']), ['B', 'C', 'D']);
+  assert.equal(input.get()?.['data'], 'D');
+  assert.equal(input.remap('/ts_acc_empty'), true);
+  assert.equal(input.get(), undefined);
+  assert.equal(input.info(), undefined);
+  assert.equal(input.topic, '/ts_acc_empty');
+  // I20: what would round to nothing is refused, by the core.
+  refused(() => c.connectOut('/ts_tiny', TEXT, { validFor: 1e-10 }), 'validFor');
+  refused(() => input.getFresh(1e-10), 'maxAge');
+  c.close();
+});

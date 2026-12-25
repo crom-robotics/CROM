@@ -292,6 +292,7 @@ fn a_bytes_input_puts_back_what_it_had_when_its_decoder_refuses() {
     // The refused one is not offered again, not even as the newest.
     assert!(input.take().unwrap().is_none());
     assert!(input.latest().unwrap().is_none());
+    assert_eq!(input.drain(|_, _| panic!("refused before")).unwrap(), 0, "nor by a drain");
 }
 
 #[test]

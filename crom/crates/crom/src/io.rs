@@ -146,6 +146,8 @@ struct Source {
     // whether the latest value or the history brought it).
     good: u64,
     refused: u64,
+    // The number of the last message of this writer a decoder refused: never offered again (D-166).
+    declined: u64,
 }
 
 // One message of a drain: where it comes from, when it was published and where its bytes are.
@@ -205,8 +207,6 @@ struct Sources {
     // With integrity (D-110): what the topic is in the checks, and what was refused.
     check: Option<u32>,
     refused: crate::integrity::Refused,
-    // The sample refused last (writer key, sequence): never offered again (D-166).
-    refused_sample: Option<(u64, u64)>,
 }
 
 impl Sources {
@@ -242,7 +242,6 @@ impl Sources {
             withheld: None,
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
-            refused_sample: None,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -304,17 +303,18 @@ impl Sources {
                     let before = history.as_ref().and_then(|_| {
                         self.list.iter().position(|s| s.history.is_some() && lineage(&s.writer) == lineage(writer))
                     });
-                    let (key, taken, good, refused) = match before.map(|i| &mut self.list[i]) {
+                    let (key, taken, good, refused, declined) = match before.map(|i| &mut self.list[i]) {
                         Some(s) => {
                             s.history = None;
-                            (s.key, std::mem::replace(&mut s.taken, u64::MAX), s.good, s.refused)
+                            (s.key, std::mem::replace(&mut s.taken, u64::MAX), s.good, s.refused, s.declined)
                         }
                         None => {
                             self.next_key += 1;
-                            (self.next_key - 1, 0, 0, 0)
+                            (self.next_key - 1, 0, 0, 0, 0)
                         }
                     };
-                    self.list.push(Source { writer: writer.clone(), key, reader, history, taken, good, refused });
+                    let source = Source { writer: writer.clone(), key, reader, history, taken, good, refused, declined };
+                    self.list.push(source);
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
                 // (D-113), whose link is all that is left: removed, as any leftover.
@@ -462,12 +462,13 @@ impl Sources {
         let check = self.check;
         let mut refused: Option<(u64, Refusal)> = None;
         for (index, source) in self.list.iter_mut().enumerate() {
-            let Source { history, reader, taken, refused: highest_refused, .. } = source;
+            let Source { history, reader, taken, refused: highest_refused, declined, .. } = source;
+            let declined = *declined;
             if let Some(history) = history {
                 let (taken_before, before) = (*taken, events.len());
                 let (mut bad, mut highest) = (0u64, *highest_refused);
                 history.read(|past| {
-                    if past.seq <= taken_before {
+                    if past.seq <= taken_before || past.seq == declined {
                         return;
                     }
                     // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
@@ -519,7 +520,7 @@ impl Sources {
         // one read now, or the one `get` read before, if no drain handed it out yet.
         for index in 0..self.list.len() {
             let Some(current) = self.list[index].reader.current() else { continue };
-            if current.seq() > self.list[index].taken {
+            if current.seq() > self.list[index].taken && current.seq() != self.list[index].declined {
                 let (written, stamp, seq) = (current.write_time(), current.stamp(), current.seq());
                 events.push(Event { written, stamp, source: index, seq, range: None });
             }
@@ -551,7 +552,7 @@ impl Sources {
                 // A bad sample does not hide the others; it counts as taken.
                 Err(e) => {
                     if matches!(e, Error::Message { .. }) {
-                        self.refused_sample = Some((key, event.seq));
+                        self.list[event.source].declined = event.seq;
                         self.list[event.source].reader.note_rejected();
                         self.refused.note(Refusal::Malformed);
                     }
@@ -569,10 +570,9 @@ impl Sources {
     /// The newest sample the topic holds, taken before or not; never one refused (D-166).
     fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(false)?;
-        let refused = self.refused_sample;
         let not_refused = |index: usize| {
             let source = &self.list[index];
-            source.reader.current().is_some_and(|s| refused != Some((source.key, s.seq())))
+            source.reader.current().is_some_and(|s| s.seq() != source.declined)
         };
         let Some(index) = self.fresh.iter().rev().map(|&(_, index)| index).find(|&i| not_refused(i)) else {
             return Ok(None);
@@ -584,8 +584,8 @@ impl Sources {
     /// Counts the sample of writer `key` numbered `seq` as refused by whoever decoded it, and
     /// never offers it again (D-166).
     fn refuse(&mut self, key: u64, seq: u64) {
-        self.refused_sample = Some((key, seq));
-        if let Some(source) = self.list.iter().find(|s| s.key == key) {
+        if let Some(source) = self.list.iter_mut().find(|s| s.key == key) {
+            source.declined = seq;
             source.reader.note_rejected();
         }
         self.refused.note(Refusal::Malformed);

@@ -67,6 +67,8 @@ private package Crom.C is
       Seq      : Unsigned_64;
       Stamp_Ns : Integer_64;
       Writer   : Unsigned_64;
+      --  What the input was bound to when it gave it (1.14, D-166).
+      Generation : Unsigned_64;
    end record
      with Convention => C;
 
@@ -214,6 +216,16 @@ private package Crom.C is
      (Input : System.Address; Receive : Sample_Fn; User : System.Address; Count : access size_t)
       return int
      with Import, Convention => C, External_Name => "crom_in_drain";
+
+   --  Ends what crom_in_take handed out (refusing it if Refuse), and what the input holds (1.14).
+   function In_Settle
+     (Input : System.Address; Refuse : unsigned_char; Info : access Sample_Info; Available : access unsigned_char)
+      return int
+     with Import, Convention => C, External_Name => "crom_in_settle";
+
+   --  How long something lasts, from seconds, judged by the core (1.14, D-166).
+   function Duration_Ns (Seconds : double; What : char_array; Ns : access Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_duration_ns";
 
    function In_Remap
      (Input : System.Address; Topic : char_array; Wait_Ns : Integer_64; Switched : access unsigned_char)

@@ -64,8 +64,8 @@ pub fn ns_from_secs(seconds: f64) -> Option<i64> {
 
 /// How long something lasts, given in seconds where it crosses an API (`valid_for`,
 /// `max_age`, periods, deadlines): the one conversion of every language (D-166). Rounded to
-/// the nearest nanosecond. Zero is zero; a negative value, NaN, infinity, more than 64 bits of
-/// nanoseconds hold, or a positive value that would round to zero (under half a nanosecond)
+/// the nearest nanosecond. Zero is zero; the longest is what 64 bits of nanoseconds hold; a
+/// negative value, NaN, infinity, more than that, or a positive value that would round to zero (under half a nanosecond)
 /// is an error naming `what`.
 pub fn lasting(seconds: f64, what: &str) -> Result<std::time::Duration, crate::Error> {
     let bad = |why: &str| Err(crate::Error::Argument(format!("{what}: {seconds} s {why}")));
@@ -75,8 +75,11 @@ pub fn lasting(seconds: f64, what: &str) -> Result<std::time::Duration, crate::E
     if seconds < 0.0 {
         return bad("is negative");
     }
+    // The longest is what 64 bits of nanoseconds hold (2^63 is the float nearest to it).
+    if seconds * 1e9 > 9_223_372_036_854_775_808.0 {
+        return bad("is too long (more than 64 bits of nanoseconds)");
+    }
     match ns_from_secs(seconds) {
-        Some(i64::MAX) => bad("is too long (more than 64 bits of nanoseconds)"),
         Some(0) if seconds > 0.0 => bad("is shorter than a nanosecond: it would be none"),
         Some(ns) => Ok(std::time::Duration::from_nanos(ns.unsigned_abs())),
         None => bad("is not a number"),
@@ -328,6 +331,7 @@ mod tests {
         assert_eq!(lasting(1e-9, "x").unwrap(), std::time::Duration::from_nanos(1));
         assert_eq!(lasting(5e-10, "x").unwrap(), std::time::Duration::from_nanos(1), "half rounds up");
         assert_eq!(lasting(0.3, "x").unwrap(), std::time::Duration::from_millis(300));
+        assert_eq!(lasting(9_223_372_036.854_775_807, "x").unwrap(), std::time::Duration::from_nanos(i64::MAX as u64));
         for bad in [1e-10, 4e-10, -1e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
             let e = lasting(bad, "valid_for").unwrap_err().to_string();
             assert!(e.contains("valid_for"), "{bad}: {e}");
