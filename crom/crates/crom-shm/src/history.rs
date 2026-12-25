@@ -624,4 +624,31 @@ mod tests {
         drop((writer, empty, late));
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    // Where a reader starts is read from the file; one that lies gives no start, and the
+    // first gap is not counted rather than counted wrong.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_history_that_lies_gives_its_reader_no_start() {
+        crate::sealed::files_in_this_thread();
+        let d = dir("lying-start");
+        let path = d.join("h.hist");
+        let cases: Vec<(&str, Box<dyn Fn(&Path)>)> = vec![
+            ("tail not in words", Box::new(|p| patch(p, OFF_TAIL, &4u64.to_le_bytes()))),
+            ("a length past what it takes", Box::new(|p| patch(p, OFF_DATA, &1000u64.to_le_bytes()))),
+        ];
+        for (what, damage) in cases {
+            let writer = HistoryWriter::create(&path, 64, 4).unwrap();
+            writer.push(b"one", 7, 1).unwrap();
+            assert_eq!(HistoryReader::open(&path, true).unwrap().unwrap().last_seq, Some(6), "whole");
+            damage(&path);
+            let mut reader = HistoryReader::open(&path, true).unwrap().unwrap();
+            assert_eq!(reader.last_seq, None, "{what}");
+            reader.expect_after(3);
+            assert_eq!(reader.last_seq, Some(3), "{what}: what the slot says, then");
+            drop((writer, reader));
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
