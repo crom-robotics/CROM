@@ -783,7 +783,12 @@ They live in a ring next to the slot (`<slot>.hist`, `crom_shm::HistoryWriter` a
 - each reader copies a record and validates afterwards (`position >= tail`); it learns what it
   lost from the jump in sequence numbers;
 - the ring is reserved whole (`fallocate`), so a full `/dev/shm` gives an error at creation
-  instead of `SIGBUS` later.
+  instead of `SIGBUS` later. Every segment of the store is reserved so
+  (`crom_shm::map::reserve`), all or nothing: its memory first, its length after, and a
+  refusal leaves the file with the length it had, never a length without memory behind it,
+  which is a `SIGBUS` for whoever maps it (the clock page of a domain first used, for one).
+  A writer that cannot be made leaves nothing: its registry, its data and its history go by
+  one way out; a component whose clock page cannot be made is refused with the error.
 
 `drain()` delivers all the messages of the writers that keep history (and the last one of
 those that do not), ordered by time stamp. `get()` is still the last value.
@@ -3634,19 +3639,21 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 under load and network implemented (`crates/crom-stress`, its README lists each scenario, its
 invariants and its levels; the bridge to DDS, `crom_dds_bridge`, a colcon-built program, is not
 started by the bench). Bindings, tools and concurrency tooling are next. What the bench found is
-fixed (D-165; the seat of a reader that dies after its slot closed, 8.2) or kept as an ignored
-regression test until fixed: `Modes` keeps every request it sent; a writer killed but not yet
-collected is taken for corrupt sealed memory; writer discovery reads the whole directory from a
-real-time thread between cycles (late cycles, a new writer unseen for up to 1 s); a client
-keeps only the highest request number answered, so answers given in another order than asked
-are lost in silence, as the results of actions that end in another order, and the gateway
-never sends the first message of a slot (a writer that comes while a subscriber outside
-listens, an elastic output that grows) (`two_machines`); a component of a domain first used
-while `/dev/shm` is full dies of SIGBUS (a file given its length before its memory, kept when
-the memory is refused), and each output refused for want of memory leaves its registry file
-(`shm_full`; the four in `crom-stress/tests/found.rs`).
-The quick `soak` waits for the second fix; the quick `rt_churn` fails at times until the
-third; the quick `two_machines` and `shm_full` wait for the last ones. fmrico: "CROM tiene que ser robusto
+fixed or kept as an ignored regression test until fixed. Fixed: D-165; the seat of a reader
+that dies after its slot closed (8.2); a client kept only the highest request number
+answered, so answers given in another order than asked were lost in silence, as the results
+of actions that end in another order (14.15), and the gateway never sent the first message of
+a slot, of a writer that comes while a subscriber outside listens or of an elastic output that
+grows (13.6) (`two_machines`); a component of a domain first used while `/dev/shm` is full died
+of SIGBUS (a file given its length before its memory, kept when the memory was refused), and
+each output refused for want of memory left its registry file (5.7; `shm_full`; the four in
+`crom-stress/tests/found.rs`); a reader that takes the latest value got nothing more from a
+writer that grew, a regression of D-166 (two slots of one writer share its key, D-165, and the
+sample was looked for by the key alone; `soak`, `history.rs`). Pending: `Modes` keeps every
+request it sent; a writer killed but not yet collected is taken for corrupt sealed memory;
+writer discovery reads the whole directory from a real-time thread between cycles (late
+cycles, a new writer unseen for up to 1 s). The quick `soak` fails at times until the second;
+the quick `rt_churn` until the third. fmrico: "CROM tiene que ser robusto
 como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
 comprobar que no falla." Without sudo: the network (network namespaces, veth, netem) and a full
 `/dev/shm` (a small tmpfs) run in a user namespace of the bench's own; the full level at most
@@ -6154,7 +6161,7 @@ moves data between the store and Zenoh.
 | What | Outwards (CROM to ROS 2 and other machines) | Inwards |
 |---|---|---|
 | Graph | A node token per component, publisher/subscriber/server/client tokens per port. Withdrawn when the process ends or dies. | Outside nodes and their endpoints are kept by `cromd` and written to the domain's `.graph` file, where `crom graph`, `crom node list` and the others read them. |
-| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
+| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
 | Latched data | A late ROS 2 subscriber of a `transient_local` topic receives what the writer keeps. | A local reader that asks for `transient_local` receives what was published outside before it arrived: `cromd` makes the query `<key>/@adv/**?_max=N` of Zenoh's advanced subscribers, once per outside publisher with memory, without duplicating samples. This is how a `/tf_static` published once by `robot_state_publisher` reaches a component that starts later. |
 | Services and actions | A queryable per locally served service; each query becomes a local request (13.8). | A local client with no local server and a server outside is bridged to it (13.8). |
 | Time | `/clock` is published when a recording is replayed with `--clock`. | While somebody outside publishes `/clock`, `cromd` makes the domain clock follow it (see D-72). |
@@ -6887,6 +6894,9 @@ The simple forms that most programs use are in 14.4.
 - A server does not execute what was requested before it started. A restarted server must not
   repeat actions.
 - With two servers of one service, the client keeps one answer.
+- Answers come in any order: a server may answer its tickets in another order than they came
+  (an action server answers each `get_result` when its goal ends). The client knows which of
+  its requests still wait (14.15) and hands each answer out once.
 - A reply must not be lost if the server leaves before the client looks: `call` attaches to
   the servers present at that moment, which opened the client's reply topic before they can
   answer it.
@@ -7591,6 +7601,13 @@ from the text above:
   `Status::Lost`, TypeScript `Status.Lost`, Ada `Lost_Error`) once, then the answers kept.
   `ask`, `call_wait` and `answer` look for the newest answer, never the one overwritten, and
   do not stumble on an older loss. An action client says it through its `take` too.
+- **Every request answered once, in any order.** A client keeps which of its last 4096
+  requests still wait for their answer (a bit each, fixed, nothing allocated as it asks). An
+  answer to one of them is handed out once, whenever it comes; a second one (two servers), one
+  to a request older than that or to nothing it asked is dropped and counted (for the port
+  counters of D-166). Found by the stress bench (`two_machines`): keeping only the highest
+  number answered lost in silence the answers given in another order than asked, about 5 % of
+  the results of actions (`found.rs`).
 - **No shared seat.** The limit of clients of D-84 (`max_readers` when serving) went with the
   shared slot (14.6).
 - **Type.** A client of a service served with another type is refused when it is made, by the
