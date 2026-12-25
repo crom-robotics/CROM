@@ -327,8 +327,8 @@ impl<T> Guarded<T> {
 
     /// Brings back a state that a panic inside [`Guarded::with`] poisoned: `f` gets it as the
     /// panic left it, to check it or build it again, and from then on it is reached as
-    /// before. Said in the log, whether it was poisoned or not. Any thread that may use it
-    /// (as `with`), never inside another `with`.
+    /// before; `f` that does not finish poisons it again. Said in the log, whether it was
+    /// poisoned or not. Any thread that may use it (as `with`), never inside another `with`.
     pub fn recover<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Error> {
         let inner = &*self.inner;
         if INSIDE.with(Cell::get) {
@@ -341,12 +341,20 @@ impl<T> Guarded<T> {
         self.allowed(here)?;
         inner.lock.lock().map_err(Error::Io)?;
         let _holding = self.hold(here);
+        // Cleared before `f`: code of `f` that does not finish poisons it again.
+        let was = inner.poisoned.swap(false, Ordering::AcqRel);
         let unfinished = Unfinished(&inner.poisoned, &inner.name);
         let mut value = inner.value.lock().unwrap_or_else(PoisonError::into_inner);
         let out = f(&mut value);
         std::mem::forget(unfinished);
-        let was = inner.poisoned.swap(false, Ordering::AcqRel);
-        let text = if was { "recovered: code that did not finish had left it half updated" } else { "recovered (it was not poisoned)" };
+        if inner.poisoned.load(Ordering::Acquire) {
+            return Ok(out);
+        }
+        let text = if was {
+            "recovered: code that did not finish had left it half updated"
+        } else {
+            "recovered (it was not poisoned)"
+        };
         say(&inner.name, crate::log::Level::Warn, text);
         Ok(out)
     }

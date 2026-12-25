@@ -767,3 +767,23 @@ CE-123:
   kind: interleaving
   reason: "A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again."
   shown_by: ["crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message"]
+CE-124:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if seq & 1 == 0 {"
+  never: "true"
+  kind: interleaving
+  reason: "The source ends its write between the last look of a reader and its reading of the sequence."
+  shown_by: ["crom/crates/crom-shm/src/clock.rs::a_source_stopped_mid_write_or_unreadable_keeps_the_last_reading"]
+CE-125:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if futex::wait(word(map, SEQ), seq, Duration::from_nanos(left)).is_err() {"
+  never: "true"
+  kind: system
+  reason: "A futex wait on a mapped word fails only if the kernel refuses futexes."
+CE-126:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if !w.publish(started, took, || {}) {"
+  never: "true"
+  kind: interleaving
+  reason: "The step ends while the watch writes it stuck; the race is forced on publish itself."
+  shown_by: ["crom/crates/crom/src/watch.rs::a_step_that_ends_while_it_is_said_stuck_leaves_the_page_clean"]

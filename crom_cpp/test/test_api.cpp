@@ -3680,6 +3680,9 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_of_its_component_on
   crom::Guarded<int> other_state("other_state", 0);
   EXPECT_EQ(status_of([&] {grid.with([&](auto &) {other_state.with([](int & v) {v = 1;});});}), crom::Status::Activity);
   EXPECT_EQ(other_state.with([](int & v) {return v;}), 0);
+  // The refusal left f by an exception: f did not finish, so grid is poisoned (D-168).
+  EXPECT_EQ(status_of([&] {grid.with([](auto &) {});}), crom::Status::Poisoned);
+  grid.recover([](auto &) {});
   // What f throws leaves with(), and poisons the state (D-168): refused until recovered,
   // and recover() sees it as f left it.
   EXPECT_THROW(grid.with([](auto & cells) {cells[0] = 7; throw std::logic_error("on purpose");}), std::logic_error);

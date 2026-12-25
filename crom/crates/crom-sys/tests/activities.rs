@@ -2032,6 +2032,10 @@ fn a_guarded_state_left_half_done_is_poisoned_until_recovered() {
     assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_ERR_POISONED);
     assert_eq!(shared.cells.load(Ordering::SeqCst), 1, "a poisoned state is not reached");
     assert_eq!(unsafe { crom_guarded_recover(guarded, None, user) }, CROM_ERR_ARGUMENT);
+    // A recover whose body does not finish leaves it poisoned.
+    assert_eq!(unsafe { crom_guarded_recover(guarded, Some(half_paint), user) }, CROM_OK);
+    assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_ERR_POISONED);
+    shared.cells.store(1, Ordering::SeqCst);
     assert_eq!(unsafe { crom_guarded_recover(guarded, Some(paint), user) }, CROM_OK);
     assert_eq!(shared.cells.load(Ordering::SeqCst), 2, "recover reaches it as it was left");
     assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_OK);
