@@ -26,6 +26,14 @@ declare module 'node:async_hooks' {
     run<R>(store: T, f: () => R): R;
   }
 }
+declare module 'node:net' {
+  export class Socket {
+    constructor(options?: { fd?: number; readable?: boolean; writable?: boolean });
+    on(event: 'data', f: (data: Uint8Array) => void): this;
+    on(event: 'error', f: (error: Error) => void): this;
+    destroy(): this;
+  }
+}
 declare function structuredClone<T>(value: T): T;
 declare module 'node:path' {
   export function join(...parts: string[]): string;

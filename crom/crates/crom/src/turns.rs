@@ -19,7 +19,9 @@
 //! Whoever makes the steps takes the turns of all of them, one at a time, with
 //! [`Turns::next`] (which waits: Node calls it away from its thread) and answers each with
 //! [`Turns::done`] (which does not). A slow step keeps only its own activity waiting. The
-//! run itself is made by [`Turns::run`], which ends the turns when it is over.
+//! run itself is made by [`Turns::start`], in a thread of CROM, which ends the turns when it
+//! is over. Code that must never wait inside a call (Node: no wait of CROM in the pool of
+//! libuv) watches [`Turns::watch`] with its own loop and takes the turns with a timeout of 0.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -75,6 +77,8 @@ struct State<T> {
 struct Shared<T> {
     state: Mutex<State<T>>,
     changed: Condvar,
+    // Rung when a turn is handed over and when the turns end, once someone watches.
+    notifier: crate::notify::OnDemand,
 }
 
 /// The turns of one run: copies are the same.
@@ -98,7 +102,27 @@ impl<T: Clone> Turns<T> {
     /// None handed over yet.
     pub fn new() -> Self {
         let state = State { queue: VecDeque::new(), waiting: Vec::new(), over: false };
-        Turns { shared: Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new() }) }
+        Turns {
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                changed: Condvar::new(),
+                notifier: crate::notify::OnDemand::default(),
+            }),
+        }
+    }
+
+    // Tells whoever takes the turns that something changed.
+    fn changed(&self) {
+        self.shared.changed.notify_all();
+        self.shared.notifier.ring();
+    }
+
+    /// A socket that becomes readable each time a turn is handed over and when the turns end,
+    /// for code that must not wait inside a call (D-161, D-168): it reads it dry, then takes
+    /// turns with [`Turns::next`] and a timeout of zero until none is left. Given once; it
+    /// is rung right away, for what was handed over before. Close it after the turns are gone.
+    pub fn watch(&self) -> Result<std::os::fd::OwnedFd, crate::Error> {
+        self.shared.notifier.watch()
     }
 
     fn state(&self) -> MutexGuard<'_, State<T>> {
@@ -117,7 +141,7 @@ impl<T: Clone> Turns<T> {
         state.waiting.push(Waiting { id, taken: false, answer: None, spans: Vec::new() });
         state.queue.push_back(Turn { id, due });
         drop(state);
-        self.shared.changed.notify_all();
+        self.changed();
         let mut state = self.state();
         loop {
             let at = state.waiting.iter().position(|w| w.id == id);
@@ -203,36 +227,64 @@ impl<T: Clone> Turns<T> {
         Ok(())
     }
 
-    /// Makes the run whose turns these are, `run`, in a thread of CROM (with the stack the
-    /// core's threads have: the caller's may be small) and waits for it; the turns end once it
-    /// is over, however it ended (returned, panicked, or its thread could not be made), so
-    /// nothing is left waiting on [`Turns::next`] or [`Turns::take`] (D-168).
-    pub fn run<R: Send>(&self, run: impl FnOnce() -> R + Send) -> Result<R, crate::Error> {
-        // Ends the turns on every way out of here.
-        struct Ends<'a, T: Clone>(&'a Turns<T>);
-        impl<T: Clone> Drop for Ends<'_, T> {
-            fn drop(&mut self) {
-                self.0.end();
-            }
-        }
-        let _ends = Ends(self);
-        std::thread::scope(|scope| {
-            let thread = crate::Worker::scoped(scope, "crom-run", run).map_err(crate::Error::Io)?;
-            thread.join().map_err(|panic| {
-                crate::Error::Argument(format!("the run: {}", crate::group::panic_text(panic.as_ref())))
-            })
-        })
-    }
-
     /// Ends the turns: what waits is refused, [`Turns::next`] gives nothing more.
     pub fn end(&self) {
         self.state().over = true;
-        self.shared.changed.notify_all();
+        self.changed();
     }
 
     /// Whether the turns are over.
     pub fn over(&self) -> bool {
         self.state().over
+    }
+}
+
+impl<T: Clone + Send + 'static> Turns<T> {
+    /// Starts the run whose turns these are, `run`, in a thread of CROM (with the stack the
+    /// core's threads have: the caller's may be small), and returns at once: [`Started::join`]
+    /// waits for it. The turns end once it is over, however it ended (returned, panicked, or
+    /// its thread could not be made), so nothing is left waiting on [`Turns::next`] or
+    /// [`Turns::take`] (D-168), and whoever watches is told.
+    pub fn start<R: Send + 'static>(
+        &self,
+        run: impl FnOnce() -> R + Send + 'static,
+    ) -> Result<Started<R>, crate::Error> {
+        // Ends the turns on every way out of the run.
+        struct Ends<T: Clone>(Turns<T>);
+        impl<T: Clone> Drop for Ends<T> {
+            fn drop(&mut self) {
+                self.0.end();
+            }
+        }
+        let ends = Ends(self.clone());
+        let made = crate::Worker::joined("crom-run", move || {
+            let _ends = ends;
+            run()
+        });
+        match made {
+            Ok(thread) => Ok(Started(thread)),
+            // The guard went with the closure of the thread that was not made: they ended.
+            Err(e) => Err(crate::Error::Io(e)),
+        }
+    }
+}
+
+/// A run started by [`Turns::start`].
+#[derive(Debug)]
+pub struct Started<R>(std::thread::JoinHandle<R>);
+
+impl<R> Started<R> {
+    /// Waits for the run and gives what it returned, or its panic as an error. Once the
+    /// turns are over it returns at once (its thread ends them as it returns).
+    pub fn join(self) -> Result<R, crate::Error> {
+        self.0
+            .join()
+            .map_err(|panic| crate::Error::Argument(format!("the run: {}", crate::group::panic_text(panic.as_ref()))))
+    }
+
+    /// Whether the run is over.
+    pub fn finished(&self) -> bool {
+        self.0.is_finished()
     }
 }
 
@@ -269,19 +321,67 @@ mod tests {
     fn a_run_ends_its_turns_however_it_ends() {
         for _ in 0..200 {
             let turns: Turns<u32> = Turns::new();
-            let made = std::sync::atomic::AtomicU32::new(0);
-            let ran = turns.run(|| {
-                made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let made = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let counted = made.clone();
+            let ran = turns.start(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::current().name().map(str::to_string)
             });
-            assert_eq!(ran.unwrap().as_deref(), Some("crom-run"));
+            assert_eq!(ran.unwrap().join().unwrap().as_deref(), Some("crom-run"));
             assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 1, "made once");
             assert!(turns.over() && turns.next(None).is_none());
         }
         let turns: Turns<u32> = Turns::new();
-        let panicked = turns.run(|| -> u32 { panic!("the camera is gone") });
+        let panicked = turns.start(|| -> u32 { panic!("the camera is gone") }).unwrap().join();
         assert!(panicked.unwrap_err().to_string().contains("the camera is gone"));
         assert!(turns.over(), "over after a panic too");
+    }
+
+    // Who must not wait (Node) is rung for each turn handed over and for the end, and takes
+    // them with a timeout of zero: no call waits, and nothing is missed.
+    #[test]
+    fn a_watcher_is_rung_for_each_turn_and_for_the_end_and_never_waits() {
+        use std::io::Read;
+        let turns: Turns<u32> = Turns::new();
+        let inner = turns.clone();
+        // Handed over before anyone watches: the first ring says it.
+        let early = std::thread::spawn(move || inner.take(9, Due::Step(0)));
+        while turns.state().queue.is_empty() {
+            std::thread::yield_now();
+        }
+        let mut heard = std::os::unix::net::UnixStream::from(turns.watch().unwrap());
+        assert!(turns.watch().is_err(), "given once");
+        heard.set_nonblocking(false).unwrap();
+        heard.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 256];
+        let mut seen = Vec::new();
+        let inner = turns.clone();
+        let started = turns.start(move || (0..100).filter(|i| inner.take(1, Due::Step(*i)).0.ok).count()).unwrap();
+        loop {
+            assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+            let t0 = Instant::now();
+            let mut over = false;
+            loop {
+                match turns.next(Some(Duration::ZERO)) {
+                    Some(turn) => {
+                        seen.push(turn.id);
+                        assert!(turns.done(turn.id, Answer { ok: true, stop: false, failed: None }));
+                    }
+                    None => {
+                        over = turns.over();
+                        break;
+                    }
+                }
+            }
+            assert!(t0.elapsed() < Duration::from_secs(1), "taking never waits");
+            if over {
+                break;
+            }
+        }
+        assert_eq!(started.join().unwrap(), 100);
+        assert_eq!(seen.iter().filter(|id| **id == 1).count(), 100);
+        assert_eq!(seen.iter().filter(|id| **id == 9).count(), 1);
+        assert!(early.join().unwrap().0.ok);
     }
 
     // Whoever takes the turns gets each step of the run and then the end, not a wait for ever;
@@ -299,7 +399,8 @@ mod tests {
             seen
         });
         let inner = turns.clone();
-        let steps = turns.run(move || (0..50).filter(|i| inner.take(1, Due::Step(*i)).0.ok).count()).unwrap();
+        let steps =
+            turns.start(move || (0..50).filter(|i| inner.take(1, Due::Step(*i)).0.ok).count()).unwrap().join().unwrap();
         assert_eq!(steps, 50);
         assert_eq!(took.join().unwrap(), vec![1; 50]);
         assert_eq!(turns.take(1, Due::Step(0)).0, Answer::default(), "refused once over");

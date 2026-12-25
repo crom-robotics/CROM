@@ -1011,6 +1011,11 @@ crom_status_t crom_bridge_start(
 crom_status_t crom_bridge_next(
   const crom_bridge_t * bridge, int64_t timeout_ns, crom_tick_t * tick, char ** error);
 crom_status_t crom_bridge_done(const crom_bridge_t * bridge, bool ok, bool transition);
+/* (1.14) A non-blocking socket that becomes readable each time a turn is handed over and when the
+ * run is over: for code that must never wait inside a call (Node), which reads it dry and
+ * takes the turn with crom_bridge_next and a timeout of 0. Given once, to the caller, who
+ * closes it after crom_bridge_destroy. */
+crom_status_t crom_bridge_watch(const crom_bridge_t * bridge, int * fd);
 /* A stretch of the step in progress (between crom_bridge_next and crom_bridge_done), between
  * two readings of crom_monotonic_ns, in the trace of the bridged cycle (1.1): recorded once
  * the step is answered. Refused outside a step, with an empty name, or past 64 in one step. */
@@ -1830,8 +1835,10 @@ crom_status_t crom_component_schedule(
  * cycle run in the core as any other, and when a step or a transition is due, the thread of
  * its activity (or the one that drives the life cycle) hands it over to the turns, under the
  * id the program gave, and waits for the answer. The program takes the turns of all of them,
- * one at a time, with crom_turns_next (which waits: call it away from the thread of Node) and
- * answers each with crom_turns_done (which does not). A slow step keeps only its own activity
+ * one at a time, with crom_turns_next and answers each with crom_turns_done (which does not
+ * wait). A program that must never wait inside a call (Node: nothing of CROM in the pool of
+ * libuv) watches crom_turns_watch with its own loop, takes the turns with a timeout of 0,
+ * and starts the run with crom_turns_start. A slow step keeps only its own activity
  * waiting. The ports of an activity are used by the program only between the turn of one of
  * its steps and its answer, when its thread waits: then its outputs are written by it. */
 typedef struct crom_turns_t crom_turns_t;
@@ -1851,7 +1858,8 @@ crom_status_t crom_turns_next(
   const crom_turns_t * turns, int64_t timeout_ns, uint64_t * id, crom_tick_t * tick, char ** error);
 /* Answers the turn of `id`: the step was made (`ok`; false ends the run with an error) and
  * asks to stop the run (`stop`), or the transition is accepted (`ok`). Never waits.
- * CROM_ERR_ARGUMENT if `id` has no turn taken and not answered. */
+ * CROM_ERR_ARGUMENT if `id` has no turn taken and not answered; CROM_ERR_CLOSED (1.14) once the
+ * turns are over (an answer that came after the run ended). */
 crom_status_t crom_turns_done(const crom_turns_t * turns, uint64_t id, bool ok, bool stop);
 /* Answers the turn of `id` with a failure and its reason: a step that failed, or code for a
  * transition that failed (not a refusal: crom_turns_done with ok false refuses; a failed
@@ -1864,6 +1872,20 @@ crom_status_t crom_turns_fail(const crom_turns_t * turns, uint64_t id, const cha
 crom_status_t crom_turns_run(
   const crom_turns_t * turns, crom_component_t * const * components, size_t count,
   crom_run_report_t * reports, size_t report_count, char ** error);
+/* (1.14) crom_turns_run in two: starts the run in a thread of CROM and returns at once; the
+ * turns end when it is over (crom_turns_next says CROM_TICK_STOP). `components` and
+ * `reports` stay alive until crom_turns_join or crom_turns_destroy returns. One run per turns. */
+crom_status_t crom_turns_start(
+  const crom_turns_t * turns, crom_component_t * const * components, size_t count,
+  crom_run_report_t * reports, size_t report_count);
+/* (1.14) Waits for the run crom_turns_start started (at once after CROM_TICK_STOP) and gives how
+ * it ended; `error` (may be NULL) gets why it failed. */
+crom_status_t crom_turns_join(const crom_turns_t * turns, char ** error);
+/* (1.14) A non-blocking socket that becomes readable each time a turn is handed over and when the
+ * turns end: read it dry, then take turns with crom_turns_next and a timeout of 0 until
+ * CROM_TICK_REST or CROM_TICK_STOP. Given once, to the caller, who closes it after
+ * crom_turns_destroy (a ring on a closed socket is SIGPIPE where it is not ignored). */
+crom_status_t crom_turns_watch(const crom_turns_t * turns, int * fd);
 /* A stretch of the step of `id` in progress, between two readings of the monotonic clock: in
  * the trace of its cycle once it is answered (at most 64 per step). */
 crom_status_t crom_turns_trace(

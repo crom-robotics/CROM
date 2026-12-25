@@ -2156,3 +2156,69 @@ fn every_run_through_turns_runs_and_ends_its_turns() {
     }
     assert_eq!(lost, 0, "{lost} of {n} runs left their turns waiting");
 }
+
+// A caller that must never wait inside a call (Node): the run started with crom_turns_start,
+// its turns rung on the socket of crom_turns_watch and taken with a timeout of 0, its end
+// joined at once; an answer after the end says CROM_ERR_CLOSED; the socket is given once.
+#[test]
+fn turns_are_rung_on_a_socket_and_taken_without_waiting() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let t = TestDir::new();
+    let component = t.component("rung");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(2));
+    let (mut act, book) = (null_mut(), Book::default());
+    let mut fd = -1;
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        assert_eq!(crom_turns_watch(turns, &mut fd), CROM_OK);
+        let mut again = -1;
+        assert_eq!(crom_turns_watch(turns, &mut again), CROM_ERR_ARGUMENT, "given once");
+        assert_eq!(crom_turns_join(turns, null_mut()), CROM_ERR_ARGUMENT, "nothing started");
+    }
+    // SAFETY: the socket was given to this test, which owns it from now on.
+    let mut heard = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    heard.set_nonblocking(false).unwrap();
+    heard.set_read_timeout(Some(TURNS_WITHIN)).unwrap();
+    let components = [component];
+    unsafe {
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT, "one run");
+    }
+    let (mut steps, mut buf) = (0, [0u8; 64]);
+    let mut last = None;
+    'run: loop {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+        loop {
+            let (mut id, mut tick) =
+                (0, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+            let t0 = std::time::Instant::now();
+            assert_eq!(unsafe { crom_turns_next(turns, 0, &mut id, &mut tick, null_mut()) }, CROM_OK);
+            assert!(t0.elapsed() < std::time::Duration::from_millis(500), "a timeout of 0 never waits");
+            match tick.kind {
+                CROM_TICK_STEP => {
+                    steps += 1;
+                    last = Some(id);
+                    assert_eq!(unsafe { crom_turns_done(turns, id, true, steps == 5) }, CROM_OK);
+                }
+                CROM_TICK_STOP => break 'run,
+                CROM_TICK_REST => break,
+                other => panic!("turn {other}"),
+            }
+        }
+    }
+    let mut error = null_mut();
+    assert_eq!(unsafe { crom_turns_join(turns, &mut error) }, CROM_OK, "{}", told_text(error));
+    assert_eq!(steps, 5);
+    unsafe {
+        assert_eq!(crom_turns_done(turns, last.unwrap(), true, false), CROM_ERR_CLOSED, "the run is over");
+        crom_turns_destroy(turns);
+        crom_activity_destroy(act);
+        crom_component_destroy(component);
+    }
+}

@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, decodeList, durationNs, koffi, lib, sized, stateWord, text, toldError, transitionWord, waitNs } from './lib.ts';
+import { check, copied, decodeList, durationNs, koffi, lib, sized, stateWord, text, toldError, transitionWord, waitNs, Watched } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ACTION_LAYOUT, ActionClient, ActionServer, GoalsServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -249,6 +249,7 @@ const cycleCreateNamed = lib.func('int crom_cycle_create_named(void *, const cha
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
 const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Inout_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
+const bridgeWatch = lib.func('int crom_bridge_watch(void *, _Out_ int *)');
 const bridgeStop = lib.func('int crom_bridge_stop(void *)');
 const bridgeTrace = lib.func('int crom_bridge_trace(void *, const char *, uint64_t, uint64_t)');
 const monotonicNs = lib.func('uint64_t crom_monotonic_ns(void)');
@@ -271,7 +272,9 @@ const turnsTrace = lib.func('int crom_turns_trace(void *, uint64_t, const char *
 const turnsEnd = lib.func('int crom_turns_end(void *)');
 const turnsDestroy = lib.func('void crom_turns_destroy(void *)');
 const turnsFail = lib.func('int crom_turns_fail(void *, uint64_t, const char *)');
-const turnsRun = lib.func('int crom_turns_run(void *, void *, size_t, void *, size_t, _Out_ void **)');
+const turnsStart = lib.func('int crom_turns_start(void *, void *, size_t, void *, size_t)');
+const turnsJoin = lib.func('int crom_turns_join(void *, _Out_ void **)');
+const turnsWatch = lib.func('int crom_turns_watch(void *, _Out_ int *)');
 // The kinds of the ports of an activity (crom_port_kind_t) and when it runs (crom_run_flag_t).
 const PORT_IN = 1;
 const PORT_OUT = 2;
@@ -957,16 +960,13 @@ function limits(schedule: Record<string, unknown>, options: Limits): void {
 const LIFECYCLE_SERVICES_OFFERED = 1;
 const LIFECYCLE_SERVICES_NOT_OFFERED = 2;
 
-function nextTurn(bridge: unknown): Promise<Turn> {
-  return new Promise((resolve, reject) => {
-    const tick = sized(Tick);
-    const said: unknown[] = [null];
-    bridgeNext.async(bridge, WAIT_FOREVER, tick, said, (error: unknown, status: number) => {
-      if (error) return reject(error);
-      if (status !== Status.Ok) return reject(toldError(status, said[0]));
-      resolve(tick as never);
-    });
-  });
+// The turn of a bridge there is now, if any: never waits.
+function turnOf(bridge: unknown): Turn | undefined {
+  const tick = sized(Tick);
+  const said: unknown[] = [null];
+  const status = bridgeNext(bridge, 0n, tick, said) as number;
+  if (status !== Status.Ok) throw toldError(status, said[0]);
+  return (tick as unknown as Turn).kind === TICK_REST ? undefined : (tick as never);
 }
 
 function serviceCodecs<K extends string>(srvType: K): [Codec<RequestOf<K>>, Codec<ResponseOf<K>>] {
@@ -1200,24 +1200,21 @@ function reportOf(report: Record<string, unknown>): RunReport {
   };
 }
 
-// The next turn of a run, waited for in the pool of libuv: whose and what.
-function nextOf(turns: unknown): Promise<[number, Turn]> {
-  return new Promise((resolve, reject) => {
-    const id = [0];
-    const tick = sized(Tick);
-    const said: unknown[] = [null];
-    turnsNext.async(turns, WAIT_FOREVER, id, tick, said, (error: unknown, status: number) => {
-      if (error) return reject(error);
-      if (status !== Status.Ok) return reject(toldError(status, said[0]));
-      resolve([Number(id[0]), tick as never]);
-    });
-  });
+// The turn of a run there is now, whose and what, if any: never waits.
+function turnOfRun(turns: unknown): [number, Turn] | undefined {
+  const id = [0];
+  const tick = sized(Tick);
+  const said: unknown[] = [null];
+  const status = turnsNext(turns, 0n, id, tick, said) as number;
+  if (status !== Status.Ok) throw toldError(status, said[0]);
+  return (tick as unknown as Turn).kind === TICK_REST ? undefined : [Number(id[0]), tick as never];
 }
 
-// A run of the activities of `components` (D-161). One set of turns for the whole run: its
-// steps and transitions come one at a time from one wait in the pool of libuv, so a run
-// keeps two threads of that pool (that wait and the run) however many activities it has.
-// Each step answers its own turn when it ends: an async one holds only its activity.
+// A run of the activities of `components` (D-161). One set of turns for the whole run, run
+// in a thread of CROM: its steps and transitions are taken as the core rings a socket the
+// event loop watches, so a run holds no thread of the pool of libuv, whatever the program
+// awaits meanwhile (D-168). Each step answers its own turn when it ends: an async one holds
+// only its activity.
 async function runTurns(components: Component[], options: RunComponentsOptions): Promise<ActivityReport[]> {
   const acts = components.flatMap((c) => c.pending().map((a): [Component, Activity] => [c, a]));
   for (const [, a] of acts) a.ready();
@@ -1257,27 +1254,32 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
   const fail = (e: unknown): void => {
     if (thrown === undefined) thrown = e ?? new CromError(Status.Internal, 'a step failed with nothing thrown');
   };
-  let over = false;
-  // The run ends the turns when it is over (what still waits is refused, next says STOP),
-  // and says why it failed, read in the thread that ran it.
-  const said: unknown[] = [null];
-  const ran = new Promise<unknown>((resolve) => {
-    turnsRun.async(turns, handles, components.length, reports, room, said, (error: unknown, status: number) => {
-      over = true;
-      // The call itself failed: nothing ran to end the turns, so the wait for them ends here.
-      if (error) {
-        fail(error);
-        turnsEnd(turns);
-      }
-      resolve(error || status === Status.Ok ? undefined : toldError(status, said[0]));
-    });
-  });
-  // Answers a turn; once the run is over, the turns refuse what comes late.
+  // The run ends the turns when it is over (what still waits is refused, next says STOP).
+  const fd = [0];
+  let watched: Watched | undefined;
+  try {
+    check(turnsWatch(turns, fd));
+    watched = new Watched(fd[0]!);
+    check(turnsStart(turns, handles, components.length, reports, room));
+  } catch (e) {
+    turnsDestroy(turns);
+    watched?.close();
+    for (const c of components) c.runs--;
+    for (const i of inputs) i.runs--;
+    for (const t of triggers) t.runs--;
+    usedUp();
+    koffi.free(handles);
+    koffi.free(reports);
+    throw e;
+  }
+  // What comes after the run is over is refused (Closed), and is no failure of it.
+  const late = (e: unknown): boolean => e instanceof CromError && e.status === Status.Closed;
+  // Answers a turn.
   const answer = (id: number, ok: boolean, stop: boolean): void => {
     try {
       check(turnsDone(turns, id, ok, stop));
     } catch (e) {
-      if (!over) fail(e);
+      if (!late(e)) fail(e);
     }
   };
   // A step or code for a transition that threw: the run ends, saying why.
@@ -1287,7 +1289,7 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
     try {
       check(turnsFail(turns, id, why === '' ? 'it threw' : why));
     } catch (again) {
-      if (!over) fail(again);
+      if (!late(again)) fail(again);
     }
   };
   const step = (id: number, a: Activity, tick: Turn): Promise<void> | undefined => {
@@ -1337,7 +1339,7 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
   try {
     try {
       for (;;) {
-        const [id, tick] = await nextOf(turns);
+        const [id, tick] = await watched!.until(() => turnOfRun(turns));
         if (tick.kind === TICK_STOP) break;
         let job: Promise<void> | undefined;
         if (tick.kind === TICK_STEP && id >= 1 && id <= acts.length) job = step(id, acts[id - 1]![1], tick);
@@ -1356,10 +1358,15 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
       fail(e);
       turnsEnd(turns);
     }
-    refusal = await ran;
+    // Over: the thread of the run ended the turns as it returned, so this does not wait.
+    const said: unknown[] = [null];
+    const status = turnsJoin(turns, said) as number;
+    if (status !== Status.Ok) refusal = toldError(status, said[0]);
     while (inFlight.size > 0) await Promise.all([...inFlight]);
   } finally {
     turnsDestroy(turns);
+    // Only now: nothing rings it any more.
+    watched!.close();
     for (const c of components) c.runs--;
     for (const i of inputs) i.runs--;
     for (const t of triggers) t.runs--;
@@ -1428,13 +1435,22 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   const bridgeOut: unknown[] = [null];
   check(bridgeStart(cycleOut[0], inputs.length ? inputs : null, inputs.length, bridgeOut));
   const bridge = bridgeOut[0];
+  const fd = [0];
+  let watched: Watched;
+  try {
+    check(bridgeWatch(bridge, fd));
+    watched = new Watched(fd[0]!);
+  } catch (e) {
+    bridgeDestroy(bridge, null);
+    throw e;
+  }
   owner.runs++;
   for (const i of given) i.runs++;
   if (options.handleSignals !== false) takeSignals();
   let thrown: unknown = undefined;
   try {
     for (;;) {
-      const tick = await nextTurn(bridge);
+      const tick = await watched.until(() => turnOf(bridge));
       if (tick.kind === TICK_STOP) break;
       if (tick.kind === TICK_REST || tick.kind === TICK_HELD) continue;
       if (tick.kind === TICK_TRANSITION) {
@@ -1475,6 +1491,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
     for (const i of given) i.runs--;
     const report = sized(Report) as Record<string, number>;
     bridgeDestroy(bridge, report);
+    watched!.close();
     if (thrown === undefined) {
       // eslint-disable-next-line no-unsafe-finally
       return reportOf(report);

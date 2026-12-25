@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Component, CromError, Cycle, run, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-activities-${process.pid}`;
@@ -593,4 +593,48 @@ test('a server declares its schedule on its requests; a schedule next to an acti
   await assert.rejects(run(planner, { handleSignals: false }), (e: unknown) => isArgument(e) && String(e).includes('make its step one more activity'));
   ready.close();
   planner.close();
+});
+
+// The turns of a run are rung on a socket the event loop watches: no thread of the pool of
+// libuv (4 threads) is held by a run, so waits of the program that fill the pool never hold
+// its steps up (the stalls of 2026-12-25), in either form of run.
+test('waits that fill the pool of libuv never hold a run up, in either form', async () => {
+  const node = new Component('ts_pool_full');
+  const silent = [1, 2, 3, 4, 5].map((i) => node.connectIn(`/ts_pool_silent${i}`, 'std_msgs/msg/String'));
+  const waits = silent.map((i) => i.wait(3));
+  let t0 = Date.now();
+  const declared = new Component('ts_pool_declared');
+  declared.schedule({ hz: 100, maxCycles: 5 }, () => undefined);
+  const [report] = await run(declared, { handleSignals: false });
+  assert.equal(report!.steps, 5);
+  assert(Date.now() - t0 < 2000, `the declared schedule ran in ${Date.now() - t0} ms, held up by the waits`);
+  t0 = Date.now();
+  const given = await node.run({ hz: 100, maxCycles: 5, handleSignals: false }, () => undefined);
+  assert.equal(given.steps, 5);
+  assert(Date.now() - t0 < 2000, `run(options, step) ran in ${Date.now() - t0} ms, held up by the waits`);
+  assert.deepEqual(await Promise.all(waits), [false, false, false, false, false]);
+  declared.close();
+  node.close();
+});
+
+// onStuck: [s, 'exit'] ends the process in both forms, by one rule of the core (D-168): at once,
+// whatever the thread of Node is doing, and whatever waits on it.
+test("onStuck 'exit' ends the process with a declared schedule and with run(options, step)", () => {
+  const forms = {
+    declared: `n.schedule({ hz: 50, onStuck: [0.3, 'exit'] }, (c) => { while (c.number === 3) busy(1000); }); n.run();`,
+    given: `n.run({ hz: 50, onStuck: [0.3, 'exit'] }, (c) => { while (c.number === 3) busy(1000); });`,
+  };
+  for (const [form, code] of Object.entries(forms)) {
+    const program = `
+const crom = require('@crom/node');
+const busy = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const n = new crom.Component('ts_stuck_${form}');
+${code}
+`;
+    const t0 = Date.now();
+    const done = spawnSync(process.execPath, ['-e', program], { env: process.env, encoding: 'utf8', timeout: 20000 });
+    assert.equal(done.status, 70, `${form}: ${done.stderr}`);
+    assert(Date.now() - t0 < 10000, `${form}: ended after ${Date.now() - t0} ms`);
+    assert(done.stderr.includes("stuck in its step"), done.stderr);
+  }
 });

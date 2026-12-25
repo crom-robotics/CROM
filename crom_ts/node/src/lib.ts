@@ -13,9 +13,11 @@
 // limitations under the License.
 
 // libcrom_c, loaded with koffi: the only way to the core (D-88). Nothing here waits on the
-// thread of Node: what waits is called asynchronously, in the pool of libuv (D-120).
+// thread of Node: the turns of runs are rung on a socket the event loop watches (Watched);
+// the waits of the program are called asynchronously, in the pool of libuv (D-120).
 
 import { existsSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { join } from 'node:path';
 import { CromError, Status } from '@crom/types';
 
@@ -143,6 +145,49 @@ export function toldError(status: number, error: unknown): CromError {
 export function copied(pointer: unknown, len: number | bigint): Uint8Array {
   if (Number(len) === 0) return new Uint8Array(0);
   return new Uint8Array(koffi.view(pointer, Number(len)) as ArrayBuffer).slice();
+}
+
+/** @internal What the core rings on a socket it gave (crom_turns_watch, crom_bridge_watch),
+ * watched by the event loop of Node: a wait that holds no thread of the pool of libuv (D-168),
+ * which the waits of the program use and could take up. One waiter at a time. */
+export class Watched {
+  private readonly socket: Socket;
+  private wake: (() => void) | null = null;
+  private failed: Error | null = null;
+
+  constructor(fd: number) {
+    this.socket = new Socket({ fd, readable: true, writable: false });
+    // What it says is only "look": what changed is asked of the core.
+    this.socket.on('data', () => this.ring());
+    this.socket.on('error', (e: Error) => {
+      this.failed = e;
+      this.ring();
+    });
+  }
+
+  private ring(): void {
+    const wake = this.wake;
+    this.wake = null;
+    wake?.();
+  }
+
+  /** What `look` (which never waits) finds, as soon as it finds something. */
+  async until<T>(look: () => T | undefined): Promise<T> {
+    for (;;) {
+      const found = look();
+      if (found !== undefined) return found;
+      if (this.failed) throw new CromError(Status.Io, `the socket the core rings failed: ${this.failed.message}`);
+      // Nothing runs between the look and this: a ring that comes now wakes it.
+      await new Promise<void>((resolve) => {
+        this.wake = resolve;
+      });
+    }
+  }
+
+  /** Lets go of the socket: once the core rings it no more. */
+  close(): void {
+    this.socket.destroy();
+  }
 }
 
 export { koffi };
