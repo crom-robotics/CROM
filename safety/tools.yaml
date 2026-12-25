@@ -152,7 +152,7 @@ CK-18:
 CK-19:
   tool: [TL-2]
   finding: warning
-  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that"
+  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: a real-time read of it may retry without bound"
   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
 
 CK-20:
@@ -502,3 +502,9 @@ CK-77:
   finding: error
   text: "{at}: not proven: if {hypotheses}, it is {bound}: a chain whose bound rests on a deadline or on a stage whose response is not proven (a chain declares rigor)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
+
+CK-78:
+  tool: [TL-2]
+  finding: error
+  text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: its cycle requires real time, so the input refuses it when it connects (D-170)"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]

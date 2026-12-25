@@ -1148,9 +1148,9 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     assert_eq!(
         text,
         "crom check: 3 components in 3 processes\n\
-         \x20 ~ /controller has a real-time cycle and reads /scan, which /lidar writes with memory that grows: when \
-         it grows, a real-time cycle sees it one cycle later; declare the output fixed, or write it from a real-time \
-         cycle\n\
+         \x20 ~ /controller has a real-time cycle and reads /scan, which /lidar writes with memory that grows, \
+         without help: a real-time read of it may retry without bound; declare the output fixed, or write it from a \
+         real-time cycle\n\
          \x20   robot: the jitter of activations and the cost of a switch are not declared: the response times leave \
          them out (timing: in the file)\n\
          \x20   processor 0 of robot: 1 real-time activity, utilization 0.50\n\
@@ -1315,6 +1315,7 @@ fn a_running_domain_is_checked_as_it_is() {
 }
 
 // Verifies CK-19.
+// Verifies CK-78.
 #[test]
 fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     let realtime = |mut c: Component| {
@@ -1328,7 +1329,7 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     let writer = output(cycle(comp("/driver"), 100, 100), "/scan");
     let w = warnings(&setup(vec![reader.clone(), writer.clone()]));
     one(&w, said);
-    one(&w, "declare the output fixed, or write it from a real-time cycle");
+    one(&w, "a real-time read of it may retry without bound; declare the output fixed, or write it from a real-time cycle");
     // Declared fixed, or written from a real-time cycle (fixed when it runs): nothing to say.
     let mut fixed = writer.clone();
     port(&mut fixed, "outputs", "/scan").fixed = true;
@@ -1338,6 +1339,11 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     // An ordinary reader: nothing to say either.
     let ordinary = input(cycle(comp("/control"), 10, 10), "/scan");
     assert!(!warnings(&setup(vec![ordinary, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
+    // A reader whose cycle requires real time refuses it when it connects: an error (D-170).
+    let mut strict = reader.clone();
+    strict.cycles[0].contract = strict.cycles[0].contract.clone().with_policy(Policy::Required);
+    let e = errors(&setup(vec![strict, writer.clone()]));
+    one(&e, "its cycle requires real time, so the input refuses it when it connects");
     // Read from a description: `fixed: true` is the output's.
     let text = "/driver:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n";
     let read_back = read(text, "d.yaml").unwrap();

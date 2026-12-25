@@ -700,8 +700,9 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     ))),
                 }
             }
-            // A real-time reader of an elastic writer (D-85): when the writer grows, its
-            // new memory is found between cycles, one cycle later.
+            // A real-time reader of a writer without help (D-85, D-170, MEM-01): an elastic
+            // writer gives none, so a real-time read may retry without bound. Refused when the
+            // input connects if its cycle requires real time: an error; a warning otherwise.
             if family == "topic" {
                 let elastic: Vec<&str> = owners
                     .iter()
@@ -710,15 +711,22 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     .collect();
                 for reader in users.iter().filter(|r| r.cycles.iter().any(Cycle::realtime)) {
                     let writers: Vec<&str> = elastic.iter().copied().filter(|w| *w != reader.fqn).collect();
-                    if !writers.is_empty() {
-                        out.push(warning(format!(
-                            "{} has a real-time cycle and reads {name}, which {} writes with memory that \
-                             grows: when it grows, a real-time cycle sees it one cycle later; declare the \
-                             output fixed, or write it from a real-time cycle",
-                            reader.fqn,
-                            list(&writers)
-                        )));
+                    if writers.is_empty() {
+                        continue;
                     }
+                    let required = reader.cycles.iter().any(|c| c.contract.executor.policy == Policy::Required);
+                    let fate = if required {
+                        "its cycle requires real time, so the input refuses it when it connects"
+                    } else {
+                        "a real-time read of it may retry without bound"
+                    };
+                    let text = format!(
+                        "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, \
+                         without help: {fate}; declare the output fixed, or write it from a real-time cycle",
+                        reader.fqn,
+                        list(&writers)
+                    );
+                    out.push(if required { error(text) } else { warning(text) });
                 }
             }
             // Checked (D-110): every writer must add it, or its readers refuse what it writes.
