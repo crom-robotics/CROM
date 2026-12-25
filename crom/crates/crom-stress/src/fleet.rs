@@ -83,6 +83,27 @@ pub struct Proc {
     pub hung: bool,
     /// How it ended.
     pub status: Option<ExitStatus>,
+    // A program of another kind (a router, a ROS 2 node): told to stop by SIGTERM, not stdin.
+    by_signal: bool,
+}
+
+impl Proc {
+    // Exit 0; a program told with SIGTERM may also end by it.
+    fn ended_cleanly(&self) -> bool {
+        self.status.is_some_and(|s| s.success() || (self.by_signal && s.signal() == Some(15)))
+    }
+}
+
+/// A machine of a scenario: a domain directory of its own, how its processes are started
+/// (inside its namespaces) and its daemon. Machine 0 is the scenario's own domain.
+struct Machine {
+    name: String,
+    dir: PathBuf,
+    domain: crom::Domain,
+    // What starts a program there (`nsenter ...`), and what its environment says more.
+    wrapper: Vec<String>,
+    env: Vec<(String, String)>,
+    cromd: Option<Child>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,9 +164,9 @@ pub struct Scn {
     pub rng: Rng,
     /// The directory of its domain.
     pub domain_dir: PathBuf,
-    /// The number of its domain.
+    /// The number of its domain (the same on every machine).
     pub domain_id: u32,
-    domain: crom::Domain,
+    machines: Vec<Machine>,
     /// The processes it started.
     pub procs: Vec<Proc>,
     /// What it found.
@@ -159,9 +180,7 @@ pub struct Scn {
     deadline: Instant,
     watched: Arc<Mutex<Watched>>,
     steady: (Option<f64>, Option<f64>),
-    cromd: Option<Child>,
     cromd_runs: u32,
-    leftovers_seen: Vec<String>,
     // Descriptors a process may hold more after warm-up, by name: one per live process
     // where it watches them (the daemon holds a pidfd per process).
     fd_slack: HashMap<String, u64>,
@@ -219,9 +238,16 @@ impl Scn {
             level: bench.level,
             seed,
             rng: Rng::new(seed),
-            domain_dir,
+            domain_dir: domain_dir.clone(),
             domain_id,
-            domain,
+            machines: vec![Machine {
+                name: String::new(),
+                dir: domain_dir,
+                domain,
+                wrapper: Vec::new(),
+                env: Vec::new(),
+                cromd: None,
+            }],
             procs: Vec::new(),
             checks: Vec::new(),
             metrics: Vec::new(),
@@ -231,9 +257,7 @@ impl Scn {
             deadline,
             watched,
             steady: (None, None),
-            cromd: None,
             cromd_runs: 0,
-            leftovers_seen: Vec::new(),
             fd_slack: HashMap::new(),
         })
     }
@@ -245,7 +269,40 @@ impl Scn {
 
     /// Its domain.
     pub fn domain(&self) -> crom::Domain {
-        self.domain.clone()
+        self.machines[0].domain.clone()
+    }
+
+    /// Adds machine `name`: a domain of the same number in a directory of its own, beside
+    /// the scenario's; its index.
+    pub fn add_machine(&mut self, name: &str) -> Result<usize, String> {
+        let base = self.domain_dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = base.join(format!("crom-stress-{}-{}-{name}", std::process::id(), self.name));
+        let _ = std::fs::remove_dir_all(&dir);
+        let domain = crom::Domain::with_dir(self.domain_id, &dir).map_err(|e| e.to_string())?;
+        domain.ensure_private().map_err(|e| e.to_string())?;
+        self.machines.push(Machine {
+            name: name.to_string(),
+            dir,
+            domain,
+            wrapper: Vec::new(),
+            env: Vec::new(),
+            cromd: None,
+        });
+        Ok(self.machines.len() - 1)
+    }
+
+    /// Machine `m` starts its programs through `wrapper` (as `nsenter ... --`), with `env`
+    /// over the scenario's environment; `name` names it in the report.
+    pub fn place(&mut self, m: usize, name: &str, wrapper: Vec<String>, env: &[(&str, String)]) {
+        let mach = &mut self.machines[m];
+        mach.name = name.to_string();
+        mach.wrapper = wrapper;
+        mach.env = env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    }
+
+    /// The domain of machine `m`.
+    pub fn domain_of(&self, m: usize) -> crom::Domain {
+        self.machines[m].domain.clone()
     }
 
     /// The time left of its budget.
@@ -253,14 +310,30 @@ impl Scn {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    fn env(&self, c: &mut Command) {
-        c.env("CROM_SHM_DIR", &self.domain_dir)
+    // `program` started on machine `m`, through its wrapper and then `more`, with the
+    // environment of the scenario and of the machine.
+    fn command(&self, m: usize, more: &[String], program: &Path) -> Command {
+        let mach = &self.machines[m];
+        let wrapper: Vec<&String> = mach.wrapper.iter().chain(more).collect();
+        let mut c = match wrapper.split_first() {
+            Some((first, rest)) => {
+                let mut c = Command::new(first);
+                c.args(rest).arg(program);
+                c
+            }
+            None => Command::new(program),
+        };
+        c.env("CROM_SHM_DIR", &mach.dir)
             .env("ROS_DOMAIN_ID", self.domain_id.to_string())
             .env("CROM_AUTOSTART", "0")
             .env("CROM_ZENOH_ROUTER", "tcp/127.0.0.1:9")
             .env("CROM_SECURITY_DIR", self.dir.join("no-security"))
             .env_remove("ZENOH_SESSION_CONFIG_URI")
             .env_remove("ZENOH_CONFIG_OVERRIDE");
+        for (k, v) in &mach.env {
+            c.env(k, v);
+        }
+        c
     }
 
     /// Starts a worker `role` with `args`; its index.
@@ -277,8 +350,24 @@ impl Scn {
         wrapper: &[String],
         env: &[(&str, &str)],
     ) -> Result<usize, String> {
+        self.spawn_full(0, name, role, args, wrapper, env)
+    }
+
+    /// Starts a worker `role` with `args` on machine `m`; its index.
+    pub fn spawn_on(&mut self, m: usize, name: &str, role: &str, args: Value) -> Result<usize, String> {
+        self.spawn_full(m, name, role, args, &[], &[])
+    }
+
+    fn spawn_full(
+        &mut self,
+        m: usize,
+        name: &str,
+        role: &str,
+        args: Value,
+        wrapper: &[String],
+        env: &[(&str, &str)],
+    ) -> Result<usize, String> {
         let log = self.dir.join(format!("{name}.jsonl"));
-        let err = self.dir.join(format!("{name}.err"));
         let mut fields = match args {
             Value::Obj(f) => f,
             _ => Vec::new(),
@@ -290,19 +379,36 @@ impl Scn {
             fields.push(("seed".into(), int(self.rng.next_u64() >> 1)));
         }
         let json = Value::Obj(fields).line();
-        let mut c = match wrapper.split_first() {
-            Some((first, rest)) => {
-                let mut c = Command::new(first);
-                c.args(rest).arg(&self.bench.exe);
-                c
-            }
-            None => Command::new(&self.bench.exe),
-        };
+        let mut c = self.command(m, wrapper, &self.bench.exe.clone());
         c.args(["worker", role, json.trim_end()]);
-        self.env(&mut c);
         for (k, v) in env {
             c.env(k, v);
         }
+        self.start(name, c, log, false)
+    }
+
+    /// Starts a program of another kind on machine `m` (a router, a ROS 2 node): `argv` with
+    /// more environment; what it prints is read as a worker's lines, and it is told to stop
+    /// with SIGTERM. Its index.
+    pub fn program_on(
+        &mut self,
+        m: usize,
+        name: &str,
+        argv: &[String],
+        env: &[(&str, String)],
+    ) -> Result<usize, String> {
+        let (program, args) = argv.split_first().ok_or("no program")?;
+        let mut c = self.command(m, &[], Path::new(program));
+        c.args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let log = self.dir.join(format!("{name}.jsonl"));
+        self.start(name, c, log, true)
+    }
+
+    fn start(&mut self, name: &str, mut c: Command, log: PathBuf, by_signal: bool) -> Result<usize, String> {
+        let err = self.dir.join(format!("{name}.err"));
         let stderr = std::fs::File::create(&err).map_err(|e| e.to_string())?;
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).process_group(0);
         let mut child = c.spawn().map_err(|e| format!("cannot start {name}: {e}"))?;
@@ -334,6 +440,7 @@ impl Scn {
             killed: false,
             hung: false,
             status: None,
+            by_signal,
         });
         Ok(self.procs.len() - 1)
     }
@@ -412,8 +519,7 @@ impl Scn {
     /// Tells worker `i` to exit and waits at most `timeout`; whether it ended cleanly.
     /// One that does not end is killed and counted as hung.
     pub fn stop(&mut self, i: usize, timeout: Duration) -> bool {
-        self.send(i, "exit");
-        self.procs[i].stdin = None;
+        self.tell_to_end(i);
         let deadline = Instant::now() + timeout;
         while self.alive(i) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
@@ -426,7 +532,19 @@ impl Scn {
         }
         let pid = self.procs[i].pid;
         self.unwatch(pid);
-        self.procs[i].status.is_some_and(|s| s.success())
+        self.procs[i].ended_cleanly()
+    }
+
+    // A worker is told on its stdin; a program of another kind with SIGTERM.
+    fn tell_to_end(&mut self, i: usize) {
+        if self.procs[i].by_signal {
+            if self.procs[i].status.is_none() {
+                let _ = crom::signals::ask(self.procs[i].pid, false);
+            }
+        } else {
+            self.send(i, "exit");
+        }
+        self.procs[i].stdin = None;
     }
 
     /// What worker `i` says of itself now (`status`).
@@ -493,8 +611,7 @@ impl Scn {
     pub fn stop_all(&mut self, timeout: Duration) {
         for i in 0..self.procs.len() {
             if self.procs[i].status.is_none() {
-                self.send(i, "exit");
-                self.procs[i].stdin = None;
+                self.tell_to_end(i);
             }
         }
         let deadline = Instant::now() + timeout;
@@ -553,16 +670,29 @@ impl Scn {
 
     /// Starts cromd for its domain, and waits until it holds it.
     pub fn start_cromd(&mut self) -> Result<(), String> {
+        self.start_cromd_on(0)
+    }
+
+    // The name of machine `m`'s daemon among the processes sampled.
+    fn cromd_name(&self, m: usize) -> String {
+        if m == 0 {
+            "cromd".to_string()
+        } else {
+            format!("cromd@{}", self.machines[m].name)
+        }
+    }
+
+    /// Starts cromd for the domain of machine `m`, and waits until it holds it.
+    pub fn start_cromd_on(&mut self, m: usize) -> Result<(), String> {
         let path = self.bench.cromd.clone().ok_or("no cromd found (cargo build -p cromd, or --cromd PATH)")?;
         self.cromd_runs += 1;
         let log = self.dir.join(format!("cromd-{}.log", self.cromd_runs));
         let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut c = Command::new(path);
-        self.env(&mut c);
+        let mut c = self.command(m, &[], &path);
         c.stdin(Stdio::null()).stdout(out).stderr(err).process_group(0);
         let mut child = c.spawn().map_err(|e| format!("cannot start cromd: {e}"))?;
-        let domain = self.domain();
+        let domain = self.domain_of(m);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Ok(Some(s)) = child.try_wait() {
@@ -578,14 +708,19 @@ impl Scn {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.watch("cromd", child.id());
-        self.cromd = Some(child);
+        self.watch(&self.cromd_name(m), child.id());
+        self.machines[m].cromd = Some(child);
         Ok(())
     }
 
     /// Kills cromd at once (SIGKILL).
     pub fn kill_cromd(&mut self) {
-        if let Some(mut c) = self.cromd.take() {
+        self.kill_cromd_on(0);
+    }
+
+    /// Kills the cromd of machine `m` at once (SIGKILL).
+    pub fn kill_cromd_on(&mut self, m: usize) {
+        if let Some(mut c) = self.machines[m].cromd.take() {
             let _ = c.kill();
             let _ = c.wait();
             self.unwatch(c.id());
@@ -594,7 +729,12 @@ impl Scn {
 
     /// Asks cromd to stop (SIGTERM); whether it did in time.
     pub fn stop_cromd(&mut self) -> bool {
-        let Some(mut c) = self.cromd.take() else { return true };
+        self.stop_cromd_on(0)
+    }
+
+    /// Asks the cromd of machine `m` to stop (SIGTERM); whether it did in time.
+    pub fn stop_cromd_on(&mut self, m: usize) -> bool {
+        let Some(mut c) = self.machines[m].cromd.take() else { return true };
         self.unwatch(c.id());
         let _ = crom::signals::ask(c.id(), false);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -609,40 +749,52 @@ impl Scn {
         false
     }
 
-    /// Whether cromd runs.
-    pub fn cromd_running(&mut self) -> bool {
-        match self.cromd.as_mut() {
+    /// Whether the cromd of machine `m` runs.
+    pub fn cromd_running_on(&mut self, m: usize) -> bool {
+        match self.machines[m].cromd.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(None)),
             None => false,
         }
     }
 
-    /// What is left in the domain that is not a file of the domain itself.
-    pub fn leftovers(&self) -> Vec<String> {
+    /// What is left in the domain of machine `m` that is not a file of the domain itself.
+    fn leftovers_of(&self, m: usize) -> Vec<String> {
         let mut out = Vec::new();
-        walk(&self.domain_dir, &self.domain_dir, &mut out);
+        let dir = &self.machines[m].dir;
+        walk(dir, dir, &mut out);
         out
     }
 
     /// Waits up to `timeout` for the domain to hold nothing left; what is still there.
     pub fn wait_clean(&mut self, timeout: Duration) -> Vec<String> {
-        self.wait_clean_but(timeout, None)
+        self.wait_clean_but(0, timeout, None)
     }
 
-    // The same, leaving out what the live process `pid` (the daemon) has of its own.
-    fn wait_clean_but(&mut self, timeout: Duration, pid: Option<u32>) -> Vec<String> {
+    // The same on machine `m`, leaving out what the live process `pid` (the daemon) has of
+    // its own.
+    fn wait_clean_but(&mut self, m: usize, timeout: Duration, pid: Option<u32>) -> Vec<String> {
         let own = |path: &String| {
             let base = path.rsplit('/').next().unwrap_or(path);
             pid.is_some_and(|p| base.starts_with(&format!("{p}-")) || base.contains(&format!("%23{p}-")))
         };
         let deadline = Instant::now() + timeout;
         loop {
-            let mut left = self.leftovers();
+            let mut left = self.leftovers_of(m);
             left.retain(|l| !own(l));
             if left.is_empty() || Instant::now() >= deadline {
                 return left;
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    // An invariant of machine `m`: named as it is with one machine, with the machine's name
+    // when there are more.
+    fn on_machine(&self, m: usize, name: &str) -> String {
+        if self.machines.len() == 1 {
+            name.to_string()
+        } else {
+            format!("{name} ({})", self.machines[m].name)
         }
     }
 
@@ -659,7 +811,7 @@ impl Scn {
             if p.killed {
                 continue;
             }
-            let clean = p.status.is_some_and(|s| s.success());
+            let clean = p.ended_cleanly();
             if p.hung {
                 bad.push(format!("{} hung (killed)", p.name));
             } else if !clean {
@@ -673,33 +825,41 @@ impl Scn {
             if bad.is_empty() { format!("{n} processes") } else { bad.join("; ") },
         );
         self.resources();
-        // The daemon cleans after the killed ones; then it leaves, and nothing is left.
-        if self.cromd_running() {
-            // What the daemon has of its own while it runs (its outputs, its pages) is not left.
-            let daemon = self.cromd.as_ref().map(Child::id);
-            self.leftovers_seen = self.wait_clean_but(Duration::from_secs(15), daemon);
-            let left = self.leftovers_seen.clone();
+        let mut all_left = Vec::new();
+        for m in 0..self.machines.len() {
+            // The daemon cleans after the killed ones; then it leaves, and nothing is left.
+            if self.cromd_running_on(m) {
+                // What the daemon has of its own while it runs (its outputs, its pages) is not left.
+                let daemon = self.machines[m].cromd.as_ref().map(Child::id);
+                let left = self.wait_clean_but(m, Duration::from_secs(15), daemon);
+                let name = self.on_machine(m, "the daemon cleaned the domain after the processes");
+                self.check(
+                    &name,
+                    left.is_empty(),
+                    if left.is_empty() { "nothing left".to_string() } else { summarize(&left) },
+                );
+                let stopped = self.stop_cromd_on(m);
+                let name = self.on_machine(m, "cromd stopped when asked");
+                self.check(&name, stopped, if stopped { "" } else { "killed after 10 s" });
+            }
+            let left = self.wait_clean_but(m, Duration::from_secs(2), None);
+            let name = self.on_machine(m, "nothing left in the domain directory");
             self.check(
-                "the daemon cleaned the domain after the processes",
+                &name,
                 left.is_empty(),
                 if left.is_empty() { "nothing left".to_string() } else { summarize(&left) },
             );
-            let stopped = self.stop_cromd();
-            self.check("cromd stopped when asked", stopped, if stopped { "" } else { "killed after 10 s" });
+            all_left.extend(left);
         }
-        let left = self.wait_clean(Duration::from_secs(2));
-        self.check(
-            "nothing left in the domain directory",
-            left.is_empty(),
-            if left.is_empty() { "nothing left".to_string() } else { summarize(&left) },
-        );
         {
             let mut g = self.watched.lock().unwrap_or_else(|e| e.into_inner());
             g.done = true;
         }
         let ok = self.checks.iter().all(|c| c.ok);
-        self.write_report(ok, &left);
-        let _ = std::fs::remove_dir_all(&self.domain_dir);
+        self.write_report(ok, &all_left);
+        for m in &self.machines {
+            let _ = std::fs::remove_dir_all(&m.dir);
+        }
         ok
     }
 
@@ -813,7 +973,9 @@ impl Drop for Scn {
                 let _ = p.child.wait();
             }
         }
-        self.kill_cromd();
+        for m in 0..self.machines.len() {
+            self.kill_cromd_on(m);
+        }
         let mut g = self.watched.lock().unwrap_or_else(|e| e.into_inner());
         g.done = true;
     }

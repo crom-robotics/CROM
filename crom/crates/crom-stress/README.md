@@ -4,7 +4,7 @@ The bench that takes CROM to its limits and checks that it does not fail (D-164,
 `docs/design.md` section 8.28). Each scenario starts processes in a domain of its own,
 checks invariants from what they report and what the domain shows, and writes a report.
 Every scenario is reproducible from its seed. It covers the dimensions **scale**,
-**faults**, **dynamics**, **duration** and **real time under load**.
+**faults**, **dynamics**, **duration**, **real time under load** and **network**.
 
 ## Running it
 
@@ -16,14 +16,15 @@ cargo test -p crom-stress          # every scenario at the quick level, seed 1 (
 ```
 
 - `--level quick` (default): seconds per scenario, no sudo; all of them in well under three
-  minutes, and a minute more for `soak`. `--level full`: every scenario at its limit;
+  minutes, a minute more for `soak` and another for the network and `shm_full`. `--level full`: every scenario at its limit;
   announced and launched by hand.
 - `--seed N`: the seed of the run (random by default; always printed). Kill times, sizes and
   request values come from it.
 - `--out DIR`: where logs and reports go (default `~/.cache/crom_stress/run-<time>`).
 - `--cromd PATH`: the daemon, for the scenarios that run it (by default the `cromd` next to
   `crom_stress`, then `CROM_STRESS_CROMD`, then the `PATH`).
-- `--shm-mount DIR`: a small dedicated tmpfs for `shm_full` (see below).
+- `--shm-mount DIR`: a small dedicated tmpfs for `shm_full`, instead of the one it mounts in a
+  mount namespace of its own (see below).
 - `--duration SECS|Nm|Nh`: how long `soak` runs, at either level (30 s to 8 h; by default 60 s
   quick, 2 h full).
 
@@ -31,7 +32,8 @@ The exit code is 0 when every invariant held, 1 otherwise. Each scenario leaves 
 `DIR/<scenario>/` its `report.txt` and `report.json` (the seed, every invariant with what was
 seen, the measures), and the logs: one JSON lines file per process (`<name>.jsonl`, what it
 did and saw), its stderr (`<name>.err`) and the log of each cromd started (`cromd-N.log`).
-`DIR/summary.txt` lists the result of each scenario.
+`DIR/summary.txt` lists the result of each scenario. A scenario that cannot run here (no
+namespaces for the user, no ROS 2) says `UNTESTED` with why, and does not fail the run.
 
 ## How it works
 
@@ -39,7 +41,8 @@ The orchestrator (`crom_stress run`) creates a private domain directory in `/dev
 (`CROM_SHM_DIR`, its own `ROS_DOMAIN_ID`, `CROM_AUTOSTART=0`) and starts workers, the same
 binary as `crom_stress worker <role> <json>`, each in its own process group. It tells them
 what to do through their stdin (`go`, `finish`, `status`, `exit`) and they answer through
-their stdout (`ready`, `done`, ...). Every topic stays on the machine (`Options::local`).
+their stdout (`ready`, `done`, ...). Every topic stays on the machine (`Options::local`),
+except in the network scenarios, which run on several machines (below).
 
 What travels is a `std_msgs/msg/UInt8MultiArray` written as bytes (`connect_out_bytes`): its
 data carries the writer id, the topic id, flags (last message, expected to be refused), a
@@ -78,7 +81,7 @@ Every scenario checks, at its end:
 | `kill_readers` | 3 topics, 4 readers, 30 kills | 6 topics, 8 readers, 1500 kills |
 | `kill_daemon` | 3 kills of cromd | 30 |
 | `exhaustion` | 500 topics with 12, 64 and 256 descriptors | 5000 topics |
-| `shm_full` | not run | a small dedicated tmpfs filled (needs sudo to mount) |
+| `shm_full` | a tmpfs of 16 MiB, 4 racers | 64 MiB, 8 racers |
 | `remap_storm` | 4 topics, 4 writers moving, 3 readers switching, 2 moved from outside, 4 s at 500 Hz | 6 topics, 8 writers, 6 + 3 readers, 10 min |
 | `churn` | 40 processes born (4 at once, 1 in 4 killed), components made in a loop | 3000 processes, 8 at once |
 | `lifecycle_100hz` | 3 phases of 300 transitions at 100 Hz | 3 phases of 30000 |
@@ -88,6 +91,8 @@ Every scenario checks, at its end:
 | `rt_under_load` | a real-time chain at 1 kHz, 7 s, and cyclictest 7 s, under load | 1, 2 and 5 kHz, 240 s each and cyclictest as long (`CROM_STRESS_RT_SECS`) |
 | `nonrt_under_load` | ordinary cycles at 1 kHz, 500 Hz and 250 Hz, 6 s, under load | 120 s (`CROM_STRESS_RT_SECS`) |
 | `rt_churn` | a real-time chain at 1 kHz, 10 s (cyclictest 5 s), under load, a kill every 150 to 600 ms | 2 kHz, 180 s (cyclictest 60 s) |
+| `two_machines` | 100 Hz, 6 s of clean link then 16 s of netem with 2 cuts of 0.5 to 3 s | 200 Hz, 60 s clean then 540 s, 20 cuts of 0.5 to 17 s and one of 70 s (past the lease), netem changed every 60 s |
+| `ros2_bridge_load` | 200 Hz and 64 KiB at 5 Hz both ways through ROS 2, services at 100 Hz both ways, 5 s clean and 8 s of netem | 500 Hz, 60 s clean and 300 s of netem changed every 60 s |
 
 ### Scale
 
@@ -141,20 +146,28 @@ Every scenario checks, at its end:
   opened still works (writes and reads); after giving some back, as many can be opened
   again; a writer and a reader running beside them are not affected; nothing left (no half
   made slot).
-- **`shm_full`**: `/dev/shm` full, **only at the full level and only on a small dedicated
-  tmpfs** given with `--shm-mount`: filling the real `/dev/shm` would hurt the whole machine.
-  The bench refuses a directory that is not the mount point of a tmpfs, `/dev/shm` itself,
-  or a tmpfs larger than 1 GiB. Processes create fixed topics until the tmpfs is full (with
-  files, `CROM_SEAL=0`, and with sealed memory) and an elastic output grows past what is
-  free. Invariants: errors, never a crash (no SIGBUS), a writer and a reader beside them
-  unaffected, nothing left. To run it:
-
-  ```sh
-  sudo mkdir -p /mnt/crom-stress-shm
-  sudo mount -t tmpfs -o size=64m,mode=1777 tmpfs /mnt/crom-stress-shm
-  crom_stress run shm_full --level full --shm-mount /mnt/crom-stress-shm
-  sudo umount /mnt/crom-stress-shm
-  ```
+- **`shm_full`**: `/dev/shm` full, **only on a small tmpfs of its own**: filling the real
+  `/dev/shm` would hurt the whole machine. Without `--shm-mount` the bench runs the scenario
+  again inside a user and mount namespace (`unshare --user --map-root-user --mount`), where it
+  is root and mounts a tmpfs of 16 MiB (64 MiB full) over an empty directory of the run; the
+  tmpfs goes with the namespace. With `--shm-mount DIR` it takes that one instead, and refuses
+  a directory that is not the mount point of a tmpfs, `/dev/shm` itself, or a tmpfs larger
+  than 1 GiB. A writer and a reader run throughout and an elastic output writes small
+  messages; then racers (several processes at once, with files, `CROM_SEAL=0`) and a process
+  with sealed memory open fixed topics until refused, and the last bytes are taken by a file,
+  as any program could leave; the elastic output grows past what is left and goes back to
+  small messages; a component of a domain first used now starts; then the racers leave and a
+  last process opens half as many topics again. Invariants: every racer is told clearly that
+  shared memory ran out ("no room in shared memory ...") and what it was admitted works
+  (writes and reads); the elastic output is refused clearly and keeps writing what fits; the
+  component of the new domain is refused clearly; no SIGBUS, nobody crashes or hangs; the
+  writer and the reader beside them are not touched; once space comes back, as much is
+  admitted again; nothing left. **Fails until fixed** (quick test ignored, deterministic
+  tests in `tests/found.rs`): a component of a domain first used while shared memory is full
+  dies of SIGBUS (`crom-shm/src/map.rs`, `reserve` gives a file its length before reserving its
+  memory and keeps it when that fails; the clock page so made is read by
+  `ClockReader::open`); and each output refused for want of memory leaves its registry file
+  (`crom-shm/src/registry.rs`, `Registry::create` returns without removing it).
 
 ### Dynamics
 
@@ -313,6 +326,79 @@ counted either way.
   so a new writer can go unseen that long (test `tests/rt_discovery.rs`, ignored until
   fixed).
 
+### Network
+
+Machines without root (`src/ns.rs`): the bench makes a user namespace where it is root
+(`unshare --user --map-root-user`), and in it one network and host name per machine, held by
+a sleeping process each; programs run on a machine through `nsenter` into its namespaces. Two
+machines are joined by a veth pair (`10.77.0.1` and `10.77.0.2`), netem is put on what each
+side sends (`tc qdisc replace ... netem`), and a cut takes one side down and up again (`ip
+link set`), which cuts both ways. Each machine has its own domain directory (the same domain
+number), its own Zenoh router (`rmw_zenohd`, listening on 7447 of its machine; the first one
+connects to the second, as routers of two machines do) and, where the scenario says, its own
+cromd, a peer of its router (`CROM_ZENOH_ROUTER`). Everything goes with the namespaces at the
+end. The routers are stopped with SIGTERM and their memory, descriptors and threads are
+watched as the rest.
+
+Netem profiles keep what TCP carries under loss (about MSS / RTT x 1.22 / sqrt(loss), some
+350 KB/s at 0.3 % and 40 ms each way) above what the scenarios send: the first is 20 ms
++- 5 ms, 0.3 % loss, 1 % duplicated, 5 % reordered; later ones (full level) 1 to 40 ms with up
+to a third of jitter, up to 0.3 % loss, 3 % duplicated and 10 % reordered. Over such a link a
+reader is told what it lost and when (`timeline` on an input: the stamps around each skip,
+silences over 150 ms and stale stretches, arrivals over 500 ms old: a backlog being drained),
+and so are the clients (`asker` and `goal_client`: when each request given up was asked and
+given up, and when answers were told lost).
+
+- **`two_machines`**: two CROM machines, each with its cromd and router. a writes a topic with
+  history (256), one latest-only and a big elastic one (16 to 48 KiB, history 64, 5 Hz: lent
+  to Zenoh) to b; b writes one with history and one latest-only to a; a reader on a reads a's
+  topic with history through shared memory; a server on each machine is asked from the other
+  (50 Hz, 32 in flight, a request given up after 2 s, as an application would); an action
+  server on a pursues Fibonacci goals asked from b (one every 100 ms, a goal of order 0
+  refused, one more number every 20 ms, given up after 4 s). First the link is clean, then
+  under netem with cuts at seeded moments. Invariants: no torn message; numbers never go back
+  nor repeat per writer (netem's duplicates never show, nor does a's own data come back to a's
+  reader through the network); every reader sees the last message of its writers; over the
+  clean link topics with history lose nothing, every request is answered and every goal
+  ends; always every request answered once and right, or given up or told lost (D-171), none
+  untold, and every goal decided once and ended once, with its result, or given up, none open
+  at the end; after each cut heals fresh communication resumes on every channel (each topic,
+  the answers of each client, the ends of goals) within twice the cut plus 5 s, 10 s past the
+  lease of the router link (60 s), which then closes and is made again (`resume_bound_ns`
+  says why); no process crashes; resources bounded (routers included); both domains clean at
+  the end. Counted and reported, not judged: what topics with history lose under netem, near a
+  cut or a change of profile or elsewhere (the gateway publishes as ROS 2 does: Zenoh drops
+  what waits on a stalled link for more than 1 ms, 50 ms for a fragmented message), what
+  latest-only topics skip, requests given up, late or told lost, the slowest channel to come
+  back after each cut. **Fails until fixed** (quick test ignored, deterministic tests in
+  `tests/found.rs`): results of goals that end in another order than they were asked for never
+  reach their client, on one machine as well (`crom/src/service.rs`, `BytesClient::take` drops
+  an answer older than the last one taken); and the gateway never sends the first message of a
+  writer that comes while a subscriber outside listens, nor the first one after an elastic
+  output grows (`cromd/src/gateway.rs`, `Forwarder::run` connects to a slot once it holds a
+  message, and starts after what it holds).
+- **`ros2_bridge_load`**: CROM on a (cromd and router), ROS 2 on b (`rclpy` nodes with
+  `rmw_zenoh`, `ros2/nodes.py`, written next to the logs): two relays republish what CROM
+  writes (200 Hz small, 32 to 64 KiB at 5 Hz) back to CROM byte for byte, so every message
+  crosses CROM to ROS 2 and ROS 2 to CROM and is checked whole by CROM's reader; a ROS 2
+  server asked by a CROM client and a CROM server asked by a ROS 2 client (100 Hz each,
+  given up after 3 s); beside them, the reference, a ROS 2 client on a asking the ROS 2 server
+  across the same link. First over a clean link, then under netem. Invariants: `ros2 node
+  list` shows the CROM components; no torn message, numbers never back, the last messages
+  back; over the clean link every request answered once and right, both ways; under netem a
+  request crossing the bridge is lost no more often than between two ROS 2 nodes (the
+  reference) beyond chance (three standard deviations of the difference of the two shares and
+  half a percent), none answered wrong; resources bounded; nothing left. Measured: round trip
+  CROM to ROS 2 to CROM, the share of requests unanswered per path. `crom_dds_bridge` is not
+  started: it is a colcon-built program (rclcpp on a DDS middleware) and the bench is one
+  cargo crate; the report says so among its untested lines.
+
+Needs `unshare`, `nsenter`, `ip` and `tc` (util-linux, iproute2), user namespaces allowed to
+make network namespaces, `rmw_zenohd` (ROS 2 sourced, or `CROM_STRESS_ZENOHD`) and, for the
+bridge, `python3` with `rclpy`, `std_msgs` and `example_interfaces`; otherwise the scenario
+says `UNTESTED` with why (as in a CI container).
+
 ## What needs sudo
 
-Only mounting the tmpfs of `shm_full`. Everything else runs as the user.
+Nothing. The network scenarios and `shm_full` are root only in a user namespace of their own.
+`--shm-mount` still takes a tmpfs mounted by hand (with sudo) for whoever prefers it.

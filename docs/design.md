@@ -3582,16 +3582,27 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 
 ### 8.28 A bench that takes CROM to its limits (D-164)
 
-**Status.** Accepted by fmrico (2026-12-25); scale, faults, dynamics, duration and real time
-under load implemented (`crates/crom-stress`, its README lists each scenario, its invariants and
-its levels). Network, bindings, tools and concurrency tooling are next. What the bench found is
+**Status.** Accepted by fmrico (2026-12-25); scale, faults, dynamics, duration, real time
+under load and network implemented (`crates/crom-stress`, its README lists each scenario, its
+invariants and its levels; the bridge to DDS, `crom_dds_bridge`, a colcon-built program, is not
+started by the bench). Bindings, tools and concurrency tooling are next. What the bench found is
 fixed (D-165; the seat of a reader that dies after its slot closed, 8.2) or kept as an ignored
 regression test until fixed: `Modes` keeps every request it sent; a writer killed but not yet
 collected is taken for corrupt sealed memory; writer discovery reads the whole directory from a
-real-time thread between cycles (late cycles, a new writer unseen for up to 1 s). The quick
-`soak` waits for the second fix; the quick `rt_churn` fails at times until the third. fmrico: "CROM tiene que ser robusto
+real-time thread between cycles (late cycles, a new writer unseen for up to 1 s); a client
+keeps only the highest request number answered, so answers given in another order than asked
+are lost in silence, as the results of actions that end in another order, and the gateway
+never sends the first message of a slot (a writer that comes while a subscriber outside
+listens, an elastic output that grows) (`two_machines`); a component of a domain first used
+while `/dev/shm` is full dies of SIGBUS (a file given its length before its memory, kept when
+the memory is refused), and each output refused for want of memory leaves its registry file
+(`shm_full`; the four in `crom-stress/tests/found.rs`).
+The quick `soak` waits for the second fix; the quick `rt_churn` fails at times until the
+third; the quick `two_machines` and `shm_full` wait for the last ones. fmrico: "CROM tiene que ser robusto
 como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
-comprobar que no falla." With sudo; the full level at most 8 hours.
+comprobar que no falla." Without sudo: the network (network namespaces, veth, netem) and a full
+`/dev/shm` (a small tmpfs) run in a user namespace of the bench's own; the full level at most
+8 hours.
 
 **Why.** What exists checks pieces: the models (loom, proptest) of the store and the rings,
 fuzzing of CDR, messages and YAML, `crom_bench` (latency, throughput, the worst case of each
@@ -3610,7 +3621,7 @@ report and what the system shows, and a report. Every scenario is reproducible f
 | Real time under load | latency, jitter and late cycles with CPU, memory and I/O saturated (stress-ng); zero late cycles where real time is granted |
 | Faults | SIGKILL at random of writers, readers and the daemon, also in the middle of a write; restarts; a full `/dev/shm`, few file descriptors, no memlock (ulimit, cgroups) |
 | Dynamics | remaps all the time under load; components born and dying in a loop; life-cycle transitions at 100 Hz; reconfigurations; mode changes |
-| Network | zenoh between two machines (two network namespaces) with loss, delay, reordering and cuts (netem); the bridge to ROS 2 (DDS) under load |
+| Network | zenoh between two machines (two network namespaces) with loss, delay, reordering, duplication and cuts (netem); the bridge to ROS 2 (rmw_zenoh nodes) under load, against two ROS 2 nodes over the same link |
 | Concurrency and memory | loom and miri extended; fuzzing of the C interface's arguments, system files and recordings; TSAN and ASAN on the C and C++ bindings |
 | Bindings | the same scenarios with components in C++, Python, Ada and TypeScript (many asynchronous activities on turns) |
 | Tools under load | `crom ps`, `top`, `trace`, `graph` and Crom Manager with thousands of topics |
@@ -3627,9 +3638,10 @@ report and what the system shows, and a report. Every scenario is reproducible f
 
 **Levels.**
 - **quick**: a few minutes, every dimension at a small size, no sudo; part of the full battery.
-- **full**: up to 8 hours, every dimension at its limit; announced and launched by hand. The
-  parts that need root (netem and network namespaces, stress-ng's limits, cgroups) run under
-  sudo configured without a password for those commands, or are launched by fmrico.
+- **full**: up to 8 hours, every dimension at its limit; announced and launched by hand. Netem,
+  network namespaces and the tmpfs of a full `/dev/shm` need no root: the bench is root in a
+  user namespace of its own. What needs root on the machine (stress-ng's limits, cgroups) runs
+  under sudo configured without a password for those commands, or is launched by fmrico.
 
 **Order.** Scale and faults first (where a middleware breaks), then dynamics, duration, real
 time, network, bindings, tools; concurrency tooling alongside. Each dimension lands with its

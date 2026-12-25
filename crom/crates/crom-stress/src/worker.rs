@@ -115,6 +115,7 @@ pub fn main(role: &str, args: &str) -> i32 {
         "client" => client(&mut w),
         "hog" => hog(&mut w),
         other if crate::roles::ROLES.contains(&other) => crate::roles::run(other, &mut w),
+        other if crate::network::ROLES.contains(&other) => crate::network::run(other, &mut w),
         other => Err(format!("unknown role {other}")),
     };
     match result {
@@ -135,9 +136,11 @@ pub(crate) fn component(name: &str) -> Result<Component, String> {
     Component::builder(name).domain(domain).build().map_err(|e| e.to_string())
 }
 
-// The options of a port from its description; every topic stays on this machine.
-fn options(d: &Value) -> Options {
-    let mut o = Options::with_capacity(u64_of(d, "capacity") as usize).local();
+// The options of a port from its description; a topic stays on this machine unless it says
+// `network`.
+pub(crate) fn options(d: &Value) -> Options {
+    let o = Options::with_capacity(u64_of(d, "capacity") as usize);
+    let mut o = if bool_of(d, "network") { o } else { o.local() };
     if let Some(n) = d.get("max_readers").map(jsonl::as_u64) {
         o.max_readers = n as u32;
     }
@@ -173,6 +176,8 @@ struct OutPort {
     first_error: String,
     max_set_ns: u64,
     buffer: Vec<u8>,
+    // Written one round in `every`.
+    every: u64,
 }
 
 impl OutPort {
@@ -262,6 +267,78 @@ struct InStats {
     sizes: BTreeMap<u64, u64>,
     latency: [Histogram; 2],
     first_bad: String,
+    // With a timeline: when what was skipped was written, and when nothing came.
+    timeline: Option<Timeline>,
+}
+
+/// What a reader saw over time, for the network: the stamps around each skip (when what was
+/// lost was written), the silences (nothing came for longer than `SILENCE_NS`) and the stale
+/// stretches (what came was older than `STALE_NS`: a backlog being drained).
+#[derive(Default)]
+pub(crate) struct Timeline {
+    stamps: HashMap<u32, u64>,
+    // (number before, number after, stamp before, stamp after)
+    gaps: Vec<[u64; 4]>,
+    last_ns: u64,
+    // (last arrival, next arrival)
+    silences: Vec<[u64; 2]>,
+    // (first stale arrival, last one)
+    stale: Vec<[u64; 2]>,
+    stale_now: Option<[u64; 2]>,
+}
+
+/// A silence: this long without an arrival.
+pub(crate) const SILENCE_NS: u64 = 150_000_000;
+/// Stale: what arrives this much after it was sent.
+pub(crate) const STALE_NS: u64 = 500_000_000;
+// At most this many of each kept.
+const TIMELINE_MOST: usize = 4096;
+
+impl Timeline {
+    /// Something sent `age` ns ago arrived now.
+    pub(crate) fn arrived(&mut self, age: u64) {
+        let now = now_ns();
+        if self.last_ns > 0 && now - self.last_ns > SILENCE_NS && self.silences.len() < TIMELINE_MOST {
+            self.silences.push([self.last_ns, now]);
+        }
+        self.last_ns = now;
+        match (age > STALE_NS, self.stale_now.as_mut()) {
+            (true, Some(stretch)) => stretch[1] = now,
+            (true, None) => self.stale_now = Some([now, now]),
+            (false, _) => {
+                if let Some(stretch) = self.stale_now.take() {
+                    if self.stale.len() < TIMELINE_MOST {
+                        self.stale.push(stretch);
+                    }
+                }
+            }
+        }
+    }
+
+    fn message(&mut self, writer: u32, last: u64, h: &wire::Head) {
+        if h.seq <= last {
+            return;
+        }
+        let before = self.stamps.insert(writer, h.stamp).unwrap_or(0);
+        if last > 0 && h.seq > last + 1 && self.gaps.len() < TIMELINE_MOST {
+            self.gaps.push([last, h.seq, before, h.stamp]);
+        }
+    }
+
+    /// Its fields in a summary.
+    pub(crate) fn fields(&self) -> Vec<(&'static str, Value)> {
+        let rows =
+            |v: &[[u64; 2]]| Value::List(v.iter().map(|r| Value::List(r.iter().map(|n| int(*n)).collect())).collect());
+        vec![
+            (
+                "gap_spans",
+                Value::List(self.gaps.iter().map(|r| Value::List(r.iter().map(|n| int(*n)).collect())).collect()),
+            ),
+            ("silences", rows(&self.silences)),
+            ("stale", rows(&self.stale.iter().copied().chain(self.stale_now).collect::<Vec<_>>())),
+            ("last_arrival_ns", int(self.last_ns)),
+        ]
+    }
 }
 
 impl InStats {
@@ -281,6 +358,10 @@ impl InStats {
                 }
                 if h.flags & wire::REFUSED != 0 {
                     self.refused_seen += 1;
+                }
+                if let Some(t) = self.timeline.as_mut() {
+                    t.arrived(now_ns().saturating_sub(h.stamp));
+                    t.message(h.writer, self.last.get(&h.writer).copied().unwrap_or(0), &h);
                 }
                 let last = self.last.entry(h.writer).or_insert(0);
                 if h.seq == *last {
@@ -337,7 +418,7 @@ impl InPort {
             next_try: Instant::now(),
             tid: u64_of(d, "tid") as u32,
             drain: str_of(d, "mode") == "drain",
-            st: InStats::default(),
+            st: InStats { timeline: bool_of(d, "timeline").then(Timeline::default), ..InStats::default() },
         };
         // Refused for want of a place is not fatal: tried again while it runs.
         match i.connect(c) {
@@ -400,6 +481,15 @@ impl InPort {
 
     fn summary(&self) -> Value {
         let st = &self.st;
+        let mut fields = self.counts();
+        if let Some(t) = &st.timeline {
+            fields.extend(t.fields());
+        }
+        Value::obj(fields)
+    }
+
+    fn counts(&self) -> Vec<(&'static str, Value)> {
+        let st = &self.st;
         let lat = |h: &Histogram| {
             Value::obj(vec![
                 ("count", int(h.count())),
@@ -410,7 +500,7 @@ impl InPort {
                 ("max_us", Value::Num(h.max() as f64 / 1e3)),
             ])
         };
-        Value::obj(vec![
+        vec![
             ("tid", int(u64::from(self.tid))),
             ("topic", text(self.topic.clone())),
             ("got", int(st.got)),
@@ -432,7 +522,7 @@ impl InPort {
             ("max_size", int(st.max_size)),
             ("sizes", int(st.sizes.len() as u64)),
             ("latency", Value::List(st.latency.iter().map(lat).collect())),
-        ])
+        ]
     }
 }
 
@@ -576,6 +666,7 @@ fn pubsub(w: &mut Worker) -> Result<(), String> {
             first_error: String::new(),
             max_set_ns: 0,
             buffer: Vec::new(),
+            every: u64_of(d, "every").max(1),
         });
     }
     let mut ins = Vec::new();
@@ -602,6 +693,7 @@ fn pubsub(w: &mut Worker) -> Result<(), String> {
     let mut phase_start = Instant::now();
     let mut phase_written = 0u64;
     let single_in = outs.is_empty() && ins.len() == 1;
+    let mut rounds = 0u64;
     'main: loop {
         if w.too_old() {
             w.log.event("life_exceeded", vec![]);
@@ -636,6 +728,21 @@ fn pubsub(w: &mut Worker) -> Result<(), String> {
                         ("got", Value::List(ins.iter().map(|i| int(i.st.got)).collect())),
                     ]);
                     say(&format!("status {}", v.line().trim_end()));
+                }
+                "sizes" => {
+                    // Sizes to write from now on, then `sizes_done` again.
+                    let sizes: Vec<u64> = jsonl::parse(rest)
+                        .ok()
+                        .and_then(|v| v.as_list().map(|l| l.iter().map(jsonl::as_u64).collect()))
+                        .unwrap_or_default();
+                    for o in outs.iter_mut() {
+                        o.sizes = sizes.clone();
+                        o.repeat = 1;
+                        o.next = 0;
+                    }
+                    said_sizes = false;
+                    writing = true;
+                    next_tick = Instant::now();
                 }
                 "hold" => {
                     // The largest size again and again: what must not grow any more.
@@ -680,7 +787,8 @@ fn pubsub(w: &mut Worker) -> Result<(), String> {
             let due = rate <= 0.0 || now >= next_tick;
             if writing && due {
                 let flags = if phase > 0 { wire::PHASE2 } else { 0 };
-                for o in outs.iter_mut().filter(|o| !o.done()) {
+                rounds += 1;
+                for o in outs.iter_mut().filter(|o| !o.done() && rounds % o.every == 0) {
                     o.write(writer, &mut w.rng, flags);
                 }
                 phase_written += 1;
@@ -1051,8 +1159,12 @@ fn hog(w: &mut Worker) -> Result<(), String> {
     let mut outs = Vec::new();
     let mut ins = Vec::new();
     let mut first_error = String::new();
+    let prefix = match str_of(&a, "prefix") {
+        "" => "/stress/hog",
+        p => p,
+    };
     for i in 0..most {
-        let topic = format!("/stress/hog/t{i}");
+        let topic = format!("{prefix}/t{i}");
         match c.connect_out_bytes(&topic, wire::TYPE, options(&d)) {
             Ok(p) => outs.push(p),
             Err(e) => {
@@ -1103,7 +1215,7 @@ fn hog(w: &mut Worker) -> Result<(), String> {
     let mut reopened = 0u64;
     let mut reopen_error = String::new();
     for i in 0..back {
-        match c.connect_out_bytes(&format!("/stress/hog/again{i}"), wire::TYPE, options(&d)) {
+        match c.connect_out_bytes(&format!("{prefix}/again{i}"), wire::TYPE, options(&d)) {
             Ok(p) => {
                 reopened += 1;
                 outs.push(p);
