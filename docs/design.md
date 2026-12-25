@@ -5,10 +5,10 @@ part is, how it works, why it was decided that way, what was considered and reje
 which rules a change must respect.
 
 **Reference commit.** This document describes CROM as of commit
-[`02b06fd`](https://github.com/crom-robotics/CROM/commit/02b06fd9b3226a87b0cc04022c7399b5ff9852f5)
-of the `main` branch (`02b06fd9b3226a87b0cc04022c7399b5ff9852f5`). To see what has changed
+[`eb0e7b3`](https://github.com/crom-robotics/CROM/commit/eb0e7b378cc63fb503fd03b5c705dbdb7c66fea5)
+of the `main` branch (`eb0e7b378cc63fb503fd03b5c705dbdb7c66fea5`). To see what has changed
 in the code since the design was last brought up to date, compare that commit with the
-current one: `git log 2ce6c03..HEAD`. Every update of this document moves this reference
+current one: `git log eb0e7b3..HEAD`. Every update of this document moves this reference
 (section 1.4).
 
 ## 1. About this document
