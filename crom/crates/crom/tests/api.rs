@@ -185,10 +185,11 @@ fn an_output_knows_how_many_read_it() {
     let mut second = b.connect_in::<Text>("/chatter").unwrap();
     let _elsewhere = b.connect_in::<Text>("/other").unwrap();
     assert_eq!((out.readers(), other.readers()), (2, 2));
-    // A writer that arrives later is read once the inputs look again.
+    // A writer that arrives later is read by every input of its topic, the discoverer of the
+    // process connects them all at once (D-170).
     let late = b.connect_out::<Text>("/chatter").unwrap();
     second.get().unwrap();
-    assert_eq!(late.readers(), 1);
+    assert_eq!(late.readers(), 2);
     // Publishing changes nothing, and an input that goes away is one less.
     out.set(&Text("one".into())).unwrap();
     assert_eq!(out.readers(), 2);
