@@ -47,12 +47,16 @@ describe('App', () => {
     expect(figure('topics here')).toBe('3');
     act(() => source.emit('error'));
     expect(screen.getByRole('status').textContent).toBe('Not connected');
+    // Connected again: not live until the server says who it is; garbage confirms nothing.
     act(() => source.emit('open'));
-    expect(screen.getByRole('status').textContent).toBe('Live');
+    expect(screen.getByRole('status').textContent).toBe('Connected, not confirmed');
     act(() => source.emit('manager', 'garbage'));
     act(() => source.emit('sample', 'garbage'));
+    expect(screen.getByRole('status').textContent).toBe('Connected, not confirmed');
     expect(screen.getByText('0.0.1')).toBeTruthy();
     expect(figure('topics here')).toBe('3');
+    act(() => source.emit('manager', INFO));
+    expect(screen.getByRole('status').textContent).toBe('Live');
     cleanup();
     expect(source.closed).toBe(true);
   });

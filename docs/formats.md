@@ -74,6 +74,12 @@ memory), so a domain runs one version of them, as it runs one version of the sto
 The history of the modes (`.modes.log`) and the refusals of a seal (`sealed.refused`) are
 journals of escaped lines without a header, of which the last ones are kept.
 
+The manifest of a release (`release.manifest`, D-169) begins with its own header, `crom
+release manifest 1`; it lists the whole release tree (`crom::release`). Releases made before
+it carry `release.sha256` (`sha256sum` lines of the files the computer wrote), which is still
+read and said to cover only the configuration. The journal of a switch (`releases/<N>/journal`)
+is one line per step, read only by `crom-switch` and `crom deploy`.
+
 The mailbox of the daemon (`.cromd.mailbox`) carries what the tools and the programs ask
 of `cromd`, and what one `cromd` asks of another: `ports`, `pictures`, `trace`, `remap`,
 `reset`, `modes`, `mode` and `audit`. It is internal to one installation, not an interface: a

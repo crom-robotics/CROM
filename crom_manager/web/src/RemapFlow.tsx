@@ -18,6 +18,7 @@
 
 import { useState } from 'react';
 import type { RemoteChange, RemoteComponent, RemotePort, TopAnswer } from './live';
+import { Confirm } from './parts';
 import { address, change, compatible, effects, fetchPorts, Refused, takesTopics } from './rewire';
 
 /** How long a change is looked for in the ports before it is said not seen. */
@@ -172,18 +173,12 @@ export function RemapFlow({ component, port, top, target: first = '', choices, v
         </div>
       )}
       {phase === 'confirm' && (
-        <div className="confirm" role="alertdialog" aria-label="Confirm the change">
+        <Confirm label="Confirm the change" act="Apply" onAct={() => void apply()} onCancel={() => setPhase('checked')}>
           <p>
             Point {port.declared} of {component.node} on {component.machine} to {target}? It changes the running system, between two cycles of the
             component. It is not saved in crom.system.yaml: a restart takes it back.
           </p>
-          <button type="button" className="primary" onClick={() => void apply()}>
-            Apply
-          </button>
-          <button type="button" onClick={() => setPhase('checked')}>
-            Cancel
-          </button>
-        </div>
+        </Confirm>
       )}
       {phase === 'applying' && <p role="status">Asking the component…</p>}
       {phase === 'verifying' && <p role="status">Done by CROM; looking at the ports to see it…</p>}

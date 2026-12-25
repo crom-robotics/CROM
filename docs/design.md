@@ -9392,7 +9392,8 @@ sources give the same binaries wherever they are built (`tools/reproducible.sh`)
 `crom sbom` writes an SPDX description of what CROM is made of, kept by CI; and the rule
 "no foreign binaries" is why koffi and the TypeScript compiler are vendored as source
 (section 17.3). The format registry `docs/formats.md` that D-114 started is the one D-118
-extends to text (section 16.9).
+extends to text (section 16.9). What is signed on the robot is the whole release as it is
+there after building, checked before any of it runs (D-169, 20.13).
 
 **Rules.**
 - A change must not make the build depend on the path, the time or the machine where it
@@ -10759,6 +10760,11 @@ it is at, how long the step and the whole deploy have taken, and a warning once 
 has said nothing for 20 s (the quiet time grows between events, so a deploy that stops talking
 is still seen as quiet). A new unit within a step is another phase of it, and the bar starts
 again. A malformed event is ignored, never drawn. Tests: server 72; pages 115, 98 % of lines.
+The console says only what it knows (D-169, 20.13): a deploy has an absolute deadline and its
+success needs a `done` event, exit code 0 and no timeout together, anything else read back
+from the robot; every watch retries one way; a view without current evidence is `unknown`, and
+after a reconnection old data is labelled old and changes wait for the identity. Tests: server
+81; pages 142, 99 % of lines.
 Next: the Dashboard, what the system costs, live, on every machine (D-154,
 19.18); then an MCP server on the same API.
 
@@ -11207,11 +11213,15 @@ robot.
    without tests, in `work/build` and `work/install`.
 7. **Write the release**: `releases/<N>` with `src`, `install` (when built there), a link
    `env` to its environment, a script per process in `bin/`, `bin/cromd`, `bin/run`, the units,
-   the `crom.*` files, `security/`, `sbom.spdx.json` and the signed manifest (D-114).
-8. **Start it**: verify the signature and the manifest, replace the user units, point
-   `current` at the release atomically, start `crom-<system>.target`, and wait until the
-   release is good. If it is not, go back to the previous good release, start it, and show the
-   last lines of the process that failed.
+   the `crom.*` files, `security/` and `sbom.spdx.json`; then the manifest of the whole tree,
+   made there, checked against what was written here, signed here and verified there (D-114,
+   D-169).
+8. **Start it**, as one transaction on the robot (D-169, 20.13): stop what runs and read it
+   back, put the units of the release in place and `current` at it, start
+   `crom-<system>.target`, and wait until the release is good. If anything fails after the old
+   release was asked to stop, go back to it and check it as a deploy checks a release, and say
+   how that went (`restored`, `failed`, `unknown`) with the last lines of the process that
+   failed. A switch cut in the middle is finished by the next command or at boot.
 
 `--dry-run` writes the scripts, units and access rules of a release in
 `build/crom_deploy/<machine>` to read them, and sends nothing.
@@ -11243,16 +11253,22 @@ to every ssh and rsync.
 ~/crom/releases/<N>/     src, install, env -> ../../envs/<id>, bin, units, crom.* files
 ~/crom/current           -> releases/<N>: what runs
 ~/crom/trust/ca.pem      the certificate of the authority, outside the releases
+~/crom/tools/crom-verify the verifier of releases, outside the releases (D-169)
+~/crom/tools/crom-switch the switch of releases, with its journal in releases/<N>/journal
+~/crom/switching         -> releases/<N> while a switch is open (D-169)
 ```
 
 - **Always build in `work/`.** The release receives a *copy* of `work/install` with the paths
   inside its text files rewritten to the release location, the way conda relocates packages.
   A new environment, or a different build mode, starts the build from scratch.
 - **A release is good** when its leader is Active within `start_timeout` *and* every process
-  has run for 5 s without restarting. Without a leader the second condition is enough. With
-  `closed: true`, everything sealed for the machine must also be running.
-- **Rollback is automatic and only goes to a good release.** A bad release keeps what its
-  processes said in `releases/<N>/start.log`.
+  has run for 5 s without restarting, measured on the monotonic clock of the robot from the
+  first reading where all was well (D-169). Without a leader the second condition is enough.
+  With `closed: true`, everything sealed for the machine must also be running.
+- **Rollback is automatic and only goes to a good release**, and is checked as a deploy
+  checks a release (D-169). `crom deploy rollback` is the same switch, to the good release
+  before the current one. A bad release keeps what its processes said in
+  `releases/<N>/start.log`.
 - **Retention.** The last 5 good releases are kept, with the environments they use;
   environments no kept release uses are pruned, and the package files and cache entries
   that no kept environment uses with them. When room is short, the environment of the good
@@ -11279,9 +11295,10 @@ remembers where it found each package (`<pkg>_DIR`) and colcon does not reconfig
 `crom deploy` writes *user* units: `crom-<system>.target` (started at boot through lingering),
 `crom-<system>-cromd.service`, and one service per process.
 
-- The daemon unit starts `current/bin/cromd` with `Restart=always`, and carries the scheduling
-  of the `cromd:` key. Its start script checks the signature of the release and the SHA-256 of
-  the configuration files before starting (D-114), and passes `--clock`, `--export`,
+- Every unit starts the verifier outside the release (`<root>/tools/crom-verify start`),
+  which checks the release `current` points at before anything of it runs and hands over to
+  its script (D-114, D-169). The daemon unit does so with `Restart=always`, and carries the
+  scheduling of the `cromd:` key. Its start script passes `--clock`, `--export`,
   `--import`, `--sealed`, `--modes`, `--restart`, `--integrity`, `--blackbox` and
   `--time-reference` as the description says. The clock is fixed in the unit because a pin
   written after start raced with the daemon, which clears old pins when it starts.
@@ -11428,8 +11445,9 @@ it (computer and process). A deploy from this computer that died without releasi
 it behind; the next deploy from the same computer sees that the process is gone and takes it.
 A lock held from another computer is reported and respected.
 
-**Operating a deployed system.** `crom deploy stop` and `start` act now (`start` waits for the
-system to come up as a deploy does); `enable` and `disable` say whether it starts at boot;
+**Operating a deployed system.** `crom deploy stop` and `start` act now, through the switch
+of the robot (D-169): `stop` reads the units back and says the system stopped, failed to, or
+that it is not known; `start` waits for the system to come up as a deploy does; `enable` and `disable` say whether it starts at boot;
 `status` says both. `remove` stops the system, disables it, removes its units and deletes what
 deploy put in its root (releases, environments, the build), saying how much it frees. It asks
 first (`--yes` skips the question) and refuses, touching nothing, when the root holds anything
@@ -11509,7 +11527,9 @@ routers on one machine serve as two "machines" for the tests of D-95. Without a 
 `crom-cli/tests/deploy_machine.rs` deploys against a machine that is this computer, with fake
 `ssh`, `systemctl`, `journalctl` and `pixi` first in the `PATH` and the real `rsync` and
 `openssl`: status, stop, start, enable, disable, rollback, logs, remove, doctor and the
-environment of D-141, also secured.
+environment of D-141, also secured, and a link cut in the middle of a switch.
+`crom-cli/tests/deploy_switch.rs` runs the switch of the robot itself with faults after each
+of its steps (D-169).
 
 **Why.** Deployment must be tested in CI and by contributors without hardware. The fake robot
 found most problems; the real one found those tied to a login-less ssh session, SD-card I/O
@@ -11605,7 +11625,7 @@ the real `pixi`. Pending: the measurement on a Pi.
 
 ### 20.13 A deploy is a transaction, and the operator is told the truth (D-169)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
+**Status.** Implemented. Accepted by fmrico (2026-12-25), from the independent audit of
 2026-12-24 (DEP-01, DEP-02, DEP-03, I21, I22, I23, I24, I25, I26, I29, N06, I30) and its
 verification on `e15cd32`.
 
@@ -11670,9 +11690,87 @@ byte changed in a binary, a library, a script of the environment, a link and a u
 extra file, are each rejected before any code of the release runs. The audit's Manager probes
 (F) become tests.
 
+**How it was built.**
+- **Two programs on the robot, outside the releases.** Every command of `crom deploy` that
+  touches a release first installs them under `<root>/tools/` when they differ from those of
+  this `crom` (`switch::with_tools`; nothing is made where nothing was deployed): the verifier
+  `crom-verify` (`security::verifier`) and the switch `crom-switch` (`switch::program`). Both
+  use only the tools of the system (bash, coreutils, find, awk, openssl). They sit next to `trust/ca.pem`, which is what "installed with `cromd`
+  itself" became: installed by the deploy that installs the daemon, never inside a release.
+- **The switch.** `crom-switch <root> <prefix> switch <n> <keep> | rollback <keep> | start |
+  stop | reconcile | state`. One at a time: the lock `<root>/.switch.lock` holds the pid of
+  the switch that runs, so a switch killed or cut by a reboot holds nothing (a lock on an open
+  file was tried first: the processes the switch had started kept it after it was killed); `<root>/switching` points at the release of an open switch; the journal is
+  `releases/<to>/journal`, one line per step (`<step> from=<n|-> to=<n> at=<uptime>[ restore=|
+  stop=][ why=]`), synced before the step. While a switch is open the target does not start at
+  boot; at its end it does if what runs is known good (committed or restored). The unit
+  `crom-<system>-reconcile.service` (oneshot, enabled with the units) runs `reconcile` at boot:
+  a switch cut before `verified` goes back; one cut after it is started and checked again, then
+  committed. How a release is judged is in the release (`crom.start`: leader, closed,
+  `start_timeout`), so going back uses the judgement of the release it goes back to. Readings
+  every second on `/proc/uptime`; good after five seconds from the first reading where every
+  unit runs, none restarted, the leader Active and (closed) the seal complete; a unit systemd
+  cannot read makes the wait `unknown`. Retention of good releases is part of the commit. The
+  computer runs the switch as a long step apart from ssh (D-153) whose output it follows line
+  by line over one connection (`remote::long_script_live`), falling back to looking every 5 s
+  when the connection drops; when no end was said, it reads the journal (`state`) and finishes
+  an open switch (`reconcile`). `deploy`, `status`, `rollback`, `start` and `stop` finish a
+  switch left open before anything else. `stop` says `stopped`, `failed` or, when the machine or
+  systemd does not answer, `unknown`.
+- **The manifest** (`crom::release`): `release.manifest`, a header with its version and the
+  SHA-256 of the environment's lock (`environment <sha256|none>`), then one line per entry,
+  `<f|l|d>\t<mode|->\t<sha256|target|->\t<path>`, sorted by path. Not signed: `journal`,
+  `start.log`, `start.result`, `.good`, `.bad` at its top, and every `__pycache__`. The deploy
+  writes the files of the computer and the security configurations, then `crom-verify list`
+  makes the manifest there; the computer checks that every file it wrote is in it with its
+  SHA-256 (`Manifest::differs`), signs it (`sign_manifest`) and sends the signature, and
+  `crom-verify check` must pass (an error with rigor, a warning without). A release made before
+  keeps its `release.sha256` and is still checked, said as covering only its configuration
+  (`covers` in `deploy status`). A name with a control character or a backslash cannot be
+  listed and stops the deploy.
+- **Before anything runs.** Every unit is `ExecStart=<root>/tools/crom-verify start <root>
+  <process> [--required]` (`--required` with rigor). For the daemon it checks the release
+  `current` points at, whole, and that the units installed are those of the release, records
+  what it checked (`<root>/.verified`: the release, the digest of its manifest and the shape of
+  its tree: sizes, times, inodes, modes, links, read without hashing) and `exec`s
+  `bin/cromd` (still the main process for `Type=notify`). A process whose release has that
+  same shape and a manifest still signed starts at once; any other is checked whole. The
+  scripts of the release no longer check anything.
+- **Crom Manager.** `cromRunner` starts `crom` in a process group of its own; at the deadline
+  SIGTERM to the group, SIGKILL after 5 s, an answer at most 1 s later whatever holds its output;
+  a line longer than 64 KiB is dropped up to its newline and counted (I27). `judge` decides
+  `done` (a `done` event, exit 0, in time), `failed`, `contradicted` or `timed_out`; any end but
+  `done` stops the job and reads back `crom deploy status` (its own 30 s deadline), shown as the
+  release found or "not known". One retry for every look with a watch (`ps`, `top`, graph, the
+  graph of every topic, usage): each runs in a lane whose identity is its generation, replaced
+  by a newer demand, whose late answers and pending retry are voided. The pages tell transport
+  (`connection`), identity (`confirmed` only after a `manager` event on this connection) and
+  data of before (`old`) apart; evidence is `none`, `failed`, `old`, `stale` (older than 5 s)
+  or `current`, aged by a one-second clock; a component's health without current evidence is
+  `unknown`; every change goes through one confirmation that waits, with its reason, until the
+  identity is confirmed. Deployments show what the signature covers and the last switch.
+
+**Tests.** `deploy_switch` (`crom-switch` with a `systemctl` that keeps each unit and fails or
+reboots the machine after a chosen step, and a clock that only `sleep` moves): a failed
+`systemctl` and a reboot after `prepared`, `stopped`, `switched`, `started`, `verified` and
+while going back, twice in a row (24 runs, each ending as expected); 4.9 s and 5.1 s; an old
+release restarted a second after it came up is `failed`, not restored; stop read back
+(stopped, failed, unknown); rollback as the same switch; one switch at a time; retention.
+`supply`: a byte of a binary, a library, the setup script, a unit, a link retargeted, a mode,
+an added and a missing file, a changed environment lock, each refused and named; what a running
+release writes accepted; every unit refusing with rigor before its process runs; an edited
+installed unit; a release signed before. `deploy_machine`: whole deploys through the switch, a
+link cut for 8 s in the middle of a switch, a cut switch finished by `status`, a stop with ssh
+down said as not known. `tools/fake_robot/e2e.sh` adds a changed library and an added file
+(said by `status`, and by `cromd` when it starts), a switch killed on the robot finished at
+once, and a stop with sshd down. Manager: server 81, pages 142 (see 19.15).
+
 **Rejected.** A distributed transaction across machines: 1.0 deploys one machine at a time and
 says so (DEP-05). Signing the environment's packages: they come from the lock file and their
-digest is recorded; signing them is after 1.0.
+digest is recorded; signing them is after 1.0. Checking the whole tree at every start of every
+process: at boot on a Pi that is several seconds of hashing per process; the daemon checks it
+whole and a process checks that nothing in it moved since (a same-user process that keeps
+sizes, times and inodes is outside what CROM protects, see the threat model).
 
 ## 21. Security
 
@@ -12036,10 +12134,13 @@ platform), each with name, version, origin, SHA-256 and licence. The generator i
 `SOURCE_DATE_EPOCH`. `crom deploy` leaves `sbom.spdx.json` in each release and CI publishes
 one for CROM with each version.
 
-**4. Is it untouched: signed releases.** `crom deploy` writes in every release a manifest,
-`release.sha256`, in `sha256sum` format: the SHA-256 of each file (the converted system file,
-the `crom.*` files, the seal, the units, the scripts, the SBOM) and the seal's fingerprint if
-there is one. It signs the manifest with the key of the user's authority, the one of `crom
+**4. Is it untouched: signed releases.** Every release has a manifest, `release.manifest`, of
+the whole release tree as it is on the robot after building (D-169, 20.13): `install/`,
+`src/`, the converted system file, the `crom.*` files, the seal, the units, the scripts, the
+security configurations and the SBOM, every file with its mode and SHA-256, links as links,
+and the SHA-256 of the lock of its environment. The robot makes it (`crom-verify list`), the
+computer checks that what it wrote is in it as it wrote it, and signs it with the key of the
+user's authority, the one of `crom
 security` (created by the first deploy if there is none). The machine is given the authority's
 certificate the first time, at `<root>/trust/ca.pem`, outside the releases; a different
 authority later is reported. The robot checks, with its own `openssl` and `sha256sum`:
@@ -12047,18 +12148,21 @@ authority later is reported. The robot checks, with its own `openssl` and `sha25
 - **the environment, before it is installed:** the SHA-256 of every package file against the
   lock, which carries them (pixi does not check local packages: 20.12). The environment is
   not in the release manifest, because it is shared between releases;
-- **the release, on activation,** before `current` moves: the signature and every file listed.
-  On a mismatch the release is not activated, the file is named, and the previous release
-  stays;
-- **the configuration, at every start of `cromd`:** the signature and the SHA-256 of the small
-  files (the `crom.*` files and the units). A configuration edited by hand on the robot does
-  not start, and says so.
+- **the release, once written,** before it is started: the signature, every entry listed, and
+  nothing unlisted (only what a running release writes is not signed: its journal, its logs,
+  its marks and `__pycache__`); what differs is named;
+- **the release, before any of it runs:** every unit starts the verifier outside the release
+  (`<root>/tools/crom-verify`), which checks it whole when `cromd` starts, with the units
+  installed, and for each process that nothing in it moved since; then hands over. A release
+  edited by hand on the robot does not start with rigor, and says so.
 
 `crom deploy status` reports the fingerprint of the active release and whether its signature
 still holds. A system with `closed: true` requires all of it; without rigor a mismatch is
-reported and the release runs (§18.0). The manifest and its check are a pure module
+reported and the release runs (§18.0). The format of the manifest is a pure module
 (`crom::release`); signing is in the CLI (`security::sign`); what runs on the robot is one
-script (`security::verify_script`), and the tests execute that same script.
+program (`security::verifier`), and the tests execute that same program. A release made before
+D-169 keeps its `release.sha256` of the files written by the computer, and is still checked,
+said to cover only its configuration.
 
 **Why.** Verification before running (`crom check`, the seal) is worth as much as the
 certainty that the verified thing is what runs. The four pieces reuse what existed (the lock
@@ -12070,8 +12174,9 @@ files, the authority, the seal's fingerprint) instead of adding a parallel mecha
   this: see 21.10.)
 - Implementing ECDSA in dependency-free Rust instead of requiring `openssl` on the robot:
   hand-written cryptography is what should least be written by hand.
-- Putting the environment in the release manifest: it is shared between releases, and the
-  lock already names the SHA-256 of each of its packages.
+- Putting the files of the environment in the release manifest: it is shared between
+  releases, and the lock already names the SHA-256 of each of its packages; the manifest
+  records the SHA-256 of that lock (D-169).
 
 **Rules.**
 - A change to a shared-memory layout bumps `STORE_FORMAT` and the table in `docs/formats.md`;
@@ -12080,8 +12185,9 @@ files, the authority, the seal's fingerprint) instead of adding a parallel mecha
 - A change to what crosses machines is additive only.
 - Never use `env!("CARGO_MANIFEST_DIR")`, or anything else that embeds a build path or a date,
   in non-test code: it breaks reproducibility.
-- A new file of a release is listed in the manifest; a new configuration file is checked at
-  every start of the daemon.
+- Every file of a release is in its manifest, made of the tree itself: a new file needs
+  nothing; a file a running release writes in its own directory is added to the unsigned list
+  of `crom::release`, or it stops a release with rigor.
 
 **Not covered, and said so.** A binary changed inside an environment already installed: that
 needs the kernel (dm-verity, IMA) and is after 1.0. The official SPDX validator has not been

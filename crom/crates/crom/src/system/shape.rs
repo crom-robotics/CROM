@@ -751,6 +751,8 @@ pub const DEPLOY_STATUS: Shape = Shape::Named(
         ("environment", Shape::Opt(&Shape::Str)),
         ("signature", Shape::Opt(&Shape::Word(&["none", "valid", "invalid"]))),
         ("fingerprint", Shape::Opt(&Shape::Str)),
+        ("covers", Shape::Opt(&Shape::Word(&["all", "configuration"]))),
+        ("journal", Shape::Opt(&Shape::Str)),
         ("active", Shape::Opt(&Shape::Str)),
         ("boot", Shape::Opt(&Shape::Str)),
         (

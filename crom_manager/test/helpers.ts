@@ -100,6 +100,8 @@ export class FakeSource {
   graph: (all: boolean) => Promise<unknown> = async () => GRAPH;
   usage: () => Promise<unknown> = async () => USAGE;
   watchFails: string | null = null;
+  /** Every watch asked for, made or not. */
+  attempts = 0;
   psCalls = 0;
   psBusy = 0;
   psMostBusy = 0;
@@ -119,6 +121,7 @@ export class FakeSource {
     return {
       ps: () => this.psOf() as Promise<PsAnswer>,
       watch: async (): Promise<SourceWatch> => {
+        this.attempts++;
         if (this.watchFails) throw new Error(this.watchFails);
         this.watches++;
         return {

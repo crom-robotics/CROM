@@ -72,10 +72,6 @@ pub fn rsync_destination(target: &Target, path: &str) -> String {
 pub struct Before {
     /// The number of the new release.
     pub release: u32,
-    /// The release that runs now, if any.
-    pub current: Option<u32>,
-    /// Whether that release came up well: only a good one is gone back to.
-    pub current_good: bool,
     /// Whether the environment is already there.
     pub has_environment: bool,
     /// The pixi there (`pixi <version>`), if any.
@@ -163,9 +159,6 @@ if [ $removed = yes ]; then
 echo "free=$(df -Pk "$root" | awk 'NR==2 {{print $4 * 1024}}')"
 last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
 echo "release=$(( ${{last:-0}} + 1 ))"
-current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
-echo "current=$current"
-if [ -n "$current" ] && [ -e "$root/releases/$current/.good" ]; then echo current_good=yes; fi
 if [ -e "$root/envs/{environment}/.complete" ]; then echo env=yes; else echo env=no; fi
 echo "pixi=$("$root/tools/pixi" --version 2>/dev/null | head -n 1)"
 [ -f "$root/channel/.sums" ] && sed 's/^/sum=/' "$root/channel/.sums"
@@ -223,11 +216,8 @@ pub fn parse_before(answer: &str) -> Result<Before, String> {
         ));
     }
     let release = get("release").and_then(|r| r.parse().ok()).ok_or("the machine did not say the next release")?;
-    let current = get("current").and_then(|c| c.parse().ok());
     Ok(Before {
         release,
-        current,
-        current_good: get("current_good") == Some("yes"),
         has_environment: get("env") == Some("yes"),
         pixi: get("pixi").filter(|p| !p.is_empty()).map(str::to_string),
         known: answer.lines().filter_map(|l| l.strip_prefix("sum=")).map(str::to_string).collect(),

@@ -25,6 +25,7 @@ pub mod release;
 pub mod remote;
 pub mod said;
 pub mod start;
+pub mod switch;
 pub mod system;
 pub mod units;
 
@@ -590,10 +591,13 @@ pub fn restart_units(
     out
 }
 
-/// Writes the manifest of the release in `dir` and signs it with the authority of the user
-/// (D-114). What it lists is what the robot checks before it runs it.
-pub fn sign_release(dir: &Path) -> Result<(), String> {
-    let manifest = crom::release::make(dir).map_err(|e| format!("cannot make the manifest of the release: {e}"))?;
+/// Signs `manifest`, the manifest the machine made of a release (D-169), with the authority
+/// of the user, and writes it and its signature in `dir`, to send back to the release.
+/// Nothing of the release is read here: what is signed is what the machine has.
+pub fn sign_manifest(manifest: &str, dir: &Path) -> Result<(), String> {
+    crom::release::Manifest::parse(manifest)
+        .map_err(|e| format!("the machine made no manifest of the release: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join(crom::release::MANIFEST);
     std::fs::write(&path, manifest).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let files = crate::security::Files::of_user()?;

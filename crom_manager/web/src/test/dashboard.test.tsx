@@ -19,7 +19,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Card, Chart, known, latest, mean, Strip, valueAt } from '../charts';
 import { Dashboard, healthOf, KEEP_MS, useHistory } from '../Dashboard';
-import type { Sample, UsageAnswer, UsageCycle, UsageMachine, UsageProcess } from '../live';
+import type { Sample, Seen, UsageAnswer, UsageCycle, UsageMachine, UsageProcess } from '../live';
+import { FRESH_MS, SeenContext } from '../live';
 import { sample, TOP } from './fixtures';
 
 const T0 = Date.UTC(2026, 11, 24, 10);
@@ -197,7 +198,7 @@ describe('the pieces', () => {
 });
 
 describe('the history and the health', () => {
-  it('keeps the looks in order, ten minutes at most, none twice, none without an answer', () => {
+  it('keeps the looks in order, ten minutes at most, none twice, a failed one as a gap', () => {
     const { result, rerender } = renderHook(({ s }: { s: Sample | null }) => useHistory(s), {
       initialProps: { s: null as Sample | null },
     });
@@ -205,9 +206,9 @@ describe('the history and the health', () => {
     rerender({ s: usageAt(T0, answer([])) });
     rerender({ s: usageAt(T0, answer([])) });
     rerender({ s: usageAt(T0 + 1000, null, 'lost') });
-    expect(result.current).toHaveLength(1);
-    rerender({ s: usageAt(T0 + KEEP_MS + 1, answer([])) });
-    expect(result.current.map((s) => s.taken_ms)).toEqual([T0 + KEEP_MS + 1]);
+    expect(result.current.map((s) => [s.taken_ms, s.error])).toEqual([[T0, null], [T0 + 1000, 'lost']]);
+    rerender({ s: usageAt(T0 + KEEP_MS + 1001, answer([])) });
+    expect(result.current.map((s) => s.taken_ms)).toEqual([T0 + KEEP_MS + 1001]);
   });
 
   it('another domain starts again, even before its first look', () => {
@@ -229,7 +230,15 @@ describe('the history and the health', () => {
     expect(healthOf([[cycleOf({ deadline_misses: 1 })]])).toBe('bad');
     expect(healthOf([[cycleOf({ skipped: 1 })]])).toBe('bad');
     expect(healthOf([[cycleOf({ state: 'dead' })]])).toBe('bad');
-    expect(healthOf([[cycleOf({ held: null, deadline_misses: null, skipped: null })]])).toBe('ok');
+    // No evidence is not health: no look, a look without cycles, counters not known (N06).
+    expect(healthOf([])).toBe('unknown');
+    expect(healthOf([[]])).toBe('unknown');
+    expect(healthOf([[cycleOf({ held: null, deadline_misses: null, skipped: null })]])).toBe('unknown');
+    expect(healthOf([[cycleOf({ deadline_misses: null })]])).toBe('unknown');
+    // The newest look decides well or not known; trouble anywhere in the window is trouble.
+    expect(healthOf([[cycleOf({ deadline_misses: null })], [cycleOf()]])).toBe('ok');
+    expect(healthOf([[cycleOf()], []])).toBe('unknown');
+    expect(healthOf([[cycleOf({ skipped: 2 })], [cycleOf({ skipped: null })]])).toBe('bad');
   });
 });
 
@@ -304,6 +313,45 @@ describe('Dashboard', () => {
     expect(screen.getAllByText('Last 10 min').length).toBeGreaterThan(0);
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'lab' } });
     expect(container.querySelectorAll('article.dash-component')).toHaveLength(1);
+  });
+
+  it('no fresh evidence is not health: stale, old or failed looks make every component not known (N06)', () => {
+    const lab = machineOf('lab');
+    const seen = (over: Partial<Seen>): Seen => ({ now: T0 + 1000, old: [], waiting: null, ...over });
+    const view = (s: Seen, usage: Sample) => (
+      <SeenContext.Provider value={s}>
+        <Fed usage={usage} top={null} paused={false} />
+      </SeenContext.Provider>
+    );
+    const health = (c: HTMLElement) => [...c.querySelectorAll('article.dash-component')].map((a) => a.className.split(' ')[1]);
+    const { container, rerender } = render(view(seen({}), usageAt(T0, answer([lab]))));
+    expect(health(container)).toEqual(['ok']);
+    expect(screen.queryByText(/^Not current/)).toBeNull();
+    // The measure stopped coming: the window goes on to now, the health is not known.
+    rerender(view(seen({ now: T0 + FRESH_MS + 2000 }), usageAt(T0, answer([lab]))));
+    expect(health(container)).toEqual(['unknown']);
+    expect(screen.getByRole('status').textContent).toMatch(/^Not current: the last measure is from .* \(7 s ago\); the health of each component is not known\.$/);
+    expect(screen.getByText(/health not known/)).toBeTruthy();
+    // From before the connection was lost.
+    rerender(view(seen({ old: ['usage'] }), usageAt(T0, answer([lab]))));
+    expect(health(container)).toEqual(['unknown']);
+    expect(screen.getByRole('status').textContent).toMatch(/before the connection was lost/);
+    // The last look failed: a gap, and not known.
+    rerender(view(seen({ now: T0 + 1500 }), usageAt(T0 + 1000, null, 'no daemon')));
+    expect(health(container)).toEqual(['unknown']);
+    expect(screen.getByRole('status').textContent).toMatch(/and the last look failed/);
+    // A look of now again: well.
+    rerender(view(seen({ now: T0 + 2500 }), usageAt(T0 + 2000, answer([lab]))));
+    expect(health(container)).toEqual(['ok']);
+  });
+
+  it('a sum of rates not known is not known, never a zero', () => {
+    const noDaemonCpu = machineOf('lab', { processes: [processOf(), processOf({ pid: 99, nodes: [], daemon: true, cpu: null })] });
+    const someRates = { ...sample('top', { ...TOP, topics: TOP.topics.map((t, i) => ({ ...t, hz: i === 0 ? null : 10 })) }), taken_ms: T0 };
+    render(<Fed usage={usageAt(T0, answer([noDaemonCpu]))} top={someRates} paused={false} />);
+    const card = (title: string) => screen.getByText(title).closest('.chart-card')?.textContent ?? '';
+    expect(card('Messages')).toMatch(/not known/);
+    expect(card('cromd')).toMatch(/not known/);
   });
 
   it('a component opened: large charts, and its cycles from their traces, read while it is open', async () => {

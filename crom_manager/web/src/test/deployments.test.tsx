@@ -19,6 +19,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { amount, Deployments, Job, Progress, QUIET_WARN_S, span } from '../Deployments';
 import type { DeployJob, DeployTargetState } from '../../../server/src/protocol';
+import { SeenContext } from '../live';
 
 type Answer = { status: number; body: unknown };
 let routes: Map<string, (body: Record<string, unknown> | null) => Answer>;
@@ -39,7 +40,7 @@ const SYSTEM = {
 };
 const status = (machine: string, over: Record<string, unknown> = {}) => ({
   version: 1, system: 'nav', machine, ssh: `crom@${machine}`, root: '/home/crom/crom', release: 3, from: 'ana@pc', workspace: 'abc', made: '2026-12-23 10:00:00',
-  environment: 'robot', signature: 'valid', fingerprint: '0123', active: 'active', boot: 'enabled', units: [],
+  environment: 'robot', signature: 'valid', fingerprint: '0123', covers: 'all', journal: null, active: 'active', boot: 'enabled', units: [],
   releases: [{ number: 2, good: true, bad: false, current: false }, { number: 3, good: true, bad: false, current: true }], space: '1G', ...over,
 });
 const doctor = (machine: string, ready: boolean) => ({
@@ -48,8 +49,8 @@ const doctor = (machine: string, ready: boolean) => ({
 const JOB: DeployJob = {
   version: 1, id: 1, kind: 'deploy', system: '/ws/crom.system.yaml', started_ms: 1, running: true,
   targets: [
-    { name: 'kobuki', state: 'running', step: 'sending the sources', n: 2, total: 8, step_started_ms: 31_002, progress: null, release: null, why: null, lines: ['[1/8] checking the machine', '  ready (0.3 s)'] },
-    { name: 'arm', state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, why: null, lines: [] },
+    { name: 'kobuki', state: 'running', step: 'sending the sources', n: 2, total: 8, step_started_ms: 31_002, progress: null, release: null, found: null, why: null, lines: ['[1/8] checking the machine', '  ready (0.3 s)'] },
+    { name: 'arm', state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, found: null, why: null, lines: [] },
   ],
 };
 
@@ -168,6 +169,13 @@ describe('deployments', () => {
     routes.set('/api/v1/deploy/status?target=arm', () => ok(status('arm', { release: 7, signature: 'invalid' })));
     fireEvent.click(screen.getAllByRole('button', { name: 'Read again' })[1]!);
     await screen.findByText(/signature NOT VALID/);
+    // A release signed before D-169 covers only its configuration; the last switch is said.
+    routes.set('/api/v1/deploy/status?target=arm', () =>
+      ok(status('arm', { release: 7, covers: 'configuration', journal: 'reverted from=6 to=7 at=5 restore=restored' })),
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'Read again' })[1]!);
+    await screen.findByText(/signature of its configuration only/);
+    await screen.findByText(/last switch: reverted from=6 to=7 at=5 restore=restored/);
   });
 
   it('a deploy, machine by machine, as it goes and as it ended', () => {
@@ -186,7 +194,7 @@ describe('deployments', () => {
           running: false,
           targets: [
             { ...JOB.targets[0]!, state: 'failed', step: null, why: 'no room on kobuki' },
-            { ...JOB.targets[1]!, state: 'skipped', why: 'not tried: a machine before it failed' },
+            { ...JOB.targets[1]!, state: 'skipped', why: 'not tried: kobuki, before it, ended failed' },
           ],
         }}
         nowMs={61_002}
@@ -196,9 +204,46 @@ describe('deployments', () => {
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.getByText('ended')).toBeTruthy();
     expect(screen.getByText('no room on kobuki').className).toBe('bad');
-    expect(screen.getByText('not tried: a machine before it failed').className).toBe('small');
+    expect(screen.getByText('not tried: kobuki, before it, ended failed').className).toBe('small');
     rerender(<Job job={{ ...JOB, running: false, targets: [{ ...JOB.targets[0]!, state: 'done', step: null, release: 4, lines: [] }] }} nowMs={61_002} />);
     expect(screen.getByText(/release 4 runs/)).toBeTruthy();
+  });
+
+  it('what did not end done: contradicted or stopped, with what was read back from the machine', () => {
+    const t = JOB.targets[0]!;
+    const ended = (over: Partial<DeployTargetState>) => ({ ...JOB, running: false, targets: [{ ...t, step: null, lines: [], ...over }] });
+    const found = { release: 3, active: 'active', error: null, read_ms: 61_000 };
+    const { rerender } = render(
+      <Job job={ended({ state: 'contradicted', why: 'crom deploy said done (release 4) but ended with exit code 1', found })} nowMs={61_002} />,
+    );
+    expect(screen.getByText('contradicted').className).toBe('state bad');
+    expect(screen.getByText(/said done \(release 4\) but ended with exit code 1/).className).toBe('bad');
+    expect(screen.getByText(/^Read back from kobuki: release 3/)).toBeTruthy();
+    expect(screen.queryByText(/release 4 runs/)).toBeNull();
+    rerender(<Job job={ended({ state: 'timed_out', why: 'crom deploy: no end within 3600 s: stopped', found: { ...found, release: null, active: null } })} nowMs={61_002} />);
+    expect(screen.getByText('timed out').className).toBe('state bad');
+    expect(screen.getByText(/^Read back from kobuki: no release/)).toBeTruthy();
+    rerender(
+      <Job job={ended({ state: 'timed_out', why: 'stopped', found: { release: null, active: null, error: 'ssh: connect to host kobuki: timed out', read_ms: 1 } })} nowMs={61_002} />,
+    );
+    expect(screen.getByText('What runs on kobuki now: not known (ssh: connect to host kobuki: timed out)').className).toBe('bad');
+    // While it is read: still running, and said.
+    rerender(<Job job={{ ...JOB, targets: [{ ...t, step: 'reading what runs there', found: null }] }} nowMs={61_002} />);
+    expect(screen.getByText('reading what runs there')).toBeTruthy();
+  });
+
+  it('a deploy or a rollback waits while the identity of Crom Manager is not confirmed', async () => {
+    const waiting = 'Not connected to Crom Manager: changes wait until it answers again.';
+    render(
+      <SeenContext.Provider value={{ now: null, old: [], waiting }}>
+        <Deployments jobEveryMs={0} />
+      </SeenContext.Provider>,
+    );
+    await screen.findByText(/release 3/);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rollback…' })[0]!);
+    const dialog = screen.getByRole('alertdialog', { name: 'Confirm the rollback' });
+    expect((within(dialog).getByRole('button', { name: 'Roll back' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).getByRole('status').textContent).toBe(waiting);
   });
 
   it('the time and amounts of a step, as a person reads them', () => {

@@ -34,9 +34,11 @@ TL-2:
 TL-3:
   name: "crom deploy"
   class: T3
-  trust: "What it puts on the robot is verified there: a release is signed, and the daemon checks its fingerprint each time it starts, refusing it with rigor (D-114)."
+  trust: "What it puts on the robot is verified there: the whole release tree as the robot has it is signed, and a verifier outside the release checks it before any of it runs, refusing it with rigor (D-114, D-169); a switch of releases is a transaction that ends in the new release verified, the old one verified, or an explicit need of intervention (D-169)."
   code:
-    - "crom/crates/crom-cli/src/deploy/mod.rs#sign_release"
+    - "crom/crates/crom-cli/src/deploy/mod.rs#sign_manifest"
+    - "crom/crates/crom-cli/src/security.rs#verifier"
+    - "crom/crates/crom-cli/src/deploy/switch.rs#program"
     - "crom/crates/crom-cli/src/deploy/mod.rs#run"
 
 CK-1:

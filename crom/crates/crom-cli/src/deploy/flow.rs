@@ -22,6 +22,7 @@ use super::release::{self, Before};
 use super::remote::{self, Heard, Target};
 use super::said::{Progress, Status};
 use super::start::{self, Came};
+use super::switch::{self, Back, Ended, Outcome, Stop, STEADY_SECONDS};
 use super::system::{Machine, System};
 use std::collections::HashMap;
 use std::path::Path;
@@ -83,27 +84,6 @@ fn on_machine_followed(
         return Err(format!("{what} failed on the machine:\n  {}", tail.join("\n  ")));
     }
     Ok(out.stdout)
-}
-
-// Waits for the release that was started, telling how many of its processes run.
-fn wait_up(target: &Target, system: &System, machine: &Machine, tell: Tell<'_>) -> Result<Came, String> {
-    // cromd too.
-    let units = machine.processes.len() as u64 + 1;
-    let (mut done, mut what) = (0, String::new());
-    let waited = on_machine_followed(
-        target,
-        &start::wait_script(system, machine),
-        Duration::from_secs(u64::from(system.start_timeout) + 60),
-        "waiting for the system",
-        &mut |heard| {
-            let last = heard.lines.lines().rev().find_map(|l| start::parse_up(l, system.leader.as_deref(), units));
-            if let Some(last) = last {
-                (done, what) = last;
-            }
-            tell(Far { done, total: Some(units), unit: Unit::Processes, what: &what, heard: heard.any });
-        },
-    )?;
-    Ok(start::parse_wait(&waited))
 }
 
 // A long step, apart from the ssh session (see `remote::long_script`); its output, or why not.
@@ -169,6 +149,10 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
     steps.end(if warns.is_empty() { "ready" } else { "ready, with warnings" });
     for w in warns {
         steps.line(&format!("        warn {}", w.text));
+    }
+    // A switch a cut left open there is finished before anything else (D-169).
+    if let Some(note) = settle(&target, system, machine)?.filter(|n| n != NOTHING) {
+        steps.line(&note);
     }
 
     let here = system.build_on == "here";
@@ -368,13 +352,14 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
             crate::security::stage_access(system, &local.join("security"))?;
         }
     }
-    // What it is made of, and the signed manifest of what it is (D-114).
+    // What it is made of (D-114).
     let sbom = crate::sbom::of(Some((system, &machine.name, &workspace.join(super::system::FILE))))?;
     std::fs::write(local.join("sbom.spdx.json"), sbom.line()).map_err(|e| format!("cannot write the SBOM: {e}"))?;
-    super::sign_release(&local)?;
     let from = format!("{}/", local.display());
     release::rsync(&target, &[from], &format!("{root}/releases/{n}/"), &[], Duration::from_secs(300))?;
-    // The authority the machine trusts: given the first time, kept out of the releases.
+    // The authority the machine trusts: made here the first time, given to the machine the
+    // first time, kept out of the releases.
+    crate::security::ready(&crate::security::Files::of_user()?)?;
     let trusted = trust(&target, machine)?;
     if let Some(problem) = trusted {
         if system.closed {
@@ -382,15 +367,41 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
         }
         notes_before.push(problem);
     }
-    let check = format!(
-        "{}\n",
-        crate::security::verify_script(
-            &format!("{}/trust/ca.pem", shell_root(machine)),
-            &format!("{}/releases/{n}", shell_root(machine))
-        )
-        .trim_end()
-    );
-    let checked = remote::script(&target, &check, Duration::from_secs(120))
+    // The configurations are made there, from the rmw_zenoh it has.
+    let mut notes = Vec::new();
+    if system.security {
+        let said =
+            on_machine(&target, &release::security_script(machine, n), Duration::from_secs(60), "setting up security")?;
+        notes.extend(said.lines().filter_map(|l| l.trim().strip_prefix("! ")).map(str::to_string));
+    }
+    // What is signed is what runs (D-169): the machine lists the release as it is, what was
+    // written here must be in it as it was written, and the list is signed here.
+    let list = format!("\"$root/{}\" list \"$root/releases/{n}\"\n", crate::security::VERIFIER);
+    let listed =
+        on_machine(&target, &switch::with_tools(machine, &list), Duration::from_secs(1800), "listing the release")?;
+    let manifest = crom::release::Manifest::parse(&listed)
+        .map_err(|e| format!("the manifest of release {n} made on {} is not one: {e}", machine.name))?;
+    let differs = manifest.differs(&written(&local)?);
+    if !differs.is_empty() {
+        return Err(format!(
+            "release {n} did not arrive on {} as it was written: {}",
+            machine.name,
+            differs.join("; ")
+        ));
+    }
+    let signed = local.with_extension("signed");
+    let _ = std::fs::remove_dir_all(&signed);
+    super::sign_manifest(&listed, &signed)?;
+    release::rsync(
+        &target,
+        &[format!("{}/", signed.display())],
+        &format!("{root}/releases/{n}/"),
+        &[],
+        Duration::from_secs(120),
+    )?;
+    let check =
+        format!("\"$root/{}\" check \"$root/trust/ca.pem\" \"$root/releases/{n}\"\n", crate::security::VERIFIER);
+    let checked = remote::script(&target, &format!("root={}\n{check}", shell_root(machine)), Duration::from_secs(1800))
         .map_err(|e| format!("cannot check the release on {}: {e}", machine.name))?;
     if !checked.ok() {
         let why = format!(
@@ -403,28 +414,18 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
         }
         notes_before.push(why);
     }
-    // The configurations are made there, from the rmw_zenoh it has.
-    let mut notes = Vec::new();
-    if system.security {
-        let said =
-            on_machine(&target, &release::security_script(machine, n), Duration::from_secs(60), "setting up security")?;
-        notes.extend(said.lines().filter_map(|l| l.trim().strip_prefix("! ")).map(str::to_string));
-    }
-    steps.end(&format!("release {n} is ready, signed"));
+    steps.end(&format!("release {n} is ready, signed ({} entries)", manifest.entries.len()));
     for note in notes_before.into_iter().chain(notes) {
         steps.line(&format!("        warn {note}"));
     }
 
     steps.begin(&format!("starting release {n}"));
-    on_machine(&target, &start::switch_script(system, machine, n), Duration::from_secs(120), "starting")?;
-    let came = wait_up(&target, system, machine, &mut |far| steps.far(far))?;
-    if came == Came::Up {
-        let how = match &system.leader {
-            Some(l) => format!("up: {l} is Active and every process ran for {} s", start::STEADY_SECONDS),
-            None => format!("up: every process ran for {} s", start::STEADY_SECONDS),
-        };
-        steps.end(&how);
-        on_machine(&target, &start::good_script(machine, n, KEEP), Duration::from_secs(300), "keeping the release")?;
+    let ended = switch_on(&target, system, machine, &switch::to(n, KEEP), Some(n), &mut |far| steps.far(far))?;
+    if ended.outcome == Outcome::Committed {
+        steps.end(&format!("up: {}", up_text(system)));
+        for w in &ended.warn {
+            steps.line(&format!("        warn {w}"));
+        }
         // Where its router is, written down: this computer sees it from now on (D-95).
         let router = crom_core::routers::KnownRouter {
             domain: system.domain,
@@ -440,90 +441,293 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut Pr
         return Ok(n);
     }
     steps.end("FAILED");
-    let (why, unit) = match &came {
-        Came::Failed(unit) => (format!("{unit} failed or was started again"), unit.clone()),
-        Came::Stopped(unit) => (format!("{unit} was not running after {} s", system.start_timeout), unit.clone()),
-        Came::Late(state) => (
-            format!(
-                "{} was not Active after {} s (it is {state})",
-                system.leader.as_deref().unwrap_or("the leader"),
-                system.start_timeout
-            ),
-            super::units::service_name(system, "cromd"),
-        ),
-        Came::Incomplete(seal) => (
-            format!("not everything sealed for {} ran after {} s ({seal})", machine.name, system.start_timeout),
-            super::units::service_name(system, "cromd"),
-        ),
-        // Up returned above; said as it is, if it ever came here.
-        Came::Up => ("it came up after all".to_string(), super::units::service_name(system, "cromd")),
-    };
-    let logs = remote::script(&target, &start::bad_script(system, machine, n, &unit), Duration::from_secs(60))
-        .map(|o| o.stdout)
-        .unwrap_or_default();
-    let back = match before.current.filter(|_| before.current_good) {
-        Some(previous) => {
-            let switched = on_machine(
-                &target,
-                &start::switch_script(system, machine, previous),
-                Duration::from_secs(120),
-                "going back",
-            );
-            match switched {
-                Ok(_) => format!("went back to release {previous}, which runs again"),
-                Err(e) => format!("could not go back to release {previous}: {e}"),
-            }
-        }
-        None => {
-            let _ = remote::script(&target, &start::stop_script(system), Duration::from_secs(60));
-            "there is no good release to go back to: the system is stopped".to_string()
-        }
-    };
-    let mut text = format!("release {n} did not come up: {why}; {back}");
-    if !logs.trim().is_empty() {
-        text.push_str(&format!("\nthe last lines of {unit}:\n  {}", logs.trim_end().replace('\n', "\n  ")));
-    }
-    text.push_str(&format!("\n(everything it said is in {}/releases/{n}/start.log there)", machine.root));
-    Err(text)
+    Err(failure(system, machine, &ended))
 }
 
-/// `deploy status`: what runs on the machine, read once (said as text or JSON).
+// The SHA-256 of every file under `dir` (the files of a release written here), by its path.
+fn written(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        let entries = std::fs::read_dir(&at).map_err(|e| format!("cannot read {}: {e}", at.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().to_string();
+                let sha =
+                    crom::release::hash_file(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                out.push((rel, sha));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+// What a good release is, as the switch judged it.
+fn up_text(system: &System) -> String {
+    match &system.leader {
+        Some(l) => format!("{l} is Active and every process ran for {STEADY_SECONDS} s"),
+        None => format!("every process ran for {STEADY_SECONDS} s"),
+    }
+}
+
+// Why a release did not come up, and the unit to look at.
+fn came_why(system: &System, came: &Came) -> String {
+    match came {
+        Came::Up => "it came up".to_string(),
+        Came::Failed(unit) => format!("{unit} failed or was started again"),
+        Came::Stopped(unit) => format!("{unit} was not running after {} s", system.start_timeout),
+        Came::Late(state) => format!(
+            "{} was not Active after {} s (it is {state})",
+            system.leader.as_deref().unwrap_or("the leader"),
+            system.start_timeout
+        ),
+        Came::Incomplete(seal) => format!("not everything sealed ran after {} s ({seal})", system.start_timeout),
+        Came::Unknown => "its units could not be read: systemd did not answer".to_string(),
+    }
+}
+
+// What a switch that did not commit says: why, where it went back to and how that went, and
+// the last lines of what failed.
+fn failure(system: &System, machine: &Machine, ended: &Ended) -> String {
+    let to = ended.to.map_or("the new release".to_string(), |n| format!("release {n}"));
+    let intervention = "the machine needs someone to look at it (crom deploy status, crom deploy logs)";
+    let mut text = match (&ended.trial, &ended.why) {
+        (Some(came), _) if *came != Came::Up => format!("{to} did not come up: {}", came_why(system, came)),
+        (_, Some(why)) => why.clone(),
+        _ => format!("{to} did not come up"),
+    };
+    let from = ended.from.map_or("the release before".to_string(), |n| format!("release {n}"));
+    let back = || match (&ended.back, &ended.back_why) {
+        (_, Some(why)) => why.clone(),
+        (Some(came), _) => came_why(system, came),
+        _ => "it said nothing".to_string(),
+    };
+    text.push_str(&match ended.outcome {
+        Outcome::Committed | Outcome::Nothing => String::new(),
+        Outcome::Reverted(Back::Restored) => format!("; went back to {from}, which runs again: {}", up_text(system)),
+        Outcome::Reverted(Back::Failed) => format!("; going back to {from} failed too ({}): {intervention}", back()),
+        Outcome::Reverted(Back::Unknown) => {
+            format!("; whether {from} runs again is not known ({}): {intervention}", back())
+        }
+        Outcome::Stopped(Stop::Stopped) => {
+            "; there is no good release to go back to: the system is stopped (its units read back stopped)".to_string()
+        }
+        Outcome::Stopped(Stop::Failed) => {
+            format!("; there is no good release to go back to, and stopping the system failed: {intervention}")
+        }
+        Outcome::Stopped(Stop::Unknown) => {
+            format!("; there is no good release to go back to, and whether the system stopped is not known: {intervention}")
+        }
+        Outcome::Unknown => {
+            format!("; how the switch to {to} ended is not known: crom deploy status reads it, and finishes it if it was cut")
+        }
+    });
+    if let Some(unit) = &ended.unit {
+        if !ended.log.is_empty() {
+            text.push_str(&format!("\nthe last lines of {unit}:\n  {}", ended.log.join("\n  ")));
+        }
+        if let Some(n) = ended.to {
+            text.push_str(&format!("\n(everything it said is in {}/releases/{n}/start.log there)", machine.root));
+        }
+    }
+    text
+}
+
+// A switch on the machine (`crom-switch <words>`), followed as it goes. When the connection
+// does not say how it ended, it is read from the machine, and a switch left open is finished.
+fn switch_on(
+    target: &Target,
+    system: &System,
+    machine: &Machine,
+    words: &str,
+    to: Option<u32>,
+    tell: Tell<'_>,
+) -> Result<Ended, String> {
+    // cromd too.
+    let units = machine.processes.len() as u64 + 1;
+    let limit = Duration::from_secs(2 * u64::from(system.start_timeout + STEADY_SECONDS) + 600);
+    let script = switch::with_tools(machine, &switch::command(system, machine, words));
+    let ran = {
+        let (mut done, mut what) = (0, String::new());
+        remote::long_script_live(target, &shell_root(machine), ("switch", &script), limit, &mut |heard| {
+            let last = heard.lines.lines().rev().find_map(|l| start::parse_up(l, system.leader.as_deref(), units));
+            if let Some(last) = last {
+                (done, what) = last;
+            }
+            tell(Far { done, total: Some(units), unit: Unit::Processes, what: &what, heard: heard.any });
+        })
+    };
+    let said = ran.as_ref().map(|o| o.stdout.clone()).unwrap_or_default();
+    if said.lines().any(|l| l == "busy=yes") {
+        return Err(format!("another switch is going on on {}: try again when it ends", machine.name));
+    }
+    if said.lines().any(|l| l == "open=yes") {
+        return Err(format!("a switch cut on {} is not finished yet: crom deploy status finishes it", machine.name));
+    }
+    if said.lines().any(|l| l == "deployed=no") {
+        return Err(format!("nothing is deployed on {}", machine.name));
+    }
+    if said.lines().any(|l| l == "previous=none") {
+        let current = said.lines().find_map(|l| l.strip_prefix("current=")).unwrap_or("?");
+        return Err(format!(
+            "release {current} is the oldest good one on {}: there is nothing to go back to",
+            machine.name
+        ));
+    }
+    let ended = Ended::read(&said);
+    if ended.outcome != Outcome::Unknown {
+        return Ok(ended);
+    }
+    let why = ran.err().unwrap_or_else(|| "the switch said nothing of how it ended".to_string());
+    let to = ended.to.or(to);
+    let state = to.map_or("state".to_string(), |n| format!("state {n}"));
+    match on_machine(target, &switch::command(system, machine, &state), Duration::from_secs(60), "reading the switch") {
+        Ok(read) if read.lines().any(|l| l == "open=yes") && words != "reconcile" => {
+            switch_on(target, system, machine, "reconcile", to, tell)
+        }
+        Ok(read) => Ok(read
+            .lines()
+            .find_map(|l| l.strip_prefix("journal="))
+            .and_then(Ended::of_journal)
+            .unwrap_or_else(|| Ended::unknown(why, to))),
+        Err(e) => Ok(Ended::unknown(format!("{why}; {e}"), to)),
+    }
+}
+
+// What `settle` says when nothing was ever deployed there.
+const NOTHING: &str = "nothing deployed";
+
+// A switch a cut left open on the machine (a lost connection, a reboot), finished before
+// anything else is done there; what it came to, to say, or NOTHING.
+fn settle(target: &Target, system: &System, machine: &Machine) -> Result<Option<String>, String> {
+    let state = switch::with_tools(machine, &switch::command(system, machine, "state"));
+    let read = on_machine(target, &state, Duration::from_secs(60), "reading the switch")?;
+    if read.lines().any(|l| l == "deployed=no") {
+        return Ok(Some(NOTHING.to_string()));
+    }
+    if !read.lines().any(|l| l == "open=yes") {
+        return Ok(None);
+    }
+    let ended = switch_on(target, system, machine, "reconcile", None, &mut |_| {})?;
+    let to = ended.to.map_or("a release".to_string(), |n| format!("release {n}"));
+    let at = ended.reconciled.as_deref().unwrap_or("a step");
+    Ok(Some(match ended.outcome {
+        Outcome::Committed => format!("the switch to {to} was cut after it was verified: it is committed"),
+        Outcome::Nothing => format!("the switch to {to} was cut ({at}): nothing to finish"),
+        _ => format!("the switch to {to} was cut ({at}), and finished: {}", failure(system, machine, &ended)),
+    }))
+}
+
+/// `deploy status`: what runs on the machine, read once (said as text or JSON). A switch a
+/// cut left open there is finished first.
 pub fn status(system: &System, machine: &Machine) -> Result<Status, String> {
     let target = Target::parse(&machine.ssh)?;
-    let out = on_machine(&target, &start::status_script(system, machine), Duration::from_secs(60), "status")?;
-    Status::read(&out)
+    let script = switch::with_tools(machine, &start::status_script(system, machine));
+    let read = || on_machine(&target, &script, Duration::from_secs(60), "status").and_then(|o| Status::read(&o));
+    let status = read()?;
+    if !status.open {
+        return Ok(status);
+    }
+    match switch_on(&target, system, machine, "reconcile", None, &mut |_| {}) {
+        Ok(_) => read(),
+        // One still going on: said as it is.
+        Err(_) => Ok(status),
+    }
 }
 
 /// `deploy stop|start|enable|disable`: the system now (stop, start) or at boot (enable,
-/// disable). `start` waits for it to come up, as a deploy does.
+/// disable). A stop is read back from the units; `start` waits for the system to come up,
+/// as a deploy does.
 pub fn control(system: &System, machine: &Machine, verb: &str) -> Result<String, String> {
     let target = Target::parse(&machine.ssh)?;
-    let said = on_machine(&target, &start::control_script(system, machine, verb), Duration::from_secs(120), verb)?;
-    let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("");
-    if get("deployed") == "no" {
-        return Err(format!("nothing is deployed on {}", machine.name));
-    }
-    if get("failed") == "yes" {
-        return Err(format!("{verb} failed on {}:\n  {}", machine.name, said.trim_end().replace('\n', "\n  ")));
-    }
-    if verb == "start" {
-        match wait_up(&target, system, machine, &mut |_| {})? {
-            Came::Up => {}
-            Came::Failed(unit) | Came::Stopped(unit) => {
-                return Err(format!("{} started, but {unit} does not run: crom deploy logs", system.name))
+    let get = |said: &str, k: &str| {
+        said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("").to_string()
+    };
+    let refused = |said: &str| -> Option<String> {
+        if get(said, "deployed") == "no" {
+            Some(format!("nothing is deployed on {}", machine.name))
+        } else if get(said, "busy") == "yes" {
+            Some(format!("a switch is going on on {}: try again when it ends", machine.name))
+        } else {
+            None
+        }
+    };
+    match verb {
+        "stop" => {
+            match settle(&target, system, machine).map_err(|e| stop_unknown(system, machine, &e))? {
+                Some(n) if n == NOTHING => return Err(format!("nothing is deployed on {}", machine.name)),
+                Some(note) => eprintln!("{note}"),
+                None => {}
             }
-            Came::Late(state) => {
-                return Err(format!("{} started, but its leader is {state}: crom deploy logs", system.name))
+            let script = switch::with_tools(machine, &switch::command(system, machine, "stop"));
+            let said = on_machine(&target, &script, Duration::from_secs(120), "stop")
+                .map_err(|e| stop_unknown(system, machine, &e))?;
+            if let Some(why) = refused(&said) {
+                return Err(why);
             }
-            Came::Incomplete(seal) => return Err(format!("{} started, but {seal}: crom deploy logs", system.name)),
+            match get(&said, "stop").as_str() {
+                "stopped" => {
+                    Ok(format!("{} on {}: stopped, every unit read back inactive\n", system.name, machine.name))
+                }
+                "failed" => {
+                    Err(format!("stopping {} on {} failed: some of its units still run", system.name, machine.name))
+                }
+                _ => Err(stop_unknown(system, machine, "its units could not be read")),
+            }
+        }
+        "start" => {
+            match settle(&target, system, machine)? {
+                Some(n) if n == NOTHING => return Err(format!("nothing is deployed on {}", machine.name)),
+                Some(note) => eprintln!("{note}"),
+                None => {}
+            }
+            let script = switch::with_tools(machine, &switch::command(system, machine, "start"));
+            let limit = Duration::from_secs(u64::from(system.start_timeout + STEADY_SECONDS) + 60);
+            let said = on_machine(&target, &script, limit, "start")?;
+            if let Some(why) = refused(&said) {
+                return Err(why);
+            }
+            let came: String = said.lines().filter_map(|l| l.strip_prefix("came.")).map(|l| format!("{l}\n")).collect();
+            match start::parse_wait(&came) {
+                Came::Up => Ok(format!("{} on {}: active, {}\n", system.name, machine.name, up_text(system))),
+                Came::Failed(unit) | Came::Stopped(unit) => {
+                    Err(format!("{} started, but {unit} does not run: crom deploy logs", system.name))
+                }
+                Came::Late(state) => {
+                    Err(format!("{} started, but its leader is {state}: crom deploy logs", system.name))
+                }
+                Came::Incomplete(seal) => Err(format!("{} started, but {seal}: crom deploy logs", system.name)),
+                Came::Unknown => {
+                    Err(format!("whether {} started is not known: its units could not be read", system.name))
+                }
+            }
+        }
+        _ => {
+            let said =
+                on_machine(&target, &start::control_script(system, machine, verb), Duration::from_secs(120), verb)?;
+            if let Some(why) = refused(&said) {
+                return Err(why);
+            }
+            if get(&said, "failed") == "yes" {
+                return Err(format!("{verb} failed on {}:\n  {}", machine.name, said.trim_end().replace('\n', "\n  ")));
+            }
+            let at_boot = match get(&said, "boot").as_str() {
+                "enabled" => "starts at boot".to_string(),
+                "disabled" => "does not start at boot".to_string(),
+                other => other.to_string(),
+            };
+            Ok(format!("{} on {}: {}, {at_boot}\n", system.name, machine.name, get(&said, "active")))
         }
     }
-    let at_boot = match get("boot") {
-        "enabled" => "starts at boot",
-        "disabled" => "does not start at boot",
-        other => other,
-    };
-    Ok(format!("{} on {}: {}, {at_boot}\n", system.name, machine.name, get("active")))
+}
+
+// A stop whose result could not be read: never said as done (D-169).
+fn stop_unknown(system: &System, machine: &Machine, why: &str) -> String {
+    format!("whether {} stopped on {} is not known ({why}): crom deploy status reads it", system.name, machine.name)
 }
 
 /// `deploy remove`: the system stops, its units go and so does everything deploy put in
@@ -545,28 +749,31 @@ pub fn remove(system: &System, machine: &Machine) -> Result<String, String> {
     }
 }
 
-/// `deploy rollback`: the last good release before the current one runs again.
+/// `deploy rollback`: the last good release before the current one runs again, switched to as
+/// a deploy switches (D-169): checked as a deploy checks a release, and back to the current
+/// one if it does not come up.
 pub fn rollback(system: &System, machine: &Machine, out: &mut Progress<'_>) -> Result<u32, String> {
     let target = Target::parse(&machine.ssh)?;
-    let said = on_machine(&target, &start::previous_script(machine), Duration::from_secs(60), "looking for releases")?;
-    let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("");
-    let current = get("current");
-    if current.is_empty() {
+    let note = settle(&target, system, machine)?;
+    if note.as_deref() == Some(NOTHING) {
         return Err(format!("nothing is deployed on {}", machine.name));
     }
-    let previous: u32 = get("previous").parse().map_err(|_| {
-        format!("release {current} is the oldest good one on {}: there is nothing to go back to", machine.name)
-    })?;
-    let going = format!("going back from release {current} to release {previous} on {}", machine.name);
+    let going = format!("going back to the good release before the current one on {}", machine.name);
     out.start(&going, &system.name, &machine.name, None);
-    on_machine(&target, &start::switch_script(system, machine, previous), Duration::from_secs(120), "going back")?;
-    match wait_up(&target, system, machine, &mut |_| {})? {
-        Came::Up => Ok(previous),
-        Came::Failed(unit) | Came::Stopped(unit) => {
-            Err(format!("release {previous} runs, but {unit} does not: crom deploy logs"))
+    if let Some(note) = note {
+        out.line(&note);
+    }
+    let ended = switch_on(&target, system, machine, &format!("rollback {KEEP}"), None, &mut |_| {})?;
+    match ended.outcome {
+        Outcome::Committed => {
+            let (from, to) = (ended.from, ended.to.ok_or("the switch did not say the release it went to")?);
+            if let Some(from) = from {
+                out.line(&format!("went back from release {from} to release {to}: {}", up_text(system)));
+            }
+            Ok(to)
         }
-        Came::Late(state) => Err(format!("release {previous} runs, but its leader is {state}: crom deploy logs")),
-        Came::Incomplete(seal) => Err(format!("release {previous} runs, but {seal}: crom deploy logs")),
+        Outcome::Nothing => Err(ended.why.unwrap_or_else(|| "nothing was switched".to_string())),
+        _ => Err(failure(system, machine, &ended)),
     }
 }
 

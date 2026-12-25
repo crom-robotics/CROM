@@ -144,6 +144,10 @@ code {
   background: var(--bad);
 }
 
+.connection.live.unconfirmed .dot {
+  background: var(--warn);
+}
+
 .theme {
   width: 34px;
   height: 34px;
@@ -1040,6 +1044,7 @@ svg.chart .cell.marked { fill: var(--outside); }
 .dash-component.ok { border-color: var(--ok); }
 .dash-component.warn { border-color: var(--warn); border-style: dashed; }
 .dash-component.bad { border-color: var(--bad); border-style: double; border-width: 4px; }
+.dash-component.unknown { border-style: dotted; }
 .dash-component > header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .dash-component-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .warn-note { color: var(--warn); }
@@ -1048,3 +1053,15 @@ svg.chart .reference { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4
 .dash-detail > header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .dash-detail svg.chart { height: 80px; }
 .dash-component .open { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 1px 8px; cursor: pointer; }
+
+/* A look that is not of now: shown, labelled, its colours of health gone. */
+.source.old {
+  color: var(--warn);
+}
+
+.stale .state::before,
+.stale .health::before,
+.stale .box {
+  filter: grayscale(1);
+  opacity: 0.6;
+}

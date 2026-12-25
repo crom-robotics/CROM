@@ -254,22 +254,43 @@ reference](cli.md#crom-blackbox)).
 
 ## What runs is what was built: signed releases
 
-Each release carries the SHA-256 of every file it has (`release.sha256`: its configuration,
-its units, its scripts, its SBOM) and a signature of that list by the authority of the user
-(the one of `crom security`, made by the first deploy if there is none). The machine is given
-the certificate of the authority the first time (`<root>/trust/ca.pem`, out of the releases)
-and checks with the tools of its system, openssl and sha256sum:
+Each release carries a manifest of all it is on the machine (`release.manifest`): what was
+built (`install/`), the sources, the scripts, the units, the configuration and the SBOM, every
+file with its SHA-256 and mode, links as links, and the SHA-256 of the lock of its environment.
+The machine makes it once the release is in place, the computer checks that what it wrote is in
+it as it wrote it, and signs it with the authority of the user (the one of `crom security`,
+made by the first deploy if there is none). The machine is given the certificate of the
+authority the first time (`<root>/trust/ca.pem`, out of the releases), and a small verifier
+next to it (`<root>/tools/crom-verify`), and checks with the tools of its system, openssl,
+sha256sum and find:
 
 - the environment, before it is installed: its lock and the SHA-256 of each package that
   came, from the lock;
-- the release, before it starts: its signature, and every file it lists;
-- the release, each time `cromd` starts: a file changed by hand on the machine stops it.
+- the release, before it starts: its signature, every entry it lists, and nothing more (a
+  file changed, missing or added is named; what a running release writes itself, its journal,
+  its logs and `__pycache__`, is not signed);
+- the release, before any of it runs: every unit starts the verifier, which checks the whole
+  release when `cromd` starts (and that the units systemd reads are those of the release), and
+  for each process that nothing in it changed since, before handing over.
 
 A system that declares rigor (`closed: true`) requires all of it; otherwise a mismatch is
 said and the release runs. `crom deploy status` says whether the release that runs is still
-the one that was signed. Each release also has `sbom.spdx.json`: what it is made of (SPDX 2.3;
-`crom sbom` makes the same here). What the signature does not cover: a binary changed by hand
-inside an environment already installed (that needs the kernel: dm-verity, IMA).
+the one that was signed (a release made by an older `crom` is said to cover only its
+configuration). Each release also has `sbom.spdx.json`: what it is made of (SPDX 2.3; `crom
+sbom` makes the same here). What the signature does not cover: a binary changed by hand inside
+an environment already installed (that needs the kernel: dm-verity, IMA).
+
+## A switch is a transaction
+
+Starting a release, going back from one that does not come up, `crom deploy rollback`, `start`
+and `stop` are made on the machine by one program (`<root>/tools/crom-switch`) that writes each
+step in a journal of the release before taking it. A lost connection does not leave a switch
+half done, and one cut by a reboot is finished at boot, or by the next `crom deploy` or `crom
+deploy status`: it goes back to the release that ran, unless it had already been verified.
+Going back is checked as a deploy checks a release, and what it came to is said: the release
+before runs again, or it failed too, or whether it runs is not known, and then the machine
+needs someone to look at it. A stop is read back from the units: stopped, failed, or not known
+(the machine did not answer). `crom deploy status` shows the last line of the journal.
 
 ## What falls is put back: `restart:`
 
@@ -498,19 +519,22 @@ runs it first and stops on a failure.
 4. The release gets a script for each process (`bin/<process>`), one for the daemon
    (`bin/cromd`) and `bin/run`, which runs any command in its environment:
    `ssh robot ~/crom/current/bin/run crom graph`.
-5. The systemd user units of the release replace those of the one that runs,
-   `current` points to it at once, and `crom-<system>.target` starts (and starts at
-   boot): `cromd` first, then the processes in their order.
-6. The release is good when its leader is Active in time (`crom lifecycle get`) and every
-   process has been running for 5 s; without a leader, the second is enough. A process
-   that fails, that had to be started again, or that is not running when the time is up,
-   makes it bad.
+5. Its manifest is made there, signed here and checked there.
+6. As one transaction on the machine (see "A switch is a transaction"): what runs stops,
+   the systemd user units of the release replace its own, `current` points to it at once,
+   and `crom-<system>.target` starts (and starts at boot once it is good): `cromd` first,
+   then the processes in their order.
+7. The release is good when its leader is Active in time (`crom lifecycle get`) and every
+   process has been running for 5 s, counted on the clock of the machine from the first
+   moment all ran; without a leader, the second is enough. A process that fails, that had
+   to be started again, or that is not running when the time is up, makes it bad.
 
 A bad release keeps what its processes said in `releases/<N>/start.log`, the release
-before runs again, and `crom deploy` says the last lines of the process that failed:
+before runs again and is checked as a deploy checks a release, and `crom deploy` says how
+that went and the last lines of the process that failed:
 
 ```
-crom: release 5 did not come up: crom-demo-broken.service failed or was started again; went back to release 4, which runs again
+crom: release 5 did not come up: crom-demo-broken.service failed or was started again; went back to release 4, which runs again: every process ran for 5 s
 the last lines of crom-demo-broken.service:
   Started crom-demo-broken.service - broken of CROM system demo.
   cannot open /dev/ttyUSB0
@@ -620,7 +644,9 @@ nothing has moved. A step may count one thing and then another: sending the envi
 counts bytes, then the packages installed. The shapes are in `formats.md`,
 and `@crom/types` has them.
 
-`stop` and `start` act now (`start` waits for the system to come up, as a deploy does);
+`stop` and `start` act now, through the switch of the machine: `stop` reads the units back
+and says whether the system stopped, failed to, or whether that is not known (the machine
+did not answer); `start` waits for the system to come up, as a deploy does;
 `enable` and `disable` say whether it starts when the machine does; `status` says both.
 `remove` stops the system, keeps it from starting at boot, takes its units away and
 deletes everything deploy put in its root there (releases, environments, the build),

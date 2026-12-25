@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PsNode, RemoteComponent, TopAnswer } from './live';
+import { Confirm } from './parts';
 import { RemapFlow, verify, VERIFY_MS } from './RemapFlow';
 import { address, change, componentOf, fetchPorts, Refused } from './rewire';
 
@@ -90,15 +91,9 @@ export function Ports({ node, top, verifyMs = VERIFY_MS }: { node: PsNode; top: 
         </button>
       )}
       {reset === 'confirm' && (
-        <div className="confirm" role="alertdialog" aria-label="Confirm the reset">
+        <Confirm label="Confirm the reset" act="Reset" onAct={() => void doReset()} onCancel={() => setReset('idle')}>
           <p>Point every port of {component.node} back where it was declared?</p>
-          <button type="button" className="primary" onClick={() => void doReset()}>
-            Reset
-          </button>
-          <button type="button" onClick={() => setReset('idle')}>
-            Cancel
-          </button>
-        </div>
+        </Confirm>
       )}
       {reset === 'busy' && <p role="status">Putting them back…</p>}
       {reset === 'verified' && <p className="ok" role="status">Verified: every port where it was declared.</p>}

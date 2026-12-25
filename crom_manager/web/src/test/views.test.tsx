@@ -16,6 +16,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Components } from '../Components';
 import type { Live } from '../live';
+import { NOTHING } from '../live';
 import { Overview } from '../Overview';
 import { Topics } from '../Topics';
 import { INFO, node, PS, sample, TOP } from './fixtures';
@@ -29,8 +30,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const NONE: Live = { connection: 'connecting', info: null, ps: null, top: null, graph: null, 'graph-all': null, usage: null };
-const ALL: Live = { connection: 'live', info: INFO, ps: sample('ps', PS), top: sample('top', TOP), graph: null, 'graph-all': null, usage: null };
+const NONE: Live = { ...NOTHING };
+const ALL: Live = { ...NOTHING, connection: 'live', confirmed: true, info: INFO, ps: sample('ps', PS), top: sample('top', TOP) };
 const rows = () => [...document.querySelectorAll('tbody tr')] as HTMLTableRowElement[];
 
 describe('Overview', () => {

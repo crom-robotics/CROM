@@ -125,6 +125,13 @@ pub struct Status {
     pub signature: Option<String>,
     /// The start of the hash of what was signed, when valid.
     pub fingerprint: Option<String>,
+    /// What the signature covers: `all` the release, or only its `configuration` (a release
+    /// made before D-169).
+    pub covers: Option<String>,
+    /// The last line of the journal of its switch (D-169).
+    pub journal: Option<String>,
+    /// A switch is open there (cut, not yet finished).
+    pub open: bool,
     /// Whether the system runs now (its target).
     pub active: Option<String>,
     /// Whether it starts at boot.
@@ -153,6 +160,9 @@ impl Status {
                 "environment" => s.environment = some(value),
                 "signature" => s.signature = some(value),
                 "fingerprint" => s.fingerprint = some(value),
+                "covers" => s.covers = some(value),
+                "journal" => s.journal = some(value),
+                "switch" => s.open = value == "open",
                 "active" => s.active = some(value),
                 "boot" => s.boot = some(value),
                 "space" => s.space = some(value),
@@ -185,10 +195,21 @@ impl Status {
         let mut out = format!("release {n}, from {}, workspace {}\n", or(&self.from), or(&self.workspace));
         out.push_str(&format!("made {}, environment {}\n", or(&self.made), or(&self.environment)));
         out.push_str(&match self.signature.as_deref() {
+            Some("valid") if self.covers.as_deref() == Some("configuration") => format!(
+                "signature: valid, by the authority it trusts ({}), of its configuration only (made before \
+                 releases were signed whole)\n",
+                or(&self.fingerprint)
+            ),
             Some("valid") => format!("signature: valid, by the authority it trusts ({})\n", or(&self.fingerprint)),
             Some("invalid") => format!("signature: NOT VALID: release {n} is not what was signed\n"),
             _ => "signature: none (a release made before releases were signed)\n".to_string(),
         });
+        if let Some(j) = &self.journal {
+            out.push_str(&format!("last switch: {j}\n"));
+        }
+        if self.open {
+            out.push_str("a switch was cut and is not finished: the next deploy or status finishes it\n");
+        }
         out.push_str(&format!("{target}: {}, {} at boot\n", or(&self.active), or(&self.boot)));
         for u in &self.units {
             let restarts = u.restarts.map_or_else(String::new, |r| r.to_string());
@@ -235,6 +256,10 @@ impl Status {
             Some(w @ ("none" | "valid" | "invalid")) => text(w),
             _ => Value::Null,
         };
+        let covers = match self.covers.as_deref() {
+            Some(w @ ("all" | "configuration")) => text(w),
+            _ => Value::Null,
+        };
         shape::say(
             &shape::DEPLOY_STATUS,
             &Value::answer(vec![
@@ -249,6 +274,8 @@ impl Status {
                 ("environment", maybe(self.environment.as_deref())),
                 ("signature", signature),
                 ("fingerprint", maybe(self.fingerprint.as_deref())),
+                ("covers", covers),
+                ("journal", maybe(self.journal.as_deref())),
                 ("active", maybe(self.active.as_deref())),
                 ("boot", maybe(self.boot.as_deref())),
                 ("units", Value::List(self.units.iter().map(unit).collect())),

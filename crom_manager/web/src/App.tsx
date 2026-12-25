@@ -22,8 +22,8 @@ import { Domain } from './Domain';
 import { Graph } from './graph/Graph';
 import { Machines } from './Machines';
 import { Audit, Blackbox, Modes } from './Journal';
-import type { Connection, Live, Sample } from './live';
-import { useLive } from './live';
+import type { Live, Sample, Seen } from './live';
+import { SeenContext, useLive, useNow, waiting } from './live';
 import { Overview } from './Overview';
 import { topOf } from './system';
 import type { Choice } from './theme';
@@ -33,11 +33,8 @@ import { Traces } from './Traces';
 import { timeOfDay } from './units';
 import { TITLES, useView, VIEWS } from './view';
 
-const CONNECTION: Record<Connection, string> = {
-  connecting: 'Connecting',
-  live: 'Live',
-  lost: 'Not connected',
-};
+// The transport, and whether the server said who it is on it.
+const connectionWord = (l: Live) => (l.connection === 'connecting' ? 'Connecting' : l.connection === 'lost' ? 'Not connected' : l.confirmed ? 'Live' : 'Connected, not confirmed');
 
 const THEME: Record<Choice, string> = {
   auto: 'Theme: as the system',
@@ -60,15 +57,18 @@ export function App() {
   const shown = frozen?.live ?? live;
   const shownKept = frozen?.kept ?? kept;
   const pause = () => setFrozen(frozen ? null : { at: Date.now(), live, kept });
+  // What ages the looks when none come; paused, the time it was paused at.
+  const now = useNow();
+  const seen: Seen = { now: frozen?.at ?? now, old: shown.old, waiting: waiting(live) };
   return (
     <div className="shell">
       <header className="top">
         <img className="brand-icon" src={theme === 'dark' ? '/static/crom_icon_dark.png' : '/static/crom_icon.png'} alt="" />
         <span className="brand">Crom Manager</span>
         <Domain info={live.info} />
-        <span className={`connection ${live.connection}`} role="status" aria-live="polite">
+        <span className={`connection ${live.connection}${live.confirmed ? '' : ' unconfirmed'}`} role="status" aria-live="polite">
           <span className="dot" aria-hidden="true" />
-          {CONNECTION[live.connection]}
+          {connectionWord(live)}
         </span>
         <button
           type="button"
@@ -89,43 +89,45 @@ export function App() {
           </a>
         ))}
       </nav>
-      <main className="page">
-        {frozen && (
-          <p className="paused" role="note">
-            Paused at {timeOfDay(frozen.at)}: what is shown does not change until you resume.
-          </p>
-        )}
-        {view === 'overview' && <Overview live={shown} connection={live.connection} />}
-        {view === 'graph' && (
-          <Graph
-            sample={all ? shown['graph-all'] : shown.graph}
-            theme={theme}
-            ps={shown.ps}
-            top={topOf(shown.top)}
-            paused={frozen !== null}
-            onPause={pause}
-            all={all}
-            onAll={() => setAll(!all)}
-          />
-        )}
-        {view === 'dashboard' && (
-          <Dashboard
-            key={domain}
-            usage={shownKept.usage}
-            top={shownKept.top}
-            error={shown.usage && shown.usage.answer === null ? shown.usage.error : null}
-            paused={frozen !== null}
-          />
-        )}
-        {view === 'machines' && <Machines ps={shown.ps} graph={shown.graph} top={shown.top} />}
-        {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
-        {view === 'topics' && <Topics sample={shown.top} />}
-        {view === 'modes' && <Modes key={domain} />}
-        {view === 'traces' && <Traces key={domain} />}
-        {view === 'audit' && <Audit key={domain} />}
-        {view === 'blackbox' && <Blackbox key={domain} />}
-        {view === 'deployments' && <Deployments />}
-      </main>
+      <SeenContext.Provider value={seen}>
+        <main className="page">
+          {frozen && (
+            <p className="paused" role="note">
+              Paused at {timeOfDay(frozen.at)}: what is shown does not change until you resume.
+            </p>
+          )}
+          {view === 'overview' && <Overview live={shown} connection={live.connection} />}
+          {view === 'graph' && (
+            <Graph
+              sample={all ? shown['graph-all'] : shown.graph}
+              theme={theme}
+              ps={shown.ps}
+              top={topOf(shown.top)}
+              paused={frozen !== null}
+              onPause={pause}
+              all={all}
+              onAll={() => setAll(!all)}
+            />
+          )}
+          {view === 'dashboard' && (
+            <Dashboard
+              key={domain}
+              usage={shownKept.usage}
+              top={shownKept.top}
+              error={shown.usage && shown.usage.answer === null ? shown.usage.error : null}
+              paused={frozen !== null}
+            />
+          )}
+          {view === 'machines' && <Machines ps={shown.ps} graph={shown.graph} top={shown.top} />}
+          {view === 'components' && <Components key={select ?? ''} sample={shown.ps} top={topOf(shown.top)} initial={select} />}
+          {view === 'topics' && <Topics sample={shown.top} />}
+          {view === 'modes' && <Modes key={domain} />}
+          {view === 'traces' && <Traces key={domain} />}
+          {view === 'audit' && <Audit key={domain} />}
+          {view === 'blackbox' && <Blackbox key={domain} />}
+          {view === 'deployments' && <Deployments />}
+        </main>
+      </SeenContext.Provider>
     </div>
   );
 }

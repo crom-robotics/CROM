@@ -15,7 +15,8 @@
 // Overview: the system at a glance, and what should be looked at. Only what crom says.
 
 import type { Connection, Live, ManagerInfo } from './live';
-import { Known, Source } from './parts';
+import { useEvidence } from './live';
+import { Known, Source, staleClass } from './parts';
 import { attention, counts, psOf, topicCounts, topOf } from './system';
 import { bytes, clock, duration } from './units';
 
@@ -55,8 +56,12 @@ export function Overview({ live, connection, now = Date.now() }: { live: Live; c
   const c = ps ? counts(ps) : null;
   const t = top ? topicCounts(top) : null;
   const notes = attention(live.ps, live.top);
+  // Nothing to look at is said only of looks of now.
+  const psSays = useEvidence(live.ps);
+  const topSays = useEvidence(live.top);
+  const current = psSays === 'current' && topSays === 'current';
   return (
-    <section aria-labelledby="overview-title">
+    <section aria-labelledby="overview-title" className={staleClass(current)}>
       <h1 id="overview-title">Overview</h1>
       {connection === 'lost' && (
         <p className="warning" role="alert">
@@ -78,6 +83,8 @@ export function Overview({ live, connection, now = Date.now() }: { live: Live; c
           <h2>Needs a look</h2>
           {!ps && !top && !notes.length ? (
             <p className="unknown">Nothing known yet.</p>
+          ) : notes.length === 0 && !current ? (
+            <p className="unknown">Not known now: the last looks are not current.</p>
           ) : notes.length === 0 ? (
             <p>Nothing that crom ps and crom top report.</p>
           ) : (

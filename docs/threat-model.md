@@ -41,10 +41,11 @@ machine.
 | A machine on the network joins the system, listens or publishes | `security: on`: mutual TLS (rmw_zenoh's), a certificate per machine from the user's authority | Off by default, as in ROS 2 (on, a node without a certificate would stop seeing the topics); one step turns it on: `security: on`, or `crom security enable` |
 | A machine with a certificate does more than it should | `access:` rules per machine, enforced in the router and the nodes of the robot | Machines not named in `access:` may do everything |
 | Names leave or enter the machine that should not | `network: export/import` in `cromd` | — |
-| The release on the robot is changed (in transit, on its disk) | Signed manifest; checked by the robot before it starts and every time `cromd` starts; the environment's hash checked before unpacking | A binary changed inside an environment already unpacked (that needs dm-verity or IMA) |
+| The release on the robot is changed (in transit, on its disk) | A signed manifest of the whole release as the robot has it after building (what was built, the sources, scripts, units and configuration; every file with its hash and mode, links as links, nothing unlisted, the hash of the environment's lock); checked by a verifier outside the release before the release starts and before any of it runs (whole when `cromd` starts, with the units systemd reads; for each process, that nothing moved since); the environment's packages checked before installing | A binary changed inside an environment already installed (that needs dm-verity or IMA); a same-user process that changes a file keeping its size, time and inode between two starts of `cromd` |
 | A compromised dependency or build | Reproducible builds (compared in CI), SBOM per release, `cargo-deny` advisories in CI, vendored crates, an `unsafe` budget that only goes down | A compromise upstream of the lock files |
 | Faults injected on purpose (`crom fault`) reach a real robot | Only components that accept faults (`CROM_FAULTS=1`, or a seal that allows them) apply them | — |
 | A component hangs, dies or the daemon goes away | Deadlines, `on_stuck`, the watchdog of `cromd` (systemd), `on_daemon_lost`, restarts, modes | — |
+| A deploy is cut (a lost connection, a reboot, a failing `systemctl`) | The switch of releases is a transaction on the robot with a journal, finished by the next command or at boot; going back is checked as a deploy checks; a stop is read back | A release that comes up and fails later than the 5 s it is watched for |
 
 ## What CROM does not protect against
 
@@ -58,8 +59,14 @@ machine.
   release. It is a single key, without rotation or revocation yet.
 - **The first ssh connection.** `crom deploy` accepts a new host key the first time
   (trust on first use); after that, a changed key is refused by ssh.
-- **Remote operation tools.** There is no MCP server or web interface yet. Before there is
-  one: authorization per operation and a record of who did what.
+- **Remote operation tools.** Crom Manager, the console in a browser (D-149), listens only on
+  the machine it runs on (reached from elsewhere through `ssh -L`), takes a 256-bit token and a
+  session cookie, checks `Host` and `Origin`, and asks every change with the actor
+  `crom-manager:<user>`, so the record of who did what (D-140) says on whose behalf; on other
+  machines it may change what their roles allow (`viewer`, `operator`), enforced by CROM, not
+  by the console; on its own machine it is a process of the user, as any other. It deploys only through `crom deploy` (ssh with the user's key). Whoever
+  has the token, or the user's account on that machine, can do what the console does. There
+  is no MCP server yet.
 
 ## Not yet
 

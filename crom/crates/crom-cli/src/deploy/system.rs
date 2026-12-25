@@ -1114,6 +1114,9 @@ impl Process {
         if name == "cromd" {
             errors.push(format!("{at}: 'cromd' is the daemon every machine has: choose another name"));
         }
+        if name == "reconcile" {
+            errors.push(format!("{at}: 'reconcile' is the unit that finishes a switch at boot: choose another name"));
+        }
         let keys = ["run", "after", "realtime", "nice", "cpus", "memory", "env", "describe"];
         let f = Fields::new(at, node, &keys, errors)?;
         let run = f.required("run", errors).unwrap_or_default();

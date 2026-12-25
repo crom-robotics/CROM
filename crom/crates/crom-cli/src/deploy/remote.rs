@@ -245,6 +245,8 @@ pub fn job_start_script(root: &str, name: &str, script: &str) -> String {
     format!(
         r#"root={root}
 job="$root/jobs/{name}"
+# One of the same name that still runs is never replaced.
+if [ -e "$job/pid" ] && [ ! -e "$job/exit" ] && {JOB_ALIVE} "$(cat "$job/pid")"; then echo started=busy; exit 0; fi
 rm -rf "$job" && mkdir -p "$job"
 cat > "$job/run.sh" <<'CROM_JOB_END'
 {USER_SYSTEMD}{script}
@@ -315,11 +317,66 @@ pub fn long_script(
     far: &str,
     on: &mut dyn FnMut(&str),
 ) -> Result<Output, String> {
+    let deadline = std::time::Instant::now() + limit;
+    start_job(target, root, name, text)?;
+    poll_job(target, root, name, deadline, far, on)
+}
+
+/// [`long_script`] whose output is followed as it comes, over one connection, for a step
+/// that says how far it is line by line (a switch, D-169); if that connection is lost, the
+/// step goes on there and is asked how it goes as [`long_script`] does.
+pub fn long_script_live(
+    target: &Target,
+    root: &str,
+    (name, text): (&str, &str),
+    limit: Duration,
+    on: &mut dyn FnMut(Heard<'_>),
+) -> Result<Output, String> {
+    let deadline = std::time::Instant::now() + limit;
+    start_job(target, root, name, text)?;
+    let follow = format!(
+        "root={root}\njob=\"$root/jobs/{name}\"\n\
+         for _ in $(seq 50); do [ -e \"$job/pid\" ] && break; sleep 0.2; done\n\
+         tail -n +1 -F --pid=\"$(cat \"$job/pid\")\" \"$job/out\"\n\
+         [ -e \"$job/exit\" ] && echo \"{EXIT}$(cat \"$job/exit\")\"\n"
+    );
+    if let Ok(out) = script_followed(target, &follow, limit, on) {
+        let mut lines: Vec<&str> = out.stdout.lines().collect();
+        if let Some(code) = lines.last().and_then(|l| l.strip_prefix(EXIT)).and_then(|c| c.trim().parse().ok()) {
+            lines.pop();
+            let stdout = lines.iter().map(|l| format!("{l}\n")).collect();
+            return Ok(Output { code: Some(code), stdout, stderr: String::new(), timed_out: false });
+        }
+    }
+    let far = "tail -n 1 \"$job/out\" 2>/dev/null";
+    poll_job(target, root, name, deadline, far, &mut |said| on(Heard { lines: said, any: true }))
+}
+
+// What follows a job says once it ended, with its exit code.
+const EXIT: &str = "crom-job-exit=";
+
+// Starts job `name` on the machine; refused while one of that name runs.
+fn start_job(target: &Target, root: &str, name: &str, text: &str) -> Result<(), String> {
     let started = script_once(target, &job_start_script(root, name, text))?;
+    if started.stdout.contains("started=busy") {
+        return Err(format!("a {name} step of an earlier command still runs there: try again when it ends"));
+    }
     if !started.ok() || !started.stdout.contains("started=yes") {
         return Err(format!("cannot start {name} on the machine: {}", started.stderr.trim()));
     }
-    let deadline = std::time::Instant::now() + limit;
+    Ok(())
+}
+
+// Asks job `name` how it goes every LOOK_EVERY until it ends or `deadline` passes.
+fn poll_job(
+    target: &Target,
+    root: &str,
+    name: &str,
+    deadline: std::time::Instant,
+    far: &str,
+    on: &mut dyn FnMut(&str),
+) -> Result<Output, String> {
+    let started = std::time::Instant::now();
     let mut unanswered = 0u32;
     loop {
         std::thread::sleep(LOOK_EVERY);
@@ -339,7 +396,7 @@ pub fn long_script(
         }
         if std::time::Instant::now() >= deadline {
             let why = if unanswered > 0 { ", and the machine does not answer" } else { "" };
-            return Err(format!("{name}: not done after {} s{why}", limit.as_secs()));
+            return Err(format!("{name}: not done after {} s{why}", deadline.duration_since(started).as_secs()));
         }
     }
 }

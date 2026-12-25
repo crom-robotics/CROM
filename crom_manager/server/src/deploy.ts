@@ -21,14 +21,22 @@ import * as child from 'node:child_process';
 import * as path from 'node:path';
 import type { DeployEventAnswer, DeployStatusAnswer, DeployTargetsAnswer, DoctorAnswer } from '@crom/types';
 import { BadRequest } from './rewire';
-import type { DeployJob, DeployKind, DeployProgress, DeployTargetState } from './protocol';
+import type { DeployFound, DeployJob, DeployKind, DeployProgress, DeployTargetState } from './protocol';
 
 /** The most a command may say before it is cut (its last lines are kept). */
 export const MOST_OUTPUT = 4 * 1024 * 1024;
+/** The longest line read as it comes: a longer one is dropped up to its end, and counted. */
+export const MOST_LINE = 64 * 1024;
 /** How long a look (check, doctor, status, logs) may take. */
 export const LOOK_MS = 120_000;
 /** How long a deploy or a rollback of one machine may take. */
 export const RUN_MS = 3_600_000;
+/** How long reading back what runs on a machine may take, after a deploy that did not end well. */
+export const READ_BACK_MS = 30_000;
+/** After SIGTERM, how long the process group has before SIGKILL. */
+export const GRACE_MS = 5_000;
+/** After SIGKILL, or after `crom` exited, how long its output may take to close. */
+export const SETTLE_MS = 1_000;
 /** The most lines of logs a page may ask for. */
 export const MOST_LOG_LINES = 1000;
 /** The most lines a job keeps of each machine. */
@@ -36,54 +44,127 @@ export const KEPT_LINES = 200;
 /** The most machines of one deploy. */
 export const MOST_TARGETS = 32;
 
-/** What `crom` ended with: its code, what it said, and whether it was stopped for time. */
+/** What `crom` ended with: its code, what it said, whether it was stopped for time, and how
+ * many lines too long to read were dropped. */
 export interface Ran {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  cut: number;
 }
 
 /** How `crom` is run: the real one, or what a test gives. Each line of stdout as it comes. */
 export type Runner = (args: string[], cwd: string, ms: number, line?: (text: string) => void) => Promise<Ran>;
 
-/** The real one: the `crom` of the console's environment, without a shell. */
-export function cromRunner(program = process.env['CROM_MANAGER_CROM'] || 'crom'): Runner {
+/** Splits text that comes in pieces into lines, none longer than `most`: the rest of a longer
+ * one is dropped up to its end and counted, and the next line is read as any other. */
+export class Lines {
+  private pending = '';
+  private dropping = false;
+  cut = 0;
+
+  constructor(
+    private readonly line: (text: string) => void,
+    private readonly most = MOST_LINE,
+  ) {}
+
+  push(piece: string): void {
+    let from = 0;
+    for (;;) {
+      const at = piece.indexOf('\n', from);
+      const part = at < 0 ? piece.slice(from) : piece.slice(from, at);
+      if (!this.dropping) {
+        if (this.pending.length + part.length > this.most) {
+          this.dropping = true;
+          this.pending = '';
+          this.cut++;
+        } else {
+          this.pending += part;
+        }
+      }
+      if (at < 0) return;
+      if (!this.dropping) this.line(this.pending);
+      this.pending = '';
+      this.dropping = false;
+      from = at + 1;
+    }
+  }
+
+  /** The last line, said without its end. */
+  end(): void {
+    if (!this.dropping && this.pending) this.line(this.pending);
+    this.pending = '';
+    this.dropping = false;
+  }
+}
+
+export interface RunnerOptions {
+  graceMs?: number;
+  settleMs?: number;
+}
+
+/** The real one: the `crom` of the console's environment, without a shell, in a process group
+ * of its own. At `ms` the group gets SIGTERM, after the grace SIGKILL, and the answer is given
+ * at most a little later, whatever the group or what it left behind does. */
+export function cromRunner(program = process.env['CROM_MANAGER_CROM'] || 'crom', options: RunnerOptions = {}): Runner {
+  const graceMs = options.graceMs ?? GRACE_MS;
+  const settleMs = options.settleMs ?? SETTLE_MS;
   return (args, cwd, ms, line) =>
     new Promise((resolve) => {
-      const p = child.spawn(program, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = child.spawn(program, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       let stdout = '';
       let stderr = '';
-      let pending = '';
       let timedOut = false;
+      let code: number | null = null;
+      let settled = false;
+      const lines = line ? new Lines(line) : null;
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      const after = (t: number, f: () => void) => void timers.push(setTimeout(f, t));
       const keep = (s: string, more: string) => (s.length + more.length > MOST_OUTPUT ? (s + more).slice(-MOST_OUTPUT) : s + more);
-      const timer = setTimeout(() => {
-        timedOut = true;
-        p.kill('SIGTERM');
-      }, ms);
+      // The whole group: what `crom` started (ssh, rsync) goes with it.
+      const signal = (sig: 'SIGTERM' | 'SIGKILL') => {
+        try {
+          if (p.pid !== undefined) process.kill(-p.pid, sig);
+        } catch {
+          // Already gone.
+        }
+      };
       const out = p.stdout as child.Readable;
       const err = p.stderr as child.Readable;
+      const settle = (why = '') => {
+        if (settled) return;
+        settled = true;
+        for (const t of timers) clearTimeout(t);
+        out.destroy();
+        err.destroy();
+        lines?.end();
+        resolve({ code, stdout, stderr: `${stderr}${why}`, timedOut, cut: lines?.cut ?? 0 });
+      };
+      after(ms, () => {
+        timedOut = true;
+        signal('SIGTERM');
+        after(graceMs, () => {
+          signal('SIGKILL');
+          after(settleMs, () => settle());
+        });
+      });
       out.setEncoding('utf8');
       err.setEncoding('utf8');
       out.on('data', (d: string) => {
         stdout = keep(stdout, d);
-        if (!line) return;
-        pending += d;
-        let at: number;
-        while ((at = pending.indexOf('\n')) >= 0) {
-          line(pending.slice(0, at));
-          pending = pending.slice(at + 1);
-        }
+        lines?.push(d);
       });
       err.on('data', (d: string) => (stderr = keep(stderr, d)));
-      p.on('error', (e) => {
-        clearTimeout(timer);
-        resolve({ code: null, stdout, stderr: `${stderr}${e.message}`, timedOut });
+      p.on('error', (e) => settle(e.message));
+      // Its code is known; what it left holding its output gets a moment, not more.
+      p.on('exit', (c) => {
+        code = c;
+        after(settleMs, () => settle());
       });
-      p.on('close', (code) => {
-        clearTimeout(timer);
-        if (line && pending) line(pending);
-        resolve({ code, stdout, stderr, timedOut });
+      p.on('close', (c) => {
+        code = c;
+        settle();
       });
     });
 }
@@ -145,8 +226,8 @@ export class Deployer {
   }
 
   /** What runs there. */
-  async status(target: string): Promise<DeployStatusAnswer> {
-    const ran = await this.run(this.args('deploy', 'status', '--target', target, '--json'), this.cwd, LOOK_MS);
+  async status(target: string, ms = LOOK_MS): Promise<DeployStatusAnswer> {
+    const ran = await this.run(this.args('deploy', 'status', '--target', target, '--json'), this.cwd, ms);
     if (ran.code !== 0) throw failure(ran, 'crom deploy status');
     return firstJson(ran, 'crom deploy status');
   }
@@ -158,27 +239,70 @@ export class Deployer {
     return ran.stdout;
   }
 
-  /** A deploy or a rollback of one machine, each event as it comes; how it ended. */
-  async go(kind: DeployKind, target: string, event: (e: DeployEventAnswer) => void): Promise<DeployEventAnswer> {
+  /** A deploy or a rollback of one machine, each event as it comes; how it ended, judged. */
+  async go(kind: DeployKind, target: string, event: (e: DeployEventAnswer) => void): Promise<Outcome> {
     const words = kind === 'deploy' ? ['deploy', '--target', target, '--json'] : ['deploy', 'rollback', '--target', target, '--json'];
-    let last: DeployEventAnswer | null = null;
+    const ends: DeployEventAnswer[] = [];
     const ran = await this.run(this.args(...words), this.cwd, RUN_MS, (text) => {
       if (!text.startsWith('{')) return;
+      let e: DeployEventAnswer;
       try {
-        last = JSON.parse(text) as DeployEventAnswer;
+        e = JSON.parse(text) as DeployEventAnswer;
       } catch {
         return;
       }
-      event(last);
+      if (e?.event === 'done' || e?.event === 'failed') ends.push(e);
+      event(e);
     });
-    const ended = last as DeployEventAnswer | null;
-    if (ended && (ended.event === 'done' || ended.event === 'failed')) return ended;
-    // It ended without saying how: what it said on the way out.
-    const why = failure(ran, `crom deploy${kind === 'rollback' ? ' rollback' : ''}`).message;
-    const failed: DeployEventAnswer = { version: 1, event: 'failed', why };
-    event(failed);
-    return failed;
+    return { ...judge(ends, ran, `crom deploy${kind === 'rollback' ? ' rollback' : ''}`, RUN_MS), cut: ran.cut };
   }
+
+  /** What runs on the machine, read back; what is not known says why. */
+  async found(target: string): Promise<DeployFound> {
+    try {
+      const s = await this.status(target, READ_BACK_MS);
+      return { release: s.release, active: s.active, error: null, read_ms: Date.now() };
+    } catch (e) {
+      return { release: null, active: null, error: (e as Error).message, read_ms: Date.now() };
+    }
+  }
+}
+
+/** How a deploy or a rollback of one machine ended, as the console says it. */
+export interface Outcome {
+  state: 'done' | 'failed' | 'contradicted' | 'timed_out';
+  /** The release it said runs, only when done. */
+  release: number | null;
+  why: string | null;
+  /** Lines too long to read that were dropped. */
+  cut: number;
+}
+
+const exit = (code: number | null) => (code === null ? 'no exit code' : `exit code ${code}`);
+
+/** What the end `crom deploy` said and how it ended mean together: done only with a `done`,
+ * exit code 0 and in time; anything that does not agree is a contradiction, said as such. */
+export function judge(ends: DeployEventAnswer[], ran: Ran, what: string, ms: number): Omit<Outcome, 'cut'> {
+  const end = ends[ends.length - 1] ?? null;
+  if (ran.timedOut) {
+    const said = end ? ` (it had said ${end.event})` : '';
+    return { state: 'timed_out', release: null, why: `${what}: no end within ${Math.round(ms / 1000)} s: stopped${said}` };
+  }
+  if (new Set(ends.map((e) => e.event)).size > 1) {
+    return { state: 'contradicted', release: null, why: `${what} said both done and failed, and ended with ${exit(ran.code)}` };
+  }
+  if (end?.event === 'done') {
+    if (ran.code === 0) return { state: 'done', release: end.release ?? null, why: null };
+    const release = end.release === undefined ? '' : ` (release ${end.release})`;
+    return { state: 'contradicted', release: null, why: `${what} said done${release} but ended with ${exit(ran.code)}` };
+  }
+  if (end?.event === 'failed') {
+    if (ran.code !== 0) return { state: 'failed', release: null, why: end.why ?? failure(ran, what).message };
+    return { state: 'contradicted', release: null, why: `${what} said it failed (${end.why ?? 'no reason'}) but ended with exit code 0` };
+  }
+  // It ended without saying how: what it said on the way out.
+  if (ran.code !== 0) return { state: 'failed', release: null, why: failure(ran, what).message };
+  return { state: 'contradicted', release: null, why: `${what} ended with exit code 0 without saying how it ended` };
 }
 
 const UNITS: readonly string[] = ['packages', 'bytes', 'processes'];
@@ -235,7 +359,7 @@ export class Deployments {
       system: deployer.file,
       started_ms: Date.now(),
       running: true,
-      targets: targets.map((name) => ({ name, state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, why: null, lines: [] })),
+      targets: targets.map((name) => ({ name, state: 'pending', step: null, n: null, total: null, step_started_ms: null, progress: null, release: null, found: null, why: null, lines: [] })),
     };
     this.job = job;
     this.told(job);
@@ -244,20 +368,31 @@ export class Deployments {
   }
 
   private async run(deployer: Deployer, job: DeployJob): Promise<void> {
+    let before: DeployTargetState | null = null;
     for (const t of job.targets) {
-      if (job.targets.some((x) => x.state === 'failed')) {
+      if (before && before.state !== 'done') {
         t.state = 'skipped';
-        t.why = 'not tried: a machine before it failed';
+        t.why = `not tried: ${before.name}, before it, ended ${before.state.replace('_', ' ')}`;
         continue;
       }
+      before = t;
       t.state = 'running';
       this.told(job);
+      let outcome: Outcome;
       try {
-        const ended = await deployer.go(job.kind, t.name, (e) => this.took(job, t, e));
-        this.ended(t, ended);
+        outcome = await deployer.go(job.kind, t.name, (e) => this.took(job, t, e));
       } catch (e) {
-        this.ended(t, { version: 1, event: 'failed', why: (e as Error).message });
+        outcome = { state: 'failed', release: null, why: (e as Error).message, cut: 0 };
       }
+      if (outcome.cut > 0) this.keep(t, `(${outcome.cut} lines longer than ${MOST_LINE / 1024} KiB were not read)`);
+      // Anything but a clean done: what runs there, read back, is the result.
+      if (outcome.state !== 'done') {
+        t.step = 'reading what runs there';
+        t.progress = null;
+        this.told(job);
+        t.found = await deployer.found(t.name);
+      }
+      this.ended(t, outcome);
       this.told(job);
     }
     job.running = false;
@@ -285,17 +420,13 @@ export class Deployments {
     this.told(job);
   }
 
-  private ended(t: DeployTargetState, e: DeployEventAnswer): void {
+  private ended(t: DeployTargetState, o: Outcome): void {
     t.step = null;
     t.step_started_ms = null;
     t.progress = null;
-    if (e.event === 'done') {
-      t.state = 'done';
-      t.release = e.release ?? null;
-    } else {
-      t.state = 'failed';
-      t.why = e.why ?? 'it failed';
-    }
+    t.state = o.state;
+    t.release = o.release;
+    t.why = o.why;
   }
 
   private keep(t: DeployTargetState, line: string): void {
