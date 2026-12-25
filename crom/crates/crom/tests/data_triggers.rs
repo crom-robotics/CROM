@@ -529,13 +529,39 @@ fn a_run_of_a_component_on_data_counts_its_steps_and_needs_inputs() {
         .unwrap();
     drop(talker);
     assert_eq!((report.steps, seen.load(Ordering::SeqCst)), (3, 3), "{report:?}");
-    assert_eq!(report.stop, crom::Stop::Step);
+    // Its steps done, as an activity that did its cycles says (one rule for both, D-167).
+    assert_eq!(report.stop, crom::Stop::MaxCycles);
     // On data with no input to watch: said before anything runs.
     let lone = t.component("lone");
     let mut refused = lone.activity("nothing", data_only()).unwrap();
     refused.step((), |_, _| Ok(())).unwrap();
     let err = crom::run(&[&lone], vec![refused], vec![]).map(|r| r.activities).unwrap_err();
     assert!(err.to_string().contains("no input"), "{err}");
+}
+
+// A run of a component woken by data keeps the deadline and the budget of its schedule, and
+// its report says what its step did (N01, N03): before, the step took the look of 100 ms as
+// its deadline and the report hid the overruns.
+#[test]
+fn a_run_on_data_keeps_its_contract_and_its_report_says_its_step() {
+    let t = TestDomain::new();
+    let mut listener = t.component("strict");
+    let input = listener.connect_in::<Text>("/chatter").unwrap();
+    let at: Vec<Duration> = (1..=3).map(|i| Duration::from_millis(80 * i)).collect();
+    let talker = Publisher::start(&t, "talker", "/chatter", Duration::from_millis(100), at);
+    let schedule = data_only().deadline(Duration::from_millis(5)).budget(Duration::from_millis(2)).max_cycles(3);
+    let report = listener
+        .run(schedule, input, |_, input| {
+            if input.updated()? {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(talker);
+    assert_eq!(report.steps, 3, "{report:?}");
+    assert_eq!((report.deadline_misses, report.budget_overruns), (3, 3), "{report:?}");
+    assert!(report.max_step >= Duration::from_millis(12), "{report:?}");
 }
 
 #[test]

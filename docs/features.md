@@ -792,12 +792,12 @@ apart from whatever the program prints; a directory ending in `/`, one file per 
 $ CROM_DESCRIBE=1 ros2 run crom_examples relay
 # What this program declares (crom --crom-describe).
 crom__describe:
-  version: 1
+  version: 2
   crom: 0.0.1
 /relay:
   crom:
     cycle:
-      rate: 2.0
+      period: 500ms
       deadline: 500ms
     inputs:
       /chatter:
@@ -812,8 +812,16 @@ crom__describe:
 
 (`program:` under `crom__describe` names the executable, `python3.12` for Python.)
 
+Each cycle is said as its execution contract (D-167): its period, or what wakes it
+(`sources`) and the least gap between two steps (`min_gap`, from `at_most`), its deadline,
+its real time (`try` or `required`) with its priority and processors, its budget, the guarded
+states it may hold (`locks`) and the reactions that are not the default. `crom check` reads it
+back into the same type, and gives each property a verdict: proven, failing, not proven (with
+what is missing) or not applying; what a contract that declares rigor cannot prove is an
+error.
+
 An activity, or a stage of a chain, says under its cycle what is its own and where it
-runs: `owns: ["output /wheels/command", "shared reader speed"]` and `chain: "rt"`. `crom
+runs: `owns: ["output /wheels/command", "shared reader speed"]` and `chains: ["rt"]`. `crom
 check` judges the freshness of an input by the cycle that owns the output it reads, not by
 the fastest of its component.
 

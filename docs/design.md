@@ -2546,8 +2546,8 @@ is only for messages so far.
 3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them.
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
 5. **Measured and visible.** Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
-6. **`crom check`.** The description lists `shares: [costmap]` per cycle; there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
-7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does). The description says it per cycle (`holds: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
+6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
+7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
 
 Implementation: `crom_shm::PiLock` is a word holding the owner's thread id (compare-and-swap 0→tid uncontended; the PI futex otherwise). `crom::Guarded<T>` itself has no `unsafe`: the `PiLock` stands in front of a `std::Mutex` that is never contended and only hands over the value. In C: `crom_guarded_create`, `crom_guarded_share`, `crom_guarded_with`, `crom_guarded_stats`, `crom_guarded_destroy`. `share` is a separate call because in C++ an activity is a description whose C handle is born inside `crom::run()`, while the `Guarded` is made before (the steps capture it).
 
@@ -3190,10 +3190,11 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
      (decided 2026-12-24): a **direct** engine for an activity of one step woken only by
      its clock (`Cycle::run_steps`, as today), and the **chain** engine (`Sequence`) for
      everything else, an activity on data, triggers or requests included, run as a chain of
-     one step. Merging them fully waits: a stage of a chain does not yet keep what a lone
-     cycle has (its place in the schedule table of D-49 and its relays, the watch of a
-     stuck step under its own name, its own real-time entry and reports), and that needs
-     tests on the schedule table first.
+     one step. Such a lone step is the cycle of its owner, with its execution contract
+     (identity, policy, deadline, budget), its whole made from that contract, and one report
+     with the step's measures and the thread's (D-167, 11.11). Merging the engines fully
+     waits: a stage does not yet keep its place in the schedule table of D-49 and its relays,
+     and that needs tests on the schedule table first.
    - The trigger by data, the trigger raised by a step and the wake on a request are one
      wait (`futex_waitv` on the words of the slots, the triggers and the servers), whatever
      the activity.
@@ -4502,13 +4503,13 @@ The output has the shape of a ROS 2 parameter file:
 ```yaml
 # What this program declares (crom --crom-describe).
 crom__describe:
-  version: 1
+  version: 2
   crom: 0.0.1
   program: relay
 /relay:
   crom:
     cycle:
-      rate: 2.0
+      period: 500ms
       deadline: 500ms
     inputs:
       /chatter:
@@ -4525,11 +4526,16 @@ crom__describe:
 
 Per component, under `crom:`:
 
-- `cycle` (the main cycle) and `cycles` (named cycles and activities), each with its rate,
-  deadline, real-time request, starting state and, when declared, `budget` (D-99). An
-  activity or a step of a chain also says what is its own and where it runs:
-  `owns: ["output /wheels/command", "shared reader speed"]` and `chain: "rt"` (D-87, key renamed with D-162), and
-  which guarded states it uses: `shares: [costmap]` (D-98).
+- `cycle` (the main cycle) and `cycles` (named cycles and activities), each its execution
+  contract (11.11, D-167): `period` (with a clock), `min_gap` and `sources` (what wakes it:
+  `data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or `required`) with its
+  `priority`, `cpus`, `budget` (D-99), `start`, the reactions that are not the default
+  (`on_miss: deactivate 3/10`...). An activity or a step of a chain also says what is its own
+  and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` and
+  `chains: ["rt"]` (D-87), and the guarded states it may hold with their most held:
+  `locks: {costmap: 300us}` (`unknown` when not declared, `open` when nobody was declared for
+  it, D-98). A thread that only drives the life cycle of a component is not said: it runs no
+  step. Version 1 (`rate`, `realtime: true`, `at_most`, `shares`, `holds`) is still read.
 - `inputs` and `outputs` with `type`, `hash`, and where they apply `max_age`, `local`
   (D-77), `fixed: true` (a fixed slot shape, D-85), `integrity: true` (D-110). Each output
   also gives its capacity, its limit if it can grow, its buffers and history, from which
@@ -4618,7 +4624,7 @@ names the processes that could not be asked.
 | Freshness can be met: `max_age` below the period of its writer | `max_age = 50 ms` from a 10 Hz writer | error |
 | Freshness is tight: `max_age` below the writer's period plus its deadline | a value from a writer that runs late | warning |
 | Loops between components without cycles | each value may set off the next without end | warning (with a cycle there is a delay, so it is fine) |
-| Chains: each named path against its `max_latency` | a chain out of bound; a component without a cycle or in Python on the path | error |
+| Chains: each named path against its `max_latency` | a chain out of bound; a bound that rests on a deadline, a response not proven or a crossing without `network:`; a component without a cycle or in Python on the path | error |
 | Order and activation (`schedule:`) | an activity that does not exist, an order across machines, deadlines that do not fit the period, an order against the data flow | error or warning (D-49) |
 | Schedulability | utilization above 1; a response time above the deadline | section 11.6 |
 | Parameters and memory | a required parameter nobody gives; `/dev/shm` too small | section 11.7 |
@@ -4634,14 +4640,17 @@ Freshness is judged by the cycle that owns the output being read (the `owns` of 
 description), not by the fastest cycle of the writing component.
 
 **Chains.** A chain is a path `topic, component, topic, ...` that data follows, with the
-longest it may take end to end. Without further information the bound is the sum, over the
-components on the path, of period plus deadline: each stage may have just missed the datum
-and may finish at its deadline. Declared order tightens it (D-49): a stage that runs after
-the previous one in an `order`, or is activated by its data, costs only its deadline; the
-first stage counts the deadline of whoever writes its input plus its own. Known costs tighten
-it further (section 11.6). A component without a cycle cannot be bounded, and neither can one
-in Python or TypeScript (no real-time guarantee can be given for them): both are errors in a
-chain.
+longest it may take end to end. Its bound is the sum, over the stages on the path, of the
+wait for its turn (a period, when the stage may have just missed the datum) plus its proven
+response (section 11.6). Declared order tightens it (D-49): a stage that runs after the
+previous one in an `order`, or is activated by its data, does not wait a period; the first
+stage counts the writer of its input. The stage of a component is the cycle that owns the
+output (`owns`, by direction and name); with several cycles and none owning it, which one
+writes it is not said: an error. A stage whose response is not proven makes the chain
+`UNKNOWN`, with its hypotheses said (a deadline is never printed as a bound); a chain
+declares rigor, so that is an error. A component without a cycle cannot be bounded, and
+neither can one in Python or TypeScript (no real-time guarantee can be given for them): both
+are errors in a chain.
 
 **Single writer.** CROM allows several writers per topic at run time (D-38). That a topic has
 one writer is therefore a property verified here, not a lock in the store: more than one
@@ -4732,22 +4741,31 @@ sources, in order of precedence, and the source used is always printed:
    budget is counted (`budget_overruns`) and reported, at most every 10 s and without
    allocating, like a missed deadline; the reaction is the usual `on_miss` (D-82). Printed as
    `budget`.
-3. **Measured**, only with `--live`: the longest step seen. Printed as `measured`.
+3. **Measured**, only with `--live`: the longest step seen. Printed as `measured`; a
+   response built on it is shown, never proven (`UNKNOWN`).
 
-Without a cost nothing is invented: real-time activities without one are listed with a
-warning that there is no guarantee for them.
+Without a cost nothing is invented: the response of a real-time activity without one is
+`UNKNOWN`, saying so.
 
-**The model** is the one CROM already has; nothing is configured separately.
+**The model** is the one of the execution contracts (11.11, D-167), and nothing beyond it.
+The analysis reads each cycle's contract and gives a verdict per property: `PASS`, `FAIL`,
+`UNKNOWN` (with what is missing) or `NA`.
 
-- Priority: derived from the deadline, by the same rule in every process (D-46). Activities
-  that are not real time are not analysed: they run below every `SCHED_FIFO` thread and no
-  guarantee can be given.
-- Processor: the activity's `cpu(n)`, or the `cpus:` of its process in the file; otherwise
-  "any".
-- A `Loop` is one task whose cost is the sum of its stages; a stage with its own lower rate
-  is counted as if it ran every cycle (a safe bound).
-- An activity activated `on <topic>` is sporadic: its minimum separation is the period of the
-  topic's writer (the smallest, if several).
+- Tasks: the contracts with real time (`Try` or `Required`). Those without it are not
+  analysed (`NA`): they run below every `SCHED_FIFO` thread and no guarantee can be given; they
+  still count as holders of guarded states.
+- Priority: the executor's, derived from the deadline by the same rule in every process
+  (D-46); a step of a chain runs at the priority of its chain.
+- Processor: the contract's CPU set (`cpu(n)`), or the `cpus:` of its process in the file
+  (by the process of its identity, a field); otherwise any.
+- Arrival: `Periodic` by its period; `Sporadic` (on data, requests or triggers) by its least
+  gap, `at_most`, or `UNKNOWN` without one; `Mixed` adds the demand of both: its clock and its
+  least gap each bring a step, and a step of each may wait at once. An activity the schedule of
+  the system activates `on <topic>` has no least gap: `UNKNOWN`. The time between looks of a
+  step without a clock is never a period.
+- A chain is one task: its steps merged by union (the sum of their costs; the most frequent
+  clock and every least gap; the strictest deadline; the longest hold per guarded state, an
+  unknown one dominating), so that no order of declarations changes a verdict.
 - Offsets of a time table are ignored (a safe bound).
 
 **The analysis.**
@@ -4756,26 +4774,31 @@ warning that there is no guarantee for them.
   `w = C' + B + Σ ⌈(w + Jj)/Tj⌉·Cj'` over the activities `j` of higher or equal priority on
   that processor, iterated to a fixed point or past the deadline, and `R = J + w`. Activities of equal priority (FIFO threads
   do not preempt one another) count each other as interference. The activity is schedulable
-  if `R ≤ D`. The result is exact for one processor, independent tasks and `D ≤ T`, which
-  CROM validates in every schedule.
+  if `R ≤ D`. A task's own streams each add one step (a mixed arrival pays two). The
+  recurrence is exact for one processor, independent tasks and `D ≤ T`: CROM refuses `D > T`
+  in a periodic real-time schedule, and any other contract with a deadline beyond its least
+  separation (`D > T`, the case of Lehoczky) is outside the model: `UNKNOWN`, never a
+  number. Integer nanoseconds, a bounded number of iterations.
 - **Per-processor utilization** `U = Σ C/T`: above 1 is an error, with the figures.
-- **Not pinned.** Linux places the thread and there is no cheap exact analysis. The total
-  utilization against the number of processors and the utilization of each activity are
-  reported with a warning ("without cpu(): not guaranteed; pin cores so crom check can prove
-  it"). Total utilization above the number of processors is an error.
+- **Not pinned.** Linux places the thread and there is no cheap exact analysis: the response
+  of a task not tied to one processor is `UNKNOWN`, and it interferes with every processor it
+  may run on (its CPU set, or all). Total utilization above the number of processors is a
+  `FAIL`.
 
 **Blocking, jitter and context switches (Aud-5, D-139).** The three terms the textbook
 equation adds to C and to the interference:
 
 - **B, blocking** by guarded states (8.9), whose locks inherit priority and never nest. For
   task i, over the states that i or a task of higher or equal priority uses (push-through
-  blocking) and the tasks j of lower priority in the same process, `B_i = min(Σ_k max_j h_jk,
-  Σ_j max_k h_jk)`, where h is the declared most held (`max_hold`, or `sections:` in the
-  file). A family of states (D-150) counts once per lower-priority task. A state with a
-  real-time user and no figure is warning CK-73: not guaranteed.
+  blocking) and the holders j of lower priority in the same process, `B_i = min(Σ_k max_j
+  h_jk, Σ_j max_k h_jk)`, where h is the declared most held (`max_hold`, or `sections:` in the
+  file). The holders are all the contracts that declare the state, with real time or not.
+  A family of states (D-150) counts once per lower-priority holder. `UNKNOWN` when a holder's
+  section is not declared (CK-73), when the state has no declared users (any thread may hold
+  it), or when its users are not all on the one processor of the task (blocking across
+  processors is outside the model, CK-76).
 - **J, activation jitter**: `jitter:` per machine (or for all of them under `timing:`), how
-  late a real-time thread wakes there; an activity `on <topic>` also inherits the deadline of
-  its writer, which bounds that writer's R.
+  late a real-time thread wakes there.
 - **Context switches**: `switch:` per machine; each task pays two per preemption,
   `C' = C + 2·switch`.
 
@@ -4790,9 +4813,13 @@ real-time activity that is not pinned while others are is a warning; a process w
 `realtime:` (its systemd priority) is above the priorities CROM gives its activities is a
 warning.
 
-**Tighter chains.** With costs, a stage that is ordered or data-driven adds its response time
-R instead of its deadline. A chain that crosses machines adds the `network:` delay declared
-on the chain; without it, a warning says that a chain between machines has no network delay.
+**Tighter chains.** A chain's bound is built from proven responses only: a stage that is
+ordered or data-driven adds its response time R; in a time table, the stages before the last
+count their deadline slot, proven only because their responses are. A stage whose response
+is not proven (no cost, not real time, not pinned, no least gap) makes the chain `UNKNOWN`,
+and the output says the hypothesis (`if /x ends within its deadline 8ms (why), it is at most
+…`): a declared deadline is never printed as a bound (CK-77). A chain that crosses machines
+adds the `network:` delay declared on the chain; without it, the chain is `UNKNOWN`.
 How stages are linked matters and is modelled explicitly (`schedule::Link`: `Unchained`,
 `TimeTable`, `Relay`, `OnData`): in a time table between processes the next stage starts at
 its offset even if the previous one finishes early, so only the last stage counts its R; in
@@ -4806,8 +4833,14 @@ Output, per machine and processor:
       /localizer_node:rt   C 2.3ms (file), T 20ms, D 20ms: R 2.5ms
       /controller_node:rt  C 4ms (budget), T 33ms, D 10ms: R 6.5ms
   ! processor 3 of robot: utilization 1.20 (more than 1): /a 6ms/10ms, /b 3ms/5ms
-  ~ 1 real-time activity of robot without a budget, not guaranteed: /planner_node:plan
+  ~ /planner_node:plan of robot: not proven: its cost is not known (Schedule::budget, budgets: in the file)
 ```
+
+**What a verdict does** follows rigor (11.9): of a contract that declares it (`realtime:
+Required`, a deadline with `on_miss`, a stage of a declared chain, a closed system), a `FAIL`
+or an `UNKNOWN` is an error, which stops `crom deploy` (and a closed system does not start);
+of one that does not, it is advice. A processor the machine does not have is always an
+error.
 
 **Why.** Period, deadline, priority and processor were already declared; with the cost, a
 textbook analysis gives a real guarantee for the common deployment (critical activities
@@ -4833,8 +4866,12 @@ is the design of D-103, kept for after 1.0.
 - The reference test is the textbook example (C, T) = (3, 7), (3, 12), (5, 20), with
   R = 3, 6, 20, and a variant that does not fit; it must keep passing.
 
-**Status.** Implemented, with the terms of Aud-5. The reference tests include the textbook
-blocking cases (two tasks and one lock, push-through blocking, the minimum of the two sums).
+**Status.** Implemented, with the terms of Aud-5 and the verdicts of D-167 (11.11). The
+reference tests include the textbook blocking cases (two tasks and one lock, push-through
+blocking, the minimum of the two sums), properties of the analyser (permuting declarations
+never changes a verdict, raising a cost or a hold never improves one, an unknown holder never
+makes one better) and a discrete-time simulator that no proven response is below, with the
+case of Lehoczky (`D > T`) `UNKNOWN`.
 
 **Rejected** for Aud-5: a blocking term for nested locks (nesting is an error, 8.9); priority
 ceiling (8.9).
@@ -4919,7 +4956,10 @@ The mechanism has three parts.
 what it verified: every component with the machine it runs on (or `*` for any), its ports
 with their types and hashes (the hidden topics of a service or action go with their port),
 `external` and `multi`, and the declarations that must not be changed afterwards: `faults:
-allowed` (D-106), the black box (D-109) and `integrity:` (D-110). The seal carries a
+allowed` (D-106), the black box (D-109) and `integrity:` (D-110); and, since its version 2,
+the execution contract of each cycle and the `max_age` of each input (D-167, 11.11): a cycle
+whose period, policy, deadline or reactions changed, or an input whose freshness changed, is
+refused with `Error::Closed` when it starts. The seal carries a
 **fingerprint**: the SHA-256 of its canonical text. Processes that were not described are
 listed with a warning: if they make CROM components, a sealed system refuses them.
 
@@ -5008,8 +5048,9 @@ Applied to the tools:
   verdict.
 - `crom deploy` and `crom deploy check` run `crom check` first. What it finds **stops the
   deploy only if the system declares rigor**: `closed: true`, `chains:` or `modes:`
-  (`declares_rigor` in `crom-cli`). Otherwise the findings are printed and the deploy goes
-  on, with a line that says so. `--no-check` skips the check, except that a closed system and
+  (`declares_rigor` in `crom-cli`), or if a contract that declares rigor (`realtime:
+  Required`, a deadline with `on_miss`) has a property that fails or is not proven (D-167).
+  Otherwise the findings are printed and the deploy goes on, with a line that says so. `--no-check` skips the check, except that a closed system and
   a system with modes cannot be deployed without it.
 - Running a program needs no check and no system file at all.
 - A sealed system is the strictest level: the check is no longer advice or a gate but
@@ -5053,7 +5094,7 @@ machines against the measured clock uncertainty (D-27).
 
 ### 11.11 One execution contract, from the code to the verdict (D-167)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
+**Status.** Implemented. Accepted by fmrico (2026-12-25). From the independent audit of
 2026-12-24 (N01, N02, N03, I02, I11 = RT-01, RT-02, I12, I13, I14, I15, I40, RT-03, RT-04,
 RT-05, RT-08 in part, SAFE-01 in part) and its verification on `e15cd32`.
 
@@ -5145,6 +5186,48 @@ I14 vectors, I40 free task) as a test of `crom check`; `Try` and `Required` told
 the runtime would still disagree elsewhere. Extending the analyser to every variant of
 priority inheritance across CPUs: outside what can be proven simply; such systems get
 `UNKNOWN`.
+
+**As implemented.**
+- The type is `crom::contract::ExecutionContract` (`Identity`, `Executor` with `Policy`,
+  `Arrival`, `Lock`, `Own` with `Direction`, `Reactions`). `Schedule::validate` and
+  `ExecutionContract::of` are one validation; `ExecutionContract::read` is the one reader of a
+  description (versions 1 and 2) and the seal reads its contracts with it. `Cycle::contract()`
+  gives it. The reactions (`on_miss`, `on_stale`, `on_stuck`, `on_alloc`, `on_daemon_lost`) are
+  part of it: a deadline with a reaction declares rigor, and the seal covers them.
+- A cycle keeps its contract, not a copy of the schedule: its deadline, its wake on data or
+  requests and its least gap are the contract's. A step of a chain takes the executor of its
+  chain (the description says the policy it really runs with); a lone step (a
+  `Component::run` or an activity woken by data, requests or triggers) is the cycle of its
+  owner, with its identity, policy, deadline and budget, and its whole is made from its
+  contract (`Cycle::pace_alone`: the period, or how often it looks while nothing wakes it,
+  never written as a rate). `Component::run` on data is built as an activity of one step.
+  Its report: the step's measures, and the thread's (`stop`, `skipped`, `realtime`), named in
+  the fields of `RunReport`. The cycles of a lone step are counted on it (`max_cycles`, held
+  ones too), with no second counter: a step whose cycles are over (its `max_cycles`, a
+  reaction that stops) ends its chain, and the report says why (`Stop::MaxCycles`...).
+- The thread that only drives the life cycle of a component of a run (`driver`) runs no step:
+  it has no contract to say or to seal, and is not described.
+- The description (`crom__describe` version 2) writes the contract: `period`, `min_gap`,
+  `sources` (`data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or
+  `required`), `priority`, `cpus`, `budget`, `start`, `chains`, `raises`, `owns`, `locks`
+  (`<hold>` or `unknown`, `x <n>` holds per step, `open` when nobody was declared for it) and
+  the reactions that are not the default. Version 1 (`rate`, `realtime: true`, `on`,
+  `at_most`, `shares`, `holds`) is still read; `realtime: true` reads as `Try`, the weaker.
+- `crom check` keeps the contract of each cycle (`check::Cycle`), with the machine and the
+  process of its identity set by the collector as fields. Its timing analysis gives a
+  `Property` per subject (`timing::analyse`) with its `Verdict`; a finding demanded by a
+  contract's rigor (`Finding::demanded`) stops `crom deploy` even in a system that declares no
+  rigor itself. A cost that was only measured (`--live`) never proves a response.
+- The seal (version 2) carries each cycle's contract and each input's `max_age`; when a cycle
+  starts, the core compares its contract (without the guarded states, which the description
+  gathers; without its rates when they are asked, D-147) and the freshness of its inputs with
+  the seal: a difference is `Error::Closed`, saying what runs and what was checked. A seal of
+  version 1 says nothing of contracts.
+- The stuck watch is armed when the cycle starts, before its inputs are taken (the watch
+  itself is D-168's). The wait of a cycle on a simulated clock uses the one conversion of the
+  clock (`ClockState::until`, I15).
+- Holds per step are carried (`Lock::per_step`) but nothing declares them yet: no API gives
+  them, so they read as unknown and the blocking formula does not use them.
 
 ## 12. Names, namespaces and rewiring
 

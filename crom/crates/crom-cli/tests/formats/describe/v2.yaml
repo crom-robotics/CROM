@@ -1,0 +1,39 @@
+# What this program declares (crom --crom-describe).
+crom__describe:
+  version: 2
+  crom: 0.0.1
+  program: "pilot"
+/pilot:
+  crom:
+    cycle:
+      period: 20ms
+      deadline: 10ms
+      realtime: required
+      priority: 70
+      cpus: [1]
+      budget: 2ms
+      owns: ["output /cmd_vel"]
+      on_miss: deactivate 3/10
+    cycles:
+      listen:
+        min_gap: 25ms
+        sources: ["data"]
+        deadline: 25ms
+        owns: ["input /scan"]
+        locks:
+          "map": 300us
+          "board": unknown open
+    inputs:
+      /scan:
+        type: sensor_msgs/msg/LaserScan
+        hash: RIHS01_aa00000000000000000000000000000000000000000000000000000000000000
+        max_age: 100ms
+        integrity: true
+    outputs:
+      /cmd_vel:
+        type: geometry_msgs/msg/Twist
+        fixed: true
+        integrity: true
+        bytes: 1024
+    memory:
+      bytes: 1024

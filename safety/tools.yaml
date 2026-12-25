@@ -227,14 +227,14 @@ CK-31:
 
 CK-32:
   tool: [TL-2]
-  finding: warning
-  text: "{at} goes {} and what the network adds is not counted: network: in the chain"
+  finding: error
+  text: "{at}: not proven: if the network from {from} to {to} adds nothing (network: in the chain)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
 
 CK-33:
   tool: [TL-2]
   finding: error
-  text: "{at}: {bound}: {}"
+  text: "{at}: {bound}: {} (a bound built only on proven responses, over the limit)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]
 
 CK-34:
@@ -366,37 +366,37 @@ CK-54:
 CK-55:
   tool: [TL-2]
   finding: warning
-  text: "{} real-time activit{} of {at} without a budget, not guaranteed: {} (Schedule::budget, budgets:"
+  text: "{} of {at}: not proven: its cost is not known (Schedule::budget, budgets: in the file); an error if it declares rigor"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-56:
   tool: [TL-2]
   finding: error
-  text: "processor {core} of {at}: utilization {u:.2} (more than 1): {}"
+  text: "processor {core} of {at}: utilization {u:.2} (more than 1): {} (advice if nothing on it declares rigor)"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-57:
   tool: [TL-2]
   finding: error
-  text: "{} on processor {core} of {at} can miss its deadline of {}: with what runs before it there"
+  text: "{} on processor {} of {at} can miss its deadline of {}: {why} (advice if it declares no rigor)"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-58:
   tool: [TL-2]
   finding: error
-  text: "{at}: real-time utilization {u:.2} with {n} processors: it does not fit"
+  text: "{at}: real-time utilization {u:.2} with {n} processors: it does not fit (advice if nothing declares rigor)"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-59:
   tool: [TL-2]
   finding: warning
-  text: "{} of {at} not tied to a processor while others are: it may land where one of more priority"
+  text: "{} of {at}: not proven: not tied to one processor (cpu() for it, or cpus: of its process); a task free to move interferes with every processor it may run on"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-60:
   tool: [TL-2]
   finding: warning
-  text: "{at}: real-time utilization {u:.2}, but {} not tied to processors: not guaranteed (cpu() for each"
+  text: "{} of {at}: not proven: {why}, for a sporadic arrival without a least gap or a deadline beyond it (D > T, outside the model); an error if it declares rigor"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-61:
@@ -474,7 +474,7 @@ CK-72:
 CK-73:
   tool: [TL-2]
   finding: warning
-  text: "A guarded state shared by real-time activities without a declared most held (max_hold, or sections: in the file): what waits for it is not guaranteed."
+  text: "{} of {at}: not proven: how long {} holds '{}' is not declared (max_hold in its code, or sections: in the file); an error if it declares rigor"
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
 
 CK-74:
@@ -488,3 +488,15 @@ CK-75:
   finding: warning
   text: "A real-time cycle seen starting later than the jitter declared for its machine (crom check --live): the response times are optimistic."
   code: ["crom/crates/crom-cli/src/check/timing.rs#check"]
+
+CK-76:
+  tool: [TL-2]
+  finding: error
+  text: "A guarded state held by a contract without real time, held across processors, or with no declared users (any thread may hold it): every holder counts in the blocking, and what cannot be bounded is not proven (an error if it declares rigor)."
+  code: ["crom/crates/crom-cli/src/check/timing.rs#blocking"]
+
+CK-77:
+  tool: [TL-2]
+  finding: error
+  text: "{at}: not proven: if {hypotheses}, it is {bound}: a chain whose bound rests on a deadline or on a stage whose response is not proven (a chain declares rigor)"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#chain_finding"]

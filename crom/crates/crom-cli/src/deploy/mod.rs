@@ -329,7 +329,7 @@ fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), 
     let (text, errors, setup) = crate::check::checked(Some(system), file, &[], crate::check::collect::TIMEOUT)?;
     say(out, &text);
     if errors > 0 {
-        if !declares_rigor(system) {
+        if !declares_rigor(system) && setup.demanded == 0 {
             say(
                 out,
                 &format!(

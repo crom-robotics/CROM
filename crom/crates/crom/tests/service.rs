@@ -874,6 +874,37 @@ fn an_activity_on_requests_runs_when_it_is_asked_and_never_by_a_clock() {
     assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }
 
+// A step of a chain woken by the requests to its server (D-161): answered as they come,
+// between the cycles of its chain, at most as often as it says (without at_most, as often as
+// its chain has cycles).
+#[test]
+fn a_step_of_a_chain_on_requests_runs_when_it_is_asked() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let side = side;
+    let served = Arc::new(AtomicU32::new(0));
+    let s = served.clone();
+    let mut chain = crom::Chain::new("serve", Schedule::every(Duration::from_secs(1)).handle_signals(false));
+    chain
+        .add(&side, server, move |ctx, server| {
+            let n = u32::try_from(server.serve(add)?).unwrap_or(0);
+            if s.fetch_add(n, Ordering::SeqCst) + n >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .cycle("serve")
+        .on_request()
+        .at_most(100.0);
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
+    crom::run(&[&side], vec![], vec![chain]).unwrap();
+    let took = asking.join().unwrap();
+    assert_eq!(served.load(Ordering::SeqCst), 3);
+    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+}
+
 #[test]
 fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
     let t = TestDomain::new();

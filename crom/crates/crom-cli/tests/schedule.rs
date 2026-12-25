@@ -30,15 +30,14 @@ fn comp(fqn: &str, machine: &str, activities: &[(Option<&str>, u64, u64, &[&str]
     let mut c =
         Component { fqn: fqn.into(), from: "test".into(), machine: Some(machine.into()), ..Component::default() };
     for (name, period, deadline, owns) in activities {
-        c.cycles.push(Cycle {
-            name: name.map(str::to_string),
-            period: ms(*period),
-            deadline: ms(*deadline),
-            realtime: false,
-            in_chain: None,
-            owns: owns.iter().map(|s| s.to_string()).collect(),
-            ..Cycle::default()
-        });
+        let mut contract = crom::contract::ExecutionContract::periodic(ms(*period));
+        contract.deadline = ms(*deadline);
+        contract.identity.component = fqn.into();
+        contract.identity.activity = name.map(str::to_string);
+        for t in *owns {
+            contract.own(crom::contract::Own { direction: crom::contract::Direction::Output, name: t.to_string() });
+        }
+        c.cycles.push(Cycle::of(contract));
         for t in *owns {
             c.ports
                 .entry("outputs".into())
@@ -79,6 +78,19 @@ fn pipeline() -> Vec<Component> {
 
 fn with(decl: ScheduleDecl, chains: Vec<Chain>) -> Setup {
     Setup { components: pipeline(), ages_known: true, schedule: decl, chains, ..Setup::default() }
+}
+
+// The same, each activity of the chain in real time on a processor of its own with its deadline
+// as its budget: their responses are proven (the deadlines, alone there).
+fn with_rt(decl: ScheduleDecl, chains: Vec<Chain>) -> Setup {
+    let mut s = with(decl, chains);
+    for (cpu, c) in s.components.iter_mut().enumerate() {
+        let y = &mut c.cycles[0];
+        y.contract.budget = Some(y.contract.deadline);
+        y.contract.executor.cpus = vec![cpu];
+        y.contract = y.contract.clone().with_policy(crom::contract::Policy::Try);
+    }
+    s
 }
 
 #[test]
@@ -215,8 +227,8 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
         max_latency: ms(20),
         network: None,
     };
-    let notes = |decl: ScheduleDecl| texts(&check(&with(decl, vec![chain.clone()])), Level::Note).join("\n");
-    let errs = |decl: ScheduleDecl| texts(&check(&with(decl, vec![chain.clone()])), Level::Error);
+    let notes = |decl: ScheduleDecl| texts(&check(&with_rt(decl, vec![chain.clone()])), Level::Note).join("\n");
+    let errs = |decl: ScheduleDecl| texts(&check(&with_rt(decl, vec![chain.clone()])), Level::Error);
     // Unscheduled: (10 + 3) + (10 + 4) = 27 ms, over 20.
     assert!(
         errs(ScheduleDecl::default()).iter().any(|t| t.contains("at most 27ms (limit 20ms)")),
@@ -232,14 +244,14 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
     assert!(notes(ordered.clone()).contains("at most 9ms (limit 20ms)"), "{}", notes(ordered.clone()));
     assert!(errs(ordered).is_empty());
     // A writer whose cycle owns nothing (a plain run): its component writes /scan, enough.
-    let mut plain = with(
+    let mut plain = with_rt(
         ScheduleDecl {
             orders: vec![order("c", &["/sensor", "/localizer:rt", "/controller:rt"], None)],
             activation: vec![],
         },
         vec![chain.clone()],
     );
-    plain.components[0].cycles[0].owns.clear();
+    plain.components[0].cycles[0].contract.owns.clear();
     assert!(texts(&check(&plain), Level::Note).join("\n").contains("at most 9ms (limit 20ms)"), "{:#?}", check(&plain));
     // Without the sensor in the order the localizer waits for its own period: 13 + 4.
     let without_writer =
@@ -248,7 +260,7 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
     // What the error says of each stage.
     let tight = Chain { max_latency: ms(5), ..chain.clone() };
     let said = texts(
-        &check(&with(
+        &check(&with_rt(
             ScheduleDecl {
                 orders: vec![order("c", &["/sensor", "/localizer:rt", "/controller:rt"], None)],
                 activation: vec![],
@@ -258,13 +270,21 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
         Level::Error,
     );
     assert!(
-        said.iter().any(|t| t.contains("/localizer 3ms deadline after the writer of its input (2ms)")
-            && t.contains("/controller 4ms deadline (scheduled after the stage before)")),
+        said.iter().any(|t| t.contains("/localizer 3ms response after the writer of its input (2ms)")
+            && t.contains("/controller 4ms response (scheduled after the stage before)")),
         "{said:#?}"
     );
-    // On the data of the localizer: the same.
+    // On the data of the localizer: data may come at any time, so the response of the
+    // controller is not proven (no least gap), and neither is the chain.
     let on = ScheduleDecl { orders: vec![], activation: vec![("/controller:rt".into(), "/pose".into())] };
-    assert!(notes(on).contains("at most 17ms"));
+    assert!(
+        errs(on.clone())
+            .iter()
+            .any(|t| t
+                .contains("not proven: if /controller ends within its deadline 4ms (activated on the data of /pose")),
+        "{:#?}",
+        errs(on)
+    );
     // Out of order (the controller first): no help.
     let backwards =
         ScheduleDecl { orders: vec![order("c", &["/controller:rt", "/localizer:rt"], None)], activation: vec![] };

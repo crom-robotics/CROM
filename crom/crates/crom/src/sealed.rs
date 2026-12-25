@@ -22,14 +22,16 @@
 //! ports again. A seal that cannot be read, or whose fingerprint does not match what it
 //! says, refuses everything: closed, never open by mistake.
 
+use crate::contract::{ExecutionContract, Identity};
 use crate::param_file::{parse, unquoted, Node};
 use crom_core::domain::Domain;
 use crom_core::endpoint::EndpointRecord;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// Version of the format.
-pub const VERSION: u32 = 1;
+/// Version of the format. Version 2 adds the execution contracts of the cycles and the
+/// freshness contracts of the inputs (D-167); a seal of version 1 is still read.
+pub const VERSION: u32 = 2;
 
 /// The machine of a component that may run on any (described without a system file).
 pub const ANY_MACHINE: &str = "*";
@@ -41,6 +43,8 @@ pub struct SealedPort {
     pub ros_type: String,
     /// `RIHS01_...`; empty when not known (actions).
     pub hash: String,
+    /// The freshness contract of an input, if it has one (D-167).
+    pub max_age: Option<std::time::Duration>,
 }
 
 /// A sealed component: where it runs and its ports by kind (`inputs`, `outputs`,
@@ -51,6 +55,9 @@ pub struct SealedComponent {
     pub machine: String,
     /// Its ports.
     pub ports: BTreeMap<String, BTreeMap<String, SealedPort>>,
+    /// The execution contract of each of its cycles, by its name (empty: the main one), as
+    /// it was checked (D-167).
+    pub contracts: BTreeMap<String, ExecutionContract>,
 }
 
 /// A sealed system.
@@ -112,7 +119,21 @@ impl Sealed {
                 let _ = writeln!(out, "  {kind}:");
                 for (name, p) in ports {
                     let hash = if p.hash.is_empty() { String::new() } else { format!(" {}", p.hash) };
-                    let _ = writeln!(out, "    {name}: {}{hash}", p.ros_type);
+                    let age =
+                        p.max_age.map_or(String::new(), |d| format!(" max_age {}", crom_core::units::duration_text(d)));
+                    let _ = writeln!(out, "    {name}: {}{hash}{age}", p.ros_type);
+                }
+            }
+            // Only when there are some: a seal of version 1 keeps its fingerprint.
+            if let Some(main) = c.contracts.get("") {
+                let _ = writeln!(out, "  cycle:");
+                main.write(&mut out, "    ");
+            }
+            if c.contracts.keys().any(|k| !k.is_empty()) {
+                let _ = writeln!(out, "  cycles:");
+                for (name, contract) in c.contracts.iter().filter(|(k, _)| !k.is_empty()) {
+                    let _ = writeln!(out, "    {name}:");
+                    contract.write(&mut out, "      ");
                 }
             }
         }
@@ -158,8 +179,8 @@ impl Sealed {
                 "crom__sealed" => {
                     for (k, v) in fields {
                         match k.as_str() {
-                            "version" if scalar(v) == VERSION.to_string() => {}
-                            "version" => return Err(format!("version {} is not {VERSION}", scalar(v))),
+                            "version" if (1..=VERSION).any(|n| scalar(v) == n.to_string()) => {}
+                            "version" => return Err(format!("version {} is not 1 to {VERSION}", scalar(v))),
                             "fingerprint" => fingerprint = Some(scalar(v)),
                             "machine" => sealed.machine = Some(scalar(v)),
                             other => return Err(format!("crom__sealed: unexpected '{other}'")),
@@ -201,6 +222,14 @@ impl Sealed {
                             (kind, Node::Map(written)) if KINDS.contains(&kind) => {
                                 let found = ports_of(kind, written)?;
                                 c.ports.entry(kind.to_string()).or_default().extend(found);
+                            }
+                            ("cycle", v) => {
+                                c.contracts.insert(String::new(), sealed_contract(node, None, v)?);
+                            }
+                            ("cycles", Node::Map(cycles)) => {
+                                for (name, v) in cycles {
+                                    c.contracts.insert(name.clone(), sealed_contract(node, Some(name), v)?);
+                                }
                             }
                             (other, _) => return Err(format!("{node}: unexpected '{other}'")),
                         }
@@ -261,14 +290,96 @@ impl Sealed {
     }
 }
 
+// The contract of a cycle of `node` a seal says, read by the reader of descriptions.
+fn sealed_contract(node: &str, activity: Option<&str>, v: &Node) -> Result<ExecutionContract, String> {
+    let identity =
+        Identity { component: node.to_string(), activity: activity.map(str::to_string), ..Identity::default() };
+    let at = crom_core::names::Activity::name(node, activity);
+    ExecutionContract::read(v, &at, crate::describe::VERSION, identity).map_err(|e| e.join("; "))
+}
+
+// What of a contract the runtime compares with its seal: everything it knows when its cycles
+// start (the guarded states it holds are gathered by the description); of one whose rates are
+// asked when it is activated (D-147), not its rates.
+fn compared(contract: &ExecutionContract, asks_rates: bool) -> String {
+    let mut c = contract.clone();
+    c.locks.clear();
+    if asks_rates {
+        c.arrival = c.arrival.with_period(std::time::Duration::from_secs(1));
+        c.set_min_gap(None);
+    }
+    c.canonical()
+}
+
+impl Sealed {
+    /// Whether the cycle of `contract` runs as it was checked (D-167): its contract, and the
+    /// freshness contract of each input it takes (`max_ages`). A seal of version 1, without
+    /// contracts, says nothing of them.
+    pub fn allows_contract(
+        &self,
+        contract: &ExecutionContract,
+        asks_rates: bool,
+        max_ages: &[(String, Option<std::time::Duration>)],
+    ) -> Result<(), String> {
+        let node = &contract.identity.component;
+        self.allows_component(node)?;
+        let Some(c) = self.components.get(node) else { return Ok(()) };
+        if c.contracts.is_empty() {
+            return Ok(());
+        }
+        let name = contract.identity.name();
+        let key = contract.identity.activity.clone().unwrap_or_default();
+        let Some(sealed) = c.contracts.get(&key) else {
+            return Err(format!(
+                "{name}: a cycle that is not in the sealed system (fingerprint {})",
+                short(&self.fingerprint())
+            ));
+        };
+        let (now, then) = (compared(contract, asks_rates), compared(sealed, asks_rates));
+        if now != then {
+            let only = |a: &str, b: &str| -> Vec<String> {
+                a.lines().filter(|l| !b.lines().any(|m| m == *l)).map(|l| l.trim().to_string()).collect()
+            };
+            return Err(format!(
+                "{name}: it does not run as it was checked: it runs with [{}], it was checked with [{}] (fingerprint {})",
+                only(&now, &then).join("; "),
+                only(&then, &now).join("; "),
+                short(&self.fingerprint())
+            ));
+        }
+        for (topic, age) in max_ages {
+            let sealed_age = c.ports.get("inputs").and_then(|p| p.get(topic)).map(|p| p.max_age);
+            if let Some(then) = sealed_age.filter(|then| then != age) {
+                let say =
+                    |d: Option<std::time::Duration>| d.map_or("none".to_string(), crom_core::units::duration_text);
+                return Err(format!("{name}: input {topic} has max_age {} (sealed: {})", say(*age), say(then)));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn ports_of(kind: &str, entries: &[(String, Node)]) -> Result<Vec<(String, SealedPort)>, String> {
     let mut out = Vec::new();
     for (name, node) in entries {
         let Node::Scalar(text) = node else { return Err(format!("{kind}.{name}: expected its type")) };
         let mut words = text.split_whitespace();
         let ros_type = words.next().ok_or_else(|| format!("{kind}.{name}: its type is missing"))?.to_string();
-        let hash = words.next().unwrap_or("").to_string();
-        out.push((name.clone(), SealedPort { ros_type, hash }));
+        let mut hash = String::new();
+        let mut max_age = None;
+        while let Some(word) = words.next() {
+            match word {
+                "max_age" => {
+                    let d = words.next().ok_or_else(|| format!("{kind}.{name}: max_age without a duration"))?;
+                    let d = crom_core::units::duration(d, crom_core::units::Bare::Refused)
+                        .map_err(|e| format!("{kind}.{name}: max_age: {e}"))?;
+                    max_age = Some(d);
+                }
+                h if hash.is_empty() && h.starts_with("RIHS01_") => hash = h.to_string(),
+                other => return Err(format!("{kind}.{name}: unexpected '{other}'")),
+            }
+        }
+        out.push((name.clone(), SealedPort { ros_type, hash, max_age }));
     }
     Ok(out)
 }
@@ -356,6 +467,27 @@ pub(crate) fn check(domain: &Domain, node: &str, record: Option<&EndpointRecord>
     })
 }
 
+/// Whether `domain` lets the cycle of `contract` run as it runs (D-167); refused with the
+/// reason, remembered for `crom ps`.
+pub(crate) fn check_contract(
+    domain: &Domain,
+    contract: &ExecutionContract,
+    asks_rates: bool,
+    max_ages: &[(String, Option<std::time::Duration>)],
+) -> Result<(), crate::Error> {
+    let node = contract.identity.component.as_str();
+    let verdict = match of_domain(domain) {
+        Ok(None) => return Ok(()),
+        Ok(Some(sealed)) => sealed.allows_contract(contract, asks_rates, max_ages),
+        Err(e) => Err(e),
+    };
+    verdict.map_err(|reason| {
+        refused(domain.shm_dir(), node, &reason);
+        crate::report::Teller::of(domain).keep(crate::blackbox::Kind::Sealed, crate::log::Level::Error, node, &reason);
+        crate::Error::Closed { reason }
+    })
+}
+
 /// A sealed domain (or one whose seal cannot be read) is not rewired: its connections are
 /// the ones verified.
 pub(crate) fn check_remap(domain_dir: &std::path::Path, node: &str, to: &str) -> Result<(), crate::Error> {
@@ -409,12 +541,12 @@ mod tests {
         let mut c = SealedComponent { machine: "robot".into(), ..SealedComponent::default() };
         c.ports.entry("inputs".into()).or_default().insert(
             "/scan".into(),
-            SealedPort { ros_type: "sensor_msgs/msg/LaserScan".into(), hash: "RIHS01_aa".into() },
+            SealedPort { ros_type: "sensor_msgs/msg/LaserScan".into(), hash: "RIHS01_aa".into(), max_age: None },
         );
         c.ports
             .entry("actions".into())
             .or_default()
-            .insert("/go".into(), SealedPort { ros_type: "t/action/Go".into(), hash: String::new() });
+            .insert("/go".into(), SealedPort { ros_type: "t/action/Go".into(), hash: String::new(), max_age: None });
         s.components.insert("/controller".into(), c);
         s.components.insert("/viewer".into(), SealedComponent { machine: ANY_MACHINE.into(), ..Default::default() });
         s
@@ -461,7 +593,7 @@ mod tests {
         assert!(Sealed::parse(&edited).unwrap_err().contains("edited after it was sealed"));
         let no_print = text.lines().filter(|l| !l.contains("fingerprint")).collect::<Vec<_>>().join("\n");
         assert!(Sealed::parse(&no_print).unwrap_err().contains("no fingerprint"));
-        assert!(Sealed::parse(&text.replace("version: 1", "version: 9")).unwrap_err().contains("version 9"));
+        assert!(Sealed::parse(&text.replace("version: 2", "version: 9")).unwrap_err().contains("version 9"));
         assert!(Sealed::parse("a: [").is_err());
         assert!(Sealed::parse("/x:\n  inputs:\n    /a: t/msg/T\n").unwrap_err().contains("'machine' is missing"));
     }

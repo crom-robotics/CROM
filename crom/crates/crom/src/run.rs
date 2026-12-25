@@ -128,6 +128,11 @@ pub trait Port {
         ""
     }
 
+    /// The freshness contract of an input (D-167: the seal covers it).
+    fn port_max_age(&self) -> Option<Duration> {
+        None
+    }
+
     /// Bookkeeping that may make system calls, done while the cycle waits for the next
     /// one and only if there is time: never inside a step (D-47). Nothing by default.
     fn between_cycles(&mut self) {}
@@ -187,6 +192,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_kind(&self) -> &'static str {
         (**self).port_kind()
+    }
+
+    fn port_max_age(&self) -> Option<Duration> {
+        (**self).port_max_age()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {
@@ -525,6 +534,17 @@ impl Schedule {
     /// Whether the cycles can run like this: the checks of [`Cycle::new`], for whoever
     /// builds a schedule and wants to know before (the bindings of other languages).
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_own()?;
+        // What its contract says of it (D-167): the budget within the deadline, D <= T for a
+        // periodic real-time cycle, every duration in range.
+        crate::contract::ExecutionContract::unchecked(self)
+            .validate()
+            .map_err(|reason| Error::Cycle { name: "the cycles".into(), reason })
+    }
+
+    // The checks of the schedule itself, without those of its contract: for the cycle that
+    // keeps time for a chain, which runs by the contract of its steps.
+    fn validate_own(&self) -> Result<(), Error> {
         let (_, after, within) = self.miss;
         let wrong = |reason: String| Error::Cycle { name: "the cycles".into(), reason };
         if let Some(rate) = self.wrong_rate {
@@ -551,15 +571,11 @@ impl Schedule {
         if self.stuck_after.is_some_and(|after| after.is_zero()) {
             return Err(wrong("on_stuck: after zero makes no sense: more than zero".into()));
         }
-        if let Some(budget) = self.budget {
-            let deadline = self.deadline_or_period();
-            if budget.is_zero() || budget > deadline {
-                return Err(wrong(format!(
-                    "budget: {} makes no sense: more than zero, and at most the deadline ({})",
-                    DurationText(budget),
-                    DurationText(deadline)
-                )));
-            }
+        if let Some(gap) = self.at_most {
+            period_of(gap).map_err(|_| wrong(format!("at_most: every {} makes no sense", DurationText(gap))))?;
+        }
+        if self.deadline.is_some_and(|d| d.is_zero()) {
+            return Err(wrong("deadline: zero makes no sense: more than zero".into()));
         }
         Ok(())
     }
@@ -681,30 +697,6 @@ impl Schedule {
     // At most how often it runs for what wakes it besides its clock.
     pub(crate) fn at_most_gap(&self) -> Option<Duration> {
         self.at_most
-    }
-
-    // The schedule of the whole of a chain of one step made of an activity with this one:
-    // the data is its step's, and the signals are the business of the thread that drives.
-    pub(crate) fn for_whole_of_one(self) -> Schedule {
-        Schedule { signals: false, ..self.whole_of_one() }
-    }
-
-    // The same, where the signals are its own (a run of a component in its thread): the
-    // cycles the step asked for (max_cycles) are counted on the step, not on the whole,
-    // whose cycles are also those that look at what is asked while no data comes.
-    pub(crate) fn whole_of_one(self) -> Schedule {
-        // Without a clock, a run held back by at_most is taken in a look of the whole: they
-        // come at least that often, so it waits no longer than at_most says.
-        let period = match (self.clock, self.at_most) {
-            (false, Some(gap)) => self.period.min(gap),
-            _ => self.period,
-        };
-        Schedule { period, on_new_data: false, on_request: false, at_most: None, max_cycles: None, ..self }
-    }
-
-    // The most steps it runs, if it says so.
-    pub(crate) fn most_steps(&self) -> Option<u64> {
-        self.max_cycles
     }
 
     // What wakes the step besides its clock, if anything does (D-161).
@@ -859,13 +851,26 @@ impl Schedule {
         self.lifecycle_services.unwrap_or(by_rule || self.start != State::Active)
     }
 
-    // What the description of a program says of it (`--crom-describe`).
+    // Its deadline: the one it says, or its period; without a clock, its least gap if it has
+    // one (a step for data must end before the next may come), else how often it looks.
     pub(crate) fn deadline_or_period(&self) -> Duration {
-        self.deadline.unwrap_or(self.period)
+        let natural = if self.clock { self.period } else { self.at_most.unwrap_or(self.period) };
+        self.deadline.unwrap_or(natural)
     }
 
-    pub(crate) fn realtime_asked(&self) -> bool {
-        self.realtime != Realtime::Off
+    pub(crate) fn realtime_policy(&self) -> Realtime {
+        self.realtime
+    }
+
+    // What it does when things go wrong, as its contract says it.
+    pub(crate) fn reactions(&self) -> crate::contract::Reactions {
+        crate::contract::Reactions {
+            miss: self.miss,
+            stale: self.stale,
+            stuck: self.stuck_after.map(|after| (after, self.stuck)),
+            alloc: self.alloc,
+            daemon_lost: self.daemon_lost,
+        }
     }
 
     pub(crate) fn cpu_asked(&self) -> Option<usize> {
@@ -885,18 +890,14 @@ impl Schedule {
         self.period
     }
 
-    // The same, with another period.
-    pub(crate) fn rated(self, period: Duration) -> Schedule {
-        Schedule { period, ..self }
-    }
-
-    /// The schedule of a stage of a sequence that runs on this one: its own period (no
-    /// shorter than this one's), deadline and starting state, or this one's. A stage
-    /// follows its sequence: it neither waits, nor ends, nor asks for real time. What makes
-    /// no sense is said.
+    /// The schedule of a step of a chain that runs on this one: its own period (no shorter
+    /// than this one's), deadline (this one's by default) and starting state, with the
+    /// reactions of this one. How its thread runs (real time, processor) is not in it: the
+    /// step takes the executor of its chain in its contract (D-167). A step follows its chain:
+    /// it neither waits, nor ends, nor asks for real time. What makes no sense is said.
     #[doc(hidden)]
-    pub fn for_stage(
-        self,
+    pub fn of_step(
+        &self,
         period: Option<Duration>,
         deadline: Option<Duration>,
         start: Option<State>,
@@ -912,19 +913,22 @@ impl Schedule {
         if deadline.is_some_and(|deadline| deadline.is_zero()) {
             return Err("the deadline of a stage must be more than zero".to_string());
         }
+        // Its reactions and its life cycle are those its chain declares for its steps; its
+        // budget is its own (the chain's is of the whole).
         Ok(Schedule {
             period,
-            deadline,
+            deadline: Some(deadline.unwrap_or(self.deadline_or_period())),
             max_cycles: None,
             signals: false,
             realtime: Realtime::Off,
             cpu: None,
+            budget: None,
             start: start.unwrap_or(self.start),
             managed,
             on_new_data: false,
             on_request: false,
             at_most: None,
-            ..self
+            ..*self
         })
     }
 }
@@ -1077,10 +1081,12 @@ pub enum Miss {
     Stop,
 }
 
-/// What happened during a run.
+/// What happened during a run. Of an activity woken by data, requests or triggers, which a
+/// thread runs as a chain of one step, the fields are of its step but `stop`, `skipped` and
+/// `realtime`, which are of the thread that runs it (D-167).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunReport {
-    /// Why it ended.
+    /// Why it ended (the thread).
     pub stop: Stop,
     /// Cycles in which the step ran.
     pub steps: u64,
@@ -1088,19 +1094,35 @@ pub struct RunReport {
     pub held: u64,
     /// Cycles that finished after their deadline.
     pub deadline_misses: u64,
-    /// Scheduled cycles that never started because the previous ones took too long.
+    /// Scheduled cycles that never started because the previous ones took too long (the
+    /// thread).
     pub skipped: u64,
     /// Longest step.
     pub max_step: Duration,
     /// Longest delay between the scheduled start of a cycle and its real start.
     pub max_late: Duration,
-    /// The real-time priority the cycles ran with; `None` under ordinary scheduling.
+    /// The real-time priority the cycles ran with; `None` under ordinary scheduling (the
+    /// thread).
     pub realtime: Option<i32>,
     /// Steps that took longer than the budget of the schedule ([`Schedule::budget`]).
     pub budget_overruns: u64,
     /// Allocations made inside real-time steps, when the process watches them
     /// ([`Schedule::on_alloc`]).
     pub allocations: u64,
+}
+
+impl RunReport {
+    // The report of an activity run as a chain of one step (D-167): the measures of its step,
+    // and those of the thread that ran it (why it ended, unless its step ended it; its real
+    // time; what it skipped). Never a sum of the two: they count the same cycles.
+    pub(crate) fn of_step(step: &RunReport, whole: &RunReport) -> RunReport {
+        RunReport {
+            stop: if whole.stop == Stop::Step { step.stop } else { whole.stop },
+            skipped: whole.skipped,
+            realtime: whole.realtime,
+            ..*step
+        }
+    }
 }
 
 /// One cycle that is about to run.
@@ -1172,7 +1194,9 @@ pub enum Begin {
 #[derive(Debug)]
 pub struct Cycle {
     schedule: Schedule,
-    deadline: Duration,
+    // What it asks of its execution (D-167): built once, the one the runtime, the description
+    // and the seal go by.
+    contract: crate::contract::ExecutionContract,
     report: RunReport,
     number: u64,
     // When the cycle in progress, or the next one, has to start.
@@ -1244,24 +1268,22 @@ pub struct Cycle {
     pace: Option<(i64, u64)>,
     within: Option<(i64, u64)>,
     // A stage and the triggers of its sequence (D-144): those it may raise in its step, those
-    // that make it run besides its own rate, the least time between two of its cycles, a
-    // trigger that came too soon and waits, and when it last ran (as `pace`).
+    // that make it run besides its own rate (the least time between two of its cycles is the
+    // `at_most` of its schedule), a trigger that came too soon and waits, and when it last ran
+    // (as `pace`).
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
-    least_gap: Option<Duration>,
     pending: bool,
     last_turn: Option<i64>,
     // Whether the cycle that begins runs for a trigger, and the names of its marks in the
     // trace, once found.
     triggered: bool,
     trigger_marks: Option<(u32, u32)>,
-    // Triggers by data (D-156). A stage: it also runs on the data of its inputs. The cycle of
-    // a sequence: what its triggers by data watch, which wakes it between its cycles; whether
-    // the cycle in progress was woken by data (it runs only the stages that listen, and its
-    // next instant stays where it was), when it began, and how many there were.
-    on_inputs: bool,
-    // It also runs as soon as a server among its ports is asked (D-161).
-    on_requests: bool,
+    // Triggers by data (D-156). A stage: it also runs on the data of its inputs, or on the
+    // requests to its servers, as its schedule says. The cycle of a sequence: what its
+    // triggers by data watch, which wakes it between its cycles; whether the cycle in progress
+    // was woken by data (it runs only the stages that listen, and its next instant stays where
+    // it was), when it began, and how many there were.
     // The shared triggers it listens to (D-161), and how often each had been raised when
     // it last ran.
     rang: Vec<(crate::Trigger, u32)>,
@@ -1290,6 +1312,11 @@ pub struct Cycle {
     relayed: bool,
     // Its number among the cycles of a program that only describes itself.
     described: Option<usize>,
+    // It only drives the life cycle of its component (`crate::activity::driver`): it runs no
+    // step, has no contract of its own to say or to seal. And whether its contract was
+    // checked against the seal of its domain (D-167).
+    driver: bool,
+    sealed_checked: bool,
     // The last cycles, a bit each, 1 for a deadline missed; held cycles in a row; what was
     // missed since the last warning and when that was; when stale inputs were last said;
     // a transition a reaction asks for.
@@ -1417,13 +1444,25 @@ enum Asker {
 impl Cycle {
     /// Prepares the cycles of `schedule`; the first one starts at the first [`Cycle::begin`].
     pub fn new(schedule: Schedule) -> Result<Self, Error> {
-        schedule.validate()?;
+        let contract = crate::contract::ExecutionContract::of(&schedule)?;
+        Self::with_contract(schedule, contract)
+    }
+
+    // The cycle that keeps time for the steps of a chain: it runs by their contract, not by
+    // one of its own, which is not checked (D-167).
+    fn keeping_time(schedule: Schedule) -> Result<Self, Error> {
+        schedule.validate_own()?;
+        Self::with_contract(schedule, crate::contract::ExecutionContract::unchecked(&schedule))
+    }
+
+    fn with_contract(schedule: Schedule, contract: crate::contract::ExecutionContract) -> Result<Self, Error> {
         if schedule.signals {
             shutdown::install()?;
         }
         Ok(Cycle {
             schedule,
-            deadline: schedule.deadline.unwrap_or(schedule.period),
+            described: crate::describe::requested().then(|| crate::describe::cycle(&contract)),
+            contract,
             report: RunReport {
                 stop: Stop::Step,
                 steps: 0,
@@ -1475,14 +1514,11 @@ impl Cycle {
             within: None,
             raises: Vec::new(),
             on: Vec::new(),
-            least_gap: None,
             rates: None,
             sequence: None,
             pending: false,
             last_turn: None,
             triggered: false,
-            on_inputs: false,
-            on_requests: false,
             rang: Vec::new(),
             last_data_turn: None,
             data: None,
@@ -1500,7 +1536,8 @@ impl Cycle {
             planned: None,
             relays: None,
             relayed: false,
-            described: crate::describe::requested().then(|| crate::describe::cycle(schedule)),
+            driver: false,
+            sealed_checked: false,
             misses: 0,
             stale_run: 0,
             stale_warned: None,
@@ -1601,9 +1638,9 @@ impl Cycle {
         cycle.planned = planned;
         // From here on the name is given back when the cycle goes away, also on error.
         cycle.held_name = Some((component.cycles().clone(), key));
-        if let Some(index) = cycle.described {
-            crate::describe::cycle_of(index, &name, cycle_name);
-        }
+        cycle.contract.identity.component.clone_from(&name);
+        cycle.contract.identity.activity = cycle_name.map(str::to_string);
+        cycle.tell_contract();
         name = crom_core::names::Activity::name(&name, cycle_name);
         cycle.label.clone_from(&name);
         cycle.faults = crate::faults::of(component.domain());
@@ -1751,7 +1788,7 @@ impl Cycle {
         let ns = |d: Duration| crom_shm::ns_of(d);
         CycleStatus {
             period_ns: ns(self.schedule.period),
-            deadline_ns: ns(self.deadline),
+            deadline_ns: ns(self.contract.deadline),
             cycle: self.number,
             steps: self.report.steps,
             held: self.report.held,
@@ -1911,24 +1948,40 @@ impl Cycle {
         if let Some(stop) = self.over {
             return Ok(Begin::Stop(stop));
         }
+        // A closed system runs only what was checked: its contract too (D-167, SAFE-01).
+        if !self.sealed_checked && !self.driver {
+            self.sealed_checked = true;
+            if let Some(domain) = self.audit.clone() {
+                let mut ages = Vec::new();
+                ports.each(&mut |port| {
+                    if port.port_kind() == "input" {
+                        ages.push((port.port_topic().to_string(), port.port_max_age()));
+                    }
+                });
+                crate::sealed::check_contract(&domain, &self.contract, self.rates.is_some(), &ages)?;
+            }
+        }
         if let Some(clock) = self.clock.as_ref().filter(|_| !self.driven) {
             announce_time_source(clock.state().source, &self.label, &self.teller);
         }
         // Watched from its first cycle on, with its name and its page of status (D-104).
         if self.watched.is_none() && !self.driven {
-            let after = crate::watch::threshold(self.schedule.stuck_after, self.deadline);
+            let deadline = self.contract.deadline;
+            let after = crate::watch::threshold(self.schedule.stuck_after, deadline);
             self.watched = Some(crate::watch::watch(
                 &self.label,
                 after,
-                self.deadline,
+                deadline,
                 self.schedule.stuck,
                 self.status.clone(),
                 self.teller.clone(),
             ));
         }
         if self.number == 0 && !self.driven {
-            // Real time belongs to the thread that runs the cycles: this one.
-            if self.rt.is_none() && self.schedule.realtime != Realtime::Off {
+            // Real time belongs to the thread that runs the cycles: this one, as its contract
+            // says (D-167).
+            let executor = self.contract.executor.clone();
+            if let (None, Some(priority)) = (&self.rt, executor.priority) {
                 // Declaring real time declares rigor, whether the system grants it or not:
                 // the ports take all their memory now, before the regime starts.
                 let mut failure = None;
@@ -1940,20 +1993,19 @@ impl Cycle {
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                let ns = crom_shm::ns_of(self.deadline);
-                match RealTime::enter(rt::priority_for(ns), self.schedule.cpu) {
+                match RealTime::enter(priority, executor.cpus.first().copied()) {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
                         self.rt = Some(entered);
                     }
-                    Err(e) if self.schedule.realtime == Realtime::Required => return Err(Error::Io(e)),
+                    Err(e) if executor.policy == crate::contract::Policy::Required => return Err(Error::Io(e)),
                     // Allowed to go on without it: the report says so.
                     Err(_) => {}
                 }
             }
             // A processor asked for is kept with or without real time; one that cannot be
             // had is an error, as anything else asked for that cannot be done.
-            if let (None, None, Some(cpu)) = (&self.rt, &self.pinned, self.schedule.cpu) {
+            if let (None, None, Some(cpu)) = (&self.rt, &self.pinned, executor.cpus.first().copied()) {
                 self.pinned = Some(rt::Pinned::enter(cpu).map_err(Error::Io)?);
             }
             // The first cycle starts when it is asked for, not when the object was made; in
@@ -2040,19 +2092,17 @@ impl Cycle {
             let driven = self.clock.as_ref().filter(|_| !self.driven).map(Clock::state);
             if let (Some(state), Some(clock)) = (driven.filter(|s| s.source != ClockSource::System), self.clock.clone())
             {
-                let now = state.at(crom_shm::monotonic_now_ns());
+                let mono = crom_shm::monotonic_now_ns();
+                let now = state.at(mono);
                 // The first cycle, or the first after time was reset, starts at once.
                 let next = match self.logical {
                     Some((next, epoch)) if epoch == state.epoch => next,
                     _ => now,
                 };
                 self.logical = Some((next, state.epoch));
-                // The wait left, on the wall: none if due, all of it while time stands still.
-                let left = match u64::try_from(next.saturating_sub(now)) {
-                    Ok(0) | Err(_) => Duration::ZERO,
-                    Ok(_) if state.pace <= 0.0 => Duration::MAX,
-                    Ok(ns) => Duration::from_secs_f64(ns as f64 / 1e9 / state.pace),
-                };
+                // The wait left, on the wall, by the one conversion of the clock (I15): none if
+                // due, all of it while time stands still, saturated for a pace too small.
+                let left = state.until(next, mono).unwrap_or(Duration::MAX);
                 if self.between_cycles(ports, left) {
                     continue;
                 }
@@ -2158,6 +2208,11 @@ impl Cycle {
         self.idled = false;
         self.number += 1;
         let started = Instant::now();
+        // Watched from the start of the cycle, before its inputs are taken: a wait while
+        // taking them is watched too (RT-08).
+        if let Some(watched) = &self.watched {
+            watched.enter();
+        }
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
         self.report.max_late = self.report.max_late.max(late);
@@ -2216,6 +2271,7 @@ impl Cycle {
         }
         if let Some(e) = failure {
             ports.each(&mut |port| port.end_cycle());
+            self.unwatch();
             self.leave_step();
             self.advance(CYCLE_HELD);
             return Err(e);
@@ -2227,13 +2283,10 @@ impl Cycle {
             // A wait of before this step is not of it.
             drop(crate::guarded::take_wait());
             self.step = Some(Instant::now());
-            if let Some(watched) = &self.watched {
-                watched.enter();
-            }
             STEPS.with(|steps| steps.set(steps.get() + 1));
             self.suffer_faults();
             // What the step allocates from here on is counted (Aud-4): real-time steps only.
-            if self.schedule.realtime != Realtime::Off {
+            if self.contract.executor.policy != crate::contract::Policy::Off {
                 REALTIME_STEPS.with(|steps| steps.set(steps.get() + 1));
                 crom_shm::watch::enter();
                 self.alloc_mark = Some(crom_shm::watch::seen());
@@ -2241,6 +2294,7 @@ impl Cycle {
             return Ok(Begin::Step(tick));
         }
         ports.each(&mut |port| port.end_cycle());
+        self.unwatch();
         self.leave_step();
         self.report.held += 1;
         self.stale_run = self.stale_run.saturating_add(1);
@@ -2651,6 +2705,13 @@ impl Cycle {
         }
     }
 
+    // The cycle ends without a step: the watch of its start lets it go.
+    fn unwatch(&mut self) {
+        if let Some(watched) = &self.watched {
+            self.health_untold |= watched.leave();
+        }
+    }
+
     fn leave_step(&mut self) {
         if std::mem::take(&mut self.entered) {
             if let Some(life) = &self.life {
@@ -2694,10 +2755,6 @@ impl Cycle {
         // an instant of its own that nothing moves.
         if whole.by_data {
             self.data_started = whole.data_started;
-        }
-        // It has to be done when the cycle of the sequence is, unless it says otherwise.
-        if self.schedule.deadline.is_none() {
-            self.deadline = whole.deadline;
         }
         // A rate of its own is kept on the time the cycles of the sequence are counted in.
         self.sequence = Some((whole.schedule.period, whole.nominal()));
@@ -2783,7 +2840,7 @@ impl Cycle {
         // Without a clock every run is one for data or a trigger, in whatever cycle it comes.
         let for_data = self.by_data || !self.schedule.clock;
         let last = if for_data { self.last_data_turn } else { self.last_turn };
-        if let (Some(gap), Some(last)) = (self.least_gap, last) {
+        if let (Some(gap), Some(last)) = (self.schedule.at_most, last) {
             if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
                 if !waited {
@@ -2832,26 +2889,118 @@ impl Cycle {
     pub fn raises(&mut self, trigger: &crate::Trigger) {
         if !self.raises.iter().any(|t| t.same(trigger)) {
             self.raises.push(trigger.clone());
+            self.contract.raises.push(trigger.name().to_string());
+            self.tell_contract();
         }
     }
 
     /// It also runs on the data of its own inputs. See [`StageSetup::on_new_data`].
     #[doc(hidden)]
     pub fn on_new_data(&mut self) {
-        self.on_inputs = true;
+        self.schedule.on_new_data = true;
+        self.contract.wake_on(crate::contract::Source::Data);
+        self.tell_contract();
     }
 
     /// It also runs as soon as a server among its ports is asked. See [`StageSetup::on_request`].
     #[doc(hidden)]
     pub fn on_request(&mut self) {
-        self.on_requests = true;
+        self.schedule.on_request = true;
+        self.contract.wake_on(crate::contract::Source::Requests);
+        self.tell_contract();
     }
 
     /// A trigger that makes this stage run. See [`StageSetup::on`].
     #[doc(hidden)]
     pub fn on(&mut self, trigger: &crate::Trigger) {
-        if !self.on.iter().any(|t| t.same(trigger)) {
+        if self.listen(trigger) {
+            let source = match trigger.is_data() {
+                true => crate::contract::Source::Data,
+                false => crate::contract::Source::Trigger(trigger.name().to_string()),
+            };
+            self.contract.wake_on(source);
+            self.tell_contract();
+        }
+    }
+
+    // Listens to `trigger`; whether it was new. The trigger of its own inputs and requests
+    // is what its contract already says (on_new_data, on_request).
+    fn listen(&mut self, trigger: &crate::Trigger) -> bool {
+        let new = !self.on.iter().any(|t| t.same(trigger));
+        if new {
             self.on.push(trigger.clone());
+        }
+        new
+    }
+
+    // It only drives the life cycle of its component: no step, no contract to say or seal.
+    pub(crate) fn drives_only(&mut self) {
+        self.driver = true;
+        if let Some(index) = self.described {
+            crate::describe::driver(index);
+        }
+    }
+
+    /// What it asks of its execution (D-167).
+    pub fn contract(&self) -> &crate::contract::ExecutionContract {
+        &self.contract
+    }
+
+    // Its contract changed: the description of the program says it as it is now.
+    fn tell_contract(&self) {
+        if let Some(index) = self.described {
+            crate::describe::contract(index, &self.contract);
+        }
+    }
+
+    // The ports given to it as its own: an activity, a step of a chain (D-87).
+    pub(crate) fn own<P: Ports + ?Sized>(&mut self, ports: &mut P) {
+        let mut owned = Vec::new();
+        ports.each(&mut |port| {
+            if let Some(direction) = crate::contract::Direction::from_word(port.port_kind()) {
+                owned.push(crate::contract::Own { direction, name: port.port_topic().to_string() });
+            }
+        });
+        for own in owned {
+            self.contract.own(own);
+        }
+        self.tell_contract();
+    }
+
+    // It is a step of the chain `name`, run by the thread of `whole` (D-167).
+    fn step_of(&mut self, whole: &Cycle, chain: Option<&str>) {
+        self.contract.executor = whole.contract.executor.clone();
+        self.contract.chains.extend(chain.map(str::to_string));
+        self.tell_contract();
+    }
+
+    // The schedule of the cycle that keeps time for this one alone (an activity woken by
+    // data, requests or triggers, D-161), derived from its contract (D-167): its thread, real
+    // time, processor, deadline and reactions are this one's; its pace is its period, or how
+    // often it looks while nothing wakes it; its steps, budget and data stay with this one.
+    pub(crate) fn pace_alone(&self, signals: bool) -> Schedule {
+        let c = &self.contract;
+        let look = match c.arrival {
+            crate::contract::Arrival::Sporadic { min_gap, .. } => {
+                min_gap.map_or(DATA_ONLY_LOOK, |g| g.min(DATA_ONLY_LOOK))
+            }
+            _ => c.arrival.period().unwrap_or(DATA_ONLY_LOOK),
+        };
+        Schedule {
+            period: look,
+            deadline: Some(c.deadline.min(Duration::from_secs(86_400))),
+            realtime: c.executor.policy.into(),
+            cpu: c.executor.cpus.first().copied(),
+            budget: None,
+            signals,
+            max_cycles: None,
+            on_new_data: false,
+            on_request: false,
+            at_most: None,
+            clock: true,
+            in_calling_thread: false,
+            wrong_rate: None,
+            ..self.schedule
         }
     }
 
@@ -2866,10 +3015,11 @@ impl Cycle {
         // Describing itself, a program says the rates it would have now, if it has them.
         if crate::describe::requested() {
             if let Some(Ok(period)) = rates.own.as_mut().map(|f| period_of_hz((f.0)())) {
-                self.schedule.period = period;
-                crate::describe::rate(self.described, period);
+                self.set_period(period);
             }
-            self.least_gap = rates.most.as_mut().and_then(|f| period_of_hz((f.0)()).ok()).or(self.least_gap);
+            if let Some(gap) = rates.most.as_mut().and_then(|f| period_of_hz((f.0)()).ok()) {
+                self.at_most_every(gap);
+            }
         }
         self.rates = Some(rates);
     }
@@ -2909,10 +3059,10 @@ impl Cycle {
         let most = self.rates.as_mut().and_then(|rates| rates.most.as_mut().map(|f| asked(f, "at_most")));
         self.leave_step();
         if let Some(period) = own.transpose()? {
-            self.schedule.period = period;
+            self.set_period(period);
         }
         if let Some(gap) = most.transpose()? {
-            self.least_gap = Some(gap);
+            self.at_most_every(gap);
         }
         if self.schedule.period < sequence {
             let period = self.schedule.period;
@@ -2920,7 +3070,7 @@ impl Cycle {
             return Err(Error::Cycle { name: self.label.clone(), reason });
         }
         // Of a stage on data, at_most counts the runs for data, besides those of the clock.
-        if let Some(gap) = self.least_gap.filter(|_| !self.on.iter().any(crate::Trigger::is_data)) {
+        if let Some(gap) = self.schedule.at_most.filter(|_| !self.on.iter().any(crate::Trigger::is_data)) {
             check_gap(gap, self.schedule.period, sequence)
                 .map_err(|reason| Error::Cycle { name: self.label.clone(), reason })?;
         }
@@ -2937,7 +3087,16 @@ impl Cycle {
     /// The least time between two cycles of this stage. See [`StageSetup::at_most`].
     #[doc(hidden)]
     pub fn at_most_every(&mut self, gap: Duration) {
-        self.least_gap = Some(gap);
+        self.schedule.at_most = Some(gap);
+        self.contract.set_min_gap(Some(gap));
+        self.tell_contract();
+    }
+
+    // Its period, asked (D-147) or of an order (D-49): its contract says it.
+    fn set_period(&mut self, period: Duration) {
+        self.schedule.period = period;
+        self.contract.arrival = self.contract.arrival.with_period(period);
+        self.tell_contract();
     }
 
     // Its step begins (`true`) or ends: the triggers it declared can be raised meanwhile.
@@ -3064,7 +3223,7 @@ impl Cycle {
             let (n, worst) = (self.warned.1, self.warned.2);
             let text = line(format_args!(
                 "{n} cycle(s) over their deadline of {} (the worst took {}{}; said at most every {} s)",
-                DurationText(self.deadline),
+                DurationText(self.contract.deadline),
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WaitText(self.warned_wait.as_ref()),
                 WARN_EVERY.as_secs()
@@ -3077,7 +3236,7 @@ impl Cycle {
             let cause = line(format_args!(
                 "deadline: {} of the last {within} cycles over {}",
                 self.misses.count_ones(),
-                DurationText(self.deadline)
+                DurationText(self.contract.deadline)
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
         }
@@ -3201,7 +3360,7 @@ impl Cycle {
         let finished = Instant::now();
         let by_data = std::mem::take(&mut self.by_data);
         let took = finished.saturating_duration_since(if by_data { self.data_started } else { self.scheduled });
-        let missed = took > self.deadline;
+        let missed = took > self.contract.deadline;
         if missed {
             self.report.deadline_misses += 1;
         }
@@ -3284,6 +3443,10 @@ pub(crate) trait Stage {
     fn cycle_mut(&mut self) -> &mut Cycle;
     // Its ports, for what the sequence does for them while it waits.
     fn each_port(&mut self, f: &mut dyn FnMut(&mut dyn Port));
+    // Whether it only drives the life cycle of its component: it runs no step of the chain.
+    fn is_driver(&self) -> bool {
+        false
+    }
 }
 
 // The ports of the stages, as the cycle of the sequence sees them: it does not take their
@@ -3357,7 +3520,9 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                     self.cycle.open_triggers(false);
                     let stop = ctx.stop.get();
                     self.cycle.end(&mut self.ports);
-                    return result.map(|()| stop);
+                    // Its step asked, or its cycles are over (the cycles it asked for were done, a
+                    // reaction ended them): the run ends, and its report says why.
+                    return result.map(|()| stop || self.cycle.over.is_some());
                 }
                 Begin::Transition(transition) => {
                     // `crom::refuse` refuses it; any other error is a failure, which ends the run.
@@ -3612,7 +3777,7 @@ where
             }
         };
         let schedule = schedule
-            .for_stage(period, setup.deadline, setup.start, managed)
+            .of_step(period, setup.deadline, setup.start, managed)
             .map_err(|reason| Error::Cycle { name: label.clone(), reason })?;
         let mut cycle = match &setup.cycle {
             Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
@@ -3632,8 +3797,12 @@ where
             }
         }
         cycle.rates_from(setup.own_from.take(), setup.most_from.take());
-        cycle.on_inputs = setup.on_new_data;
-        cycle.on_requests = setup.on_request;
+        if setup.on_new_data {
+            cycle.on_new_data();
+        }
+        if setup.on_request {
+            cycle.on_request();
+        }
         Ok(Box::new(StageOf { cycle, ports, on_event }))
     }
 }
@@ -3793,6 +3962,18 @@ impl<'a> Sequence<'a> {
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
         chained: Option<&InChain<'_>>,
     ) -> Result<ChainReport, Error> {
+        self.run_whole(schedule, together, chained, None)
+    }
+
+    // The same; `alone`, the name of an activity run as a chain of one step, whose whole is
+    // made from its contract (`Cycle::pace_alone`) and says what it says under that name.
+    pub(crate) fn run_whole(
+        self,
+        schedule: Schedule,
+        together: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        chained: Option<&InChain<'_>>,
+        alone: Option<&str>,
+    ) -> Result<ChainReport, Error> {
         if schedule.on_new_data || schedule.on_request {
             return Err(Error::Cycle {
                 name: chained.map_or("sequence", |l| l.name).to_string(),
@@ -3811,7 +3992,7 @@ impl<'a> Sequence<'a> {
         // Which stage each of these triggers is of, to follow its ports when they move.
         let mut own: Vec<(usize, crate::Trigger, Vec<String>)> = Vec::new();
         for (index, (name, stage)) in stages.iter_mut().enumerate() {
-            let (inputs, requests) = (stage.cycle().on_inputs, stage.cycle().on_requests);
+            let (inputs, requests) = (stage.cycle().schedule.on_new_data, stage.cycle().schedule.on_request);
             if !inputs && !requests {
                 continue;
             }
@@ -3830,7 +4011,7 @@ impl<'a> Sequence<'a> {
             }
             let named: Vec<&str> = topics.iter().map(String::as_str).collect();
             let trigger = crate::trigger::on_topics(&format!("{name}:inputs"), &named)?;
-            stage.cycle_mut().on(&trigger);
+            stage.cycle_mut().listen(&trigger);
             own.push((index, trigger.clone(), topics));
             triggers.push(trigger);
         }
@@ -3841,11 +4022,11 @@ impl<'a> Sequence<'a> {
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
             // One that runs only on data runs each time it comes, unless it says at_most.
             if cycle.on.iter().any(crate::Trigger::is_data)
-                && cycle.least_gap.is_none()
+                && cycle.schedule.at_most.is_none()
                 && !most_asked
                 && cycle.schedule.clock
             {
-                cycle.least_gap = Some(schedule.period);
+                cycle.at_most_every(schedule.period);
             }
         }
         // The shared triggers its stages listen to (D-161): each stage counts their raises, and
@@ -3890,7 +4071,7 @@ impl<'a> Sequence<'a> {
         } else {
             None
         };
-        let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;
+        let mut whole = Cycle::keeping_time(Schedule { start: State::Active, managed: false, ..schedule })?;
         if let Some(together) = together {
             whole.end_with(together);
         }
@@ -3911,21 +4092,31 @@ impl<'a> Sequence<'a> {
             );
             whole.trace = Some(trace.map_err(Error::Shm)?);
         }
+        // An activity alone keeps its name: what the thread says is said of it (D-167).
+        if let Some(label) = alone {
+            whole.label = label.to_string();
+        }
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
-            if stage.cycle().described.is_some() {
-                let names = |triggers: &[crate::Trigger]| triggers.iter().map(|t| t.name().to_string()).collect();
-                let cycle = stage.cycle();
-                crate::describe::triggers(cycle.described, names(&cycle.raises), names(&cycle.on), cycle.least_gap);
+            // A step of a chain runs by the thread of the chain: its contract says so (D-167).
+            // One alone has the contract it was made with, which the whole was made from.
+            if alone.is_none() && !stage.is_driver() {
+                let chain = chained.map(|l| l.name);
+                stage.cycle_mut().step_of(&whole, chain);
             }
             // A chain of a run (D-87): what `crom ps` and the description say of each stage.
             if let Some(InChain { name, .. }) = chained {
                 stage.cycle().set_role(&format!("chain {name}"));
-                crate::describe::in_chain(stage.cycle().described, name);
-                let mut owned = Vec::new();
-                stage.each_port(&mut |port| owned.push(crate::describe::port_line(port)));
-                crate::describe::owned(stage.cycle().described, owned);
+                let mut owned: Vec<(&'static str, String)> = Vec::new();
+                stage.each_port(&mut |port| owned.push((port.port_kind(), port.port_topic().to_string())));
+                let cycle = stage.cycle_mut();
+                for (kind, topic) in owned {
+                    if let Some(direction) = crate::contract::Direction::from_word(kind) {
+                        cycle.contract.own(crate::contract::Own { direction, name: topic });
+                    }
+                }
+                cycle.tell_contract();
             }
         }
         loop {
@@ -3965,7 +4156,7 @@ impl<'a> Sequence<'a> {
                         let mut watch = data.lock().unwrap_or_else(|e| e.into_inner());
                         for (index, trigger, topics) in &mut own {
                             let cycle = stages[*index].1.cycle();
-                            let (inputs, requests) = (cycle.on_inputs, cycle.on_requests);
+                            let (inputs, requests) = (cycle.schedule.on_new_data, cycle.schedule.on_request);
                             let (now, _) = own_topics(stages[*index].1.as_mut(), inputs, requests);
                             if now != *topics {
                                 watch.retopic(trigger, now.clone());
@@ -4050,25 +4241,22 @@ impl<S: Source> Component<S> {
         mut ports: P,
         mut on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
-        // On data too (D-161): a chain of one step in this thread, on the machinery of D-156.
-        if let Some(wake) = schedule.data_wake() {
-            let mut steps = StepCount::new(schedule.most_steps());
-            let mut sequence = Sequence::new();
-            let setup = sequence.push(self, ports, schedule.managed, move |event, ports: &mut P| {
-                let counted = steps.count(&event);
-                on_event(event, ports)?;
-                counted.stop_if_last();
-                Ok(())
-            })?;
-            setup.on_new_data = wake.inputs;
-            setup.on_request = wake.requests;
-            setup.at_most = wake.at_most.map(Ok);
-            let done = sequence.run_until(schedule.whole_of_one(), None, None)?;
-            let mut report = done.stages.into_iter().next().map_or(done.whole, |(_, report)| report);
-            report.stop = done.whole.stop;
-            return Ok(report);
-        }
         let mut cycle = Cycle::for_component(self, schedule)?;
+        // Woken by data or requests too (D-161): an activity of one step in this thread, on the
+        // machinery of D-156, with the contract it was made with (D-167).
+        if schedule.data_wake().is_some() {
+            let label = cycle.label().to_string();
+            let whole = cycle.pace_alone(schedule.signals);
+            let stage = StageOf::new(cycle, ports, on_event);
+            let make: MakeStage<'_> = Box::new(move |_, _| Ok(Box::new(stage) as Box<dyn Stage + '_>));
+            let done = Sequence::of_stages(vec![(label.clone(), StageSetup::default(), make)], Vec::new()).run_whole(
+                whole,
+                None,
+                None,
+                Some(&label),
+            )?;
+            return Ok(done.stages.first().map_or(done.whole, |(_, step)| RunReport::of_step(step, &done.whole)));
+        }
         loop {
             match cycle.begin(&mut ports)? {
                 Begin::Step(tick) => {
@@ -4196,7 +4384,7 @@ fn check_triggers(
         }
         // A stage that already runs in every cycle may listen too: a trigger changes nothing
         // for it, and a program need not know which of its stages are slower than their chain.
-        if let Some(gap) = cycle.least_gap {
+        if let Some(gap) = cycle.schedule.at_most {
             if cycle.on.is_empty() {
                 return wrong(name, "at_most without a trigger to run on".to_string());
             }
@@ -4225,42 +4413,6 @@ fn check_triggers(
 
 /// A sequence that is a chain of a run: its name and, to trace it as a whole, the domain
 /// and the component that runs it.
-// Counts the steps of a chain of one step and ends it after the last one it asked for
-// (max_cycles), which the whole cannot count: some of its cycles only look while no data
-// comes.
-pub(crate) struct StepCount {
-    left: Option<u64>,
-}
-
-// What counting one event said: a step that is the last asks the run to stop.
-pub(crate) struct Counted<'c, 't> {
-    last: Option<&'c Ctx<'t>>,
-}
-
-impl StepCount {
-    pub(crate) fn new(most: Option<u64>) -> Self {
-        StepCount { left: most }
-    }
-
-    pub(crate) fn count<'c, 't>(&mut self, event: &Event<'c, 't>) -> Counted<'c, 't> {
-        match (event, self.left.as_mut()) {
-            (Event::Step(ctx), Some(left)) => {
-                *left = left.saturating_sub(1);
-                Counted { last: (*left == 0).then_some(*ctx) }
-            }
-            _ => Counted { last: None },
-        }
-    }
-}
-
-impl Counted<'_, '_> {
-    pub(crate) fn stop_if_last(self) {
-        if let Some(ctx) = self.last {
-            ctx.stop();
-        }
-    }
-}
-
 pub(crate) struct InChain<'a> {
     pub name: &'a str,
     pub of: Option<(&'a crom_core::domain::Domain, &'a str)>,
