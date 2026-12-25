@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crom-stress"
+version = "0.0.1"
+dependencies = [
+ "crom",
+]
+
+[[package]]
 name = "crom-sys"
 version = "0.0.1"
 dependencies = [

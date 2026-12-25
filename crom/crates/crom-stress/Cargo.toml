@@ -1,0 +1,19 @@
+[package]
+name = "crom-stress"
+description = "The stress bench of CROM: scenarios that take it to its limits and check its invariants"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "crom_stress"
+path = "src/main.rs"
+
+[dependencies]
+crom.workspace = true
