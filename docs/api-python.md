@@ -462,6 +462,9 @@ self.activity('answer', self.answer, on_request=[self.service])           # no c
 ```
 
 - **On new data** of the inputs in `on_new_data` (D-156); they become the activity's own.
+- **On new data of inputs it does not own**, in `on_new_data_of` (D-162): read, drained and
+  checked by whoever reads them, from any activity. A `GenericIn` (and a `GenericOut` among
+  the `outputs`) is a port as any other in a schedule.
 - **On a request** to a server in `on_request` (a service or an action server).
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
 
@@ -753,7 +756,8 @@ def step(cycle):
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return `None` when the transform is not
-known, which is not an error, and `tf.why` says what is missing. An instant of zero asks for
+known, which is not an error, and `tf.why` says what is missing: what the last lookup of
+this thread was told, as in C++, so two activities never overwrite it. An instant of zero asks for
 the latest, as in `tf2`. `crom.Transform` has `translation` and `rotation` (x, y, z, w),
 `then`, `inverse`, `apply` (a point), `rotate` (a vector: turned, not moved), `yaw`,
 `from_translation` and `from_xy_yaw`.

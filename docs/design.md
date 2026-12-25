@@ -2805,13 +2805,13 @@ Deadlines are checked when the step finishes, so a stuck step (an infinite loop,
 - **When.** The step is stuck when it has lasted more than `on_stuck(after, ...)` if declared, otherwise `max(10 × deadline, 1 s)`.
 - **Reaction** `Schedule::on_stuck(after, Stuck)`:
   - `Stuck::Warn` (the default): reported once per stuck step, as an error, with elapsed time and deadline; the cause goes to the status page (`crom ps` shows `stuck 3.2 s`). If the step eventually finishes, that is reported too.
-  - `Stuck::Exit`: reports and **ends the process with exit code 70** (`STUCK_EXIT`, as `EX_SOFTWARE`), the only thing that recovers a stuck thread. Under `crom deploy`, systemd starts it again; readers of its outputs hold by freshness meanwhile.
+  - `Stuck::Exit`: reports and **ends the process with exit code 70** (`STUCK_EXIT`, as `EX_SOFTWARE`), the only thing that recovers a stuck thread. Under `crom deploy`, systemd starts it again; readers of its outputs hold by freshness meanwhile. It ends it at once (`exit_now`, 2026-12-25), without the exit code of the program or of its host: that code may wait for the very thread that is stuck (Node joins the threads of its pool), and the process would never end. One rule for every form of run in every language.
 - There is deliberately **no `Deactivate` or `Fault`** for a stuck step: they cannot be performed, and promising them would be false.
 - A stuck step counts as `lost` for the mode rules (D-105) and is not something supervised restart can repair (D-112).
 
 The watcher is born with the component (`Component::new`, normally the main thread, before any real time), once per process. With no steps to watch it sleeps without a timeout; with cycles it waits on a condition until the next step in progress is due (on the monotonic clock), looks at cycles outside a step again after their threshold (never more often than every 50 ms), and a new set of cycles wakes it at once (D-168). Its start is a handshake: a component whose watcher cannot start is not made. At birth it puts itself under ordinary scheduling and on all processors allowed to the process (`crom_shm::rt::ordinary()`). It was first created inside the cycle's thread, where it inherited the real-time priority, the pinned processor and a seccomp filter; hence the general rule in section 8.3. What it cannot undo (a seccomp filter of the creating thread) is documented: create the component outside threads with filters.
 
-Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`.
+Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`; TypeScript `onStuck: [2, 'exit']`, in a schedule as in `run(options, step)`.
 
 **Status.** Implemented (example `watchdog stuck`). Not done: `crom check --live` reporting a stuck cycle as an error.
 
@@ -3427,8 +3427,9 @@ things are new:
     its ports and triggers as `crom_activity_set_step`), `crom_component_take_turns` (its
     transitions). The steps are Rust closures inside crom-sys: no code of the caller is
     called by a thread of CROM.
-  - One turns object per run, not per activity: Node keeps one `crom_turns_next` in the pool
-    of libuv, besides `crom_run`, however many activities there are (the pool has 4 threads).
+  - One turns object per run, not per activity. Node takes them as the core rings (see "No
+    run in the pool of libuv" below): no thread of the pool of libuv, however many
+    activities there are.
     A slow, asynchronous step keeps only its own activity waiting: the other activities'
     turns are taken and answered meanwhile.
   - What D-161 gives the other languages comes with it: one life cycle per component,
@@ -3454,6 +3455,25 @@ things are new:
     thread, never two steps at once); that part is the program's. TypeScript API:
     `component.activity`, `component.trigger`, `startIn`, `setOnTransition`,
     `run(...components)` (crom_ts/node/src/component.ts, test/activities.test.ts).
+  - **No run in the pool of libuv** (2026-12-25, found while bringing crom_examples up to
+    date). A run used to hold two threads of the pool (4 by default): `crom_turns_run`
+    for the whole run and `crom_turns_next` between turns. Waits of the program
+    (`input.wait`, `client.ask`, `rate.sleep`) take threads of the same pool, so four of
+    them held the steps of a run up until they ended (test "waits that fill the pool of
+    libuv never hold a run up"), and a run with no step yet when a step got stuck kept
+    `onStuck: 'exit'` from ending the process: `exit` waits for the threads of the pool,
+    and the one in `crom_turns_run` waited for the stuck step. Now the core rings a byte on
+    a socket (`crom::notify::Notifier`, a `UnixStream` pair, made only when someone
+    watches) each time a turn is handed over and when the turns end; Node watches it with
+    its event loop (`net.Socket`) and takes the turns with a timeout of 0. The run starts in
+    a thread of CROM with `crom_turns_start` and is joined at once with `crom_turns_join`
+    once the end is rung (`crom_turns_run` is the two in one call, for C). The bridge of a
+    run with a step (`run(options, step)`) is rung the same way (`crom_bridge_watch`). An
+    answer that comes after the run is over says `CROM_ERR_CLOSED`, not an error of the
+    run. ABI 1.14, additive. Rejected: a larger pool (`UV_THREADPOOL_SIZE`, still a
+    limit and set before the pool is first used), a thread of the pool per activity (D-161
+    already rejected it). The waits of the program stay asynchronous calls in the pool: each
+    holds a thread only until its own deadline, and no run depends on them.
 
 **Rejected.**
 - `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
@@ -3538,6 +3558,15 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
   port (by its place in the list) has data the step has not had.
 - **An activity too.** `crom::on_new_data_of(ports...)` in the schedule of an activity: it
   wakes on those ports without owning them (where `crom::on_new_data(inputs...)` owns them).
+  As implemented (2026-12-25): Rust `Activity::on_new_data_of(&[&dyn InputPort])` gives the
+  `DataTrigger` (`has_new(i)` by place, `watch` for others) and the activity runs as a chain
+  of one step with that trigger as its own; C a port kind, `CROM_PORT_IN_WATCHED` (1.14), in
+  the ports of the stage of an activity (refused in a stage of a chain, which has
+  `crom_chain_trigger_on_ports`), not the flag first thought of: the ports already say which
+  are watched; C++ `Schedule::on_new_data_of(inputs...)` and `crom::on_new_data_of(...)` (no
+  clock), Python `on_new_data_of=[...]`, Ada `Crom.Activities.On_New_Data_Of (Ports, I)`
+  (with `Crom.On_Trigger` for no clock), TypeScript `onNewDataOf: [...]`. A generic input is
+  an input as any other here and everywhere in a schedule.
 
 **How.**
 - A port keeps the topic it reads now in a small shared cell (an `Arc` with a lock that is
@@ -8224,8 +8253,9 @@ The design, point by point:
 2. **No CROM thread ever calls JavaScript.** A callback invoked from another thread would
    stay blocked until Node's event loop attends it, which is exactly what a core thread
    must never do. So TypeScript has no C callbacks: cycles are driven from JavaScript, and
-   whatever waits (the next cycle, data, a reply) is an asynchronous koffi call in the
-   libuv pool that returns a Promise. The step runs on the event loop; a slow step only
+   whatever waits (data, a reply) is an asynchronous koffi call in the libuv pool that
+   returns a Promise; the turns of a run are rung on a socket the event loop watches (item
+   6, 8.25), so no run holds a thread of that pool. The step runs on the event loop; a slow step only
    misses its own deadline, which is reported as everywhere, and never stops a core thread
    or another component. Consequence: no real time and no `Guarded` in TypeScript, as in
    Python (one interpreter thread); `crom check` warns by language when such a component is
@@ -8247,10 +8277,11 @@ The design, point by point:
    serves transitions and parameters, does the between-cycles work of the ports, and waits
    for lockstep, hand-overs and the data of an input. A separate "wait for the next cycle"
    call would duplicate that or get it wrong. So a core thread does `begin` and `end` like
-   any cycle, untouched, and when a step is due it waits for JavaScript:
-   `crom_bridge_next(bridge, &tick, &error)` blocks in the libuv pool (it waits on a
-   condition and touches none of CROM's per-thread state) and returns the tick: step,
-   transition or stop. JavaScript runs the step on the Node thread and answers with
+   any cycle, untouched, and when a step is due it waits for JavaScript, which is told by a
+   byte on a socket (`crom_bridge_watch`, 1.14) that the event loop watches and takes the
+   tick with `crom_bridge_next(bridge, 0, &tick, &error)`, which does not wait: step,
+   transition or stop. (Until 2026-12-25 `crom_bridge_next` waited in the libuv pool; see
+   "No run in the pool of libuv" in 8.25.) JavaScript runs the step on the Node thread and answers with
    `crom_bridge_done(bridge, status)`, which does not wait (for a transition, the status
    says whether it is accepted). The cycle thread then does `end` or `transition_done`.
    The functions are `crom_bridge_start`, `crom_bridge_next`, `crom_bridge_done`,

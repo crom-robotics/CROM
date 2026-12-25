@@ -283,6 +283,10 @@ const reports = await run(new Planner());   // until Ctrl-C, or until one activi
 
 - **`hz`** or **`period`** (seconds): by its clock.
 - **`onNewData: [inputs]`**: as soon as one of them has new data; they are its inputs too.
+- **`onNewDataOf: [inputs]`**: as soon as one of them has new data, without owning them
+  (D-162): they go on being read and drained by whoever reads them. Generic inputs and
+  outputs (`connectInGeneric`, `connectOutGeneric`: `AnyIn`, `AnyOut`) are ports as any
+  other in `inputs`, `outputs`, `onNewData` and `onNewDataOf`.
 - **`onRequest: [servers]`**: as soon as one of them (a `Server`, an `ActionServer` or a
   `GoalsServer`) is asked; they are its own.
 - **`on: [triggers]`**: as soon as another activity raises one of them.
@@ -297,7 +301,8 @@ are used only in the steps of their activity. **`outputs`** are outputs written 
 activity's steps: no thread of CROM writes them while the run lasts, and in its
 description they are its own. Between activities of the same program the core cannot tell
 them apart (all their steps run in the one thread of Node, never two at once), so that
-part is the program's to keep. `maxCycles`, `deadline`,
+part is the program's to keep. `maxCycles` (more than zero, as the core says in every
+language: leave it out for no limit), `deadline`,
 `budget`, `onMiss`, `onStale`, `onStuck` and `onDaemonLost` are those of `run` (see Cycles).
 A value that cannot be is a `CromError` with `Status.Argument`.
 
@@ -551,7 +556,8 @@ tf.send('world', 'planet', cycle.nowNs, Transform.fromXyYaw(x, y, heading));
 `component.tf()` is a buffer of /tf and /tf_static that the cycles of the component keep up
 to date: it takes in what arrived when each cycle begins, and holds still during the step.
 A lookup (`at`, `latest`, `atThrough`) never waits: it gives a `StampedTransform` or
-`undefined`, and then `why` says why. Instants are nanoseconds since the epoch, as `bigint`
+`undefined`, and then `why` says why: what the last lookup of the activity whose step runs
+was told (of the program outside steps), so two activities never overwrite it. Instants are nanoseconds since the epoch, as `bigint`
 (`cycle.nowNs`); zero asks for the latest, as in `tf2`. `set` tells the buffer alone; `update`
 takes in what arrived, for a program without cycles. `Transform` (a translation and a unit
 quaternion) has the core's math: `fromXyYaw`, `yaw`, `then`, `inverse`, `apply` (a point),
