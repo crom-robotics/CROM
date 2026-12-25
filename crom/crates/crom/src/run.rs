@@ -1755,21 +1755,16 @@ impl Cycle {
         self.startup = if moved && !finalized && past { [None, None] } else { path(now, self.schedule.start) };
     }
 
-    // The main cycle of a declared schedule takes the life cycle of `component` for a run
-    // (D-174): from `start`, telling its code of the transitions when `managed`, with the
-    // services of a managed node as `services` says, and the signals, as any run takes them.
+    // The main cycle of a declared schedule (`declared_for`) takes the life cycle of
+    // `component`, which follows nobody, for a run (D-174): from `start`, telling its code of
+    // the transitions when `managed`, with the services of a managed node as its schedule
+    // says, and the signals, as any run takes them.
     pub(crate) fn take_life<S: Source>(
         &mut self,
         component: &Component<S>,
         start: State,
         managed: bool,
     ) -> Result<(), Error> {
-        if !self.follows || self.params.is_none() || component.follows() {
-            return Err(Error::Cycle {
-                name: self.label.clone(),
-                reason: "only the declared schedule of a component that follows nobody takes its life cycle".into(),
-            });
-        }
         shutdown::install()?;
         self.schedule = self.schedule.start_in(start).managed(managed);
         self.lead_life(component);
@@ -4248,7 +4243,8 @@ impl<'a> Sequence<'a> {
         // its place in the schedule of the system, which its whole keeps.
         if let Some(label) = alone {
             whole.label = label.to_string();
-            if let Some((_, stage)) = stages.iter_mut().find(|(name, stage)| name == label && !stage.is_driver()) {
+            // The step it runs alone is the last, after the drivers of the run.
+            if let Some((_, stage)) = stages.last_mut() {
                 whole.take_place(stage.cycle_mut());
             }
         }
@@ -4305,9 +4301,7 @@ impl<'a> Sequence<'a> {
                     let finalized = alone.is_some()
                         && stages.iter().any(|(_, s)| s.cycle().drives && s.cycle().state == State::Finalized);
                     if finalized {
-                        if whole.over.is_none() {
-                            whole.finish(Stop::Finalized);
-                        }
+                        whole.finish(Stop::Finalized);
                     } else if stop {
                         whole.stop();
                     }
