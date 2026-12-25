@@ -1815,9 +1815,10 @@ crom_status_t crom_activity_create(
 /* (1.10, D-161) The step, ports and shared triggers of an activity made with a NULL stage:
  * once, before a run takes it. */
 crom_status_t crom_activity_set_step(crom_activity_t * activity, const crom_stage_t * stage);
-/* (1.14, D-174) How `component` runs when it runs in one way: exactly crom_activity_create
- * with the component's name (an activity, as crom ps, crom check and the trace see it), kept
- * as its declared schedule. A run refuses a component that declares its schedule and also
+/* (1.14, D-174) How `component` runs when it runs in one way: an activity, kept by the
+ * component, that is its one cycle (`/component` in crom ps, crom check and the trace) and in
+ * a run drives its life cycle itself, between its steps, with the code of
+ * crom_component_on_transition; crom_run with lists refuses such a component. A run refuses a component that declares its schedule and also
  * has activities (its step is then one more activity); a second one is refused at once. Its
  * schedule's `lifecycle_services` says whether the component offers the services of a managed
  * node; `handle_signals` is not used (the run takes the signals, as any run). */

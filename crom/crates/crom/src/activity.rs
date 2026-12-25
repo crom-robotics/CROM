@@ -561,13 +561,14 @@ impl<S: Source> Component<S> {
         Ok(Activity::waiting(name, cycle, schedule))
     }
 
-    /// How this component runs, when it runs in one way (D-174): exactly
-    /// `activity(<its name>, schedule)`, an activity with the component's name, which
-    /// `crom ps`, `crom check`, the reports and the trace see as any other. Given its step,
-    /// [`run`] runs it, in the calling thread when it is the only one. A component that
-    /// declares its schedule and also has activities is refused by the run: its step is
-    /// then one more activity. Its schedule's `lifecycle_services` says whether the component
-    /// offers the services of a managed node; the run takes the signals, as any run.
+    /// How this component runs, when it runs in one way (D-174): an [`Activity`], given its
+    /// step as any other, that is the component's one cycle (`/component`): in a run it drives
+    /// the life cycle of the component itself, between its steps, with its code
+    /// ([`Component::on_transition`]); `crom ps`, `crom check`, an order of the system file and
+    /// the trace see one cycle. [`run`] runs it, in the calling thread when it is the only one.
+    /// A component that declares its schedule and also has activities is refused by the run:
+    /// its step is then one more activity. Its schedule's `lifecycle_services` says whether the
+    /// component offers the services of a managed node; the run takes the signals, as any run.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), crom::Error> {

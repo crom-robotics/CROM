@@ -81,8 +81,8 @@ package Crom.Activities is
       Raises  : Trigger_List := No_Triggers;
       On      : Trigger_List := No_Triggers);
 
-   --  How Node runs when it runs in one way (D-174): exactly Create with the name of Node, an
-   --  activity as `crom ps`, `crom check` and the trace see it, with every option of S
+   --  How Node runs when it runs in one way (D-174): the one cycle of Node (`/node` in `crom ps`,
+   --  `crom check` and the trace), which drives its life cycle itself, with every option of S
    --  (rates, On_New_Data, On_Request, triggers, deadlines, real time). Run (Node, Report) runs
    --  it in this task; Run with several components runs each with its schedule in a task of
    --  its own. A component that also has activities is refused by the run: its step is then

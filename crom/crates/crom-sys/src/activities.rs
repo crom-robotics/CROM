@@ -791,8 +791,8 @@ pub unsafe extern "C" fn crom_activity_create(
     })
 }
 
-/// How `component` runs when it runs in one way (1.14, D-174): exactly crom_activity_create
-/// with the component's name, kept as its declared schedule.
+/// How `component` runs when it runs in one way (1.14, D-174): its one cycle, kept by it as an
+/// activity, which drives its life cycle in a run.
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_schedule(
     component: *mut crom_component_t,

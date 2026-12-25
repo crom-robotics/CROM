@@ -4707,9 +4707,9 @@ public:
   }
 
   /// How a component written as a class runs, when it runs in one way (D-174): its step()
-  /// with `schedule`, said in its constructor after its ports. It is exactly
-  /// `activity(name(), schedule, &C::step)`, an activity with the component's name, and
-  /// every option of a Schedule holds (rates, on_new_data(), on_request(), on(), deadlines,
+  /// with `schedule`, said in its constructor after its ports. It is the component's one
+  /// cycle (`/name`), which drives its life cycle itself between its steps (on_transition()),
+  /// and every option of a Schedule holds (rates, on_new_data(), on_request(), on(), deadlines,
   /// real time). run() runs it; crom::run(a, b, c) runs several components, each with its
   /// own schedule in its own thread. A component with activities is refused by the run: its
   /// step is then one more activity. It offers the services of a ROS 2 managed node only if
