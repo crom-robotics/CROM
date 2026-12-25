@@ -129,6 +129,9 @@ package Crom is
       Stamp : Time;
       --  Which writer of the topic it comes from, among those the input has seen.
       Writer : Interfaces.Unsigned_64 := 0;
+      --  How many messages of the same writer were lost just before this one: overwritten in
+      --  its history before the input read them (D-171). Only a drain says it.
+      Lost : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  A component. It appears on the ROS graph as a node with its name.
@@ -284,6 +287,10 @@ package Crom is
    --  How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
    --  never fresh, and holding a cycle whose input asks for freshness.
    function Invalid_Times (I : Any_Input'Class) return Interfaces.Unsigned_64;
+   --  How many messages of its topic were lost: overwritten in their writer's history before
+   --  a drain read them (D-171). A drain says them too, in the Lost of the Sample_Info of the
+   --  next message of the same writer.
+   function Lost (I : Any_Input'Class) return Interfaces.Unsigned_64;
 
    --  The inputs whose picture a cycle takes: at most 64.
    type Input_Set is limited private;

@@ -1330,7 +1330,8 @@ fn asker(w: &mut Worker) -> Result<(), String> {
                 }
                 Ok(None) => break,
                 Err(crom::Error::Lost { count, .. }) => {
-                    // Told, not silent: answers overwritten before it looked.
+                    // Told, not silent: answers overwritten before it looked, or requests its
+                    // server lost.
                     lost_told += count;
                     if timeouts.len() < 4096 {
                         told_at.push(int(now_ns()));
@@ -1371,6 +1372,8 @@ fn asker(w: &mut Worker) -> Result<(), String> {
                     ("timed_out", int(timed_out)),
                     ("late", int(late)),
                     ("lost_told", int(lost_told)),
+                    // What the core counted it was told (D-171): the same.
+                    ("core_lost", int(client.lost())),
                     ("told_at", Value::List(told_at.clone())),
                     ("timeouts", Value::List(timeouts.clone())),
                     ("errors", int(errors)),

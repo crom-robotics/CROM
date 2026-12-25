@@ -568,7 +568,19 @@ struct SampleInfo
   Time stamp;
   /// Which writer of the topic it comes from, among those this input has seen.
   std::uint64_t writer{0};
+  /// How many messages of the same writer were lost just before this one: overwritten in its
+  /// history before this input read them (D-171). Only a drain says it.
+  std::uint64_t lost{0};
 };
+
+namespace detail
+{
+// The SampleInfo of a crom_sample_info_t.
+inline SampleInfo sample_info(const crom_sample_info_t & c)
+{
+  return SampleInfo{c.seq, Time::from_nanoseconds(c.stamp_ns), c.writer, c.lost};
+}
+}  // namespace detail
 
 
 namespace detail
@@ -757,7 +769,7 @@ public:
         c->any = true;
         // Accepted by what decoding says: what `receive` does does not change it.
         try {
-          const SampleInfo sample{info->seq, Time::from_nanoseconds(info->stamp_ns), info->writer};
+          const SampleInfo sample = detail::sample_info(*info);
           (*c->receive)(static_cast<const T &>(*c->self->value_), sample);
         } catch (...) {
           if (!c->failure) {
@@ -789,6 +801,10 @@ public:
   /// How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
   /// never fresh, and holding a cycle whose input asks for freshness.
   std::uint64_t invalid_times() const {return crom_in_invalid_times(live_());}
+  /// How many messages of its topic were lost: overwritten in their writer's history before
+  /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
+  /// message of the same writer.
+  std::uint64_t lost() const {return crom_in_lost(live_());}
 
   /// Points this input at another topic of the same type, while running. The value read
   /// from the old topic is forgotten. On failure nothing changes.
@@ -875,7 +891,7 @@ private:
     if (!available) {
       return {std::nullopt, Key{info.generation, 0, 0}};
     }
-    return {SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer},
+    return {detail::sample_info(info),
       Key{info.generation, info.writer, info.seq}};
   }
 
@@ -1040,7 +1056,7 @@ public:
           return;
         }
         try {
-          (*c->receive)(data, size, SampleInfo{info->seq, Time::from_nanoseconds(info->stamp_ns), info->writer});
+          (*c->receive)(data, size, detail::sample_info(*info));
         } catch (...) {
           c->failure = std::current_exception();
         }
@@ -1071,6 +1087,10 @@ public:
   /// How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
   /// never fresh, and holding a cycle whose input asks for freshness.
   std::uint64_t invalid_times() const {return crom_in_invalid_times(live_());}
+  /// How many messages of its topic were lost: overwritten in their writer's history before
+  /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
+  /// message of the same writer.
+  std::uint64_t lost() const {return crom_in_lost(live_());}
 
 private:
   friend class Inputs;
@@ -1278,6 +1298,10 @@ public:
   Server(Server &&) noexcept = default;
   Server & operator=(Server &&) noexcept = default;
 
+  /// How many requests it lost: overwritten in their clients' histories before it took them
+  /// (D-171). Each client is told which: its `take` throws `Status::Lost`.
+  std::uint64_t lost() const {return crom_server_lost(live_());}
+
   /// The next request that was not taken yet, oldest first, with the ticket its answer
   /// has to carry. Nothing when there is none. A request that cannot be decoded is
   /// taken, and reported with an exception.
@@ -1426,6 +1450,10 @@ public:
   Client(Client &&) noexcept = default;
   Client & operator=(Client &&) noexcept = default;
 
+  /// How many of its calls it was told were lost (D-171): answers overwritten before it took
+  /// them, and requests its server lost. Each loss also throws `Status::Lost` once from `take`.
+  std::uint64_t lost() const {return crom_client_lost(live_());}
+
   /// Whether a server of the service is there. A request sent while there is none is
   /// not answered.
   bool server_ready()
@@ -1445,7 +1473,8 @@ public:
   }
 
   /// The next answer that arrived, with the number of the request it answers. Nothing
-  /// when there is none yet.
+  /// when there is none yet. Throws `Status::Lost` once for each loss, before the answers
+  /// left: answers overwritten before they were taken, or requests its server lost (D-171).
   std::optional<std::pair<std::uint64_t, Response>> take()
   {
     const std::uint8_t * data = nullptr;

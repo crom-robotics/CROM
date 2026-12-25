@@ -595,3 +595,44 @@ test('an option a run or an activity does not know is an error, the same rule fo
   assert.throws(() => node.activity('work', { hz: 10, realtime: true } as never, () => {}), unknown);
   node.close();
 });
+
+test('a drain says what its writer lost, and the input counts it (D-171)', () => {
+  const node = new Component('ts_losses');
+  const out = node.connectOut('/ts_events', 'std_msgs/msg/String', { history: 4, capacity: 32, fixed: true });
+  const input = node.connectIn('/ts_events', 'std_msgs/msg/String');
+  out.set({ data: 'm1' });
+  assert.deepEqual(input.drain().map(([, i]) => i.lost), [0n]);
+  for (let n = 2; n <= 31; n++) out.set({ data: `m${n}` });
+  const got = input.drain();
+  const lost = got[0]![1].lost;
+  assert(lost > 0n, 'the history keeps about four');
+  assert.equal(got[0]![1].seq, 2n + lost);
+  assert(got.slice(1).every(([, i]) => i.lost === 0n));
+  assert.equal(BigInt(got.length) + lost, 30n);
+  assert.equal(input.lost(), Number(lost));
+  node.close();
+});
+
+test('a cycle with a freshness contract does not run on what cannot be decoded (D-166)', async () => {
+  const node = new Component('ts_checked');
+  const raw = node.connectOutGeneric('/ts_checked', 'std_msgs/msg/String');
+  const out = node.connectOut('/ts_checked', 'std_msgs/msg/String');
+  const input = node.connectIn('/ts_checked', 'std_msgs/msg/String');
+  input.maxAge = 0.05;
+  // A CDR header and nothing of a string: the core checks it against the type and refuses it.
+  raw.set(new Uint8Array([0, 1, 0, 0]));
+  let ran = 0;
+  const held = await node.run({ hz: 1000, maxCycles: 2, inputs: [input] }, () => {
+    ran++;
+  });
+  assert.equal(ran, 0);
+  assert.equal(held.held, 2);
+  assert.equal(input.refused(), 1);
+  out.set({ data: 'good' });
+  const seen: string[] = [];
+  await node.run({ hz: 1000, maxCycles: 1, inputs: [input] }, () => {
+    seen.push(input.get()?.['data'] as string);
+  });
+  assert.deepEqual(seen, ['good']);
+  node.close();
+});

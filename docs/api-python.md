@@ -168,6 +168,7 @@ none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 | `info` | sequence number, source timestamp and writer of the value last read |
 | `has_writer`, `writers` | whether the topic has live writers, and how many |
 | `refused`, `invalid_times` | how many messages it refused (a wrong check, a damaged header, bytes that do not decode) and how many values it took stamped ahead of the clock (D-166): counted by the core |
+| `lost` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `info.lost` of the next message of that writer |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 A value returned by `get()` is yours: it does not change when the next one arrives.
@@ -876,7 +877,11 @@ exception of the code is raised, or else a `crom.Error` (`Status.MESSAGE`) for a
 that could not be read. The code must not use its own server (`Status.WOULD_BLOCK`).
 `Client.server_ready()` tells whether somebody serves: a request made while nobody does is
 asked to nobody, and a server does not do what was asked before it started. Every client
-gets only its own answers. `Options.capacity` is the largest request and the largest
+gets only its own answers. A loss is never silent (D-171): answers overwritten before the
+client took them, or requests its server lost because it called faster than the server took
+them (`Options.history` of the client), make `take` raise `Status.LOST` once for each loss,
+before the answers kept; `server.lost` and `client.lost` count them (`greedy_client.py` in
+`crom_examples`). `Options.capacity` is the largest request and the largest
 response. A server with no rate of its own waits for its requests:
 `while crom.ok(): if service.wait(1.0): service.serve(add)` (refused inside a step, which
 looks with `serve`). An activity that only serves wakes when it is asked:

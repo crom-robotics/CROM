@@ -200,6 +200,55 @@ fn a_cycle_is_judged_on_what_it_accepted_not_on_a_sample_it_refused() {
 }
 
 #[test]
+fn a_bytes_input_with_a_freshness_contract_has_its_samples_checked_by_the_core() {
+    // What a binding decodes in its step: with max_age, the core checks the sample against
+    // the type before the cycle accepts it, as a typed input decodes it; a malformed sample
+    // does not make the cycle run. Without max_age, the bytes are the value, as before.
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_bytes("/b", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in_bytes("/b", TEXT, Options::default()).unwrap();
+    input.set_max_age(Some(50 * MS));
+    out.set(&enc("A")).unwrap();
+    let mut taken = vec![];
+    let report = c
+        .run(every(1).max_cycles(1), &mut input, |_, i| {
+            taken.push(i.take()?.map(|(b, _)| b.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.steps, taken), (1, vec![Some(enc("A"))]));
+    std::thread::sleep(120 * MS);
+    out.set(BAD).unwrap();
+    let report = c.run(every(1).max_cycles(2), &mut input, |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (0, 2), "A is stale and the malformed sample is not a value");
+    assert_eq!((input.refused(), input.info().unwrap().seq), (1, 1));
+    // A good one overtaken by a malformed one: the newest is what a cycle takes, refused.
+    out.set(&enc("C")).unwrap();
+    out.set(BAD).unwrap();
+    let report = c.run(every(1).max_cycles(1), &mut input, |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held, input.refused()), (0, 1, 2));
+    out.set(&enc("D")).unwrap();
+    let mut read = vec![];
+    c.run(every(1).max_cycles(1), &mut input, |_, i| {
+        read.push(i.take()?.map(|(b, _)| b.to_vec()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(read, [Some(enc("D"))]);
+    // Without a contract nothing is looked at: the step gets the bytes, and may refuse them.
+    input.set_max_age(None);
+    out.set(BAD).unwrap();
+    let mut raw = vec![];
+    c.run(every(1).max_cycles(1), &mut input, |_, i| {
+        raw.push(i.take()?.map(|(b, _)| b.to_vec()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((raw, input.refused()), (vec![Some(BAD.to_vec())], 2));
+}
+
+#[test]
 fn a_sample_with_a_good_check_that_cannot_be_decoded_is_refused_too() {
     // I01 d, MEM-07: integrity on, the check matches, the bytes are not a message.
     let t = TestDomain::new();

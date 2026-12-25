@@ -314,6 +314,7 @@ pub fn many_services(scn: &mut Scn) -> Result<(), String> {
         scn.stop(i, secs(10.0));
     }
     let (mut want, mut answered, mut wrong, mut unexpected, mut lost, mut errors) = (0, 0, 0, 0, 0, 0);
+    let (mut told, mut told_requests, mut core_lost) = (0, 0, 0);
     let mut sent = 0;
     let mut first = String::new();
     let (mut p50, mut p99) = (0.0f64, 0.0f64);
@@ -325,6 +326,9 @@ pub fn many_services(scn: &mut Scn) -> Result<(), String> {
         wrong += u64_of(&v, "wrong");
         unexpected += u64_of(&v, "unexpected");
         lost += u64_of(&v, "lost");
+        told += u64_of(&v, "told");
+        told_requests += u64_of(&v, "told_requests");
+        core_lost += u64_of(&v, "core_lost");
         errors += u64_of(&v, "errors");
         if first.is_empty() {
             first = str_of(&v, "first_error").to_string();
@@ -333,13 +337,23 @@ pub fn many_services(scn: &mut Scn) -> Result<(), String> {
         p99 = p99.max(f64_of(&v, "p99_us"));
     }
     let mut served = 0;
-    let mut server_errors = 0;
+    let (mut server_errors, mut server_lost) = (0, 0);
     for &i in &servers {
         if let Some(v) = scn.event(i, "final") {
             served += list_of(&v, "served").iter().map(as_u64).sum::<u64>();
             server_errors += u64_of(&v, "errors");
+            server_lost += u64_of(&v, "lost");
         }
     }
+    // A loss is never silent (D-171): what the core counted is what the clients were told,
+    // and what the servers lost is what their clients were told of their requests.
+    scn.check(
+        "every loss counted by the core was told, and none happened",
+        core_lost == told && server_lost == told_requests && told == 0,
+        format!(
+            "{told} told ({told_requests} requests), {core_lost} counted by the clients, {server_lost} by the servers"
+        ),
+    );
     let total = s * clients_per_service * requests;
     scn.check(
         "every request answered exactly once, with the right answer",

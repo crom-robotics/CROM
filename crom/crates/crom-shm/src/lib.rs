@@ -63,7 +63,7 @@
 //! | Slot: data header | 384 (256 of them the name; all used) |
 //! | Slot: registry header | 64 |
 //! | Buffer: header | 64, plus the payload rounded up to 64 |
-//! | Reader: registry entry + hazard segment | 16 + 64 |
+//! | Reader: registry entry + hazard segment | 16 + 72 |
 //! | Reader, in a slot with help: its help in the data segment | 16 |
 //!
 //! A slot has `max_readers + 2` buffers, `2 * max_readers + 2` with help. Each file takes whole pages of
@@ -198,7 +198,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 11;
+pub const STORE_FORMAT: u32 = 12;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
@@ -220,8 +220,9 @@ pub fn formats() -> [(&'static str, u32); 12] {
         ("lifeline", 1),
         ("faults", 1),
         ("boxring", 1),
-        // 2: a reply topic per client and the request number alone before each message (D-171).
-        ("service", 2),
+        // 2: a reply topic per client and the request number alone before each message (D-171);
+        // 3: the requests a server lost, told to their client (D-171, rule 2).
+        ("service", 3),
     ]
 }
 

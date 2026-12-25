@@ -277,6 +277,7 @@ the examples) ([features](features.md#messages-that-expire)).
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` | whether the topic has live writers, and how many |
 | `refused()`, `invalid_times()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `max_age()` is the contract the core keeps |
+| `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 ```cpp
@@ -1135,8 +1136,11 @@ the first failure is thrown at the end (the answer's own exception, or `Status::
 an error of the library is thrown at once.
 `Client::server_ready` tells whether somebody serves: a request made while nobody does is
 asked to nobody, and a server does not do what was asked before it started. Every client
-gets only its own answers. `Options::capacity` is the largest request and the largest
-response. A server with no rate of its own waits for its requests:
+gets only its own answers. A loss is never silent (D-171): answers overwritten before the
+client took them, or requests its server lost because it called faster than the server took
+them (`Options::history` of the client), make `take` throw `Status::Lost` once for each loss,
+before the answers kept; `Server::lost()` and `Client::lost()` count them. `Options::capacity`
+is the largest request and the largest response. A server with no rate of its own waits for its requests:
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
 step, which looks with `serve`). A server that runs in one way wakes when it is asked, and
 sleeps otherwise: `schedule(crom::on_request(service_))` in its constructor (D-174; see

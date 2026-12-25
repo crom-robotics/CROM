@@ -23,12 +23,12 @@ export function cycle(over: Partial<CycleStatus> = {}): CycleStatus {
   return {
     state: 'running', lifecycle: 'active', rt_priority: null, period: 0.01, deadline: 0.01, cycle: 100, steps: 99, held: 1,
     deadline_misses: 0, skipped: 0, last_step: 24e-6, max_step: 34e-6, last_late: 1e-6, max_late: 5e-6, lock_waits: 0,
-    lock_max_wait: 0, lock_max_hold: 0, allocations: null, cause: null, role: null, ...over,
+    lock_max_wait: 0, lock_max_hold: 0, allocations: null, lost: 0, cause: null, role: null, ...over,
   };
 }
 
 export function node(name: string, over: Partial<PsNode> = {}): PsNode {
-  return { node: name, where: 'local', pid: 1000, alive: true, inputs: 1, outputs: 1, services: 0, retries: 0, cycle: null, ...over };
+  return { node: name, where: 'local', pid: 1000, alive: true, inputs: 1, outputs: 1, services: 0, retries: 0, lost: 0, cycle: null, ...over };
 }
 
 export const PS: PsAnswer = {

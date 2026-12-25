@@ -267,6 +267,8 @@ struct InStats {
     sizes: BTreeMap<u64, u64>,
     latency: [Histogram; 2],
     first_bad: String,
+    // What the drains said was lost, with the message after it (D-171).
+    said_lost: u64,
     // With a timeline: when what was skipped was written, and when nothing came.
     timeline: Option<Timeline>,
 }
@@ -459,7 +461,11 @@ impl InPort {
         let tid = self.tid;
         let st = &mut self.st;
         let r = if self.drain {
-            port.drain(|b, _| st.on(tid, b, latency)).map(|n| n > 0)
+            port.drain(|b, i| {
+                st.said_lost += i.lost;
+                st.on(tid, b, latency)
+            })
+            .map(|n| n > 0)
         } else {
             match port.take() {
                 Ok(Some((b, _))) => {
@@ -505,6 +511,10 @@ impl InPort {
             ("topic", text(self.topic.clone())),
             ("got", int(st.got)),
             ("gaps", int(st.gaps)),
+            // What the core counted lost, and what the drains said of it (D-171).
+            ("drain", Value::Bool(self.drain)),
+            ("lost", int(self.port.as_ref().map_or(0, BytesIn::lost))),
+            ("said_lost", int(st.said_lost)),
             ("dup", int(st.dup)),
             ("back", int(st.back)),
             ("bad", Value::Obj(st.bad.iter().map(|(k, v)| (k.to_string(), int(*v))).collect())),
@@ -950,6 +960,8 @@ fn server(w: &mut Worker) -> Result<(), String> {
         "final",
         vec![
             ("served", Value::List(served.iter().map(|n| int(*n)).collect())),
+            // Requests overwritten before they were taken, each told to its client (D-171).
+            ("lost", int(servers.iter().map(|s| s.lost()).sum())),
             ("clients", int(order.len() as u64)),
             (
                 "out_of_order",
@@ -977,6 +989,9 @@ struct Asker {
     wrong: u64,
     unexpected: u64,
     lost: u64,
+    // Calls it was told were lost (D-171), and of them the requests its server lost.
+    told: u64,
+    told_requests: u64,
     last_progress: Instant,
 }
 
@@ -1003,6 +1018,8 @@ fn client(w: &mut Worker) -> Result<(), String> {
                 wrong: 0,
                 unexpected: 0,
                 lost: 0,
+                told: 0,
+                told_requests: 0,
                 last_progress: Instant::now(),
             });
         }
@@ -1086,6 +1103,10 @@ fn client(w: &mut Worker) -> Result<(), String> {
                     }
                     Ok(None) => break,
                     Err(e) => {
+                        if let crom::Error::Lost { count, requests, .. } = &e {
+                            k.told += count;
+                            k.told_requests += if *requests { *count } else { 0 };
+                        }
                         errors += 1;
                         if first_error.is_empty() {
                             first_error = e.to_string();
@@ -1130,6 +1151,10 @@ fn client(w: &mut Worker) -> Result<(), String> {
         ("unexpected", int(sum(|k| k.unexpected))),
         ("lost", int(sum(|k| k.lost))),
         ("lost_by", Value::List(lost)),
+        // What it was told lost, and what the core counted (D-171).
+        ("told", int(sum(|k| k.told))),
+        ("told_requests", int(sum(|k| k.told_requests))),
+        ("core_lost", int(sum(|k| k.client.lost()))),
         ("errors", int(errors)),
         ("first_error", text(first_error)),
         ("p50_us", Value::Num(latency.quantile(0.5) as f64 / 1e3)),

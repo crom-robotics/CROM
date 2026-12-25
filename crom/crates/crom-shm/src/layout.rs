@@ -38,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 10;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -53,7 +53,7 @@ pub(crate) const REG_ACK_SIZE: usize = 8;
 /// Bytes of the help of one reader: its token and the `latest` word given for it.
 pub(crate) const HELP_ENTRY_SIZE: usize = 16;
 /// Bytes of a hazard segment.
-pub(crate) const HAZ_SIZE: usize = 64;
+pub(crate) const HAZ_SIZE: usize = 72;
 /// Largest payload capacity accepted: 1 TiB on 64-bit machines, 1 GiB on 32-bit ones (whose
 /// whole address space is 4 GiB). It keeps the arithmetic of a buffer far from overflow; the
 /// size of a whole slot is checked on its own.
@@ -150,6 +150,9 @@ pub(crate) struct HazHeader {
     pub ann: AtomicU64,
     /// Pins that had to look again because a publication came in between; only read by tools.
     pub retries: AtomicU64,
+    /// Messages of the writer's history overwritten before the reader got to them (D-171,
+    /// rule 2); only read by tools.
+    pub lost: AtomicU64,
 }
 
 // SAFETY: (this and the next four) `#[repr(C)]`, made of integers, byte arrays and atomics, so
