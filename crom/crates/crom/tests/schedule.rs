@@ -530,7 +530,7 @@ fn a_declared_schedule_alone_in_its_run_starts_at_its_place_in_the_order() {
         let mut second = t.component("second");
         let input = second.connect_in::<ExampleString>("/count").unwrap();
         let due: Arc<Mutex<Vec<u64>>> = Arc::default();
-        let mut own = second.schedule(wake.handle_signals(false).max_cycles(10)).unwrap();
+        let mut own = second.schedule(wake.handle_signals(false).max_cycles(10).deadline(ms(5))).unwrap();
         let into = due.clone();
         own.step(input, move |ctx, _| {
             into.lock().unwrap().push(now() - ctx.late().as_nanos() as u64);
@@ -538,12 +538,18 @@ fn a_declared_schedule_alone_in_its_run_starts_at_its_place_in_the_order() {
         })
         .unwrap();
         sleep_until_past(period, ms(6), period / 2);
+        let started = now();
         let reports = crom::run(&[&second], vec![own], vec![]).unwrap();
         assert_eq!(reports.activities[0].steps, 10, "{reports:?}");
+        // Its place is waited for, not missed: no cycle over its deadline, none late.
+        assert_eq!(reports.activities[0].deadline_misses, 0, "{wake:?}: {reports:?}");
         let off: Vec<u64> = due.lock().unwrap().iter().map(|d| past(*d, period, ms(6))).collect();
         let p = period.as_nanos() as u64;
         let near = |d: &u64| *d < ms(1).as_nanos() as u64 || *d > p - ms(1).as_nanos() as u64;
         assert!(off.iter().all(near), "{wake:?}: ns past the place of each cycle: {off:?}");
+        // The first at the first place: it does not wait a period more once it is active.
+        let first = due.lock().unwrap()[0] - started;
+        assert!(first < period.as_nanos() as u64, "{wake:?}: first cycle {first} ns after the start");
     }
 }
 

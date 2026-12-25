@@ -1966,7 +1966,8 @@ impl Cycle {
     // of the machine (its monotonic clock, shared by its processes: D-49 (2)).
     fn fresh_start(&self) -> Instant {
         match &self.planned {
-            Some(crate::schedule::Entry::Order { period, offset, .. }) => {
+            // A stage begins with the cycle that drives it, which keeps the place (`take_place`).
+            Some(crate::schedule::Entry::Order { period, offset, .. }) if !self.driven => {
                 let wait = crate::schedule::first_start(crom_shm::monotonic_now_ns(), *period, *offset);
                 Instant::now() + Duration::from_nanos(wait)
             }
