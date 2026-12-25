@@ -2280,3 +2280,44 @@ fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
         crom_component_destroy(writer);
     }
 }
+
+// Turns that ended refuse a run; turns destroyed with a run started and not joined end it and
+// wait for it; an answer to an id with no turn, while the run goes on, is an argument error.
+#[test]
+fn turns_refuse_a_late_run_and_destroying_them_ends_the_one_they_have() {
+    let t = TestDir::new();
+    let component = t.component("ended");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let components = [component];
+    unsafe {
+        assert_eq!(crom_turns_end(turns), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_start(null(), components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_join(null(), null_mut()), CROM_ERR_ARGUMENT);
+        let mut fd = 0;
+        assert_eq!(crom_turns_watch(null(), &mut fd), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_watch(turns, null_mut()), CROM_ERR_ARGUMENT);
+        crom_turns_destroy(turns);
+    }
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(2));
+    let (mut act, book) = (null_mut(), Book::default());
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_OK);
+        // No turn taken by 7: while the run goes on, that is an error of the caller.
+        assert_eq!(crom_turns_done(turns, 7, true, false), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_fail(turns, 7, c("x").as_ptr()), CROM_ERR_ARGUMENT);
+        // Nobody takes its turns: destroying them ends the run, which is waited for.
+        let t0 = std::time::Instant::now();
+        crom_turns_destroy(turns);
+        assert!(t0.elapsed() < TURNS_WITHIN, "the run ended with its turns");
+        crom_activity_destroy(act);
+        crom_component_destroy(component);
+    }
+}
