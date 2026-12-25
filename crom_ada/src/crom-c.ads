@@ -569,6 +569,13 @@ private package Crom.C is
    procedure Activity_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_activity_destroy";
 
+   function Component_Schedule
+     (Component : System.Address;
+      S         : access constant Schedule;
+      Code      : access constant Stage;
+      Handle    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_schedule";
+
    --  Other components seen and asked (D-123).
    --  Its size in bytes, set when one is made (Aud-23).
    function Cycle_View_Size return size_t;

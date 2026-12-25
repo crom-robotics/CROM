@@ -592,3 +592,31 @@ fn a_run_for_data_is_late_only_if_its_step_overruns() {
     assert_eq!(reports.activities[0].steps, 5, "{reports:?}");
     assert_eq!(reports.activities[0].deadline_misses, 0, "{reports:?}");
 }
+
+// D-174: a component that runs in one way on its data declares it; the run sees one activity
+// with the component's name, woken only by data, in the calling thread.
+#[test]
+fn a_component_that_declares_its_schedule_on_data_runs_only_when_data_comes() {
+    let t = TestDomain::new();
+    let mut listener = t.component("listener");
+    let input = listener.connect_in::<Text>("/chatter").unwrap();
+    let at = vec![Duration::from_millis(100), Duration::from_millis(400), Duration::from_millis(700)];
+    let talker = Publisher::start(&t, "talker", "/chatter", Duration::from_millis(100), at);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let mut own = listener.schedule(data_only().max_cycles(3)).unwrap();
+    assert_eq!(own.name(), "listener");
+    let g = got.clone();
+    own.step(input, move |_, input| {
+        assert!(input.updated()?, "a run on data only has data");
+        g.lock().unwrap().push(std::thread::current().id());
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&listener], vec![own], vec![]).map(|r| r.activities).unwrap();
+    drop(talker);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].steps, 3, "{reports:?}");
+    let got = got.lock().unwrap().clone();
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().all(|id| *id == std::thread::current().id()), "the only activity runs in the calling thread");
+}

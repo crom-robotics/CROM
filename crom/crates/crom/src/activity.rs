@@ -206,6 +206,8 @@ pub struct Activity<'a> {
     // Its line in `crom ps`: `/component:name`.
     label: String,
     engine: Engine<'a>,
+    // The component's own way of running, made by `Component::schedule` (D-174).
+    declared: bool,
 }
 
 // How an activity runs (D-161): one step by its clock in a cycle of its own, or a chain of
@@ -354,7 +356,7 @@ impl Activity<'static> {
                 on,
             }),
         };
-        Activity { owner: self.owner, label: self.label, engine }
+        Activity { owner: self.owner, label: self.label, engine, declared: self.declared }
     }
 }
 
@@ -447,15 +449,12 @@ impl Activity<'_> {
         if let Some(only) = Arc::get_mut(&mut owner) {
             only.of = Some((component, label));
         }
-        Activity { owner, label: cycle.label().to_string(), engine: Engine::Waiting(Box::new(cycle), schedule) }
-    }
-
-    /// An activity made of `cycle`, which the caller made for its component with a name
-    /// (the bindings to other languages, which hold their components behind a lock).
-    #[doc(hidden)]
-    pub fn from_cycle(name: &str, cycle: Cycle) -> Self {
-        let schedule = cycle.schedule();
-        Activity::waiting(name, cycle, schedule)
+        Activity {
+            owner,
+            label: cycle.label().to_string(),
+            engine: Engine::Waiting(Box::new(cycle), schedule),
+            declared: false,
+        }
     }
 }
 
@@ -536,6 +535,38 @@ impl<S: Source> Component<S> {
     pub fn activity<'a>(&self, name: &str, schedule: Schedule) -> Result<Activity<'a>, Error> {
         let cycle = Cycle::for_component_as(self, name, schedule.managed(false).handle_signals(false))?;
         Ok(Activity::waiting(name, cycle, schedule))
+    }
+
+    /// How this component runs, when it runs in one way (D-174): exactly
+    /// `activity(<its name>, schedule)`, an activity with the component's name, which
+    /// `crom ps`, `crom check`, the reports and the trace see as any other. Given its step,
+    /// [`run`] runs it, in the calling thread when it is the only one. A component that
+    /// declares its schedule and also has activities is refused by the run: its step is
+    /// then one more activity. Its schedule's `lifecycle_services` says whether the component
+    /// offers the services of a managed node; the run takes the signals, as any run.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), crom::Error> {
+    /// let talker = crom::Component::new("talker")?;
+    /// let mut talk = talker.schedule(crom::hz(2.0))?;
+    /// talk.step((), |ctx, ()| {
+    ///     println!("cycle {}", ctx.number());
+    ///     Ok(())
+    /// })?;
+    /// crom::run(&[&talker], vec![talk], vec![])?;
+    /// # Ok(()) }
+    /// ```
+    pub fn schedule<'a>(&self, schedule: Schedule) -> Result<Activity<'a>, Error> {
+        if self.cycles().lock().unwrap_or_else(PoisonError::into_inner).contains(self.name()) {
+            return Err(Error::Cycle {
+                name: crom_core::names::node_fqn(self.namespace(), self.name())?,
+                reason: "it already has a schedule (or an activity with its name): a component says once how it runs"
+                    .into(),
+            });
+        }
+        let mut made = self.activity(self.name(), schedule)?;
+        made.declared = true;
+        Ok(made)
     }
 }
 
@@ -719,19 +750,24 @@ const DRIVE_PERIOD: Duration = Duration::from_millis(10);
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    driver_every(component, start, DRIVE_PERIOD, true)
+    driver_every(component, start, DRIVE_PERIOD, true, None)
 }
 
 // The same, at the pace of what runs in the calling thread (D-161); `managed` when the
 // component has code for its transitions: only then is it told of them, and only then (or
 // when it does not start active) it offers the services of a managed node of ROS 2 (D-136).
+// A schedule the component declared says it otherwise (D-174).
 fn driver_every<S: Source>(
     component: &Component<S>,
     start: State,
     period: Duration,
     managed: bool,
+    declared: Option<Schedule>,
 ) -> Result<Cycle, Error> {
-    let schedule = Schedule::every(period).managed(managed).start_in(start);
+    let mut schedule = Schedule::every(period).managed(managed).start_in(start);
+    if let Some(declared) = declared {
+        schedule = schedule.life_of(&declared);
+    }
     let mut cycle = Cycle::for_component(component, schedule)?;
     cycle.drives_only();
     Ok(cycle)
@@ -821,7 +857,12 @@ pub fn drive(
         ));
     }
     let names = vec![driver.label().to_string()];
-    drive_all(vec![Driver { cycle: driver, on_transition: Box::new(on_transition) }], names, activities, chains)
+    drive_all(
+        vec![Driver { cycle: driver, on_transition: Box::new(on_transition), ended: None }],
+        names,
+        activities,
+        chains,
+    )
 }
 
 /// The main cycle of a component whose life cycle a run drives, and its code for the
@@ -829,6 +870,8 @@ pub fn drive(
 struct Driver<'c> {
     cycle: Cycle,
     on_transition: Box<dyn FnMut(Transition) -> Result<(), Error> + 'c>,
+    // Why its life cycle ended the run, when it did.
+    ended: Option<crate::Stop>,
 }
 
 // What a driver does in one cycle of the thread that drives the run.
@@ -852,7 +895,10 @@ impl Driver<'_> {
                     self.cycle.transition_done(accepted);
                 }
                 Begin::Held(_) | Begin::Rest => return Ok(Drove::On),
-                Begin::Stop(_) => return Ok(Drove::Stopped),
+                Begin::Stop(stop) => {
+                    self.ended = Some(stop);
+                    return Ok(Drove::Stopped);
+                }
             }
         }
     }
@@ -958,6 +1004,26 @@ pub fn plan_run<'a, 'l, S: Source>(
     let mut all: Vec<Activity<'a>> =
         components.iter().flat_map(|c| c.take_kept_activities()).map(Activity::for_less_long).collect();
     all.extend(activities);
+    // One way to say how a component runs (D-174): its schedule, or activities.
+    let mut declared = Vec::with_capacity(components.len());
+    for (component, name) in components.iter().zip(&names) {
+        let prefix = format!("{name}:");
+        let mine: Vec<&Activity<'_>> = all.iter().filter(|a| a.label.starts_with(&prefix)).collect();
+        // Declared twice cannot be: its cycle has the component's name (Component::schedule).
+        let own = mine.iter().find(|a| a.declared).and_then(|a| match &a.engine {
+            Engine::Ready(r) => Some(r.schedule),
+            Engine::Waiting(_, schedule) => Some(*schedule),
+            Engine::Moving => None,
+        });
+        if own.is_some() && mine.len() > 1 {
+            return Err(Error::Argument(format!(
+                "component {name} declares its schedule and also has activities: make its step one more \
+                 activity (activity(\"{}\", schedule, step)), one way to say how a component runs",
+                component.name()
+            )));
+        }
+        declared.push(own);
+    }
     // A run of one activity runs it in this thread, as a run of a component does (D-161).
     if all.len() == 1 && chains.is_empty() {
         if let Some(Activity { engine: Engine::Ready(ready), .. }) = all.first_mut() {
@@ -977,7 +1043,7 @@ pub fn plan_run<'a, 'l, S: Source>(
     let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
     let mut drivers = Vec::with_capacity(components.len());
     let mut codes = CodesBack(Vec::with_capacity(components.len()));
-    for component in components {
+    for (component, declared) in components.iter().zip(declared) {
         if component.follows() {
             codes.0.push(None);
             continue;
@@ -986,7 +1052,7 @@ pub fn plan_run<'a, 'l, S: Source>(
         let had = code.is_some();
         let code: HeldCode = Arc::new(Mutex::new(code));
         codes.0.push(Some((code.clone(), had)));
-        let cycle = match driver_every(component, start, pace, had) {
+        let cycle = match driver_every(component, start, pace, had, declared) {
             Ok(cycle) => cycle,
             Err(e) => {
                 codes.give_back(components);
@@ -1005,6 +1071,7 @@ pub fn plan_run<'a, 'l, S: Source>(
                     Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
                 }
             }),
+            ended: None,
         });
     }
     // A component with several activities: an output none of them owns is written by none.
@@ -1043,7 +1110,7 @@ fn drive_all(
 ) -> Result<Reports, Error> {
     // Each with its step: one without is an error, and the rest go on with theirs.
     let mut ready = Vec::with_capacity(activities.len());
-    for Activity { owner, label, engine } in activities {
+    for Activity { owner, label, engine, .. } in activities {
         match engine {
             Engine::Ready(Ready { build, schedule, woken, raises, on }) => {
                 let here = schedule.calls_in_thread();
@@ -1349,10 +1416,15 @@ fn drive_here(
     let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
     let done =
         Sequence::of_stages(stages, triggers).run_whole(whole, Some(together), chained.as_ref(), alone.as_deref())?;
+    // Ended by a component shut down: said so, as a run of one cycle says it (D-174).
+    let mut whole = done.whole;
+    if whole.stop == crate::Stop::Step && drivers.iter().any(|d| d.ended == Some(crate::Stop::Finalized)) {
+        whole.stop = crate::Stop::Finalized;
+    }
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match chain_name {
-        Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
-        None => Done::Activity(steps.next().map_or(done.whole, |(_, step)| RunReport::of_step(&step, &done.whole))),
+        Some(_) => Done::Steps(ChainReport { whole, stages: steps.collect() }),
+        None => Done::Activity(steps.next().map_or(whole, |(_, step)| RunReport::of_step(&step, &whole))),
     })
 }
 

@@ -483,3 +483,114 @@ test('a class makes its transitions by hand before its run, with its own onTrans
   assert.equal(node.state, 'active');
   node.close();
 });
+
+// ---- A component says how it runs (D-174) ----
+
+class TsTalker extends Component {
+  readonly out;
+  constructor(private readonly until: number) {
+    super('ts_declared_talker');
+    this.out = this.connectOut('/ts_declared', 'std_msgs/msg/String');
+    this.schedule({ period: 0.02 });
+  }
+  step(cycle: Cycle): void {
+    this.out.set({ data: String(cycle.number) });
+    if (cycle.number >= this.until) cycle.stop();
+  }
+}
+
+class TsListener extends Component {
+  readonly chatter;
+  readonly heard: string[] = [];
+  constructor() {
+    super('ts_declared_listener');
+    this.chatter = this.connectIn('/ts_declared', 'std_msgs/msg/String');
+    this.schedule({ onNewData: [this.chatter] });
+  }
+  step(): void {
+    const m = this.chatter.get();
+    if (m) this.heard.push(m['data'] as string);
+  }
+}
+
+test('a class declares its schedule and run() runs it', async () => {
+  let steps = 0;
+  const node = new Component('ts_declared_counter');
+  const own = node.schedule({ period: 0.002, maxCycles: 5 }, () => void steps++);
+  assert.equal(own.name, 'ts_declared_counter');
+  const report = await node.run({ handleSignals: false });
+  assert.equal(report.steps, 5);
+  assert.equal(report.stop, 'max_cycles');
+  assert.equal(steps, 5);
+  // Used up by the run: run() again has nothing declared.
+  await assert.rejects(node.run({ handleSignals: false }), (e: unknown) => isArgument(e) && String(e).includes('declares no schedule'));
+  await assert.rejects(node.run({ hz: 1 } as never), isArgument);
+  // Declared twice: said at once; with no step and no method step(), said too.
+  node.schedule({ period: 0.002 }, () => undefined);
+  assert.throws(() => node.schedule({ period: 0.003 }, () => undefined), isArgument);
+  const bare = new Component('ts_declared_bare');
+  assert.throws(() => bare.schedule({ hz: 10 }), isArgument);
+  node.close();
+  bare.close();
+});
+
+test('components with their own schedules run together, on data and by rate', async () => {
+  const talker = new TsTalker(10);
+  const listener = new TsListener();
+  const reports = await run(talker, listener, { handleSignals: false });
+  assert.deepEqual(
+    reports.map((r) => `${r.component}:${r.activity}:${r.stop}`),
+    ['ts_declared_talker:ts_declared_talker:step', 'ts_declared_listener:ts_declared_listener:together'],
+  );
+  assert.equal(reports[0]!.steps, 10);
+  assert(listener.heard.length >= 8, `heard ${listener.heard.length}`);
+  assert.deepEqual(listener.heard, listener.heard.map((_, i) => String(i + 1)));
+  talker.close();
+  listener.close();
+});
+
+test('several components with different rates, each at its own', async () => {
+  const counts = [0, 0, 0];
+  const nodes = ['ts_rate_fast', 'ts_rate_middle', 'ts_rate_slow'].map((n) => new Component(n));
+  nodes[0]!.schedule({ period: 0.01 }, (cycle) => {
+    if (++counts[0]! === 50) cycle.stop();
+  });
+  nodes[1]!.schedule({ period: 0.025 }, () => void counts[1]!++);
+  nodes[2]!.schedule({ period: 0.1 }, () => void counts[2]!++);
+  const reports = await run(nodes[0]!, nodes[1]!, nodes[2]!, { handleSignals: false });
+  assert.equal(reports[0]!.steps, 50);
+  // Half a second: about 20 at 40 Hz and 5 at 10 Hz.
+  assert(counts[1]! >= 14 && counts[1]! <= 26, `${counts[1]} at 40 Hz`);
+  assert(counts[2]! >= 3 && counts[2]! <= 7, `${counts[2]} at 10 Hz`);
+  for (const n of nodes) n.close();
+});
+
+test('a server declares its schedule on its requests; a schedule next to an activity is refused', async () => {
+  const server = new Component('ts_declared_server');
+  const asker = new Component('ts_declared_client');
+  const add = server.serve('/ts_declared_add', 'example_interfaces/srv/AddTwoInts');
+  const client = asker.client('/ts_declared_add', 'example_interfaces/srv/AddTwoInts');
+  server.schedule({ onRequest: [add], maxCycles: 3 }, () => {
+    add.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) }));
+  });
+  const running = server.run({ handleSignals: false });
+  const sums: bigint[] = [];
+  for (const n of [1n, 2n, 3n]) sums.push((await client.ask({ a: n, b: 10n }, 5))['sum'] as bigint);
+  const report = await running;
+  assert.deepEqual(sums, [11n, 12n, 13n]);
+  assert.equal(report.steps, 3);
+  server.close();
+  asker.close();
+  // A schedule that raises a trigger, and an activity on it: one way too many.
+  const planner = new Component('ts_declared_planner');
+  const ready = planner.trigger('ready');
+  planner.schedule({ period: 0.005, raises: [ready] }, (cycle) => {
+    if (cycle.number % 2 === 0 && cycle.number <= 8) ready.raise();
+    if (cycle.number >= 20) cycle.stop();
+  });
+  planner.activity('follow', { on: [ready] }, () => undefined);
+  // Its schedule and an activity: the run refuses both.
+  await assert.rejects(run(planner, { handleSignals: false }), (e: unknown) => isArgument(e) && String(e).includes('make its step one more activity'));
+  ready.close();
+  planner.close();
+});

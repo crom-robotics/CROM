@@ -453,6 +453,24 @@ or one for all of them with `follow` (the leader must be in the run too). An act
 given to the run must be of one of its components. `run_process.rs` in `crom_examples` is a
 complete program.
 
+**A component that runs in one way** says so with `schedule` (D-174): exactly
+`activity("<its name>", schedule)`, an activity with the component's name, given its step as
+any other. Several such components run in one `crom::run`, each in its thread; one alone runs
+in the calling thread:
+
+```rust
+let mut talk = talker.schedule(crom::hz(2.0))?;
+talk.step(chatter, |ctx, chatter| chatter.set(&hello(ctx)))?;
+let mut listen = listener.schedule(Schedule::on_data())?;
+listen.step(heard, |_, heard| print_new(heard))?;
+crom::run(&[&talker, &listener], vec![talk, listen], vec![])?;
+```
+
+A second `schedule` of a component is refused when it is made; a run refuses a component whose
+schedule comes with other activities of it, saying to make the step one more activity. The
+schedule's `lifecycle_services` says whether the component offers the services of a managed
+node of ROS 2.
+
 `crom::process::component()` is the component of the process: one per process, made
 the first time, called as the program and out of the graph of ROS 2 (it offers nothing to
 it), for a program that only wants activities. Its activities run with `crom::run` as any.
@@ -460,7 +478,8 @@ it), for a program that only wants activities. Its activities run with `crom::ru
 ### Waking on data, on requests and on triggers
 
 An activity runs by its clock, and can also run as soon as something happens. Its thread
-sleeps until then, with no CPU while it waits:
+sleeps until then, with no CPU while it waits. A component that runs in one way takes the
+same schedules with `node.schedule(...)` (D-174):
 
 ```rust
 let mut listen = node.activity("listen", Schedule::on_data())?;            // no clock

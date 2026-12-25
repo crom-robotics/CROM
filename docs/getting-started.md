@@ -715,6 +715,14 @@ ros2 run crom_examples relay 700
 A step that does not return at all shows as `stalled`. `crom ps --json` gives the same
 figures to a program.
 
+A component written as a class says in its constructor how it runs, after its ports: it
+overrides `step()` and calls `schedule(crom::hz(2.0))` (C++; `self.schedule(hz=2)` in
+Python), or wakes on what it reads, `schedule(crom::on_new_data(chatter_))`, or on the
+requests to its server, `schedule(crom::on_request(sum_))`. `relay.run()` runs it, and
+`crom::run(talker, listener, relay)` runs several such components in one process, each with
+its own schedule in its own thread. A component with several ways of running has
+**activities** instead ([section 16](#16-several-components-in-a-fixed-order)).
+
 `relay_cpp`, `relay_py` and `relay_ada` are the same program in the other languages; the
 source of each is in [crom_examples](https://github.com/crom-robotics/crom_examples) (`src/bin/relay.rs`,
 `cpp/relay.cpp`, `py/relay.py`, `ada/relay.adb`). While it runs, `crom topic echo /relay`

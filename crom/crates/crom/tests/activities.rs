@@ -746,3 +746,41 @@ fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() 
         .unwrap();
     crom::run(&[&lone], vec![single], vec![]).unwrap();
 }
+
+// D-174: a reaction of an activity (here, to a stale input) is made by the cycle that drives
+// its component, with the component's code, as in a run of the component itself.
+#[test]
+fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
+    let t = TestDomain::new();
+    let mut actuator = t.component("actuator");
+    let mut cmd = actuator.connect_in::<Text>("/cmd").unwrap();
+    cmd.set_max_age(Some(Duration::from_millis(60)));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let code = told.clone();
+    actuator.on_transition(move |transition| {
+        code.lock().unwrap().push(transition);
+        Ok(())
+    });
+    let mut own = actuator.schedule(every(10).on_stale(crom::Miss::Deactivate, 1)).unwrap();
+    own.step(cmd, |_, cmd| cmd.get().map(|_| ())).unwrap();
+    let mut commander = t.component("commander");
+    let mut out = commander.connect_out::<Text>("/cmd").unwrap();
+    std::thread::scope(|s| {
+        let t = &t;
+        let told = told.clone();
+        s.spawn(move || {
+            for _ in 0..10 {
+                out.set(&Text("go".into())).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Silent: the input goes stale, and the reaction deactivates the component.
+            wait_for("the reaction", || told.lock().unwrap().contains(&Transition::Deactivate));
+            assert_eq!(t.state_of("/actuator"), Some(State::Inactive));
+            assert_eq!(t.ask("/actuator", Transition::Shutdown), TRANSITION_OK);
+        });
+        let reports = crom::run(&[&actuator], vec![own], vec![]).unwrap();
+        assert_eq!(reports.activities[0].stop, Stop::Finalized, "{reports:?}");
+    });
+    let told = told.lock().unwrap();
+    assert!(told.starts_with(&[Transition::Configure, Transition::Activate, Transition::Deactivate]), "{told:?}");
+}
