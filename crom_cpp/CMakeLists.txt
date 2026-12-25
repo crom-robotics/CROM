@@ -110,6 +110,15 @@ if(BUILD_TESTING)
   target_link_libraries(test_watch crom_cpp)
   crom_watch_allocations(test_watch)
 
+  # TF against what tf2 answers (the fixtures of crom, made by tools/tf2_fixtures.py).
+  crom_cpp_test(test_tf_parity)
+  crom_cpp_generate_for_tests(test_tf_parity
+    geometry_msgs/msg/PointStamped geometry_msgs/msg/PoseStamped geometry_msgs/msg/Vector3Stamped
+    geometry_msgs/msg/QuaternionStamped geometry_msgs/msg/TransformStamped geometry_msgs/msg/WrenchStamped
+    geometry_msgs/msg/PoseWithCovarianceStamped geometry_msgs/msg/Twist)
+  get_filename_component(tf2_fixtures "${crom_DIR}/../test/tf2_parity.txt" ABSOLUTE)
+  target_compile_definitions(test_tf_parity PRIVATE "CROM_TF2_FIXTURES=\"${tf2_fixtures}\"")
+
   crom_cpp_test(test_smart_ptr)
   crom_cpp_generate_for_tests(test_smart_ptr
     std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)

@@ -426,3 +426,237 @@ fn misuse_is_an_error_and_changes_nothing() {
     let found = t.at("odom", "base", T0).unwrap();
     assert!(close(found.transform.rotation[3], 1.0) && close(found.transform.translation[0], 1.0), "{found:?}");
 }
+
+const FIXTURES: &str = include_str!("../../crom/tests/fixtures/tf2_parity.txt");
+
+fn numbers(words: &[&str]) -> Vec<f64> {
+    words.iter().map(|w| w.parse().unwrap()).collect()
+}
+
+fn near(got: &[f64], want: &[f64], what: &str) {
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() <= 1e-9 * w.abs().max(1.0), "{what}: {got:?} != {want:?}");
+    }
+}
+
+fn of(v: &[f64]) -> crom_transform_t {
+    crom_transform_t { translation: [v[0], v[1], v[2]], rotation: [v[3], v[4], v[5], v[6]] }
+}
+
+fn vector(v: &[f64]) -> crom_vector3_t {
+    crom_vector3_t { x: v[0], y: v[1], z: v[2] }
+}
+
+fn flat(v: crom_vector3_t) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+#[test]
+fn the_values_of_geometry_msgs_move_as_tf2_moves_them() {
+    let mut seen = 0;
+    for l in FIXTURES.lines().filter(|l| !l.starts_with('#')) {
+        let w: Vec<&str> = l.split(' ').collect();
+        if !["vector", "quaternion", "wrench", "pose_cov", "point"].contains(&w[0]) {
+            continue;
+        }
+        let (t, v) = (of(&numbers(&w[1..8])), numbers(&w[8..]));
+        match w[0] {
+            "point" => {
+                let mut p = [v[0], v[1], v[2]];
+                assert_eq!(unsafe { crom_transform_apply(&t, p.as_mut_ptr()) }, CROM_OK);
+                near(&p, &v[3..], l);
+            }
+            "vector" => near(&flat(crom_transform_rotate(t, vector(&v))), &v[3..], l),
+            "quaternion" => {
+                let q = crom_transform_quaternion(t, crom_quaternion_t { x: v[0], y: v[1], z: v[2], w: v[3] });
+                near(&[q.x, q.y, q.z, q.w], &v[4..], l);
+            }
+            "wrench" => {
+                let moved =
+                    crom_transform_wrench(t, crom_wrench_t { force: vector(&v[..3]), torque: vector(&v[3..6]) });
+                near(&flat(moved.force), &v[6..9], l);
+                near(&flat(moved.torque), &v[9..12], l);
+            }
+            _ => {
+                let covariance = crom_covariance_t { values: v[7..43].try_into().unwrap() };
+                let moved =
+                    crom_transform_pose_with_covariance(t, crom_pose_with_covariance_t { pose: of(&v), covariance });
+                near(&moved.pose.translation, &v[43..46], l);
+                let q = moved.pose.rotation;
+                let sign = if (q[3] - v[49]).abs() < 1e-6 { 1.0 } else { -1.0 };
+                near(&q.map(|x| x * sign), &v[46..50], l);
+                near(&moved.covariance.values, &v[50..], l);
+                near(&crom_transform_covariance(t, covariance).values, &v[50..], l);
+            }
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 15 * 5);
+}
+
+impl Test {
+    fn set(&self, parent: &str, child: &str, stamp_ns: i64, transform: crom_transform_t, fixed: bool) {
+        let (parent, child, mut taken) = (c(parent), c(child), false);
+        let status =
+            unsafe { crom_tf_set(self.tf, parent.as_ptr(), child.as_ptr(), stamp_ns, &transform, fixed, &mut taken) };
+        assert!(status == CROM_OK && taken, "{}", last_error());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn velocity(
+        &self,
+        tracking: &str,
+        observation: &str,
+        reference: Option<&str>,
+        point: [f64; 3],
+        point_frame: Option<&str>,
+        time_ns: i64,
+        averaging_ns: i64,
+    ) -> Result<crom_velocity_t, crom_status_t> {
+        let (tracking, observation) = (c(tracking), c(observation));
+        let (reference, point_frame) = (reference.map(c), point_frame.map(c));
+        let ptr = |t: &Option<CString>| t.as_ref().map_or(null(), |t| t.as_ptr());
+        let mut found = crom_velocity_t::default();
+        match unsafe {
+            crom_tf_velocity(
+                self.tf,
+                tracking.as_ptr(),
+                observation.as_ptr(),
+                ptr(&reference),
+                vector(&point),
+                ptr(&point_frame),
+                time_ns,
+                averaging_ns,
+                &mut found,
+            )
+        } {
+            CROM_OK => Ok(found),
+            status => Err(status),
+        }
+    }
+}
+
+#[test]
+fn velocities_are_those_of_tf2_and_an_instant_of_zero_is_the_latest() {
+    let t = Test::new();
+    for l in FIXTURES.lines().filter(|l| l.starts_with("set ")) {
+        let w: Vec<&str> = l.split(' ').collect();
+        let stamp: i64 = w[3].parse().unwrap();
+        t.set(w[1], w[2], stamp.max(0), of(&numbers(&w[4..])), stamp < 0);
+    }
+    let mut seen = 0;
+    for l in FIXTURES.lines().filter(|l| l.starts_with("velocity ")) {
+        let w: Vec<&str> = l.split(' ').collect();
+        let v = numbers(&w[5..11]);
+        let got = t.velocity(w[1], w[2], None, [0.0; 3], None, w[3].parse().unwrap(), w[4].parse().unwrap()).unwrap();
+        for (g, want) in flat(got.linear).iter().chain(&flat(got.angular)).zip(&v) {
+            assert!((g - want).abs() < 1e-7, "{l}: {got:?}");
+        }
+        let stamp: i64 = w[11].parse().unwrap();
+        assert!(stamp < 0 || got.stamp_ns == stamp, "{l}: {got:?}");
+        seen += 1;
+    }
+    assert_eq!(seen, 7);
+    // Of a point of the frame, in another frame: a spinner at the origin of odom, seen from
+    // map (which does not turn): a point one metre along its x (at 0.08 rad at 1.1 s) goes
+    // round at 0.8 m/s.
+    let at = 1_100 * MS;
+    let v = t.velocity("spinner", "odom", Some("map"), [1.0, 0.0, 0.0], Some("spinner"), at, 100 * MS).unwrap();
+    let round = |a: f64, b: f64| (a - b).abs() < 1e-7;
+    assert!(round(v.linear.x, -0.8 * 0.08f64.sin()) && round(v.linear.y, 0.8 * 0.08f64.cos()), "{v:?}");
+    assert!(round(v.angular.z, 0.8) && v.stamp_ns == at, "{v:?}");
+    // Zero is the latest, for a lookup and for a velocity.
+    let latest = t.at("map", "turner", 0).unwrap();
+    assert_eq!(latest.stamp_ns, 2_000 * MS);
+    assert_eq!(t.velocity("base", "odom", None, [0.0; 3], None, 0, 100 * MS).unwrap().stamp_ns, 1_950 * MS);
+    // Misuse, and what cannot be told.
+    assert_eq!(t.velocity("base", "odom", None, [0.0; 3], None, at, 0), Err(CROM_ERR_ARGUMENT));
+    assert_eq!(t.velocity("base", "odom", None, [0.0; 3], None, at, -5), Err(CROM_ERR_ARGUMENT));
+    assert_eq!(t.velocity("base", "nowhere", None, [0.0; 3], None, at, MS), Err(CROM_ERR_TRANSFORM));
+    assert!(last_error().contains("nowhere"), "{}", last_error());
+    let name = c("base");
+    let mut found = crom_velocity_t::default();
+    unsafe {
+        assert_eq!(
+            crom_tf_velocity(
+                null_mut(),
+                name.as_ptr(),
+                name.as_ptr(),
+                null(),
+                vector(&[0.0; 3]),
+                null(),
+                at,
+                MS,
+                &mut found
+            ),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(
+            crom_tf_velocity(t.tf, null(), name.as_ptr(), null(), vector(&[0.0; 3]), null(), at, MS, &mut found),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(
+            crom_tf_velocity(t.tf, name.as_ptr(), name.as_ptr(), null(), vector(&[0.0; 3]), null(), at, MS, null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+    }
+}
+
+// Two cycles of a component share its buffer (8.25, case 16): one in another thread is in its
+// step while this one begins and takes in more; the step of the other sees what it took.
+#[test]
+fn each_cycle_sees_the_buffer_as_it_took_it() {
+    let t = Test::new();
+    let schedule =
+        crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), period_ns: MS, ..Default::default() };
+    let (name, mut main, mut fast) = (c("fast"), null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_cycle_create(t.asker, &schedule, &mut main), CROM_OK, "{}", last_error());
+        assert_eq!(crom_cycle_create_named(t.asker, name.as_ptr(), &schedule, &mut fast), CROM_OK, "{}", last_error());
+    }
+    let latest = |tf: usize| {
+        let (target, source, mut found) = (c("odom"), c("base"), empty());
+        assert_eq!(
+            unsafe { crom_tf_latest(tf as *mut crom_tf_t, target.as_ptr(), source.as_ptr(), &mut found) },
+            CROM_OK
+        );
+        found.transform.translation[0]
+    };
+    assert_eq!(t.send("odom", "base", T0, planar(1.0, 0.0, 0.0)), CROM_OK);
+    let (begun, go_on) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let (main_cycle, tf) = (main as usize, t.tf as usize);
+    let other = std::thread::spawn(move || {
+        let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
+        let cycle = main_cycle as *mut crom_cycle_t;
+        assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
+        begun.0.send(latest(tf)).unwrap();
+        go_on.1.recv().unwrap();
+        let still = latest(tf);
+        assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);
+        still
+    });
+    assert_eq!(begun.1.recv().unwrap(), 1.0);
+    assert_eq!(t.send("odom", "base", T0 + MS, planar(2.0, 0.0, 0.0)), CROM_OK);
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_cycle_begin(fast, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
+    assert_eq!(latest(tf), 2.0, "this cycle took in what came");
+    go_on.0.send(()).unwrap();
+    assert_eq!(other.join().unwrap(), 1.0, "the other one still sees what it took");
+    // A step made for an activity by a thread that is not its own (TypeScript) sees its view:
+    // an activity that is not running sees everything; null, back to this thread's cycle.
+    let (activity_name, mut activity) = (c("handed"), null_mut());
+    let hz = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), period_ns: 10 * MS, ..Default::default() };
+    assert_eq!(unsafe { crom_activity_create(t.asker, activity_name.as_ptr(), &hz, null(), &mut activity) }, CROM_OK);
+    assert_eq!(t.send("odom", "base", T0 + 2 * MS, planar(3.0, 0.0, 0.0)), CROM_OK);
+    assert_eq!(unsafe { crom_tf_update(t.tf) }, CROM_OK);
+    unsafe { crom_tf_view_of(activity) };
+    assert_eq!(latest(tf), 3.0);
+    unsafe { crom_tf_view_of(null()) };
+    assert_eq!(latest(tf), 3.0, "an update inside a cycle moves its view");
+    assert_eq!(unsafe { crom_cycle_end(fast, null(), 0) }, CROM_OK);
+    unsafe {
+        crom_activity_destroy(activity);
+        crom_cycle_destroy(fast);
+        crom_cycle_destroy(main);
+    }
+}

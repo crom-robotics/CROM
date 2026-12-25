@@ -16,7 +16,6 @@
 
 use crate::clock::Clock;
 use crate::control::{ControlPort, Taken};
-use crate::directory::{Directory, Look, Present};
 use crate::error::{Error, MessageError};
 use crate::integrity::{Check, Refusal, Verdict};
 use crate::report::Teller;
@@ -150,6 +149,10 @@ struct Source {
     declined: u64,
     // Its slot is gone and it stays only for what it still holds: counted once as a change.
     left: bool,
+    // A slot it moved to (reshape) carries on its history: this one gives nothing more.
+    superseded: bool,
+    // When the discoverer connected it.
+    joined: Instant,
 }
 
 // One message of a drain: where it comes from, when it was published and where its bytes are.
@@ -164,132 +167,179 @@ struct Event {
     range: Option<(usize, usize)>,
 }
 
-/// The writers of one topic, merged: every writer has its own slot (see `crom_shm::slot_name`).
+/// A writer the discoverer connected for an input (D-170): handed over whole.
 #[derive(Debug)]
-struct Sources {
-    base: PathBuf,
-    topic: String,
-    ros_type: String,
-    type_hash: TypeHash,
-    // The slots of the domain, and what this topic is called there.
-    directory: Arc<Directory>,
-    key: String,
-    // Epoch the list corresponds to; `None` until a scan succeeds.
-    seen: Option<u32>,
-    list: Vec<Source>,
-    next_key: u64,
-    // Counts the changes of `list`: a writer that came or went (D-171: a server follows its clients).
-    changes: u64,
-    // Writer whose sample was handed out last (it stays pinned).
-    current: Option<usize>,
-    // (publication time, index) of the sources with something new; reused between calls.
-    fresh: Vec<(u64, usize)>,
-    next_attempt: Instant,
-    // How many writers were alive, and when that was found out; `None` after a change.
-    alive: std::cell::Cell<Option<(Instant, usize)>>,
-    // The beat of the daemon that watches the writers (D-47): while it is fresh, the
-    // lifelines say who died, without looking at /proc.
-    watch: std::cell::RefCell<Option<crom_shm::lifeline::WatchView>>,
-    // Where the daemon's beat is: looked for again without reserving anything.
-    watch_path: PathBuf,
-    // What a drain is delivering, and the bytes of what came from histories; reused.
-    events: Vec<Event>,
-    arena: Vec<u8>,
-    // Whether this reader wants what the writers that were there before it still keep
-    // of their past (a transient-local reader), and whether it is past its first look.
-    backlog: bool,
-    started: bool,
-    // A local input: what cromd brings from outside is not for it.
-    local: bool,
-    // Read by a real-time cycle: new writers are looked for between cycles, never inside
-    // one (D-85, point 7).
-    deferred: bool,
-    // The faults of its domain, if this process accepts them (D-106): a delay holds each
-    // message back until it is that old, and the one held back is remembered.
-    delay: Option<(Arc<crate::faults::DomainFaults>, Clock)>,
-    withheld: Option<usize>,
-    // With integrity (D-110): what the topic is in the checks, and what was refused.
-    check: Option<u32>,
-    refused: crate::integrity::Refused,
+struct Joined {
+    writer: String,
+    reader: Reader,
+    history: Option<HistoryReader>,
+    // When it was connected: an input that is not in a real-time cycle waits a moment for its
+    // writer to take it.
+    at: Instant,
+    // Set by the input as it takes it: its number and what was read of it (carried from the
+    // slot it moved from, in a reshape), and whether a later one moved on from it.
+    carried: Option<(u64, u64, u64, u64, u64)>,
+    superseded: bool,
 }
 
-impl Sources {
-    // The writers of `topic`, read as `record` says (its type, durability, locality and
-    // integrity); what is refused is told by `teller`.
-    fn open(base: &Path, topic: &str, record: &EndpointRecord, teller: (Teller, Option<Clock>)) -> Result<Self, Error> {
-        let type_hash = record.type_hash;
-        let who = crom_core::names::node_fqn(&record.namespace, &record.node).unwrap_or_else(|_| record.node.clone());
-        let mut sources = Sources {
-            base: base.to_path_buf(),
-            topic: topic.to_string(),
-            ros_type: record.ros_type.clone(),
-            type_hash,
-            directory: Directory::of(base).map_err(Error::Shm)?,
-            key: crom_shm::topic_key(topic).map_err(Error::Shm)?,
-            seen: None,
-            list: Vec::new(),
-            next_key: 0,
-            changes: 0,
-            current: None,
-            fresh: Vec::new(),
-            next_attempt: Instant::now(),
-            alive: std::cell::Cell::new(None),
-            // Found when connecting, not in a cycle; looked for again off the data path.
-            watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
-            watch_path: crom_shm::lifeline::WatchView::path(base),
-            events: Vec::new(),
-            arena: Vec::new(),
-            backlog: record.transient_local,
-            started: false,
-            local: record.local,
-            deferred: false,
-            delay: None,
-            withheld: None,
-            check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
-            refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
-        };
-        // A type clash is a programming error worth reporting at connect time.
-        sources.refresh()?;
-        sources.started = true;
-        Ok(sources)
+/// What the discoverer hands an input when the writers of its topic change (D-170): the new
+/// ones, connected; who is there; and room for the next list of the input and for what it
+/// drops, so that taking it allocates nothing. What the input leaves goes back with the place
+/// it gives up, and the discoverer releases it.
+#[derive(Debug, Default)]
+struct Delta {
+    joins: Vec<Joined>,
+    present: Vec<String>,
+    // A writer of another type is there; or connecting one failed.
+    clash: bool,
+    failure: Option<crom_shm::Error>,
+    list: Vec<Source>,
+    dropped: Vec<Source>,
+}
+
+// How an input in a real-time cycle takes a writer that gives it no help (D-170, MEM-01).
+const NOT_REALTIME: u8 = 0;
+const REALTIME_WARN: u8 = 1;
+const REALTIME_REQUIRED: u8 = 2;
+
+/// The discoverer's side of an input: the writers of its topic, as the directory says.
+#[derive(Debug)]
+struct InputJob {
+    giving: std::sync::Mutex<Giving>,
+    // How the input runs: NOT_REALTIME, REALTIME_WARN or REALTIME_REQUIRED.
+    realtime: std::sync::atomic::AtomicU8,
+}
+
+#[derive(Debug)]
+struct Giving {
+    giver: crom_shm::exchange::Giver<Delta>,
+    base: PathBuf,
+    topic: String,
+    key: String,
+    type_hash: TypeHash,
+    who: String,
+    backlog: bool,
+    local: bool,
+    started: bool,
+    // The writers handed to the input and not released yet; those refused to a real-time
+    // input; those it was warned of; and who was there at the last round.
+    known: Vec<String>,
+    refused: Vec<String>,
+    warned: Vec<String>,
+    present: Vec<String>,
+    clash: bool,
+    // Connecting a writer failed at the last round: it is tried again.
+    failed: bool,
+    // For a real-time input without the daemon: the daemon's beat and the lifelines of the
+    // domain, kept open (looked at every LIVENESS_PERIOD without mapping anything again).
+    beat: Option<crom_shm::lifeline::WatchView>,
+    lines: Vec<((u32, u64), crom_shm::lifeline::Lifeline)>,
+}
+
+impl crom_shm::discoverer::Job for InputJob {
+    fn run(&self, change: &crom_shm::discoverer::Change<'_>) -> Option<Duration> {
+        let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let realtime = self.realtime.load(Ordering::SeqCst);
+        let mut again = None;
+        // A writer of another type, or one that could not be connected, is looked at again.
+        if change.slots() || (change.due() && (giving.clash || giving.failed)) {
+            again = match change.listing() {
+                Ok(listing) => giving.round(&listing, realtime),
+                Err(_) => Some(ATTACH_PERIOD),
+            };
+        }
+        // A real-time input never looks at /proc (it may block on a process being torn
+        // down): without the daemon, the discoverer looks for it, and marks who died in its
+        // lifeline, which the input reads without a system call (D-170).
+        if realtime != NOT_REALTIME && !giving.known.is_empty() && !giving.daemon_watches() {
+            giving.mark_the_dead();
+            again = Some(again.map_or(LIVENESS_PERIOD, |a: Duration| a.min(LIVENESS_PERIOD)));
+        }
+        again
+    }
+}
+
+impl Giving {
+    // Whether the daemon of the domain beats: it marks who dies, at once.
+    fn daemon_watches(&mut self) -> bool {
+        if self.beat.is_none() {
+            self.beat = crom_shm::lifeline::WatchView::open(&self.base);
+        }
+        self.beat.as_ref().is_some_and(crom_shm::lifeline::WatchView::fresh)
     }
 
-    // Brings the list in line with the directory. Costs one atomic load unless a writer came or went.
-    fn refresh(&mut self) -> Result<(), Error> {
-        // Inside a real-time cycle what is there is read; the rest waits for the end.
-        if self.deferred && crate::run::in_cycle() {
-            return Ok(());
+    // Looks at /proc for every process with a lifeline in the domain: who is found dead is
+    // marked for everybody (what the daemon does). Lifelines are opened once each.
+    fn mark_the_dead(&mut self) {
+        let listed = crom_shm::lifeline::listed(&self.base);
+        self.lines.retain(|(id, line)| listed.contains(id) && !line.dead());
+        for id in listed {
+            if !self.lines.iter().any(|(known, _)| *known == id) {
+                if let Some(line) = crom_shm::lifeline::Lifeline::open(&self.base, id.0, id.1) {
+                    self.lines.push((id, line));
+                }
+            }
         }
-        if self.seen == Some(self.directory.epoch().value()) {
-            return Ok(());
+        for (_, line) in &self.lines {
+            let _ = line.check();
         }
-        // A scan that keeps failing (a writer of another type) is not repeated on every call.
-        let now = Instant::now();
-        if now < self.next_attempt {
-            return Err(Error::TypeMismatch { topic: self.topic.clone(), requested: self.ros_type.clone() });
-        }
-        let look = match (self.started, crate::run::in_realtime_step(), self.deferred) {
-            (true, true, _) => Look::Known,
-            (true, false, true) => Look::Idle,
-            _ => Look::Now,
-        };
-        let Some(Present { epoch, writers }) = self.directory.writers(&self.key, look).map_err(Error::Shm)? else {
-            return Ok(());
-        };
-        let present = writers.as_deref().unwrap_or_default();
-        for writer in present {
-            if self.list.iter().any(|s| s.writer == *writer) {
+    }
+
+    // Says something about the writers of the input on the console, as its component.
+    fn say(&self, text: &str) {
+        let stamp = now_ns();
+        eprintln!("{}", crate::log::console_line(crate::log::Level::Warn, stamp, &self.who, text));
+    }
+
+    // One round: releases what the input left, connects the writers that came, and hands
+    // them over with who is there. Asks to be run again while a writer of another type stays.
+    fn round(&mut self, listing: &crom_shm::discoverer::Listing, realtime: u8) -> Option<Duration> {
+        let present = listing.get(&self.key).cloned().unwrap_or_default();
+        let untaken = self.giver.take_back();
+        // What the input dropped is released here, never on its thread.
+        let released: Vec<String> = self.giver.with(|left| {
+            if untaken {
+                return Vec::new();
+            }
+            left.joins.clear();
+            left.list = Vec::new();
+            left.dropped.drain(..).map(|s| s.writer.clone()).collect()
+        });
+        self.known.retain(|w| !released.contains(w));
+        self.refused.retain(|w| present.contains(w));
+        self.warned.retain(|w| present.contains(w));
+        let (mut joins, mut clash, mut failure) = (Vec::new(), false, None);
+        for writer in &present {
+            if self.known.contains(writer) || self.refused.contains(writer) {
                 continue;
             }
             if self.local && crom_core::endpoint::is_gateway(writer) {
                 continue;
             }
-            let slot = crom_shm::slot_name(&self.topic, writer).map_err(Error::Shm)?;
-            match Reader::connect(&self.base, &slot, &self.type_hash.0) {
+            let slot = match crom_shm::slot_name(&self.topic, writer) {
+                Ok(slot) => slot,
+                Err(e) => {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            };
+            match Reader::register(&self.base, &slot, &self.type_hash.0) {
                 // What a writer that died left behind is not shown to a reader that arrives
                 // later, as if the writer had left in order. Whoever was reading it keeps it.
                 Ok(reader) if !reader.writer_alive() => {}
                 Ok(reader) => {
+                    // A real-time input reads in a counted number of steps only with help (MEM-01).
+                    if realtime != NOT_REALTIME && !reader.helped() {
+                        let required = realtime == REALTIME_REQUIRED;
+                        if required || !self.warned.contains(writer) {
+                            self.say(&unhelped(&self.topic, writer, required));
+                        }
+                        if required {
+                            self.refused.push(writer.clone());
+                            continue;
+                        }
+                        self.warned.push(writer.clone());
+                    }
                     // What the writer still keeps of its past is ours to read, oldest first.
                     let mut history = crom_shm::history_path(&self.base, &slot)
                         .ok()
@@ -302,34 +352,15 @@ impl Sources {
                             history.read(|_| {});
                         }
                     }
-                    // The slot a known writer moved to (reshape): its history carries what the
-                    // one before kept, read from where that one was left; the one before gives
-                    // nothing more.
-                    let before = history.as_ref().and_then(|_| {
-                        self.list.iter().position(|s| s.history.is_some() && lineage(&s.writer) == lineage(writer))
-                    });
-                    let (key, taken, good, refused, declined) = match before.map(|i| &mut self.list[i]) {
-                        Some(s) => {
-                            s.history = None;
-                            (s.key, std::mem::replace(&mut s.taken, u64::MAX), s.good, s.refused, s.declined)
-                        }
-                        None => {
-                            self.next_key += 1;
-                            (self.next_key - 1, 0, 0, 0, 0)
-                        }
-                    };
-                    self.list.push(Source {
+                    self.known.push(writer.clone());
+                    joins.push(Joined {
                         writer: writer.clone(),
-                        key,
                         reader,
                         history,
-                        taken,
-                        good,
-                        refused,
-                        declined,
-                        left: false,
+                        at: Instant::now(),
+                        carried: None,
+                        superseded: false,
                     });
-                    self.changes += 1;
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
                 // (D-113), whose link is all that is left: removed, as any leftover.
@@ -339,39 +370,347 @@ impl Sources {
                 Err(crom_shm::Error::TypeMismatch) => {
                     // What a dead writer of another type left behind is not a clash.
                     if !matches!(crom_shm::remove_stale(&self.base, &slot), Ok(true)) {
-                        self.next_attempt = now + ATTACH_PERIOD;
-                        return Err(shm_error(&self.topic, &self.ros_type, crom_shm::Error::TypeMismatch));
+                        clash = true;
                     }
                 }
-                Err(e) => return Err(shm_error(&self.topic, &self.ros_type, e)),
-            }
-        }
-        // Slots that are gone are forgotten, unless they still hold what the caller has or has not read yet.
-        let mut index = 0;
-        while index < self.list.len() {
-            let source = &mut self.list[index];
-            let there = present.contains(&source.writer);
-            if there || source.reader.updated() || self.current == Some(index) {
-                if !there && !source.left {
-                    source.left = true;
-                    self.changes += 1;
+                Err(e) => {
+                    failure.get_or_insert(e);
                 }
-                index += 1;
-                continue;
             }
-            self.list.remove(index);
-            self.changes += 1;
-            self.current = match self.current {
-                Some(c) if c > index => Some(c - 1),
-                other => other,
-            };
         }
-        self.seen = Some(epoch);
-        // The writers may have changed: what was known about them is forgotten.
-        self.alive.set(None);
+        let changed = untaken
+            || !self.started
+            || !joins.is_empty()
+            || present != self.present
+            || clash != self.clash
+            || failure.is_some();
+        self.started = true;
+        self.clash = clash;
+        self.failed = failure.is_some();
+        self.present.clone_from(&present);
+        if changed {
+            // Room for all it holds or will: what was handed and not released.
+            let room = self.known.len();
+            self.giver.with(|next| {
+                next.joins.extend(joins);
+                next.present = present;
+                next.clash = clash;
+                if failure.is_some() {
+                    next.failure = failure;
+                }
+                next.list = Vec::with_capacity(room);
+                next.dropped = Vec::with_capacity(room);
+            });
+            self.giver.give();
+        }
+        // A writer of another type, or a failure, is looked at again in a while.
+        (clash || self.failed).then_some(ATTACH_PERIOD)
+    }
+}
+
+// What is said of a writer that gives no help to a real-time input (D-170, MEM-01).
+fn unhelped(topic: &str, writer: &str, required: bool) -> String {
+    let fate = if required { "it is not read" } else { "a read may retry without bound" };
+    format!(
+        "the real-time input of {topic} reads writer {writer}, which gives it no help (not fixed, or more \
+         readers than it helps): {fate}; declare the output fixed (Options::fixed)"
+    )
+}
+
+// How long an input waits for its first writers when it connects (D-170).
+const FIRST_LOOK: Duration = Duration::from_secs(2);
+// How long an input outside real time waits for the discoverer to catch up with a change.
+const CATCH_UP: Duration = Duration::from_secs(1);
+// How long making an output, or dropping a component, waits for the discoverer to be done.
+pub(crate) const SETTLE: Duration = Duration::from_secs(1);
+
+/// The writers of one topic, merged: every writer has its own slot (see `crom_shm::slot_name`).
+#[derive(Debug)]
+struct Sources {
+    topic: String,
+    ros_type: String,
+    // The discoverer prepares its writers (D-170): its job, the domain it is in, and what it
+    // takes from it.
+    job: Arc<InputJob>,
+    domain: Arc<crom_shm::discoverer::Domain>,
+    taker: crom_shm::exchange::Taker<Delta>,
+    // Who was there at the last delta taken; whether a writer of another type is; a failure
+    // of the discoverer not told yet; the counter of slots an input outside real time gave
+    // up waiting on (a discoverer that does not answer is not waited for again).
+    present: Vec<String>,
+    clash: bool,
+    failure: Option<crom_shm::Error>,
+    gave_up: Option<u32>,
+    list: Vec<Source>,
+    next_key: u64,
+    // Counts the changes of `list`: a writer that came or went (D-171: a server follows its clients).
+    changes: u64,
+    // Writer whose sample was handed out last (it stays pinned).
+    current: Option<usize>,
+    // (publication time, index) of the sources with something new; reused between calls.
+    fresh: Vec<(u64, usize)>,
+    // How many writers were alive, and when that was found out; `None` after a change.
+    alive: std::cell::Cell<Option<(Instant, usize)>>,
+    // The beat of the daemon that watches the writers (D-47): while it is fresh, the
+    // lifelines say who died, without looking at /proc.
+    watch: std::cell::RefCell<Option<crom_shm::lifeline::WatchView>>,
+    // Where the daemon's beat is: looked for again without reserving anything.
+    watch_path: PathBuf,
+    // What a drain is delivering, and the bytes of what came from histories; reused.
+    events: Vec<Event>,
+    arena: Vec<u8>,
+    // Read by a real-time cycle: what the discoverer prepared is taken between cycles, never
+    // inside one (D-85, point 7).
+    deferred: bool,
+    // The faults of its domain, if this process accepts them (D-106): a delay holds each
+    // message back until it is that old, and the one held back is remembered.
+    delay: Option<(Arc<crate::faults::DomainFaults>, Clock)>,
+    withheld: Option<usize>,
+    // With integrity (D-110): what the topic is in the checks, and what was refused.
+    check: Option<u32>,
+    refused: crate::integrity::Refused,
+}
+
+impl Sources {
+    // The writers of `topic`, read as `record` says (its type, durability, locality and
+    // integrity); what is refused is told by `teller`. Given to the discoverer of the
+    // process, whose first look it waits for: a type clash is a programming error worth
+    // reporting at connect time.
+    fn open(base: &Path, topic: &str, record: &EndpointRecord, teller: (Teller, Option<Clock>)) -> Result<Self, Error> {
+        let type_hash = record.type_hash;
+        let who = crom_core::names::node_fqn(&record.namespace, &record.node).unwrap_or_else(|_| record.node.clone());
+        let (giver, taker) = crom_shm::exchange::exchange(Delta::default);
+        let job = Arc::new(InputJob {
+            giving: std::sync::Mutex::new(Giving {
+                giver,
+                base: base.to_path_buf(),
+                topic: topic.to_string(),
+                key: crom_shm::topic_key(topic).map_err(Error::Shm)?,
+                type_hash,
+                who: who.clone(),
+                backlog: record.transient_local,
+                local: record.local,
+                started: false,
+                known: Vec::new(),
+                refused: Vec::new(),
+                warned: Vec::new(),
+                present: Vec::new(),
+                clash: false,
+                failed: false,
+                beat: None,
+                lines: Vec::new(),
+            }),
+            realtime: std::sync::atomic::AtomicU8::new(NOT_REALTIME),
+        });
+        let given: Arc<dyn crom_shm::discoverer::Job> = job.clone();
+        let domain = crom_shm::discoverer::join(base, &given).map_err(Error::Shm)?;
+        let mut sources = Sources {
+            topic: topic.to_string(),
+            ros_type: record.ros_type.clone(),
+            job,
+            domain,
+            taker,
+            present: Vec::new(),
+            clash: false,
+            failure: None,
+            gave_up: None,
+            list: Vec::new(),
+            next_key: 0,
+            changes: 0,
+            current: None,
+            fresh: Vec::new(),
+            alive: std::cell::Cell::new(None),
+            // Found when connecting, not in a cycle; looked for again off the data path.
+            watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
+            watch_path: crom_shm::lifeline::WatchView::path(base),
+            events: Vec::new(),
+            arena: Vec::new(),
+            deferred: false,
+            delay: None,
+            withheld: None,
+            check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
+            refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
+        };
+        let start = Instant::now();
+        loop {
+            let rounds = crom_shm::discoverer::rounds().rung();
+            if sources.take_prepared() {
+                break;
+            }
+            let left = FIRST_LOOK.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            sleep_on_rounds(rounds, left);
+        }
+        sources.wait_taken(start + FIRST_LOOK);
+        sources.status()?;
+        Ok(sources)
+    }
+
+    // A clash, or a failure of the discoverer not told yet, as the error of a reading.
+    fn status(&mut self) -> Result<(), Error> {
+        if let Some(e) = self.failure.take() {
+            return Err(shm_error(&self.topic, &self.ros_type, e));
+        }
+        if self.clash {
+            return Err(Error::TypeMismatch { topic: self.topic.clone(), requested: self.ros_type.clone() });
+        }
         Ok(())
     }
 
+    // Takes what the discoverer prepared, if it prepared something: a swap, no system call,
+    // nothing allocated (D-170). Whether it took something.
+    fn take_prepared(&mut self) -> bool {
+        let Sources { taker, list, present, clash, failure, next_key, changes, current, withheld, .. } = self;
+        let taken = taker.take(|left, delta| {
+            // The slot a known writer moved to (reshape): its history carries what the one
+            // before kept, read from where that one was left; the one before gives nothing
+            // more. Found among what it had, before what left is dropped.
+            // Several moves in one delta chain from one to the next.
+            for i in 0..delta.joins.len() {
+                let (done, rest) = delta.joins.split_at_mut(i);
+                let joined = &mut rest[0];
+                let mut carried = None;
+                if joined.history.is_some() {
+                    let same = |w: &str| lineage(w) == lineage(&joined.writer);
+                    if let Some(j) =
+                        done.iter_mut().rev().find(|j| j.history.is_some() && !j.superseded && same(&j.writer))
+                    {
+                        j.superseded = true;
+                        carried = j.carried.map(|(key, taken, good, refused, declined)| {
+                            j.carried = Some((key, u64::MAX, good, refused, declined));
+                            (key, taken, good, refused, declined)
+                        });
+                    } else if let Some(s) =
+                        list.iter_mut().find(|s| s.history.is_some() && !s.superseded && same(&s.writer))
+                    {
+                        s.superseded = true;
+                        let taken = std::mem::replace(&mut s.taken, u64::MAX);
+                        carried = Some((s.key, taken, s.good, s.refused, s.declined));
+                    }
+                }
+                joined.carried = Some(carried.unwrap_or_else(|| {
+                    *next_key += 1;
+                    (*next_key - 1, 0, 0, 0, 0)
+                }));
+            }
+            let (old_current, old_withheld) = (current.take(), withheld.take());
+            let mut next = std::mem::take(&mut delta.list);
+            // Who stays: a writer still there, or one that left but still holds what the
+            // caller has, or has not read yet.
+            for (index, mut source) in list.drain(..).enumerate() {
+                let there = delta.present.contains(&source.writer);
+                if there || source.reader.updated() || old_current == Some(index) {
+                    if !there && !source.left {
+                        source.left = true;
+                        *changes += 1;
+                    }
+                    if old_current == Some(index) {
+                        *current = Some(next.len());
+                    }
+                    if old_withheld == Some(index) {
+                        *withheld = Some(next.len());
+                    }
+                    next.push(source);
+                } else {
+                    *changes += 1;
+                    delta.dropped.push(source);
+                }
+            }
+            for joined in delta.joins.drain(..) {
+                let Joined { writer, reader, history, at, carried, superseded } = joined;
+                let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
+                next.push(Source {
+                    writer,
+                    key,
+                    reader,
+                    history,
+                    taken,
+                    good,
+                    refused,
+                    declined,
+                    left: false,
+                    superseded,
+                    joined: at,
+                });
+                *changes += 1;
+            }
+            // The old list goes back with the place left, with what was dropped.
+            std::mem::swap(list, &mut next);
+            std::mem::swap(&mut left.list, &mut next);
+            std::mem::swap(&mut left.dropped, &mut delta.dropped);
+            std::mem::swap(present, &mut delta.present);
+            *clash = delta.clash;
+            if let Some(e) = delta.failure.take() {
+                *failure = Some(e);
+            }
+        });
+        if taken.is_some() {
+            // The writers may have changed: what was known about them is forgotten.
+            self.alive.set(None);
+        }
+        taken.is_some()
+    }
+
+    // Waits, until `deadline`, for the writers connected a moment ago to be taken by theirs.
+    fn wait_taken(&self, deadline: Instant) {
+        for source in &self.list {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            if !source.reader.taken() {
+                source.reader.wait_taken(left);
+            }
+        }
+    }
+
+    // Brings the list in line with what the discoverer prepared. Inside the step of a
+    // real-time cycle what is there is read; what came is taken between cycles, the last time
+    // as the next cycle takes its picture. Outside real time, a change of the domain is waited
+    // for until the discoverer has seen it: one way for both (D-170).
+    fn refresh(&mut self) -> Result<(), Error> {
+        if self.deferred && crate::run::in_step() {
+            return self.status();
+        }
+        self.take_prepared();
+        if !self.deferred && !crate::run::in_realtime_step() {
+            self.catch_up();
+        }
+        self.status()
+    }
+
+    // Outside real time: what the domain says now is what is read, once the discoverer has
+    // seen it (and the writers it connected took this reader). One load each when nothing
+    // changed.
+    fn catch_up(&mut self) {
+        let now = self.domain.epoch().value();
+        if self.domain.caught_up(now) || self.gave_up == Some(now) {
+            return;
+        }
+        let start = Instant::now();
+        loop {
+            let rounds = crom_shm::discoverer::rounds().rung();
+            self.take_prepared();
+            if self.domain.caught_up(now) && !self.taker.waiting() {
+                break;
+            }
+            let left = CATCH_UP.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                self.gave_up = Some(now);
+                return;
+            }
+            sleep_on_rounds(rounds, left);
+        }
+        self.take_prepared();
+        // What it connected just now is read once its writer took it.
+        let recent = Instant::now();
+        let fresh = |s: &Source| !s.reader.taken() && recent.saturating_duration_since(s.joined) < Reader::TAKEN_WITHIN;
+        if self.list.iter().any(fresh) {
+            self.wait_taken(start + CATCH_UP);
+        }
+    }
     fn updated(&mut self) -> Result<bool, Error> {
         self.refresh()?;
         Ok(self.list.iter().any(|s| s.reader.updated()))
@@ -624,13 +963,15 @@ impl Sources {
     /// Blocks until a newer sample is available, for at most `timeout`; with `writers`, also
     /// until a writer comes or goes.
     fn wait(&mut self, timeout: Duration, writers: bool) -> Result<bool, Error> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now().checked_add(timeout);
         let changes = self.changes;
         loop {
+            // Loaded before looking: a round of the discoverer after the look wakes it.
+            let rounds = crom_shm::discoverer::rounds().rung();
             if self.updated()? || (writers && self.changes != changes) {
                 return Ok(true);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
             // Asked to stop (SIGINT, SIGTERM, crom::shutdown): every wait of CROM wakes, with
             // nothing new (D-163: the bindings waited in slices to see it).
             if left.is_zero() || crom_shm::shutdown::requested() {
@@ -639,10 +980,12 @@ impl Sources {
             // Whether its writers live: at most every LIVENESS_PERIOD, and not at all while the
             // daemon watches them; never per message (the data path, D-131).
             self.check_writers();
-            // Sleeps in the kernel until any writer publishes or a writer appears; in slices.
-            // The slot of a writer that was killed never rings: waiting on it changes nothing.
-            let epoch = self.seen.map(|seen| (self.directory.epoch(), seen));
-            Reader::wait_any(&self.list, epoch, left.min(ORPHAN_CHECK).min(STOP_LOOK)).map_err(Error::Shm)?;
+            // Sleeps in the kernel until any writer publishes or the discoverer prepared
+            // something (a writer came or went, D-170); in slices. The slot of a writer that was
+            // killed never rings: waiting on it changes nothing.
+            let bells = [(crom_shm::discoverer::rounds(), rounds)];
+            Reader::wait_any_or(&self.list, None, None, &bells, left.min(ORPHAN_CHECK).min(STOP_LOOK))
+                .map_err(Error::Shm)?;
         }
     }
 
@@ -650,19 +993,20 @@ impl Sources {
         self.writers() > 0
     }
 
-    // No system call while the daemon watches the writers, or inside a step: what is known
-    // is enough, and is kept up to date between cycles. Otherwise, a look at /proc when
-    // what is known is older than `LIVENESS_PERIOD`.
+    // No system call while the daemon watches the writers, inside a step, or for a real-time
+    // input (the discoverer looks for it, D-170): what is known is enough. Otherwise, a look
+    // at /proc when what is known is older than `LIVENESS_PERIOD`.
     fn writers(&self) -> usize {
-        if self.watched() || crate::run::in_step() {
+        if self.watched() || crate::run::in_step() || self.deferred {
             return self.list.iter().filter(|s| !s.reader.writer_known_gone()).count();
         }
         self.look()
     }
 
-    // Between cycles: the look at /proc a step does not make, unless the daemon makes it.
+    // Between cycles: the look at /proc a step does not make, unless the daemon or the
+    // discoverer (for a real-time input) makes it.
     fn check_writers(&self) {
-        if !self.watched() {
+        if !self.deferred && !self.watched() {
             self.look();
         }
     }
@@ -690,6 +1034,13 @@ impl Sources {
         self.alive.set(Some((at, count)));
         count
     }
+}
+
+// Sleeps until the discoverer ends a round after the count `seen`, at most `timeout`.
+fn sleep_on_rounds(seen: u32, timeout: Duration) {
+    let bells = [(crom_shm::discoverer::rounds(), seen)];
+    let none: [Reader; 0] = [];
+    let _ = Reader::wait_any_or(&none, None, None, &bells, timeout.min(STOP_LOOK));
 }
 
 // When a message published at `written` stops being good, if its writer said (Aud-8).
@@ -1175,20 +1526,43 @@ impl RawIn {
     }
 
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
-    /// and, for a real-time cycle, the writers that came or went.
+    /// and, for a real-time cycle, the writers the discoverer prepared (D-170).
     pub(crate) fn between_cycles(&mut self) {
         // What was refused inside a step is said now.
         self.sources.refused.say();
         self.sources.check_writers();
         if self.sources.deferred {
-            // A failure (a writer of another type) is told when the input is read.
-            let _ = self.sources.refresh();
+            self.sources.take_prepared();
         }
     }
 
-    /// See [`crate::run::Port::prepare_realtime`].
+    /// See [`crate::run::Port::prepare_realtime`]: what the discoverer prepares is taken
+    /// between cycles only.
     pub(crate) fn prepare_realtime(&mut self) {
         self.sources.deferred = true;
+    }
+
+    /// A real-time input reads in a counted number of steps only from writers that help it
+    /// (MEM-01, D-170): one that does not is refused when its cycles require real time (an
+    /// error now, and not read if it comes later) and said otherwise.
+    pub(crate) fn require_help(&mut self) -> Result<(), Error> {
+        let required = crate::run::realtime_required();
+        let mode = if required { REALTIME_REQUIRED } else { REALTIME_WARN };
+        self.sources.job.realtime.store(mode, Ordering::SeqCst);
+        // Its job now also looks for who died, for it (D-170).
+        crom_shm::discoverer::poke();
+        let mut giving = self.sources.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for source in self.sources.list.iter().filter(|s| !s.left && !s.reader.helped()) {
+            let text = unhelped(&self.record.topic, &source.writer, required);
+            if required {
+                return Err(Error::Options { topic: self.record.topic.clone(), reason: text });
+            }
+            if !giving.warned.contains(&source.writer) {
+                giving.say(&text);
+                giving.warned.push(source.writer.clone());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1243,6 +1617,9 @@ fn corrupt(bytes: &[u8]) -> Vec<u8> {
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, shape: Shape) -> Result<Self, Error> {
+        // What the discoverer has to do in the domain now is done first (D-170): it holds
+        // nothing open while this output opens its files.
+        crom_shm::discoverer::settle(domain.shm_dir(), SETTLE);
         let (record, writer, history, file) = Self::open(domain, record, &shape, writer_id())?;
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(domain, &record, crom_shm::control::PortKind::Output);
@@ -1908,7 +2285,7 @@ impl<T: Message> Port for In<T> {
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.inner.raw.prepare_realtime();
-        Ok(())
+        self.inner.raw.require_help()
     }
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
@@ -2107,7 +2484,7 @@ impl Port for DynIn {
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.inner.raw.prepare_realtime();
-        Ok(())
+        self.inner.raw.require_help()
     }
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
@@ -2421,7 +2798,7 @@ impl Port for BytesIn {
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
-        Ok(())
+        self.raw.require_help()
     }
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
@@ -2614,5 +2991,42 @@ impl BytesOut {
     /// Moves this output to another topic name, while running. See [`Out::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
         self.raw.remap(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::run::Port;
+    use crate::testing::TestDomain;
+    use crate::{Component, Options};
+    use std::time::{Duration, Instant};
+
+    const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
+
+    // A writer without help that comes after a real-time input that requires real time was
+    // readied is not read; one with help is (D-170, MEM-01).
+    #[test]
+    fn a_writer_without_help_that_comes_later_is_not_read_by_a_required_real_time_input() {
+        let t = TestDomain::new();
+        let mut c = Component::builder("rt").domain(t.domain()).build().unwrap();
+        let mut input = c.connect_in_bytes("/later", TYPE, Options::default()).unwrap();
+        crate::run::requiring_realtime(|| input.prepare_realtime()).unwrap();
+        let mut w = Component::builder("writers").domain(t.domain()).build().unwrap();
+        let mut elastic = w.connect_out_bytes("/later", TYPE, Options::with_capacity(64)).unwrap();
+        let fixed = Options { fixed: true, ..Options::with_capacity(64) };
+        let mut helped = w.connect_out_bytes("/later", TYPE, fixed).unwrap();
+        elastic.set(&[0, 1, 0, 0, 9, 0, 0, 0]).unwrap();
+        helped.set(&[0, 1, 0, 0, 7, 0, 0, 0]).unwrap();
+        let start = Instant::now();
+        while input.writers() < 1 {
+            input.between_cycles();
+            assert!(start.elapsed() < Duration::from_secs(5), "the helped writer was never taken");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A few more rounds: the elastic one stays out.
+        std::thread::sleep(Duration::from_millis(50));
+        input.between_cycles();
+        assert_eq!(input.writers(), 1);
+        assert_eq!(input.latest().unwrap().map(|(b, _)| b.to_vec()), Some(vec![0, 1, 0, 0, 7, 0, 0, 0]));
     }
 }

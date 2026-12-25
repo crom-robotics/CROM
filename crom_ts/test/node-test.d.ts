@@ -30,6 +30,7 @@ declare module 'node:assert/strict' {
   export = assert;
 }
 declare module 'node:child_process' {
+  export function execFileSync(command: string, args: string[], options: { stdio: 'ignore'; timeout: number }): unknown;
   export function spawn(
     command: string,
     args: string[],

@@ -19,15 +19,15 @@
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 
 use crate::error::{Error, Result};
 use crate::layout::{
-    entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader, DATA_MAGIC,
-    ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, ENTRY_WATCHING, HEADER_SIZE, MAX_ID, MAX_PID, REG_HEADER_SIZE, REG_MAGIC,
-    VERSION,
+    ack_offset, entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader,
+    DATA_MAGIC, ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, ENTRY_WATCHING, HEADER_SIZE, MAX_ID, MAX_PID,
+    REG_HEADER_SIZE, REG_MAGIC, VERSION,
 };
 use crate::map::Map;
 use crate::proc::{self, Paths};
@@ -36,6 +36,13 @@ use crate::proc::{self, Paths};
 pub(crate) struct Registry {
     map: Map,
     max_readers: u32,
+    // The directory of its domain: a change of its readers is told there (D-170).
+    base: PathBuf,
+}
+
+// The directory of the domain a registry file is in.
+fn base_of(path: &Path) -> PathBuf {
+    path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 impl Registry {
@@ -55,9 +62,10 @@ impl Registry {
             nonce,
             generation: AtomicU64::new(0),
             next_id: AtomicU64::new(0),
+            acked: AtomicU32::new(0),
         };
         map.write(0, header);
-        Ok(Self { map, max_readers })
+        Ok(Self { map, max_readers, base: base_of(path) })
     }
 
     /// Opens the registry of the incarnation `nonce`, read-write.
@@ -85,7 +93,7 @@ impl Registry {
         if registry_size(max_readers) > len {
             return Err(Error::Truncated);
         }
-        Ok(Self { map, max_readers })
+        Ok(Self { map, max_readers, base: base_of(path) })
     }
 
     fn header(&self) -> &RegHeader {
@@ -109,9 +117,29 @@ impl Registry {
         self.header().generation.load(SeqCst)
     }
 
-    /// Announces a registration change to the writer.
+    /// Announces a registration change to the writer, and to the discoverer of its process,
+    /// which takes the reader into the writer's table (D-170).
     pub fn bump(&self) {
         self.header().generation.fetch_add(1, SeqCst);
+        crate::discoverer::readers_moved(&self.base);
+    }
+
+    /// The id of the reader the writer has at entry `index` in its table (D-170): until it
+    /// is the reader's own, the reader pins nothing.
+    pub fn ack(&self, index: u32) -> &AtomicU64 {
+        assert!(index < self.max_readers);
+        self.map.word64(ack_offset(self.max_readers, index))
+    }
+
+    /// What wakes a reader waiting for its writer to take it (D-170).
+    pub fn acked(&self) -> &AtomicU32 {
+        &self.header().acked
+    }
+
+    /// Says the writer took new readers into its table, waking who waits for it.
+    pub fn ring_acked(&self) {
+        self.acked().fetch_add(1, SeqCst);
+        crate::futex::wake_all(self.acked());
     }
 
     /// Takes a free entry for this process. Returns (index, word in CLAIMING state).

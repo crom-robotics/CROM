@@ -194,3 +194,129 @@ fn many_components_ask_one_broadcaster() {
         assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 3.5);
     }
 }
+
+// Two activities share the buffer of their component (8.25, case 16): what the fast one takes
+// in when its cycles begin, the slow one does not see in the middle of its step, only when
+// its next cycle begins. Nothing of the buffer is copied for that.
+#[test]
+fn each_activity_sees_the_transforms_its_cycle_took_while_another_takes_in_more() {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+    let t = TestDomain::new();
+    let (mut robot, mut planner) = (t.component("robot"), t.component("planner"));
+    let told = Arc::new(Mutex::new(robot.tf_broadcaster().unwrap()));
+    let tf = planner.tf().unwrap().share();
+    told.lock().unwrap().send("odom", "base", Time::from_nanoseconds(1_000 * MS), Transform::IDENTITY).unwrap();
+    let every = |ms| Schedule::every(Duration::from_millis(ms)).handle_signals(false);
+    let fast_steps = Arc::new(AtomicU64::new(0));
+    let mut fast = planner.activity("fast", every(1)).unwrap();
+    {
+        let (told, steps) = (told.clone(), fast_steps.clone());
+        fast.step(tf.clone(), move |ctx, tf| {
+            // Its own view sees what it took: at least what it told before this cycle.
+            let n = steps.fetch_add(1, Ordering::SeqCst) as i64;
+            let latest = tf.view(|tf| tf.latest("odom", "base").unwrap().stamp.nanoseconds());
+            assert!(n == 0 || latest >= (1_000 + n) * MS - MS, "{n} {latest}");
+            let stamp = Time::from_nanoseconds((1_001 + ctx.number() as i64) * MS);
+            told.lock().unwrap().send("odom", "base", stamp, Transform::from_translation(1.0, 0.0, 0.0))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut slow = planner.activity("slow", every(5)).unwrap();
+    {
+        let (seen, steps) = (seen.clone(), fast_steps.clone());
+        slow.step(tf.clone(), move |ctx, tf| {
+            let look = || tf.view(|tf| tf.latest("odom", "base").map(|s| s.stamp.nanoseconds()).unwrap_or(0));
+            let before = look();
+            // Meanwhile the fast activity begins cycles, takes in what it told, and tells more.
+            let from = steps.load(Ordering::SeqCst);
+            let give_up = std::time::Instant::now() + Duration::from_secs(5);
+            while steps.load(Ordering::SeqCst) < from + 3 && std::time::Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            seen.lock().unwrap().push((before, look(), steps.load(Ordering::SeqCst) - from));
+            if ctx.number() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    crom::run(&[&planner], vec![fast, slow], vec![]).unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() >= 3, "{seen:?}");
+    for (before, after, fast_cycles) in seen.iter() {
+        assert!(*fast_cycles >= 3, "the fast activity ran meanwhile: {seen:?}");
+        assert_eq!(before, after, "still during the step: {seen:?}");
+    }
+    // Each step of the slow one saw more than the one before: taken in when it began.
+    assert!(seen.windows(2).all(|w| w[1].0 > w[0].0), "{seen:?}");
+    // Outside the cycles, everything there is.
+    assert!(tf.view(|tf| tf.latest("odom", "base").unwrap().stamp.nanoseconds()) >= seen.last().unwrap().1);
+}
+
+// The views of a shared buffer, cycle by cycle: by thread, by a step handed over, and by hand.
+#[test]
+fn a_shared_buffer_gives_each_cycle_its_own_view() {
+    use crom::Port;
+    let t = TestDomain::new();
+    let (mut robot, mut planner) = (t.component("robot"), t.component("planner"));
+    let mut told = robot.tf_broadcaster().unwrap();
+    let tf = planner.tf().unwrap().share();
+    let weak = tf.downgrade();
+    let latest =
+        |tf: &crom::SharedTf| tf.view(|v| v.latest("odom", "base").map(|s| s.stamp.nanoseconds()).unwrap_or(0));
+    let tell = |told: &mut crom::TfBroadcaster, ms: i64| {
+        told.send("odom", "base", Time::from_nanoseconds(ms * MS), Transform::IDENTITY).unwrap();
+    };
+    tell(&mut told, 1_000);
+    // A cycle in another thread begins; this one takes in more, outside any cycle.
+    let (begun, go_on) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let other = {
+        let mut tf = tf.clone();
+        let (begun, go_on) = (begun.0, go_on.1);
+        std::thread::spawn(move || {
+            tf.prepare_realtime().unwrap();
+            tf.begin_cycle(Time::ZERO).unwrap();
+            begun.send(latest(&tf)).unwrap();
+            go_on.recv().unwrap();
+            let still = latest(&tf);
+            tf.end_cycle();
+            tf.between_cycles();
+            (still, latest(&tf))
+        })
+    };
+    assert_eq!(begun.1.recv().unwrap(), 1_000 * MS);
+    tell(&mut told, 1_010);
+    assert_eq!(tf.update().unwrap(), 1);
+    assert_eq!(latest(&tf), 1_010 * MS, "outside cycles, everything");
+    // A cycle of this thread, and an update inside it: its view moves with what it took.
+    let mut mine = tf.clone();
+    tell(&mut told, 1_020);
+    mine.begin_cycle(Time::ZERO).unwrap();
+    tell(&mut told, 1_030);
+    assert_eq!(latest(&tf), 1_020 * MS);
+    tf.update().unwrap();
+    assert_eq!(latest(&tf), 1_030 * MS, "what it took itself");
+    go_on.0.send(()).unwrap();
+    assert_eq!(other.join().unwrap(), (1_000 * MS, 1_030 * MS), "still in its step, everything after it");
+    // A step made for an activity by this thread (a binding that hands steps over) sees what
+    // that activity's cycle took: here none, so everything.
+    let activity = planner.activity("handed", Schedule::hz(10.0)).unwrap();
+    crom::tf::view_as(Some(activity.owner()));
+    tell(&mut told, 1_040);
+    tf.update().unwrap();
+    assert_eq!(latest(&tf), 1_040 * MS);
+    crom::tf::view_as(None);
+    assert_eq!(latest(&tf), 1_030 * MS, "back to the cycle of this thread");
+    mine.end_cycle();
+    assert_eq!(latest(&tf), 1_040 * MS);
+    // Changes and transforms told by hand.
+    tf.with_tree(|tree| tree.set("odom", "base", Time::from_nanoseconds(1_050 * MS), Transform::IDENTITY, false));
+    assert_eq!(latest(&tf), 1_050 * MS);
+    assert!(weak.upgrade().is_some() && !weak.is_gone());
+    drop((tf, mine));
+    assert!(weak.upgrade().is_none() && weak.is_gone());
+}

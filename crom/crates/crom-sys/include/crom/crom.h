@@ -628,6 +628,16 @@ crom_status_t crom_in_remap(crom_in_t * input, const char * topic, int64_t wait_
 bool crom_in_has_writer(const crom_in_t * input);
 size_t crom_in_writers(const crom_in_t * input);
 
+/* How many messages of its topic the input refused: a check that did not match, a damaged
+ * header, or a decoder that could not read them (ABI 1.14, D-166). 0 for NULL. */
+uint64_t crom_in_refused(const crom_in_t * input);
+/* How many values it accepted stamped ahead of the clock of the domain: kept, never fresh
+ * (ABI 1.14, D-166). 0 for NULL. */
+uint64_t crom_in_invalid_times(const crom_in_t * input);
+/* The freshness contract set with crom_in_set_max_age(), in nanoseconds: -1 for none and
+ * for NULL (ABI 1.14, D-166). */
+int64_t crom_in_max_age(const crom_in_t * input);
+
 /* Largest message the topic accepts. */
 size_t crom_out_capacity(const crom_out_t * output);
 
@@ -1840,6 +1850,11 @@ crom_status_t crom_turns_end(const crom_turns_t * turns);
 void crom_turns_destroy(crom_turns_t * turns);
 void crom_activity_destroy(crom_activity_t * activity);
 
+/* From now on, what this thread looks up in the transforms of a component (crom_tf_*) is
+ * what the cycle of `activity` took when it began: for a step of it made outside the threads
+ * of CROM (crom_turns_next). NULL: what the cycles of this thread took (ABI 1.14). */
+void crom_tf_view_of(const crom_activity_t * activity);
+
 /* Runs activities and chains, each in a thread of its own, until one ends (the others end
  * with it: CROM_STOP_TOGETHER). This thread drives the life cycle of `component`: it
  * starts in `start_state` (0: active), and `transition` (NULL: they are simply made) is
@@ -2047,10 +2062,15 @@ int64_t crom_ns_from_msg(int32_t sec, uint32_t nanosec);
  *   if (crom_tf_at(tf, "map", "laser", tick.now_ns, &found) == CROM_OK) { ... }
  *
  * A lookup never waits: the transform is there, or the status is CROM_ERR_TRANSFORM and
- * crom_last_error() says why. Between two transforms the answer is interpolated. A little
- * ahead of the latest one (50 ms, or 1.5 times the usual interval between the transforms
- * of the slowest frame on the way if that is further) it is where the frames would be by
- * going on at the speed they had, and `extrapolated` says so. */
+ * crom_last_error() says why. An instant of 0 asks for the latest, as in tf2. Between two
+ * transforms the answer is interpolated. A little ahead of the latest one (50 ms, or 1.5
+ * times the usual interval between the transforms of the slowest frame on the way if that
+ * is further) it is where the frames would be by going on at the speed they had, and
+ * `extrapolated` says so.
+ *
+ * Several cycles of a component (its activities) may share a buffer: each takes in what
+ * arrived when it begins, and until it ends sees what was known then, whatever the others
+ * take in meanwhile. */
 
 /* A rigid transform: a rotation, then a translation. */
 typedef struct crom_transform_t
@@ -2146,6 +2166,74 @@ crom_status_t crom_transform_apply(const crom_transform_t * transform, double * 
 crom_status_t crom_transform_from_xy_yaw(double x, double y, double yaw, crom_transform_t * out);
 /* The heading of a transform: its rotation about z, in radians. */
 double crom_transform_yaw(const crom_transform_t * transform);
+
+/* Values of geometry_msgs moved to the frame a transform goes to, as tf2's doTransform does
+ * (ABI 1.14). A point is crom_transform_apply(); a pose or a transform, crom_transform_then()
+ * (with the pose as a crom_transform_t). By value: nothing can fail. */
+typedef struct crom_vector3_t
+{
+  double x;
+  double y;
+  double z;
+} crom_vector3_t;
+
+typedef struct crom_quaternion_t
+{
+  double x;
+  double y;
+  double z;
+  double w;
+} crom_quaternion_t;
+
+typedef struct crom_wrench_t
+{
+  crom_vector3_t force;
+  crom_vector3_t torque;
+} crom_wrench_t;
+
+/* 6x6, row major: x, y, z, then the rotations about them. */
+typedef struct crom_covariance_t
+{
+  double values[36];
+} crom_covariance_t;
+
+/* A pose (position and orientation, as a transform) and its covariance. */
+typedef struct crom_pose_with_covariance_t
+{
+  crom_transform_t pose;
+  crom_covariance_t covariance;
+} crom_pose_with_covariance_t;
+
+/* A vector (a direction, a velocity, a force): turned, not moved. */
+crom_vector3_t crom_transform_rotate(crom_transform_t transform, crom_vector3_t vector);
+/* An orientation: the rotation of the transform after it (the product of the quaternions). */
+crom_quaternion_t crom_transform_quaternion(crom_transform_t transform, crom_quaternion_t orientation);
+/* A force and a torque: both turned. */
+crom_wrench_t crom_transform_wrench(crom_transform_t transform, crom_wrench_t wrench);
+/* A covariance of a pose: R C R' on each 3x3 block. */
+crom_covariance_t crom_transform_covariance(crom_transform_t transform, crom_covariance_t covariance);
+/* A pose and its covariance. */
+crom_pose_with_covariance_t crom_transform_pose_with_covariance(
+  crom_transform_t transform, crom_pose_with_covariance_t value);
+
+/* How fast a frame moves (ABI 1.14). */
+typedef struct crom_velocity_t
+{
+  /* Linear velocity, m/s, and angular velocity, rad/s. */
+  crom_vector3_t linear;
+  crom_vector3_t angular;
+  /* The middle of the stretch it was measured over. */
+  int64_t stamp_ns;
+} crom_velocity_t;
+
+/* How fast `tracking` moves with respect to `observation` at `time_ns` (0: the latest),
+ * measured over `averaging_ns` (> 0), as tf2's lookupVelocity: the velocity of the point
+ * `point` of `point_frame` (NULL: the origin of `tracking`, with point 0) that moves with
+ * `tracking`, and its angular velocity, in `reference` (NULL: `observation`) (ABI 1.14). */
+crom_status_t crom_tf_velocity(
+  crom_tf_t * tf, const char * tracking, const char * observation, const char * reference,
+  crom_vector3_t point, const char * point_frame, int64_t time_ns, int64_t averaging_ns,
+  crom_velocity_t * found);
 
 /* ---- Execution traces ----
  *

@@ -36,11 +36,14 @@ use loom::sync::atomic::AtomicBool;
 use loom::sync::Arc;
 use loom::thread;
 
-/// Shared state of one slot with `R` reader entries and `R + 2` buffers.
+/// Shared state of one slot with `R` reader entries and `R + 2` buffers. Since D-170 the
+/// discoverer of the writer's process takes a reader into the table its publications scan
+/// (`table`), and only then lets it pin (`acked`).
 struct Slot<const R: usize> {
     latest: AtomicU64,
-    generation: AtomicU64,
     active: [AtomicBool; R],
+    table: [AtomicBool; R],
+    acked: [AtomicBool; R],
     hazards: [AtomicU64; R],
     buffers: Vec<UnsafeCell<u64>>,
 }
@@ -49,19 +52,32 @@ impl<const R: usize> Slot<R> {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             latest: AtomicU64::new(0),
-            generation: AtomicU64::new(0),
             active: std::array::from_fn(|_| AtomicBool::new(false)),
+            table: std::array::from_fn(|_| AtomicBool::new(false)),
+            acked: std::array::from_fn(|_| AtomicBool::new(false)),
             hazards: std::array::from_fn(|_| AtomicU64::new(NO_HAZARD)),
             buffers: (0..R + 2).map(|_| UnsafeCell::new(0)).collect(),
         })
     }
 
-    /// Reader registration: entry active, then generation bump, before any pin.
-    fn register(&self, r: usize) {
+    /// Reader registration: entry active, then it waits until its writer took it
+    /// (`Reader::taken`) before any pin. Whether it was taken: with two readers it looks only
+    /// twice (waiting longer has more interleavings than loom explores), and reads nothing if
+    /// it was not.
+    fn register(&self, r: usize) -> bool {
         self.active[r].store(true, SeqCst);
-        self.generation.fetch_add(1, SeqCst);
         // loom treats SeqCst as AcqRel: spell out the store-load barrier.
         barrier();
+        let mut looks = 0;
+        while !self.acked[r].load(SeqCst) {
+            looks += 1;
+            if R > 1 && looks > 2 {
+                return false;
+            }
+            thread::yield_now();
+        }
+        barrier();
+        true
     }
 
     /// Reads the pinned buffer and checks it holds the pinned sequence number.
@@ -75,8 +91,8 @@ impl<const R: usize> Slot<R> {
 #[derive(Clone, Copy, PartialEq)]
 enum WriterKind {
     Correct,
-    /// Never looks at the generation: misses readers registered later.
-    IgnoresGeneration,
+    /// Takes the table once, never the ones published later: misses readers taken later.
+    IgnoresTable,
     /// Re-reads every hazard for each candidate (the pre-fix algorithm).
     RescansHazards,
 }
@@ -85,16 +101,14 @@ enum WriterKind {
 fn writer<const R: usize>(slot: &Slot<R>, publications: u64, kind: WriterKind) {
     let n = (R + 2) as u32;
     let mut known = [false; R];
-    let mut seen_generation = None;
     let mut busy = vec![0u64; busy_words(n)];
     let mut latest_idx = 0;
     for seq in 1..=publications {
-        let generation = slot.generation.load(SeqCst);
-        if kind != WriterKind::IgnoresGeneration && seen_generation != Some(generation) {
+        // The table current when the publication begins (`Published::read` in `loan`).
+        if kind != WriterKind::IgnoresTable || seq == 1 {
             for r in 0..R {
-                known[r] = slot.active[r].load(SeqCst);
+                known[r] = slot.table[r].load(SeqCst);
             }
-            seen_generation = Some(generation);
         }
         let hazards = slot.hazards.iter().zip(known).filter(|(_, k)| *k).map(|(h, _)| h);
         let picked = if kind == WriterKind::RescansHazards {
@@ -111,7 +125,9 @@ fn writer<const R: usize>(slot: &Slot<R>, publications: u64, kind: WriterKind) {
 
 /// A reader that registers and then pins and reads `gets` times.
 fn reader<const R: usize>(slot: &Slot<R>, r: usize, gets: usize, validate: bool) {
-    slot.register(r);
+    if !slot.register(r) {
+        return;
+    }
     let mut last = 0;
     for _ in 0..gets {
         let pinned = if validate { pin(&slot.latest, &slot.hazards[r]) } else { pin_unvalidated(slot, r) };
@@ -135,18 +151,68 @@ fn pin_unvalidated<const R: usize>(slot: &Slot<R>, r: usize) -> Option<u64> {
     Some(word)
 }
 
+/// How the discoverer takes a reader (the real way and a broken one).
+#[derive(Clone, Copy, PartialEq)]
+enum DiscovererKind {
+    Correct,
+    /// Lets the reader pin before the table with it is current.
+    AcksFirst,
+}
+
+/// The discoverer of the writer's process: maps each reader that registered, makes the table
+/// with it current, and only then acks it (`ReadersJob::run`).
+fn discoverer<const R: usize>(slot: &Slot<R>, kind: DiscovererKind) {
+    for r in 0..R {
+        // A reader that never comes is not waited for for ever (see `register`).
+        let mut looks = 0;
+        while !slot.active[r].load(SeqCst) && (R == 1 || looks < 4) {
+            looks += 1;
+            thread::yield_now();
+        }
+        if !slot.active[r].load(SeqCst) {
+            continue;
+        }
+        if kind == DiscovererKind::AcksFirst {
+            slot.acked[r].store(true, SeqCst);
+            barrier();
+            slot.table[r].store(true, SeqCst);
+        } else {
+            slot.table[r].store(true, SeqCst);
+            barrier();
+            slot.acked[r].store(true, SeqCst);
+        }
+    }
+}
+
 fn model<const R: usize>(publications: u64, gets: usize, kind: WriterKind, validate: bool) {
     model_with::<R>(None, publications, gets, kind, validate);
 }
 
 /// As `model`, optionally overriding the preemption bound (else LOOM_MAX_PREEMPTIONS).
 fn model_with<const R: usize>(bound: Option<usize>, publications: u64, gets: usize, kind: WriterKind, validate: bool) {
+    model_full::<R>(bound, publications, gets, kind, validate, DiscovererKind::Correct);
+}
+
+fn model_full<const R: usize>(
+    bound: Option<usize>,
+    publications: u64,
+    gets: usize,
+    kind: WriterKind,
+    validate: bool,
+    taking: DiscovererKind,
+) {
     let mut builder = loom::model::Builder::new();
     if bound.is_some() {
         builder.preemption_bound = bound;
     }
+    // The discoverer and the readers wait for each other: more branches than the default.
+    builder.max_branches = 100_000;
     builder.check(move || {
         let slot = Slot::<R>::new();
+        let taker = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || discoverer(&slot, taking))
+        };
         let readers: Vec<_> = (0..R)
             .map(|r| {
                 let slot = Arc::clone(&slot);
@@ -157,6 +223,7 @@ fn model_with<const R: usize>(bound: Option<usize>, publications: u64, gets: usi
         for handle in readers {
             handle.join().unwrap();
         }
+        taker.join().unwrap();
     });
 }
 
@@ -205,7 +272,14 @@ fn broken_pin_without_validation_is_caught() {
 #[test]
 #[should_panic]
 fn broken_writer_ignoring_registrations_is_caught() {
-    model::<1>(4, 2, WriterKind::IgnoresGeneration, true);
+    model::<1>(4, 2, WriterKind::IgnoresTable, true);
+}
+
+// Verifies SR-1.
+#[test]
+#[should_panic]
+fn broken_discoverer_letting_a_reader_pin_before_its_table_is_caught() {
+    model_full::<1>(None, 4, 2, WriterKind::Correct, true, DiscovererKind::AcksFirst);
 }
 
 // Verifies SR-3.

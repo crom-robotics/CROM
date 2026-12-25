@@ -275,6 +275,15 @@ package Crom is
    --  value at most Max_Age old by its source timestamp. By default there is none.
    procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration);
    procedure Clear_Max_Age (I : in out Any_Input'Class);
+   --  The contract, as the core keeps it (D-166): Has is False when there is none.
+   procedure Max_Age (I : Any_Input'Class; Value : out Duration; Has : out Boolean);
+
+   --  How many messages of its topic the input refused: a check that did not match, a damaged
+   --  header, or bytes that could not be decoded (D-166). They were as if they had not come.
+   function Refused (I : Any_Input'Class) return Interfaces.Unsigned_64;
+   --  How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+   --  never fresh, and holding a cycle whose input asks for freshness.
+   function Invalid_Times (I : Any_Input'Class) return Interfaces.Unsigned_64;
 
    --  The inputs whose picture a cycle takes: at most 64.
    type Input_Set is limited private;

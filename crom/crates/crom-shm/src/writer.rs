@@ -21,7 +21,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 
+use crate::discoverer::{Change, Job};
 use crate::error::{Error, Result};
+use crate::exchange::Published;
 use crate::futex;
 use crate::history::{history_path, HistoryWriter};
 use crate::integrity::{header_check, Check};
@@ -34,6 +36,8 @@ use crate::proc::{self, Paths};
 use crate::protocol::{self, AtomicU32, AtomicU64, MAX_SEQ};
 use crate::registry::Registry;
 use crate::topic::Epoch;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 // What making a slot gives: its registry, its data mapped, the file's identity and, sealed, its memory.
 type Made = (Registry, Map, (u64, u64), Option<File>);
@@ -118,6 +122,96 @@ impl ReaderView {
     }
 }
 
+/// The readers a writer scans, by registry index (D-170): prepared by the discoverer, read by
+/// the writer's `loan` and `commit` without a system call.
+type Views = Vec<Option<Arc<ReaderView>>>;
+
+#[derive(Default)]
+struct ReaderTable {
+    views: Views,
+}
+
+/// What the discoverer does for a writer: maps the hazard segments of new readers, publishes
+/// the table with them, and only then lets them pin (their ack); drops those that left.
+struct ReadersJob {
+    paths: Paths,
+    nonce: u64,
+    registry: Arc<Registry>,
+    table: Published<ReaderTable>,
+    // The discoverer's own: what the last table holds, and the registry generation it is of.
+    known: Mutex<(Views, Option<u64>)>,
+}
+
+// How soon a reader whose segment could not be mapped is tried again.
+const MAP_AGAIN: Duration = Duration::from_millis(20);
+
+impl Job for ReadersJob {
+    fn run(&self, change: &Change<'_>) -> Option<Duration> {
+        if !change.readers() && !change.due() {
+            return None;
+        }
+        // A registry cut short under the writer is not read past its end (it would fault): its
+        // readers stay as they are, and are never taken.
+        let size = crate::layout::registry_size(self.registry.max_readers()) as u64;
+        if std::fs::metadata(self.paths.registry(self.nonce)).map_or(true, |m| m.len() < size) {
+            return None;
+        }
+        let mut known = self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (views, seen) = &mut *known;
+        // Loaded before the scan: a later change is seen next time.
+        let generation = self.registry.generation();
+        if *seen == Some(generation) {
+            return None;
+        }
+        let (mut changed, mut joined, mut again) = (false, Vec::new(), None);
+        for index in 0..self.registry.max_readers() {
+            let word = self.registry.entry(index).word.load(SeqCst);
+            let view = &mut views[index as usize];
+            // A watcher is woken as a reader is (D-156).
+            if !matches!(entry_state(word), ENTRY_ACTIVE | ENTRY_WATCHING) {
+                changed |= view.take().is_some();
+                continue;
+            }
+            let id = entry_id(word);
+            if view.as_ref().map(|v| v.id) == Some(id) {
+                continue;
+            }
+            match open_hazard(&self.paths, self.nonce, id) {
+                Ok(map) => {
+                    *view = Some(Arc::new(ReaderView { id, map }));
+                    joined.push((index, id));
+                    changed = true;
+                }
+                Err(_) => {
+                    changed |= view.take().is_some();
+                    // Left meanwhile, or not readable yet: looked at again.
+                    if self.registry.entry(index).word.load(SeqCst) == word {
+                        again = Some(MAP_AGAIN);
+                    }
+                }
+            }
+        }
+        if changed {
+            let next: Views = views.clone();
+            let mut old = Vec::new();
+            self.table.replace(|table| old = std::mem::replace(&mut table.views, next));
+            // The table two versions old: its segments of readers that left are unmapped here.
+            drop(old);
+        }
+        // In the table the writer takes at its next loan: now they may pin.
+        for (index, id) in &joined {
+            self.registry.ack(*index).store(*id, SeqCst);
+        }
+        if !joined.is_empty() {
+            self.registry.ring_acked();
+        }
+        if again.is_none() {
+            *seen = Some(generation);
+        }
+        again
+    }
+}
+
 /// The single writer of a slot. Owns the data segment.
 pub struct Writer {
     paths: Paths,
@@ -125,12 +219,10 @@ pub struct Writer {
     /// (device, inode) of the data file, to recognise it on drop.
     identity: (u64, u64),
     geometry: Geometry,
-    registry: Registry,
+    registry: Arc<Registry>,
     nonce: u64,
-    /// Reader segments mapped so far, by registry index.
-    readers: Vec<Option<ReaderView>>,
-    /// Registry generation the `readers` table corresponds to.
-    seen_generation: Option<u64>,
+    /// Its readers, as the discoverer prepares them (D-170).
+    readers: Arc<ReadersJob>,
     /// Scratch bitmap for the hazard scan (no allocation when publishing).
     busy: Vec<u64>,
     seq: u64,
@@ -179,6 +271,7 @@ impl Writer {
                 }
                 Ok(mut writer) => {
                     writer.lifeline = lifeline;
+                    writer.join(base)?;
                     // Readers of the topic find the new slot without polling.
                     writer.epoch.bump();
                     return Ok(writer);
@@ -212,6 +305,7 @@ impl Writer {
         let epoch = Epoch::open(base)?;
         let mut writer = Self::try_create(&paths, name, type_hash, geometry, &config, epoch)?;
         writer.lifeline = lifeline;
+        writer.join(base)?;
         // Readers of the topic find the new slot without polling.
         writer.epoch.bump();
         Ok((writer, history))
@@ -303,8 +397,15 @@ impl Writer {
                 return Err(err);
             }
         };
-        let mut readers = Vec::new();
-        readers.resize_with(max_readers as usize, || None);
+        let registry = Arc::new(registry);
+        let empty = || ReaderTable { views: vec![None; max_readers as usize] };
+        let readers = Arc::new(ReadersJob {
+            paths: paths.clone(),
+            nonce,
+            registry: registry.clone(),
+            table: Published::new(empty(), empty()),
+            known: Mutex::new((vec![None; max_readers as usize], None)),
+        });
         Ok(Self {
             paths: paths.clone(),
             data,
@@ -313,7 +414,6 @@ impl Writer {
             registry,
             nonce,
             readers,
-            seen_generation: None,
             busy: vec![0; protocol::busy_words(geometry.n_buffers)],
             seq: 0,
             latest_idx: 0,
@@ -329,6 +429,12 @@ impl Writer {
 
     fn header(&self) -> &DataHeader {
         self.data.view::<DataHeader>(0)
+    }
+
+    // Its readers are prepared by the discoverer of this process from now on (D-170).
+    fn join(&self, base: &Path) -> Result<()> {
+        let job: Arc<dyn Job> = self.readers.clone();
+        crate::discoverer::join(base, &job).map(|_| ())
     }
 
     /// Largest payload of the slot.
@@ -351,8 +457,8 @@ impl Writer {
 
     /// Publications so far that issued a wake-up system call for blocked readers.
     ///
-    /// Stays at 0 while no reader blocks in [`crate::Reader::wait`] (apart from
-    /// the first publication after a reader registers or leaves).
+    /// Stays at 0 while no reader blocks in [`crate::Reader::wait`]: a reader that registers
+    /// or leaves costs it nothing (D-170).
     #[must_use]
     pub fn wake_count(&self) -> u64 {
         self.wakes
@@ -368,53 +474,18 @@ impl Writer {
             .count()
     }
 
+    /// How many readers and watchers its publications scan now: those the discoverer of its
+    /// process took into its table (D-170). A reader that left counts until the discoverer
+    /// sees it leave, one change later.
+    #[must_use]
+    pub fn scanned_readers(&self) -> usize {
+        self.readers.table.read(|table| table.views.iter().flatten().count())
+    }
+
     /// Total bytes of the data segment.
     #[must_use]
     pub fn segment_size(&self) -> usize {
         self.geometry.total
-    }
-
-    /// Maps the segments of new readers and drops those of readers that left.
-    ///
-    /// Only does work (and system calls) when the registry generation changed.
-    fn sync_readers(&mut self) -> Result<()> {
-        // The generation is loaded before the scan: later changes are seen next time.
-        let generation = self.registry.generation();
-        if self.seen_generation == Some(generation) {
-            return Ok(());
-        }
-        for index in 0..self.registry.max_readers() {
-            let word = self.registry.entry(index).word.load(SeqCst);
-            let view = &mut self.readers[index as usize];
-            // A watcher is woken as a reader is (D-156).
-            if !matches!(entry_state(word), ENTRY_ACTIVE | ENTRY_WATCHING) {
-                *view = None;
-                continue;
-            }
-            let id = entry_id(word);
-            if view.as_ref().map(|v| v.id) == Some(id) {
-                continue;
-            }
-            match open_hazard(&self.paths, self.nonce, id) {
-                Ok(map) => {
-                    // A new reader here: the tokens helped for the one before mean nothing
-                    // for it. Before any scan looks at it.
-                    if index < self.geometry.help_entries {
-                        self.data.word64(self.geometry.help_offset(index)).store(protocol::NO_TOKEN, SeqCst);
-                    }
-                    *view = Some(ReaderView { id, map });
-                }
-                Err(err) => {
-                    // The reader may have left or been reclaimed meanwhile.
-                    if self.registry.entry(index).word.load(SeqCst) == word {
-                        return Err(err);
-                    }
-                    *view = None;
-                }
-            }
-        }
-        self.seen_generation = Some(generation);
-        Ok(())
     }
 
     /// Borrows a free buffer of `len` bytes to be filled in place.
@@ -428,25 +499,28 @@ impl Writer {
         if self.seq >= MAX_SEQ {
             return Err(Error::SeqExhausted);
         }
-        self.sync_readers()?;
-        let picked = if self.geometry.help_entries > 0 {
-            let (data, geometry) = (&self.data, self.geometry);
-            let latest = data.view::<DataHeader>(0).latest.load(SeqCst);
-            let readers = self.readers.iter().enumerate().filter_map(|(index, view)| {
-                let view = view.as_ref()?;
-                let at = geometry.help_offset(u32::try_from(index).ok()?);
-                Some(protocol::Helped {
-                    hazard: view.hazard(),
-                    ann: view.ann(),
-                    help_token: data.word64(at),
-                    help_word: data.word64(at + 8),
-                })
-            });
-            protocol::pick_free_helping(geometry.n_buffers, latest, readers, &mut self.busy)
-        } else {
-            let hazards = self.readers.iter().flatten().map(ReaderView::hazard);
-            protocol::pick_free(self.geometry.n_buffers, self.latest_idx, hazards, &mut self.busy)
-        };
+        // The readers of the table the discoverer published last (D-170): a reader that
+        // joined is let pin only once it is in it.
+        let (data, geometry, latest_idx, busy) = (&self.data, self.geometry, self.latest_idx, &mut self.busy);
+        let picked = self.readers.table.read(|table| {
+            if geometry.help_entries > 0 {
+                let latest = data.view::<DataHeader>(0).latest.load(SeqCst);
+                let readers = table.views.iter().enumerate().filter_map(|(index, view)| {
+                    let view = view.as_ref()?;
+                    let at = geometry.help_offset(u32::try_from(index).ok()?);
+                    Some(protocol::Helped {
+                        hazard: view.hazard(),
+                        ann: view.ann(),
+                        help_token: data.word64(at),
+                        help_word: data.word64(at + 8),
+                    })
+                });
+                protocol::pick_free_helping(geometry.n_buffers, latest, readers, busy)
+            } else {
+                let hazards = table.views.iter().flatten().map(|view| view.hazard());
+                protocol::pick_free(geometry.n_buffers, latest_idx, hazards, busy)
+            }
+        });
         let idx = picked.ok_or(Error::NoFreeBuffer)?;
         Ok(Loan { writer: self, idx, len })
     }
@@ -578,11 +652,12 @@ impl Loan<'_> {
         writer.data.write(at, header);
         let slot = writer.header();
         protocol::publish(&slot.latest, seq, self.idx);
-        let waiters = writer.readers.iter().flatten().map(ReaderView::waiting);
-        let mut wake = protocol::notify_publish(&slot.notify, waiters);
-        // A reader registered since the last scan is not mapped yet and may
-        // already be blocked: wake without looking. Loaded after the bump.
-        wake |= writer.seen_generation != Some(writer.registry.generation());
+        // Only the readers of its table wait on it: one not in it yet is not let read, and
+        // sleeps on its registry until it is (D-170).
+        let wake = writer
+            .readers
+            .table
+            .read(|table| protocol::notify_publish(&slot.notify, table.views.iter().flatten().map(|v| v.waiting())));
         if wake {
             futex::wake_all(&slot.notify);
             writer.wakes += 1;
@@ -703,9 +778,6 @@ impl Writer {
     }
     pub(crate) fn nonce(&self) -> u64 {
         self.nonce
-    }
-    pub(crate) fn mapped_readers(&self) -> usize {
-        self.readers.iter().flatten().count()
     }
     pub(crate) fn payload_addr(&self, idx: u32) -> usize {
         self.data.address(self.geometry.payload_offset(idx))

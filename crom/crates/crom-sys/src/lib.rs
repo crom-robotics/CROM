@@ -40,8 +40,7 @@
 use crom::{
     Begin, BytesActionClient, BytesActionServer, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Clock,
     Component, Cycle, Domain, Error, GoalId, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions,
-    ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Tf, TfBroadcaster, Ticket, Transform,
-    WhenBusy,
+    ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, Ticket, Transform, WhenBusy,
 };
 mod activities;
 mod modes;
@@ -54,7 +53,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Version of the interface (Aud-23), `CROM_ABI_MAJOR` and `CROM_ABI_MINOR` in the header. A
@@ -107,7 +106,7 @@ pub const CROM_ERR_POISONED: crom_status_t = 17;
 pub const CROM_ERR_LOST: crom_status_t = 18;
 
 // The transform buffers made for some cycles of a component.
-type TfBuffers = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
+type TfBuffers = Arc<Mutex<Vec<crom::WeakTf>>>;
 
 // The transform buffers a cycle takes in what arrived to when it begins: those made for it
 // by name, and those of the whole component (crom_tf_create), whichever cycle runs, an
@@ -119,8 +118,9 @@ impl TfList {
     fn each(&self, f: &mut dyn FnMut(&mut dyn Port)) {
         for list in &self.0 {
             let buffers = list.lock().unwrap_or_else(PoisonError::into_inner);
-            for buffer in buffers.iter().filter_map(Weak::upgrade) {
-                f(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner));
+            // Each cycle takes its own view of a buffer it shares with others (8.25, case 16).
+            for mut buffer in buffers.iter().filter_map(crom::WeakTf::upgrade) {
+                f(&mut buffer);
             }
         }
     }
@@ -1934,6 +1934,31 @@ pub unsafe extern "C" fn crom_in_has_writer(input: *const crom_in_t) -> bool {
 pub unsafe extern "C" fn crom_in_writers(input: *const crom_in_t) -> usize {
     // SAFETY: a non-null handle was created by this library.
     catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.writers()))).unwrap_or(0)
+}
+
+/// How many messages of its topic the input refused: a check that did not match, a damaged
+/// header, or a decoder that could not read them (D-166). 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_refused(input: *const crom_in_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.refused()))).unwrap_or(0)
+}
+
+/// The freshness contract of the input (crom_in_set_max_age), in nanoseconds: -1 for none,
+/// and for a null handle (D-166: the bindings keep no copy of it).
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_max_age(input: *const crom_in_t) -> i64 {
+    // SAFETY: a non-null handle was created by this library.
+    let max_age = catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.and_then(|i| i.inner.max_age())));
+    max_age.ok().flatten().map_or(-1, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// How many values the input accepted stamped ahead of the clock of the domain (D-166): kept,
+/// never fresh. 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_invalid_times(input: *const crom_in_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.invalid_times()))).unwrap_or(0)
 }
 
 /// Largest message the topic accepts; 0 for a null handle.
@@ -4517,7 +4542,7 @@ pub struct crom_stamped_transform_t {
 
 /// The transforms between frames, as a component knows them.
 pub struct crom_tf_t {
-    inner: Arc<Mutex<Tf>>,
+    inner: crom::SharedTf,
 }
 
 /// What tells where frames are.
@@ -4536,12 +4561,6 @@ fn transform_out(t: Transform) -> crom_transform_t {
 
 fn span(ns: i64, what: &str) -> Result<Duration, Fail> {
     u64::try_from(ns).map(Duration::from_nanos).map_err(|_| argument(&format!("{what} is negative")))
-}
-
-impl crom_tf_t {
-    fn buffer(&self) -> std::sync::MutexGuard<'_, Tf> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 /// The transforms between frames, read from `/tf` and `/tf_static`.
@@ -4581,11 +4600,11 @@ fn tf_create(
 ) -> Result<(), Fail> {
     tf.put(std::ptr::null_mut());
     let component = component?;
-    let inner = Arc::new(Mutex::new(component.locked().tf()?));
+    let inner = component.locked().tf()?.share();
     let tfs = component.buffers_of(cycle);
     let mut known = tfs.lock().unwrap_or_else(PoisonError::into_inner);
-    known.retain(|buffer| buffer.strong_count() > 0);
-    known.push(Arc::downgrade(&inner));
+    known.retain(|buffer| !buffer.is_gone());
+    known.push(inner.downgrade());
     tf.put(Box::into_raw(Box::new(crom_tf_t { inner })));
     Ok(())
 }
@@ -4605,7 +4624,7 @@ pub unsafe extern "C" fn crom_tf_destroy(tf: *mut crom_tf_t) {
 pub unsafe extern "C" fn crom_tf_update(tf: *mut crom_tf_t) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library.
-        unsafe { handle(tf, "tf") }?.buffer().update()?;
+        unsafe { handle(tf, "tf") }?.inner.update()?;
         Ok(())
     })
 }
@@ -4637,7 +4656,7 @@ pub unsafe extern "C" fn crom_tf_at(
         // and a writable `found`.
         let (found, target, source, tf) =
             unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
-        looked_up(found, tf.buffer().at(target, source, crom::Time::from_nanoseconds(when_ns)))
+        looked_up(found, tf.inner.view(|v| v.at(target, source, crom::Time::from_nanoseconds(when_ns))))
     })
 }
 
@@ -4654,7 +4673,7 @@ pub unsafe extern "C" fn crom_tf_latest(
         // and a writable `found`.
         let (found, target, source, tf) =
             unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
-        looked_up(found, tf.buffer().latest(target, source))
+        looked_up(found, tf.inner.view(|v| v.latest(target, source)))
     })
 }
 
@@ -4683,13 +4702,15 @@ pub unsafe extern "C" fn crom_tf_at_through(
         };
         looked_up(
             found,
-            tf.buffer().tree().at_through(
-                target,
-                crom::Time::from_nanoseconds(target_ns),
-                source,
-                crom::Time::from_nanoseconds(source_ns),
-                fixed,
-            ),
+            tf.inner.view(|v| {
+                v.at_through(
+                    target,
+                    crom::Time::from_nanoseconds(target_ns),
+                    source,
+                    crom::Time::from_nanoseconds(source_ns),
+                    fixed,
+                )
+            }),
         )
     })
 }
@@ -4700,7 +4721,7 @@ pub unsafe extern "C" fn crom_tf_set_future_extrapolation(tf: *mut crom_tf_t, ah
     guard(|| {
         let ahead = span(ahead_ns, "ahead_ns")?;
         // SAFETY: the header's contract: a handle made by this library.
-        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_future_extrapolation(ahead);
+        unsafe { handle(tf, "tf") }?.inner.with_tree(|tree| tree.set_future_extrapolation(ahead));
         Ok(())
     })
 }
@@ -4714,7 +4735,7 @@ pub unsafe extern "C" fn crom_tf_set_extrapolation_window(tf: *mut crom_tf_t, wi
             return Err(argument("window_ns is zero"));
         }
         // SAFETY: the header's contract: a handle made by this library.
-        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_extrapolation_window(window);
+        unsafe { handle(tf, "tf") }?.inner.with_tree(|tree| tree.set_extrapolation_window(window));
         Ok(())
     })
 }
@@ -4743,7 +4764,8 @@ pub unsafe extern "C" fn crom_tf_set(
                 handle(tf, "tf")?,
             )
         };
-        taken.put(tf.buffer().tree_mut().set(parent, child, crom::Time::from_nanoseconds(stamp_ns), transform, fixed));
+        let stamp = crom::Time::from_nanoseconds(stamp_ns);
+        taken.put(tf.inner.with_tree(|tree| tree.set(parent, child, stamp, transform, fixed)));
         Ok(())
     })
 }
@@ -4757,7 +4779,7 @@ pub unsafe extern "C" fn crom_tf_set_cache(tf: *mut crom_tf_t, cache_ns: i64) ->
             return Err(argument("cache_ns is zero"));
         }
         // SAFETY: the header's contract: a handle made by this library.
-        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_cache(cache);
+        unsafe { handle(tf, "tf") }?.inner.with_tree(|tree| tree.set_cache(cache));
         Ok(())
     })
 }
@@ -4917,6 +4939,182 @@ pub unsafe extern "C" fn crom_transform_from_xy_yaw(
 pub unsafe extern "C" fn crom_transform_yaw(transform: *const crom_transform_t) -> f64 {
     // SAFETY: forwarded from the caller.
     catch_unwind(|| unsafe { transform_in(transform, "transform") }.map_or(0.0, |t| t.yaw())).unwrap_or(0.0)
+}
+
+/// A vector or a point: x, y, z (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct crom_vector3_t {
+    /// x.
+    pub x: f64,
+    /// y.
+    pub y: f64,
+    /// z.
+    pub z: f64,
+}
+
+/// An orientation: x, y, z, w (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct crom_quaternion_t {
+    /// x.
+    pub x: f64,
+    /// y.
+    pub y: f64,
+    /// z.
+    pub z: f64,
+    /// w.
+    pub w: f64,
+}
+
+/// A force and a torque (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct crom_wrench_t {
+    /// The force.
+    pub force: crom_vector3_t,
+    /// The torque.
+    pub torque: crom_vector3_t,
+}
+
+/// The covariance of a pose: 6x6, row major (x, y, z, then the rotations about them) (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct crom_covariance_t {
+    /// The 36 values.
+    pub values: [f64; 36],
+}
+
+/// A pose (as a transform: position and orientation) and its covariance (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct crom_pose_with_covariance_t {
+    /// The pose.
+    pub pose: crom_transform_t,
+    /// Its covariance.
+    pub covariance: crom_covariance_t,
+}
+
+/// How fast a frame moves (ABI 1.14).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct crom_velocity_t {
+    /// Linear velocity, m/s.
+    pub linear: crom_vector3_t,
+    /// Angular velocity, rad/s.
+    pub angular: crom_vector3_t,
+    /// The middle of the stretch it was measured over.
+    pub stamp_ns: i64,
+}
+
+fn vector_in(v: crom_vector3_t) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn vector_out(v: [f64; 3]) -> crom_vector3_t {
+    crom_vector3_t { x: v[0], y: v[1], z: v[2] }
+}
+
+fn transform_of(t: crom_transform_t) -> Transform {
+    Transform { translation: t.translation, rotation: t.rotation }
+}
+
+/// A vector in the frame `transform` goes to: turned, not moved (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transform_rotate(transform: crom_transform_t, vector: crom_vector3_t) -> crom_vector3_t {
+    vector_out(transform_of(transform).rotate(vector_in(vector)))
+}
+
+/// An orientation in the frame `transform` goes to: the rotation of `transform` after it (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transform_quaternion(
+    transform: crom_transform_t,
+    orientation: crom_quaternion_t,
+) -> crom_quaternion_t {
+    let q = crom::Quaternion([orientation.x, orientation.y, orientation.z, orientation.w]);
+    let [x, y, z, w] = transform_of(transform).transform(&q).0;
+    crom_quaternion_t { x, y, z, w }
+}
+
+/// A wrench in the frame `transform` goes to: force and torque turned, as tf2 does (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transform_wrench(transform: crom_transform_t, wrench: crom_wrench_t) -> crom_wrench_t {
+    let w = crom::Wrench { force: vector_in(wrench.force), torque: vector_in(wrench.torque) };
+    let moved = transform_of(transform).transform(&w);
+    crom_wrench_t { force: vector_out(moved.force), torque: vector_out(moved.torque) }
+}
+
+/// A covariance of a pose in the frame `transform` goes to: R C R' on each 3x3 block (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transform_covariance(
+    transform: crom_transform_t,
+    covariance: crom_covariance_t,
+) -> crom_covariance_t {
+    crom_covariance_t { values: transform_of(transform).rotate_covariance(&covariance.values) }
+}
+
+/// A pose with its covariance in the frame `transform` goes to, as tf2 does (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transform_pose_with_covariance(
+    transform: crom_transform_t,
+    value: crom_pose_with_covariance_t,
+) -> crom_pose_with_covariance_t {
+    let pose = crom::Pose { position: value.pose.translation, orientation: value.pose.rotation };
+    let moved =
+        transform_of(transform).transform(&crom::PoseWithCovariance { pose, covariance: value.covariance.values });
+    crom_pose_with_covariance_t {
+        pose: crom_transform_t { translation: moved.pose.position, rotation: moved.pose.orientation },
+        covariance: crom_covariance_t { values: moved.covariance },
+    }
+}
+
+/// How fast `tracking` moves with respect to `observation` at `time_ns` (0: the latest),
+/// measured over `averaging_ns`, as tf2's lookupVelocity: of the point `point` of
+/// `point_frame` (null: `tracking`) and in `reference` (null: `observation`) (ABI 1.14).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn crom_tf_velocity(
+    tf: *mut crom_tf_t,
+    tracking: *const c_char,
+    observation: *const c_char,
+    reference: *const c_char,
+    point: crom_vector3_t,
+    point_frame: *const c_char,
+    time_ns: i64,
+    averaging_ns: i64,
+    found: *mut crom_velocity_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // (two may be null) and a writable `found`.
+        let (mut found, tracking, observation, reference, point_frame, tf) = unsafe {
+            (
+                out(found, "found")?,
+                text(tracking, "tracking")?,
+                text(observation, "observation")?,
+                if reference.is_null() { None } else { Some(text(reference, "reference")?) },
+                if point_frame.is_null() { None } else { Some(text(point_frame, "point_frame")?) },
+                handle(tf, "tf")?,
+            )
+        };
+        if averaging_ns <= 0 {
+            return Err(argument("averaging_ns is not positive"));
+        }
+        let (time, averaging) = (crom::Time::from_nanoseconds(time_ns), span(averaging_ns, "averaging_ns")?);
+        let (reference, point_frame) = (reference.unwrap_or(observation), point_frame.unwrap_or(tracking));
+        let velocity = tf
+            .inner
+            .view(|v| {
+                v.lookup_velocity_full(tracking, observation, reference, vector_in(point), point_frame, time, averaging)
+            })
+            .map_err(|e| Fail(CROM_ERR_TRANSFORM, e.to_string()))?;
+        found.put(crom_velocity_t {
+            linear: vector_out(velocity.linear),
+            angular: vector_out(velocity.angular),
+            stamp_ns: velocity.stamp.nanoseconds(),
+        });
+        Ok(())
+    })
 }
 
 /// A drift-free rate (see `crom::Rate`).

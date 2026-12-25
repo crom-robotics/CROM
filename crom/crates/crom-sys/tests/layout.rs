@@ -245,6 +245,12 @@ fn the_structs_of_the_library_are_as_the_header_says() {
         crom_stage_t,
         crom_transform_t,
         crom_stamped_transform_t,
+        crom_vector3_t,
+        crom_quaternion_t,
+        crom_wrench_t,
+        crom_covariance_t,
+        crom_pose_with_covariance_t,
+        crom_velocity_t,
     ];
     let kept = std::fs::read_to_string(kept()).unwrap();
     let sizes: Vec<(&str, usize, usize)> = kept

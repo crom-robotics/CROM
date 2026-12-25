@@ -56,7 +56,7 @@ export { Rate } from './rate.ts';
 export { Param, PARAM_TYPES } from './param.ts';
 export type { ParamOptions, ParamType, ParamValue } from './param.ts';
 export { Tf, TfBroadcaster, Transform } from './tf.ts';
-export type { StampedTransform } from './tf.ts';
+export type { StampedTransform, Velocity, VelocityOptions } from './tf.ts';
 export * as remote from './remote.ts';
 export * as clock from './clock.ts';
 export { clearShutdown, init, ok, shutdown, why } from './lifetime.ts';
