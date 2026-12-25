@@ -44,8 +44,8 @@ pub enum Class {
     Topic,
     /// The requests of a client: kept while the server is busy or not there yet.
     Requests,
-    /// The answers of a server: kept until each client looks. All its clients share them,
-    /// so they are many: what one look of the server answers at once.
+    /// The answers of a server to one client, on a topic of its own (D-171): kept until it
+    /// looks; as many as its own calls between two looks, whatever the others ask.
     Replies,
     /// What changed, told to whoever watches: parameter events, transitions of the life
     /// cycle. Nobody may miss one.
@@ -63,7 +63,7 @@ impl Class {
         match self {
             Class::Topic => 0,
             Class::Requests => 16,
-            Class::Replies => 64,
+            Class::Replies => 16,
             Class::Events => 64,
             Class::Feedback => 32,
             Class::Log => 64,
@@ -156,6 +156,13 @@ impl Shape {
             known: capacity.known,
             valid_for: options.valid_for,
         })
+    }
+
+    /// The shape of the reply topic of a client whose requests keep `kept` messages (D-171):
+    /// as many answers as it can have requests waiting, if more than this one keeps.
+    pub fn answering(self, kept: u64) -> Shape {
+        let kept = u32::try_from(kept.min(crom_shm::MAX_HISTORY_DEPTH as u64)).unwrap_or(u32::MAX);
+        Shape { history: self.history.max(kept), ..self }
     }
 
     /// Bytes it takes in the store: its slot and its history, with the formulas of the
@@ -317,7 +324,7 @@ mod tests {
         assert_eq!(s.for_message(100_000).unwrap().capacity, 131_072);
         assert_eq!(s.for_readers().unwrap().buffers, 8);
         // Growing keeps the bytes of the history, not the count.
-        let kept = Shape::new(Class::Replies, start, &options(), "/t").unwrap();
+        let kept = Shape::new(Class::Events, start, &options(), "/t").unwrap();
         assert_eq!((kept.capacity, kept.history), (START_CAPACITY, 64));
         assert_eq!(kept.for_message(5000).unwrap().history, 32);
         assert_eq!(kept.for_message(1 << 20).unwrap().history, 1);
@@ -393,7 +400,11 @@ mod tests {
         let c = capacity(0, None, 16);
         assert_eq!(Shape::new(Class::Topic, c, &options(), "/t").unwrap().history, 0);
         assert_eq!(Shape::new(Class::Requests, c, &options(), "/t").unwrap().history, 16);
-        assert_eq!(Shape::new(Class::Replies, c, &options(), "/t").unwrap().history, 64);
+        let replies = Shape::new(Class::Replies, c, &options(), "/t").unwrap();
+        assert_eq!(replies.history, 16);
+        // A client's reply topic keeps what its requests keep, when more; never past the store.
+        assert_eq!((replies.answering(4).history, replies.answering(64).history), (16, 64));
+        assert_eq!(replies.answering(u64::MAX).history as usize, crom_shm::MAX_HISTORY_DEPTH);
         let kept = |class| Shape::new(class, c, &options(), "/t").unwrap().history;
         assert_eq!(
             (kept(Class::Events), kept(Class::Feedback), kept(Class::Log), kept(Class::Transforms)),

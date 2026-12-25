@@ -279,11 +279,9 @@ pub fn many_services(scn: &mut Scn) -> Result<(), String> {
         servers.push(scn.spawn(
             &format!("server{i}"),
             "server",
-            Value::obj(vec![
-                ("services", Value::List(vec![name.clone()])),
-                ("max_readers", int(clients_per_service + 8)),
-                ("history", int((clients_per_service * window * 8).max(4096))),
-            ]),
+            // Each client is answered on a topic of its own (D-171): room for its own window
+            // of requests in flight, several times over, whatever the others ask.
+            Value::obj(vec![("services", Value::List(vec![name.clone()])), ("history", int(window * 4))]),
         )?);
     }
     scn.expect_all(&servers, "ready", secs(20.0))?;

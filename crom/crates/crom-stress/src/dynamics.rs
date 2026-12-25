@@ -396,7 +396,9 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
     let server = scn.spawn(
         "server",
         "server",
-        Value::obj(vec![("services", strs(&[svc.to_string()])), ("max_readers", int(48)), ("history", int(256))]),
+        // As it comes: each client is answered on a topic of its own (D-171), so no history
+        // has to hold the answers to the others.
+        Value::obj(vec![("services", strs(&[svc.to_string()]))]),
     )?;
     scn.expect(server, "ready", secs(20.0))?;
     let asker =
@@ -418,6 +420,9 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
     // The daemon watches every live process with a descriptor of its own (a pidfd): up to
     // `at_once` born ones, and as many dead it has not noticed yet.
     scn.fds_follow_processes("cromd", 2 * at_once as u64);
+    // The server holds the reply topic of each live client (its memory and its history,
+    // D-171): the born ones, the asker and the churner's, and as many dead not swept yet.
+    scn.fds_follow_processes("server", 3 * (2 * at_once as u64 + 2));
     let mut alive: Vec<usize> = Vec::new();
     let mut doomed: Vec<(usize, Instant)> = Vec::new();
     let (mut spawned, mut killed) = (0u64, 0u64);
@@ -466,34 +471,41 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(5));
     }
     scn.steady_until_now();
-    // The places the killed processes held among the readers of the long-lived writers are
-    // taken back while those writers live (a place lost stays lost until its writer leaves).
-    let held = [data.to_string(), format!("{svc}/_crom_reply")];
+    // The places the killed processes held among the readers of the long-lived writer are
+    // taken back while it lives (a place lost stays lost until its writer leaves); and the
+    // reply topic the server opened for each of them is closed while the server lives.
+    let mut pictures = crom::picture::Reader::new(&scn.domain());
+    let replies_of = |p: &crom::picture::Picture| -> Vec<crom::picture::PictureSlot> {
+        let ours = |t: &str| crom::system::service_part(t) == Some((svc, crom::system::ServicePart::Replies));
+        p.service_slots.iter().filter(|s| ours(&s.topic)).cloned().collect()
+    };
     let deadline = Instant::now() + secs(5.0);
-    let dead = loop {
-        let dead: Vec<String> =
-            held.iter()
-                .flat_map(|t| {
-                    crom::inspect::slots(&scn.domain(), t).into_iter().flat_map(move |(w, s)| {
-                        let t = t.clone();
-                        s.readers.into_iter().filter(|r| !r.alive).map(move |r| {
-                            format!("{t} of {w}: pid {} pinned {:?} read {}", r.pid, r.pinned, r.read_seq)
-                        })
-                    })
-                })
-                .collect();
+    let (dead, replies) = loop {
+        let picture = pictures.take("here")?;
+        let replies = replies_of(&picture);
+        let held = crom::inspect::slots(&scn.domain(), data)
+            .into_iter()
+            .map(|(w, info)| crom::picture::PictureSlot { topic: data.to_string(), writer: w, info })
+            .chain(replies.iter().cloned());
+        let dead: Vec<String> = held
+            .flat_map(|s| {
+                let (t, w) = (s.topic.clone(), s.writer.clone());
+                s.info
+                    .readers
+                    .into_iter()
+                    .filter(|r| !r.alive)
+                    .map(move |r| format!("{t} of {w}: pid {} pinned {:?} read {}", r.pid, r.pinned, r.read_seq))
+            })
+            .collect();
         if dead.is_empty() || Instant::now() >= deadline {
-            break dead;
+            break (dead, replies);
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let reply_slots: Vec<String> = crom::inspect::slots(&scn.domain(), &held[1])
-        .into_iter()
-        .map(|(w, s)| format!("{w}:{}", s.n_buffers))
-        .collect();
+    let reply_slots: Vec<String> = replies.iter().map(|s| format!("{}:{}", s.topic, s.info.n_buffers)).collect();
     scn.metric("server_reply_slots", Value::List(reply_slots.into_iter().map(text).collect()));
     scn.check(
-        "the reader places of killed processes are taken back while their writers live",
+        "the reader places and reply topics of killed processes are taken back while their writers live",
         dead.is_empty(),
         if dead.is_empty() { "none held".into() } else { few(&dead) },
     );
@@ -616,7 +628,9 @@ pub fn lifecycle_100hz(scn: &mut Scn) -> Result<(), String> {
             these.push(conductor(scn, &format!("p{n}_{via}"), via, *check)?);
         }
         scn.expect_all(&these, "ready", secs(30.0))?;
-        if n == 1 {
+        // Steady once every requester is there: each client of a service costs its server a
+        // reply topic of its own while it lives (D-171).
+        if n == 2 {
             scn.steady_from_now();
         }
         scn.send_all(&these, "go");

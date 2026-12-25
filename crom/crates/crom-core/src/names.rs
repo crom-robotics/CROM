@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(kind_of("/_debug"), NameKind::Hidden);
         assert_eq!(kind_of("/robot/_state/x"), NameKind::Hidden);
         assert_eq!(kind_of("/add/_crom_request"), NameKind::ServicePart);
-        assert_eq!(kind_of("/add/_crom_reply"), NameKind::ServicePart);
+        assert_eq!(kind_of("/add/_crom_reply/c1_2"), NameKind::ServicePart);
         assert_eq!(kind_of("/fib/_action/send_goal"), NameKind::ActionPart("/fib"));
         assert_eq!(kind_of("/a/fib/_action/feedback"), NameKind::ActionPart("/a/fib"));
         assert_eq!(kind_of("/rosout"), NameKind::Ros);

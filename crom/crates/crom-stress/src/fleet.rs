@@ -528,8 +528,9 @@ impl Scn {
         self.metrics.push((name.to_string(), v));
     }
 
-    /// Process `name` holds a descriptor per live process it watches: while up to `n` come
-    /// and go, its descriptors may differ by as many.
+    /// Process `name` holds descriptors per live process it watches or serves (a server, the
+    /// reply topic of each client, D-171): while they come and go, its descriptors may differ
+    /// by `n`.
     pub fn fds_follow_processes(&mut self, name: &str, n: u64) {
         self.fd_slack.insert(name.to_string(), n);
     }

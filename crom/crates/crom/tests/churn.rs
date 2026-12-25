@@ -66,8 +66,22 @@ fn a_component_dropped_leaves_no_record_behind() {
         let mut client = c.client::<AddTwoInts>("/sum").unwrap();
         assert_eq!(client.ask_within(&AddTwoIntsRequest { a: i, b: 1 }, Duration::from_secs(5)).unwrap().sum, i + 1);
         drop((out, input, client, c));
-        // Dropped: every record of it is gone at once, not when a thread gets to it.
-        assert_eq!(records(&domain), before, "after life {i}");
+        // Dropped: every record of it is gone at once, not when a thread gets to it. What is
+        // left is the server's reply topic for it (D-171), which goes when the server looks.
+        let left: Vec<String> = records(&domain).into_iter().filter(|r| !before.contains(r)).collect();
+        let theirs = crom_core::endpoint::scan(&domain.endpoints_dir()).unwrap();
+        for name in &left {
+            let record = theirs.iter().find(|(path, _)| path.ends_with(name)).and_then(|(_, r)| r.as_ref().ok());
+            assert!(
+                record.is_none_or(|r| r.node == "server" && r.topic.starts_with("/sum/_crom_reply/")),
+                "after life {i}: {record:?}"
+            );
+        }
+        let start = std::time::Instant::now();
+        while records(&domain) != before {
+            assert!(start.elapsed() < Duration::from_secs(5), "after life {i}: {:?}", records(&domain));
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     serve.join().unwrap();

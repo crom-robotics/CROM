@@ -27,7 +27,7 @@ pub mod monitor;
 pub mod shape;
 pub mod usage;
 
-pub use crom_core::endpoint::{REPLY_SUFFIX, REQUEST_SUFFIX};
+pub use crom_core::endpoint::{service_part, ServicePart, REPLY_PART, REQUEST_SUFFIX};
 pub use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 pub use monitor::View;
 

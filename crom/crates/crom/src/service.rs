@@ -18,25 +18,26 @@
 //! it wants to (in its step) and answers them; a client sends a request and looks later
 //! for the answer, or waits for it where waiting is allowed.
 //!
-//! A service is made of two hidden topics that keep their messages: one for the
-//! requests of every client, one for the replies of the server. Every message carries
-//! who asked and which of its requests it is, so each client finds its own answers.
+//! A service is made of hidden topics that keep their messages: one for the requests of
+//! every client, and one for the replies to each client, opened by the server when it
+//! first sees the client (D-171). A message carries the number of the request it is or
+//! answers; nobody reads the answers of another client.
 
 use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
 use crate::io::{Message, RawIn, RawOut, SampleInfo};
 use crate::run::{Port, PortState};
+use crate::shape::Shape;
 use crom_core::domain::Domain;
-use crom_core::endpoint::{EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
+use crom_core::endpoint::{EndpointRecord, REQUEST_SUFFIX};
 use crom_shm::control::PortKind;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Who asked, and which of its requests it is: 16 bytes before the message.
-pub(crate) const HEADER: usize = 16;
+/// Which request a message is, or answers: 8 bytes before it.
+pub(crate) const HEADER: usize = 8;
 
 /// How long a wait of a client sleeps at most before looking whether the process is being
 /// shut down (Ctrl-C): a wait is never longer than this past it.
@@ -94,6 +95,8 @@ pub trait Service {
 /// A request a server took and has not answered yet: give it back with the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket {
+    // Who asked, as this server knows it: the process of the client in the high 32 bits
+    // (who changed what, D-140), and a number this server never gives twice.
     client: u64,
     seq: u64,
 }
@@ -110,20 +113,13 @@ impl Ticket {
     }
 }
 
-fn header(client: u64, seq: u64) -> [u8; HEADER] {
-    let mut bytes = [0u8; HEADER];
-    bytes[..8].copy_from_slice(&client.to_le_bytes());
-    bytes[8..].copy_from_slice(&seq.to_le_bytes());
-    bytes
+fn split(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let seq = u64::from_le_bytes(bytes.get(..HEADER)?.try_into().ok()?);
+    Some((seq, &bytes[HEADER..]))
 }
 
-fn split(bytes: &[u8]) -> Option<(u64, u64, &[u8])> {
-    let client = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
-    let seq = u64::from_le_bytes(bytes.get(8..HEADER)?.try_into().ok()?);
-    Some((client, seq, &bytes[HEADER..]))
-}
-
-// What arrived and was not handed out yet: the messages, one after the other.
+// What arrived and was not handed out yet: the messages, one after the other, each with the
+// writer it came from (the number its input gives it) and the number of its request.
 #[derive(Debug, Default)]
 struct Inbox {
     bytes: Vec<u8>,
@@ -131,23 +127,22 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn refill(&mut self, input: &mut RawIn, only_client: Option<u64>) -> Result<(), Error> {
+    // Takes what arrived, once all before was handed out; `note` sees every message.
+    fn refill(&mut self, input: &mut RawIn, mut note: impl FnMut(SampleInfo)) -> Result<(), Error> {
         if !self.items.is_empty() {
             return Ok(());
         }
         self.bytes.clear();
         let (bytes, items) = (&mut self.bytes, &mut self.items);
-        let mut state = (bytes, items);
         input.take_each(
-            &mut state,
-            |(bytes, items), message, _: SampleInfo| {
-                // What is too short to say who asked is not a request: it is left out.
-                if let Some((client, seq, body)) = split(message) {
-                    if only_client.map_or(true, |me| me == client) {
-                        let start = bytes.len();
-                        bytes.extend_from_slice(body);
-                        items.push_back((client, seq, start, bytes.len()));
-                    }
+            &mut (bytes, items),
+            |(bytes, items), message, info: SampleInfo| {
+                note(info);
+                // What is too short to say which request it is, is not one: it is left out.
+                if let Some((seq, body)) = split(message) {
+                    let start = bytes.len();
+                    bytes.extend_from_slice(body);
+                    items.push_back((info.writer, seq, start, bytes.len()));
                 }
                 Ok(())
             },
@@ -157,8 +152,8 @@ impl Inbox {
     }
 
     fn pop(&mut self) -> Option<(u64, u64, &[u8])> {
-        let (client, seq, start, end) = self.items.pop_front()?;
-        Some((client, seq, &self.bytes[start..end]))
+        let (writer, seq, start, end) = self.items.pop_front()?;
+        Some((writer, seq, &self.bytes[start..end]))
     }
 }
 
@@ -166,10 +161,143 @@ impl Inbox {
 #[derive(Debug)]
 pub struct BytesServer {
     requests: RawIn,
-    replies: RawOut,
+    answers: Answers,
     inbox: Inbox,
     buffer: Vec<u8>,
     movable: Movable,
+}
+
+/// Where a server answers (D-171): a reply topic for each client, opened as soon as the
+/// server sees the writer the client asks with, so that the client is attached before its
+/// first answer is written and keeps it if the server leaves; closed when that writer is
+/// gone. The topic is what tells the client that the server is there for it.
+#[derive(Debug)]
+struct Answers {
+    domain: Domain,
+    // What every reply topic is made with; the topic is the service's, as it is called now.
+    record: EndpointRecord,
+    shape: Shape,
+    // The output to each client, by the number tickets carry; and that number, by the one
+    // the request input gives the client's writer.
+    outputs: BTreeMap<u64, RawOut>,
+    numbers: BTreeMap<u64, u64>,
+    // Counts the clients: a ticket of a client gone, or of before a move, answers nobody.
+    next: u64,
+    // The changes of the writers of the requests last followed.
+    followed: Option<u64>,
+    // The writers that are there, while they are followed; reused.
+    present: Vec<u64>,
+}
+
+impl Answers {
+    fn new(domain: &Domain, record: EndpointRecord, shape: Shape) -> Self {
+        Answers {
+            domain: domain.clone(),
+            record,
+            shape,
+            outputs: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+            next: 1,
+            followed: None,
+            present: Vec::new(),
+        }
+    }
+
+    // Brings the reply topics in line with the writers of `requests`: one for each that
+    // came, none for those gone. Only when they changed, unless `always` (between cycles:
+    // a writer found dead does not change the list). What cannot be opened is told, and
+    // that client is not served until the writers change again.
+    fn follow(&mut self, requests: &mut RawIn, always: bool) {
+        // Opening a topic makes system calls: never inside a real-time step, between cycles.
+        if crate::run::in_realtime_step() {
+            return;
+        }
+        let Ok(changes) = requests.writer_changes() else { return };
+        if !always && self.followed == Some(changes) {
+            return;
+        }
+        self.followed = Some(changes);
+        let mut present = std::mem::take(&mut self.present);
+        present.clear();
+        for (key, writer, kept) in requests.writer_ids() {
+            present.push(key);
+            if self.numbers.contains_key(&key) {
+                continue;
+            }
+            let topic = crom_core::endpoint::reply_topic(&self.record.topic, writer);
+            let record = EndpointRecord { topic, ..self.record.clone() };
+            match RawOut::create(&self.domain, record, self.shape.answering(kept)) {
+                Ok(output) => {
+                    let pid = crom_core::endpoint::writer_pid(writer).unwrap_or(0);
+                    let number = (u64::from(pid) << 32) | (self.next & 0xffff_ffff);
+                    self.numbers.insert(key, number);
+                    self.outputs.insert(number, output);
+                    self.next += 1;
+                }
+                Err(e) => {
+                    self.followed = None;
+                    self.refused(writer, &e);
+                }
+            }
+        }
+        present.sort_unstable();
+        let outputs = &mut self.outputs;
+        self.numbers.retain(|key, number| {
+            let stays = present.binary_search(key).is_ok();
+            if !stays {
+                outputs.remove(number);
+            }
+            stays
+        });
+        self.present = present;
+    }
+
+    // A client whose reply topic could not be opened: said, since nothing else would.
+    fn refused(&self, writer: &str, e: &Error) {
+        let who = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)
+            .unwrap_or_else(|_| self.record.node.clone());
+        let text = format!("{}: cannot answer the client {writer}: {e}", self.record.topic);
+        crate::report::Teller::of(&self.domain).tell(
+            crate::blackbox::Kind::Log,
+            crate::Level::Warn,
+            &who,
+            crate::io::now_ns(),
+            &text,
+        );
+    }
+
+    // The number tickets carry for the client whose writer the request input numbers `key`;
+    // 0 (nobody) if it has no reply topic.
+    fn number(&self, key: u64) -> u64 {
+        self.numbers.get(&key).copied().unwrap_or(0)
+    }
+
+    // Answers `client`, if it is still there.
+    fn send(&mut self, client: u64, bytes: &[u8]) -> Result<(), Error> {
+        match self.outputs.get_mut(&client) {
+            Some(output) => output.set(bytes).map(|_| ()),
+            // Gone, or asked before a move: at most once, as in ROS 2.
+            None => Ok(()),
+        }
+    }
+
+    // Answers under `service` from now on: the reply topics of before are closed, and the
+    // ones of the clients there are opened as they are seen.
+    fn moved(&mut self, service: &str) {
+        self.record.topic = service.to_string();
+        self.outputs.clear();
+        self.numbers.clear();
+        self.followed = None;
+    }
+
+    // A real-time cycle: every reply topic fixed now, and the ones to come made so.
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.shape = self.shape.fixed_for_realtime(&self.record.topic)?;
+        for output in self.outputs.values_mut() {
+            output.prepare_realtime()?;
+        }
+        Ok(())
+    }
 }
 
 /// What lets a service or an action be pointed elsewhere from outside (`crom remap`), as
@@ -282,31 +410,23 @@ pub(crate) fn follow<T>(
     }
 }
 
-/// What a client is told when the server of its service has a place for no more clients:
-/// the server decides it, not the client.
-pub(crate) fn crowded(name: &str, e: Error) -> Error {
-    match e {
-        Error::Shm(crom_shm::Error::TooManyReaders) => Error::Unanswered {
-            name: name.to_string(),
-            reason: "its server has a place for no more clients: it takes as many as max_readers in the \
-                     options it is served with (8 by default)"
-                .to_string(),
-        },
-        other => other,
-    }
-}
-
-fn request_topic(service: &str) -> String {
+pub(crate) fn request_topic(service: &str) -> String {
     format!("{service}{REQUEST_SUFFIX}")
 }
 
-fn reply_topic(service: &str) -> String {
-    format!("{service}{REPLY_SUFFIX}")
-}
-
 impl BytesServer {
-    pub(crate) fn new(requests: RawIn, replies: RawOut, movable: Movable) -> Self {
-        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), movable }
+    // `requests` has its pending requests discarded already; `reply` and `shape` make the
+    // reply topic of each client. The clients there now are ready for once it returns.
+    pub(crate) fn new(
+        domain: &Domain,
+        requests: RawIn,
+        (reply, shape): (EndpointRecord, Shape),
+        movable: Movable,
+    ) -> Self {
+        let answers = Answers::new(domain, reply, shape);
+        let mut server = BytesServer { requests, answers, inbox: Inbox::default(), buffer: Vec::new(), movable };
+        server.answers.follow(&mut server.requests, true);
+        server
     }
 
     /// Fully qualified name of the service.
@@ -323,7 +443,7 @@ impl BytesServer {
     }
 
     // What was asked from outside: served under another name. Requests taken and not
-    // answered yet are answered there, where their clients no longer look.
+    // answered yet are answered nowhere: their clients asked under the old one.
     fn outside(&mut self) {
         follow(self, Self::movable, Self::move_to);
     }
@@ -336,17 +456,16 @@ impl BytesServer {
             return Ok(());
         }
         self.requests.remap(&request_topic(topic), None)?;
-        if let Err(e) = self.replies.remap(&reply_topic(topic)) {
-            let _ = self.requests.remap(&request_topic(&old), None);
-            return Err(e);
-        }
         if let Err(e) = self.movable.moved(topic) {
             let _ = self.requests.remap(&request_topic(&old), None);
-            let _ = self.replies.remap(&reply_topic(&old));
             return Err(e);
         }
-        // What was asked there before it came is not its business, as for a new server.
+        // What was asked there before it came is not its business, as for a new server;
+        // only then its clients there see it.
+        self.inbox.items.clear();
         let _ = self.requests.take_each(&mut (), |_, _, _| Ok(()), |_, _, _| {});
+        self.answers.moved(topic);
+        self.answers.follow(&mut self.requests, true);
         Ok(())
     }
 
@@ -362,20 +481,43 @@ impl BytesServer {
         if !timeout.is_zero() {
             crate::run::may_wait(self.name(), "wait()", "serve()")?;
         }
-        self.requests.wait(timeout)
+        let deadline = Instant::now() + timeout;
+        loop {
+            // A client that came while it slept is answered on a topic of its own from now.
+            self.answers.follow(&mut self.requests, false);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !self.requests.wait_or_writers(left)? {
+                return Ok(false);
+            }
+            if self.requests.updated()? {
+                return Ok(true);
+            }
+            if deadline <= Instant::now() {
+                self.answers.follow(&mut self.requests, false);
+                return Ok(false);
+            }
+        }
+    }
+
+    // Takes what arrived, and follows the clients that came with it.
+    fn refill(&mut self) -> Result<(), Error> {
+        let taken = self.inbox.refill(&mut self.requests, |_| {});
+        self.answers.follow(&mut self.requests, false);
+        taken
     }
 
     /// The next request that was not taken yet, oldest first, with the ticket its answer
     /// has to carry. `None` when there is none.
     pub fn take(&mut self) -> Result<Option<(&[u8], Ticket)>, Error> {
         self.outside();
-        self.inbox.refill(&mut self.requests, None)?;
-        Ok(self.inbox.pop().map(|(client, seq, body)| (body, Ticket { client, seq })))
+        self.refill()?;
+        let answers = &self.answers;
+        Ok(self.inbox.pop().map(|(writer, seq, body)| (body, Ticket { client: answers.number(writer), seq })))
     }
 
     /// Whether a request is waiting to be taken.
     pub(crate) fn waiting(&mut self) -> bool {
-        self.inbox.refill(&mut self.requests, None).is_ok() && !self.inbox.items.is_empty()
+        self.refill().is_ok() && !self.inbox.items.is_empty()
     }
 
     /// Answers every request waiting, oldest first, with what `answer` writes into the
@@ -405,49 +547,51 @@ impl BytesServer {
     pub fn reply(&mut self, ticket: Ticket, response: &[u8]) -> Result<(), Error> {
         self.outside();
         self.buffer.clear();
-        self.buffer.extend_from_slice(&header(ticket.client, ticket.seq));
+        self.buffer.extend_from_slice(&ticket.seq.to_le_bytes());
         self.buffer.extend_from_slice(response);
-        self.replies.set(&self.buffer).map(|_| ())
+        self.answers.send(ticket.client, &self.buffer)
     }
 
     /// Largest request and largest response, in bytes.
     pub fn capacity(&self) -> usize {
-        self.replies.capacity() - HEADER
+        self.answers.shape.capacity - HEADER
     }
 }
-
-static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
 /// A client of a service, as encoded messages.
 #[derive(Debug)]
 pub struct BytesClient {
     requests: RawOut,
+    // Its own reply topic (D-171): only its answers come here.
     replies: RawIn,
     inbox: Inbox,
     buffer: Vec<u8>,
-    id: u64,
     next: u64,
     // The last request whose answer was handed out: a second answer to it (two servers)
     // is not handed out again.
     answered: u64,
     // The answer `ask` and `answer` hand out.
     answer: Vec<u8>,
+    // The number of the last answer each writer of its topic gave it, by the number its
+    // input gives the writer: every answer of a writer is for it, so a number skipped is an
+    // answer lost; and how many were lost since `take` last said so.
+    heard: Vec<(u64, u64)>,
+    lost: u64,
     movable: Movable,
 }
 
 impl BytesClient {
     pub(crate) fn new(requests: RawOut, replies: RawIn, movable: Movable) -> Self {
-        // No other client of the machine has this number: the process and a count within it.
-        let id = (u64::from(std::process::id()) << 32) | (NEXT_CLIENT.fetch_add(1, Ordering::Relaxed) & 0xffff_ffff);
         BytesClient {
             requests,
             replies,
             inbox: Inbox::default(),
             buffer: Vec::new(),
-            id,
             next: 1,
             answered: 0,
             answer: Vec::new(),
+            heard: Vec::new(),
+            lost: 0,
             movable,
         }
     }
@@ -478,16 +622,19 @@ impl BytesClient {
         if topic == old {
             return Ok(());
         }
+        // A writer of its own there, and the reply topic named by it.
         self.requests.remap(&request_topic(topic))?;
-        if let Err(e) = self.replies.remap(&reply_topic(topic), None) {
+        let mine = crom_core::endpoint::reply_topic(topic, self.requests.writer_id());
+        if let Err(e) = self.replies.remap(&mine, None).and_then(|_| self.movable.moved(topic)) {
             let _ = self.requests.remap(&request_topic(&old));
+            let back = crom_core::endpoint::reply_topic(&old, self.requests.writer_id());
+            let _ = self.replies.remap(&back, None);
             return Err(e);
         }
-        if let Err(e) = self.movable.moved(topic) {
-            let _ = self.requests.remap(&request_topic(&old));
-            let _ = self.replies.remap(&reply_topic(&old), None);
-            return Err(e);
-        }
+        // What the old one still had to say does not come.
+        self.inbox.items.clear();
+        self.heard.clear();
+        self.lost = 0;
         Ok(())
     }
 
@@ -519,7 +666,7 @@ impl BytesClient {
         self.outside();
         let seq = self.next;
         self.buffer.clear();
-        self.buffer.extend_from_slice(&header(self.id, seq));
+        self.buffer.extend_from_slice(&seq.to_le_bytes());
         self.buffer.extend_from_slice(request);
         self.requests.set(&self.buffer)?;
         self.next += 1;
@@ -530,12 +677,29 @@ impl BytesClient {
     }
 
     /// The next answer that arrived, with the number of the request it answers. `None`
-    /// when there is none yet.
+    /// when there is none yet. [`Error::Lost`] once, before the answers that are left, when
+    /// some were overwritten before they were taken: it asked more than its server keeps
+    /// for it without looking (D-171).
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
         self.outside();
         loop {
-            let name = self.movable.name();
-            self.inbox.refill(&mut self.replies, Some(self.id)).map_err(|e| crowded(name, e))?;
+            if self.inbox.items.is_empty() {
+                let (heard, lost) = (&mut self.heard, &mut self.lost);
+                self.inbox.refill(&mut self.replies, |info| {
+                    let index = heard.iter().position(|(writer, _)| *writer == info.writer).unwrap_or_else(|| {
+                        heard.push((info.writer, 0));
+                        heard.len() - 1
+                    });
+                    let last = &mut heard[index].1;
+                    *lost += info.seq.saturating_sub(*last).saturating_sub(1);
+                    *last = (*last).max(info.seq);
+                })?;
+                self.forget_writers_gone();
+            }
+            if self.lost > 0 {
+                let count = std::mem::take(&mut self.lost);
+                return Err(Error::Lost { name: self.movable.name().to_string(), count });
+            }
             match self.inbox.items.front().copied() {
                 None => return Ok(None),
                 // Answered already (by another server), or an answer to nothing we asked.
@@ -551,6 +715,16 @@ impl BytesClient {
         }
     }
 
+    // The writers of its topic it heard from and that are gone are forgotten, once they
+    // are more than the ones there.
+    fn forget_writers_gone(&mut self) {
+        if self.heard.len() <= self.replies.writers() + 2 {
+            return;
+        }
+        let there: Vec<u64> = self.replies.writer_ids().map(|(key, _, _)| key).collect();
+        self.heard.retain(|(writer, _)| there.contains(writer));
+    }
+
     /// Blocks until an answer may have arrived, for at most `timeout`. Not for a step
     /// that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
@@ -561,8 +735,7 @@ impl BytesClient {
         if !timeout.is_zero() {
             crate::run::may_wait(self.movable.name(), "wait()", "answer() in a later cycle")?;
         }
-        let name = self.movable.name();
-        self.replies.wait(timeout).map_err(|e| crowded(name, e))
+        self.replies.wait(timeout)
     }
 
     /// Asks and waits for the answer, all in one: waits for a server if there is none
@@ -624,7 +797,8 @@ impl BytesClient {
     }
 
     // Takes what arrived; whether the answer to request `number` was there. If it was,
-    // it is kept to be handed out; the others are dropped.
+    // it is kept to be handed out; the others are dropped, and so is a loss of them: the
+    // answer to the last request is the newest, never the one overwritten.
     fn keep_answer_to(&mut self, number: u64) -> Result<bool, Error> {
         let mut kept = std::mem::take(&mut self.answer);
         let mut found = false;
@@ -635,7 +809,7 @@ impl BytesClient {
                     kept.extend_from_slice(bytes);
                     found = true;
                 }
-                Ok(Some(_)) => {}
+                Ok(Some(_)) | Err(Error::Lost { .. }) => {}
                 Ok(None) => break Ok(found),
                 Err(e) => break Err(e),
             }
@@ -869,16 +1043,14 @@ macro_rules! service_port {
             }
 
             fn between_cycles(&mut self) {
-                self.parts().0.between_cycles();
+                self.attend();
                 // What is asked from outside is done between cycles too: a server that sleeps
                 // until it is asked would otherwise never take it (D-161).
                 self.outside();
             }
 
             fn prepare_realtime(&mut self) -> Result<(), Error> {
-                let (input, output) = self.parts();
-                input.prepare_realtime();
-                output.prepare_realtime()
+                self.prepare()
             }
         }
     };
@@ -920,16 +1092,26 @@ impl BytesServer {
         topics.push(request_topic(self.name()));
     }
 
-    // The input and the output it is made of: what it is asked, and what it answers.
-    fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
-        (&mut self.requests, &mut self.replies)
+    // Between cycles: the writers that came or went, and a reply topic for each client.
+    fn attend(&mut self) {
+        self.requests.between_cycles();
+        self.answers.follow(&mut self.requests, true);
+    }
+
+    fn prepare(&mut self) -> Result<(), Error> {
+        self.requests.prepare_realtime();
+        self.answers.prepare_realtime()
     }
 }
 
 impl BytesClient {
-    // The input and the output it is made of: the answers it gets, and what it asks.
-    fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
-        (&mut self.replies, &mut self.requests)
+    fn attend(&mut self) {
+        self.replies.between_cycles();
+    }
+
+    fn prepare(&mut self) -> Result<(), Error> {
+        self.replies.prepare_realtime();
+        self.requests.prepare_realtime()
     }
 }
 

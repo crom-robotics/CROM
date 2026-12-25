@@ -43,6 +43,7 @@ class Status(enum.IntEnum):
     ACTIVITY = 15
     MODE = 16
     POISONED = 17
+    LOST = 18
 
 
 class Error(Exception):

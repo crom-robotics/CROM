@@ -336,6 +336,11 @@ impl HistoryReader {
         self.pid
     }
 
+    /// How many of its largest messages it keeps: about the depth it was made with.
+    pub fn depth(&self) -> u64 {
+        (self.ring / (RECORD_HEADER + padded(self.max_payload))).saturating_sub(1)
+    }
+
     /// Whether that process is still running.
     pub fn alive(&self) -> bool {
         proc::is_alive(self.pid, self.start)
@@ -445,6 +450,17 @@ mod tests {
         let mut file = OpenOptions::new().write(true).open(path).unwrap();
         file.seek(SeekFrom::Start(offset as u64)).unwrap();
         file.write_all(bytes).unwrap();
+    }
+
+    #[test]
+    fn a_reader_knows_the_depth_its_history_was_made_with() {
+        let d = dir("depth");
+        for (depth, said) in [(16, 16), (64, 64), (1, 3)] {
+            let path = d.join(format!("h{depth}"));
+            let _writer = HistoryWriter::create(&path, 4096, depth).unwrap();
+            assert_eq!(HistoryReader::open(&path, true).unwrap().unwrap().depth(), said, "{depth}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     // Sizes out of their limits make no history.

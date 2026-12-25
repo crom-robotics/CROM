@@ -192,14 +192,16 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 9;
+pub const STORE_FORMAT: u32 = 10;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
-/// box) are 1 here: a change of their layout raises it, and [`STORE_FORMAT`].
+/// box) are 1 here: a change of their layout raises it, and [`STORE_FORMAT`]. The messages of
+/// services, laid on slots by `crom`, are listed too: a process that speaks them otherwise
+/// must not join.
 #[cfg(not(loom))]
 #[must_use]
-pub fn formats() -> [(&'static str, u32); 11] {
+pub fn formats() -> [(&'static str, u32); 12] {
     [
         ("slot", layout::VERSION),
         ("history", history::VERSION),
@@ -212,6 +214,8 @@ pub fn formats() -> [(&'static str, u32); 11] {
         ("lifeline", 1),
         ("faults", 1),
         ("boxring", 1),
+        // 2: a reply topic per client and the request number alone before each message (D-171).
+        ("service", 2),
     ]
 }
 

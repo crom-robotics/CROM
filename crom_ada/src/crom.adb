@@ -49,6 +49,7 @@ package body Crom is
          when 15 => raise Activity_Error with Text;
          when 16 => raise Mode_Error with Text;
          when 17 => raise Poisoned_Error with Text;
+         when 18 => raise Lost_Error with Text;
          when others => raise Internal_Error with Text;
       end case;
    end Check;

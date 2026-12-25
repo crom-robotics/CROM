@@ -115,8 +115,13 @@ impl World {
     }
 
     fn node(&self, package: &str, name: &str) -> (Proc, Receiver<String>) {
+        self.node_with(package, name, &[])
+    }
+
+    fn node_with(&self, package: &str, name: &str, args: &[&str]) -> (Proc, Receiver<String>) {
         let mut child = self
             .command(ros_executable(package, name))
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -461,4 +466,115 @@ fn ros2_asks_a_crom_node_for_the_description_of_its_types() {
     // One it does not: refused, saying why.
     let said = ask("geometry_msgs/msg/Twist");
     assert!(said.contains("successful=False") && said.contains("does not use type geometry_msgs/msg/Twist"), "{said}");
+}
+
+// A CROM server answers a ROS 2 client, and a CROM client is answered by a ROS 2 server: the
+// gateway asks the CROM server as one more client with its own reply topic, and answers each
+// CROM client on its own (D-171).
+#[test]
+#[ignore = "needs a ROS 2 environment"]
+fn services_cross_the_gateway_both_ways() {
+    use crom::testing::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
+    let world = World::start();
+    let mut side = world.component("crom_adder");
+    let mut server = side.serve::<AddTwoInts>("/crom_add").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serving = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if server.wait(Duration::from_millis(20)).unwrap() {
+                    server.serve(|r: &AddTwoIntsRequest| AddTwoIntsResponse { sum: r.a + r.b }).unwrap();
+                }
+            }
+        })
+    };
+    for (a, b) in [(2, 3), (40, 2)] {
+        let said = world.cli(&[
+            "service",
+            "call",
+            "/crom_add",
+            "example_interfaces/srv/AddTwoInts",
+            &format!("{{a: {a}, b: {b}}}"),
+        ]);
+        assert!(said.contains(&format!("sum={}", a + b)), "{said}");
+    }
+    let _ros_server =
+        world.node_with("demo_nodes_cpp", "add_two_ints_server", &["--ros-args", "-r", "add_two_ints:=/ros_add"]);
+    let mut asking = world.component("crom_asker");
+    let mut clients: Vec<_> = (0..3).map(|_| asking.client::<AddTwoInts>("/ros_add").unwrap()).collect();
+    for (n, client) in clients.iter_mut().enumerate() {
+        let request = AddTwoIntsRequest { a: n as i64, b: 100 };
+        let answer = client.ask_within(&request, TIMEOUT).unwrap();
+        assert_eq!(answer.sum, n as i64 + 100);
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    serving.join().unwrap();
+    assert_eq!(world.gateway().stats().errors, 0);
+}
+
+// The same for an action: `ros2 action send_goal` to a CROM server, and a CROM client to a
+// ROS 2 server; goal acceptance and result come on the client's own reply topics.
+#[test]
+#[ignore = "needs a ROS 2 environment"]
+fn actions_cross_the_gateway_both_ways() {
+    use crom::testing::msg::{Fibonacci, FibonacciGoal, FibonacciResult, FibonacciSequence};
+    let world = World::start();
+    let mut side = world.component("crom_fib");
+    let mut server = side.serve_action::<Fibonacci>("/crom_fibonacci").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serving = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Some(goal) = server.goal().unwrap() {
+                    let order = goal.order.max(0) as usize;
+                    let mut sequence = vec![0, 1];
+                    while sequence.len() < order + 2 {
+                        let next = sequence[sequence.len() - 1] + sequence[sequence.len() - 2];
+                        sequence.push(next);
+                    }
+                    server.succeed(&FibonacciResult(FibonacciSequence { sequence })).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let said =
+        world.cli(&["action", "send_goal", "/crom_fibonacci", "example_interfaces/action/Fibonacci", "{order: 5}"]);
+    let numbers: Vec<&str> = said.lines().filter_map(|l| l.trim().strip_prefix("- ")).collect();
+    assert!(said.contains("SUCCEEDED") && numbers == ["0", "1", "1", "2", "3", "5", "8"], "{said}");
+
+    let script = r#"
+import rclpy
+from rclpy.action import ActionServer
+from example_interfaces.action import Fibonacci
+def run(handle):
+    s = [0, 1]
+    while len(s) < handle.request.order + 2:
+        s.append(s[-1] + s[-2])
+    handle.succeed()
+    r = Fibonacci.Result(); r.sequence = s
+    return r
+rclpy.init()
+node = rclpy.create_node('ros_fib')
+ActionServer(node, Fibonacci, '/ros_fibonacci', run)
+print('serving', flush=True)
+rclpy.spin(node)
+"#;
+    let python = std::path::PathBuf::from("/usr/bin/python3");
+    let mut child =
+        world.command(python).args(["-c", script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let lines = output_lines(&mut child);
+    let _ros_server = Proc(child);
+    assert!(lines.recv_timeout(TIMEOUT).is_ok_and(|l| l.contains("serving")), "the ROS 2 action server");
+    let mut asking = world.component("crom_fib_asker");
+    let mut clients: Vec<_> = (0..2).map(|_| asking.action_client::<Fibonacci>("/ros_fibonacci").unwrap()).collect();
+    for (n, client) in clients.iter_mut().enumerate() {
+        let outcome = client.ask_within(&FibonacciGoal { order: 3 + n as i32 }, TIMEOUT, |_| {}).unwrap();
+        assert_eq!(outcome.status, crom::GoalStatus::Succeeded);
+        assert_eq!(outcome.result.0.sequence.len(), 5 + n);
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    serving.join().unwrap();
 }

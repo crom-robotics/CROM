@@ -118,7 +118,11 @@ typedef enum crom_status_t
   CROM_ERR_MODE = 16,
   /* A guarded state that code which did not finish left half updated (1.14, D-168):
    * refused until crom_guarded_recover(). */
-  CROM_ERR_POISONED = 17
+  CROM_ERR_POISONED = 17,
+  /* (1.14, D-171) Answers of a client were overwritten before it took them: it asked more
+   * than its server keeps for it without looking. Said once by crom_client_take(); the
+   * answers left are handed out after it. */
+  CROM_ERR_LOST = 18
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -1115,7 +1119,8 @@ crom_status_t crom_client_ready(crom_client_t * client, bool * ready);
 crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, size_t len, uint64_t * seq);
 
 /* The next answer that arrived, with the number of the request it answers: `*available`
- * tells. `*data` stays valid until the next call on this client. */
+ * tells. `*data` stays valid until the next call on this client. CROM_ERR_LOST once, before
+ * the answers left, when some were overwritten before they were taken (D-171). */
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
 

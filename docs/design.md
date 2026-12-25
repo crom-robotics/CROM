@@ -1263,8 +1263,9 @@ Shared memory is ephemeral: it is rebuilt when its processes start, so it has no
 keep. The rule is **one version per domain**.
 
 One number, `crom_shm::STORE_FORMAT`, summarises the formats of all segments (slot, history,
-status page, control page, mailbox, trace, black-box ring, clock, lifeline, faults), each of
-which has its own version listed by `crom_shm::formats()`. The first process of a domain
+status page, control page, mailbox, trace, black-box ring, clock, lifeline, faults) and of the
+messages of services laid on them (D-171), each of which has its own version listed by
+`crom_shm::formats()`. The first process of a domain
 writes the number into `.format`. A process of another format **does not join**, and says so
 once, with the two numbers and what to do (stop the processes of the domain and start them
 again). `cromd` obeys the same rule. A format left by processes that are all gone is taken
@@ -1280,8 +1281,8 @@ library of the same major and the same or a later minor (15.3). The table of all
 domain failed segment by segment, with unrelated errors. One number gives one clear error.
 
 **Rules.**
-- Any change to the layout of a shared-memory segment raises that segment's version, raises
-  `STORE_FORMAT`, and adds a line to the table in `docs/formats.md`. A test of `crom-shm`
+- Any change to the layout of a shared-memory segment, or to the messages of services, raises
+  its version, raises `STORE_FORMAT`, and adds a line to the table in `docs/formats.md`. A test of `crom-shm`
   lists every segment with its version and fails otherwise.
 - Do not add compatibility code between store formats; a domain runs one version of CROM.
 
@@ -1737,7 +1738,7 @@ D-110.
 | Need | How it is solved | Decision |
 |---|---|---|
 | Every message matters | an output with `history` and `drain()` | D-51, D-86 |
-| Request and reply | services over two hidden topics with history; the server serves in its step, the client asks and looks for the answer later; no callbacks | D-52, D-56 |
+| Request and reply | services over hidden topics with history (the requests, and a reply topic per client); the server serves in its step, the client asks and looks for the answer later; no callbacks | D-52, D-56, D-171 |
 | Long tasks with feedback | actions, the ROS 2 protocol over services and topics | D-55, D-56 |
 | Configuration | parameters declared with type and limits, served between cycles | D-54, D-60 |
 | Transforms | a TF buffer per component, a port that never waits | D-57 |
@@ -6062,19 +6063,23 @@ gateway being the same in both cases, not on a measurement.
 
 ### 13.8 Services through the gateway (D-52, D-100)
 
-A CROM service is two hidden topics (D-52). The gateway bridges it to a ROS 2 service in both
+A CROM service is hidden topics: the requests, and a reply topic per client (D-52, D-171).
+The gateway bridges it to a ROS 2 service in both
 directions with one generic mechanism (`cromd/src/services.rs`). Because actions, parameters
 and the lifecycle are built from services and topics, they need no bridge code of their own.
 
 **Served here, asked from outside.** `cromd` declares a queryable on the service key. Each
 query becomes a request made by `cromd` as one more local client (request slot
-`<svc>/_crom_request#gw`), and the server's reply answers the query with the attachment of the
-asker. The service is announced with an `SS` token.
+`<svc>/_crom_request#gw-<pid>-<n>`), answered by the local servers on the gateway's own reply
+topic (`<svc>/_crom_reply/cgw_<pid>_<n>`); the reply answers the query with the attachment of
+the asker. A query waits (parked, decision 3) until a server has opened that topic. The
+service is announced with an `SS` token.
 
 **Asked here, served outside.** If there are local clients, no local server, and a server
-outside (an `SS` token with the same name and type), `cromd` creates the reply slot
-(`<svc>/_crom_reply#gw`), which makes the local client's `server_ready` true, and turns each
-request into a Zenoh `get`. The client is announced with an `SC` token.
+outside (an `SS` token with the same name and type), `cromd` opens the reply topic of each
+local client (`<svc>/_crom_reply/c<client>`) once it reads that client's requests, which makes
+the client's `server_ready` true, and turns each request into a Zenoh `get` whose answer goes
+to the client that asked. The client is announced with an `SC` token.
 
 **Decisions.**
 1. A local server always wins over an outside one.
@@ -6089,8 +6094,8 @@ request into a Zenoh `get`. The client is announced with an `SC` token.
    local client (requested bridge).
 
 **D-100: a requested bridge must not vanish between two clients.** The requested bridge used
-to be removed at once with its last client. A client asks when it sees the reply slot's writer
-alive, and that answer is cached for 100 ms. So client 1 ends, client 2 sees the bridge and
+to be removed at once with its last client. A client asks when it sees the writer of its reply
+topic alive, and that answer is cached for 100 ms. So client 1 ends, client 2 sees the bridge and
 writes its request, the control loop removes the bridge before noticing client 2, and the new
 bridge reads "from now": the request is lost, although from the user's side the ROS 2 server
 was there all along. The lifetime of a bridge is CROM's business and must not be noticeable.
@@ -6592,12 +6597,14 @@ step has one schedule, one deadline and a reproducible execution.
 **Model.** The server looks, in its step, at the requests that have arrived and answers them.
 The client sends a request and collects the answer when it is there.
 
-**How it is built.** A service is two hidden topics with history (D-51):
-`<service>/_crom_request`, with one writer per client, and `<service>/_crom_reply`, written by
-the server. Each message is prefixed with 16 bytes: who asks, and the request number. Each
-client filters its own replies. The endpoint registry has roles for them
-(`Direction::ServiceServer` and `ServiceClient`), `crom service list` shows services, and the
-hidden topics do not appear in topic listings and are not announced outside as topics.
+**How it is built.** A service is hidden topics with history (D-51): `<service>/_crom_request`,
+with one writer per client, and a reply topic per client, `<service>/_crom_reply/<client>`,
+named by the writer the client asks with and written by each server that sees that client
+(D-171). Each message is prefixed with 8 bytes: the request number. A client reads only its
+own reply topic; the server knows who asked by the writer the request came from. The endpoint
+registry has roles for them (`Direction::ServiceServer` and `ServiceClient`), `crom service
+list` shows services, and the hidden topics do not appear in topic listings and are not
+announced outside as topics.
 
 **Full API.**
 
@@ -6618,13 +6625,17 @@ The simple forms that most programs use are in 14.4.
   repeat actions.
 - With two servers of one service, the client keeps one answer.
 - A reply must not be lost if the server leaves before the client looks: `call` attaches to
-  the servers present at that moment.
+  the servers present at that moment, which opened the client's reply topic before they can
+  answer it.
 - **A new reader starts from the last value.** It receives a writer's past history only if it
   asks for it (`transient_local`). What writers that appear later publish, it receives in
   full. This is a rule of the store that services made necessary.
 - **Start-up order of a server.** It discards pending requests first and becomes visible
-  afterwards. Creating the reply slot is what makes `server_ready` true; the opposite order
-  dropped a request made in the gap.
+  afterwards. Opening a client's reply topic is what makes `server_ready` true for that
+  client; the opposite order dropped a request made in the gap. A server opens the reply
+  topic of a client when it first sees the client's request writer (when it looks: `take`,
+  `serve`, `wait`, between cycles), so a client that comes later is ready once the server
+  has looked (D-171).
 - The history ring of an output is created before its slot becomes visible
   (`Writer::create_with_history`). A reader that attached in the gap was left without history
   and lost messages in bursts.
@@ -6676,6 +6687,9 @@ handles the CDR alignment of nested messages without generated code. The typed
 - When a goal ends, the server first attends what is pending, so the result leaves in that
   same step.
 - At most 64 goals may be waiting for a decision.
+- What belongs to one client (the acceptance of its goals, their results, the answers to its
+  requests to stop) comes on its own reply topics, as any service answer (D-171); feedback
+  and status stay topics shared by every client.
 - `crom action list` shows local actions. Their services and topics do not appear in
   listings.
 
@@ -6789,15 +6803,19 @@ went from 35 MB to 3.3 MB.
 (see D-85), which now applies to every topic and service:
 - capacity comes from the type when it is bounded, and otherwise starts at 4 KiB and grows;
 - the reader register admits 64 readers by default and is separate from the number of buffers;
-- one table gives history depths per class of endpoint: requests 16, responses 64, events 64,
-  action feedback 32, `/rosout` 64, `/tf` 100, state topics 0. No module chooses its own.
+- one table gives history depths per class of endpoint: requests 16, responses 16 (per
+  client, or what its requests keep if deeper, D-171), events 64, action feedback 32, `/rosout` 64, `/tf` 100, state topics 0. No
+  module chooses its own.
 
 Expected cost before growth: a topic about 16 KB, a service about 50 KB, a client about 32 KB,
 a component with parameters about 0.3 MB.
 
-A client beyond the limit a server set (`max_readers` when serving) receives `Unanswered` with
-a text that says the server decides the limit, whether it is found when the client is created
-or when the server arrives later.
+Since D-171 no shared reply slot limits the clients of a server: each client has a reply topic
+of its own, and `max_readers` when serving applies to each of those topics. The limit of
+clients that D-84 introduced (`Unanswered` for a client beyond `max_readers`) is gone with the
+shared slot. What a client costs its server is one reply topic (about 16 KiB written, measured
+in `memory_per_client_is_one_small_reply_topic`) and, with sealed memory (D-113), its
+descriptors.
 
 **Rejected.** Raising the default number of readers while keeping buffers tied to readers. It
 costs memory for every topic, and locked memory under real time. Also rejected: readers that
@@ -7187,9 +7205,10 @@ installed package (18.2). A-28 is closed by this.
 **Status.** Implemented in Rust; the C interface of `crom-formats` is pending (D-125).
 ### 14.15 Each client its own answers, and nothing lost in silence (D-171)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench (D-164,
-`churn`): a call of a client made a moment before got no answer in 5 s, 4 runs of 24 under
-load. Root cause found with an instrumented copy and a deterministic test.
+**Status.** Implemented; the general part of rule 2 (`drain`, `SampleInfo`, port counters,
+`crom ps`) waits for D-166. Found by the stress bench (D-164, `churn`): a call of a client made
+a moment before got no answer in 5 s, 4 runs of 24 under load. Root cause found with an
+instrumented copy and a deterministic test.
 
 **The problem.** All the answers of a server go through one reply topic with one history ring
 (14.2): 64 entries by default (class "responses", 14.6). Every client reads the whole ring and
@@ -7239,6 +7258,58 @@ after answering (the client still takes its answer); memory per client measured.
 **Rejected.** A deeper reply history: moves the threshold, keeps the defect. A server that
 keeps unread answers until each client acknowledges: a cross-process protocol where a topic
 per client already gives it.
+
+**How it was built** (`crom/src/service.rs`, `cromd/src/services.rs`), and where it differs
+from the text above:
+- **Opened when the server sees the client, not at its first request.** A topic opened at the
+  first request is written before its client can have attached to it: a server that answered
+  and left at once took the answer with it (14.2, `an_answer_outlives_the_server_that_gave_it`).
+  So the server opens a client's reply topic as soon as it sees the client's request writer
+  (when it looks: `take`, `serve`, `wait`, between cycles), and a client is ready when its own
+  reply topic has a writer; `server_ready` and `call` attach to it before any answer exists.
+  The request reader takes its place in the client's slot at that same look, so a client
+  that comes after its server is ready once the server has looked, in either reading of
+  readiness (within a cycle; 100 ms at most for a run on requests only). A server asleep in
+  `wait` wakes when a writer of its requests comes or goes (`RawIn::wait_or_writers`). A client
+  that never calls costs its server a topic all the same.
+- **One version per domain.** The messages of services are listed with the segments of the
+  store (`service` 2) and the store goes to format 9: a process of before does not join.
+- **Named by the writer the client asks with**: `c<pid>_<n>` from its id `<pid>-<n>`, the same
+  while it grows (`endpoint::reply_topic`, `lineage`); the gateway's writers keep their
+  lineage too when they grow (`gw-<pid>-<n>_<k>`). The header of a message shrinks to 8 bytes
+  (the request number): the server knows who asked by the writer the request came from. A
+  ticket carries the process of the asker in its high 32 bits (D-140) and a number the server
+  never gives twice, so a ticket of a client gone, or of before a move, answers nobody.
+- **Its history** is the server's (16 by default) or, if deeper, what the client's requests
+  keep (`HistoryReader::depth`): as many answers as the client can have requests waiting.
+  The client decides how many it may have in flight; the gateway, which asks for many
+  clients outside at once (64 kept), loses none when a server answers them in a burst.
+- **Closed** when the client's request writer is gone: closed, found dead, or swept by the
+  daemon (`Sources` counts a writer whose slot left as a change).
+- **Lost.** Every answer of a writer on a client's topic is for that client, so a number a
+  writer skipped is an answer lost: the client counts them per writer and `take` gives
+  `Error::Lost { count }` (C `CROM_ERR_LOST` = 17, additive; Python `Status.LOST`, C++
+  `Status::Lost`, TypeScript `Status.Lost`, Ada `Lost_Error`) once, then the answers kept.
+  `ask`, `call_wait` and `answer` look for the newest answer, never the one overwritten, and
+  do not stumble on an older loss. An action client says it through its `take` too.
+- **No shared seat.** The limit of clients of D-84 (`max_readers` when serving) went with the
+  shared slot (14.6).
+- **Type.** A client of a service served with another type is refused when it is made, by the
+  records of the servers (`served_as`): its reply topic is its own, so the store can no longer
+  tell.
+- **Gateway** (13.8): as a client of local servers it has its own reply topic, and a query
+  waits until a server opened it; as the server of local clients it opens one per client
+  once it reads that client's requests, and answers each query on the topic of the client
+  that asked.
+- **Measured** (`memory_per_client_is_one_small_reply_topic`, release, 17 clients against 1):
+  shared memory written per client 12 KiB before, 16 KiB after (its reply topic in the
+  server). Fifty rounds of every client asking once and taking once: 790 µs before, 480 µs
+  after; with 17 clients each took 17 answers per round and dropped 16, now it takes its own.
+  With sealed memory (D-113) a server holds the descriptors of each reply topic it opened
+  (2 per client in `lifecycle_100hz`). Stress: `churn` quick seed 1, 24 runs under
+  `stress-ng --cpu 8`, all pass, 777 889 calls of the long-lived client answered of 777 889
+  sent, with the default reply history; `many_services` quick seeds 1 to 10 pass, the history
+  of each client four times its window instead of every client's window eight times.
 
 ## 15. Languages and the C interface
 
