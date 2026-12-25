@@ -212,7 +212,7 @@ With `Integrity => True` an output adds a check to what it writes and an input r
 match (damaged, of another topic, without a check) as if it had not come; every writer of the
 topic must add it ([features](features.md#checked-messages)). With `Valid_For => 0.3` each
 message of an output is good for 0.3 s after it is published: older, every reader of CROM
-takes it as none, and `Get` says it is not available (`deadman` in the examples)
+takes it as none, and `Get` says it is not available (`rt_deadman` in the examples)
 ([features](features.md#messages-that-expire)).
 
 ## Inputs
@@ -262,7 +262,7 @@ A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is
 A component can be a type of its own: `type My_Node is new Crom.Component with record ...`,
 with its methods as primitives in a package and `Node.Log_Info (...)`, `Node.Create (...)` in
 prefix notation; the step given to `Run` and the handlers of activities and transitions call
-them (`run_timer_ada`, `inheritance_lifecycle_ada`, `run_activities_ada` in
+them (`run_timer_ada`, `lifecycle_heater_ada`, `run_activities_ada` in
 `crom_examples`).
 
 ## A cycle: `Crom.Run`
@@ -310,7 +310,7 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   that died are kept by `cromd`; without it a cycle goes on, and says it once, when the
   daemon has been gone for 3 s (after it was seen: a program without a daemon from the
   start, while developing, says nothing), and once more when it is back. `On_Daemon_Lost => Crom.Stop, Daemon_Lost_After => 2.0` reacts as the others, and
-  stops with `By_Daemon_Lost` (`watchdog_ada daemon` in the examples).
+  stops with `By_Daemon_Lost` (`lifecycle_watchdog_ada daemon` in the examples).
 - **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
   and a step that takes longer is counted (`Report.Budget_Overruns`) and said.
@@ -402,11 +402,13 @@ is raised by `Run` once everything stopped. `Reports` gets one report per activi
 order they were made, then for each chain its whole and one per step, as many as fit. A
 component with no activity lives until the run is stopped, answering its services. The
 handlers, the ports and the activities and chains must outlive the run.
-`activities.adb` in `crom_examples` is a complete program.
+`run_activities.adb` in `crom_examples` is a complete program.
 
-**A component that runs in one way** says so with `Set_Schedule` (D-174): exactly `Create`
-with the name of the component, an activity as `crom ps`, `crom check` and the trace see it,
-with every option of the schedule (rates, `On_New_Data`, `On_Request`, triggers, deadlines,
+**A component that runs in one way** says so with `Set_Schedule` (D-174): the component's one
+cycle, named as it (`/talker`), which drives its life cycle itself, between its steps (its
+`Set_On_Transition` code is called there); `crom ps`, `crom lifecycle list`, `crom check`, an
+order of the system file and the trace see one cycle, `/talker`. It takes every option of the
+schedule (rates, `On_New_Data`, `On_Request`, triggers, deadlines,
 real time). `Crom.Activities.Run (Node, Report)` runs it in this task; a run of several
 components runs each with its schedule in a task of its own:
 
@@ -421,8 +423,8 @@ A second `Set_Schedule` of a component raises `Crom.Argument_Error` at once; a r
 component with its schedule and activities too raises it, saying to make the step one more
 activity. (`Schedule` is the name of the type, hence `Set_Schedule`.)
 
-The task that calls `Run` drives the life cycle of the component, with no step of it in
-progress. Before the run, `Crom.Start_In (Base, Crom.Unconfigured)` says the state it starts
+The task that calls `Run` drives the life cycle of a component with activities, with no step
+of it in progress (a declared schedule drives its own, above). Before the run, `Crom.Start_In (Base, Crom.Unconfigured)` says the state it starts
 in (active by default) and `Crom.Set_On_Transition (Base, Handler'Access)` its code for the
 transitions (a `Crom.Transition_Handler`: `False` refuses, an exception fails: the error
 processing of ROS 2 follows, `On_Transition` gets `Error`, accepted unconfigured or else
@@ -487,7 +489,7 @@ Crom.Activities.Run (Base, (1 => Fast'Unchecked_Access), Reports);
 
 `Fast.Run (Whole, Stages)` runs one alone, in the calling task. The run drives the main
 cycles of the components it is given, so a step of one of them in a chain runs in cycles
-with a name (`Cycle_Name`; `two_rates_ada`).
+with a name (`Cycle_Name`; `run_reconfigure_ada`).
 
 **Without a component.** `Create (A, Name, S, Ports, Handler)` (no `Node`) makes an activity
 of the component of the process, `Run (Activity_List'(Control'Unchecked_Access, Ros'Unchecked_Access),
@@ -546,6 +548,9 @@ Crom.Watch (Inputs, Scan);  Crom.Watch (Inputs, Imu);
 Sensor_Data.Create (Fast, "sensor_data", Inputs);   --  on these inputs, not on names
 Sensor_Data.Watch (Others);                          --  other ones, from any task
 ```
+
+`chain_on_ports.adb` in `crom_examples` is a complete program: a step woken by inputs it does
+not own, which keeps waking for one the step moves to another topic.
 
 ### Configuring again without ending the run
 
@@ -628,7 +633,7 @@ other. Its lock inherits priority, and free it costs one atomic operation. `Set_
 before its users run, declares the most any `Use_State` holds it: the blocking `crom check`
 counts for the activities of more priority; a longer hold is counted
 (`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Statistics` gives
-what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
+what it measured. The package may be instantiated anywhere. `shared_costmap.adb` is a complete
 program. A name that ends with `*` is a family (D-150): it stands for itself and for every
 other guarded state of the process whose name starts the same (`nav_state*`:
 `nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it
@@ -672,7 +677,7 @@ and `Crom.Make_Transition (Robot, Crom.Configure)` with its own handler (`Set_On
 Made before a run, the run goes on from where they left it, never back down (design 9.11).
 `Crom.To_String (Crom.Inactive)` and `Crom.To_String (Crom.Configure)` give the words of the
 core. A `Crom.TF.Buffer` of the component read in an activity is taken in when its cycle
-begins. `group_ada` in `crom_examples` is a complete program.
+begins (`tf_activities_ada`). `lifecycle_group_ada` in `crom_examples` is a complete program.
 
 ## Services: `Crom.Services`
 
@@ -757,7 +762,7 @@ outside or from inside, saying `Reason` (parameters are still read, and new ones
 until `Unfreeze_Parameters (Component)`: what a system whose configuration was checked does
 before it moves. The cycles of a component answer what is asked about its parameters from
 outside between steps; a component that runs a loop of its own calls `Serve_Parameters
-(Component)` there. `cruise_ada` in `crom_examples` is a
+(Component)` there. `params_ada` in `crom_examples` is a
 complete program.
 
 ## Actions: `Crom.Actions`
@@ -858,7 +863,7 @@ Port, Topic, When_Ready, Timeout)` (or several rules: `(To_Rule (Port, Topic), .
 failure raises `Name_Error` or `Argument_Error` with the reason. `Crom.Remote.Check` takes
 the same arguments as `Remap` and says what it would do, without doing it: the same checks,
 where the component runs (`it would not be done: ...` if one fails); a `Remap` checks again.
-Example: `switchboard_ada`, which checks its whole plan before it changes anything.
+Example: `system_switchboard_ada`, which checks its whole plan before it changes anything.
 
 ## The clock of the domain from outside: `Crom.Clock`
 
@@ -869,7 +874,7 @@ Crom.Clock.Unpin;
 Crom.Clock.Restart (Before, After);        --  crom fault clock reset: the epochs
 ```
 
-A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Without a daemon, `Unanswered_Error`. Example: `clock_pin_ada`.
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Without a daemon, `Unanswered_Error`. Example: `system_clock_pin_ada`.
 
 ## Modes of the system: `Crom.Modes`
 
@@ -880,7 +885,7 @@ says why, for the log); `Request.Get_Outcome` says `Ended`, then `Reached`, or `
 and `How` (`Failed`, `Withdrawn` when a transition will never be made, `In_Progress` when it
 is still being made, or `Superseded`). A step asks `Crom.Mode_Changed (C)`, true in its first
 step after the system reached another mode; `Crom.Mode_Epoch (Component)` outside. Failures raise `Crom.Mode_Error`. Example:
-`mode_manager_ada`.
+`system_mode_manager_ada`.
 
 ## Topics by the name of their type: `Crom.Generic_Topics`
 
@@ -897,12 +902,12 @@ For a bridge or a recorder: any type installed, without a package generated for 
 messages are CDR bytes with their header. `Set` refuses bytes that do not start with a
 little-endian CDR header (`Argument_Error`, from the core), and `Readers` says how many read
 the output. `Wait` sleeps until something new is there,
-outside a step. `raw_relay_ada` in `crom_examples` is a complete program.
+outside a step. `ros2_raw_relay_ada` in `crom_examples` is a complete program.
 
 `Crom.Generic_Topics.Type_Definition ("sensor_msgs/msg/LaserScan")` is the text of an
 installed type with the types it contains, as ROS 2 bags keep it (`Type_Error` if it is not
 installed), and `Crom.Generic_Topics.Installed_Types` is what is installed, as JSON:
-`{"version":1,"interfaces":[...],"types":[...]}`. Example: `type_info_ada`.
+`{"version":1,"interfaces":[...],"types":[...]}`. Example: `system_type_info_ada`.
 
 ## The system as `crom` sees it: `Crom.Manage.System_View`
 
@@ -917,7 +922,7 @@ Crom.Manage.Create (Costs, Component);                                        --
 Used : constant String := Crom.Manage.Usage (Costs);                            --  `crom usage --json`
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `system_look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `system_usage_watch` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).
 
 A tool that looks without being a component calls `Crom.Manage.System_View (What)` and `Create (W)` without one: the domain of the environment; one that also changes things makes its `Crom.Manage.Manager` and its `Crom.Modes.Modes` with `Create` and no component, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)).
 

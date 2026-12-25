@@ -283,7 +283,7 @@ The reaction is said as an error on the console, and `crom ps` shows its cause n
 state, for instance `running (deactivated: deadline: 3 of the last 5 cycles over 10ms)`.
 A managed node of ROS 2 sees the fault as the transitions 60 or 61 of `lifecycle_msgs`.
 Deadlines only count on the clock of the system: a simulator or a recording that drives
-the time says nothing of how late a cycle is. The `watchdog` example shows it in every
+the time says nothing of how late a cycle is. The `lifecycle_watchdog` example shows it in every
 language.
 
 ### When the daemon is gone
@@ -296,7 +296,7 @@ and said again when it is back. `on_daemon_lost` takes the reactions above inste
 `DaemonLost`). A change of mode asked meanwhile fails at once, saying that there is no
 daemon to take it, instead of waiting for an answer that never comes. Deployed, systemd
 starts the daemon again when it dies, and when it stops answering
-([deploy](deploy.md#the-description-cromsystemyaml)). The `watchdog daemon` example stops
+([deploy](deploy.md#the-description-cromsystemyaml)). The `lifecycle_watchdog daemon` example stops
 when its daemon is killed.
 
 ## Events that are not lost
@@ -384,7 +384,7 @@ wrenches, poses with covariance), the velocity of a frame (`lookup_velocity`, as
 `lookupVelocity`), and transforms composed with `*` where the language has operators, as in
 `tf2` and PyKDL (`mul` in TypeScript). The results are checked against those of `tf2` itself.
 With several activities, each sees the frames as they were when its own cycle began, without
-copying the buffer. In Rust, C++, Python, Ada, TypeScript and C.
+copying the buffer (the example `tf_activities`). In Rust, C++, Python, Ada, TypeScript and C.
 
 A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber
@@ -720,7 +720,7 @@ publishing, block, or die: the message expires all the same, and a newer message
 be read does not bring it back. `crom check` says it is an
 error when a message expires before its writer writes the next one. Readers outside this
 machine, and ROS 2 nodes, do not apply it (ROS 2 sees it as the lifespan of the topic; a
-message already expired is not sent outside): a ROS 2 driver keeps its own timeout. The `deadman`
+message already expired is not sent outside): a ROS 2 driver keeps its own timeout. The `rt_deadman`
 example is a teleop whose operator lets go, and a driver that stops.
 
 ## More than one component in a process
@@ -760,7 +760,9 @@ cycle that is not, so a fast sensor never drags the whole chain to its rate. A c
 run for a trigger puts the next one by the clock a whole period away. What cannot work is
 said before anything runs (a stage that listens to what nobody before it raises, a trigger
 nobody raises), and `crom trace` marks each cycle run for a trigger (`triggered`) and each
-trigger that had to wait (`deferred`).
+trigger that had to wait (`deferred`). A trigger by data on the inputs themselves, rather than
+on their names, follows them when they move to another topic (`crom remap`, or the step), and
+does not own them (the example `chain_on_ports`).
 What a program declares about them is in its description (`--crom-describe`: `raises`, `on`
 and `at_most` of each cycle), and `crom check` needs nothing more for its timing: a chain is
 counted with every stage in every one of its cycles, which a stage run for a trigger never
@@ -785,7 +787,9 @@ program lowers its own load before the schedule has to stop it.
 
 A component can have a fast part and a slow one: several activities, or a step in a chain
 in cycles besides its main ones, each with a name, its rate, its thread and its line in
-`crom ps` (`/controller:fast`). They follow the one life cycle of the component.
+`crom ps` (`/controller:fast`). They follow the one life cycle of the component. A component
+that runs in one way declares it (`schedule`): that is its one cycle and its one line,
+`/controller`, which also takes it through its life cycle.
 
 Activities share what they decide without locks: `Shared` for the latest value of
 something, `Mailbox` for notices. In C++ and Python they hold values of any type, as they
@@ -836,7 +840,7 @@ component for a transition or parameters without waiting, following how it went
 (`component.observe`, `topic_watch`, `manager`): what a supervisor or an adaptation manager
 needs, without starting `crom` from code. The views of the system that `crom` prints (the
 graph, the topics, the nodes) can be asked in a step and read in a later one, since seeing
-other machines takes time (`manager.system_view`, the example `lookout`). The graph lists
+other machines takes time (`manager.system_view`, the example `system_lookout`). The graph lists
 every end it sees: its topic, node, type, and whether it writes.
 
 ## Knowing what is going on

@@ -404,7 +404,7 @@ memory; `cromd` only takes part when one of the two sides is outside.
 A component that says how fast it is going, twice per second. How fast is a parameter:
 
 ```bash
-ros2 run crom_examples cruise --ros-args -p max_speed:=0.5
+ros2 run crom_examples params --ros-args -p max_speed:=0.5
 ```
 ```
 [INFO] [1765112345.123456789] [cruise]: 4 wheels, at most 0.5 m/s
@@ -416,8 +416,8 @@ The values can also come from a parameter file, as ROS 2 programs take them (the
 this example is installed with it):
 
 ```bash
-ros2 run crom_examples cruise --ros-args --params-file \
-  $(ros2 pkg prefix crom_examples)/share/crom_examples/params/cruise.params.yaml
+ros2 run crom_examples params --ros-args --params-file \
+  $(ros2 pkg prefix crom_examples)/share/crom_examples/params/params.yaml
 ```
 
 From another terminal:
@@ -459,7 +459,7 @@ parameter is declared: the component does not start with it.
 
 With the router of section 2 running, they are the parameters of a ROS 2 node:
 `ros2 param list`, `get`, `set`, `describe` and `dump` work on them, and `rqt_reconfigure`
-shows them. `cruise_cpp` and `cruise_py` are the same program.
+shows them. `params_cpp` and `params_py` are the same program.
 
 ## 8. An action
 
@@ -475,7 +475,6 @@ crom action list -t
 ```
 ```
 Sending goal: order 6
-Goal accepted
 Feedback: 0 1 1
 Feedback: 0 1 1 2
 ...
@@ -500,9 +499,11 @@ if fibonacci.stop_requested()? {
 ```
 
 There is no callback, no thread, and nothing to keep track of: no goal handles, no
-identifiers. The client is one call, `fibonacci.ask(&goal, timeout, |news| ...)`, which
-waits for the server, sends the goal, hears the news and returns how it ended.
-`fibonacci_action_client 30 3` asks the server to stop after three pieces of news, and
+identifiers. The client is a step too, with its schedule (twenty times per second): once the
+server is there (`fibonacci.server_ready()`) it sends the goal (`send`), and in every step after
+that it takes the news, if any (`feedback`), and how the goal ended, once it did (`result`),
+which ends its run. Nothing in it waits.
+`fibonacci_action_client 30 3` asks the server to stop after three pieces of news (`stop`), and
 `fibonacci_action_client -1` asks for something the server does not take. (A server that
 pursues several goals at once has them by name: `serve_action_goals`.)
 `fibonacci_action_server_cpp`, `_py` and the clients with the same endings are the same
@@ -564,11 +565,11 @@ existed, with the ones the CROM broadcaster tells fifty times per second.
 ## 10. A life cycle, driven from outside
 
 Every component has the life cycle of a ROS 2 managed node: unconfigured, inactive, active,
-finalized. One that does not say otherwise is active from its first cycle. `heater` starts
-unconfigured and has code of its own for each change of state:
+finalized. One that does not say otherwise is active from its first cycle. `lifecycle_heater`
+starts unconfigured and has code of its own for each change of state:
 
 ```bash
-ros2 run crom_examples heater
+ros2 run crom_examples lifecycle_heater
 ```
 ```bash
 crom lifecycle list
@@ -615,7 +616,7 @@ of ROS 2, and to `/rosout`, where `ros2 topic echo /rosout` and `rqt_console` sh
 
 This works on any component that hands its loop to CROM, whether it has code for the
 transitions or not: try `crom lifecycle set /relay deactivate` on the relay of section 13.
-`heater_cpp` and `heater_py` are the same program.
+`lifecycle_heater_cpp` and `lifecycle_heater_py` are the same program.
 
 With the router of section 2 running, the heater is a managed node for ROS 2 too:
 
@@ -791,12 +792,12 @@ and `ros2 topic echo /relay` show what it writes.
 
 ## 14. Real time
 
-`metronome` runs a step that does nothing a thousand times per second, and then says how
+`rt_metronome` runs a step that does nothing a thousand times per second, and then says how
 late its cycles started. Run it as it is, and asking for real-time scheduling:
 
 ```bash
-ros2 run crom_examples metronome
-ros2 run crom_examples metronome rt
+ros2 run crom_examples rt_metronome
+ros2 run crom_examples rt_metronome rt
 ```
 ```
 1000 Hz for 5 s...
@@ -820,7 +821,7 @@ The system has to allow it. If the second run says `Real time is not allowed her
 they are set in `/etc/security/limits.conf`. The figures above are from a desktop kernel:
 a `PREEMPT_RT` kernel bounds them much more tightly.
 
-`metronome_cpp` and `metronome_ada` are the same. `metronome_py` shows what to expect of
+`rt_metronome_cpp` and `rt_metronome_ada` are the same. `rt_metronome_py` shows what to expect of
 Python, which is never real time. A number as argument is how many seconds it runs.
 
 ## 15. What ran, and when
@@ -831,7 +832,7 @@ anything for it. With the relay working 120 ms per step and a metronome running:
 ```bash
 ros2 run crom_examples talker
 ros2 run crom_examples relay 120
-ros2 run crom_examples metronome 60
+ros2 run crom_examples rt_metronome 60
 ```
 ```bash
 crom trace stats
@@ -878,7 +879,7 @@ trace.txt` reads it back, as it reads the traces YAETS writes. The second one op
 
 ## 16. Several components, in a fixed order
 
-`pipeline` has three components in one process: a sensor that publishes a reading, a
+`chain_pipeline` has three components in one process: a sensor that publishes a reading, a
 filter that passes it on and a controller that works on it, ten times per second. They run
 one after the other, in the order the program gives, as the steps of one **chain** (an
 activity with steps of several components, in one thread):
@@ -920,37 +921,39 @@ cycles it runs.
 
 ### Each one at its rate, and a component with two
 
-A component of a chain does not have to run in every cycle, and a component can have a
-fast part and a slow one. `two_rates` has a controller that plans five times per second and
-commands fifty times per second, on what a sensor reads a hundred times per second:
+Components that run each in its own way do not need a chain: each says how it runs
+(`schedule`), and one `crom::run` takes them all. `run_components` has a camera that grabs
+ten images per second and a detector that looks at each one as soon as it comes:
 
 ```bash
-ros2 run crom_examples two_rates
+ros2 run crom_examples run_components 20
 ```
 ```
-Plan 11: 100 commands on 200 readings so far
-Plan 12: 110 commands on 220 readings so far
-```
-
-Nobody writes a thread: the fast part is a **chain** (steps of several components, in
-order, in a thread CROM makes) with the sensor and, every other cycle, the cycles `fast` of
-the controller; the slow part is an **activity** of the controller, `plan`.
-`crom::run(controller, fast)` starts both, and when one ends the other ends with it. Each
-line of `crom ps` has its own rate, its own counters, and the chain it runs in (`[chain fast]`):
-
-```
-COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
-/controller       local  2203454  alive  0   1    5    0      0     running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 2 us) [drives the life cycle]
-/controller:fast  local  2203454  alive  0   0    0    0      0     running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [chain fast]
-/controller:plan  local  2203454  alive  0   0    0    0      0     running: 5.0 Hz, 10 steps, 0 held, 0 late, 0 skipped, step 19 us (max 55 us)
-/sensor           local  2203454  alive  0   0    0    0      0     running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [chain fast]
+Detector: looked at image 1
+Detector: looked at image 2
+...
+Stopped: 20 images, 20 looks
 ```
 
-A rate of its own is kept without drift whatever the two rates are: thirty times per
-second in a chain at fifty is thirty times per second. The controller is still one
-component, with one life cycle, driven by `crom::run`: deactivate it and both the chain and
-the activity stop, with no step in progress while it happens.
-`two_rates_cpp` and `two_rates_py` are the same program.
+Nobody writes a thread: each component runs in one CROM makes, drives its own life cycle
+(`crom lifecycle set /detector deactivate` stops only the detector), and when one ends the
+others end with it. `crom ps` shows one line per component, `/camera` and `/detector`, each
+with its own rate and counters.
+
+A component that does two things at two rates has **activities** instead, one per way of
+running. `run_activities` counts ten times per second and reports once per second:
+
+```bash
+ros2 run crom_examples run_activities 5
+```
+
+Each activity has its thread and its line in `crom ps` (`/my_crom_node:count`,
+`/my_crom_node:report`), next to the component, which is still one, with one life cycle,
+driven by `crom::run`: deactivate it and both activities stop, with no step in progress while
+it happens. A step of a chain may also have a rate of its own, kept without drift whatever
+the rate of its chain (`.hz()` on the step; `run_reconfigure` asks it of its configuration).
+`run_components_cpp`, `run_activities_py` and the others with the same endings are the same
+programs.
 
 ## 17. Inside a ROS 2 program
 

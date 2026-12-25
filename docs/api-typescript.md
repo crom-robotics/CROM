@@ -77,7 +77,7 @@ error saying what it was for.
 
 An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`,
 `capacity`: how large a message fits now (an elastic topic grows when one does not; a fixed
-one refuses it with `Status.TooLarge`, `memory_ts` in the examples), and `readers`: how many
+one refuses it with `Status.TooLarge`, `rt_memory_ts` in the examples), and `readers`: how many
 inputs read it right now, one for the gateway while somebody outside asks for it, for work
 only worth doing when somebody looks.
 
@@ -90,7 +90,7 @@ options?)` read and write a topic by the name of its type, its messages as CDR b
 their header (`Uint8Array`): what a bridge or a recorder needs, for any installed type,
 without its codec. The core checks the type against the topic, and refuses bytes that do
 not start with a little-endian CDR header with `Status.Argument`, as in every language
-(`raw_relay_ts` in the examples).
+(`ros2_raw_relay_ts` in the examples).
 
 A component says what it has to say as a node of ROS 2 does: `component.info(text)`, and
 `debug`, `warn`, `error`, `fatal`, or `log(level, text)`; on the standard error in the format
@@ -150,7 +150,7 @@ number that does not fit is a `CromError` with `Status.Message`. `describe('pack
 gives the description itself, as JSON: what a browser is sent to make the same codec with
 `codecs()` from `@crom/types`. `typeDefinition('package/msg/Name')` is its text with the types
 it contains, as ROS 2 bags keep it, and `installedTypes()` what is installed
-(`{version, interfaces, types}`). Example: `type_info_ts`.
+(`{version, interfaces, types}`). Example: `system_type_info_ts`.
 
 ### Static types
 
@@ -234,13 +234,13 @@ ROS 2 follows (`onTransition` gets `'error'`: `true`, unconfigured; otherwise fi
 good) and the run ends. Without it, transitions are
 simply made. `lifecycleServices: true` (or `false`) says whether it offers the services of a
 ROS 2 managed node; by default, when it has `onTransition` or does not start active. An option a run does not know (`realtime`: Node is never real time) is an error, as it is for an activity.
-A class that extends `Component` gives its methods to `run` (`inheritance_ts`,
-`inheritance_lifecycle_ts`, `inheritance_activities_ts` in `crom_examples`).
+A class that extends `Component` gives its methods to `run` (`run_timer_ts`,
+`lifecycle_heater_ts`, `run_activities_ts` in `crom_examples`).
 `component.state` says where it is. `component.transition(name, code)` makes
 one by hand while no run drives it, and `transition(name)` with its own code (`setOnTransition`,
 or the `onTransition` of its class): the code runs at once there, so it cannot be `async`.
 Made before a run, the run goes on from where they left it, never back down (design 9.11). A
-`Tf` read in an activity is taken in when its cycle begins.
+`Tf` read in an activity is taken in when its cycle begins (`tf_activities_ts`).
 
 ### Without a component
 
@@ -330,8 +330,9 @@ instant. What a step throws ends the run, and `run` rejects with it once everyth
 
 **A component that runs in one way** says so in its constructor, after its ports, with
 `schedule` (D-174): the options of an activity and `lifecycleServices`, and its step, by
-default its method `step(cycle)`. It is exactly `activity('<its name>', options, step)`;
-`await this.run()` runs it alone, and `run(a, b, c)` runs several, each with its schedule:
+default its method `step(cycle)`. It is the component's one cycle, named as it (`/listener`),
+which also makes its transitions (`onTransition`); `crom ps`, `crom lifecycle list`, `crom check`
+and an order of the system file see one cycle, `/listener`. `await this.run()` runs it alone, and `run(a, b, c)` runs several, each with its schedule:
 
 ```ts
 class Listener extends Component {
@@ -361,12 +362,13 @@ is cycles of the component besides its main ones, with their own rate and their 
 `crom ps` (`/base:plan`). They follow the life cycle the main run drives, so `start` and
 `onTransition` go to the main run. Their steps, like every step, run in the thread of Node,
 one after another: what one decides and another uses is a plain variable, with no lock and
-no mailbox. This is `activities_ts` in `crom_examples`.
+no mailbox. `run_process_ts` in `crom_examples` runs two on the component of the process; a
+component that executes in several ways says them with activities (`run_activities_ts`).
 
 `component.follow(leader)` makes the life cycle of `leader` its own too: components of one
 process configured, activated and shut down as one. The code of the members goes in the
 `onTransition` of the leader (no thread of CROM calls JavaScript, so there is no code of a
-follower to call from it); `group_ts` in `crom_examples` does it in order, and takes back
+follower to call from it); `lifecycle_group_ts` in `crom_examples` does it in order, and takes back
 the ones that went up when one refuses.
 
 SIGINT and SIGTERM end every run in order (`handleSignals: false` leaves them alone); a
@@ -502,7 +504,7 @@ one of those; `type` says it for a default that cannot (an empty array), and mak
 another handle or somebody from outside changed it since, and `set(value)` changes it from
 inside. A change from outside (`ros2 param set`, `crom param set`) is checked against what
 was declared and applied between cycles; one that breaks it is refused. This is
-`cruise_ts` in `crom_examples`.
+`params_ts` in `crom_examples`.
 
 `param.given` says whether its value was given from outside when the program started
 (`-p name:=value` or a parameter file), and `component.paramGiven(name)` the same for a name
@@ -595,7 +597,7 @@ A program that must not stop meanwhile (a server, a console) uses `remote.portsA
 `remote.checkAsync()`, `remote.remapAsync()` and `remote.resetAsync()`: the same calls, made
 in a worker thread of `@crom/node`, each a Promise with every reason whole. One worker is
 started when first needed; idle, it does not keep the program alive; `stopWorker()` ends it.
-`switchboard_ts` in `crom_examples` uses them, and checks its whole plan before it changes
+`system_switchboard_ts` in `crom_examples` uses them, and checks its whole plan before it changes
 anything.
 
 An input that a run takes pictures of is used in the steps of that run only: the thread of
@@ -612,7 +614,7 @@ clock.unpin();
 const { before, after } = clock.restart();   // crom fault clock reset
 ```
 
-A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_ts`.
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `system_clock_pin_ts`.
 
 ## Modes
 
@@ -630,7 +632,7 @@ why, and how: `'failed'`, `'withdrawn'`, `'in_progress'` or `'superseded'`), and
 waits for it away from the thread of Node. `status()` and `history(last)` ask the daemon:
 not for a step. `component.modeEpoch` counts the times the system reached another mode, to
 compare with an earlier look outside a cycle (a step reads `cycle.modeChanged`). This is
-`mode_manager_ts` in `crom_examples`.
+`system_mode_manager_ts` in `crom_examples`.
 
 ## The system as `crom` sees it
 
@@ -645,7 +647,7 @@ const costs = component.systemWatch();                       // a watch for usag
 const used = costs.usage();                                  // UsageAnswer, with rates
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program.
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `system_look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `system_usage_watch` in `crom_examples` is a complete program.
 
 A tool that looks without being a component uses `systemView('topic list')` and `systemWatch()` from `@crom/node`: the domain of the environment; one that also changes things, `systemManager()` (transitions, parameters, `systemView('param describe', node)`) and `systemModes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)). In a worker, so that the thread of Node goes on while other machines are asked: `await systemViewAsync('ps')`, and `await systemWatchAsync()`, whose `look()`, `graph(all)` and `usage()` are Promises. The calls that may wait long (a remap, its check or reset, traces followed for a while) go by a worker of their own, so that they never hold a look.
 
@@ -663,7 +665,7 @@ and lag. Both outside a step.
 (integers as `bigint`) give an `AskedRequest`, whose `outcome()` is undefined while it is
 made and then `{ done }` or `{ done: false, how, why }`; it never waits, also in a step.
 `wait(timeout)` waits away from the thread of Node, and ends with the text of the core if no
-answer came in time. This is `supervisor_ts` in `crom_examples`.
+answer came in time. This is `system_supervisor_ts` in `crom_examples`.
 
 `manager.systemView('graph')` asks what `component.systemView` says without waiting either
 (D-151): a step that watches the system asks in one cycle and looks in a later one, where
@@ -681,7 +683,7 @@ What needs either is not offered, by design:
   instant.
 - **Chains** (`crom::Activity` with steps in C++, `Chain` in Rust and Python): their steps are called one after another
   by a thread of CROM. In TypeScript each activity has its own step, and an order between
-  components is declared in the system file (`ordered_ts`). The `pipeline` example has no
+  components is declared in the system file (`system_ordered_ts`). The `chain_pipeline` example has no
   TypeScript version. So neither are the triggers of a chain (those of a component between
   its activities are: `component.trigger`), nor the rates given as a function (`hz`,
   `at_most`), nor `in_calling_thread`, which adds nothing when every step runs in the
@@ -702,14 +704,17 @@ ahead it extrapolates, how long it keeps: `Tf` has `at`, `latest`, `atThrough`, 
 from the program (`CROM_LOG_LEVEL` does it from outside), and the report of a run while it
 goes on (`crom_cycle_report`): a run gives its `RunReport` when it ends.
 
-The examples in TypeScript (`crom_examples/ts`) are the others: talker and listener, services
-and actions, cycles (`relay_ts`, `lockstep_ts`, `metronome_ts`, `camera_ts`), activities,
-groups and life cycle (`activities_ts`, `group_ts`, `heater_ts`, `two_rates_ts`), modes and
-their parts (`rover_ts`, `mode_manager_ts`, `switchboard_ts`), an order declared outside
-(`ordered_ts`), contracts (`deadman_ts`, `checked_talker_ts`, `guarded_listener_ts`,
-`watchdog_ts`, `local_talker_ts`, `memory_ts`), transforms, parameters, the clock, other
-components (`supervisor_ts`, `type_info_ts`) and bytes (`raw_relay_ts`). Each runs in the
-tests of every language.
+The examples in TypeScript (`crom_examples/ts`) are the others, as classes with their schedule
+(D-174) or their activities: talker and listener, services and actions, cycles (`relay_ts`,
+`run_timer_ts`, `system_lockstep_ts`, `rt_metronome_ts`, `ros2_camera_ts`), activities, groups
+and life cycle (`run_activities_ts`, `run_components_ts`, `lifecycle_group_ts`,
+`lifecycle_heater_ts`), modes and their parts (`system_rover_ts`, `system_mode_manager_ts`,
+`system_switchboard_ts`), an order declared outside (`system_ordered_ts`), contracts
+(`rt_deadman_ts`, `rt_safe_actuator_ts`, `data_checked_talker_ts`, `data_guarded_listener_ts`,
+`lifecycle_watchdog_ts`, `data_local_talker_ts`, `rt_memory_ts`), transforms (`tf_activities_ts`:
+two activities, each with a still view of TF), parameters, the clock, other components
+(`system_supervisor_ts`, `system_type_info_ts`) and bytes (`ros2_raw_relay_ts`). Each runs in
+the tests of every language.
 
 ## Programs in a package
 

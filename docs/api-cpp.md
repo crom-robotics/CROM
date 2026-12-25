@@ -198,7 +198,7 @@ auto cmd = component.connect_in<geometry_msgs::msg::TwistStamped>("/cmd_vel");
 auto limited = component.connect_out<geometry_msgs::msg::TwistStamped>("/cmd_vel_limited");
 ```
 
-`ros_types_cpp` in `crom_examples` is a complete program (a speed limiter, without `rclcpp`).
+`ros2_types_cpp` in `crom_examples` is a complete program (a speed limiter, without `rclcpp`).
 
 So an `rclcpp` node can keep its subscriptions, publishers and parameters, and hand to CROM
 what ROS 2 does not give: an activity in real time, with its deadline, its life cycle and
@@ -221,7 +221,7 @@ in.drain([](const std::uint8_t * data, std::size_t size, const crom::SampleInfo 
 the text of an installed type with the types it contains, as ROS 2 bags keep it, and
 `crom::installed_types()` what is installed, as JSON
 (`{"version":1,"interfaces":[...],"types":[...]}`): what a recorder needs. Example:
-`type_info_cpp`.
+`system_type_info_cpp`.
 
 For an interface package of your own, or one that has no companion yet, one call does it
 (`crom_idl`):
@@ -260,7 +260,7 @@ not fed from outside, even when a ROS 2 node publishes the topic. With `integrit
 match (damaged, of another topic, without a check) as if it had not come; every writer of the
 topic must add it ([features](features.md#checked-messages)). With `valid_for`
 (`.with_valid_for(std::chrono::milliseconds(300))`) each message of an output is good for
-that long after it is published: older, every reader of CROM takes it as none (`deadman` in
+that long after it is published: older, every reader of CROM takes it as none (`rt_deadman` in
 the examples) ([features](features.md#messages-that-expire)).
 
 ## Inputs: `crom::In<T>`
@@ -360,7 +360,7 @@ const auto report = component.run(
   that died are kept by `cromd`; without it a cycle goes on, and says it once, when the
   daemon has been gone for 3 s (after it was seen: a program without a daemon from the
   start, while developing, says nothing), and once more when it is back. `.on_daemon_lost(crom::Miss::Stop, 2s)` reacts as the others, and stops with
-  `Stop::DaemonLost` (`watchdog_cpp daemon` in the examples).
+  `Stop::DaemonLost` (`lifecycle_watchdog_cpp daemon` in the examples).
 - **A budget.** `.budget(5ms)` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove, before anything runs, that the real-time cycles of a
   machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes longer is
@@ -435,7 +435,7 @@ Returning `false` refuses the transition: the component stays in the state it wa
 whoever asked is told. An exception is not a refusal but a failure: the transition is not made and the component goes through the error processing of ROS 2 (`on_transition` gets `crom::Transition::Error`: accepted, unconfigured; refused or thrown, finalized, and made anew to be used again), and then
 the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
 waiting for ever). The run ends with `crom::Stop::Finalized` when the component is shut
-down. `heater.cpp` in `crom_examples` is a complete program.
+down. `lifecycle_heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
@@ -470,9 +470,11 @@ crom::run(talker, listener, server);           // several, each with its schedul
 motor.run(crom::hz(10.0));                     // short form: schedule(crom::hz(10.0)) + run()
 ```
 
-`schedule(s)` is exactly `activity("<its name>", s, &C::step)`: one activity, made by the core,
-with the component's name, which `crom ps`, `crom check`, the reports and the trace see as any
-activity; every option of a `Schedule` holds (rates, `on_new_data`, `on_request`, `on`,
+`schedule(s)` is the component's one way of executing: its one cycle, named as the component
+(`/motor`), which runs `step()` and drives the component's life cycle itself, between its steps
+(`on_transition()` is called there); `crom ps` and `crom lifecycle list` show one line, its
+messages are signed `/motor`, and `crom check`, an order of the system file and the trace name it
+`/motor`. Every option of a `Schedule` holds (rates, `on_new_data`, `on_request`, `on`,
 `raises`, `inputs`, `outputs`, deadlines, real time). Declared twice is refused at once, and a
 component with its schedule and activities is refused by the run, saying to make the step one
 more activity: one way of executing is `step()` + `schedule`, several are activities. `run()`
@@ -482,7 +484,7 @@ A class without `step()` throws `component 'x' has no step` when it runs, and `a
 does not compile. A class always takes part in its transitions, and offers the services of a
 ROS 2 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not
 start active (the core decides by its start, D-163); in a chain, when it overrides `on_transition()`. `std::cout << report` prints a
-report in one line. `run_timer_cpp`, `inheritance_lifecycle_cpp` and
+report in one line. `run_timer_cpp`, `lifecycle_heater_cpp` and
 `run_activities_cpp` in `crom_examples` are complete programs.
 
 **Ports declared empty** (D-160). An input, an output and the other handles of a component
@@ -534,7 +536,7 @@ component's own code (what `set_on_transition` gave, or the `on_transition()` of
 Made before `run()`, the run goes on from where they left it, up to its `start_in` and never
 back down (design 9.11): a program configures and activates itself, runs, and deactivates and
 shuts itself down after. `crom::to_string(state)` and `crom::to_string(transition)` (and
-`<<`) give the words of the core: `"inactive"`, `"configure"`. `group_cpp` in `crom_examples` is a
+`<<`) give the words of the core: `"inactive"`, `"configure"`. `lifecycle_group_cpp` in `crom_examples` is a
 complete program.
 
 ### Activities and `crom::run`
@@ -592,7 +594,7 @@ end with it (`crom::Stop::Together`), and what a step throws leaves `run` once e
 stopped. A component with no activity stays alive until the run is ended: in the graph,
 answering its services. `RunReports` has one report per activity (`reports.activities`, those
 the components kept first, in the order they were made) and, per chain, its whole and its
-steps (`reports.chains`); `std::cout << reports` prints them. `activities.cpp` in
+steps (`reports.chains`); `std::cout << reports` prints them. `run_activities.cpp` in
 `crom_examples` is a complete program.
 
 The thread that calls `crom::run` drives the life cycle of each component and applies its
@@ -734,7 +736,7 @@ the life cycles of their components. `crom::run(rt).chains.at(0)` runs it alone 
 its report (`rt.run_alone()` too, in the calling thread); next to activities in `crom::run` it runs in a thread of its own, or in
 the calling thread with `in_calling_thread()`. `crom trace` shows a chain as a whole too, as
 `/component:chain.name`, next to its steps. The components and their inputs must outlive the
-run. `pipeline.cpp` (a chain run alone), `two_rates.cpp` and `reconfigure.cpp` in
+run. `chain_pipeline.cpp` (a chain run alone), `chain_on_ports.cpp` (a chain and a component that declares its schedule, in one run) and `run_reconfigure.cpp` in
 `crom_examples` are complete programs.
 
 What `add` returns says more about a step:
@@ -809,6 +811,9 @@ sensor_data_.watch(crom::Inputs(scan, imu));   // when the inputs are made (conf
 sensor_data_.watch(crom::Inputs());            // before they go (cleanup)
 ```
 
+`chain_on_ports.cpp` in `crom_examples` is a complete program: a step woken by inputs it does
+not own, which keeps waking for one the step moves to another topic.
+
 A list made piece by piece takes `inputs.add(scan)`.
 
 ### Configuring again without ending the run
@@ -833,7 +838,7 @@ robot.when_quiet([&] {
 });
 ```
 
-`reconfigure.cpp` in `crom_examples` is a complete program.
+`run_reconfigure.cpp` in `crom_examples` is a complete program.
 
 ### Between activities, without locks
 
@@ -887,7 +892,7 @@ and free it costs one atomic operation. `max_hold(d)`, before its users run, dec
 most any `with` holds it: the blocking `crom check` counts for the activities of more
 priority; a longer hold is counted (`hold_overruns` in `stats()`) and said by the
 cycle of the step. `stats()` gives what it measured; `crom ps` shows the same for each
-activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
+activity. Copies are the same state. `shared_costmap.cpp` is a complete program.
 A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
@@ -1020,8 +1025,8 @@ it gives what `tf2` documents, which `tf2`'s own formula does not for a frame th
 A lookup never waits. `run()` takes in what arrived when each cycle begins, and the
 picture holds still during the step; so does an activity, for the component's buffer
 (`tf()`) and its own (`tf("name")`): with two activities, each sees what its cycle took when it
-began, whatever the other takes in meanwhile. A program with a loop of its own calls
-`tf.update()`.
+began, whatever the other takes in meanwhile (`tf_activities_cpp` in `crom_examples`). A
+program with a loop of its own calls `tf.update()`.
 A little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found->extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a
@@ -1068,7 +1073,7 @@ from inside, saying `reason` (parameters are still read, and new ones declared),
 `component.unfreeze_parameters()`: what a system whose configuration was checked does
 before it moves. And
 `crom::Component(name, ns, {"prog", "--ros-args", "-p", "max_speed:=0.5"})` makes a
-component with a command line of its own. `cruise.cpp` in `crom_examples` is a complete
+component with a command line of its own. `params.cpp` in `crom_examples` is a complete
 program.
 
 ## Messages for people
@@ -1171,7 +1176,7 @@ or an action moves as one),
 `crom::remote::reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom::Error` that says why.
 `crom::remote::check(node, {{port, topic}})` says what a remap would do, without doing it:
 the same checks, where the component runs (`it would not be done: ...` if one fails); a
-remap checks again. Example: `switchboard_cpp`, which checks its whole plan before it
+remap checks again. Example: `system_switchboard_cpp`, which checks its whole plan before it
 changes anything.
 
 ## The clock of the domain from outside: `crom::clock`
@@ -1183,7 +1188,7 @@ crom::clock::unpin();
 crom::clock::Restarted done = crom::clock::restart();  // crom fault clock reset
 ```
 
-A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_cpp`.
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `system_clock_pin_cpp`.
 
 ## Modes of the system: `component.modes()`
 
@@ -1195,7 +1200,7 @@ and then a `crom::ModeOutcome` (`reached`, or `now`, `why` and `how`: `crom::Mod
 `Withdrawn` when a transition will never be made, `InProgress` when it is still being made,
 or `Superseded`); `wait(timeout)` outside a step. A step asks `cycle.mode_changed()`, true in
 its first step after the system reached another mode; `component.mode_epoch()` outside. Failures are `crom::Status::Mode`. Example:
-`mode_manager_cpp`.
+`system_mode_manager_cpp`.
 
 ## The system as `crom` sees it
 
@@ -1210,7 +1215,7 @@ auto costs = component.system_watch();                           // a watch for 
 std::string used = costs.usage();                                // `crom usage --json`, rates
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `system_look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `system_usage_watch` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.
 
 A tool that looks without being a component uses the free functions: `crom::system_view("topic list")` and `crom::system_watch()`, of the domain of the environment; one that also changes things, `crom::system_manager()` (transitions, parameters, `system_view("param describe", node)`) and `crom::system_modes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)).
 
