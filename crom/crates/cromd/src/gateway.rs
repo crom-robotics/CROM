@@ -266,6 +266,13 @@ fn file_time_now(dir: &std::path::Path) -> std::time::SystemTime {
 // The pin a daemon before this one left. Only one written before this daemon started:
 // a pin is only taken while a daemon holds the lock, so a newer one is for this daemon
 // (`crom clock pin` asked while it was still opening its session), and stays.
+// Whether the process of a record that is no longer alive died without closing: whoever
+// removes the file decides it. A process that closed removed its records itself (perhaps
+// between the scan and this), and then there is nothing to free nor to say.
+fn died_without_closing(record: &std::path::Path) -> bool {
+    std::fs::remove_file(record).is_ok()
+}
+
 fn remove_stale_pin(pin: &std::path::Path, started: std::time::SystemTime) {
     let written = std::fs::metadata(pin).and_then(|m| m.modified());
     // Stamped by the same clock as `started`: one written after it is not older.
@@ -1024,9 +1031,10 @@ impl State {
                     out.insert(path.into_os_string(), r);
                 }
                 Ok(r) => {
-                    self.log(&format!("removing the record of dead process {}: {}", r.pid, path.display()));
-                    let _ = std::fs::remove_file(&path);
-                    dead.push(r);
+                    if died_without_closing(&path) {
+                        self.log(&format!("removed the record of dead process {}: {}", r.pid, path.display()));
+                        dead.push(r);
+                    }
                 }
                 Err(e) => {
                     if self.reported.insert(path.to_string_lossy().into_owned()) {
@@ -2393,6 +2401,19 @@ impl InboundSink {
 
 #[cfg(test)]
 mod tests {
+    // A process that closed its endpoints while the daemon looked was not dead: found writing
+    // the dynamics of the stress bench (D-164, churn).
+    #[test]
+    fn a_record_removed_by_its_process_is_not_a_death() {
+        let dir = std::env::temp_dir().join(format!("cromd-died-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("x.ep");
+        std::fs::write(&record, b"r").unwrap();
+        assert!(died_without_closing(&record), "left behind: it died without closing");
+        assert!(!record.exists());
+        assert!(!died_without_closing(&record), "already removed by its process: it closed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_pin_of_a_daemon_before_goes_and_one_for_this_daemon_stays() {

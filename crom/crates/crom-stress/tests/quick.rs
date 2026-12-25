@@ -139,7 +139,6 @@ fn mode_storm() {
 // Fails now and then until a writer killed but not yet collected is gone, not corrupt memory
 // (crom-shm sealed.rs, a_writer_that_ended_but_is_not_collected_yet_is_gone_not_corrupt).
 #[test]
-#[ignore = "pending: a reader may take the memory of a writer just killed for corrupt"]
 fn soak() {
     run("soak");
 }

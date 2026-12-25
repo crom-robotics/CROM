@@ -707,6 +707,13 @@ struct Shared {
     woken: std::sync::Condvar,
 }
 
+impl Work {
+    // Whether a held request was sent and has not ended.
+    fn following(&self) -> bool {
+        self.sent.values().any(|s| s.followed && s.at.is_some() && s.outcome.is_none() && s.failed.is_none())
+    }
+}
+
 #[derive(Default)]
 struct Work {
     // Requests to send: their key, machine, mode and who asks (with the reason, if given).
@@ -719,6 +726,8 @@ struct Work {
 
 #[derive(Clone, Default)]
 struct Sent {
+    // Its request is still held: someone may ask how it ended.
+    followed: bool,
     at: Option<(String, u64)>,
     mode: String,
     outcome: Option<ModeOutcome>,
@@ -789,7 +798,7 @@ impl Modes {
         let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
         work.next += 1;
         let key = work.next;
-        let mut sent = Sent { mode: mode.to_string(), ..Sent::default() };
+        let mut sent = Sent { followed: true, mode: mode.to_string(), ..Sent::default() };
         if reason.len() > MAX_REASON {
             sent.failed = Some(format!("the reason is {} bytes, longer than {MAX_REASON}", reason.len()));
         } else {
@@ -835,8 +844,7 @@ impl Shared {
             if work.stop {
                 return;
             }
-            let following = work.sent.values().any(|s| s.at.is_some() && s.outcome.is_none() && s.failed.is_none());
-            if work.to_send.is_empty() && !following {
+            if work.to_send.is_empty() && !work.following() {
                 work = self.woken.wait(work).unwrap_or_else(|e| e.into_inner());
                 continue;
             }
@@ -844,7 +852,7 @@ impl Shared {
             let pending: Vec<(u64, String, u64, String)> = work
                 .sent
                 .iter()
-                .filter(|(_, s)| s.outcome.is_none() && s.failed.is_none())
+                .filter(|(_, s)| s.followed && s.outcome.is_none() && s.failed.is_none())
                 .filter_map(|(k, s)| s.at.clone().map(|(h, n)| (*k, h, n, s.mode.clone())))
                 .collect();
             drop(work);
@@ -883,9 +891,11 @@ impl Shared {
                     s.failed = Some(NO_DAEMON.to_string());
                 }
             }
+            // Requests let go of are kept only until they are sent.
+            let sending: std::collections::BTreeSet<u64> = work.to_send.iter().map(|(k, ..)| *k).collect();
+            work.sent.retain(|k, s| s.followed || sending.contains(k));
             // Followed every 50 ms until it ends: a change takes what its mode says.
-            let following = work.sent.values().any(|s| s.at.is_some() && s.outcome.is_none() && s.failed.is_none());
-            if following && work.to_send.is_empty() {
+            if work.following() && work.to_send.is_empty() {
                 work = self.woken.wait_timeout(work, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
             }
         }
@@ -991,10 +1001,25 @@ impl ModeOutcome {
     }
 }
 
-/// A change of mode asked by a program, to follow.
+/// A change of mode asked by a program, to follow. Letting it go does not withdraw it: it is
+/// still sent, and nobody follows how it ends.
 pub struct ModeRequest {
     shared: Holder,
     key: u64,
+}
+
+impl Drop for ModeRequest {
+    fn drop(&mut self) {
+        let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
+        let sending = work.to_send.iter().any(|(k, ..)| *k == self.key);
+        if sending {
+            if let Some(s) = work.sent.get_mut(&self.key) {
+                s.followed = false;
+            }
+        } else {
+            work.sent.remove(&self.key);
+        }
+    }
 }
 
 impl ModeRequest {
@@ -1360,7 +1385,6 @@ mod tests {
     // A program that asks for modes all its life keeps nothing of the requests it no longer
     // follows. Found writing the dynamics of the stress bench (D-164): `Work::sent` only grows.
     #[test]
-    #[ignore = "D-xxx pending: Modes keeps every request it ever sent"]
     #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn the_requests_nobody_follows_are_not_kept() {
         let t = crate::testing::TestDomain::new();
@@ -1371,11 +1395,22 @@ mod tests {
         for _ in 0..1000 {
             drop(modes.set("degraded"));
         }
+        // All are sent (and fail), and nothing of them stays.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !modes.shared.work.lock().unwrap().to_send.is_empty() && std::time::Instant::now() < deadline {
+        let kept = || modes.shared.work.lock().unwrap().sent.len();
+        while kept() > 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let kept = modes.shared.work.lock().unwrap().sent.len();
-        assert!(kept <= 1, "{kept} requests kept after they were all dropped");
+        assert_eq!(kept(), 0, "requests kept after they were all dropped");
+        // One still held is kept, and says how it ended.
+        let held = modes.set("degraded");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while held.outcome().is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(held.outcome().is_err(), "it failed: no daemon");
+        assert_eq!(kept(), 1);
+        drop(held);
+        assert_eq!(kept(), 0);
     }
 }

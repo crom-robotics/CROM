@@ -1394,7 +1394,7 @@ wake-up of the forwarder, is addressed by D-134 (19.16).
 
 ### 5.19 Who joins is prepared off the real-time thread (D-170)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench (D-164,
+**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench (D-164,
 `rt_churn`, test `crom-stress/tests/rt_discovery.rs`); the same root as audit findings N07,
 MEM-01, MEM-02 and I17.
 
@@ -1762,7 +1762,7 @@ outputs (Aud-8) also changes what `get()` returns for readers without a contract
 
 ### 6.12 A value is accepted whole, or not at all (D-166)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
 2026-12-24 (I01, MEM-07, I18, I19, I06, I07, TIME-01, I20) and its verification on `e15cd32`.
 
 **The problem.** What an input holds is four things that must belong to the same sample: the
@@ -3635,7 +3635,7 @@ failed before).
 
 ### 8.30 What watches never fails in silence (D-168)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
 2026-12-24 (I03, RT-06 in its code part, SAFE-03 in its documented part, N08, I04, I05, I39,
 I16, TIME-03, I08, I10 = SAFE-06) and its verification on `e15cd32`.
 
@@ -5053,7 +5053,7 @@ machines against the measured clock uncertainty (D-27).
 
 ### 11.11 One execution contract, from the code to the verdict (D-167)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
 2026-12-24 (N01, N02, N03, I02, I11 = RT-01, RT-02, I12, I13, I14, I15, I40, RT-03, RT-04,
 RT-05, RT-08 in part, SAFE-01 in part) and its verification on `e15cd32`.
 
@@ -11605,7 +11605,7 @@ the real `pixi`. Pending: the measurement on a Pi.
 
 ### 20.13 A deploy is a transaction, and the operator is told the truth (D-169)
 
-**Status.** Proposed (2026-12-25), for fmrico to review. From the independent audit of
+**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
 2026-12-24 (DEP-01, DEP-02, DEP-03, I21, I22, I23, I24, I25, I26, I29, N06, I30) and its
 verification on `e15cd32`.
 
@@ -13887,8 +13887,8 @@ When you add a decision, add its row.
 | D-163 | 8.27 What the bindings did by themselves, in the core | 8.25, 15.5 |
 | D-164 | 8.28 A bench that takes CROM to its limits | 8.27, 16 |
 | D-165 | 8.29 A writer that moves keeps what it kept | 8.28 |
-| D-166 | 6.12 A value is accepted whole, or not at all (proposed) | 5.16, 6.6, 6.9, 10.4 |
-| D-167 | 11.11 One execution contract, from the code to the verdict (proposed) | 8.25, 11.3, 11.4, 11.6, 11.9 |
-| D-168 | 8.30 What watches never fails in silence (proposed) | 8.9, 10.2, 22.3 |
-| D-169 | 20.13 A deploy is a transaction, and the operator is told the truth (proposed) | 17.11, 20.3, 20.4 |
-| D-170 | 5.19 Who joins is prepared off the real-time thread (proposed) | 5.4, 5.10, 8.26, D-47 |
+| D-166 | 6.12 A value is accepted whole, or not at all | 5.16, 6.6, 6.9, 10.4 |
+| D-167 | 11.11 One execution contract, from the code to the verdict | 8.25, 11.3, 11.4, 11.6, 11.9 |
+| D-168 | 8.30 What watches never fails in silence | 8.9, 10.2, 22.3 |
+| D-169 | 20.13 A deploy is a transaction, and the operator is told the truth | 17.11, 20.3, 20.4 |
+| D-170 | 5.19 Who joins is prepared off the real-time thread | 5.4, 5.10, 8.26, D-47 |

@@ -513,7 +513,7 @@ CE-80:
   shown_by: ["crom/crates/crom/tests/observe.rs::a_change_whose_daemon_does_not_answer_or_goes_is_told_so"]
 CE-81:
   file: "crom/crates/crom/src/modes.rs"
-  condition: "if following && work.to_send.is_empty() {"
+  condition: "if work.following() && work.to_send.is_empty() {"
   never: "false"
   kind: interleaving
   reason: "A new request that arrives while another is followed."

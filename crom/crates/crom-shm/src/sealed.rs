@@ -116,7 +116,14 @@ pub(crate) fn publish(file: &File, path: &Path) -> Result<()> {
 /// is gone may lead to the memory of another one that took its number): which process is
 /// returned, for the caller to check against what the memory says.
 pub(crate) fn open(path: &Path, name: &str) -> Result<(File, Option<u32>)> {
-    let file = File::open(path)?;
+    // A writer being torn down says "permission denied": gone, as for a cleaner (D-113).
+    let file = File::open(path).map_err(|err| {
+        if crate::writer::writer_gone(err.kind(), linked_pid(path), crate::proc::pid_runs) {
+            Error::NotFound
+        } else {
+            Error::from(err)
+        }
+    })?;
     if !on() {
         return Ok((file, None));
     }
@@ -145,7 +152,8 @@ fn identify(path: &Path) -> Result<(u32, PathBuf)> {
     let pid = writer_of(&target).ok_or(NOT_SEALED)?;
     match std::fs::read_link(&target) {
         Ok(made_for) => Ok((pid, made_for)),
-        Err(_) if !Path::new(&format!("/proc/{pid}")).exists() => Err(Error::NotFound),
+        // Ended, even if not collected yet (a zombie has no descriptors).
+        Err(_) if !crate::proc::pid_runs(pid) => Err(Error::NotFound),
         Err(_) => Err(NOT_SEALED),
     }
 }
@@ -222,7 +230,6 @@ mod tests {
     // Found by the stress bench (D-164, soak): a writer killed after the opening has closed
     // its descriptors but is still in /proc until it is collected (a zombie): ended, so gone.
     #[test]
-    #[ignore = "pending: a writer killed but not yet collected is taken for corrupt memory"]
     #[cfg_attr(miri, ignore = "reads links under /proc, which Miri does not emulate")]
     fn a_writer_that_ended_but_is_not_collected_yet_is_gone_not_corrupt() {
         let d = dir("zombie");
