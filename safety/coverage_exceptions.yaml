@@ -758,10 +758,10 @@ CE-127:
   shown_by: ["crom/crates/crom/src/watch.rs::a_step_that_ends_while_it_is_said_stuck_leaves_the_page_clean"]
 CE-128:
   file: "crom/crates/crom/src/io.rs"
-  condition: "if let Some(source) = self.list.iter_mut().find(|s| s.key == key) {"
+  condition: "if let Some(index) = self.holding(key, seq) {"
   never: "false"
   kind: defensive
-  reason: "A sample refused names a writer the input reads: it was just taken from it."
+  reason: "A sample refused is the one the input holds pinned: it was just taken from it."
 CE-129:
   file: "crom/crates/crom/src/io.rs"
   condition: "self.expired || self.refused"

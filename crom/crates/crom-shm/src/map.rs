@@ -175,16 +175,17 @@ impl Drop for Map {
     }
 }
 
-/// Gives a new segment file its size and the memory behind it at once. A file system that
-/// is full (a `/dev/shm` too small for the system) says so here, with what was needed and
-/// what is left, instead of killing the process with SIGBUS the first time a page of the
-/// mapping is written.
+/// Gives a new segment file its size and the memory behind it at once, all or nothing. A file
+/// system that is full (a `/dev/shm` too small for the system) says so here, with what was
+/// needed and what is left, instead of killing the process with SIGBUS the first time a page
+/// of the mapping is touched; the file keeps the length it had.
 pub(crate) fn reserve(file: &File, len: u64) -> io::Result<()> {
-    file.set_len(len)?;
     let Ok(size) = libc::off_t::try_from(len) else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "segment too large"));
     };
-    match crate::sys::fallocate(file, size) {
+    let before = file.metadata()?.len();
+    // The memory first, then the length: whoever sees the length finds the memory behind it.
+    let reserved = match crate::sys::fallocate(file, size) {
         0 => Ok(()),
         libc::ENOSPC => {
             let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
@@ -198,5 +199,11 @@ pub(crate) fn reserve(file: &File, len: u64) -> io::Result<()> {
         // A file system that cannot reserve: the pages come when they are written.
         libc::EOPNOTSUPP | libc::EINVAL => Ok(()),
         e => Err(io::Error::from_raw_os_error(e)),
+    };
+    let done = reserved.and_then(|()| file.set_len(len));
+    if done.is_err() && file.metadata().is_ok_and(|m| m.len() != before) {
+        // A length without memory behind it is a SIGBUS for whoever maps it: undone.
+        let _ = file.set_len(before);
     }
+    done
 }

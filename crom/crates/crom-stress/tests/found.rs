@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! What the network and `/dev/shm` full scenarios of the stress bench found (D-164), each
-//! made a deterministic test. Ignored while the cause, named in each, is not fixed.
+//! made a deterministic test, with the cause it had.
 
 use crom::testing::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
 use crom::testing::TestDomain;
@@ -23,12 +23,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 // Found by `two_machines` (results of actions that end in another order than they were
-// asked for never arrive), on one machine. A client keeps only the highest request number
-// answered (`crom/src/service.rs`, `BytesClient::take`: `seq <= self.answered` is dropped as
-// answered already), so a server that answers its tickets in another order than they came
-// loses the older ones in silence. An action server does it by design: each `get_result` is
-// answered when its goal ends.
-#[ignore = "pending: crom/src/service.rs BytesClient::take drops an answer older than the last one taken"]
+// asked for never arrived), on one machine. A client kept only the highest request number
+// answered (`crom/src/service.rs`, `BytesClient::take`), so a server that answered its tickets
+// in another order than they came lost the older ones in silence; now the client knows which
+// requests still wait. An action server does it by design: each `get_result` is answered when
+// its goal ends.
 #[test]
 fn answers_given_in_another_order_than_asked_all_reach_the_client() {
     let t = TestDomain::new();
@@ -99,12 +98,11 @@ fn hog(domain: &str) -> String {
     format!("echo exit | CROM_SHM_DIR=\"$M/{domain}\" \"$EXE\" worker hog '{args}' >/dev/null 2>&1; echo \"status $?\"")
 }
 
-// Found by `shm_full`: a component of a domain first used while shared memory is full dies
-// of SIGBUS. `crom_shm::map::reserve` (crom-shm/src/map.rs) gives the file its length before
-// reserving its memory and keeps it when the reservation fails; the clock page made so by
-// `release_abandoned_clock` (whose error `ComponentBuilder::build` ignores) is then taken as
-// made by `clock::open` (its length is right) and read by `ClockReader::open`: SIGBUS.
-#[ignore = "pending: crom-shm/src/map.rs reserve leaves a file with its length and no memory when shared memory is full"]
+// Found by `shm_full`: a component of a domain first used while shared memory is full died
+// of SIGBUS. `crom_shm::map::reserve` (crom-shm/src/map.rs) gave the file its length before
+// reserving its memory and kept it when the reservation failed; the clock page made so by
+// `release_abandoned_clock` (whose error `ComponentBuilder::build` ignored) was then taken as
+// made by `clock::open` (its length was right) and read by `ClockReader::open`: SIGBUS.
 #[test]
 fn a_component_made_while_shared_memory_is_full_is_refused_not_killed() {
     let script = format!("cat /dev/zero > \"$M/rest\" 2>/dev/null; {}", hog("new"));
@@ -113,12 +111,11 @@ fn a_component_made_while_shared_memory_is_full_is_refused_not_killed() {
     assert!(out.contains("status 0"), "the component must be refused with an error, not killed: {out}");
 }
 
-// Found by `shm_full`: each output refused for want of shared memory leaves its registry file
-// behind. `Registry::create` (crom-shm/src/registry.rs) makes the file and returns at once
-// when reserving its memory fails, and `Writer::create` (crom-shm/src/writer.rs) removes it
-// only when what comes after fails; an elastic output that keeps trying to grow on a full
-// `/dev/shm` leaves one file per try, until the file system runs out of entries.
-#[ignore = "pending: crom-shm/src/registry.rs Registry::create leaves its file when shared memory is full"]
+// Found by `shm_full`: each output refused for want of shared memory left its registry file
+// behind. `Registry::create` (crom-shm/src/registry.rs) made the file and returned at once
+// when reserving its memory failed, and `Writer::create` (crom-shm/src/writer.rs) removed it
+// only when what came after failed; an elastic output that kept trying to grow on a full
+// `/dev/shm` left one file per try, until the file system ran out of entries.
 #[test]
 fn an_output_refused_for_want_of_shared_memory_leaves_no_file() {
     // The domain made while there is room; then full; then an output refused.
@@ -147,14 +144,12 @@ while time.time() < end:
 print('got', ' '.join(map(str, got)), flush=True)
 "#;
 
-// Found by `two_machines` (a topic with history loses a message over a clean link): the
-// gateway's forwarder starts from what its writer's slot holds when it connects
-// (`cromd/src/gateway.rs`, `Forwarder::run` connects with `SlotReader::connect(..., false)`,
-// whose `taken` is the slot's last number, `cromd/src/services.rs`), and, as seen here, it
-// connects only once the slot holds its first message: the first message of a writer that
-// comes while a subscriber outside listens (even seconds later), and the first one after an
-// elastic output grows (a new slot), are never sent. In a network namespace of its own: its router, its cromd, a ROS 2 subscriber.
-#[ignore = "pending: cromd/src/gateway.rs Forwarder::run skips what the slot holds when it connects"]
+// Found by `two_machines` (a topic with history lost a message over a clean link): the
+// gateway's forwarder started after what its writer's slot held when it connected
+// (`cromd/src/gateway.rs`, `Forwarder::run`), and it connects once the slot holds its first
+// message: the first message of a writer that came while a subscriber outside listened, and
+// the first one after an elastic output grew (a new slot), were never sent. In a network
+// namespace of its own: its router, its cromd, a ROS 2 subscriber.
 #[test]
 fn the_gateway_sends_the_first_message_of_a_writer_and_the_first_after_it_grows() {
     let zenohd = std::env::var_os("AMENT_PREFIX_PATH")
