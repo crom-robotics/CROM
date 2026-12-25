@@ -170,6 +170,11 @@ typedef struct crom_options_t
    * nanoseconds. Older, the readers of CROM take it as none: get gives nothing, and a
    * cycle that reads it is held, as with a stale input. 0 (the default): for ever. */
   uint64_t valid_for_ns;
+  /* For an input of a real-time cycle: it reads only writers that help it, every read in a
+   * counted number of steps (ABI 1.14, D-177). A writer that gives no help (an elastic one) is
+   * then refused when the cycle starts. False (the default): such a writer is read in a bounded
+   * number of tries, and a read overtaken at every try is busy (crom_in_busy). */
+  bool wait_free;
 } crom_options_t;
 
 /* Where a sample comes from. */
@@ -641,6 +646,10 @@ uint64_t crom_in_invalid_times(const crom_in_t * input);
  * a drain read them (ABI 1.14, D-171). A drain also says them in the info of the next message
  * of the same writer (`lost`). 0 for NULL. */
 uint64_t crom_in_lost(const crom_in_t * input);
+/* How many of its reads in a real-time cycle found nothing because a writer that gives it no
+ * help (an elastic one) overtook every try (ABI 1.14, D-177): the input kept what it held, and
+ * the cycle judged freshness as for a sample that did not come. 0 for NULL. */
+uint64_t crom_in_busy(const crom_in_t * input);
 /* The freshness contract set with crom_in_set_max_age(), in nanoseconds: -1 for none and
  * for NULL (ABI 1.14, D-166). */
 int64_t crom_in_max_age(const crom_in_t * input);
@@ -1687,11 +1696,7 @@ typedef enum crom_port_kind_t
    * one of them is asked. */
   CROM_PORT_SERVER = 7,           /* crom_server_t */
   CROM_PORT_ACTION_SERVER = 8,    /* crom_action_server_t */
-  CROM_PORT_GOALS_SERVER = 9,     /* crom_goals_server_t */
-  /* (1.14, D-162) An input whose new data wakes the activity, which does not own it: it goes
-   * on being read, drained and checked by whoever reads it. Activities only (a step of a
-   * chain uses crom_chain_trigger_on_ports); with CROM_RUN_WITHOUT_CLOCK, only then. */
-  CROM_PORT_IN_WATCHED = 10       /* crom_in_t */
+  CROM_PORT_GOALS_SERVER = 9      /* crom_goals_server_t */
 } crom_port_kind_t;
 
 typedef struct crom_port_t
@@ -1761,6 +1766,9 @@ typedef struct crom_stage_t
 crom_status_t crom_chain_create(const char * name, const crom_schedule_t * schedule, crom_chain_t ** chain);
 /* Adds a component at the end of the chain; its cycle is made now. */
 crom_status_t crom_chain_add(crom_chain_t * chain, const crom_stage_t * stage);
+/* (1.14, D-173) As crom_chain_add, and the step also runs as soon as a server among its ports
+ * (a service, an action) is asked (D-161), at most as often as its `at_most_every_ns` says. */
+crom_status_t crom_chain_add_on_request(crom_chain_t * chain, const crom_stage_t * stage);
 /* A trigger of the chain (1.2, D-144), called `name` in what is said about it. A stage that
  * names it in `raises` raises it in its step, and the stages after it that name it in `on`
  * run in that same cycle of the chain, in their order, whatever their own rate says; their
@@ -1824,6 +1832,15 @@ crom_status_t crom_activity_create(
 /* (1.10, D-161) The step, ports and shared triggers of an activity made with a NULL stage:
  * once, before a run takes it. */
 crom_status_t crom_activity_set_step(crom_activity_t * activity, const crom_stage_t * stage);
+/* (1.14, D-162, D-173) An activity made with a NULL stage also runs as soon as one of `inputs`
+ * (`count` of them, at most 64, each once), which it does not own, has new data: they go on
+ * being read where the program keeps them, and it follows them when they move. Before its
+ * step (crom_activity_set_step, crom_activity_take_turns). */
+crom_status_t crom_activity_on_new_data_of(
+  crom_activity_t * activity, const crom_in_t * const * inputs, size_t count);
+/* (1.14, D-161, D-173) The same for `topics` (`count` names, at most 64, each once), by name,
+ * without reading them. */
+crom_status_t crom_activity_on_topics(crom_activity_t * activity, const char * const * topics, size_t count);
 /* (1.14, D-174) How `component` runs when it runs in one way: exactly crom_activity_create
  * with the component's name (an activity, as crom ps, crom check and the trace see it), kept
  * as its declared schedule. A run refuses a component that declares its schedule and also
@@ -1948,6 +1965,10 @@ crom_status_t crom_component_trigger(crom_component_t * component, const char * 
  * activities and the chains with a step of it, with no list of users. Destroyed with
  * crom_guarded_destroy. */
 crom_status_t crom_component_guarded(crom_component_t * component, const char * name, crom_guarded_t ** guarded);
+/* (1.14, D-167) This component uses `guarded` too, made by another component or by nobody: a
+ * run shares it among the activities and the chains with a step of every component of the
+ * run that uses it, so a state of several components is declared in full. */
+crom_status_t crom_component_uses_guarded(crom_component_t * component, const crom_guarded_t * guarded);
 
 /* In a step: makes this the last cycle of the run. */
 crom_status_t crom_step_stop(crom_step_t * step);
@@ -2195,6 +2216,12 @@ crom_status_t crom_tf_set_cache(crom_tf_t * tf, int64_t cache_ns);
 /* What tells where frames are. On failure `*broadcaster` is null. */
 crom_status_t crom_tf_broadcaster_create(
   crom_component_t * component, crom_tf_broadcaster_t ** broadcaster);
+/* The same, its outputs taking `options` (NULL: the defaults): capacity, fixed, readers, local,
+ * integrity, valid_for; depth and durability are those of TF. Fixed, a real-time reader of /tf
+ * reads it wait-free (ABI 1.14, D-177). */
+crom_status_t crom_tf_broadcaster_create_with(
+  crom_component_t * component, const crom_options_t * options,
+  crom_tf_broadcaster_t ** broadcaster);
 /* Null is accepted. */
 void crom_tf_broadcaster_destroy(crom_tf_broadcaster_t * broadcaster);
 

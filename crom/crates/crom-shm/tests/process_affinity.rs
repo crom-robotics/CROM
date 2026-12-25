@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! A thread let go of real time gets back the processors the process was given (systemd's
-//! CPUAffinity=, taskset), not every processor of the machine. Its own binary: it remembers
-//! the process's processors once.
+//! CPUAffinity=, taskset), not every processor of the machine, whichever thread remembered
+//! them.
 
 use crom_shm::rt::{current_cpu, ordinary, remember_process_affinity, Pinned};
 use std::process::Command;
@@ -28,10 +28,11 @@ fn allowed() -> String {
 #[test]
 fn a_thread_let_go_gets_back_the_processors_of_its_process() {
     if std::env::var_os("CROM_AFFINITY_INNER").is_some() {
-        remember_process_affinity();
         let given = allowed();
         std::thread::spawn(move || {
             let pinned = Pinned::enter(current_cpu().unwrap_or(0)).unwrap();
+            // Remembered from a pinned thread: the main thread's processors still count.
+            remember_process_affinity();
             assert_ne!(allowed(), given, "tied to one processor");
             std::mem::forget(pinned);
             ordinary().unwrap();

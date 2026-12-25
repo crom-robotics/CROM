@@ -53,6 +53,8 @@ private package Crom.C is
       Fixed           : unsigned_char;
       Integrity       : unsigned_char;
       Valid_For_Ns    : Unsigned_64;
+      --  For an input of a real-time cycle: reads only writers that help it (1.14, D-177).
+      Wait_Free_Reads : unsigned_char;
    end record
      with Convention => C;
 
@@ -249,6 +251,9 @@ private package Crom.C is
 
    function In_Lost (Input : System.Address) return Unsigned_64
      with Import, Convention => C, External_Name => "crom_in_lost";
+
+   function In_Busy (Input : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_in_busy";
 
    function In_Max_Age (Input : System.Address) return Integer_64
      with Import, Convention => C, External_Name => "crom_in_max_age";
@@ -525,6 +530,10 @@ private package Crom.C is
    function Chain_Add (Handle : System.Address; S : access constant Stage) return int
      with Import, Convention => C, External_Name => "crom_chain_add";
 
+   --  (1.14, D-173) As Chain_Add, the step also woken by requests to its servers.
+   function Chain_Add_On_Request (Handle : System.Address; S : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_chain_add_on_request";
+
    --  (1.2) A trigger of a chain (D-144).
    function Chain_Trigger (Handle : System.Address; Name : char_array; Trigger : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_chain_trigger";
@@ -579,6 +588,17 @@ private package Crom.C is
 
    procedure Activity_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_activity_destroy";
+
+   --  (1.10) The step of an activity made with a null stage.
+   function Activity_Set_Step (Handle : System.Address; Code : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_activity_set_step";
+
+   --  (1.14, D-162, D-173) Before its step: also woken by inputs it does not own, or by topics.
+   function Activity_On_New_Data_Of (Handle : System.Address; Inputs : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_activity_on_new_data_of";
+
+   function Activity_On_Topics (Handle : System.Address; Topics : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_activity_on_topics";
 
    function Component_Schedule
      (Component : System.Address;
@@ -1249,8 +1269,9 @@ private package Crom.C is
    function Tf_Set_Cache (Tf : System.Address; Cache_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_tf_set_cache";
 
-   function Tf_Broadcaster_Create (Component : System.Address; Broadcaster : access System.Address) return int
-     with Import, Convention => C, External_Name => "crom_tf_broadcaster_create";
+   function Tf_Broadcaster_Create_With
+     (Component : System.Address; Opts : access constant Options; Broadcaster : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_broadcaster_create_with";
 
    procedure Tf_Broadcaster_Destroy (Broadcaster : System.Address)
      with Import, Convention => C, External_Name => "crom_tf_broadcaster_destroy";

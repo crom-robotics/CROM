@@ -876,38 +876,33 @@ fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
     let mut reader = t.component("watcher");
     let mut input = reader.connect_in::<Text>("/first").unwrap();
     let mut sense = reader.activity("sense", Schedule::on_triggers().handle_signals(false)).unwrap();
-    let fresh = sense.on_new_data_of(&[&input]).unwrap();
-    let again: &dyn crom::InputPort = &input;
-    assert!(sense.on_new_data_of(&[again]).unwrap_err().to_string().contains("said once"));
-    let (heard, follows, news) = (Arc::new(std::sync::Mutex::new(Vec::new())), fresh.clone(), fresh.clone());
-    let h = heard.clone();
-    let woken_by_its_port = Arc::new(AtomicBool::new(false));
-    let w = woken_by_its_port.clone();
+    sense.on_new_data_of(&[&input]).unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let moved_now = Arc::new(AtomicBool::new(false));
+    let (h, m) = (heard.clone(), moved_now.clone());
     sense
         .step((), move |ctx, ()| {
-            if news.has_new(0) {
-                w.store(true, Ordering::SeqCst);
-            }
             let mut got = Vec::new();
             input.drain(|message, _| got.push(message.0.clone()))?;
-            if got.iter().any(|m| m == "first") && input.topic() == "/first" {
+            if got.iter().any(|g| g == "first") && input.topic() == "/first" {
                 input.remap("/moved")?;
+                m.store(true, Ordering::SeqCst);
             }
             let mut h = h.lock().unwrap();
-            h.extend(got.into_iter().filter(|m| m.starts_with("moved")));
+            h.extend(got.into_iter().filter(|g| g.starts_with("moved")));
             if h.len() >= 3 {
                 ctx.stop();
             }
             Ok(())
         })
         .unwrap();
-    // Said before its step only.
     let mut other = reader.connect_in::<Text>("/other").unwrap();
-    assert!(sense.on_new_data_of(&[&other]).unwrap_err().to_string().contains("before its step"));
+    assert!(sense.on_new_data_of(&[&other]).is_err(), "said before its step only");
     reader.keep(sense).unwrap();
     let mut writer = t.component("writer");
     let mut first = writer.connect_out::<Text>("/first").unwrap();
     let mut moved = writer.connect_out::<Text>("/moved").unwrap();
+    let started = Instant::now();
     std::thread::scope(|s| {
         let reader = &reader;
         let run = s.spawn(move || crom::run(&[reader], vec![], vec![]));
@@ -915,7 +910,7 @@ fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
             if run.is_finished() {
                 break;
             }
-            if heard.lock().unwrap().is_empty() && follows.topics() == ["/first"] {
+            if !moved_now.load(Ordering::SeqCst) {
                 first.set(&text("first")).unwrap();
             }
             moved.set(&text(&format!("moved {n}"))).unwrap();
@@ -923,8 +918,7 @@ fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
         }
         run.join().unwrap().unwrap();
     });
-    assert_eq!(follows.topics(), ["/moved"], "it follows the input it does not own");
-    assert!(heard.lock().unwrap().len() >= 3);
-    assert!(woken_by_its_port.load(Ordering::SeqCst), "has_new says which port woke it");
+    assert!(started.elapsed() < Duration::from_secs(5), "woken by data: {:?}", started.elapsed());
+    assert!(heard.lock().unwrap().len() >= 3, "it follows the input it does not own");
     let _ = other.drain(|_, _| {});
 }

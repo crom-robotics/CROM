@@ -1159,3 +1159,89 @@ fn a_component_that_declares_its_schedule_on_requests_answers_when_it_is_asked()
     assert_eq!(reports[0].steps, 3, "{reports:?}");
     assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }
+
+// A client that comes after the server's step went to sleep on its requests, with a clock of
+// half a minute: the server attends it (opens its reply topic) when it comes, not at its next
+// cycle, or the client would wait for a server that is there (D-173, found by the matrix).
+#[test]
+#[ignore = "open (D-173): the client is attended now, but a request of a writer that came while the step slept does not wake it; it is answered at the clock"]
+fn a_server_asleep_on_its_requests_attends_a_client_that_comes_later() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    // At most 100 runs a second for the requests, besides its clock.
+    let schedule = Schedule::every(Duration::from_secs(30)).handle_signals(false).on_request().at_most(100.0);
+    let mut answer = side.activity("answer", schedule).unwrap();
+    let served = Arc::new(AtomicU32::new(0));
+    let gave_up = Arc::new(AtomicBool::new(false));
+    let (s, g) = (served.clone(), gave_up.clone());
+    answer
+        .step(server, move |ctx, server| {
+            let n = u32::try_from(server.serve(add)?).unwrap_or(0);
+            // Done, or the client gave up: then its next cycle by the clock ends it.
+            if s.fetch_add(n, Ordering::SeqCst) + n >= 3 || g.load(Ordering::SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut asking = t.component("asking");
+    let client = std::thread::spawn(move || {
+        // The run is asleep by now: its first cycle ran, the next is 30 s away.
+        std::thread::sleep(Duration::from_millis(500));
+        let mut client = asking.client::<Add>("/add").unwrap();
+        let came = Instant::now();
+        while !client.server_ready() && came.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ready = came.elapsed();
+        if !client.server_ready() {
+            // The run ends at the next instant of its clock, and the test says why.
+            gave_up.store(true, Ordering::SeqCst);
+            return ready;
+        }
+        for a in 0..3 {
+            assert_eq!(
+                client.call_wait(&AddRequest { a, b: 1 }, Duration::from_secs(10)).unwrap().map(|r| r.sum),
+                Some(a + 1)
+            );
+        }
+        ready
+    });
+    // Run in a thread of its own, waited for with a deadline: one that never ends fails here.
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(crom::run(&[&side], vec![answer], vec![]).map(|_| ()));
+    });
+    let ended = ended.recv_timeout(Duration::from_secs(45));
+    let ready = client.join().unwrap();
+    assert!(ready < Duration::from_secs(10), "the client waited {ready:?} for a server that was there");
+    assert!(matches!(ended, Ok(Ok(()))), "the run did not end: {ended:?}");
+    assert_eq!(served.load(Ordering::SeqCst), 3);
+}
+
+// A server owned by one of several activities of its component answers: the reply topic of
+// each client, opened later, belongs to that activity too (D-173: every answer was refused).
+#[test]
+fn a_server_of_one_of_several_activities_answers_every_client() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let mut answer = side.activity("answer", Schedule::every(Duration::from_millis(10)).handle_signals(false)).unwrap();
+    let served = Arc::new(AtomicU32::new(0));
+    let s = served.clone();
+    answer
+        .step(server, move |ctx, server| {
+            let n = u32::try_from(server.serve(add)?).unwrap_or(0);
+            if s.fetch_add(n, Ordering::SeqCst) + n >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut beat = side.activity("beat", Schedule::every(Duration::from_millis(10)).handle_signals(false)).unwrap();
+    beat.step((), |_, ()| Ok(())).unwrap();
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(20));
+    crom::run(&[&side], vec![answer, beat], vec![]).unwrap();
+    assert_eq!(asking.join().unwrap().len(), 3);
+}

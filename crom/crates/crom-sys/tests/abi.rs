@@ -128,6 +128,7 @@ fn versions_and_defaults() {
     assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, 1, 0));
     assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local, o.integrity), (0, 0, 0, 0, 0));
     assert_eq!(o.valid_for_ns, 0, "a message is good for ever unless its writer says");
+    assert_eq!(o.wait_free, 0, "an input reads elastic writers bounded unless it asks (D-177)");
 }
 
 // Verifies SR-43.
@@ -1129,8 +1130,9 @@ fn structs_are_read_and_written_no_further_than_their_size() {
     let status = unsafe { crom_connect_out(component, name.as_ptr(), ty.as_ptr(), &longer.options, &mut output) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     unsafe { crom_out_destroy(output) };
-    // Smaller than the struct of 1.0, or not set: refused, saying why.
-    for wrong in [0, 8, size - 1] {
+    // Smaller than the struct of 1.0 (48 bytes: `wait_free` came in 1.14), or not set: refused,
+    // saying why.
+    for wrong in [0, 8, 47] {
         let mut short = options_default();
         short.size = wrong;
         let mut output = null_mut();
@@ -1249,6 +1251,8 @@ fn a_value_refused_by_its_decoder_leaves_the_input_as_it_was() {
         // Counted, as the core counts it (D-166): no state of the bindings.
         assert_eq!((crom_in_refused(input), crom_in_invalid_times(input)), (1, 0));
         assert_eq!((crom_in_refused(null()), crom_in_invalid_times(null())), (0, 0));
+        // Outside a real-time cycle no read is busy (D-177).
+        assert_eq!((crom_in_busy(input), crom_in_busy(null())), (0, 0));
         // The freshness contract, from the core.
         assert_eq!(crom_in_max_age(input), -1);
         assert_eq!(crom_in_set_max_age(input, 250_000_000), CROM_OK);

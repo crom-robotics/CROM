@@ -1,5 +1,5 @@
 abi 1.14
-crom_options_t 48 8
+crom_options_t 56 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
 crom_options_t.max_readers 16 4
@@ -12,6 +12,7 @@ crom_options_t.wait_free_readers 32 4
 crom_options_t.fixed 36 1
 crom_options_t.integrity 37 1
 crom_options_t.valid_for_ns 40 8
+crom_options_t.wait_free 48 1
 crom_sample_info_t 48 8
 crom_sample_info_t.size 0 8
 crom_sample_info_t.seq 8 8

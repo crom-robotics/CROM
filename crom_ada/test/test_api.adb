@@ -5108,6 +5108,7 @@ procedure Test_Api is
       Sense    : aliased Crom.Activities.Activity;
       Heard    : aliased Counts_Runs;
       Ports    : Crom.Activities.Port_Set;
+      Watched  : aliased Crom.Input_Set;
       Reports  : Crom.Activities.Report_List (1 .. 1);
       Started  : Ada.Calendar.Time;
    begin
@@ -5116,11 +5117,11 @@ procedure Test_Api is
       Strings.Connect (News, Listener, "/news161");
       Crom.Generic_Topics.Connect (Raw, Listener, "/raw162", "std_msgs/msg/String");
       Crom.Generic_Topics.Connect (Sink, Listener, "/raw162_out", "std_msgs/msg/String");
-      Crom.Activities.On_New_Data_Of (Ports, News);
-      Crom.Activities.On_New_Data_Of (Ports, Raw);
+      Crom.Watch (Watched, News);
+      Crom.Watch (Watched, Raw);
       Crom.Activities.Own (Ports, Sink);
       Heard.Stop_At := 1;
-      Sense.Create (Listener, "sense", Crom.On_Trigger, Ports, Heard'Access);
+      Sense.Create (Listener, "sense", Crom.On_Trigger, Ports, Heard'Access, Data_Of => Watched'Access);
       Started := Ada.Calendar.Clock;
       declare
          Later : Late_Writer;
@@ -5206,8 +5207,63 @@ procedure Test_Api is
    end An_Ask_Is_Told_The_News;
 
    procedure T66 is new Test (Losses_Are_Never_Silent);
-   procedure T67 is new Test (An_Activity_Wakes_On_Inputs_It_Does_Not_Own);
-   procedure T68 is new Test (An_Ask_Is_Told_The_News);
+   procedure T70 is new Test (An_Activity_Wakes_On_Inputs_It_Does_Not_Own);
+   procedure T71 is new Test (An_Ask_Is_Told_The_News);
+
+   procedure A_Real_Time_Input_Of_A_Writer_That_Grows is
+      Node     : Crom.Component;
+      Out_1    : Strings.Output;
+      Strict   : Strings.Input;
+      Plain    : Strings.Input;
+      Inputs   : Crom.Input_Set;
+      Report   : Crom.Run_Report;
+      Told     : Crom.TF.Broadcaster;
+      M        : Std_Msgs.String_Msg.Message;
+      Fresh    : Boolean;
+      Refused  : Boolean := False;
+      Steps    : Natural := 0;
+      RT       : constant Crom.Schedule :=
+        (Period => 0.005, Max_Cycles => 3, Handle_Signals => False, Realtime => Crom.If_Permitted, others => <>);
+
+      procedure Count_Steps (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+      end Count_Steps;
+      procedure Run_Count is new Crom.Run (Count_Steps);
+   begin
+      Create (Node, New_Domain, "node");
+      Check (not Crom.Default_Options.Wait_Free, "not asked by default");
+      --  An elastic writer: an input that asks for wait-free reads refuses it in real time (D-177).
+      Strings.Connect (Out_1, Node, "/grows");
+      Strings.Set (Out_1, Text ("grows"));
+      Strings.Connect (Strict, Node, "/grows", (Wait_Free => True, others => <>));
+      Crom.Watch (Inputs, Strict);
+      begin
+         Run_Count (Node, RT, Inputs, Report);
+      exception
+         when Crom.Argument_Error =>
+            Refused := True;
+      end;
+      Check (Refused and then Steps = 0, "refused: the writer gives it no help");
+      --  Without it the same writer is read, bounded; a read is busy only when overtaken.
+      declare
+         Bounded : Crom.Input_Set;
+      begin
+         Strings.Connect (Plain, Node, "/grows");
+         Crom.Watch (Bounded, Plain);
+         Run_Count (Node, RT, Bounded, Report);
+      end;
+      Strings.Get (Plain, M, Fresh);
+      Check (Steps = 3 and then Fresh, "read in real time");
+      Check (Crom.Busy (Plain) = 0 and then Crom.Busy (Strict) = 0, "nothing busy");
+      --  A TF broadcaster takes options: fixed, it is read wait-free.
+      Crom.TF.Create (Told, Node, (Capacity => 2048, Fixed => True, others => <>));
+      Crom.TF.Send (Told, "odom", "base", Crom.To_Time (1), Crom.TF.Identity);
+   end A_Real_Time_Input_Of_A_Writer_That_Grows;
+
+   procedure T69 is new Test (A_Real_Time_Input_Of_A_Writer_That_Grows);
+
 
    procedure T63 is new Test (Every_Kind_Moves_As_Tf2_Moves_It);
    procedure T64 is new Test (Stamped_Velocities_And_A_View_Per_Activity);
@@ -5338,6 +5394,186 @@ procedure Test_Api is
 
    procedure T65 is new Test (A_Component_Says_How_It_Runs);
 
+   ------------------------------------------------------------------
+   --  D-173: what the matrix found missing in Ada, through the core.
+
+   --  A rate asked of the configuration, and how many times it was asked.
+   type Twenty is new Crom.Activities.Rate_Source with record
+      Asked : Natural := 0;
+   end record;
+   overriding function Hertz (R : in out Twenty) return Long_Float;
+   overriding function Hertz (R : in out Twenty) return Long_Float is
+   begin
+      R.Asked := R.Asked + 1;
+      return 20.0;
+   end Hertz;
+
+   --  Answers what came and ends the run after the third answer.
+   type Answers_Three is new Crom.Activities.Step_Handler with record
+      Server : access Adders.Server;
+   end record;
+   overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle) is
+   begin
+      Answer_Counting (H.Server.all);
+      if Answered >= 3 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   --  Asks three sums of a server; its client is there once Start returns.
+   task type Connected_Asker is
+      entry Start (Node : Component_Access; Name : String);
+      entry Done (Sums : out Natural);
+   end Connected_Asker;
+
+   task body Connected_Asker is
+      Client : Adders.Client;
+      Total  : Natural := 0;
+   begin
+      accept Start (Node : Component_Access; Name : String) do
+         Adders.Connect (Client, Node.all, Name);
+      end Start;
+      for N in 1 .. 3 loop
+         Total := Total + Natural (Adders.Ask (Client, (a => Interfaces.Integer_64 (N), b => 1)).sum);
+      end loop;
+      accept Done (Sums : out Natural) do
+         Sums := Total;
+      end Done;
+   exception
+      when others =>
+         accept Done (Sums : out Natural) do
+            Sums := Total;
+         end Done;
+   end Connected_Asker;
+
+   procedure What_Wakes_An_Activity_And_Its_Rate is
+      Dir     : constant String := New_Domain;
+      Node    : aliased Crom.Component;
+      Chained : aliased Crom.Component;
+      Writer  : aliased Crom.Component;
+      Asking  : aliased Crom.Component;
+      Paced   : aliased Counts_Runs;
+      Woken   : aliased Counts_Runs;
+      Rate    : aliased Twenty;
+      Code    : aliased Answers_Three;
+      Server  : aliased Adders.Server;
+      News    : Strings.Input;
+      Unowned : aliased Crom.Input_Set;
+      Served  : Crom.Activities.Port_Set;
+      None    : Crom.Activities.Port_Set;
+      Started : Ada.Calendar.Time;
+      Reports : Crom.Activities.Report_List (1 .. 1);
+      Report  : Crom.Run_Report;
+      Sums    : Natural;
+   begin
+      Create (Node, Dir, "node173");
+      Create (Writer, Dir, "writer173");
+      Create (Asking, Dir, "asker173");
+      --  Its rate asked when it becomes active: 20 Hz under a schedule of at most 500 Hz.
+      declare
+         A : Crom.Activities.Activity;
+      begin
+         Paced.Stop_At := 4;
+         A.Create (Node, "paced", Every (0.002), None, Paced'Access, Hz_From => Rate'Access);
+         Started := Ada.Calendar.Clock;
+         Crom.Activities.Run (Node, Reports);
+         Check (Rate.Asked >= 1, "the rate was asked");
+         Check (Ada.Calendar.Clock - Started >= 0.14, "four steps at 20 Hz, not at 500 Hz");
+      end;
+      --  Woken by an input it does not own: it goes on being where the program keeps it.
+      Strings.Connect (News, Node, "/news161");
+      Crom.Watch (Unowned, News);
+      for By_Name in Boolean loop
+         declare
+            A     : Crom.Activities.Activity;
+            Later : Late_Writer;
+         begin
+            Woken.Runs := 0;
+            Woken.Stop_At := 1;
+            if By_Name then
+               A.Create (Node, "by_name", Crom.On_Trigger, None, Woken'Access,
+                         Topics => (1 => To_Unbounded_String ("/news161")));
+            else
+               A.Create (Node, "of_ports", Crom.On_Trigger, None, Woken'Access, Data_Of => Unowned'Access);
+            end if;
+            Started := Ada.Calendar.Clock;
+            Later.Start (Writer'Unchecked_Access, 0.2);
+            Crom.Activities.Run (Node, Reports);
+            Check (Woken.Runs = 1, "woken once by the data" & Boolean'Image (By_Name));
+            Check (Ada.Calendar.Clock - Started >= 0.15, "not before the data came" & Boolean'Image (By_Name));
+         end;
+      end loop;
+      --  A step of a chain woken by requests: with a clock of 30 s alone the client, there before
+      --  the chain starts, would be told after 5 s that nobody answers.
+      declare
+         Q      : Crom.Activities.Sequence;
+         Whole  : Crom.Run_Report;
+         Stages : Crom.Activities.Report_List (1 .. 1);
+         Client : Connected_Asker;
+      begin
+         Create (Chained, Dir, "chained173");
+         Adders.Serve (Server, Chained, "/asked173");
+         Crom.Activities.Own (Served, Server);
+         Code.Server := Server'Unchecked_Access;
+         Answered := 0;
+         Q.Create ("on_requests", Every (30.0));
+         Q.Add (Chained, Served, Code'Access, On_Request => True);
+         Client.Start (Asking'Unchecked_Access, "/asked173");
+         Q.Run (Whole, Stages);
+         Client.Done (Sums);
+         Check (Sums = 9 and then Answered = 3, "answered as asked, between the cycles of the chain");
+      end;
+      --  A step given to Run woken by its inputs: an activity of one step, run here.
+      declare
+         Heard : Natural := 0;
+         procedure Step (C : in out Crom.Cycle) is
+         begin
+            Heard := Heard + 1;
+            Crom.Stop (C);
+         end Step;
+         procedure Run is new Crom.Run (Step);
+         Inputs : Crom.Input_Set;
+         Later  : Late_Writer;
+         S      : Crom.Schedule := Crom.On_New_Data;
+      begin
+         Crom.Watch (Inputs, News);
+         Later.Start (Writer'Unchecked_Access, 0.2);
+         Run (Node, S, Inputs, Report);
+         Check (Heard = 1 and then Report.Steps = 1, "Run woke for the data");
+         --  Woken by requests or in the calling task: an activity, said at once.
+         S.On_Request := True;
+         begin
+            Run (Node, S, Inputs, Report);
+            Check (False, "Run took a wake by requests it has no server for");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end;
+   end What_Wakes_An_Activity_And_Its_Rate;
+
+   --  A server of one goal at a time is a port: an activity owns it.
+   procedure A_Single_Goal_Server_Is_A_Port is
+      Dir    : constant String := New_Domain;
+      Node   : Crom.Component;
+      Server : Fibonaccis.Server;
+      Ports  : Crom.Activities.Port_Set;
+   begin
+      Create (Node, Dir, "goals173");
+      Fibonaccis.Serve (Server, Node, "/fib173");
+      Crom.Activities.Own (Ports, Server);
+      Fibonaccis.Close (Server);
+      begin
+         Crom.Activities.Own (Ports, Server);
+         Check (False, "a closed server was owned");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Single_Goal_Server_Is_A_Port;
+
+   procedure T67 is new Test (What_Wakes_An_Activity_And_Its_Rate);
+   procedure T68 is new Test (A_Single_Goal_Server_Is_A_Port);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -5413,8 +5649,11 @@ begin
    T64 ("stamped values, velocities, and a view of the frames per activity");
    T65 ("a component says how it runs");
    T66 ("a loss is never silent, and the core checks what a cycle with a contract accepts");
-   T67 ("an activity wakes on inputs it does not own; generic inputs are ports");
-   T68 ("an ask is told the news of its goal");
+   T67 ("what wakes an activity, its rate, a chain step on requests, Run on its inputs");
+   T68 ("a single-goal server is a port");
+   T69 ("a real-time input reads a writer that grows bounded, unless it asks for wait-free reads");
+   T70 ("an activity wakes on inputs it does not own; generic inputs are ports");
+   T71 ("an ask is told the news of its goal");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

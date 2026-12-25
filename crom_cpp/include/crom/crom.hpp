@@ -111,6 +111,11 @@ struct Options
   /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
   /// as with a stale input. Zero (the default): for ever.
   std::chrono::nanoseconds valid_for{static_cast<std::int64_t>(detail::options_default().valid_for_ns)};
+  /// For an input of a real-time cycle: it reads only writers that help it, every read in a
+  /// counted number of steps. A writer that gives no help (an elastic one) is then refused
+  /// when the cycle starts. False (the default): such a writer is read in a bounded number of
+  /// tries, and a read overtaken at every try is busy (`busy()`, D-177).
+  bool wait_free{detail::options_default().wait_free};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -150,6 +155,14 @@ struct Options
   {
     Options options = *this;
     options.valid_for = valid_for;
+    return options;
+  }
+
+  /// These options, for an input of a real-time cycle that reads only writers that help it.
+  Options as_wait_free() const
+  {
+    Options options = *this;
+    options.wait_free = true;
     return options;
   }
 };
@@ -212,6 +225,7 @@ inline crom_options_t to_c(const Options & options)
   c.fixed = options.fixed;
   c.integrity = options.integrity;
   c.valid_for_ns = static_cast<std::uint64_t>(lasting(options.valid_for, "options: valid_for"));
+  c.wait_free = options.wait_free;
   return c;
 }
 
@@ -813,6 +827,10 @@ public:
   /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
   /// message of the same writer.
   std::uint64_t lost() const {return crom_in_lost(live_());}
+  /// How many of its reads in a real-time cycle found nothing because a writer that gives it
+  /// no help (an elastic one) overtook every try (D-177): the input kept what it held, and the
+  /// cycle judged freshness as for a sample that did not come.
+  std::uint64_t busy() const {return crom_in_busy(live_());}
 
   /// Points this input at another topic of the same type, while running. The value read
   /// from the old topic is forgotten. On failure nothing changes.
@@ -1099,6 +1117,10 @@ public:
   /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
   /// message of the same writer.
   std::uint64_t lost() const {return crom_in_lost(live_());}
+  /// How many of its reads in a real-time cycle found nothing because a writer that gives it
+  /// no help (an elastic one) overtook every try (D-177): the input kept what it held, and the
+  /// cycle judged freshness as for a sample that did not come.
+  std::uint64_t busy() const {return crom_in_busy(live_());}
 
 private:
   friend class Inputs;
@@ -2452,16 +2474,24 @@ public:
   template<typename ... P>
   Schedule & on_new_data(P & ... inputs);
 
-  /// The step also runs as soon as one of `inputs` has new data, without owning them (D-162):
-  /// they go on being read, drained and checked by whoever reads them, from any activity.
-  /// crom::on_new_data_of(scan, imu) has no clock.
-  template<typename ... P>
-  Schedule & on_new_data_of(P & ... inputs);
-
   /// The step also runs as soon as one of `servers` (Server, ActionServer, GoalsServer) is
   /// asked (D-161); they become the activity's own. crom::on_request(server) has no clock.
   template<typename ... S>
   Schedule & on_request(S & ... servers);
+
+  /// The step also runs as soon as one of `inputs` has new data, without owning them (D-162):
+  /// they go on being read where the program keeps them, and it follows them when they move.
+  /// Of an activity: `crom::hz(1.0).on_new_data_of(scan)`; crom::on_new_data_of(scan) has no clock.
+  template<typename ... P>
+  Schedule & on_new_data_of(P & ... inputs);
+
+  /// The step also runs as soon as one of `topics` has new data, by name, without reading
+  /// them (D-161). Of an activity: `crom::hz(1.0).on_topics({"/scan", "/imu"})`.
+  Schedule & on_topics(std::vector<std::string> topics)
+  {
+    topics_.insert(topics_.end(), topics.begin(), topics.end());
+    return *this;
+  }
 
   /// The inputs whose picture each cycle takes when it begins, and that are the activity's
   /// own: `crom::hz(100.0).inputs(scan, odom)`.
@@ -2553,6 +2583,9 @@ private:
   std::vector<std::shared_ptr<const void>> kept_;
   // Of an activity: its rate, asked of its configuration (hz_from()).
   std::function<double()> rate_;
+  // Of an activity: inputs it does not own and topics, whose data wakes it (D-162).
+  std::vector<crom_in_t *> data_of_;
+  std::vector<std::string> topics_;
 };
 
 /// A schedule of `hz` cycles per second (D-161): Schedule::hz(), said shortly.
@@ -2678,9 +2711,7 @@ Schedule & Schedule::on_new_data_of(P & ... data)
   if (given.handles_.size() != sizeof...(P)) {
     throw Error(Status::Argument, "on_new_data_of(): it wakes on inputs (In, GenericIn) only");
   }
-  for (crom_in_t * input : given.handles_) {
-    ports_.push_back(crom_port_t{CROM_PORT_IN_WATCHED, input});
-  }
+  data_of_.insert(data_of_.end(), given.handles_.begin(), given.handles_.end());
   return *this;
 }
 
@@ -4618,11 +4649,14 @@ public:
     return Tf(handle);
   }
 
-  /// What tells where frames are. See TfBroadcaster.
-  TfBroadcaster tf_broadcaster()
+  /// What tells where frames are. See TfBroadcaster. Its outputs take `options`: capacity,
+  /// fixed, readers, local, integrity, valid_for; depth and durability are those of TF. Fixed,
+  /// a real-time reader of /tf reads it wait-free (D-177).
+  TfBroadcaster tf_broadcaster(const Options & options = Options())
   {
+    const crom_options_t c_options = detail::to_c(options);
     crom_tf_broadcaster_t * handle = nullptr;
-    detail::check(crom_tf_broadcaster_create(handle_.get(), &handle));
+    detail::check(crom_tf_broadcaster_create_with(handle_.get(), &c_options, &handle));
     return TfBroadcaster(handle);
   }
 
@@ -4737,6 +4771,26 @@ public:
   template<typename Step>
   RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step)
   {
+    if (schedule.rate_ || !schedule.data_of_.empty() || !schedule.topics_.empty()) {
+      throw Error(
+        Status::Argument,
+        "a step given to run() runs by its schedule and its own inputs: a rate asked of the configuration "
+        "(hz_from) and waking on what it does not own are of an activity (activity(), schedule())");
+    }
+    if ((schedule.c_.run_flags & (CROM_RUN_ON_NEW_DATA | CROM_RUN_ON_REQUEST)) != 0) {
+      // Woken by its inputs or its servers too: an activity of one step with the component's
+      // name, run here (D-161, D-167), as in every language.
+      Schedule with = schedule;
+      for (const auto & port : inputs.ports_) {
+        // A port the schedule already names (on_new_data(scan) and Inputs(scan)) is one.
+        const auto same = [&port](const crom_port_t & p) {return p.kind == port.kind && p.handle == port.handle;};
+        if (std::none_of(with.ports_.begin(), with.ports_.end(), same)) {with.ports_.push_back(port);}
+      }
+      declared_ = detail::make_activity(
+        handle_.get(), name(), with, std::function<void(Cycle &)>(std::forward<Step>(step)), true);
+      activities_.push_back(declared_);
+      return run_declared(false);
+    }
     crom_schedule_t own = own_schedule(schedule);
     own.managed = static_cast<bool>(transition_code_);
     return run_cycles(own, inputs, step, [this](Transition t) {return !transition_code_ || transition_code_(t);});
@@ -4813,6 +4867,12 @@ public:
   /// priority inheritance. A run shares it among them: no list of users.
   template<typename T>
   Guarded<T> guarded(const std::string & name, T value);
+
+  /// This component uses `guarded` too, made by another component or by nobody (D-167): a
+  /// run shares it among the activities and the steps of chains of every component of the
+  /// run that uses it, so a state of several components is declared in full.
+  template<typename T>
+  void uses(const Guarded<T> & guarded);
 
   /// The state a run starts this component in: active by default. One that starts
   /// unconfigured or inactive waits to be taken further (`crom lifecycle set`), and offers
@@ -4966,6 +5026,9 @@ private:
   std::int32_t start_ = 0;
 
   // The schedule of run(), starting where the component says.
+  // Runs the declared schedule in this thread; `overrides`: its class takes part in its
+  // transitions (D-157), else they go to the code it was given.
+  RunReport run_declared(bool overrides);
   crom_schedule_t own_schedule(const Schedule & schedule) const
   {
     crom_schedule_t own = schedule.c_;
@@ -5338,6 +5401,14 @@ public:
       return *this;
     }
 
+    /// The component also runs as soon as a server among its ports (a service, an action) is
+    /// asked (D-161), also between the cycles of the sequence, which wakes up for it.
+    Stage & on_request()
+    {
+      on_request_ = true;
+      return *this;
+    }
+
     /// With triggers, the component runs at most `hz` times per second: a trigger that
     /// comes sooner than that after its last cycle waits for the first cycle of the
     /// sequence that is not, and several that wait are one. Not less often than its own
@@ -5363,6 +5434,7 @@ private:
     std::vector<Trigger> raises_;
     std::vector<Trigger> on_;
     bool on_new_data_{false};
+    bool on_request_{false};
     std::optional<std::chrono::nanoseconds> at_most_;
     std::function<double()> rate_;
     std::function<double()> at_most_rate_;
@@ -5721,7 +5793,8 @@ inline crom_chain_t * Sequence::make_chain(
     c.rate = stage.rate_ ? &detail::StageCode::rate_fn : nullptr;
     c.at_most_rate = stage.at_most_rate_ ? &detail::StageCode::at_most_rate_fn : nullptr;
     c.on_new_data = stage.on_new_data_;
-    detail::check(crom_chain_add(chained.get(), &c));
+    detail::check(
+      stage.on_request_ ? crom_chain_add_on_request(chained.get(), &c) : crom_chain_add(chained.get(), &c));
   }
   return chained.release();
 }
@@ -5801,10 +5874,20 @@ inline std::shared_ptr<ActivityState> make_activity(
   c.on = schedule.on_.data();
   c.on_count = schedule.on_.size();
   crom_activity_t * made = nullptr;
+  // Made first, told what else wakes it, then given its step (D-162).
   check(
-    declared ? crom_component_schedule(component, &schedule.c_, &c, &made) :
-    crom_activity_create(component, name.c_str(), &schedule.c_, &c, &made));
+    declared ? crom_component_schedule(component, &schedule.c_, nullptr, &made) :
+    crom_activity_create(component, name.c_str(), &schedule.c_, nullptr, &made));
   state->handle.reset(made);
+  if (!schedule.data_of_.empty()) {
+    check(crom_activity_on_new_data_of(made, schedule.data_of_.data(), schedule.data_of_.size()));
+  }
+  if (!schedule.topics_.empty()) {
+    std::vector<const char *> topics;
+    for (const auto & topic : schedule.topics_) {topics.push_back(topic.c_str());}
+    check(crom_activity_on_topics(made, topics.data(), topics.size()));
+  }
+  check(crom_activity_set_step(made, &c));
   return state;
 }
 
@@ -6233,6 +6316,12 @@ inline RunReport Component::run(const Schedule & schedule, const Inputs & inputs
 
 inline RunReport Component::run()
 {
+  // C++ cannot tell here whether on_transition() was overridden: a class takes part (D-157).
+  return run_declared(true);
+}
+
+inline RunReport Component::run_declared(bool overrides)
+{
   if (!declared_ || declared_->ran) {
     throw Error(
             Status::Argument, "component '" + name() +
@@ -6240,8 +6329,7 @@ inline RunReport Component::run()
   }
   detail::RunParts parts;
   parts.components.push_back(this);
-  // C++ cannot tell here whether on_transition() was overridden: a class takes part (D-157).
-  parts.overrides.push_back(true);
+  parts.overrides.push_back(overrides);
   auto reports = parts.run();
   declared_.reset();
   return reports.activities.at(0);
@@ -6673,7 +6761,7 @@ public:
 
   /// A guarded state of no component: any thread uses it. One that activities share is
   /// made with Component::guarded(), which shares it among the activities of the component
-  /// and the chains with a step of it (D-161).
+  /// and the chains with a step of it (D-161); Component::uses() adds other components.
   Guarded(const std::string & name, T value)
   : value_(std::make_shared<T>(std::move(value)))
   {
@@ -6786,6 +6874,12 @@ Guarded<T> Component::guarded(const std::string & name, T value)
   crom_guarded_t * made = nullptr;
   detail::check(crom_component_guarded(handle_.get(), name.c_str(), &made));
   return Guarded<T>(made, std::move(value));
+}
+
+template<typename T>
+void Component::uses(const Guarded<T> & guarded)
+{
+  detail::check(crom_component_uses_guarded(handle_.get(), guarded.handle_.get()));
 }
 
 inline Trigger Component::trigger(const std::string & name)

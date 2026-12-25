@@ -21,8 +21,8 @@ use crom::contract::{Arrival, Direction, ExecutionContract, Own, Policy, Source}
 use crom::{Component as CromComponent, Domain, Options, Schedule};
 use crom_cli::check::collect::collect;
 use crom_cli::check::{
-    check, check_live, check_system, duration, parse_args, read, report, Component, Cycle, Finding, Level, Port,
-    Request, Setup,
+    check, check_live, check_system, duration, parse_args, read, report, AroundLive, Component, Cycle, Finding, Level,
+    Port, Request, Setup,
 };
 use crom_cli::deploy::system::{Chain, Describe, System};
 use crom_idl::MemorySource;
@@ -1149,8 +1149,8 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
         text,
         "crom check: 3 components in 3 processes\n\
          \x20 ~ /controller has a real-time cycle and reads /scan, which /lidar writes with memory that grows, \
-         without help: a real-time read of it may retry without bound; declare the output fixed, or write it from a \
-         real-time cycle\n\
+         without help: a real-time read of it tries at most 16 times, and is busy (counted) when the writer \
+         overtakes every try; declare the output fixed, or write it from a real-time cycle\n\
          \x20   robot: the jitter of activations and the cost of a switch are not declared: the response times leave \
          them out (timing: in the file)\n\
          \x20   processor 0 of robot: 1 real-time activity, utilization 0.50\n\
@@ -1302,7 +1302,9 @@ fn a_running_domain_is_checked_as_it_is() {
     let mut tool = make(&format!("crom_cli_{}", std::process::id()));
     let _t = tool.connect_in_dyn("/whatever", "t/msg/Text", Options::default()).unwrap();
     let view = crom_cli::View::take(&domain).unwrap();
-    let (text, errors) = check_live(None, &view);
+    // A system file that declares neither.
+    let bare = System::parse(BASE).unwrap();
+    let (text, errors) = check_live(AroundLive::File(&bare), &view);
     assert_eq!(errors, 2, "{text}");
     assert!(text.starts_with("crom check --live: 3 components running (0 of them ROS 2 nodes)"), "{text}");
     assert!(text.contains("! /cmd_vel has 2 writers (/controller, /teleop)"), "{text}");
@@ -1310,8 +1312,56 @@ fn a_running_domain_is_checked_as_it_is() {
     assert!(!text.contains("/whatever"), "{text}");
     // What the system file says around it counts.
     let system = System::parse(&format!("{BASE}external: [/scna]\nmulti: [/cmd_vel]\n")).unwrap();
-    let (text, errors) = check_live(Some(&system), &view);
+    let (text, errors) = check_live(AroundLive::File(&system), &view);
     assert_eq!(errors, 0, "{text}");
+}
+
+// Without a system file, a running system is checked without what external: and multi: would
+// say: the report says so, and what depends on them is a warning, not an error. The seal of
+// the domain, where there is one, says them.
+// Verifies CK-79, CK-80.
+#[test]
+fn a_running_domain_without_its_system_file_is_checked_saying_so() {
+    let dir = Dir::new("live-undeclared");
+    let domain = Domain::with_dir(9, dir.0.join("shm")).unwrap();
+    let make =
+        |name: &str| CromComponent::builder(name).domain(domain.clone()).interfaces(interfaces()).build().unwrap();
+    let (mut a, mut b) = (make("diagnoser"), make("maps"));
+    let _a = a.connect_out_dyn("/diagnostics_of_nav", "t/msg/Text", Options::default()).unwrap();
+    let _b = b.connect_out_dyn("/diagnostics_of_nav", "t/msg/Text", Options::default()).unwrap();
+    let _b_in = b.connect_in_dyn("/incoming_map", "t/msg/Text", Options::default()).unwrap();
+    let view = crom_cli::View::take(&domain).unwrap();
+    let (text, errors) = check_live(AroundLive::Nothing, &view);
+    assert_eq!(errors, 0, "{text}");
+    assert!(
+        text.contains("no system file here nor seal of the domain: what is external and multi is not known"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "/diagnostics_of_nav has 2 writers (/diagnoser, /maps): no system file says whether that is meant"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "/maps reads /incoming_map (t/msg/Text): nobody writes it; no system file says whether it is external"
+        ),
+        "{text}"
+    );
+    // The seal says what the system file said.
+    let seal = crom::sealed::Sealed {
+        external: vec!["/incoming_map".into()],
+        multi: vec!["/diagnostics_of_nav".into()],
+        ..Default::default()
+    };
+    let (text, errors) = check_live(AroundLive::Seal(&seal), &view);
+    assert_eq!(errors, 0, "{text}");
+    assert!(text.contains("from the seal of the domain") && !text.contains("nobody writes"), "{text}");
+    assert!(!text.contains("has 2 writers"), "{text}");
+    // A seal that does not say them: errors, as a system file that does not.
+    let (text, errors) = check_live(AroundLive::Seal(&crom::sealed::Sealed::default()), &view);
+    assert_eq!(errors, 2, "{text}");
 }
 
 // Verifies CK-19.
@@ -1324,35 +1374,56 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
         c
     };
     let said = "has a real-time cycle and reads /scan, which /driver writes with memory that grows";
-    // An ordinary writer, an ordinary output: the real-time reader is told, and what to do.
+    // An ordinary writer, an ordinary output: the real-time reader is told the bound of its
+    // read, and what to do (D-177).
     let reader = realtime(input(comp("/control"), "/scan"));
     let writer = output(cycle(comp("/driver"), 100, 100), "/scan");
     let w = warnings(&setup(vec![reader.clone(), writer.clone()]));
     one(&w, said);
     one(
         &w,
-        "a real-time read of it may retry without bound; declare the output fixed, or write it from a real-time cycle",
+        "a real-time read of it tries at most 16 times, and is busy (counted) when the writer overtakes every \
+         try; declare the output fixed, or write it from a real-time cycle",
     );
     // Declared fixed, or written from a real-time cycle (fixed when it runs): nothing to say.
     let mut fixed = writer.clone();
     port(&mut fixed, "outputs", "/scan").fixed = true;
-    assert!(!warnings(&setup(vec![reader.clone(), fixed])).iter().any(|t| t.contains("memory that grows")));
+    assert!(!warnings(&setup(vec![reader.clone(), fixed.clone()])).iter().any(|t| t.contains("memory that grows")));
     let rt_writer = realtime(output(comp("/driver"), "/scan"));
     assert!(!warnings(&setup(vec![reader.clone(), rt_writer])).iter().any(|t| t.contains("memory that grows")));
     // An ordinary reader: nothing to say either.
     let ordinary = input(cycle(comp("/control"), 10, 10), "/scan");
     assert!(!warnings(&setup(vec![ordinary, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
-    // A reader whose cycle requires real time refuses it when it connects: an error (D-170).
+    // A cycle that requires real time is told the same: a warning, not an error (D-177).
+    let mut required = reader.clone();
+    required.cycles[0].contract = required.cycles[0].contract.clone().with_policy(Policy::Required);
+    one(&warnings(&setup(vec![required.clone(), writer.clone()])), said);
+    assert!(!errors(&setup(vec![required, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
+    // An input that asks for wait-free reads refuses it when its cycle starts: an error.
     let mut strict = reader.clone();
-    strict.cycles[0].contract = strict.cycles[0].contract.clone().with_policy(Policy::Required);
-    let e = errors(&setup(vec![strict, writer.clone()]));
-    one(&e, "its cycle requires real time, so the input refuses it when it connects");
-    // Read from a description: `fixed: true` is the output's.
+    port(&mut strict, "inputs", "/scan").wait_free = true;
+    let e = errors(&setup(vec![strict.clone(), writer.clone()]));
+    one(&e, "the input asks for wait-free reads (wait_free), so it refuses it when its cycle starts");
+    // And a fixed writer helps it: nothing.
+    assert!(!errors(&setup(vec![strict.clone(), fixed])).iter().any(|t| t.contains("memory that grows")));
+    // A node of ROS 2 writes through the gateway, whose writers grow: told too.
+    let mut ros2 = output(comp("/driver"), "/scan");
+    ros2.ros2 = true;
+    one(&warnings(&setup(vec![reader.clone(), ros2.clone()])), said);
+    one(&errors(&setup(vec![strict, ros2])), "asks for wait-free reads");
+    // Read from a description: `fixed: true` is the output's, `wait_free: true` the input's.
     let text = "/driver:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n";
     let read_back = read(text, "d.yaml").unwrap();
     assert!(read_back[0].ports["outputs"]["/scan"].fixed);
     assert!(read("/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n", "d.yaml")
         .is_err());
+    let text = "/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        wait_free: true\n";
+    assert!(read(text, "d.yaml").unwrap()[0].ports["inputs"]["/scan"].wait_free);
+    assert!(read(
+        "/w:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        wait_free: true\n",
+        "d.yaml"
+    )
+    .is_err());
 }
 
 // ---------------------------------------------------------------- guarded states (D-98)

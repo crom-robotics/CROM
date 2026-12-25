@@ -54,7 +54,9 @@ package Crom.Actions is
    -- A server --
    ----------------
 
-   type Server is new Ada.Finalization.Limited_Controlled with private;
+   --  A port (D-161): an activity that owns it (Crom.Activities.Own) answers through it, and
+   --  one woken by requests (On_Request) wakes on its goals, cancels and results.
+   type Server is new Any_Port with private;
 
    --  Serves action Name of C, one goal at a time.
    procedure Serve (S : in out Server; C : in out Component'Class; Name : String; Opt : Options := Default_Options);
@@ -193,9 +195,7 @@ package Crom.Actions is
 
 private
 
-   type Server is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Server is new Any_Port with null record;
 
    overriding procedure Finalize (S : in out Server);
 

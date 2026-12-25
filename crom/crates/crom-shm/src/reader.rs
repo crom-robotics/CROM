@@ -204,6 +204,9 @@ impl AsRef<Reader> for Reader {
     }
 }
 
+// The tries of a bounded read (D-177): the core's bound; fewer only in tests.
+static BOUNDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(protocol::BOUNDED_ATTEMPTS);
+
 impl Reader {
     /// How long [`Reader::connect`] waits for the writer to take the reader (D-170).
     pub const TAKEN_WITHIN: Duration = Duration::from_secs(1);
@@ -370,12 +373,16 @@ impl Reader {
     }
 
     // Pins the latest buffer: with the help of its writer if it gives it (bounded), else
-    // trying again while publications come in between. The `latest` word and the retries.
-    fn pin(&mut self) -> Result<(Option<u64>, u64)> {
+    // trying again while publications come in between, at most `attempts` times (`Busy`
+    // when every try was overtaken, D-177). The `latest` word and the retries.
+    fn pin(&mut self, attempts: u64) -> Result<(Option<u64>, u64)> {
         let haz = self.hazard.view::<HazHeader>(0);
         let latest = &self.data.view::<DataHeader>(0).latest;
         if self.index >= self.geometry.help_entries {
-            return Ok(protocol::pin_counted(latest, &haz.hazard));
+            return protocol::pin_within(latest, &haz.hazard, attempts).map_err(|protocol::Overtaken| {
+                haz.retries.fetch_add(attempts, Relaxed);
+                Error::Busy
+            });
         }
         self.token = protocol::next_token(self.token, entry_id(self.word));
         let at = self.geometry.help_offset(self.index);
@@ -388,6 +395,26 @@ impl Reader {
     ///
     /// Reports a corrupt segment as an error instead of hiding it.
     pub fn try_get(&mut self) -> Result<Option<Sample<'_>>> {
+        self.try_get_within(u64::MAX)
+    }
+
+    /// [`Reader::try_get`] in a bounded number of steps, for a real-time thread (D-177): a
+    /// reader its writer helps pins in at most two tries and the help; one it does not
+    /// help tries [`protocol::BOUNDED_ATTEMPTS`] times and gives [`Error::Busy`] when a
+    /// publication overtook every try. Nothing is pinned then, the sample read before
+    /// included.
+    pub fn try_get_bounded(&mut self) -> Result<Option<Sample<'_>>> {
+        self.try_get_within(BOUNDED.load(Relaxed))
+    }
+
+    /// For tests: bounded reads try `attempts` times (1 to [`protocol::BOUNDED_ATTEMPTS`],
+    /// never more), so that a busy read is seen without a writer faster than any real one.
+    #[doc(hidden)]
+    pub fn bound_reads_for_tests(attempts: u64) {
+        BOUNDED.store(attempts.clamp(1, protocol::BOUNDED_ATTEMPTS), Relaxed);
+    }
+
+    fn try_get_within(&mut self, attempts: u64) -> Result<Option<Sample<'_>>> {
         // A sample lent out stays pinned until it comes back (D-115).
         if self.is_holding() {
             return Err(Error::Held);
@@ -396,7 +423,7 @@ impl Reader {
         if !self.taken() {
             return Ok(None);
         }
-        let (pinned, retries) = self.pin()?;
+        let (pinned, retries) = self.pin(attempts)?;
         if retries > 0 {
             // For the tools (Aud-1): how often a publication came in between.
             self.hazard.view::<HazHeader>(0).retries.fetch_add(retries, Relaxed);

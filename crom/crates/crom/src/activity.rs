@@ -175,6 +175,26 @@ impl Drop for Running {
     }
 }
 
+// While it lives, this thread drives a life cycle and runs no activity, even the one it runs
+// steps of (in the calling thread): what the driver writes, such as the answers of the
+// services of the component, is the component's, not that activity's (D-161).
+struct Driving(u64, Option<(String, String)>);
+
+impl Driving {
+    fn enter() -> Self {
+        let current = CURRENT.with(|c| c.replace(0));
+        Driving(current, AMONG_SEVERAL.with(|a| a.borrow_mut().take()))
+    }
+}
+
+impl Drop for Driving {
+    fn drop(&mut self) {
+        CURRENT.with(|c| c.set(self.0));
+        let among = self.1.take();
+        AMONG_SEVERAL.with(|a| *a.borrow_mut() = among);
+    }
+}
+
 // Whether `fqn` is the full name of the node `node` of `namespace`, nothing reserved: on the
 // way of every write of an output that no activity owns.
 fn is_fqn_of(fqn: &str, namespace: &str, node: &str) -> bool {
@@ -421,38 +441,31 @@ impl Activity<'_> {
         Ok(self)
     }
 
-    /// It also runs as soon as one of `ports` has new data, without owning them (D-162): they
-    /// go on being read, drained and checked by whoever reads them, from any activity. It
-    /// follows them when they move (`crom remap`). Besides its clock, at most as often as its
-    /// schedule's `at_most` says; with [`crate::Schedule::on_triggers`], only then. The
-    /// [`crate::DataTrigger`] it gives says, in its step, which of them has new data
-    /// ([`crate::DataTrigger::has_new`] by place), and takes others with `watch`. Said once,
-    /// before its step is given.
-    ///
-    /// ```ignore
-    /// let mut sense = sensors.activity("sense", crom::Schedule::on_triggers())?;
-    /// let fresh = sense.on_new_data_of(&[&scan, &imu])?;
-    /// ```
-    pub fn on_new_data_of(&mut self, ports: &[&dyn crate::InputPort]) -> Result<crate::DataTrigger, Error> {
-        let name = format!("{}:ports", self.owner.name);
-        let cycle = match &mut self.engine {
-            Engine::Waiting(cycle, _) => cycle,
-            _ => {
-                return Err(Error::Cycle {
-                    name: self.label.clone(),
-                    reason: "the ports it wakes on are said before its step is given".into(),
-                })
+    /// It also runs as soon as one of `ports`, inputs it does not own, has new data (D-162):
+    /// they go on being read wherever the program keeps them, and the activity follows them
+    /// when they move to another topic. Said before its step is given.
+    pub fn on_new_data_of(&mut self, ports: &[&dyn crate::InputPort]) -> Result<&mut Self, Error> {
+        let trigger = crate::trigger::on_ports(&format!("{}:data_of", self.label), ports)?;
+        self.on_data(&trigger)
+    }
+
+    /// It also runs as soon as one of `topics` has new data, by name, without reading them
+    /// (D-161): a topic another part of the program reads, or nobody. Said before its step is
+    /// given.
+    pub fn on_topics(&mut self, topics: &[&str]) -> Result<&mut Self, Error> {
+        let trigger = crate::trigger::on_topics(&format!("{}:topics", self.label), topics)?;
+        self.on_data(&trigger)
+    }
+
+    // Listens to a trigger by data of its own, while it has no step yet.
+    fn on_data(&mut self, trigger: &crate::Trigger) -> Result<&mut Self, Error> {
+        match &mut self.engine {
+            Engine::Waiting(cycle, _) => {
+                cycle.on(trigger);
+                Ok(self)
             }
-        };
-        if cycle.data_of.is_some() {
-            return Err(Error::Cycle {
-                name: self.label.clone(),
-                reason: "on_new_data_of is said once: give it every port at once (or watch others later)".into(),
-            });
+            _ => Err(Error::Cycle { name: self.label.clone(), reason: "what wakes it is said before its step".into() }),
         }
-        let trigger = crate::trigger::on_ports(&name, ports)?;
-        cycle.on_new_data_of(trigger.clone());
-        Ok(crate::DataTrigger::new(trigger))
     }
 
     // Its cycle, while it has no step yet, for a shared trigger.
@@ -517,8 +530,18 @@ impl<S: Source> Component<S> {
         value: T,
     ) -> Result<crate::Guarded<T>, Error> {
         let guarded = crate::Guarded::new(name, value, &[])?;
-        self.add_guarded(Box::new(guarded.clone()));
+        self.uses(&guarded);
         Ok(guarded)
+    }
+
+    /// This component uses `guarded` too, made by another component ([`Component::guarded`])
+    /// or by nobody ([`crate::Guarded::new`] with no users): a run shares it among the
+    /// activities and the chains with a step of every component of the run that uses it, so
+    /// a state shared by several components is declared in full and `crom check` knows each
+    /// of its holders. Said again, nothing changes. Before the run: from its start, while they
+    /// run, only they may use it.
+    pub fn uses<T: Send + std::fmt::Debug + 'static>(&self, guarded: &crate::Guarded<T>) {
+        self.add_guarded(Box::new(guarded.clone()));
     }
 
     /// Keeps `activity`, made of this component and given its step, until a run of the
@@ -1143,14 +1166,34 @@ pub fn plan_run<'a, 'l, S: Source>(
             activity.owner.several.store(mine.len() > 1, Ordering::Release);
         }
     }
-    // Who shares the guarded states of each component: its activities, and the chains with a
-    // step of it (D-161).
+    // Who shares each guarded state: the activities, and the chains with a step, of every
+    // component of the run that uses it (D-161), each once.
+    type Shared<'o> = (Box<dyn crate::guarded::Sharing>, Vec<&'o Arc<Owner>>);
+    let mut states: Vec<Shared<'_>> = Vec::new();
     for (component, name) in components.iter().zip(&names) {
         let prefix = format!("{name}:");
         let mut users: Vec<&Arc<Owner>> =
             all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
-        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| stage == name)).map(|l| &l.owner));
-        if let Err(e) = component.share_guarded(&users) {
+        // A stage is named by its component, or by its cycle (`/c:rt`, as the C interface adds it).
+        let of_it = |stage: &String| crom_core::names::Activity::component_of(stage) == name.as_str();
+        users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| of_it(stage))).map(|l| &l.owner));
+        for state in component.guarded_states() {
+            let at = match states.iter().position(|(s, _)| s.key() == state.key()) {
+                Some(at) => at,
+                None => {
+                    states.push((state, Vec::new()));
+                    states.len() - 1
+                }
+            };
+            for user in &users {
+                if !states[at].1.iter().any(|u| Arc::ptr_eq(u, user)) {
+                    states[at].1.push(user);
+                }
+            }
+        }
+    }
+    for (state, users) in &states {
+        if let Err(e) = state.share_among(users) {
             codes.give_back(components);
             return Err(e);
         }
@@ -1414,6 +1457,7 @@ struct DriverStage<'d, 'c>(&'d mut Driver<'c>);
 
 impl Stage for DriverStage<'_, '_> {
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error> {
+        let _driving = Driving::enter();
         Ok(matches!(self.0.once_within(whole)?, Drove::Stopped))
     }
 

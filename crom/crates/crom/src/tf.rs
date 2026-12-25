@@ -855,6 +855,23 @@ impl TfTree {
         true
     }
 
+    // Room for what one update can bring, made between cycles so that a step never reserves
+    // (§8.22): for each frame that moves, `moving` more transforms (and half what it holds,
+    // as it grows to its cache); for each fixed one, `fixed` more.
+    fn make_room(&mut self, moving: usize, fixed: usize) {
+        for frame in &mut self.frames {
+            if !frame.samples.is_empty() {
+                let want = moving.max(frame.samples.len() / 2);
+                if frame.samples.capacity() - frame.samples.len() < want {
+                    frame.samples.reserve(want);
+                }
+            }
+            if !frame.fixed.is_empty() && frame.fixed.capacity() - frame.fixed.len() < fixed {
+                frame.fixed.reserve(fixed);
+            }
+        }
+    }
+
     // A view of what is known now: what is taken in from here on, it does not see.
     fn pin(&mut self) -> u64 {
         let bound = self.generation;
@@ -1295,8 +1312,8 @@ pub fn decode_tf_message(bytes: &[u8], mut each: impl FnMut(&str, &str, i64, Tra
 /// ```
 ///
 /// A lookup never waits. Handed to [`Component::run`], the buffer takes in what arrived
-/// when each cycle begins, and holds still during the step; otherwise [`Tf::update`]
-/// does it.
+/// between cycles and when each cycle begins, and holds still during the step; otherwise
+/// [`Tf::update`] does it.
 #[derive(Debug)]
 pub struct Tf {
     tree: TfTree,
@@ -1383,7 +1400,7 @@ impl Tf {
     /// Makes it a buffer the cycles of a component share, each with its own view: see
     /// [`SharedTf`].
     pub fn share(self) -> SharedTf {
-        SharedTf { inner: Arc::new(Mutex::new(Viewed { tf: self, views: Vec::new() })) }
+        SharedTf { inner: Arc::new(Mutex::new(Viewed { tf: self, views: Vec::new(), ports: 0 })) }
     }
 }
 
@@ -1405,11 +1422,26 @@ impl Port for Tf {
     fn between_cycles(&mut self) {
         self.moving.between_cycles();
         self.fixed.between_cycles();
+        // What arrived meanwhile is taken in now, outside the step: a backlog (the first
+        // cycle, or the first after activation) does not make the next cycle late. An error
+        // is said by the picture of the cycle.
+        let _ = self.update();
+        self.make_room();
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.moving.prepare_realtime()?;
-        self.fixed.prepare_realtime()
+        self.fixed.prepare_realtime()?;
+        let _ = self.update();
+        self.make_room();
+        Ok(())
+    }
+}
+
+impl Tf {
+    // What the next update can bring fits without reserving inside the step.
+    fn make_room(&mut self) {
+        self.tree.make_room(self.moving.most_per_drain(), self.fixed.most_per_drain());
     }
 }
 
@@ -1418,6 +1450,8 @@ impl Port for Tf {
 struct Viewed {
     tf: Tf,
     views: Vec<(u64, u64)>,
+    // How many of its ports were readied for real time.
+    ports: usize,
 }
 
 impl Viewed {
@@ -1571,7 +1605,12 @@ impl Port for SharedTf {
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
-        self.lock().tf.prepare_realtime()
+        let mut viewed = self.lock();
+        // Each port of the buffer opens one view at a time: room for it, now.
+        viewed.ports += 1;
+        let more = viewed.ports.saturating_sub(viewed.views.len());
+        viewed.views.reserve(more);
+        viewed.tf.prepare_realtime()
     }
 }
 
@@ -1645,8 +1684,16 @@ impl<S: Source> Component<S> {
 
     /// Tells where frames are, on `/tf` and `/tf_static`.
     pub fn tf_broadcaster(&mut self) -> Result<TfBroadcaster, Error> {
-        let moving = Options { depth: TF_DEPTH, ..Options::default() };
-        let fixed = Options { transient_local: true, depth: 1, history: 0, ..Options::default() };
+        self.tf_broadcaster_with(Options::default())
+    }
+
+    /// [`Component::tf_broadcaster`] whose outputs take `options`: its `capacity`, `fixed`,
+    /// `max_readers`, `wait_free_readers`, `local`, `integrity` and `valid_for` (the depth and
+    /// durability are those of TF). Fixed, a real-time reader of `/tf` reads it wait-free
+    /// (D-177); a message larger than `capacity` is then an error.
+    pub fn tf_broadcaster_with(&mut self, options: Options) -> Result<TfBroadcaster, Error> {
+        let moving = Options { depth: TF_DEPTH, transient_local: false, history: 0, ..options };
+        let fixed = Options { transient_local: true, depth: 1, history: 0, valid_for: None, ..options };
         Ok(TfBroadcaster {
             moving: self.connect_out_bytes_as(
                 "/tf",

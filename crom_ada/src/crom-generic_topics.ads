@@ -34,7 +34,7 @@ package Crom.Generic_Topics is
    function Installed_Types return String;
 
    --  An input of CROM as any other (Crom.Any_Input): a port of a schedule, owned with Own,
-   --  woken on with On_New_Data, watched with On_New_Data_Of and Watch.
+   --  woken on with On_New_Data, watched in an Input_Set (Watch: Data_Of of an activity).
    type Generic_Input is new Crom.Any_Input with private;
 
    --  Reads Topic, of type Type_Name ("nav_msgs/msg/Odometry"). It does not need to exist yet.

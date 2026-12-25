@@ -152,6 +152,8 @@ had not come; every writer of the topic must add it
 ([features](features.md#checked-messages)). `crom.Options(valid_for=0.3)` makes each message
 of an output good for 0.3 s after it is published: older, every reader of CROM takes it as
 none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `crom.Options(wait_free=True)` asks such an input for wait-free reads only: an elastic
+writer is then refused when its cycle starts, and `crom check` says it as an error.
 
 ## Inputs
 
@@ -169,6 +171,7 @@ none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 | `has_writer`, `writers` | whether the topic has live writers, and how many |
 | `refused`, `invalid_times` | how many messages it refused (a wrong check, a damaged header, bytes that do not decode) and how many values it took stamped ahead of the clock (D-166): counted by the core |
 | `lost` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `info.lost` of the next message of that writer |
+| `busy` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 A value returned by `get()` is yours: it does not change when the next one arrives.
@@ -462,11 +465,17 @@ self.activity('answer', self.answer, on_request=[self.service])           # no c
 ```
 
 - **On new data** of the inputs in `on_new_data` (D-156); they become the activity's own.
-- **On new data of inputs it does not own**, in `on_new_data_of` (D-162): read, drained and
-  checked by whoever reads them, from any activity. A `GenericIn` (and a `GenericOut` among
-  the `outputs`) is a port as any other in a schedule.
 - **On a request** to a server in `on_request` (a service or an action server).
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `on_new_data_of=[scan]` wakes it on inputs another
+  part of the program reads (it follows them when they move), and `on_topics=['/scan']` on
+  topics by name, without reading them. A `GenericIn` (and a `GenericOut` among the
+  `outputs`) is a port as any other in a schedule.
+
+`hz_from=f` is its rate, asked of `f` each time the component becomes active (D-147): its
+`hz` is then the most often it runs. A step given to `run()` wakes on its own inputs and
+servers too (`on_new_data`, `on_request`: it runs as an activity of one step);
+`on_new_data_of`, `on_topics` and `hz_from` are of an activity or a schedule.
 
 ```python
 class Planner(crom.Component):
@@ -529,7 +538,8 @@ in the calling thread, with nothing else; in `crom.run` it runs in a thread of i
 to the activities, with the same life cycles and the same end. `pipeline.py` (a chain run
 alone), `two_rates.py` and `reconfigure.py` in `crom_examples` are complete programs.
 
-`add` says more about a step with keywords:
+`add` says more about a step with keywords (`on_request=True`: it also runs as soon as a
+server among its ports is asked):
 
 ```python
 chain.add(controller, command, inputs=[scan], hz=30.0)             # its own rate
@@ -738,6 +748,8 @@ what the step keeps with stamps of the time before is of another time.
 ```python
 # Telling where frames are.
 told = component.tf_broadcaster()
+# Fixed, for real-time readers of /tf (D-177): its messages must fit.
+fixed = component.tf_broadcaster(crom.Options(capacity=4096, fixed=True))
 told.send_static('base_link', 'laser', crom.Transform.from_translation(0.2, 0.0, 0.3))  # once
 
 # Asking.

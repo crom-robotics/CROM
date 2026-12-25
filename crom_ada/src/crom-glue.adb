@@ -57,7 +57,8 @@ package body Crom.Glue is
          Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
          Fixed           => Boolean'Pos (Opt.Fixed),
          Integrity       => Boolean'Pos (Opt.Integrity),
-         Valid_For_Ns    => Interfaces.Unsigned_64 (Lasting (Opt.Valid_For, "options: valid_for")));
+         Valid_For_Ns    => Interfaces.Unsigned_64 (Lasting (Opt.Valid_For, "options: valid_for")),
+         Wait_Free_Reads => Boolean'Pos (Opt.Wait_Free));
    end To_C;
 
    function Lasting (D : Duration; What : String) return Interfaces.Integer_64 is

@@ -594,6 +594,40 @@ TEST(Api, a_drain_says_what_its_writer_lost_and_the_input_counts_it)
   EXPECT_EQ(input.lost(), lost);
 }
 
+TEST(Api, a_real_time_input_reads_an_elastic_writer_bounded_unless_it_asks_for_wait_free)
+{
+  // D-177: a real-time input reads a writer without help in a bounded number of tries; one
+  // that asks for wait-free reads refuses it, and a fixed writer helps it.
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto elastic = writer.connect_out<String>("/elastic");
+  elastic.set(text("grows"));
+  const auto rt = crom::Schedule::every(5ms).handle_signals(false).max_cycles(3).realtime(crom::Realtime::IfPermitted);
+  auto strict = domain.component("strict");
+  EXPECT_FALSE(crom::Options().wait_free);
+  auto wait_free = strict.connect_in<String>("/elastic", crom::Options().as_wait_free());
+  EXPECT_EQ(
+    status_of([&] {strict.run(rt, crom::Inputs(wait_free), [](crom::Cycle &) {});}), crom::Status::Argument);
+  auto bounded = domain.component("bounded");
+  auto input = bounded.connect_in<String>("/elastic");
+  std::string seen;
+  bounded.run(rt, crom::Inputs(input), [&](crom::Cycle &) {seen = input.get()->data;});
+  EXPECT_EQ(seen, "grows");
+  EXPECT_EQ(input.busy(), 0u);
+  // A TF broadcaster made fixed is read wait-free.
+  auto told = writer.tf_broadcaster(crom::Options::with_capacity(2048).as_fixed());
+  told.send("odom", "base", crom::Time::from_nanoseconds(1), crom::Transform::from_translation(1.0, 0.0, 0.0));
+  auto controller = domain.component("controller");
+  auto tf_in = controller.connect_in_generic("/tf", "tf2_msgs/msg/TFMessage", crom::Options().as_wait_free());
+  bool got = false;
+  controller.run(
+    rt, crom::Inputs(tf_in), [&](crom::Cycle &) {
+      tf_in.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {got = true;});
+    });
+  EXPECT_TRUE(got);
+  EXPECT_EQ(tf_in.busy(), 0u);
+}
+
 TEST(Api, a_client_that_calls_faster_than_its_server_takes_is_told)
 {
   // The requests its history overwrote before the server took them (D-171).
@@ -3692,6 +3726,48 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
     crom::Status::Argument);
 }
 
+// D-162, D-173: an activity woken by an input it does not own, or by a topic by name, under a
+// clock of a minute; a step given to run() that wakes on its inputs runs as an activity.
+TEST(Activities, wake_on_inputs_not_owned_topics_and_a_run_on_its_inputs)
+{
+  for (int how = 0; how < 3; ++how) {
+    Domain domain;
+    auto writer = domain.component("writer");
+    auto listener = domain.component("listener");
+    auto out = writer.connect_out<String>("/news");
+    auto in = listener.connect_in<String>("/news");
+    std::vector<std::string> got;
+    auto step = [&](crom::Cycle & cycle) {
+        in.drain([&](const String & m, const crom::SampleInfo &) {got.push_back(m.data);});
+        if (!got.empty()) {cycle.stop();}
+      };
+    std::thread talker([&] {
+        std::this_thread::sleep_for(300ms);
+        out.set(text("news"));
+      });
+    const auto started = std::chrono::steady_clock::now();
+    if (how == 0) {
+      listener.activity("listen", every(60s).on_new_data_of(in).at_most(100.0), step);
+      crom::run(listener);
+    } else if (how == 1) {
+      listener.activity("listen", every(60s).on_topics({"/news"}).at_most(100.0), step);
+      crom::run(listener);
+    } else {
+      listener.run(every(60s).on_new_data(in).at_most(100.0), crom::Inputs(in), step);
+    }
+    talker.join();
+    EXPECT_EQ(got, std::vector<std::string>{"news"}) << how;
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 30s) << how;
+  }
+  Domain domain;
+  auto node = domain.component("node");
+  auto in = node.connect_in<String>("/t");
+  // A step given to run() runs by its schedule and its own inputs.
+  EXPECT_EQ(status_of([&] {node.run(every(1s).on_new_data_of(in), [](crom::Cycle &) {});}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.run(every(1s).hz_from([] {return 1.0;}), [](crom::Cycle &) {});}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.activity("x", every(1s).on_topics({"/a", "/a"}), [](crom::Cycle &) {});}), crom::Status::Argument);
+}
+
 // A value that is not a message: something of the program, with memory of its own.
 struct Grid
 {
@@ -3969,6 +4045,45 @@ TEST(Activities, a_guarded_state_is_shared_by_the_activities_of_its_component_on
   EXPECT_GE(refused.load(), 3);
   EXPECT_EQ(torn.load(), 0);
   EXPECT_GT(grid.stats().hold_overruns, 30u);
+}
+
+// A state of several components (D-167): each that uses it says so, and a run shares it
+// among the activities of all of them; a component that does not is refused while they run.
+TEST(Activities, a_guarded_state_used_by_several_components_is_shared_by_all_of_them)
+{
+  Domain domain;
+  auto base = domain.component("base");
+  auto planner = domain.component("planner");
+  auto stranger = domain.component("stranger");
+  crom::Guarded<std::uint64_t> state("nav_state*", 0);
+  state.max_hold(1ms);
+  base.uses(state);
+  planner.uses(state);
+  planner.uses(state);
+  std::atomic<int> refused{0}, failed{0};
+  base.activity(
+    "control", every(1ms), [&](crom::Cycle & cycle) {
+      state.with([](auto & v) {++v;});
+      if (cycle.number() >= 30) {
+        cycle.stop();
+      }
+    });
+  planner.activity(
+    "plan", every(1ms), [&] {
+      if (status_of([&] {state.with([](auto & v) {++v;});}) != static_cast<crom::Status>(0)) {
+        ++failed;
+      }
+    });
+  stranger.activity(
+    "other", every(1ms), [&] {
+      if (status_of([&] {state.with([](auto &) {});}) == crom::Status::Activity) {
+        ++refused;
+      }
+    });
+  crom::run(base, planner, stranger);
+  EXPECT_EQ(failed.load(), 0) << "an activity of a component that uses it was refused";
+  EXPECT_GE(refused.load(), 3);
+  EXPECT_GE(state.with([](auto & v) {return v;}), 30u);
 }
 
 TEST(Time, instants_and_spans_with_the_rules_of_the_core)

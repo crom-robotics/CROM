@@ -211,6 +211,8 @@ pub struct crom_options_t {
     /// For an output: how long each message is good for after it is published, in
     /// nanoseconds (Aud-8); 0: for ever.
     pub valid_for_ns: u64,
+    /// For an input of a real-time cycle: reads only writers that help it (ABI 1.14, D-177).
+    pub wait_free: u8,
 }
 
 /// Where a sample comes from.
@@ -611,7 +613,7 @@ fn c_topic(topic: &str) -> CString {
 
 sized! {
     // What a caller fills (Plain: integers, pointers and `u8` flags), and its defaults.
-    plain crom_options_t => options_default(),
+    plain crom_options_t [since 1.0 before wait_free] => options_default(),
     plain crom_schedule_t [since 1.0 before on_alloc] => schedule_with(Duration::from_secs(1)),
     plain activities::crom_stage_t [since 1.0 before raises] => activities::stage_base(),
     plain crom_param_options_t => param_options_base(),
@@ -671,9 +673,9 @@ unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
     let o = unsafe { sized::read(given) }.map_err(|e| argument(&format!("options: {e}")))?;
     let (history, capacity, max_readers, depth, valid_for_ns) =
         (o.history, o.capacity, o.max_readers, o.depth, o.valid_for_ns);
-    let (reliable, transient_local, local, wait_free_readers, fixed, integrity) =
-        (o.reliable, o.transient_local, o.local, o.wait_free_readers, o.fixed, o.integrity);
-    if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 {
+    let (reliable, transient_local, local, wait_free_readers, fixed, integrity, wait_free) =
+        (o.reliable, o.transient_local, o.local, o.wait_free_readers, o.fixed, o.integrity, o.wait_free);
+    if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 || wait_free > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
     Ok(Options {
@@ -688,6 +690,7 @@ unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
         fixed: fixed == 1,
         integrity: integrity == 1,
         valid_for: (valid_for_ns != 0).then(|| Duration::from_nanos(valid_for_ns)),
+        wait_free: wait_free == 1,
     })
 }
 
@@ -760,6 +763,7 @@ pub fn options_default() -> crom_options_t {
         fixed: u8::from(o.fixed),
         integrity: u8::from(o.integrity),
         valid_for_ns: o.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
+        wait_free: u8::from(o.wait_free),
     }
 }
 
@@ -1973,6 +1977,14 @@ pub unsafe extern "C" fn crom_in_lost(input: *const crom_in_t) -> u64 {
     catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.lost()))).unwrap_or(0)
 }
 
+/// How many of its real-time reads were overtaken by a writer without help at every try
+/// (D-177). 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_busy(input: *const crom_in_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.busy()))).unwrap_or(0)
+}
+
 /// Largest message the topic accepts; 0 for a null handle.
 #[no_mangle]
 pub unsafe extern "C" fn crom_out_capacity(output: *const crom_out_t) -> usize {
@@ -2282,8 +2294,9 @@ pub struct crom_cycle_t {
 // The inputs of a cycle, as the caller gave them.
 struct Inputs<'a>(&'a [*mut crom_in_t]);
 
-// What a cycle takes a picture of: the inputs given, and the transforms of its component.
-struct CyclePorts<'a>(Inputs<'a>, TfList);
+// What a cycle takes a picture of: the inputs given, and the transforms of its component
+// (borrowed: a cycle copies nothing to begin).
+struct CyclePorts<'a>(Inputs<'a>, &'a TfList);
 
 impl Ports for CyclePorts<'_> {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
@@ -2526,6 +2539,14 @@ fn cycle_create(
     schedule: Schedule,
     mut cycle: Out<'_, *mut crom_cycle_t>,
 ) -> Result<(), Fail> {
+    // Cycles driven by the program run by their clock: what else wakes a step is of an
+    // activity, which the core runs (D-161); said, never ignored (D-173).
+    if schedule.is_of_an_activity() {
+        return Err(argument(
+            "schedule: cycles driven by the program run by their clock; waking on data or requests and the \
+             calling thread are of an activity (crom_activity_create, crom_component_schedule)",
+        ));
+    }
     let (inner, tfs) = match (component, name) {
         (Some(component), None) => (Cycle::for_component(&component.locked(), schedule)?, component.tfs_of("")),
         (Some(component), Some(name)) => {
@@ -2566,7 +2587,7 @@ unsafe impl Send for BridgePorts {}
 
 impl Ports for BridgePorts {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-        CyclePorts(Inputs(&self.inputs), self.tfs.clone()).each(f);
+        CyclePorts(Inputs(&self.inputs), &self.tfs).each(f);
     }
 }
 
@@ -2764,8 +2785,9 @@ pub unsafe extern "C" fn crom_cycle_begin(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, cycle.tfs.clone());
-        tick.put(&tick_of(cycle.inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
+        let crom_cycle_t { inner, tfs } = cycle;
+        let mut ports = CyclePorts(given, tfs);
+        tick.put(&tick_of(inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
 }
@@ -2797,8 +2819,9 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, cycle.tfs.clone());
-        tick.put(&tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?))
+        let crom_cycle_t { inner, tfs } = cycle;
+        let mut ports = CyclePorts(given, tfs);
+        tick.put(&tick_of(inner.begin_within(&whole.inner, &mut ports)?))
             .map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
@@ -2828,8 +2851,10 @@ pub unsafe extern "C" fn crom_cycle_end(
 ) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: handles made by this library and `count` inputs in `inputs_list`.
-        let (mut ports, cycle) = unsafe { (inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
-        cycle.inner.end(&mut ports);
+        let (given, cycle) = unsafe { (inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
+        // The transforms too: the view its step had closes (8.25, case 16).
+        let crom_cycle_t { inner, tfs } = cycle;
+        inner.end(&mut CyclePorts(given, tfs));
         Ok(())
     })
 }
@@ -4831,12 +4856,25 @@ pub unsafe extern "C" fn crom_tf_broadcaster_create(
     component: *mut crom_component_t,
     broadcaster: *mut *mut crom_tf_broadcaster_t,
 ) -> crom_status_t {
+    // SAFETY: forwarded from the caller; null options are the defaults.
+    unsafe { crom_tf_broadcaster_create_with(component, std::ptr::null(), broadcaster) }
+}
+
+/// [`crom_tf_broadcaster_create`] whose outputs take `options` (null: the defaults), so that
+/// `/tf` can be fixed for real-time readers (D-177).
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_broadcaster_create_with(
+    component: *mut crom_component_t,
+    opts: *const crom_options_t,
+    broadcaster: *mut *mut crom_tf_broadcaster_t,
+) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and a writable `broadcaster`.
-        let (mut broadcaster, component) =
-            unsafe { (out(broadcaster, "broadcaster")?, shared(component, "component")) };
+        // SAFETY: the header's contract: a handle made by this library, options of the size
+        // they start with (or null) and a writable `broadcaster`.
+        let (mut broadcaster, component, options) =
+            unsafe { (out(broadcaster, "broadcaster")?, shared(component, "component"), options(opts)) };
         broadcaster.put(std::ptr::null_mut());
-        let inner = component?.locked().tf_broadcaster()?;
+        let inner = component?.locked().tf_broadcaster_with(options?)?;
         broadcaster.put(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner })));
         Ok(())
     })

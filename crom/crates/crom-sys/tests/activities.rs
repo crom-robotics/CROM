@@ -1655,6 +1655,48 @@ fn a_guarded_state_of_the_component_is_shared_by_its_activities_with_no_list() {
     }
 }
 
+// A state of several components (D-167): each that uses it says so, and the run shares it
+// among the activities of all of them.
+#[test]
+fn a_guarded_state_used_by_several_components_is_shared_by_the_activities_of_each() {
+    let t = TestDir::new();
+    let (planner, controller) = (t.component("planner"), t.component("controller"));
+    let (name, mut guarded) = (c("map"), null_mut());
+    assert_eq!(unsafe { crom_component_guarded(planner, name.as_ptr(), &mut guarded) }, CROM_OK);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, guarded) }, CROM_OK);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, guarded) }, CROM_OK, "said again: nothing changes");
+    assert_eq!(unsafe { crom_component_uses_guarded(null_mut(), guarded) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_component_uses_guarded(controller, null()) }, CROM_ERR_ARGUMENT);
+    let using = Using { guarded, inside: AtomicU64::new(0), failed: AtomicI32::new(CROM_OK) };
+    let mut steps = stage(&Book::default(), &[]);
+    steps.step = Some(component_guarded_step);
+    steps.user = &using as *const Using as *mut c_void;
+    let a = activity(planner, "plan", 2, &steps);
+    let b = activity(controller, "follow", 2, &steps);
+    // And a chain whose step is a named cycle of the controller (`/controller:rt`).
+    let (chain_name, cycle) = (c("rt"), c("rt"));
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(chain_name.as_ptr(), &every_ms(2), &mut chained) }, CROM_OK);
+    let mut in_chain = steps;
+    in_chain.component = controller;
+    in_chain.cycle = cycle.as_ptr();
+    assert_eq!(unsafe { crom_chain_add(chained, &in_chain) }, CROM_OK, "{}", last_error());
+    let components = [planner, controller];
+    let status =
+        unsafe { crom_run_components(components.as_ptr(), 2, null(), 0, [chained].as_ptr(), 1, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(using.failed.load(Ordering::SeqCst), CROM_OK, "a user of a component that uses it was refused");
+    assert!(using.inside.load(Ordering::SeqCst) >= 10);
+    unsafe {
+        crom_chain_destroy(chained);
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_guarded_destroy(guarded);
+        crom_component_destroy(planner);
+        crom_component_destroy(controller);
+    }
+}
+
 #[test]
 fn a_step_given_later_is_a_stage_and_a_schedule_from_c_wakes_on_data_or_requests() {
     let t = TestDir::new();
@@ -2224,7 +2266,8 @@ fn turns_are_rung_on_a_socket_and_taken_without_waiting() {
 }
 
 // D-162 "an activity too": an activity with no clock wakes on the data of an input it does
-// not own (CROM_PORT_IN_WATCHED), and a stage of a chain refuses one.
+// not own (crom_activity_on_new_data_of), which stays the program's to read; refused once the
+// activity has its step, and for a null handle.
 #[test]
 fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
     let t = TestDir::new();
@@ -2237,13 +2280,17 @@ fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
     }
     let book = Book::default();
     book.stop_after.store(3, Ordering::SeqCst);
-    let watched = [crom_port_t { kind: CROM_PORT_IN_WATCHED, handle: input.cast() }];
-    let given = stage(&book, &watched);
     let mut schedule = every_ms(1000);
     schedule.run_flags = CROM_RUN_WITHOUT_CLOCK;
     let (name, mut made) = (c("sense"), null_mut());
-    let status = unsafe { crom_activity_create(listener, name.as_ptr(), &schedule, &given, &mut made) };
-    assert_eq!(status, CROM_OK, "{}", last_error());
+    let watched = [input as *const crom_in_t];
+    unsafe {
+        assert_eq!(crom_activity_create(listener, name.as_ptr(), &schedule, null(), &mut made), CROM_OK);
+        assert_eq!(crom_activity_on_new_data_of(made, watched.as_ptr(), 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_activity_on_new_data_of(null_mut(), watched.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_activity_set_step(made, &stage(&book, &[])), CROM_OK, "{}", last_error());
+        assert_ne!(crom_activity_on_new_data_of(made, watched.as_ptr(), 1), CROM_OK, "after its step");
+    }
     let o = out as usize;
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let over = done.clone();
@@ -2261,19 +2308,11 @@ fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
     assert_eq!(status, CROM_OK, "{}", last_error());
     assert_eq!(book.steps.load(Ordering::SeqCst), 3);
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "woken by data: {:?}", started.elapsed());
-    // The input is still free: read by anyone, never owned by the activity.
+    // Not its own: the program reads it as before.
     let mut updated = false;
     assert_eq!(unsafe { crom_in_updated(input, &mut updated) }, CROM_OK);
-    // A step of a chain wakes on what it does not own through crom_chain_trigger_on_ports.
-    let (chain_name, mut chained) = (c("rt"), null_mut());
-    assert_eq!(unsafe { crom_chain_create(chain_name.as_ptr(), &every_ms(10), &mut chained) }, CROM_OK);
-    let mut in_chain = stage(&book, &watched);
-    in_chain.component = listener;
-    assert_eq!(unsafe { crom_chain_add(chained, &in_chain) }, CROM_ERR_ARGUMENT);
-    assert!(last_error().contains("crom_chain_trigger_on_ports"), "{}", last_error());
     unsafe {
         crom_out_destroy(out);
-        crom_chain_destroy(chained);
         crom_activity_destroy(made);
         crom_in_destroy(input);
         crom_component_destroy(listener);

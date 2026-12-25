@@ -30,13 +30,17 @@ port. Between cycles a port only swaps its table when it changed: no system call
 allocation, no reading of the directory, however large the domain is. A writer that joined
 is read within one round of the discoverer.
 
-A real-time input needs writers that help it: a writer that is not fixed (or that has more
-readers than it helps, `wait_free_readers`) gives no help, so a real-time read of it may retry
-without bound. An input of cycles that require real time (`Required`) refuses such a writer
-when its cycle starts (an error that says to declare the output fixed) and never reads one
-that comes later; with real time only tried (`IfPermitted`) it is said once, and read. A
-writer in a real-time cycle is fixed by itself. `crom check` reports the pair before anything runs: an error when real time
-is required, a warning otherwise.
+A real-time input reads wait-free only writers that help it: a writer that is not fixed (or
+that has more readers than it helps, `wait_free_readers`) gives no help, and neither do the
+writers of the gateway, which bring ROS 2 and other machines. Such a writer is read in a
+bounded number of tries (16): a read the writer overtakes every time is *busy*, the input
+keeps what it held, the cycle judges freshness as for a message that did not come, and the
+busy reads are counted (`busy()`, `crom ps`) (D-177). It is said once, whatever the cycle
+requires. An input that asks for wait-free reads (`wait_free` in its options) refuses such a
+writer when its cycle starts (an error that says to declare the output fixed) and never
+reads one that comes later. A writer in a real-time cycle is fixed by itself, and a TF
+broadcaster takes options to be fixed. `crom check` reports the pair before anything runs: a
+warning with the bound, an error for an input that asks for wait-free reads.
 
 In a fixed topic neither side ever waits. The writer always finds a free buffer. A reader takes the latest message in at most two tries: if the writer publishes twice while it tries, the writer has already set a message aside for it. So a reader may hold two buffers for an instant, and a fixed topic keeps two buffers for each reader that may read at the same time (`wait_free_readers`, 8 by default when fixed), and two more for the writer: `2 × wait_free_readers + 2`. With 8 readers that is 18 buffers. A camera image of 6 MB with 4 readers takes 60 MB. The help also takes 16 bytes per reader the topic admits.
 

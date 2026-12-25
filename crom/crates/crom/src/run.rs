@@ -41,24 +41,6 @@ thread_local! {
     static STEPS: Cell<u32> = const { Cell::new(0) };
     // How many of them are real-time ones.
     static REALTIME_STEPS: Cell<u32> = const { Cell::new(0) };
-    // Whether the ports being readied for real time are of cycles that require it (D-170).
-    static REQUIRED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// While ports are readied for real time ([`Port::prepare_realtime`]): whether their cycles
-/// declare rigor (`Realtime::Required`, D-167). A real-time input refuses a writer that gives
-/// it no help then, and warns otherwise (D-170).
-pub(crate) fn realtime_required() -> bool {
-    REQUIRED.with(Cell::get)
-}
-
-/// Runs `f` as the readying of ports of cycles that require real time: for tests.
-#[cfg(test)]
-pub(crate) fn requiring_realtime<R>(f: impl FnOnce() -> R) -> R {
-    REQUIRED.with(|r| r.set(true));
-    let out = f();
-    REQUIRED.with(|r| r.set(false));
-    out
 }
 
 /// Whether this thread is in the step of a real-time cycle, or of a stage of one.
@@ -136,6 +118,12 @@ pub trait Port {
         0
     }
 
+    /// How many of its real-time reads found nothing because a writer without help overtook
+    /// every try (D-177). The status page sums them. 0 by default.
+    fn port_busy(&self) -> u64 {
+        0
+    }
+
     /// Bookkeeping done while the cycle waits for the next one, once per wait, never inside a
     /// step (D-47): taking what the discoverer prepared (D-170); without the daemon, a look at
     /// `/proc` for whether writers live. Nothing by default.
@@ -204,6 +192,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_lost(&self) -> u64 {
         (**self).port_lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        (**self).port_busy()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {
@@ -708,6 +700,14 @@ impl Schedule {
     // At most how often it runs for what wakes it besides its clock.
     pub(crate) fn at_most_gap(&self) -> Option<Duration> {
         self.at_most
+    }
+
+    /// Whether something besides its clock wakes it, or it asks for the calling thread: what
+    /// only an activity does, never cycles the program drives (the C interface refuses it,
+    /// D-173).
+    #[doc(hidden)]
+    pub fn is_of_an_activity(&self) -> bool {
+        self.data_wake().is_some() || self.in_calling_thread
     }
 
     // What wakes the step besides its clock, if anything does (D-161).
@@ -1297,9 +1297,6 @@ pub struct Cycle {
     // (as `pace`).
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
-    // The trigger on ports an activity wakes on without owning them (D-162): its sequence
-    // takes it as one of its own.
-    pub(crate) data_of: Option<crate::Trigger>,
     pending: bool,
     last_turn: Option<i64>,
     // Whether the cycle that begins runs for a trigger, and the names of its marks in the
@@ -1352,6 +1349,8 @@ pub struct Cycle {
     stale_warned: Option<Instant>,
     // Whether the ports did their bookkeeping in this wait.
     idled: bool,
+    // The schedule started afresh: it starts again once the ports did their bookkeeping.
+    restarted: bool,
     warned: (Option<Instant>, u64, Duration),
     // The longest wait for a guarded state of the last step, and of the worst late cycle
     // since the last warning (D-98).
@@ -1360,8 +1359,10 @@ pub struct Cycle {
     // What the guarded states did to the thread of the steps: times it waited, its longest
     // wait and hold (ns), as of the last step.
     locks: (u64, u64, u64),
-    // Messages its ports lost, as of the last wait (D-171).
+    // Messages its ports lost (D-171) and real-time reads they found busy (D-177), as of
+    // the last wait.
     lost: u64,
+    busy: u64,
     // The same for steps over their budget.
     over_budget: (Option<Instant>, u64, Duration),
     // Holds of guarded states past their declared most: when last said, and those since.
@@ -1553,7 +1554,6 @@ impl Cycle {
             within: None,
             raises: Vec::new(),
             on: Vec::new(),
-            data_of: None,
             rates: None,
             sequence: None,
             pending: false,
@@ -1582,11 +1582,13 @@ impl Cycle {
             stale_run: 0,
             stale_warned: None,
             idled: false,
+            restarted: false,
             warned: (None, 0, Duration::ZERO),
             step_wait: None,
             warned_wait: None,
             locks: (0, 0, 0),
             lost: 0,
+            busy: 0,
             over_budget: (None, 0, Duration::ZERO),
             over_hold: (None, None),
             alloc_mark: None,
@@ -1860,6 +1862,7 @@ impl Cycle {
             allocations: self.report.allocations,
             watched: u64::from(crom_shm::watch::watched()),
             lost: self.lost,
+            busy: self.busy,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -1880,12 +1883,13 @@ impl Cycle {
         }
         self.idled = true;
         self.watch_daemon();
-        let mut lost = 0u64;
+        let (mut lost, mut busy) = (0u64, 0u64);
         ports.each(&mut |port| {
             port.between_cycles();
             lost = lost.saturating_add(port.port_lost());
+            busy = busy.saturating_add(port.port_busy());
         });
-        self.lost = lost;
+        (self.lost, self.busy) = (lost, busy);
         true
     }
 
@@ -2035,13 +2039,11 @@ impl Cycle {
                 // Declaring real time declares rigor, whether the system grants it or not:
                 // the ports take all their memory now, before the regime starts.
                 let mut failure = None;
-                REQUIRED.with(|r| r.set(executor.policy == crate::contract::Policy::Required));
                 ports.each(&mut |port| {
                     if let Err(e) = port.prepare_realtime() {
                         failure.get_or_insert(e);
                     }
                 });
-                REQUIRED.with(|r| r.set(false));
                 if let Some(e) = failure {
                     return Err(e);
                 }
@@ -2086,6 +2088,8 @@ impl Cycle {
                     self.state = now;
                     // Starting to work: the schedule starts now, with nothing owed.
                     self.scheduled = if self.driven { self.scheduled } else { self.fresh_start() };
+                    self.restarted = !self.driven;
+                    self.idled = false;
                     self.publish(CYCLE_RUNNING);
                 }
                 // Its reaction is made by the cycle that drives the life cycle (D-174).
@@ -2134,6 +2138,9 @@ impl Cycle {
                 }
                 self.scheduled = self.fresh_start();
                 self.logical = None;
+                // The ports are attended in every wait while inactive: what piles up (a
+                // backlog of transforms, writers that came) is not left for the first step.
+                self.idled = false;
                 continue;
             }
             // A stage with a rate of its own only runs in the cycles of its sequence
@@ -2193,6 +2200,11 @@ impl Cycle {
             }
             if self.between_cycles(ports) {
                 continue;
+            }
+            // Started afresh (activated): from now, the ports attended, so that what they did
+            // does not make the first cycle late.
+            if std::mem::take(&mut self.restarted) {
+                self.scheduled = self.fresh_start();
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             // Run on the data of an input (D-49 (2)): as soon as it has some; with none in a
@@ -2262,6 +2274,11 @@ impl Cycle {
                                 continue;
                             }
                         }
+                    }
+                    // A writer came (a new client of a server): back to the sequence, which
+                    // attends the ports of its stages between cycles (D-173).
+                    if data.lock().unwrap_or_else(|e| e.into_inner()).writers_came() {
+                        return Ok(Begin::Rest);
                     }
                     continue;
                 }
@@ -2436,8 +2453,13 @@ impl Cycle {
                 status.set_cause("");
             }
         }
-        // Starting to work: the schedule starts now, with nothing owed.
-        self.scheduled = self.fresh_start();
+        // Starting to work: the schedule starts now, with nothing owed. A stage keeps the
+        // instant of its sequence: what the transition took is late in this cycle.
+        if !self.driven {
+            self.scheduled = self.fresh_start();
+            self.restarted = true;
+        }
+        self.idled = false;
         self.pace = None;
     }
 
@@ -3013,20 +3035,17 @@ impl Cycle {
     #[doc(hidden)]
     pub fn on(&mut self, trigger: &crate::Trigger) {
         if self.listen(trigger) {
-            let source = match trigger.is_data() {
-                true => crate::contract::Source::Data,
-                false => crate::contract::Source::Trigger(trigger.name().to_string()),
+            // Data and a trigger of a component wake its thread; one of its chain does not.
+            let source = if trigger.is_data() {
+                crate::contract::Source::Data
+            } else if trigger.is_shared() {
+                crate::contract::Source::Trigger(trigger.name().to_string())
+            } else {
+                crate::contract::Source::ChainTrigger(trigger.name().to_string())
             };
             self.contract.wake_on(source);
             self.tell_contract();
         }
-    }
-
-    // Also runs on the data of ports it does not own (D-162), through `trigger`, a trigger on
-    // ports of its own.
-    pub(crate) fn on_new_data_of(&mut self, trigger: crate::Trigger) {
-        self.on(&trigger);
-        self.data_of = Some(trigger);
     }
 
     // Listens to `trigger`; whether it was new. The trigger of its own inputs and requests
@@ -3317,8 +3336,7 @@ impl Cycle {
     // is already late must not be made later.
     fn watch_deadline(&mut self, missed: bool, took: Duration, now: Instant) {
         let (miss, after, within) = self.schedule.miss;
-        let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
-        self.misses = ((self.misses << 1) | u64::from(missed)) & mask;
+        self.misses = miss_window(self.misses, missed, within);
         if missed {
             self.warned.1 += 1;
             if took >= self.warned.2 {
@@ -3587,6 +3605,10 @@ impl Port for OutsideTheStep<'_> {
 
     fn port_lost(&self) -> u64 {
         self.0.port_lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.0.port_busy()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {
@@ -4105,10 +4127,13 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &mut setup)?));
         }
         let mut triggers = self.triggers;
-        // A step on the data of ports it does not own (an activity, D-162): its trigger on them.
+        // The triggers by data of an activity, on inputs it does not own or on topics (D-162):
+        // watched as those of a chain.
         for (_, stage) in &stages {
-            if let Some(of) = &stage.cycle().data_of {
-                triggers.push(of.clone());
+            for trigger in stage.cycle().on.iter().filter(|t| t.is_data()) {
+                if !triggers.iter().any(|t| t.same(trigger)) {
+                    triggers.push(trigger.clone());
+                }
             }
         }
         // A stage on the data of its own inputs, or on the requests to its servers: a trigger
@@ -4273,9 +4298,16 @@ impl<'a> Sequence<'a> {
                     }
                 }
                 Begin::Rest => {
-                    // Only a sequence with a watch rests: a port moved (`crom remap`, or the
-                    // program), and the watch follows the topics of its stages and of its
-                    // triggers on ports now (D-162).
+                    // Only a sequence with a watch rests: a writer came, and the stages woken
+                    // by requests attend their servers now, so that a new client is answered
+                    // (its reply topic opened) before their next cycle (D-173).
+                    for (_, stage) in &mut stages {
+                        if stage.cycle().schedule.on_request {
+                            stage.each_port(&mut |port| port.between_cycles());
+                        }
+                    }
+                    // Or a port moved (`crom remap`, or the program), and the watch follows the
+                    // topics of its stages and of its triggers on ports now (D-162).
                     for data in data.iter() {
                         let mut watch = data.lock().unwrap_or_else(|e| e.into_inner());
                         for (index, trigger, topics) in &mut own {
@@ -4566,4 +4598,34 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// The last `within` cycles as bits, the newest lowest, after one that `missed` or not: what a
+// reaction to missed deadlines counts (D-82), whatever the clock says.
+fn miss_window(window: u64, missed: bool, within: u32) -> u64 {
+    let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
+    ((window << 1) | u64::from(missed)) & mask
+}
+
+#[cfg(test)]
+mod miss_window_tests {
+    use super::miss_window;
+
+    // A miss every fifth cycle never makes two in the last three, and a reaction to 2 in 3
+    // never comes; two in a row do (D-173: the test of reactions asserted this through the
+    // time a machine under load takes, and failed there).
+    #[test]
+    fn misses_out_of_the_window_do_not_count() {
+        let mut window = 0;
+        for cycle in 0..60 {
+            window = miss_window(window, cycle % 5 == 0, 3);
+            assert!(window.count_ones() < 2, "cycle {cycle}: {window:b}");
+        }
+        window = miss_window(window, true, 3);
+        window = miss_window(window, true, 3);
+        assert_eq!(window.count_ones(), 2);
+        // At most 64 cycles are kept.
+        let all = (0..100).fold(0, |w, _| miss_window(w, true, 64));
+        assert_eq!(all.count_ones(), 64);
+    }
 }

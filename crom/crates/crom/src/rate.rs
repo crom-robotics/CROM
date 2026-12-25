@@ -68,14 +68,23 @@ impl Rate {
     /// returns at once and realigns to the present instead of bursting to catch up. A stop
     /// asked meanwhile ([`crate::shutdown`], Ctrl-C) wakes it at once (D-129).
     pub fn sleep(&mut self) {
-        let now = Instant::now();
+        if let Some(wait) = self.advance(Instant::now()) {
+            crom_shm::shutdown::wait(wait);
+        }
+    }
+
+    // The schedule at `now`: how long to wait for the next cycle (none, when it is already
+    // late: the cycles missed are counted and the schedule starts again from `now`).
+    fn advance(&mut self, now: Instant) -> Option<Duration> {
         if now < self.next {
-            crom_shm::shutdown::wait(self.next - now);
+            let wait = self.next - now;
             self.next += self.period;
+            Some(wait)
         } else {
             let behind = now - self.next;
             self.missed += 1 + (behind.as_nanos() / self.period.as_nanos()) as u64;
             self.next = now + self.period;
+            None
         }
     }
 
@@ -96,14 +105,31 @@ mod tests {
         assert_eq!(rate.period(), Duration::from_millis(5));
         let start = Instant::now();
         for _ in 0..40 {
-            // Work of varying length inside the period must not shift the schedule.
             std::thread::sleep(Duration::from_micros(700));
             rate.sleep();
         }
-        let elapsed = start.elapsed();
-        assert!(elapsed >= Duration::from_millis(199), "too fast: {elapsed:?}");
-        assert!(elapsed < Duration::from_millis(260), "drifted: {elapsed:?}");
-        assert_eq!(rate.missed(), 0);
+        // Never sooner than its schedule, whatever the load; how much later is the machine's
+        // (the schedule itself is judged on a clock of its own, below).
+        assert!(start.elapsed() >= Duration::from_millis(199), "too fast: {:?}", start.elapsed());
+    }
+
+    // The schedule on a clock the test moves (D-173): work of varying length inside the period
+    // does not shift it, an overrun is counted and starts it again, never a burst.
+    #[test]
+    fn the_schedule_does_not_drift_and_overruns_are_not_replayed() {
+        let ms = Duration::from_millis;
+        let mut rate = Rate::from_period(ms(5));
+        let start = rate.next - ms(5);
+        for k in 0..40u32 {
+            // Work of 0.7 to 4.6 ms: the cycle k + 1 starts at (k + 1) * 5 ms, exactly.
+            let now = start + ms(5) * k + Duration::from_micros(700 + 100 * u64::from(k));
+            assert_eq!(rate.advance(now), Some(start + ms(5) * (k + 1) - now));
+        }
+        assert_eq!((rate.missed(), rate.next), (0, start + ms(5) * 41));
+        // 23 ms late: four cycles missed, and the next a full period after now.
+        let now = rate.next + ms(23);
+        assert_eq!(rate.advance(now), None);
+        assert_eq!((rate.missed(), rate.next), (5, now + ms(5)));
     }
 
     #[test]

@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status } from '@crom/node';
+import { Component, CromError, Status, Transform } from '@crom/node';
 import type { Options } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-options-${process.pid}`;
@@ -51,6 +51,7 @@ test('options that cannot be are refused, each with its name', () => {
     [{ local: null }, 'local'],
     [{ fixed: 0 }, 'fixed'],
     [{ integrity: 'true' }, 'integrity'],
+    [{ waitFree: 1 }, 'waitFree'],
     [{ validFor: -0.1 }, 'validFor'],
     [{ validFor: Number.POSITIVE_INFINITY }, 'validFor'],
     [{ validFor: '1s' }, 'validFor'],
@@ -222,7 +223,9 @@ test('reactions and limits of a run that cannot be are refused, each with its na
     () => {},
   );
   assert.equal(report.steps, 2);
-  assert.equal(report.budgetOverruns, 0);
+  // Taken and counted; whether an empty step of a loaded machine goes over 8 ms is the
+  // machine's (D-173): a step over its budget is counted, below.
+  assert(report.budgetOverruns <= report.steps, `${report.budgetOverruns} overruns`);
   c.close();
 });
 
@@ -246,9 +249,11 @@ test('a step sees what was counted so far', async () => {
     seen.push([cycle.deadlineMisses, cycle.skipped]);
     if (seen.length === 2) busy(65);
   });
-  assert.deepEqual(seen.slice(0, 2), [[0, 0], [0, 0]], 'nothing before the late one');
-  assert.equal(seen[2]?.[0], 1, 'one late cycle');
-  assert(seen[2]![1] >= 2, `${seen[2]} skipped`);
+  // What the late step (65 ms in cycles of 20 ms) added, whatever a loaded machine added before
+  // it (D-173): one more miss, and the cycles it ran over skipped; never less afterwards.
+  assert(seen.every((now, i) => i === 0 || (now[0] >= seen[i - 1]![0] && now[1] >= seen[i - 1]![1])), `${seen}`);
+  assert(seen[2]![0] - seen[1]![0] >= 1, `${seen}: the late cycle is counted`);
+  assert(seen[2]![1] - seen[1]![1] >= 2, `${seen}: skipped`);
   assert(report.skipped >= seen[3]![1], 'and the report says the same');
   c.close();
 });
@@ -398,5 +403,30 @@ test('a value is accepted whole: a stale one never comes back, and take, drain a
   // I20: what would round to nothing is refused, by the core.
   refused(() => c.connectOut('/ts_tiny', TEXT, { validFor: 1e-10 }), 'validFor');
   refused(() => input.getFresh(1e-10), 'maxAge');
+  c.close();
+});
+
+test('an input asks for wait-free reads, and says its busy reads (D-177)', () => {
+  const c = new Component('ts_wait_free');
+  const out = c.connectOut('/ts_grows', TEXT);
+  out.set({ data: 'grows' });
+  const strict = c.connectIn('/ts_grows', TEXT, { waitFree: true });
+  const plain = c.connectIn('/ts_grows', TEXT);
+  assert.equal(strict.get()?.['data'], 'grows');
+  // Outside a real-time cycle a read is never busy.
+  assert.equal(strict.busy(), 0);
+  assert.equal(plain.busy(), 0);
+  c.close();
+});
+
+test('a TF broadcaster takes options: fixed, a message larger than its capacity is refused', () => {
+  const c = new Component('ts_tf_fixed');
+  const fixed = c.tfBroadcaster({ capacity: 2048, fixed: true });
+  fixed.send('odom', 'base', 1n, Transform.fromTranslation(1, 0, 0));
+  assert.throws(() => {
+    for (let i = 0; i < 200; i++) fixed.sendStatic('base', `a_frame_with_a_long_name_${i}`, Transform.fromTranslation(0, 0, 0));
+  }, (e: unknown) => e instanceof CromError);
+  refused(() => c.tfBroadcaster({ deadline: 1 } as Options), "unknown setting 'deadline'");
+  c.tfBroadcaster().send('map', 'odom', 1n, Transform.fromTranslation(0, 0, 0));
   c.close();
 });

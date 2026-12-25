@@ -688,3 +688,74 @@ test('maxCycles 0 is refused by the core, as in every language', () => {
   assert.throws(() => node.activity('y', { hz: 10, maxCycles: 1.5 }, () => undefined), isArgument);
   node.close();
 });
+
+test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162)', async () => {
+  for (const by of ['ports', 'topics'] as const) {
+    const talker = new Component(`ts_of_talker_${by}`);
+    const listener = new Component(`ts_of_listener_${by}`);
+    const topic = `/ts_of_${by}`;
+    const out = talker.connectOut(topic, 'std_msgs/msg/String');
+    const input = listener.connectIn(topic, 'std_msgs/msg/String');
+    const heard: string[] = [];
+    // A clock of one cycle in ten seconds: what runs sooner was woken by the data.
+    const wake = by === 'ports' ? { onNewDataOf: [input] } : { onTopics: [topic] };
+    listener.activity('listen', { period: 10, ...wake }, (cycle) => {
+      for (const [m] of input.drain()) heard.push(m['data'] as string);
+      if (heard.length >= 5) cycle.stop();
+    });
+    let sent = 0;
+    const timer = setInterval(() => out.set({ data: `m${++sent}` }), 20);
+    const running = run(listener, { handleSignals: false });
+    // Not its own: the program still reads it while the run lasts.
+    await sleep(10);
+    input.get();
+    await running;
+    clearInterval(timer);
+    assert(heard.length >= 5, `${by}: heard ${heard.length}`);
+    talker.close();
+    listener.close();
+  }
+});
+
+test('onNewDataOf and onTopics are checked', () => {
+  const node = new Component('ts_of_checked');
+  const input = node.connectIn('/ts_of_checked', 'std_msgs/msg/String');
+  const step = () => {};
+  assert.throws(() => node.activity('a', { hz: 1, onNewDataOf: [input, input] }, step), isArgument);
+  assert.throws(() => node.activity('b', { hz: 1, onNewDataOf: ['/x'] as never }, step), isArgument);
+  assert.throws(() => node.activity('c', { hz: 1, onTopics: [7] as never }, step), isArgument);
+  // A name that is not a topic is said by the core.
+  assert.throws(() => node.activity('d', { hz: 1, onTopics: ['not a topic'] }, step), isArgument);
+  // Woken only by them, with no clock.
+  node.activity('e', { onTopics: ['/ts_of_checked'] }, step).close();
+  node.close();
+});
+
+test('a step given to run() wakes on its own inputs and servers, as an activity of one step', async () => {
+  const talker = new Component('ts_run_woken_talker');
+  const listener = new Component('ts_run_woken');
+  const out = talker.connectOut('/ts_run_woken', 'std_msgs/msg/String');
+  const input = listener.connectIn('/ts_run_woken', 'std_msgs/msg/String');
+  const heard: string[] = [];
+  let sent = 0;
+  const timer = setInterval(() => out.set({ data: `m${++sent}` }), 20);
+  const transitions: string[] = [];
+  // A clock of one cycle in ten seconds: what runs sooner was woken by the data.
+  const report = await listener.run({
+    hz: 0.1, inputs: [input], onNewData: [input], handleSignals: false,
+    onTransition: (t) => transitions.push(t) > 0,
+  }, (cycle) => {
+    const m = input.get();
+    if (m) heard.push(m['data'] as string);
+    if (heard.length >= 5) cycle.stop();
+  });
+  clearInterval(timer);
+  assert(heard.length >= 5 && report.steps >= 5, `heard ${heard.length}`);
+  assert.deepEqual(transitions.slice(0, 2), ['configure', 'activate']);
+  // Its code for the transitions is of that run, not kept.
+  assert.equal((listener as unknown as { onTransitionCode: unknown }).onTransitionCode, undefined);
+  // With a name it is an activity, made with activity(); without a component, refused.
+  await assert.rejects(listener.run({ hz: 1, name: 'x', onNewData: [input] }, () => {}), isArgument);
+  talker.close();
+  listener.close();
+});

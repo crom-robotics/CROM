@@ -99,10 +99,12 @@ impl Drop for Pinned {
 // The processors the process may run on, as it started: what ordinary() gives back.
 static PROCESS_AFFINITY: std::sync::OnceLock<libc::cpu_set_t> = std::sync::OnceLock::new();
 
-/// Remembers the processors the process was given, before any cycle pins a thread: the first
-/// component of the process calls it. Later calls change nothing.
+/// Remembers the processors the process was given (systemd's CPUAffinity=, taskset): those of
+/// its main thread, which CROM pins only while it runs a cycle itself (use case 18), after
+/// every component was made. The first component calls it; later calls change nothing.
 pub fn remember_process_affinity() {
-    if let Ok(set) = crate::sys::affinity() {
+    let main = libc::pid_t::try_from(crate::proc::own_pid()).unwrap_or(0);
+    if let Ok(set) = crate::sys::affinity_of(main) {
         let _ = PROCESS_AFFINITY.set(set);
     }
 }
@@ -161,6 +163,21 @@ fn with(what: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
+// Locks the memory of the process, once: MCL_FUTURE keeps what is mapped later locked too.
+// Locking again would walk all of it (milliseconds per gigabyte), holding the mappings of the
+// process while its other real-time threads already run: their first cycles came late.
+// A child made by fork is not locked: the process that locked is remembered.
+fn lock_memory_once() -> io::Result<()> {
+    static LOCKED_BY: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+    let mut locked_by = LOCKED_BY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let me = std::process::id();
+    if *locked_by != me {
+        crate::sys::lock_all_memory()?;
+        *locked_by = me;
+    }
+    Ok(())
+}
+
 impl RealTime {
     /// Puts the calling thread under fixed-priority real-time scheduling (`SCHED_FIFO`)
     /// with `priority` (1 to [`MAX_PRIORITY`]), keeps the memory of the process in RAM,
@@ -191,8 +208,7 @@ impl RealTime {
             ));
         }
         // Memory first: a page fault inside a real-time step is a missed deadline.
-        crate::sys::lock_all_memory()
-            .map_err(|e| with("cannot keep the memory of the process in RAM (see `ulimit -l`)", e))?;
+        lock_memory_once().map_err(|e| with("cannot keep the memory of the process in RAM (see `ulimit -l`)", e))?;
         // And the stack the steps will use, touched now, so that its pages are there (D-46).
         prefault_stack();
         // Undone on failure below, when it drops.

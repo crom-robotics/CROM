@@ -219,9 +219,9 @@ SR-31:
   code:
     - "crom/crates/crom/src/run.rs#between_cycles"
 SR-32:
-  text: "The ports of a real-time cycle are made fixed before it enters real time, or it does not start and says what to declare; a real-time input takes the writers the discoverer prepared only between cycles and misses nothing of a writer whose memory grows; a writer that gives it no help is refused when its cycles require real time, and said otherwise."
+  text: "The ports of a real-time cycle are made fixed before it enters real time, or it does not start and says what to declare; a real-time input takes the writers the discoverer prepared only between cycles and misses nothing of a writer whose memory grows; a writer that gives it no help is read in a bounded number of tries, a read overtaken at every try is counted as busy and the input keeps its value, and an input that asks for wait-free reads refuses such a writer."
   controls: [UCA-8, FM-33]
-  from: [D-85, D-170]
+  from: [D-85, D-170, D-177]
   code:
     - "crom/crates/crom/src/run.rs#prepare_realtime"
     - "crom/crates/crom/src/io.rs#prepare_realtime"

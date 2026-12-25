@@ -78,6 +78,8 @@ function Inspector({ node, top }: { node: PsNode; top: TopAnswer | null }) {
           <dd>{c.lock_waits} (longest wait {seconds(c.lock_max_wait)}, longest hold {seconds(c.lock_max_hold)})</dd>
           <dt>Allocations in steps</dt>
           <dd><Known value={c.allocations} /></dd>
+          <dt>Real-time reads busy</dt>
+          <dd>{c.busy} (overtaken by a writer without help at every try)</dd>
           <dt>Cause</dt>
           <dd><Known value={c.cause} /></dd>
         </dl>

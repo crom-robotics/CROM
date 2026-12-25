@@ -45,7 +45,6 @@ const tfAt = lib.func('int crom_tf_at(void *, const char *, const char *, int64_
 const tfLatest = lib.func('int crom_tf_latest(void *, const char *, const char *, _Out_ crom_stamped_transform_t *)');
 const tfAtThrough = lib.func('int crom_tf_at_through(void *, const char *, int64_t, const char *, int64_t, const char *, _Out_ crom_stamped_transform_t *)');
 const tfSet = lib.func('int crom_tf_set(void *, const char *, const char *, int64_t, const crom_transform_t *, bool, _Out_ bool *)');
-const broadcasterCreate = lib.func('int crom_tf_broadcaster_create(void *, _Out_ void **)');
 const broadcasterDestroy = lib.func('void crom_tf_broadcaster_destroy(void *)');
 const tfSend = lib.func('int crom_tf_send(void *, const char *, const char *, int64_t, const crom_transform_t *)');
 const tfSendStatic = lib.func('int crom_tf_send_static(void *, const char *, const char *, const crom_transform_t *)');
@@ -459,11 +458,9 @@ export class Tf {
 export class TfBroadcaster {
   /** @internal */ handle: unknown;
 
-  /** @internal */
-  constructor(component: unknown) {
-    const out: unknown[] = [null];
-    check(broadcasterCreate(component, out));
-    this.handle = out[0];
+  /** @internal Made by `Component.tfBroadcaster`. */
+  constructor(handle: unknown) {
+    this.handle = handle;
   }
 
   /** Where `child` is with respect to `parent` at an instant. */

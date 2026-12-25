@@ -743,7 +743,7 @@ fn the_file_says_the_sections_and_the_timing_of_each_machine() {
     assert_eq!(s.timing, Some(Timing { jitter: ms(1), switch: Duration::ZERO }));
     assert_eq!(s.sections.get("costmap"), Some(&us(300)));
     for (bad, says) in [
-        ("sections:\n  cost-map: 1ms\n", "'cost-map' is not the name of a guarded state"),
+        ("sections:\n  cost-map: 1ms\n", "'cost-map' is not a name for a guarded state"),
         ("sections:\n  g: 0ms\n", "'0ms' is not a duration"),
         ("sections:\n  g: soon\n", "'soon' is not a duration"),
         ("sections: 2ms\n", "expected guarded states and durations"),
@@ -980,4 +980,292 @@ fn a_deadline_beyond_the_period_is_outside_the_model_lehoczky() {
     let seen = simulate(&[(26, 70, 80), (62, 100, 70)], 700);
     assert_eq!(seen[1], 118, "the simulator sees the fifth job");
     assert!(matches!(response(&t2, &[&t1, &t2]), Outcome::Unknown(why) if why.contains("D > T")));
+}
+
+// ------------------------------------------------- a chain is one thread (EasyNav, D-167)
+
+// A step of a chain, as its description says it: (fqn:activity, clock in ms, least gap in
+// ms, what wakes it, budget in us, guarded states with their most held in ms).
+struct Step<'a>(&'a str, Option<u64>, Option<u64>, Vec<crom::contract::Source>, u64, &'a [(&'a str, u64)]);
+
+// The steps of chain `chain`, each in its component, real time required at priority 73 on
+// processor 2, its deadline `deadline` ms; other cycles of the process are added after.
+fn chain_of(chain: &str, deadline: u64, steps: &[Step<'_>]) -> Setup {
+    use crom::contract::Arrival;
+    let mut s = Setup { ages_known: true, ..Setup::default() };
+    s.machines.cores.insert("robot".into(), 4);
+    for Step(name, clock, gap, sources, budget, locks) in steps {
+        let (fqn, cycle) = name.split_once(':').unwrap();
+        let mut k = contract(fqn, Some(cycle), 5, deadline, Policy::Required);
+        k.arrival = match (clock, sources.is_empty()) {
+            (Some(p), true) => Arrival::Periodic { period: ms(*p) },
+            (Some(p), false) => Arrival::Mixed { period: ms(*p), min_gap: gap.map(ms), sources: sources.clone() },
+            (None, _) => Arrival::Sporadic { min_gap: gap.map(ms), sources: sources.clone() },
+        };
+        k.deadline = Some(ms(deadline));
+        k.executor.priority = Some(73);
+        k.executor.cpus = vec![2];
+        k.budget = Some(us(*budget));
+        k.chains = vec![chain.into()];
+        for (g, hold) in locks.iter() {
+            k.locks.push(Lock { name: (*g).into(), max_hold: Some(ms(*hold)), per_step: None, open: false });
+        }
+        add_cycle(&mut s, k);
+    }
+    s
+}
+
+// A cycle in its component (made if new), in process p of robot.
+fn add_cycle(s: &mut Setup, mut k: ExecutionContract) {
+    k.identity.machine = Some("robot".into());
+    k.identity.process = Some("p".into());
+    let fqn = k.identity.component.clone();
+    match s.components.iter_mut().find(|c| c.fqn == fqn) {
+        Some(c) => c.cycles.push(Cycle::of(k)),
+        None => s.components.push(
+            Component { fqn, from: "process p".into(), cycles: vec![Cycle::of(k)], ..Component::default() }
+                .placed(Some("robot"), Some("p")),
+        ),
+    }
+}
+
+// The real-time chain of EasyNav on a Kobuki, with its measured budgets: the sensors woken by
+// data raise `perceptions`; the localizer runs on it and raises `pose`; the controller runs on
+// both. `trigger` makes those two triggers of the chain or of a component.
+fn easynav_rt(trigger: fn(&str) -> crom::contract::Source) -> Setup {
+    use crom::contract::Source as S;
+    let g: &[(&str, u64)] = &[("nav_state*", 1)];
+    chain_of(
+        "rt",
+        5,
+        &[
+            Step("/sensors_node:rt", Some(5), Some(5), vec![S::Data], 500, g),
+            Step("/localizer_node:rt", Some(20), Some(5), vec![trigger("perceptions")], 400, g),
+            Step("/controller_node:rt", Some(33), Some(5), vec![trigger("perceptions"), trigger("pose")], 1100, g),
+            Step("/controller_node:cmd_vel", Some(5), None, vec![], 200, g),
+            Step("/recovery_node:rt", Some(5), None, vec![], 400, g),
+            Step("/system_node:safety", Some(5), None, vec![], 200, g),
+            Step("/system_node:heartbeat", Some(100), None, vec![], 100, g),
+        ],
+    )
+}
+
+fn chain_task(s: &Setup, name: &str) -> Task {
+    tasks(&s.components, &s.machines, &BTreeMap::new()).into_iter().find(|t| t.name == name).unwrap()
+}
+
+// A trigger raised by a step of the chain for a later step of the same cycle is no arrival:
+// the chain comes by its clock and by the data of its sensors, 2 x 2.9 ms every 5 ms, not 4.
+// A trigger of a component wakes the thread wherever it waits: it still is one.
+// Verifies CK-57.
+#[test]
+fn a_trigger_of_the_chain_is_no_arrival_of_the_chain() {
+    use crom::contract::Source as S;
+    let s = easynav_rt(|n| S::ChainTrigger(n.into()));
+    let t = chain_task(&s, "chain rt of p");
+    assert_eq!(t.streams, Ok(vec![ms(5), ms(5)]), "the clock and the data of the sensors");
+    assert_eq!(t.cost, Some((us(2900), Source::Budget)));
+    let n = notes(&s);
+    assert!(n.contains("processor 2 of robot: 1 real-time activity, utilization 1.16"), "{n}");
+    // Between threads, each trigger may come at its least gap: two arrivals more.
+    let shared = easynav_rt(|n| S::Trigger(n.into()));
+    assert_eq!(chain_task(&shared, "chain rt of p").streams, Ok(vec![ms(5), ms(5), ms(5), ms(5)]));
+    assert!(notes(&shared).contains("utilization 2.32"), "{}", notes(&shared));
+    // A step woken only by triggers of its chain, with no least gap, leaves the chain known.
+    let mut s = chain_of(
+        "rt",
+        10,
+        &[
+            Step("/a:rt", Some(10), None, vec![], 1000, &[]),
+            Step("/b:rt", None, None, vec![S::ChainTrigger("news".into())], 2000, &[]),
+        ],
+    );
+    assert_eq!(chain_task(&s, "chain rt of p").streams, Ok(vec![ms(10)]));
+    assert_eq!(verdict(&s, "chain rt of p"), (Verdict::Pass, "chain rt of p of robot: R 3ms".into()));
+    // Woken by a trigger of a component with no least gap instead: not proven, and said.
+    cycle_of(&mut s, "/b:rt").contract.arrival =
+        crom::contract::Arrival::Sporadic { min_gap: None, sources: vec![S::Trigger("news".into())] };
+    let (v, text) = verdict(&s, "chain rt of p");
+    assert!(v == Verdict::Unknown && text.contains("/b:rt: no least gap"), "{text}");
+}
+
+// A chain is one thread: its steps never block each other, whatever they hold. Each other
+// thread that holds a state of less priority blocks once: an activity, or a chain however many
+// of its steps hold it (EasyNav: three activities and the slow chain, 4 x 1 ms).
+// Verifies CK-72.
+#[test]
+fn holders_of_a_lock_in_one_chain_never_block_each_other_only_other_threads_do() {
+    use crom::contract::Source as S;
+    let s = easynav_rt(|n| S::ChainTrigger(n.into()));
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(Duration::ZERO), "seven steps, one thread");
+    // Threads without real time that hold it, on its processor.
+    let below = |s: &mut Setup, name: &str, chain: Option<&str>| {
+        let (fqn, cycle) = name.split_once(':').unwrap();
+        let mut k = contract(fqn, Some(cycle), 5, 5, Policy::Off);
+        k.executor.cpus = vec![2];
+        k.chains = chain.into_iter().map(str::to_string).collect();
+        k.locks.push(Lock { name: "nav_state*".into(), max_hold: Some(ms(1)), per_step: None, open: false });
+        add_cycle(s, k);
+    };
+    let mut s = easynav_rt(|n| S::ChainTrigger(n.into()));
+    below(&mut s, "/sensors_node:sense", None);
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(ms(1)));
+    for slow in ["/localizer_node:slow", "/maps_manager_node:slow", "/planner_node:slow", "/system_node:nav_state"] {
+        below(&mut s, slow, Some("slow"));
+    }
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(ms(2)), "the slow chain is one thread");
+    below(&mut s, "/system_node:supervise", None);
+    below(&mut s, "/system_node:goals", None);
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(ms(4)));
+    let n = notes(&s);
+    assert!(n.contains("chain rt of p  C 2900us (budget), T 5ms, D 5ms, B 4ms: can miss its deadline"), "{n}");
+    // One of them on another processor: across processors, outside the model.
+    let mut s = easynav_rt(|n| S::ChainTrigger(n.into()));
+    below(&mut s, "/sensors_node:sense", None);
+    cycle_of(&mut s, "/sensors_node:sense").contract.executor.cpus = vec![3];
+    let b = chain_task(&s, "chain rt of p").blocking;
+    assert!(b.as_ref().is_err_and(|e| e.contains("not all on its one processor")), "{b:?}");
+}
+
+// The file declares the most a family is held (D-150): for the family and for each of it, the
+// longest when several say it; the section of one of the family is not the family's.
+// Verifies CK-73.
+#[test]
+fn the_section_of_a_family_in_the_file_holds_for_each_of_it() {
+    let make = |locks: &[(&str, Option<u64>)]| {
+        let mut s = setup(&[A("/h", 10, 10, Some(2), Some(1)), A("/l", 50, 50, Some(10), Some(1))], Some(2));
+        sharing(&mut s, "/h", locks);
+        sharing(&mut s, "/l", locks);
+        s
+    };
+    let mut s = make(&[("nav_state*", None)]);
+    s.machines.sections.insert("nav_state*".into(), us(300));
+    assert!(notes(&s).contains("/h  C 2ms (budget), T 10ms, D 10ms, B 300us: R 2300us"), "{}", notes(&s));
+    // One of the family, alone in a description: the family's section.
+    let mut s = make(&[("nav_state_pose", None)]);
+    s.machines.sections.insert("nav_state*".into(), us(300));
+    assert!(notes(&s).contains("B 300us: R 2300us"), "{}", notes(&s));
+    // Its own and its family's: the longest.
+    s.machines.sections.insert("nav_state_pose".into(), us(700));
+    assert!(notes(&s).contains("B 700us: R 2700us"), "{}", notes(&s));
+    // The section of one of it says nothing of the family.
+    let mut s = make(&[("nav_state*", None)]);
+    s.machines.sections.insert("nav_state_pose".into(), us(300));
+    assert_eq!(verdict(&s, "/h").0, Verdict::Unknown);
+    // The file: a family is named as in the code.
+    let base = "system: a\nmachines:\n  robot:\n    ssh: h\n    processes:\n      p:\n        run: x\n";
+    let ok = System::parse(&format!("{base}sections:\n  nav_state*: 1ms\n  map: 2ms\n")).unwrap();
+    assert_eq!(ok.sections.get("nav_state*"), Some(&ms(1)));
+    for bad in ["\"*\"", "nav*state", "nav_state**", "\"nav state*\""] {
+        let e = System::parse(&format!("{base}sections:\n  {bad}: 1ms\n")).unwrap_err();
+        assert!(e.iter().any(|t| t.contains("is not a name for a guarded state")), "{bad}: {e:?}");
+    }
+}
+
+// What a chain thread does, millisecond by millisecond, on one processor with tasks above it:
+// a cycle comes at each tick of its clock and at each data of its sensors (from `offset`, every
+// `gap`); in it run the steps due by their clock (none in a cycle of data), the steps woken by
+// data in a cycle of data, and every step after one that raises a trigger it runs on. Cycles
+// run one after the other; triggers bring no cycle. The longest response of a cycle, in ms.
+struct SimStep {
+    cost: u64,
+    clock: Option<u64>,
+    data: bool,
+    on: Vec<usize>,
+}
+
+fn simulate_chain(steps: &[SimStep], clock: u64, gap: u64, offset: u64, above: &[(u64, u64)], horizon: u64) -> u64 {
+    let mut cycles: VecDeque<(u64, u64)> = VecDeque::new();
+    let mut above_left: Vec<u64> = vec![0; above.len()];
+    let mut worst = 0;
+    for t in 0..horizon {
+        let cost_of_cycle = |by_data: bool| {
+            let mut ran = vec![false; steps.len()];
+            for (i, s) in steps.iter().enumerate() {
+                let due = !by_data && s.clock.is_some_and(|p| t % p == 0);
+                ran[i] = due || (by_data && s.data) || s.on.iter().any(|r| ran[*r]);
+            }
+            steps.iter().zip(&ran).filter(|(_, r)| **r).map(|(s, _)| s.cost).sum::<u64>()
+        };
+        if t % clock == 0 {
+            cycles.push_back((t, cost_of_cycle(false)));
+        }
+        if t >= offset && (t - offset) % gap == 0 {
+            cycles.push_back((t, cost_of_cycle(true)));
+        }
+        for (i, (_, p)) in above.iter().enumerate() {
+            if t % p == 0 {
+                above_left[i] += above[i].0;
+            }
+        }
+        // The highest first: those above, then the cycle at the head of the chain.
+        if let Some(i) = above_left.iter().position(|left| *left > 0) {
+            above_left[i] -= 1;
+        } else if let Some(c) = cycles.front_mut() {
+            c.1 = c.1.saturating_sub(1);
+            if c.1 == 0 {
+                worst = worst.max(t + 1 - c.0);
+                cycles.pop_front();
+            }
+        }
+        while cycles.front().is_some_and(|c| c.1 == 0) {
+            let (released, _) = cycles.pop_front().unwrap();
+            worst = worst.max(t + 1 - released);
+        }
+    }
+    worst
+}
+
+// The response of a chain with triggers of its own is never below what the simulator sees,
+// whatever the costs, the clocks, the phase of the data and the tasks above it.
+// Verifies CK-57.
+#[test]
+fn the_response_of_a_chain_with_triggers_of_its_own_is_never_below_what_a_simulator_sees() {
+    use crom::contract::Source as S;
+    let mut rng = Lcg(23);
+    let mut checked = 0;
+    for _ in 0..300 {
+        let clock = 10 + rng.next(10);
+        let gap = clock + rng.next(10);
+        let costs: Vec<u64> = (0..4).map(|_| 1 + rng.next(2)).collect();
+        let rates: Vec<u64> = (0..4).map(|_| clock * (1 + rng.next(3))).collect();
+        // A sensor woken by data that raises `a`; a step on `a` that raises `b`; one on both;
+        // one by its clock only.
+        let sim = vec![
+            SimStep { cost: costs[0], clock: Some(rates[0]), data: true, on: vec![] },
+            SimStep { cost: costs[1], clock: Some(rates[1]), data: false, on: vec![0] },
+            SimStep { cost: costs[2], clock: Some(rates[2]), data: false, on: vec![0, 1] },
+            SimStep { cost: costs[3], clock: Some(clock), data: false, on: vec![] },
+        ];
+        let tr = |n: &str| S::ChainTrigger(n.into());
+        let mut s = chain_of(
+            "rt",
+            clock,
+            &[
+                Step("/a:rt", Some(rates[0]), Some(gap), vec![S::Data], costs[0] * 1000, &[]),
+                Step("/b:rt", Some(rates[1]), Some(gap), vec![tr("a")], costs[1] * 1000, &[]),
+                Step("/c:rt", Some(rates[2]), Some(gap), vec![tr("a"), tr("b")], costs[2] * 1000, &[]),
+                Step("/d:rt", Some(clock), None, vec![], costs[3] * 1000, &[]),
+            ],
+        );
+        let above: Vec<(u64, u64)> = (0..rng.next(2)).map(|_| (1 + rng.next(2), 7 + rng.next(10))).collect();
+        for (i, (c, p)) in above.iter().enumerate() {
+            let mut k = contract(&format!("/up{i}"), Some("rt"), *p, *p, Policy::Try);
+            k.executor.priority = Some(90 - i32::try_from(i).unwrap_or(0));
+            k.executor.cpus = vec![2];
+            k.budget = Some(ms(*c));
+            add_cycle(&mut s, k);
+        }
+        let ts = tasks(&s.components, &s.machines, &BTreeMap::new());
+        let refs: Vec<&Task> = ts.iter().collect();
+        let chain = ts.iter().find(|t| t.name == "chain rt of p").unwrap();
+        let Outcome::Pass(r) = response(chain, &refs) else { continue };
+        let horizon = 2000;
+        for offset in 0..gap {
+            let seen = simulate_chain(&sim, clock, gap, offset, &above, horizon);
+            checked += 1;
+            assert!(r >= ms(seen), "clock {clock} gap {gap} costs {costs:?} above {above:?}: R {r:?} < seen {seen} ms");
+        }
+    }
+    assert!(checked > 300, "{checked}");
 }

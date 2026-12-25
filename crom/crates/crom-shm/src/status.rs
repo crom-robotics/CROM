@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 22;
+const WORDS: usize = 23;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -141,6 +141,9 @@ pub struct CycleStatus {
     /// Messages its inputs lost, overwritten in their writers' histories before they were
     /// read (D-171, rule 2); 0 on a page of before (room the earlier versions left at zero).
     pub lost: u64,
+    /// Real-time reads of its inputs that found nothing because a writer without help
+    /// overtook every try (D-177); 0 on a page of before (room left at zero).
+    pub busy: u64,
 }
 
 impl CycleStatus {
@@ -168,6 +171,7 @@ impl CycleStatus {
             self.allocations,
             self.watched,
             self.lost,
+            self.busy,
         ]
     }
 
@@ -195,6 +199,7 @@ impl CycleStatus {
             allocations: w[19],
             watched: w[20],
             lost: w[21],
+            busy: w[22],
         }
     }
 }

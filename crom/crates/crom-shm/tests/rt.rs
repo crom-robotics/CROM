@@ -253,3 +253,60 @@ fn a_kept_guard_gives_back_only_the_thread_that_took_it() {
     .join()
     .unwrap();
 }
+
+// Entry point of the helper process of the test after the next. Does nothing in a normal run.
+#[test]
+fn locked_once_entry() {
+    if std::env::var("CROM_RT_TEST_LOCK_ONCE").is_err() {
+        return;
+    }
+    // A process with a lot of memory, as a robot's is.
+    let big = vec![1u8; 1 << 30];
+    let enter = || {
+        std::thread::spawn(|| {
+            let start = std::time::Instant::now();
+            let rt = RealTime::enter(10, None).unwrap();
+            let took = start.elapsed();
+            drop(rt);
+            took
+        })
+        .join()
+        .unwrap()
+    };
+    let (first, second, third) = (enter(), enter(), enter());
+    println!("entered in {first:?}, then {second:?} and {third:?}");
+    std::hint::black_box(&big);
+}
+
+// The memory of the process is locked by the first thread that enters real time; the others
+// do not walk all of it again while the first ones already run their cycles.
+#[test]
+fn the_memory_of_a_process_is_locked_once() {
+    if !permitted() {
+        println!("skipped: this machine does not allow real time");
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "locked_once_entry", "--nocapture", "--test-threads=1"])
+        .env("CROM_RT_TEST_LOCK_ONCE", "1")
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.success(), "{text}{}", String::from_utf8_lossy(&output.stderr));
+    let times: Vec<f64> = text
+        .split_once("entered in ")
+        .map(|(_, rest)| rest.lines().next().unwrap_or(""))
+        .unwrap_or("")
+        .split([',', ' '])
+        .filter_map(|w| {
+            w.strip_suffix("ms")
+                .and_then(|n| n.parse().ok())
+                .or_else(|| w.strip_suffix("µs").and_then(|n| n.parse::<f64>().ok()).map(|u| u / 1000.0))
+        })
+        .collect();
+    assert_eq!(times.len(), 3, "{text}");
+    println!("{}", text.lines().find(|l| l.contains("entered in")).unwrap_or(""));
+    // Locking a gigabyte takes milliseconds; a thread after the first one does not.
+    assert!(times[1] < 1.0 && times[2] < 1.0, "a later thread locked the memory again: {text}");
+}

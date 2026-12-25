@@ -49,6 +49,8 @@ announced to ROS 2 (`depth`, `reliable`, `transientLocal`). `{ local: true }` ke
 on this machine; `{ integrity: true }` checks what passes ([features](features.md#checked-messages));
 `{ validFor: 0.3 }` makes each message of an output good for 0.3 s after it is published:
 older, every reader of CROM takes it as none ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `{ waitFree: true }` asks such an input for wait-free reads only: an elastic writer is
+then refused when its cycle starts, and `crom check` says it as an error.
 
 | `In` | |
 |---|---|
@@ -63,6 +65,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `refused()`, `invalidTimes()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `maxAge` is the contract the core keeps |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `lost` of the info of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
 **A value is accepted whole, or not at all** (D-166). The value, its `info()`, its expiry and
@@ -218,6 +221,12 @@ The contract of the cycles is that of every language:
 A value that cannot be is a `CromError` with `Status.Argument` that names it; whether the
 values hold together (more misses than cycles to count them in) the core says.
 
+`onNewData: [inputs]` and `onRequest: [servers]` make the step also run as soon as one of its
+inputs has new data or one of its servers is asked, besides its clock: it then runs as an
+activity of one step with the component's name, as in every language (D-161), with the same
+`start` and `onTransition`. Waking on what it does not own (`onNewDataOf`, `onTopics`) is of
+an activity; without a component, a run takes neither.
+
 `cycle.span(name, work)` runs `work` as a stretch of the step with a name in the execution
 trace (`crom trace` shows it as `/relay:work`) and returns what it returns; if that is a
 promise, the stretch ends when it settles. The bridge records it once the step is answered
@@ -283,12 +292,16 @@ const reports = await run(new Planner());   // until Ctrl-C, or until one activi
 
 - **`hz`** or **`period`** (seconds): by its clock.
 - **`onNewData: [inputs]`**: as soon as one of them has new data; they are its inputs too.
-- **`onNewDataOf: [inputs]`**: as soon as one of them has new data, without owning them
-  (D-162): they go on being read and drained by whoever reads them. Generic inputs and
-  outputs (`connectInGeneric`, `connectOutGeneric`: `AnyIn`, `AnyOut`) are ports as any
-  other in `inputs`, `outputs`, `onNewData` and `onNewDataOf`.
 - **`onRequest: [servers]`**: as soon as one of them (a `Server`, an `ActionServer` or a
   `GoalsServer`) is asked; they are its own.
+- **`onNewDataOf: [inputs]`**: as soon as one of them has new data, without owning them
+  (D-162): they go on being read where the program keeps them (`drain`), and the activity
+  follows them when they move to another topic.
+- **`onTopics: [names]`**: as soon as one of these topics has new data, by name, without
+  reading them.
+
+Generic inputs and outputs (`connectInGeneric`, `connectOutGeneric`: `AnyIn`, `AnyOut`) are
+ports as any other in `inputs`, `outputs`, `onNewData` and `onNewDataOf`.
 - **`on: [triggers]`**: as soon as another activity raises one of them.
 - **`atMost`**: for data, requests and triggers, at most this many runs per second (checked
   by the core, as `hz`).
@@ -549,6 +562,8 @@ await component.run({ hz: 2 }, (cycle) => {
 
 ```ts
 const tf = component.tfBroadcaster();
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+const fixed = component.tfBroadcaster({ capacity: 4096, fixed: true });
 tf.sendStatic('planet', 'moon', Transform.fromTranslation(0.5, 0, 0));
 tf.send('world', 'planet', cycle.nowNs, Transform.fromXyYaw(x, y, heading));
 ```
