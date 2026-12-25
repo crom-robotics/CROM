@@ -71,9 +71,16 @@ fn a_daemon_stopped_right_after_its_domain_was_removed_does_not_make_it_again() 
                 Gateway::start(config).ok()
             })
             .expect("a gateway");
-        // Sometimes before its first look ends, sometimes after.
+        // Sometimes before its first look ends, sometimes after. Its ports may still be making
+        // their files meanwhile (the discoverer connects them on its own thread, D-170): the
+        // removal is tried again until the directory is gone, as whoever removes it would.
         std::thread::sleep(Duration::from_millis(round * 3));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let mut tries = 0;
+        while let Err(e) = std::fs::remove_dir_all(&dir) {
+            tries += 1;
+            assert!(tries < 100 && e.kind() == std::io::ErrorKind::DirectoryNotEmpty, "round {round}: {e}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         drop(gateway);
         std::thread::sleep(Duration::from_millis(50));
         let left = std::fs::read_dir(&dir).map(|r| r.filter_map(Result::ok).map(|e| e.file_name()).collect::<Vec<_>>());
