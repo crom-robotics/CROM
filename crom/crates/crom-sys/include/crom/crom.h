@@ -1736,6 +1736,9 @@ typedef struct crom_stage_t
 crom_status_t crom_chain_create(const char * name, const crom_schedule_t * schedule, crom_chain_t ** chain);
 /* Adds a component at the end of the chain; its cycle is made now. */
 crom_status_t crom_chain_add(crom_chain_t * chain, const crom_stage_t * stage);
+/* (1.14, D-173) As crom_chain_add, and the step also runs as soon as a server among its ports
+ * (a service, an action) is asked (D-161), at most as often as its `at_most_every_ns` says. */
+crom_status_t crom_chain_add_on_request(crom_chain_t * chain, const crom_stage_t * stage);
 /* A trigger of the chain (1.2, D-144), called `name` in what is said about it. A stage that
  * names it in `raises` raises it in its step, and the stages after it that name it in `on`
  * run in that same cycle of the chain, in their order, whatever their own rate says; their
@@ -1799,6 +1802,15 @@ crom_status_t crom_activity_create(
 /* (1.10, D-161) The step, ports and shared triggers of an activity made with a NULL stage:
  * once, before a run takes it. */
 crom_status_t crom_activity_set_step(crom_activity_t * activity, const crom_stage_t * stage);
+/* (1.14, D-162, D-173) An activity made with a NULL stage also runs as soon as one of `inputs`
+ * (`count` of them, at most 64, each once), which it does not own, has new data: they go on
+ * being read where the program keeps them, and it follows them when they move. Before its
+ * step (crom_activity_set_step, crom_activity_take_turns). */
+crom_status_t crom_activity_on_new_data_of(
+  crom_activity_t * activity, const crom_in_t * const * inputs, size_t count);
+/* (1.14, D-161, D-173) The same for `topics` (`count` names, at most 64, each once), by name,
+ * without reading them. */
+crom_status_t crom_activity_on_topics(crom_activity_t * activity, const char * const * topics, size_t count);
 /* (1.14, D-174) How `component` runs when it runs in one way: exactly crom_activity_create
  * with the component's name (an activity, as crom ps, crom check and the trace see it), kept
  * as its declared schedule. A run refuses a component that declares its schedule and also

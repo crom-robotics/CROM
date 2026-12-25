@@ -175,6 +175,26 @@ impl Drop for Running {
     }
 }
 
+// While it lives, this thread drives a life cycle and runs no activity, even the one it runs
+// steps of (in the calling thread): what the driver writes, such as the answers of the
+// services of the component, is the component's, not that activity's (D-161).
+struct Driving(u64, Option<(String, String)>);
+
+impl Driving {
+    fn enter() -> Self {
+        let current = CURRENT.with(|c| c.replace(0));
+        Driving(current, AMONG_SEVERAL.with(|a| a.borrow_mut().take()))
+    }
+}
+
+impl Drop for Driving {
+    fn drop(&mut self) {
+        CURRENT.with(|c| c.set(self.0));
+        let among = self.1.take();
+        AMONG_SEVERAL.with(|a| *a.borrow_mut() = among);
+    }
+}
+
 // Whether `fqn` is the full name of the node `node` of `namespace`, nothing reserved: on the
 // way of every write of an output that no activity owns.
 fn is_fqn_of(fqn: &str, namespace: &str, node: &str) -> bool {
@@ -419,6 +439,33 @@ impl Activity<'_> {
     pub fn raises(&mut self, trigger: &crate::Trigger) -> Result<&mut Self, Error> {
         self.waiting_cycle(trigger)?.raises(trigger);
         Ok(self)
+    }
+
+    /// It also runs as soon as one of `ports`, inputs it does not own, has new data (D-162):
+    /// they go on being read wherever the program keeps them, and the activity follows them
+    /// when they move to another topic. Said before its step is given.
+    pub fn on_new_data_of(&mut self, ports: &[&dyn crate::InputPort]) -> Result<&mut Self, Error> {
+        let trigger = crate::trigger::on_ports(&format!("{}:data_of", self.label), ports)?;
+        self.on_data(&trigger)
+    }
+
+    /// It also runs as soon as one of `topics` has new data, by name, without reading them
+    /// (D-161): a topic another part of the program reads, or nobody. Said before its step is
+    /// given.
+    pub fn on_topics(&mut self, topics: &[&str]) -> Result<&mut Self, Error> {
+        let trigger = crate::trigger::on_topics(&format!("{}:topics", self.label), topics)?;
+        self.on_data(&trigger)
+    }
+
+    // Listens to a trigger by data of its own, while it has no step yet.
+    fn on_data(&mut self, trigger: &crate::Trigger) -> Result<&mut Self, Error> {
+        match &mut self.engine {
+            Engine::Waiting(cycle, _) => {
+                cycle.on(trigger);
+                Ok(self)
+            }
+            _ => Err(Error::Cycle { name: self.label.clone(), reason: "what wakes it is said before its step".into() }),
+        }
     }
 
     // Its cycle, while it has no step yet, for a shared trigger.
@@ -1350,6 +1397,7 @@ struct DriverStage<'d, 'c>(&'d mut Driver<'c>);
 
 impl Stage for DriverStage<'_, '_> {
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error> {
+        let _driving = Driving::enter();
         Ok(matches!(self.0.once_within(whole)?, Drove::Stopped))
     }
 

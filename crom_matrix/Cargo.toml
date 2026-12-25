@@ -1,0 +1,20 @@
+[package]
+name = "crom-matrix-cell"
+description = "A cell of the matrix of D-173 in Rust: one program for every feature and model"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
+publish = false
+
+# Its own workspace: it builds against the installed CROM crates, as a user's package does.
+[workspace]
+
+[[bin]]
+name = "matrix_rust"
+path = "cells/rust/main.rs"
+
+[dependencies]
+crom = "0.0.1"
+example_interfaces = { package = "crom_example_interfaces", version = "0.0.1" }
+std_msgs = { package = "crom_std_msgs", version = "0.0.1" }

@@ -34,6 +34,7 @@ use crom_shm::control::PortKind;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Which request a message is, or answers: 8 bytes before it.
@@ -187,6 +188,8 @@ struct Answers {
     followed: Option<u64>,
     // The writers that are there, while they are followed; reused.
     present: Vec<u64>,
+    // The activity the server belongs to: every reply topic, also those opened later, is its.
+    owner: Option<Arc<crate::Owner>>,
 }
 
 impl Answers {
@@ -200,7 +203,17 @@ impl Answers {
             next: 1,
             followed: None,
             present: Vec::new(),
+            owner: None,
         }
+    }
+
+    // Belongs to `owner` (D-87): the reply topics there are, and those opened later.
+    fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        for output in self.outputs.values_mut() {
+            output.adopt(owner)?;
+        }
+        self.owner = Some(owner.clone());
+        Ok(())
     }
 
     // Brings the reply topics in line with the writers of `requests`: one for each that
@@ -226,7 +239,13 @@ impl Answers {
             }
             let topic = crom_core::endpoint::reply_topic(&self.record.topic, writer);
             let record = EndpointRecord { topic, ..self.record.clone() };
-            match RawOut::create(&self.domain, record, self.shape.answering(kept)) {
+            let made = RawOut::create(&self.domain, record, self.shape.answering(kept));
+            // A new output has no owner yet: adopting it cannot fail.
+            let made = made.and_then(|mut output| match &self.owner {
+                Some(owner) => output.adopt(owner).map(|_| output),
+                None => Ok(output),
+            });
+            match made {
                 Ok(output) => {
                     let pid = crom_core::endpoint::writer_pid(writer).unwrap_or(0);
                     let number = (u64::from(pid) << 32) | (self.next & 0xffff_ffff);
@@ -1092,6 +1111,10 @@ macro_rules! service_port {
                 self.asked_on(topics);
             }
 
+            fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+                self.adopt_writers(owner)
+            }
+
             fn between_cycles(&mut self) {
                 self.attend();
                 // What is asked from outside is done between cycles too: a server that sleeps
@@ -1125,6 +1148,10 @@ macro_rules! typed_service_port {
                 self.raw.request_topics(topics);
             }
 
+            fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+                self.raw.adopt(owner)
+            }
+
             fn between_cycles(&mut self) {
                 self.raw.between_cycles();
             }
@@ -1152,9 +1179,19 @@ impl BytesServer {
         self.requests.prepare_realtime();
         self.answers.prepare_realtime()
     }
+
+    // What it writes, its answers, belongs to the activity that owns it.
+    fn adopt_writers(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        self.answers.adopt(owner)
+    }
 }
 
 impl BytesClient {
+    // What it writes, its requests, belongs to the activity that owns it.
+    fn adopt_writers(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        self.requests.adopt(owner)
+    }
+
     fn attend(&mut self) {
         self.replies.between_cycles();
     }

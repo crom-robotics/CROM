@@ -1,0 +1,142 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The matrix of D-173 (design 16.22): every feature a step uses, in every execution model, in
+# every language. One cell is a small program of that language (cells/<language>), run with
+# `<feature> <model>`, and a peer (peer.py) that plays the other side and judges what the
+# program did. A new feature or model is a row or a column here, and every language has to
+# say how it does it, or this table says why it does not: generate.py fails otherwise.
+#
+# The program of a cell is the component `/cell`; its step reports on `/m/out` (std_msgs
+# String, with history, "<key> <value>..."), reads `/m/in`, wakes on `/m/tick` in the models
+# woken by data, serves `/m/add` (AddTwoInts) and `/m/fib` (Fibonacci). The peer talks to it
+# in a domain of its own and stops it with SIGINT: it must end by itself with code 0.
+
+languages:
+  rust: {says: "crom crate"}
+  cpp: {says: "crom_cpp"}
+  python: {says: "crom_py"}
+  ada: {says: "crom_ada"}
+  typescript: {says: "crom_ts (Node)"}
+
+# How the step of the feature runs. `steps: two` models have a second step (a second activity
+# of /cell, or the step of a component /head before it in a chain), for the features that need
+# one; `thread` is where the step of the feature runs.
+models:
+  run:
+    says: "Component::run(schedule, ports, step), the step given to run()"
+    steps: one
+    thread: calling
+  schedule:
+    says: "step() + schedule(s) in the constructor, run() (D-174)"
+    steps: one
+    thread: calling
+  activity:
+    says: "an activity next to a second one: its step in a thread of CROM"
+    steps: two
+    thread: crom
+  calling_thread:
+    says: "an activity in_calling_thread() next to a second one"
+    steps: two
+    thread: calling
+  chain:
+    says: "the second step of a chain, after a step of /head, run next to the components"
+    steps: two
+    thread: crom
+  on_data:
+    says: "an activity woken by new data (on_new_data(tick), no clock) next to a second one"
+    steps: two
+    thread: crom
+    woken: data
+  on_data_calling:
+    says: "schedule(on_new_data(tick)) alone: woken by data in the calling thread"
+    steps: one
+    thread: calling
+    woken: data
+
+# What each feature checks. `two_steps` needs a model with two steps; `clock` is the rate of
+# the clock of the step (and of the ticks of the models woken by data); a slow clock proves
+# that what came sooner was woken by something else. `not_applicable` says, per model,
+# language or `language model`, why a cell does not apply; `open` names a cell that fails for a
+# reason being worked on (the test expects it to fail, so that a fix is seen). `prints` are
+# lines the program must print, in that order; `ends: by itself` a program that ends without
+# SIGINT; `daemon` a cromd the cell needs, with the tables it is given.
+features:
+  topic:
+    says: "the latest value of an input, read in the step, echoed on an output"
+  drain:
+    says: "every message of a burst, drained in the step, in order (an output with history)"
+  service:
+    says: "a service answered in the step (serve)"
+  action:
+    says: "an action pursued over several steps: feedback, then its result"
+  parameter:
+    says: "a parameter set from outside (Manager) seen by the step"
+  rate_param:
+    says: "the rate of the step asked of a parameter when the component becomes active (hz_from)"
+    not_applicable:
+      run: "Component::run(schedule, ports, step) runs by a fixed schedule: a rate asked of the configuration is of an activity"
+      on_data: "a step woken only by data has no clock to take a rate"
+      on_data_calling: "a step woken only by data has no clock to take a rate"
+  tf:
+    says: "a transform published on /tf seen updated by the step"
+  tf_view:
+    says: "within one step the transforms hold still; between steps they move"
+  lifecycle:
+    says: "transitions by hand before the run with the component's own code, then from outside; the step runs only while active"
+    prints: ["T configure", "T activate", "T deactivate", "T activate"]
+  lifecycle_error:
+    says: "a transition that fails: error processing, unconfigured, the run ends with the error"
+    prints: ["T configure", "T error", "END", "STATE unconfigured"]
+    ends: by itself
+  modes:
+    says: "a mode asked from the step (never waiting) and cycle.mode_changed seen after it"
+    daemon:
+      modes: "mode\tnominal\nactive\tnominal\t/cell\nmode\tdegraded\nactive\tdegraded\t/cell\n"
+  shared:
+    says: "Shared and Mailbox from the second step to the step of the feature"
+    two_steps: true
+  trigger_data:
+    says: "the step woken by new data of its own input, besides a slow clock"
+    clock: 1.0
+  trigger_port:
+    says: "the step woken by new data of an input it does not own (D-162), besides a slow clock"
+    clock: 1.0
+    not_applicable:
+      run: "a step given to run() wakes on its own ports; waking on inputs it does not own is of an activity"
+  trigger_topic:
+    says: "the step woken by new data of a topic it does not read, by name, besides a slow clock"
+    clock: 1.0
+    not_applicable:
+      run: "a step given to run() wakes on its own ports; waking on topics by name is of an activity"
+  trigger_named:
+    says: "the step woken by a trigger the second step raises, besides a slow clock"
+    clock: 1.0
+    two_steps: true
+  trigger_request:
+    says: "the step woken by a request to its server, besides a slow clock"
+    clock: 1.0
+  max_age:
+    says: "an input with max_age holds the step when stale: every step sees a fresh value"
+  valid_for:
+    says: "a message published valid_for 0.3 s holds the step once expired: no step sees it after that"
+  integrity:
+    says: "a checked topic: checked messages read, unchecked ones refused and counted"
+  acceptance:
+    says: "a sample that does not decode is refused: the value, its info and the count say so (D-166)"
+    open:
+      cpp: &binding_decodes "a language that decodes its own types refuses the sample in the step and says it as an error that ends the run; the picture of Rust refuses it before the step, which reads the value it had (D-166): the core's own check of what a binding will decode makes them one"
+      python: *binding_decodes
+      ada: *binding_decodes
+      typescript: *binding_decodes

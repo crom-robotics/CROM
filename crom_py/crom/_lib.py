@@ -608,6 +608,10 @@ def _declare(lib):
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_activity_destroy': (None, [void_p]),
+        'crom_activity_set_step': (c.c_int, [void_p, c.POINTER(CStage)]),
+        'crom_activity_on_new_data_of': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
+        'crom_activity_on_topics': (c.c_int, [void_p, c.POINTER(char_p), c.c_size_t]),
+        'crom_chain_add_on_request': (c.c_int, [void_p, c.POINTER(CStage)]),
         'crom_component_schedule': (c.c_int, [void_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_run': (c.c_int, [
             void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,

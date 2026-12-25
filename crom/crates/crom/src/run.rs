@@ -686,7 +686,8 @@ impl Schedule {
 
     /// With [`Schedule::on_new_data`], the most runs for data per second, besides those of
     /// the clock: data that comes sooner waits, and several that wait are one run. Without
-    /// it, as many runs for data as the clock has cycles.
+    /// it, a run each time data comes (a step of a chain with others: at most as many runs
+    /// for data as the chain has cycles).
     pub fn at_most(mut self, hz: f64) -> Self {
         match period_of_hz(hz) {
             Ok(gap) => self.at_most = Some(gap),
@@ -698,6 +699,14 @@ impl Schedule {
     // At most how often it runs for what wakes it besides its clock.
     pub(crate) fn at_most_gap(&self) -> Option<Duration> {
         self.at_most
+    }
+
+    /// Whether something besides its clock wakes it, or it asks for the calling thread: what
+    /// only an activity does, never cycles the program drives (the C interface refuses it,
+    /// D-173).
+    #[doc(hidden)]
+    pub fn is_of_an_activity(&self) -> bool {
+        self.data_wake().is_some() || self.in_calling_thread
     }
 
     // What wakes the step besides its clock, if anything does (D-161).
@@ -4071,6 +4080,15 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &mut setup)?));
         }
         let mut triggers = self.triggers;
+        // The triggers by data of an activity, on inputs it does not own or on topics (D-162):
+        // watched as those of a chain.
+        for (_, stage) in &stages {
+            for trigger in stage.cycle().on.iter().filter(|t| t.is_data()) {
+                if !triggers.iter().any(|t| t.same(trigger)) {
+                    triggers.push(trigger.clone());
+                }
+            }
+        }
         // A stage on the data of its own inputs, or on the requests to its servers: a trigger
         // by data on their topics (D-156, D-161).
         // Which stage each of these triggers is of, to follow its ports when they move.
@@ -4100,12 +4118,17 @@ impl<'a> Sequence<'a> {
             triggers.push(trigger);
         }
         check_triggers(&triggers, &stages, schedule.period)?;
-        // On data without at_most: at most as many runs for data as the sequence has cycles.
+        // On data without at_most: at most as many runs for data as the sequence has cycles,
+        // so that a fast sensor never drags the other steps to its rate. A lone step (an
+        // activity, a run) has no others: it runs each time data comes, as its contract says
+        // (a least gap only from at_most, D-167).
+        let several = stages.iter().filter(|(_, stage)| !stage.is_driver()).count() > 1;
         for (_, stage) in &mut stages {
             let cycle = stage.cycle_mut();
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
             // One that runs only on data runs each time it comes, unless it says at_most.
-            if cycle.on.iter().any(crate::Trigger::is_data)
+            if several
+                && cycle.on.iter().any(crate::Trigger::is_data)
                 && cycle.schedule.at_most.is_none()
                 && !most_asked
                 && cycle.schedule.clock
