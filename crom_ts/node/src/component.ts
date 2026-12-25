@@ -535,7 +535,7 @@ export class In<T = Message> {
   }
 
   /** @internal Whether a wait uses its handle now. */
-  busy(): boolean {
+  inWait(): boolean {
     return this.waiting > 0;
   }
 
@@ -1109,7 +1109,7 @@ export class Activity {
     for (const [, port] of this.ports) {
       const name = port instanceof In || port instanceof Out ? port.topic : port.name;
       if (!port.handle) throw new CromError(Status.Closed, `${name} is closed`);
-      if ((port instanceof In || port instanceof Server) && port.busy()) {
+      if ((port instanceof In || port instanceof Server) && port.inWait()) {
         throw new CromError(Status.WouldBlock, `${name}: it waits, and activity ${this.name} takes it`);
       }
     }
@@ -1419,7 +1419,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   if (!process && !owner.handle) throw new CromError(Status.Closed, `${owner.name} is closed`);
   const given = options.inputs ?? [];
   for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
-  for (const i of given) if (i.busy()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
+  for (const i of given) if (i.inWait()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
   const schedule = scheduleOf(options);
   if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
     throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
