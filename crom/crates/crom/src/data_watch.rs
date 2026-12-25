@@ -197,6 +197,8 @@ pub(crate) struct DataWatch {
     // The shared triggers its stages listen to (D-161), and how often each had been rung
     // when it was last looked at.
     bells: Vec<(Trigger, u32)>,
+    // Writers came to its topics since `writers_came` was last asked.
+    came: bool,
 }
 
 impl DataWatch {
@@ -256,6 +258,7 @@ impl DataWatch {
                     (t, rung)
                 })
                 .collect(),
+            came: false,
         }))
     }
 
@@ -263,8 +266,9 @@ impl DataWatch {
     /// stage had not seen yet has all its data new for it. Moves what it had; allocates
     /// nothing and makes no system call.
     fn take_prepared(&mut self) {
-        let DataWatch { slots, watchers, now, seen, had, taker, .. } = self;
+        let DataWatch { slots, watchers, now, seen, had, taker, came, .. } = self;
         taker.take(|left, table| {
+            *came |= !table.fresh.is_empty();
             let (mut w, mut n, mut s, mut h) = (
                 std::mem::take(&mut table.watchers),
                 std::mem::take(&mut table.now),
@@ -304,6 +308,14 @@ impl DataWatch {
             std::mem::swap(&mut left.old_slots, &mut table.slots);
             std::mem::swap(&mut left.dropped, &mut table.dropped);
         });
+    }
+
+    /// Whether writers came to its topics since it was last asked, taking what the discoverer
+    /// prepared: a new client of a server whose step sleeps until it is asked has to be
+    /// attended (its reply topic opened) before it asks, between cycles (D-173).
+    pub(crate) fn writers_came(&mut self) -> bool {
+        self.take_prepared();
+        std::mem::take(&mut self.came)
     }
 
     /// The topics of `trigger` are these now (its stage's ports moved, D-161): the

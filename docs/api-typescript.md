@@ -207,6 +207,12 @@ The contract of the cycles is that of every language:
 A value that cannot be is a `CromError` with `Status.Argument` that names it; whether the
 values hold together (more misses than cycles to count them in) the core says.
 
+`onNewData: [inputs]` and `onRequest: [servers]` make the step also run as soon as one of its
+inputs has new data or one of its servers is asked, besides its clock: it then runs as an
+activity of one step with the component's name, as in every language (D-161), with the same
+`start` and `onTransition`. Waking on what it does not own (`onNewDataOf`, `onTopics`) is of
+an activity; without a component, a run takes neither.
+
 `cycle.span(name, work)` runs `work` as a stretch of the step with a name in the execution
 trace (`crom trace` shows it as `/relay:work`) and returns what it returns; if that is a
 promise, the stretch ends when it settles. The bridge records it once the step is answered
@@ -274,6 +280,11 @@ const reports = await run(new Planner());   // until Ctrl-C, or until one activi
 - **`onNewData: [inputs]`**: as soon as one of them has new data; they are its inputs too.
 - **`onRequest: [servers]`**: as soon as one of them (a `Server`, an `ActionServer` or a
   `GoalsServer`) is asked; they are its own.
+- **`onNewDataOf: [inputs]`**: as soon as one of them has new data, without owning them
+  (D-162): they go on being read where the program keeps them (`drain`), and the activity
+  follows them when they move to another topic.
+- **`onTopics: [names]`**: as soon as one of these topics has new data, by name, without
+  reading them.
 - **`on: [triggers]`**: as soon as another activity raises one of them.
 - **`atMost`**: for data, requests and triggers, at most this many runs per second (checked
   by the core, as `hz`).

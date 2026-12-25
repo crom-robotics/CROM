@@ -65,6 +65,36 @@ if(BUILD_TESTING)
   ament_add_pytest_test(matrix_rust test/test_matrix.py TIMEOUT 900
     ENV ${matrix_env} "MATRIX_LANGUAGE=rust" "MATRIX_PROGRAM=${MATRIX_CARGO_OUT}/matrix_rust"
     "MATRIX_SUMMARY=${CMAKE_CURRENT_BINARY_DIR}/matrix_rust.txt")
+  # TypeScript, where it is built (it is optional, as Ada): checked against its table when it runs.
+  find_package(crom_ts QUIET)
+  if(crom_ts_AVAILABLE)
+    add_custom_command(OUTPUT "${generated}/matrix_table.ts"
+      COMMAND ${Python3_EXECUTABLE} ${generate} typescript "${generated}/matrix_table.ts"
+      DEPENDS ${generate} ${table} VERBATIM)
+    add_custom_target(crom_matrix_typescript_table ALL DEPENDS "${generated}/matrix_table.ts")
+    crom_ts_add_program(matrix_ts cells/typescript/matrix_cell.ts
+      TYPES std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
+    ament_add_pytest_test(matrix_typescript test/test_matrix.py TIMEOUT 900
+      ENV ${matrix_env} "MATRIX_LANGUAGE=typescript" "MATRIX_PROGRAM=${matrix_ts_PROGRAM}"
+      "MATRIX_SUMMARY=${CMAKE_CURRENT_BINARY_DIR}/matrix_typescript.txt")
+  endif()
+  # Ada, where there is a compiler for it.
+  find_package(crom_ada QUIET)
+  if(crom_ada_AVAILABLE)
+    add_custom_command(OUTPUT "${generated}/matrix_table.ads"
+      COMMAND ${Python3_EXECUTABLE} ${generate} ada "${generated}/matrix_table.ads"
+      DEPENDS ${generate} ${table} VERBATIM)
+    add_custom_target(matrix_ada_table DEPENDS "${generated}/matrix_table.ads")
+    crom_ada_add_executable(matrix_ada cells/ada/matrix_cell.adb SOURCE_DIRS "${generated}"
+      TYPES std_msgs/msg/String
+      example_interfaces/srv/AddTwoInts_Request example_interfaces/srv/AddTwoInts_Response
+      example_interfaces/action/Fibonacci_Goal example_interfaces/action/Fibonacci_Result
+      example_interfaces/action/Fibonacci_Feedback)
+    add_dependencies(matrix_ada matrix_ada_table)
+    ament_add_pytest_test(matrix_ada test/test_matrix.py TIMEOUT 900
+      ENV ${matrix_env} "MATRIX_LANGUAGE=ada" "MATRIX_PROGRAM=${matrix_ada_PROGRAM}"
+      "MATRIX_SUMMARY=${CMAKE_CURRENT_BINARY_DIR}/matrix_ada.txt")
+  endif()
   ament_add_pytest_test(matrix_python test/test_matrix.py TIMEOUT 900
     ENV ${matrix_env} "MATRIX_LANGUAGE=python"
     "MATRIX_PROGRAM=${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cells/python/matrix_cell.py"

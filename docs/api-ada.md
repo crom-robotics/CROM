@@ -336,6 +336,12 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   the step, from `Crom.Start (Planning, Cycle, "plan")` to `Crom.Finish (Planning)` or to
   the end of the scope where it is declared. `crom trace` shows both.
 
+With `On_New_Data` (or `Without_Clock`) in its schedule, the step given to `Run` wakes on its
+inputs as an activity of one step with the name of the component, run in this task (D-161), as
+`Set_Schedule` does; woken by requests, or in the calling task, it names its servers in an
+activity (`Set_Schedule`): `Run` raises `Argument_Error` for `On_Request` and
+`In_Calling_Thread`.
+
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
 `Cycle.Now` (a `Crom.Time`) and `Cycle.Late` tell the step about its cycle. As in
 `Ada.Real_Time`, a span between two instants is a `Crom.Time_Span`, with a sign; their arithmetic
@@ -453,6 +459,14 @@ Node.Follow.Create
 H.Node.Path_Ready.Raise_It;
 ```
 
+An activity (or `Set_Schedule`) also wakes on inputs it does not own, `Data_Of => Inputs'Access`
+(a `Crom.Input_Set`: they go on being read where the program keeps them, and are followed when
+they move, D-162), and on topics by name, without reading them, `Topics => (1 =>
+To_Unbounded_String ("/scan"))`. `Hz_From => Rate'Access` (a `Rate_Source`) is its rate asked of
+the configuration each time the component becomes active, never more often than its schedule
+(D-147). A server of one goal at a time (`Crom.Actions.Server`) is a port, as a service server
+is: an activity owns it with `Own` and wakes on it with `On_Request`.
+
 Only a step made with the trigger in `Raises` raises it (`Crom.Argument_Error` anywhere
 else); `Run` refuses a trigger that nobody raises or nobody runs on. A component of a chain
 can raise a trigger of its component too (`Add ... Raises`), and an activity run on it.
@@ -509,6 +523,7 @@ trigger nobody raises or nobody listens to).
 Scans.Create (Fast, "scans", (To_Unbounded_String ("/scan"), To_Unbounded_String ("/imu")));
 Fast.Add (Perception, Scan_Ports, Perceiver'Access, On => (1 => Scans'Unchecked_Access), At_Most => 0.02);
 Fast.Add (Sensors, Sensor_Ports, Reader'Access, On_New_Data => True);   --  on its own inputs
+Fast.Add (Server, Server_Ports, Answerer'Access, On_Request => True);   --  on requests to its servers
 ...   --  in the step of Perceiver:
 if Scans.Has_New ("/scan") then ...       --  or Has_New (1), Fired
 ```

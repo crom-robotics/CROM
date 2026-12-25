@@ -251,6 +251,8 @@ const scheduleEvery = lib.func('int crom_schedule_every(int64_t, _Inout_ crom_sc
 const activityCreate = lib.func('int crom_activity_create(void *, const char *, const crom_schedule_t *, void *, _Out_ void **)');
 const componentSchedule = lib.func('int crom_component_schedule(void *, const crom_schedule_t *, void *, _Out_ void **)');
 const activityDestroy = lib.func('void crom_activity_destroy(void *)');
+const activityOnNewDataOf = lib.func('int crom_activity_on_new_data_of(void *, void **, size_t)');
+const activityOnTopics = lib.func('int crom_activity_on_topics(void *, const char **, size_t)');
 const activityTakeTurns = lib.func('int crom_activity_take_turns(void *, const crom_stage_t *, void *, uint64_t)');
 const componentTakeTurns = lib.func('int crom_component_take_turns(void *, void *, uint64_t)');
 const componentOnTransition = lib.func('int crom_component_on_transition(void *, void *, void *)');
@@ -843,6 +845,11 @@ export interface RunOptions {
   /** Whether it offers the services of a ROS 2 managed node (`ros2 lifecycle`). By default,
    * when it has onTransition or does not start active. `crom lifecycle` drives it either way. */
   lifecycleServices?: boolean;
+  /** Also runs as soon as one of these inputs has new data; they are its inputs too. The step
+   * then runs as an activity of one step with the component's name, as in every language. */
+  onNewData?: In[];
+  /** Also runs as soon as one of these servers is asked (as onNewData). */
+  onRequest?: (Server | ActionServer | GoalsServer)[];
 }
 
 // Seconds as nanoseconds for the schedule: how long something lasts, judged by the core (D-166).
@@ -874,7 +881,7 @@ type Limits = Pick<RunOptions, 'maxCycles' | 'deadline' | 'budget' | 'onMiss' | 
 // What a run takes: one rule with an activity, an option it does not know is an error.
 const RUN_KEYS = new Set([
   'hz', 'maxCycles', 'inputs', 'name', 'start', 'onTransition', 'handleSignals', 'deadline', 'budget', 'onMiss',
-  'onStale', 'onStuck', 'onDaemonLost', 'lifecycleServices',
+  'onStale', 'onStuck', 'onDaemonLost', 'lifecycleServices', 'onNewData', 'onRequest',
 ]);
 
 // Refuses an option `known` does not have, said for `what` (a run, an activity).
@@ -981,6 +988,11 @@ export interface ActivityOptions extends Limits {
   onNewData?: In[];
   /** Runs as soon as one of these servers is asked; they are its own. */
   onRequest?: (Server | ActionServer | GoalsServer)[];
+  /** Runs as soon as one of these inputs has new data, without owning them (D-162): they go
+   * on being read where the program keeps them, and it follows them when they move. */
+  onNewDataOf?: In[];
+  /** Runs as soon as one of these topics has new data, by name, without reading them. */
+  onTopics?: string[];
   /** Runs as soon as one of these triggers of its component is raised. */
   on?: Trigger[];
   /** Triggers of its component its step may raise. */
@@ -990,8 +1002,8 @@ export interface ActivityOptions extends Limits {
 }
 
 const ACTIVITY_KEYS = new Set([
-  'hz', 'period', 'inputs', 'outputs', 'onNewData', 'onRequest', 'on', 'raises', 'atMost',
-  'maxCycles', 'deadline', 'budget', 'onMiss', 'onStale', 'onStuck', 'onDaemonLost',
+  'hz', 'period', 'inputs', 'outputs', 'onNewData', 'onRequest', 'onNewDataOf', 'onTopics', 'on', 'raises',
+  'atMost', 'maxCycles', 'deadline', 'budget', 'onMiss', 'onStale', 'onStuck', 'onDaemonLost',
 ]);
 
 /** How a component runs when it runs in one way (D-174): what an activity takes, and whether
@@ -1379,6 +1391,9 @@ interface RunOwner {
 // A run of `owner`: the body of Component.run and of run() for the process.
 async function runOf(owner: RunOwner, process: boolean, options: RunOptions, step: Step): Promise<RunReport> {
   if (!process && !owner.handle) throw new CromError(Status.Closed, `${owner.name} is closed`);
+  if (options.onNewData !== undefined || options.onRequest !== undefined) {
+    throw new CromError(Status.Argument, 'onNewData and onRequest are of a run of a component, or of an activity');
+  }
   const given = options.inputs ?? [];
   for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
   for (const i of given) if (i.busy()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
@@ -1732,7 +1747,9 @@ export class Component {
       if (options === undefined || typeof step !== 'function') {
         throw new CromError(Status.Argument, 'run() takes options and a step, or nothing to run what schedule() declared');
       }
-      return runOf(this, false, options as RunOptions, step);
+      const given = options as RunOptions;
+      if (given.onNewData !== undefined || given.onRequest !== undefined) return this.runWoken(given, step);
+      return runOf(this, false, given, step);
     }
     const given = (options ?? {}) as RunComponentsOptions;
     knownOptions(given, RUN_COMPONENTS_KEYS, 'run');
@@ -1745,6 +1762,31 @@ export class Component {
     const [report] = await runTurns([this], given);
     this.declared = undefined;
     return report!;
+  }
+
+  // A step given to run() that wakes on its inputs or servers too: an activity of one step
+  // with the component's name, run alone (D-161, D-167), as in every language.
+  private async runWoken(options: RunOptions, step: Step): Promise<RunReport> {
+    knownOptions(options, RUN_KEYS, 'run');
+    if (options.name !== undefined) {
+      throw new CromError(Status.Argument, `${options.name}: an activity woken by data or requests is made with activity()`);
+    }
+    if (this.declared) throw new CromError(Status.Argument, `component ${this.name} already declares its schedule`);
+    if (options.handleSignals !== undefined && typeof options.handleSignals !== 'boolean') {
+      throw new CromError(Status.Argument, 'handleSignals is true or false');
+    }
+    const { name: _name, start, onTransition, handleSignals, ...schedule } = options;
+    if (start !== undefined) this.startIn(start);
+    const code = this.onTransitionCode;
+    if (onTransition !== undefined) this.setOnTransition(onTransition);
+    try {
+      this.declared = this.makeActivity(null, schedule as ScheduleOptions, step, SCHEDULE_KEYS);
+      const [report] = await runTurns([this], { handleSignals });
+      return report!;
+    } finally {
+      this.declared = undefined;
+      this.onTransitionCode = code;
+    }
   }
 
   /** An activity of this component (D-161): `step(cycle)` and when it runs. `name` (letters,
@@ -1795,13 +1837,18 @@ export class Component {
     const onRequest = listOf(options.onRequest, 'onRequest', isServer, 'servers (Server, ActionServer, GoalsServer)');
     const on = listOf(options.on, 'on', isTrigger, 'triggers (Component.trigger)');
     const raises = listOf(options.raises, 'raises', isTrigger, 'triggers (Component.trigger)');
+    const dataOf = listOf(options.onNewDataOf, 'onNewDataOf', isIn, 'inputs (In)');
+    const isText = (x: unknown): x is string => typeof x === 'string';
+    const topics = listOf(options.onTopics, 'onTopics', isText, 'topics (names)').map((t) => text(t, 'a topic'));
+    for (const i of dataOf) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
     for (const t of [...on, ...raises]) {
       if (t.component !== this) throw new CromError(Status.Argument, `${what}: trigger ${t.name} is of another component`);
     }
     let flags = 0;
     if (onNewData.length) flags |= RUN_ON_NEW_DATA;
     if (onRequest.length) flags |= RUN_ON_REQUEST;
-    const schedule = activitySchedule(options, flags !== 0 || on.length > 0, flags);
+    const woken = flags !== 0 || on.length > 0 || dataOf.length > 0 || topics.length > 0;
+    const schedule = activitySchedule(options, woken, flags);
     if (options.lifecycleServices !== undefined) {
       if (typeof options.lifecycleServices !== 'boolean') throw new CromError(Status.Argument, 'lifecycleServices is true or false');
       schedule['lifecycle_services'] = options.lifecycleServices ? LIFECYCLE_SERVICES_OFFERED : LIFECYCLE_SERVICES_NOT_OFFERED;
@@ -1819,6 +1866,14 @@ export class Component {
     const out: unknown[] = [null];
     if (named === null) check(componentSchedule(this.handle, schedule, null, out));
     else check(activityCreate(this.handle, named, schedule, null, out));
+    // Told what else wakes it before its step (D-162); a refusal lets the activity go.
+    try {
+      if (dataOf.length) check(activityOnNewDataOf(out[0], dataOf.map((i) => i.handle), dataOf.length));
+      if (topics.length) check(activityOnTopics(out[0], topics, topics.length));
+    } catch (e) {
+      activityDestroy(out[0]);
+      throw e;
+    }
     const made = this.keep(new Activity(out[0], named ?? this.name, step, ports, on, raises));
     this.activities.push(made);
     return made;

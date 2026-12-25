@@ -537,6 +537,9 @@ package Crom is
    --  finishes first), after Max_Cycles, or when the step raises: the exception leaves
    --  Run once the inputs follow their topics again.
    --  While it runs, `crom ps` shows what the cycles of the component are doing.
+   --  With S.On_New_Data (or Without_Clock) the step wakes on Inputs as an activity of one
+   --  step with the name of Node, run here (D-161); On_Request and In_Calling_Thread are of an
+   --  activity (Crom.Activities.Set_Schedule): Argument_Error.
    generic
       with procedure Step (C : in out Cycle);
    procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report);

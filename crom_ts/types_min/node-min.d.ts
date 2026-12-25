@@ -28,3 +28,10 @@ declare function clearTimeout(t: unknown): void;
 declare function setInterval(f: () => void, ms: number): unknown;
 declare function clearInterval(t: unknown): void;
 declare function require(id: string): unknown;
+// What the declarations of @crom/node name of Node (the view of a step's transforms, 8.25).
+declare module 'node:async_hooks' {
+  export class AsyncLocalStorage<T> {
+    getStore(): T | undefined;
+    run<R>(store: T, f: () => R): R;
+  }
+}

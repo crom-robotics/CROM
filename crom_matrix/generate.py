@@ -37,6 +37,13 @@ def load(path=os.path.join(HERE, 'matrix.yaml')):
         if not isinstance(table.get(key), dict) or not table[key]:
             raise ValueError(f'matrix.yaml: {key} must name at least one')
     known = set(table['languages']) | set(table['models'])
+    for name, model in table['models'].items():
+        for key in model:
+            if key not in ('says', 'steps', 'thread', 'woken', 'not_applicable'):
+                raise ValueError(f'matrix.yaml: models.{name}: unknown key {key!r}')
+        for lang in model.get('not_applicable', {}) or {}:
+            if lang not in table['languages']:
+                raise ValueError(f'matrix.yaml: models.{name}.not_applicable: {lang!r} is not a language')
     for name, feature in table['features'].items():
         for key in feature:
             if key not in ('says', 'clock', 'two_steps', 'not_applicable', 'open', 'prints', 'ends', 'daemon'):
@@ -72,6 +79,7 @@ def cells(language=None, table=None):
                             prints=feature.get('prints', []), ends=feature.get('ends', 'on SIGINT'),
                             daemon=feature.get('daemon', {}))
                 missing = _said(feature.get('not_applicable', {}) or {}, lang, model)
+                missing = missing or (how.get('not_applicable') or {}).get(lang)
                 if feature.get('two_steps') and how['steps'] == 'one':
                     missing = missing or (f'{model} has one step: the feature needs a second step to work with')
                 opened = _said(feature.get('open', {}) or {}, lang, model)

@@ -2249,6 +2249,11 @@ impl Cycle {
                             }
                         }
                     }
+                    // A writer came (a new client of a server): back to the sequence, which
+                    // attends the ports of its stages between cycles (D-173).
+                    if data.lock().unwrap_or_else(|e| e.into_inner()).writers_came() {
+                        return Ok(Begin::Rest);
+                    }
                     continue;
                 }
                 let (base, base_mono) = self.clock_base;
@@ -4256,9 +4261,16 @@ impl<'a> Sequence<'a> {
                     }
                 }
                 Begin::Rest => {
-                    // Only a sequence with a watch rests: a port moved (`crom remap`, or the
-                    // program), and the watch follows the topics of its stages and of its
-                    // triggers on ports now (D-162).
+                    // Only a sequence with a watch rests: a writer came, and the stages woken
+                    // by requests attend their servers now, so that a new client is answered
+                    // (its reply topic opened) before their next cycle (D-173).
+                    for (_, stage) in &mut stages {
+                        if stage.cycle().schedule.on_request {
+                            stage.each_port(&mut |port| port.between_cycles());
+                        }
+                    }
+                    // Or a port moved (`crom remap`, or the program), and the watch follows the
+                    // topics of its stages and of its triggers on ports now (D-162).
                     for data in data.iter() {
                         let mut watch = data.lock().unwrap_or_else(|e| e.into_inner());
                         for (index, trigger, topics) in &mut own {
