@@ -446,6 +446,9 @@ pub struct Setup {
     pub schedule: crate::deploy::system::ScheduleDecl,
     /// Processes whose ports are unknown: they may write what nobody else does.
     pub unknown: Vec<String>,
+    /// A running system checked with no system file nor seal: what `external:` and `multi:`
+    /// would say is not known, and what depends on it is a warning (`crom check --live`).
+    pub undeclared: bool,
     /// The ages of what is read are known (not in a running system).
     pub ages_known: bool,
     /// The machines whose daemon runs under real-time scheduling, with its priority.
@@ -670,7 +673,9 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                         _ => (if one { "calls the action" } else { "call the action" }, "nobody serves it"),
                     };
                     let whom = format!("{} {verb} {name} ({ty})", list(&readers));
-                    if setup.unknown.is_empty() {
+                    if setup.undeclared {
+                        out.push(warning(format!("{whom}: {nobody}; no system file says whether it is external")));
+                    } else if setup.unknown.is_empty() {
                         out.push(error(format!("{whom}: {nobody}, and it is not external")));
                     } else {
                         out.push(warning(format!(
@@ -686,6 +691,11 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
             fqns.sort_unstable();
             if owners.len() > 1 {
                 match family {
+                    "topic" if setup.undeclared && !ALWAYS_MULTI.contains(&name) => out.push(warning(format!(
+                        "{name} has {} writers ({}): no system file says whether that is meant (multi:)",
+                        owners.len(),
+                        list(&fqns)
+                    ))),
                     "topic" if !matches_any(&setup.multi, name) && !ALWAYS_MULTI.contains(&name) => {
                         out.push(error(format!(
                             "{name} has {} writers ({}): add it to multi: if that is meant",
@@ -1489,21 +1499,50 @@ pub fn write_seal(setup: &Setup, file: &std::path::Path) -> Result<String, Strin
     Ok(said)
 }
 
-/// `crom check --live`: the running domain, with what `system` says around it.
-pub fn check_live(system: Option<&crate::deploy::system::System>, view: &crate::View) -> (String, usize) {
-    let (header, findings, _) = gathered_live(system, view);
+/// What says what a running system declares around its components (`crom check --live`).
+pub enum AroundLive<'a> {
+    /// Its system file (`--file F`, or `crom.system.yaml` here).
+    File(&'a crate::deploy::system::System),
+    /// The seal of its domain (`crom check --seal`, a deploy of a closed system).
+    Seal(&'a crom::sealed::Sealed),
+    /// Nothing: `external:` and `multi:` are not known.
+    Nothing,
+}
+
+/// `crom check --live`: the running domain, with what `declared` says around it.
+pub fn check_live(declared: AroundLive<'_>, view: &crate::View) -> (String, usize) {
+    let (header, findings, _) = gathered_live(declared, view);
     report(&header, &findings)
 }
 
-fn gathered_live(system: Option<&crate::deploy::system::System>, view: &crate::View) -> (String, Vec<Finding>, Setup) {
-    let mut setup = setup_of(system);
+fn gathered_live(declared: AroundLive<'_>, view: &crate::View) -> (String, Vec<Finding>, Setup) {
+    let mut setup = setup_of(match declared {
+        AroundLive::File(system) => Some(system),
+        _ => None,
+    });
+    let said = match declared {
+        AroundLive::File(_) => "",
+        AroundLive::Seal(seal) => {
+            setup.external.clone_from(&seal.external);
+            setup.multi.clone_from(&seal.multi);
+            setup.integrity.clone_from(&seal.integrity);
+            setup.valid_for.clone_from(&seal.valid_for);
+            (setup.faults, setup.blackbox) = (seal.faults, seal.blackbox);
+            "; what is external and multi: from the seal of the domain"
+        }
+        AroundLive::Nothing => {
+            setup.undeclared = true;
+            "; no system file here nor seal of the domain: what is external and multi is not known \
+             (--file F says it)"
+        }
+    };
     setup.ages_known = false;
     setup.components = live::components(view);
     let n = setup.components.len();
     let ros2 = setup.components.iter().filter(|c| c.ros2).count();
     let start = format!(
         "crom check --live: {n} component{} running ({ros2} of them ROS 2 nodes); max_age is only in \
-         descriptions: freshness not checked",
+         descriptions: freshness not checked{said}",
         if n == 1 { "" } else { "s" }
     );
     let findings = check(&setup);
@@ -1571,7 +1610,13 @@ pub fn answer(request: &Request, domain: Option<&crom::Domain>) -> Result<CheckA
     let system = if request.file.is_some() || default.exists() { Some(crate::deploy::load(&file)?) } else { None };
     let (header, findings, setup) = if request.live {
         let domain = domain.ok_or("check --live: no domain to look at")?;
-        gathered_live(system.as_ref(), &crate::View::take(domain)?)
+        let seal = if system.is_none() { crom::sealed::of_domain(domain)? } else { None };
+        let declared = match (&system, &seal) {
+            (Some(system), _) => AroundLive::File(system),
+            (None, Some(seal)) => AroundLive::Seal(seal),
+            (None, None) => AroundLive::Nothing,
+        };
+        gathered_live(declared, &crate::View::take(domain)?)
     } else {
         if system.is_none() && request.descriptions.is_empty() {
             return Err(format!(

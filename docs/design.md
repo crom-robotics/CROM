@@ -697,8 +697,9 @@ isolation of D-3 is unchanged: a writer that dies or blocks does not affect the 
   stamp, which is common to the machine;
 - `updated()` and `wait()` respond to any writer;
 - `drain()` delivers what is new from **each** writer: those of one writer in sequence order,
-  writers merged by the monotonic write time (D-166). This is what a topic such as `/tf`
-  needs, where every writer contributes different data;
+  writers merged by the monotonic write time (D-166), a merge of the heads of their histories
+  that copies and reserves nothing (8.22). This is what a topic such as `/tf` needs, where
+  every writer contributes different data;
 - `SampleInfo` (`seq`, `stamp`, `writer`) says which writer each sample comes from. The
   sequence number is per writer.
 
@@ -2485,7 +2486,7 @@ The C interface exposes the two primitives **instead of a callback** for the sim
 | 100 ms | 60 |
 | 1 s | 50 |
 
-Ten less per decade, rounded, never above 90 and never below 1. Besides the priority, the process memory is locked (`mlockall`) and the thread can be tied to a processor with `Schedule::cpu(n)`.
+Ten less per decade, rounded, never above 90 and never below 1. Besides the priority, the process memory is locked (`mlockall`, once per process: the first thread that enters real time does it, and it stays so for what is mapped later) and the thread can be tied to a processor with `Schedule::cpu(n)`.
 
 Details that are part of the design:
 
@@ -2974,6 +2975,28 @@ The core itself allocates nothing under the mark (`no_alloc.rs`, and `tests/watc
 exact counts); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
 nothing in a step. Python and TypeScript have the field and it stays 0 (they are never real
 time).
+
+4. **What one cycle brings is bounded where it is kept, and room is made before the step.**
+   A drain merges the heads of the histories of its writers: each history holds the bytes of
+   its next message, the earliest written goes out, and nothing is copied, sorted or reserved
+   however much came (a backlog included). Where what a cycle brings is kept (the transforms
+   of TF, the requests and answers of a service), room for what one drain can bring (what
+   each writer's history keeps, and its latest value) is made when real time is prepared and
+   between cycles, never in the step. No name is copied per message: an error names its topic
+   when it is made. `no_alloc.rs` covers, in steady state: real-time cycles that share a TF
+   buffer (a view each) with several writers and outputs set every cycle, drains of histories
+   that lose messages with samples refused by the core and expired, a client and a server in
+   real-time steps; `crom-sys/tests/no_alloc.rs` the same through the C interface.
+5. **The first cycle is on time.** What a cycle does once is done before its first period:
+   the memory of the process is locked by the first thread that enters real time, once (it
+   stays locked for what comes later; locking again from each thread walked all of it, tens
+   of milliseconds per gigabyte, while the other real-time threads already ran), and TF takes
+   in what arrived between cycles and when real time is prepared, so a backlog (the first
+   cycle, the first after activation) is not taken inside a step. A cycle that is not active
+   attends its ports in every wait, and on activation its schedule starts once they are
+   attended. A stage keeps the instant of its sequence through a transition: what the
+   transition took is its lateness. Test: `first_cycle.rs`, `crom-shm/tests/rt.rs`
+   (`the_memory_of_a_process_is_locked_once`).
 
 **How: what the analysis was missing (Aud-5).** See 11.6 for the equation.
 
@@ -5049,6 +5072,13 @@ It differs from the static check in three ways:
   and wait times are shown by `crom ps` per activity instead.
 - **Jitter seen.** The largest start delay of each real-time cycle is compared with the
   `jitter:` its machine declares, and a cycle that started later is said (CK-75).
+
+What the system says around its components (`external:`, `multi:`, `integrity:`,
+`valid_for:`) comes from its system file (`--file F`, or `crom.system.yaml` here), else from
+the seal of the domain. With neither, the report says so in its first line, and what would
+depend on them is a warning, not an error: a topic read that nobody writes (CK-79), one with
+several writers (CK-80). A running system is never reported wrong for what a file that was
+not given might declare.
 
 `--live` cannot be combined with `--seal`: a running domain is not sealed from what it
 happens to show; a seal comes from checking what the processes declare.

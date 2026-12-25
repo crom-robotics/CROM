@@ -508,3 +508,15 @@ CK-78:
   finding: error
   text: "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, without help: its cycle requires real time, so the input refuses it when it connects (D-170)"
   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-79:
+  tool: [TL-2]
+  finding: warning
+  text: "{whom}: {nobody}; no system file says whether it is external"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+
+CK-80:
+  tool: [TL-2]
+  finding: warning
+  text: "{name} has {} writers ({}): no system file says whether that is meant (multi:)"
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
