@@ -18,7 +18,8 @@
 //! life cycle) hands it over here, under the id of who it is, and waits for the answer.
 //! Whoever makes the steps takes the turns of all of them, one at a time, with
 //! [`Turns::next`] (which waits: Node calls it away from its thread) and answers each with
-//! [`Turns::done`] (which does not). A slow step keeps only its own activity waiting.
+//! [`Turns::done`] (which does not). A slow step keeps only its own activity waiting. The
+//! run itself is made by [`Turns::run`], which ends the turns when it is over.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -202,6 +203,27 @@ impl<T: Clone> Turns<T> {
         Ok(())
     }
 
+    /// Makes the run whose turns these are, `run`, in a thread of CROM (with the stack the
+    /// core's threads have: the caller's may be small) and waits for it; the turns end once it
+    /// is over, however it ended (returned, panicked, or its thread could not be made), so
+    /// nothing is left waiting on [`Turns::next`] or [`Turns::take`] (D-168).
+    pub fn run<R: Send>(&self, run: impl FnOnce() -> R + Send) -> Result<R, crate::Error> {
+        // Ends the turns on every way out of here.
+        struct Ends<'a, T: Clone>(&'a Turns<T>);
+        impl<T: Clone> Drop for Ends<'_, T> {
+            fn drop(&mut self) {
+                self.0.end();
+            }
+        }
+        let _ends = Ends(self);
+        std::thread::scope(|scope| {
+            let thread = crate::Worker::scoped(scope, "crom-run", run).map_err(crate::Error::Io)?;
+            thread.join().map_err(|panic| {
+                crate::Error::Argument(format!("the run: {}", crate::group::panic_text(panic.as_ref())))
+            })
+        })
+    }
+
     /// Ends the turns: what waits is refused, [`Turns::next`] gives nothing more.
     pub fn end(&self) {
         self.state().over = true;
@@ -239,6 +261,48 @@ mod tests {
         assert_eq!(first.join().unwrap(), (Answer { ok: true, stop: true, failed: None }, vec![("work".into(), 5, 5)]));
         assert_eq!(second.join().unwrap().0, Answer::default());
         assert!(turns.next(Some(Duration::from_millis(10))).is_none());
+    }
+
+    // The run is made once, in a thread of CROM, and the turns are over when `run` returns,
+    // whatever its end: nobody is left waiting on next (the TypeScript hang of 2026-12-25).
+    #[test]
+    fn a_run_ends_its_turns_however_it_ends() {
+        for _ in 0..200 {
+            let turns: Turns<u32> = Turns::new();
+            let made = std::sync::atomic::AtomicU32::new(0);
+            let ran = turns.run(|| {
+                made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::current().name().map(str::to_string)
+            });
+            assert_eq!(ran.unwrap().as_deref(), Some("crom-run"));
+            assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 1, "made once");
+            assert!(turns.over() && turns.next(None).is_none());
+        }
+        let turns: Turns<u32> = Turns::new();
+        let panicked = turns.run(|| -> u32 { panic!("the camera is gone") });
+        assert!(panicked.unwrap_err().to_string().contains("the camera is gone"));
+        assert!(turns.over(), "over after a panic too");
+    }
+
+    // Whoever takes the turns gets each step of the run and then the end, not a wait for ever;
+    // a step handed over once the run ended is refused.
+    #[test]
+    fn the_taker_of_a_run_gets_its_steps_and_then_its_end() {
+        let turns: Turns<u32> = Turns::new();
+        let taker = turns.clone();
+        let took = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Some(turn) = taker.next(None) {
+                seen.push(turn.id);
+                assert!(taker.done(turn.id, Answer { ok: true, stop: false, failed: None }));
+            }
+            seen
+        });
+        let inner = turns.clone();
+        let steps = turns.run(move || (0..50).filter(|i| inner.take(1, Due::Step(*i)).0.ok).count()).unwrap();
+        assert_eq!(steps, 50);
+        assert_eq!(took.join().unwrap(), vec![1; 50]);
+        assert_eq!(turns.take(1, Due::Step(0)).0, Answer::default(), "refused once over");
     }
 
     #[test]

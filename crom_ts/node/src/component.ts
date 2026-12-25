@@ -1264,7 +1264,11 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
   const ran = new Promise<unknown>((resolve) => {
     turnsRun.async(turns, handles, components.length, reports, room, said, (error: unknown, status: number) => {
       over = true;
-      if (error) fail(error);
+      // The call itself failed: nothing ran to end the turns, so the wait for them ends here.
+      if (error) {
+        fail(error);
+        turnsEnd(turns);
+      }
       resolve(error || status === Status.Ok ? undefined : toldError(status, said[0]));
     });
   });

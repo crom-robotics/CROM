@@ -3435,10 +3435,17 @@ things are new:
     would run out with five); activities emulated in JavaScript with named runs (each its own
     life cycle, no shared triggers, no data or request wake-ups).
   - As implemented: `crom_turns_fail` (a step or a transition that failed, with its reason:
-    the run ends with it, not a refusal); `crom_turns_run` runs the components in a thread of
-    CROM with the stack the core needs (a thread of the pool of Node has a small one: a
-    failed configure overflowed it), ends the turns when the run is over, and gives the
+    the run ends with it, not a refusal); `crom_turns_run` runs the components with
+    `Turns::run`: in a thread of CROM with the stack the core needs (a thread of the pool of
+    Node has a small one: a failed configure overflowed it), made with `spawn_scoped` and
+    joined, and the turns end when it returns, however the run ended (returned, panicked, or
+    its thread could not be made), so `next` never waits for a run that is over; it gives the
     text of its failure (`char ** error`), which the caller cannot read in its own thread.
+    Found 2026-12-25: the run was first a `crom::Worker` dropped at once to wait for it, but
+    dropping a worker stops it, and a worker stopped between its handshake and its work never
+    does it: under load about one run in forty never ran, its turns never ended, and Node
+    (or the C caller) waited on `crom_turns_next` for ever. A worker is for what works in the
+    background until it is stopped, never for a run that is waited for.
     While a step is handed over its activity's owner is lent (`Owner::lend`): the thread
     that makes the step writes the activity's outputs while the activity's thread waits.
     Between activities of the same Node program the core cannot tell writers apart (one
@@ -3807,7 +3814,8 @@ failed before).
 part, SAFE-03 in its documented part, N08, I04, I05, I39, I16, TIME-03, I08, I10 = SAFE-06)
 and its verification on `e15cd32`. The threads of a run of activities borrow what they run,
 so they are made with `std::thread::Builder::spawn_scoped` (an error, not a panic) and held
-at a gate until all were made and are there (5 s), instead of `crom::Worker`.
+at a gate until all were made and are there (5 s), instead of `crom::Worker`; so is the
+thread of a run through turns (`Turns::run`, 8.25), which is waited for, not stopped.
 
 **The problem.** The parts of CROM that watch or decide for others can fail without anybody
 knowing, or wait without bound:
