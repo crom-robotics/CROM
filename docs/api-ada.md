@@ -621,7 +621,8 @@ overriding procedure On_State (W : in out Paint; S : in out Costmap);
 `Use_State` calls `On_State` holding the state; what it raises leaves `Use_State` once the
 state is given back, and poisons it: every later `Use_State` raises `Crom.Poisoned_Error`
 until `Recover_State (Grid, Work)` gives the work the state as it was left, to check it or
-build it again (said in the log). Only the activities and chains given (created, before they run) use
+build it again (said in the log). Only the activities and chains given (created, before they run, of
+any component: a state of several components lists those of each) use
 it while they run (`Crom.Activity_Error` from anywhere else); before and after, any task. A
 `Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
 other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
@@ -632,7 +633,8 @@ what it measured. The package may be instantiated anywhere. `costmap_guard.adb` 
 program. A name that ends with `*` is a family (D-150): it stands for itself and for every
 other guarded state of the process whose name starts the same (`nav_state*`:
 `nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it
-once, with one `Set_Max_Hold` for any of them.
+once, with one `Set_Max_Hold` for any of them. One of a family is used by the users of its
+family, and `Create` refuses one of a live family with users of its own.
 
 ## Messages for people, and events
 

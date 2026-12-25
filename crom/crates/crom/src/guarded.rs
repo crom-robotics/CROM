@@ -143,13 +143,43 @@ struct Inner<T> {
     // Never contended: the lock with priority inheritance is taken first. It only gives
     // the value to whoever holds that lock, in safe Rust.
     value: Mutex<T>,
-    // Written only while none of them runs (share): read without waiting.
-    users: RwLock<Vec<Arc<Owner>>>,
+    // Written only while none of them runs (share): read without waiting. Of a state of a
+    // family, the users of its family (D-150).
+    users: Users,
     measures: Measures,
     // The most it may be held, declared (0: not declared): what `crom check` counts on.
     limit_ns: AtomicU64,
     // A `with` that did not finish left the value half updated: refused until recovered.
     poisoned: AtomicBool,
+}
+
+// Who may use a state.
+type Users = Arc<RwLock<Vec<Arc<Owner>>>>;
+
+// Every guarded state of the process, for families (D-150): a state of a family is used by the
+// users of its family, whenever either is made or shared.
+static STATES: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+
+// A state the process made: its name and who may use it, while it lives.
+type Known = (Arc<str>, std::sync::Weak<RwLock<Vec<Arc<Owner>>>>);
+
+fn is_family(name: &str) -> bool {
+    name.ends_with('*')
+}
+
+// The users of the live families `name` is of (all of them, once each); `None` if of none.
+fn family_users(states: &[Known], name: &str) -> Option<Vec<Arc<Owner>>> {
+    let mut found: Option<Vec<Arc<Owner>>> = None;
+    for (_, users) in states.iter().filter(|(f, _)| **f != *name && crate::describe::in_family(name, f)) {
+        let Some(users) = users.upgrade() else { continue };
+        let all = found.get_or_insert_with(Vec::new);
+        for user in users.read().unwrap_or_else(PoisonError::into_inner).iter() {
+            if !all.iter().any(|u| Arc::ptr_eq(u, user)) {
+                all.push(user.clone());
+            }
+        }
+    }
+    found
 }
 
 /// Large state shared by the activities declared when it is made, reached only inside
@@ -236,14 +266,26 @@ impl<T> Guarded<T> {
     /// its process whose name starts the same (`nav_state*`: `nav_state_pose`, `nav_state_map`),
     /// however many are made while it runs. The description says the family once, and
     /// `crom check` counts what waiting for any of them may take, with the most declared for
-    /// the family ([`Guarded::max_hold`]).
+    /// the family ([`Guarded::max_hold`]). One of a family is used by the users of its family,
+    /// whenever either is made or shared: it is made with no users of its own.
     pub fn new(name: &str, value: T, users: &[&Arc<Owner>]) -> Result<Self, Error> {
-        crom_core::names::validate_token(name.strip_suffix('*').unwrap_or(name)).map_err(|_| {
-            Error::Argument(format!(
-                "'{name}' is not a name for a guarded state (letters, digits, _; a last * for a family)"
-            ))
-        })?;
-        described(name, users.iter().copied());
+        crate::describe::guarded_name(name).map_err(Error::Argument)?;
+        let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+        states.retain(|(_, users)| users.strong_count() > 0);
+        // One of a family is used by the users of its family, never by others of its own.
+        let users: Vec<Arc<Owner>> = match family_users(&states, name).filter(|_| !is_family(name)) {
+            Some(_) if !users.is_empty() => {
+                return Err(Error::Argument(format!(
+                    "'{name}' is of a family of guarded states: its users are those of its family"
+                )))
+            }
+            Some(of_family) => of_family,
+            None => users.iter().map(|u| (*u).clone()).collect(),
+        };
+        described(name, users.iter());
+        let users: Users = Arc::new(RwLock::new(users));
+        states.push((Arc::from(name), Arc::downgrade(&users)));
+        drop(states);
         Ok(Guarded {
             inner: Arc::new(Inner {
                 name: Arc::from(name),
@@ -251,7 +293,7 @@ impl<T> Guarded<T> {
                 lock: PiLock::new(),
                 holder: AtomicU64::new(0),
                 value: Mutex::new(value),
-                users: RwLock::new(users.iter().map(|u| (*u).clone()).collect()),
+                users,
                 measures: Measures::default(),
                 limit_ns: AtomicU64::new(0),
                 poisoned: AtomicBool::new(false),
@@ -463,15 +505,36 @@ impl<T> Guarded<T> {
     /// Ada): refused while one of those it has runs.
     #[doc(hidden)]
     pub fn share(&self, users: &[&Arc<Owner>]) -> Result<(), Error> {
-        let mut now = self.inner.users.write().unwrap_or_else(PoisonError::into_inner);
-        if now.iter().any(|u| u.runs()) {
-            return Err(Error::Activity {
-                port: self.inner.name.to_string(),
-                what: format!("shared again while {} run", names(&now)),
-            });
+        let name = &*self.inner.name;
+        let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+        // One of a family keeps the users of its family: none of its own is said again.
+        if !is_family(name) && family_users(&states, name).is_some() {
+            if users.is_empty() {
+                return Ok(());
+            }
+            return Err(Error::Argument(format!(
+                "'{name}' is of a family of guarded states: its users are those of its family"
+            )));
         }
-        *now = users.iter().map(|u| (*u).clone()).collect();
-        described(&self.inner.name, users.iter().copied());
+        {
+            let mut now = self.inner.users.write().unwrap_or_else(PoisonError::into_inner);
+            if now.iter().any(|u| u.runs()) {
+                return Err(Error::Activity {
+                    port: name.to_string(),
+                    what: format!("shared again while {} run", names(&now)),
+                });
+            }
+            *now = users.iter().map(|u| (*u).clone()).collect();
+        }
+        described(name, users.iter().copied());
+        // A family: each of it made before is used by its users from now on.
+        if is_family(name) {
+            states.retain(|(_, users)| users.strong_count() > 0);
+            for (member, users) in states.iter().filter(|(m, _)| !is_family(m) && crate::describe::in_family(m, name)) {
+                let (Some(users), Some(of_family)) = (users.upgrade(), family_users(&states, member)) else { continue };
+                *users.write().unwrap_or_else(PoisonError::into_inner) = of_family;
+            }
+        }
         Ok(())
     }
 }
@@ -480,11 +543,22 @@ impl<T> Guarded<T> {
 /// among the activities and chains of the component (D-161).
 pub(crate) trait Sharing: Send + Sync + std::fmt::Debug {
     fn share_among(&self, users: &[&Arc<Owner>]) -> Result<(), Error>;
+    // Which state it is: clones of one are the same, whichever components use it.
+    fn key(&self) -> usize;
+    fn boxed(&self) -> Box<dyn Sharing>;
 }
 
-impl<T: Send + std::fmt::Debug> Sharing for Guarded<T> {
+impl<T: Send + std::fmt::Debug + 'static> Sharing for Guarded<T> {
     fn share_among(&self, users: &[&Arc<Owner>]) -> Result<(), Error> {
         self.share(users)
+    }
+
+    fn key(&self) -> usize {
+        Arc::as_ptr(&self.inner).cast::<()>() as usize
+    }
+
+    fn boxed(&self) -> Box<dyn Sharing> {
+        Box::new(self.clone())
     }
 }
 

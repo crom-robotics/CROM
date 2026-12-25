@@ -759,7 +759,10 @@ poisons it (D-168): the state may be half updated, so every later `with` is
 `Error::Poisoned` until `recover(|state| ...)` gets it as it was left, to check it or build it
 again (said in the log); `poisoned()` asks. One made with `component.guarded(name, value)` is shared, when a
 run starts, by the activities of that component and the chains with a step of it: nobody
-lists its users. `Guarded::new(name, value, &[map.owner(), control.owner()])` names them
+lists its users. A state of several components is registered with each other that uses it,
+`controller.uses(&nav_state)`: a run shares it among the activities and the chains with a step
+of every component of the run that uses it, so `crom check` knows each of its holders.
+`Guarded::new(name, value, &[map.owner(), control.owner()])` names them
 instead (the `owner()` of an `Activity` or a `Chain`). Only they use it while they run;
 before and after, any thread, to prepare it or read what is left. A `with` inside another one, of this state or of another, is `Error::Activity` and runs
 nothing: guarded states never lock each other. Its lock inherits priority (a futex with
@@ -776,6 +779,8 @@ A name that ends with `*` is a family (D-150): it stands for itself and for ever
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
+One of a family is used by the users of its family (made with none of its own), so what is
+declared of the family holds for each of it.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.

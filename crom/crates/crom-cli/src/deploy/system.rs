@@ -730,8 +730,8 @@ fn sections(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap
         return out;
     };
     for (name, value) in entries {
-        if crom::names::validate_token(name).is_err() {
-            errors.push(format!("sections: '{name}' is not the name of a guarded state (letters, digits, _)"));
+        if let Err(why) = crom::describe::guarded_name(name) {
+            errors.push(format!("sections: {why}"));
             continue;
         }
         match value {
