@@ -78,23 +78,28 @@ to grow next to the ROS 2 software you already have, not instead of it.
 - **Cycles with a contract.** A step runs at a fixed rate without drift, on a picture of its
   inputs that cannot change mid-step, never on data older than it said it accepts
   (`max_age`), with a deadline and a budget; messages can expire (`valid_for`) and be checked
-  (`integrity`). A missed deadline, a stale input, a step that never ends, a daemon that is
-  gone or an allocation in a real-time step is counted and said, with a declared reaction.
+  (`integrity`). A value is accepted whole or not at all: a message that cannot be read
+  never brings back an expired one. A missed deadline, a stale input, a step that never
+  ends, a daemon that is gone or an allocation in a real-time step is counted and said, with
+  a declared reaction, and a message or an answer lost is never lost in silence.
 - **Real time.** Priorities derived from deadlines, memory locked, cycles tied to a
   processor, a data path that allocates nothing and makes no system call in steady state
   (fixed topics; the exceptions are documented), and allocations of your own real-time steps
   watched.
 - **Several activities in one program**, each at its rate in a thread CROM makes, sharing
   state without locks (`Shared`, `Mailbox`) or in place with priority inheritance
-  (`Guarded`); several components in a declared order (`Sequence`), in one process or
-  across processes.
+  (`Guarded`); several components in a declared order (a chain), in one process or
+  across processes. A component that runs in one way says so in its constructor
+  (`schedule`).
 - **Everything a ROS 2 node offers**: services and actions without callbacks, parameters,
   the managed life cycle, TF, logging to `/rosout`, recordings in MCAP that `ros2 bag`
   reads, simulated time and repeatable replays in lockstep.
 - **A system checked before it runs.** `crom check` asks every program what it declares and
   says whether it fits: writers, types, freshness, chains, memory, and the schedulability of
-  real-time cycles on each processor, from their declared budgets (what it cannot prove, it
-  says). A sealed system refuses anything else. Modes say
+  real-time cycles on each processor, from their declared budgets. Each property gets a
+  verdict (proven, failing, or not proven and why), and what a contract that declares rigor
+  cannot prove stops the deploy. A sealed system refuses anything else, including a binary
+  whose execution contract changed. Modes say
   what it does when a part fails, `cromd` restarts what falls, and a black box keeps what
   happened before a failure.
 - **Evidence for safety.** A hazard and failure analysis of the core, with every requirement
@@ -107,7 +112,8 @@ to grow next to the ROS 2 software you already have, not instead of it.
 - **From the desk to the robot.** `crom deploy` installs a system on a robot from the pixi
   environment of the workspace, with its packages built here for the robot (or on it),
   runs it as a service, checks that it comes up and goes back to the release before when it
-  does not (the cases covered are in [docs/deploy.md](docs/deploy.md#a-switch-is-a-transaction)); `crom doctor` says what the robot needs
+  does not, as a transaction a cut connection or a reboot does not leave half done; what
+  runs is signed whole and checked before any of it runs (the cases covered are in [docs/deploy.md](docs/deploy.md#a-switch-is-a-transaction)); `crom doctor` says what the robot needs
   ([docs/deploy.md](docs/deploy.md)).
 
 ## A component
