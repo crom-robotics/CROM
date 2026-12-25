@@ -4038,3 +4038,61 @@ def test_a_schedule_and_activities_on_one_component_are_refused_by_the_run(domai
         crom.run(_Both(domain))
     assert caught.value.status == crom.Status.ARGUMENT
     assert 'make its step one more activity' in str(caught.value)
+
+
+# ---- A declared schedule is one cycle, which drives its component (D-174) ----
+
+class _Placed(crom.Component):
+    """Says when each of its cycles was due, the pages of status it sees, and its transitions."""
+
+    def __init__(self, domain, name, **when):
+        super().__init__(name, domain_id=8, shm_dir=domain.dir)
+        self._status = os.path.join(domain.dir, 'status')
+        self.due, self.pages, self.threads, self.told = [], [], [], []
+        self.schedule(**when)
+
+    def on_transition(self, transition):
+        self.told.append((transition, threading.get_ident()))
+        return True
+
+    def step(self, cycle):
+        self.due.append(time.monotonic_ns() - round(cycle.late * 1e9))
+        self.pages.append(sum(1 for f in os.listdir(self._status) if f.endswith('.status')))
+        self.threads.append(threading.get_ident())
+
+
+def test_a_declared_schedule_is_one_cycle_that_keeps_its_place_in_an_order(domain):
+    # An order of one place, at +7 ms of 20 ms, as `crom schedule set` writes it.
+    os.makedirs(domain.dir, exist_ok=True)
+    with open(os.path.join(domain.dir, '.schedule'), 'w') as table:
+        table.write('crom-schedule\t1\norder\tc\t0\t/placed\t20000000\t7000000\n')
+    placed = _Placed(domain, 'placed', period=0.05, max_cycles=10)
+    # Half a period away from its place when it starts.
+    p = 20_000_000
+
+    def past(at):
+        return (at + p - 7_000_000) % p
+
+    time.sleep(((p // 2 + p - past(time.monotonic_ns())) % p) / 1e9)
+    report = placed.run()
+    assert report.steps == 10
+    # Each cycle due at its place, give or take the time between its start and its step.
+    off = [past(d) for d in placed.due]
+    assert all(d < 2_000_000 or d > p - 2_000_000 for d in off), off
+    # One page while it ran: the component's, no cycle that only drives it.
+    assert placed.pages == [1] * 10
+    # Its transitions made by its own cycle, in the thread of its steps.
+    assert [t for t, _ in placed.told] == ['configure', 'activate']
+    assert all(thread == placed.threads[0] for _, thread in placed.told)
+
+
+def test_each_declared_schedule_drives_its_component_in_its_own_thread(domain):
+    a, b = _Placed(domain, 'a', period=0.003, max_cycles=30), _Placed(domain, 'b', period=0.005)
+    reports = crom.run(a, b)
+    assert reports.activities[0].stop == crom.Stop.MAX_CYCLES
+    # Two pages, one per component; each made its transitions in the thread of its steps.
+    assert set(a.pages) == {2}
+    assert a.threads[0] != b.threads[0]
+    for c in (a, b):
+        assert [t for t, _ in c.told] == ['configure', 'activate']
+        assert all(thread == c.threads[0] != threading.get_ident() for _, thread in c.told)

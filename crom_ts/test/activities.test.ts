@@ -15,7 +15,7 @@
 // Activities of components and run(...components) (D-161): each activity runs in a thread of
 // CROM that hands its steps to the thread of Node through the turns of the run.
 
-import { rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { spawn } from 'node:child_process';
@@ -593,4 +593,38 @@ test('a server declares its schedule on its requests; a schedule next to an acti
   await assert.rejects(run(planner, { handleSignals: false }), (e: unknown) => isArgument(e) && String(e).includes('make its step one more activity'));
   ready.close();
   planner.close();
+});
+
+// ---- A declared schedule is one cycle, which drives its component (D-174) ----
+
+test('a declared schedule is one cycle, its component\'s, which makes its transitions', async () => {
+  const pages = () =>
+    existsSync(`${dir}/status`) ? readdirSync(`${dir}/status`).filter((f) => f.endsWith('.status')).length : 0;
+  const before = pages();
+  const seen: number[] = [];
+  const told: string[] = [];
+  class Placed extends Component {
+    constructor() {
+      super('ts_placed');
+      this.schedule({ period: 0.005, maxCycles: 10 });
+    }
+    step(): void {
+      seen.push(pages());
+    }
+    onTransition(transition: string): boolean {
+      told.push(transition);
+      return true;
+    }
+  }
+  const placed = new Placed();
+  try {
+    const report = await placed.run({ handleSignals: false });
+    assert.equal(report.steps, 10);
+    // One page more, made with its schedule: the component's, no cycle that only drives it.
+    assert(seen.every((n) => n === before + 1), `${before}: ${seen}`);
+    // Its transitions made by its own cycle, before its first step.
+    assert.deepEqual(told, ['configure', 'activate']);
+  } finally {
+    placed.close();
+  }
 });
