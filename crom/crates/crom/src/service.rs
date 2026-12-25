@@ -381,8 +381,7 @@ impl BytesServer {
     pub fn serve_with(&mut self, mut answer: impl FnMut(&[u8], &mut Vec<u8>) -> Answered) -> Result<Served, Error> {
         let mut served = Served::default();
         let mut response = Vec::new();
-        loop {
-            let Some((request, ticket)) = self.take()? else { break };
+        while let Some((request, ticket)) = self.take()? {
             response.clear();
             match answer(request, &mut response) {
                 Answered::Replied => {

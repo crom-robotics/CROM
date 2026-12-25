@@ -388,8 +388,14 @@ fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
     let (_, info) = status.into_iter().find(|(_, info)| info.name == "/hidden").expect("the status of /hidden");
     assert_eq!(info.status.lifecycle, State::Inactive as u64);
     for (name, transition) in [("hidden", Transition::Shutdown), ("seen", Transition::Shutdown)] {
-        let status = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
-        let (path, _) = status.into_iter().find(|(_, i)| i.name == format!("/{name}")).unwrap();
+        // A status being rewritten in the moment of a look is left out of it: looked for again.
+        let mut path = None;
+        wait_for(&format!("the status of /{name}"), || {
+            let status = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
+            path = status.into_iter().find(|(_, i)| i.name == format!("/{name}")).map(|(p, _)| p);
+            path.is_some()
+        });
+        let path = path.unwrap();
         assert_eq!(crom_shm::request(&path, transition as u64, LONG).unwrap(), crom::TRANSITION_OK, "{name}");
     }
     for runner in runners {

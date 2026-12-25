@@ -554,8 +554,11 @@ unsafe extern "C" fn pick(user: *mut c_void, goal: *const u8, len: usize, take: 
     let asked = unsafe { &*(user as *const AtomicU32) };
     asked.fetch_add(1, Ordering::SeqCst);
     let order = i32::from_le_bytes(unsafe { std::slice::from_raw_parts(goal, len) }[4..8].try_into().unwrap());
-    if order < 0 {
-        return CROM_ERR_MESSAGE;
+    // -1 cannot be read; -2 makes the code fail.
+    match order {
+        -1 => return CROM_ERR_MESSAGE,
+        o if o < 0 => return CROM_ERR_ARGUMENT,
+        _ => {}
     }
     unsafe { *take = order != 7 };
     CROM_OK
@@ -565,8 +568,8 @@ unsafe extern "C" fn pick(user: *mut c_void, goal: *const u8, len: usize, take: 
 fn accept_decides_in_the_core_until_a_goal_is_taken_and_says_what_failed() {
     let t = Test::new();
     let server = t.server("/accepting");
-    let clients: Vec<_> = (0..3).map(|_| t.client("/accepting")).collect();
-    for (client, order) in clients.iter().zip([7, -1, 5]) {
+    let clients: Vec<_> = (0..4).map(|_| t.client("/accepting")).collect();
+    for (client, order) in clients.iter().zip([7, -1, -2, 5]) {
         let sent = goal(order);
         assert_eq!(unsafe { crom_action_client_send(*client, sent.as_ptr(), sent.len()) }, CROM_OK, "{}", last_error());
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -586,10 +589,11 @@ fn accept_decides_in_the_core_until_a_goal_is_taken_and_says_what_failed() {
     let said =
         if error.is_null() { String::new() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned() };
     unsafe { crom_string_free(error) };
-    // Order 7 refused, -1 failed (said), 5 taken: the goal pursued.
+    // Order 7 refused, -1 and -2 failed (the first said), 5 taken: the goal pursued.
     assert!(taken, "{said}");
     assert_eq!(status, CROM_ERR_MESSAGE, "{said}");
-    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert!(said.contains("could not be read"), "{said}");
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
     assert_eq!(step(server, false).map(|(order, _)| order), Some(5));
     // Busy now: nothing is offered, nothing asked.
     let (mut again, before) = (true, asked.load(Ordering::SeqCst));

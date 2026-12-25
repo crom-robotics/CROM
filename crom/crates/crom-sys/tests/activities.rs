@@ -1808,6 +1808,9 @@ fn turns_hand_the_steps_of_two_activities_and_the_life_cycle_to_whoever_takes_th
         let (mut id, mut tick) = (5u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
         assert_eq!(crom_turns_next(turns, 0, &mut id, &mut tick, null_mut()), CROM_OK);
         assert_eq!((id, tick.kind), (0, CROM_TICK_STOP));
+        // Over: even with no limit to the wait it says so at once.
+        assert_eq!(crom_turns_next(turns, CROM_WAIT_FOREVER, &mut id, &mut tick, null_mut()), CROM_OK);
+        assert_eq!(tick.kind, CROM_TICK_STOP);
         assert_eq!(crom_turns_next(null(), 0, &mut id, &mut tick, null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_turns_next(turns, 0, null_mut(), &mut tick, null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_turns_next(turns, 0, &mut id, null_mut(), null_mut()), CROM_ERR_ARGUMENT);
@@ -1958,6 +1961,47 @@ fn code_for_a_transition_that_fails_through_turns_ends_the_run_with_its_reason()
     assert_ne!(status, CROM_OK, "{said}");
     assert!(said.contains("no calibration file"), "{said}");
     assert_eq!(steps, 0, "never configured, never active");
+    unsafe {
+        crom_turns_destroy(turns);
+        crom_activity_destroy(act);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn a_step_that_fails_through_turns_with_no_reason_is_said_to_have_failed() {
+    let t = TestDir::new();
+    let component = t.component("quiet");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(2));
+    let (mut act, book) = (null_mut(), Book::default());
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+    }
+    let (t_addr, c_addr) = (turns as usize, component as usize);
+    let run = std::thread::spawn(move || {
+        let mut error = null_mut();
+        let components = [c_addr as *mut crom_component_t];
+        let status =
+            unsafe { crom_turns_run(t_addr as *const crom_turns_t, components.as_ptr(), 1, null_mut(), 0, &mut error) };
+        (status, told_text(error))
+    });
+    loop {
+        let (mut id, mut tick) = (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+        assert_eq!(unsafe { crom_turns_next(turns, 5_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_STEP => assert_eq!(unsafe { crom_turns_fail(turns, id, c("").as_ptr()) }, CROM_OK),
+            CROM_TICK_STOP => break,
+            _ => {}
+        }
+    }
+    let (status, said) = run.join().unwrap();
+    assert_ne!(status, CROM_OK);
+    assert!(said.contains("it failed"), "{said}");
     unsafe {
         crom_turns_destroy(turns);
         crom_activity_destroy(act);
