@@ -103,7 +103,7 @@ A change whose design cannot be explained in this form is probably not ready.
 | **`cromd`** | The daemon of a domain: the gateway to Zenoh (ROS 2 and other machines) and the one that cleans up after a crash. It is not in the path of local data |
 | **Gateway** | The part of `cromd` that carries topics and services between the store and Zenoh |
 | **System file** | `crom.system.yaml`: the declaration of a whole system, which `crom check` verifies |
-| **Sealed (closed) system** | A system in which only what was verified is allowed to run |
+| **Sealed (closed) system** | A system in which only the components, ports, types and contracts that were checked may run |
 | **Mode** | A named configuration of the whole system (nominal, degraded, safe) that `cromd` changes as a unit |
 | **Core** | The Rust crates that implement everything; the languages only adapt it |
 
@@ -4993,8 +4993,9 @@ the heap memory of each program (it is not declared).
 
 ### 11.8 Static configuration: the closed, sealed system (D-48)
 
-A system can be declared **closed**: only what was verified may run, and what runs can be
-proved to be what was verified. This closes the gap that a critical-systems review names
+A system can be declared **closed**: only the components, ports, types and contracts that
+were checked may run, and what runs can be proved to match them (the files are covered by the
+signed release, D-169; a hostile process of the same user is outside, as the threat model says). This closes the gap that a critical-systems review names
 "static configuration" (C-4).
 
 The mechanism has three parts.
