@@ -29,9 +29,17 @@ thread_local! {
 
 struct Counting;
 
+// CROM_ALLOC_BACKTRACE=1 prints where each counted allocation was made.
+static BACKTRACES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 fn note() {
     if TRACKING.try_with(Cell::get).unwrap_or(false) {
         let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+        if BACKTRACES.get() == Some(&true) {
+            TRACKING.with(|t| t.set(false));
+            eprintln!("allocation at:\n{}", std::backtrace::Backtrace::force_capture());
+            TRACKING.with(|t| t.set(true));
+        }
     }
 }
 
@@ -58,6 +66,7 @@ unsafe impl GlobalAlloc for Counting {
 static GLOBAL: Counting = Counting;
 
 fn allocations_in(body: impl FnOnce()) -> usize {
+    BACKTRACES.get_or_init(|| std::env::var_os("CROM_ALLOC_BACKTRACE").is_some());
     let before = ALLOCATIONS.with(Cell::get);
     TRACKING.with(|t| t.set(true));
     body();
@@ -465,20 +474,7 @@ fn waiting_for_data_does_not_allocate() {
 fn transforms_do_not_allocate_once_warm() {
     let dir = format!("/dev/shm/crom-noalloc-{}-tf", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
-    let mut source = MemorySource::new();
-    source
-        .insert("tf2_msgs/msg/TFMessage", "geometry_msgs/TransformStamped[] transforms")
-        .insert(
-            "geometry_msgs/msg/TransformStamped",
-            "std_msgs/Header header\nstring child_frame_id\nTransform transform",
-        )
-        .insert("geometry_msgs/msg/Transform", "Vector3 translation\nQuaternion rotation")
-        .insert("geometry_msgs/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z")
-        .insert("geometry_msgs/msg/Quaternion", "float64 x 0\nfloat64 y 0\nfloat64 z 0\nfloat64 w 1")
-        .insert("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id")
-        .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec");
-    let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
-    let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
+    let mut c = tf_component(&dir, "node");
     let mut out = c.tf_broadcaster().unwrap();
     let mut tf = c.tf().unwrap();
     tf.tree_mut().set_cache(Duration::from_millis(200));
@@ -496,5 +492,227 @@ fn transforms_do_not_allocate_once_warm() {
     };
     (0..100).for_each(&mut step);
     assert_eq!(allocations_in(|| (100..300).for_each(&mut step)), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The types of TF, and Reading.
+fn tf_component(dir: &str, name: &str) -> Component<MemorySource> {
+    let mut source = MemorySource::new();
+    source
+        .insert(Reading::TYPE, "uint64 count\nfloat64 value")
+        .insert("tf2_msgs/msg/TFMessage", "geometry_msgs/TransformStamped[] transforms")
+        .insert(
+            "geometry_msgs/msg/TransformStamped",
+            "std_msgs/Header header\nstring child_frame_id\nTransform transform",
+        )
+        .insert("geometry_msgs/msg/Transform", "Vector3 translation\nQuaternion rotation")
+        .insert("geometry_msgs/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z")
+        .insert("geometry_msgs/msg/Quaternion", "float64 x 0\nfloat64 y 0\nfloat64 z 0\nfloat64 w 1")
+        .insert("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id")
+        .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec");
+    let domain = Domain::with_dir(7, std::path::Path::new(dir)).unwrap();
+    Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+}
+
+fn realtime(period_us: u64) -> Schedule {
+    Schedule::every(Duration::from_micros(period_us)).realtime(Realtime::IfPermitted).handle_signals(false)
+}
+
+// What EasyNav does each cycle: two real-time cycles share one TF buffer (a view per cycle),
+// three writers tell transforms (more than a small sort sorts without a buffer), and each
+// cycle sets a typed output and a bytes output in place. Not even between its cycles.
+// Verifies SR-30.
+#[test]
+fn real_time_cycles_with_a_shared_tf_and_outputs_do_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-rt-tf", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = tf_component(&dir, "nav");
+    let tf = c.tf().unwrap().share();
+    // A short past: the buffer is full, at its steady size, within the warm-up.
+    tf.with_tree(|tree| tree.set_cache(Duration::from_millis(200)));
+    let (mut tf_a, mut tf_b) = (tf.clone(), tf.clone());
+    let mut cmd = c.connect_out::<Reading>("/cmd").unwrap();
+    let mut raw = c.connect_out_bytes("/raw", Reading::TYPE, Options::default()).unwrap();
+    let mut writers: Vec<_> = ["odom", "localizer", "state"].iter().map(|n| tf_component(&dir, n)).collect();
+    let mut tellers: Vec<_> = writers.iter_mut().map(|w| w.tf_broadcaster().unwrap()).collect();
+    tellers[2].send_static("base_link", "laser", crom::Transform::from_xy_yaw(0.2, 0.0, 0.0)).unwrap();
+    let mut chain = Cycle::for_component(&c, realtime(1000)).unwrap();
+    let mut planner = Cycle::for_component_as(&c, "planner", realtime(1000)).unwrap();
+    let at = |n: i64| crom::Time::from_nanoseconds(1_000_000_000 + n * 1_000_000);
+    let mut round = |n: i64, counted: &mut usize| {
+        // Ten messages of each writer between two cycles.
+        for k in 0..10 {
+            let t = n * 10 + k;
+            tellers[0]
+                .send("odom", "base_link", at(t), crom::Transform::from_xy_yaw(t as f64 * 0.001, 0.0, 0.0))
+                .unwrap();
+            tellers[1].send("map", "odom", at(t), crom::Transform::from_xy_yaw(1.0, 0.0, 0.0)).unwrap();
+            tellers[2].send("base_link", "wheel", at(t), crom::Transform::from_xy_yaw(0.0, 0.1, 0.0)).unwrap();
+        }
+        let mut step = |cycle: &mut Cycle, tf: &mut crom::SharedTf, counted: &mut usize| {
+            *counted += allocations_in(|| {
+                let mut ports = (&mut *tf,);
+                match cycle.begin(&mut ports).unwrap() {
+                    Begin::Step(_) => {
+                        let ok = ports.0.view(|v| v.at("map", "laser", at(n * 10)).is_ok());
+                        assert!(n < 2 || ok);
+                        cmd.set(&Reading { count: n as u64, value: 0.5 }).unwrap();
+                        raw.set_with(|buf| Reading { count: n as u64, value: 1.5 }.encode_into(buf)).unwrap();
+                        cycle.end(&mut ports);
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            });
+        };
+        step(&mut chain, &mut tf_a, counted);
+        step(&mut planner, &mut tf_b, counted);
+    };
+    // The first cycles prepare real time and fill the buffer to its cache.
+    let mut warm = 0;
+    (0..100).for_each(|n| round(n, &mut warm));
+    let mut counted = 0;
+    (100..300).for_each(|n| round(n, &mut counted));
+    assert_eq!(counted, 0, "real-time cycles with TF allocated (warm-up: {warm})");
+    drop((chain, planner, tf_a, tf_b, tf, cmd, raw, tellers, writers, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Runs `body` as the step of one real-time cycle of `cycle`, counting what the whole cycle
+// allocates (its picture and what is done between cycles too).
+fn counted_step(cycle: &mut Cycle, body: impl FnOnce()) -> usize {
+    allocations_in(|| match cycle.begin(&mut ()).unwrap() {
+        Begin::Step(_) => {
+            body();
+            cycle.end(&mut ());
+        }
+        other => panic!("unexpected {other:?}"),
+    })
+}
+
+// Drains in a real-time step: writers with histories that lose messages between two cycles
+// (D-171), one without history, samples refused by the core because they carry no check
+// (D-110, D-166) and samples expired before they are drained (D-166). The first drain, of a
+// whole history at once, does not allocate either.
+// Verifies SR-30.
+#[test]
+fn drains_with_losses_refusals_and_expiry_do_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-drain", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "reader");
+    let mut w = component(&dir, "writers");
+    let kept = Options { history: 8, ..Options::default() };
+    let mut losing = w.connect_out_with::<Reading>("/r", kept.integrity()).unwrap();
+    let mut keeping =
+        w.connect_out_with::<Reading>("/r", Options { history: 64, ..Options::default() }.integrity()).unwrap();
+    let mut latest = w.connect_out_with::<Reading>("/r", Options::default().integrity()).unwrap();
+    // Written without a check: a reader with integrity refuses all of it.
+    let mut unchecked = w.connect_out_with::<Reading>("/r", kept).unwrap();
+    let mut expired = w.connect_out_with::<Reading>("/r", kept.integrity().valid_for(Duration::from_nanos(1))).unwrap();
+    let mut input = c
+        .connect_in_bytes("/r", Reading::TYPE, Options { transient_local: true, ..Options::default() }.integrity())
+        .unwrap();
+    let mut cycle = Cycle::for_component(&c, realtime(1000)).unwrap();
+    let write = |n: u64,
+                 losing: &mut crom::Out<Reading>,
+                 keeping: &mut crom::Out<Reading>,
+                 latest: &mut crom::Out<Reading>,
+                 unchecked: &mut crom::Out<Reading>,
+                 expired: &mut crom::Out<Reading>| {
+        // Twelve into a history of eight: four lost each round.
+        for k in 0..12 {
+            losing.set(&Reading { count: n * 100 + k, value: 1.0 }).unwrap();
+        }
+        for k in 0..3 {
+            keeping.set(&Reading { count: n * 100 + k, value: 2.0 }).unwrap();
+            unchecked.set(&Reading { count: n * 100 + k, value: 3.0 }).unwrap();
+            expired.set(&Reading { count: n * 100 + k, value: 4.0 }).unwrap();
+        }
+        latest.set(&Reading { count: n, value: 5.0 }).unwrap();
+    };
+    // A whole history waits for the first drain.
+    for k in 0..64 {
+        keeping.set(&Reading { count: k, value: 2.0 }).unwrap();
+    }
+    let (drained, lost) = (Cell::new(0usize), Cell::new(0u64));
+    let drain = |input: &mut crom::BytesIn| {
+        input
+            .drain(|bytes, info| {
+                let v = Reading::decode(bytes).unwrap().value;
+                assert!(v != 3.0 && v != 4.0, "an expired or refused sample came: {v}");
+                drained.set(drained.get() + 1);
+                lost.set(lost.get() + info.lost);
+            })
+            .unwrap();
+    };
+    let mut warm = 0;
+    for n in 0..10 {
+        write(n, &mut losing, &mut keeping, &mut latest, &mut unchecked, &mut expired);
+        warm += counted_step(&mut cycle, || drain(&mut input));
+    }
+    let first = drained.get();
+    let mut counted = 0;
+    for n in 10..200 {
+        write(n, &mut losing, &mut keeping, &mut latest, &mut unchecked, &mut expired);
+        counted += counted_step(&mut cycle, || drain(&mut input));
+    }
+    let (drained, lost) = (drained.get(), lost.get());
+    assert_eq!(counted, 0, "draining allocated (warm-up: {warm})");
+    // Each round: eight of one history, three of the other, the latest value.
+    assert!(first >= 64, "the waiting history was not drained: {first}");
+    assert!(drained - first >= 190 * 12, "{}", drained - first);
+    assert!(lost >= 190 * 3, "losses not said: {lost}");
+    assert!(input.refused() >= 190, "refusals not counted: {}", input.refused());
+    drop((cycle, losing, keeping, latest, unchecked, expired, input, w, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A client and a server, each in the step of a real-time cycle: asking, serving and taking
+// the answer, every cycle, each client with its own answers (D-171).
+// Verifies SR-30.
+#[test]
+fn services_in_real_time_steps_do_not_allocate() {
+    use crom::testing::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
+    let dir = format!("/dev/shm/crom-noalloc-{}-service", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let service = |name: &str| {
+        let mut source = MemorySource::new();
+        source.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec").insert(
+            "service_msgs/msg/ServiceEventInfo",
+            "uint8 event_type\nbuiltin_interfaces/Time stamp\nchar[16] client_gid\nint64 sequence_number",
+        );
+        source.insert("example_interfaces/srv/AddTwoInts", "int64 a\nint64 b\n---\nint64 sum");
+        let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
+        Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+    };
+    let (mut server_side, mut client_side) = (service("server"), service("client"));
+    let mut server = server_side.serve::<AddTwoInts>("/add").unwrap();
+    let (mut client, mut other) =
+        (client_side.client::<AddTwoInts>("/add").unwrap(), client_side.client::<AddTwoInts>("/add").unwrap());
+    let mut serving = Cycle::for_component(&server_side, realtime(1000)).unwrap();
+    let mut asking = Cycle::for_component(&client_side, realtime(1000)).unwrap();
+    let add = |r: &AddTwoIntsRequest| AddTwoIntsResponse { sum: r.a + r.b };
+    // The server opens the reply topic of each client outside real time first.
+    while !client.server_ready() || !other.server_ready() {
+        server.serve(add).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut round = |n: i64| {
+        let mut sum = 0;
+        let mut allocated = counted_step(&mut asking, || {
+            client.call(&AddTwoIntsRequest { a: n, b: 1 }).unwrap();
+            other.call(&AddTwoIntsRequest { a: n, b: 2 }).unwrap();
+        });
+        allocated += counted_step(&mut serving, || assert_eq!(server.serve(add).unwrap(), 2));
+        allocated += counted_step(&mut asking, || {
+            sum += client.take().unwrap().map_or(0, |(_, r)| r.sum);
+            sum += other.take().unwrap().map_or(0, |(_, r)| r.sum);
+        });
+        assert_eq!(sum, 2 * n + 3, "an answer was missing or went to the other client");
+        allocated
+    };
+    let warm: usize = (0..10).map(&mut round).sum();
+    let counted: usize = (10..200).map(&mut round).sum();
+    assert_eq!(counted, 0, "services allocated (warm-up: {warm})");
+    drop((serving, asking, server, client, other, server_side, client_side));
     let _ = std::fs::remove_dir_all(&dir);
 }

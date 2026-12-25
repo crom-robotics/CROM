@@ -1116,13 +1116,14 @@ impl<A: Action> GoalsServer<A> {
     /// The next goal that was asked for and not looked at yet: it must be accepted or
     /// rejected. A goal that cannot be decoded is rejected here, and reported.
     pub fn take_goal(&mut self) -> Result<Option<(GoalId, A::Goal)>, Error> {
-        let name = self.raw.name.clone();
-        let Some((id, bytes)) = self.raw.take_goal()? else { return Ok(None) };
-        match A::Goal::decode(bytes) {
+        let Some((id, goal)) = self.raw.take_goal()?.map(|(id, bytes)| (id, A::Goal::decode(bytes))) else {
+            return Ok(None);
+        };
+        match goal {
             Ok(goal) => Ok(Some((id, goal))),
             Err(e) => {
                 self.raw.reject(id)?;
-                Err(typed(&name, e))
+                Err(typed(&self.raw.name, e))
             }
         }
     }
@@ -1580,17 +1581,18 @@ impl<A: Action> ActionClient<A> {
 
     /// The next thing that happened to the goals of this client.
     pub fn take(&mut self) -> Result<Option<ActionEvent<A>>, Error> {
-        let name = self.raw.name.clone();
-        Ok(match self.raw.take()? {
+        let event = self.raw.take()?;
+        let name = &self.raw.name;
+        Ok(match event {
             None => None,
             Some(BytesActionEvent::Accepted(id)) => Some(ActionEvent::Accepted(id)),
             Some(BytesActionEvent::Rejected(id)) => Some(ActionEvent::Rejected(id)),
             Some(BytesActionEvent::Lost(id)) => Some(ActionEvent::Lost(id)),
             Some(BytesActionEvent::Feedback(id, bytes)) => {
-                Some(ActionEvent::Feedback(id, A::Feedback::decode(&bytes).map_err(|e| typed(&name, e))?))
+                Some(ActionEvent::Feedback(id, A::Feedback::decode(&bytes).map_err(|e| typed(name, e))?))
             }
             Some(BytesActionEvent::Finished(id, status, bytes)) => {
-                Some(ActionEvent::Finished(id, status, A::Result::decode(&bytes).map_err(|e| typed(&name, e))?))
+                Some(ActionEvent::Finished(id, status, A::Result::decode(&bytes).map_err(|e| typed(name, e))?))
             }
         })
     }
