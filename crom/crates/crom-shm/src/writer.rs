@@ -236,9 +236,10 @@ impl Writer {
         let start = proc::start_time(pid).ok_or(Error::Corrupt("cannot read own start time"))?;
         let reg_path = paths.registry(nonce);
         let tmp_path = paths.tmp(nonce);
-        let registry = Registry::create(&reg_path, max_readers, nonce)?;
         let sealed = crate::sealed::on();
-        let built = (|| -> Result<(Map, (u64, u64), Option<File>)> {
+        // Whatever fails, nothing of the slot is left: one way out below.
+        let built = (|| -> Result<(Registry, Map, (u64, u64), Option<File>)> {
+            let registry = Registry::create(&reg_path, max_readers, nonce)?;
             // Sealed memory where the system can (D-113); a file only this user opens otherwise.
             let file = if sealed {
                 crate::sealed::create(name, geometry.total as u64)?
@@ -279,7 +280,7 @@ impl Writer {
                 // Sealed once whole, then found: nobody writes it from here on but this mapping.
                 crate::sealed::seal(&file)?;
                 crate::sealed::publish(&file, &paths.data())?;
-                return Ok((map, (meta.dev(), meta.ino()), Some(file)));
+                return Ok((registry, map, (meta.dev(), meta.ino()), Some(file)));
             }
             // Atomic and exclusive publication of the fully initialised file.
             std::fs::hard_link(&tmp_path, paths.data()).map_err(|err| {
@@ -289,10 +290,10 @@ impl Writer {
                     Error::from(err)
                 }
             })?;
-            Ok((map, (meta.dev(), meta.ino()), None))
+            Ok((registry, map, (meta.dev(), meta.ino()), None))
         })();
         let _ = std::fs::remove_file(&tmp_path);
-        let (data, identity, memory) = match built {
+        let (registry, data, identity, memory) = match built {
             Ok(built) => built,
             Err(err) => {
                 let _ = std::fs::remove_file(&reg_path);

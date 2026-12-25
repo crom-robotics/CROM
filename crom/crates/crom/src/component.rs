@@ -236,7 +236,8 @@ impl<S: Source> ComponentBuilder<S> {
         // One format of the store per domain (D-114): another does not join, and says why.
         crate::formats::join(&domain)?;
         // A source of time that was killed left the clock claimed: it is the system's again.
-        let _ = crom_shm::release_abandoned_clock(domain.shm_dir());
+        // A clock that cannot be made (shared memory full) refuses the component.
+        crom_shm::release_abandoned_clock(domain.shm_dir()).map_err(Error::Shm)?;
         if autostart {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);

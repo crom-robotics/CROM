@@ -567,9 +567,8 @@ pub struct BytesClient {
     inbox: Inbox,
     buffer: Vec<u8>,
     next: u64,
-    // The last request whose answer was handed out: a second answer to it (two servers)
-    // is not handed out again.
-    answered: u64,
+    // Its requests still unanswered, among the last `Waiting::WINDOW` it asked.
+    waiting: Waiting,
     // The answer `ask` and `answer` hand out.
     answer: Vec<u8>,
     // The number of the last answer each writer of its topic gave it, by the number its
@@ -577,7 +576,48 @@ pub struct BytesClient {
     // answer lost; and how many were lost since `take` last said so.
     heard: Vec<(u64, u64)>,
     lost: u64,
+    // Answers dropped: a second one to a request, or one to nothing it waits for.
+    stray: u64,
     movable: Movable,
+}
+
+/// Which of the last `WINDOW` requests of a client are still waiting for their answer: one
+/// bit per request number, modulo the window. Fixed size, nothing allocated as it asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiting([u64; Waiting::WINDOW as usize / 64]);
+
+impl Default for Waiting {
+    fn default() -> Self {
+        Waiting([0; Waiting::WINDOW as usize / 64])
+    }
+}
+
+impl Waiting {
+    // Requests a client can have unanswered: an answer to an older one is not waited for.
+    const WINDOW: u64 = 4096;
+
+    fn bit(seq: u64) -> (usize, u64) {
+        let i = seq % Self::WINDOW;
+        ((i / 64) as usize, 1 << (i % 64))
+    }
+
+    // Request `seq` was sent: its bit replaces the one of `seq - WINDOW`.
+    fn asked(&mut self, seq: u64) {
+        let (word, mask) = Self::bit(seq);
+        self.0[word] |= mask;
+    }
+
+    // Whether `seq` was waiting, given `next` is the number of the next request; it waits
+    // no more.
+    fn answered(&mut self, seq: u64, next: u64) -> bool {
+        if seq >= next || next - seq > Self::WINDOW {
+            return false;
+        }
+        let (word, mask) = Self::bit(seq);
+        let was = self.0[word] & mask != 0;
+        self.0[word] &= !mask;
+        was
+    }
 }
 
 impl BytesClient {
@@ -588,10 +628,11 @@ impl BytesClient {
             inbox: Inbox::default(),
             buffer: Vec::new(),
             next: 1,
-            answered: 0,
+            waiting: Waiting::default(),
             answer: Vec::new(),
             heard: Vec::new(),
             lost: 0,
+            stray: 0,
             movable,
         }
     }
@@ -633,6 +674,7 @@ impl BytesClient {
         }
         // What the old one still had to say does not come.
         self.inbox.items.clear();
+        self.waiting = Waiting::default();
         self.heard.clear();
         self.lost = 0;
         Ok(())
@@ -669,6 +711,7 @@ impl BytesClient {
         self.buffer.extend_from_slice(&seq.to_le_bytes());
         self.buffer.extend_from_slice(request);
         self.requests.set(&self.buffer)?;
+        self.waiting.asked(seq);
         self.next += 1;
         // Whoever can answer this request is there by now: looking attaches to it, so that
         // its answer is not lost if it leaves before the answer is looked for.
@@ -702,17 +745,24 @@ impl BytesClient {
             }
             match self.inbox.items.front().copied() {
                 None => return Ok(None),
-                // Answered already (by another server), or an answer to nothing we asked.
-                Some((_, seq, _, _)) if seq <= self.answered || seq >= self.next => {
-                    self.inbox.items.pop_front();
-                }
                 Some((_, seq, start, end)) => {
                     self.inbox.items.pop_front();
-                    self.answered = seq;
-                    return Ok(Some((seq, &self.inbox.bytes[start..end])));
+                    // Each request answered once, in whatever order: a second answer (two
+                    // servers) or one to nothing it is waiting for is dropped and counted.
+                    if self.waiting.answered(seq, self.next) {
+                        return Ok(Some((seq, &self.inbox.bytes[start..end])));
+                    }
+                    self.stray += 1;
                 }
             }
         }
+    }
+
+    // Answers dropped as a second one or one to nothing it waited for; for the port
+    // counters of D-166.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn stray(&self) -> u64 {
+        self.stray
     }
 
     // The writers of its topic it heard from and that are gone are forgotten, once they
@@ -1124,3 +1174,41 @@ service_port!(BytesServer);
 service_port!(BytesClient);
 typed_service_port!(Server<S>, S: Service);
 typed_service_port!(Client<S>, S: Service);
+
+#[cfg(test)]
+mod tests {
+    use super::Waiting;
+
+    #[test]
+    fn every_request_waiting_is_answered_once_in_any_order() {
+        let mut w = Waiting::default();
+        for seq in 1..=3 {
+            w.asked(seq);
+        }
+        let next = 4;
+        assert!(w.answered(3, next));
+        assert!(w.answered(1, next));
+        assert!(!w.answered(3, next), "a second answer is not waited for");
+        assert!(w.answered(2, next));
+        assert!(!w.answered(0, next), "0 is never asked");
+        assert!(!w.answered(4, next), "not asked yet");
+        assert!(!w.answered(u64::MAX, next));
+    }
+
+    #[test]
+    fn a_request_older_than_the_window_is_not_waited_for() {
+        let mut w = Waiting::default();
+        let last = Waiting::WINDOW + 20;
+        for seq in 1..=last {
+            w.asked(seq);
+        }
+        let next = last + 1;
+        let oldest = next - Waiting::WINDOW;
+        // Its bit went to `seq + WINDOW`.
+        assert!(!w.answered(oldest - 1, next));
+        assert!(w.answered(oldest, next), "the oldest one inside the window still waits");
+        assert!(w.answered(oldest - 1 + Waiting::WINDOW, next));
+        assert!(!w.answered(oldest - 1 + Waiting::WINDOW, next));
+        assert!(w.answered(last - 1, next));
+    }
+}

@@ -107,9 +107,7 @@ fn exhaustion() {
 }
 
 // In a mount namespace of its own with a small tmpfs (untested, and passing, where the user
-// cannot make one). Fails until a component of a domain first used while shared memory is
-// full is refused instead of killed by SIGBUS, and a refused output leaves no file (tests/found.rs).
-#[ignore = "pending: crom-shm map.rs reserve and registry.rs Registry::create when shared memory is full (tests/found.rs)"]
+// cannot make one).
 #[test]
 fn shm_full() {
     run("shm_full");
@@ -158,9 +156,7 @@ fn nonrt_under_load() {
 }
 
 // Two network namespaces (untested, and passing, where the user cannot make them or there is no
-// rmw_zenohd). Fails until results of actions that end in another order than they were asked
-// for reach their client, and the gateway sends the first message of a slot (tests/found.rs).
-#[ignore = "pending: crom/src/service.rs BytesClient::take and cromd/src/gateway.rs Forwarder::run (tests/found.rs)"]
+// rmw_zenohd).
 #[test]
 fn two_machines() {
     run("two_machines");
