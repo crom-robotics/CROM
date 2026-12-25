@@ -3,26 +3,29 @@
 The bench that takes CROM to its limits and checks that it does not fail (D-164,
 `docs/design.md` section 8.28). Each scenario starts processes in a domain of its own,
 checks invariants from what they report and what the domain shows, and writes a report.
-Every scenario is reproducible from its seed. This first part covers two dimensions:
-**scale** and **faults**.
+Every scenario is reproducible from its seed. It covers the dimensions **scale**,
+**faults**, **dynamics**, **duration** and **real time under load**.
 
 ## Running it
 
 ```sh
 cargo build -p crom-stress -p cromd
 crom_stress list
-crom_stress run <scenario|all> [--level quick|full] [--seed N] [--out DIR] [--cromd PATH] [--shm-mount DIR]
+crom_stress run <scenario|all> [--level quick|full] [--seed N] [--out DIR] [--cromd PATH] [--shm-mount DIR] [--duration SECS|Nm|Nh]
 cargo test -p crom-stress          # every scenario at the quick level, seed 1 (CROM_STRESS_SEED=N for another)
 ```
 
 - `--level quick` (default): seconds per scenario, no sudo; all of them in well under three
-  minutes. `--level full`: every scenario at its limit; announced and launched by hand.
+  minutes, and a minute more for `soak`. `--level full`: every scenario at its limit;
+  announced and launched by hand.
 - `--seed N`: the seed of the run (random by default; always printed). Kill times, sizes and
   request values come from it.
 - `--out DIR`: where logs and reports go (default `~/.cache/crom_stress/run-<time>`).
 - `--cromd PATH`: the daemon, for the scenarios that run it (by default the `cromd` next to
   `crom_stress`, then `CROM_STRESS_CROMD`, then the `PATH`).
 - `--shm-mount DIR`: a small dedicated tmpfs for `shm_full` (see below).
+- `--duration SECS|Nm|Nh`: how long `soak` runs, at either level (30 s to 8 h; by default 60 s
+  quick, 2 h full).
 
 The exit code is 0 when every invariant held, 1 otherwise. Each scenario leaves in
 `DIR/<scenario>/` its `report.txt` and `report.json` (the seed, every invariant with what was
@@ -56,7 +59,8 @@ Every scenario checks, at its end:
   killed on purpose;
 - RSS, descriptors and threads stopped growing after warm-up (the largest value of the
   second half of the steady window against the first: at most 16 MiB or 20 % more RSS, two
-  more descriptors, one more thread);
+  more descriptors, one more thread; `soak` uses the finer rule of the resource watcher,
+  below);
 - nothing left in the domain directory but the files of the domain itself
   (`Domain::FILES`); where cromd runs, first that the daemon cleaned after the killed
   processes, then that it stopped when asked.
@@ -75,6 +79,15 @@ Every scenario checks, at its end:
 | `kill_daemon` | 3 kills of cromd | 30 |
 | `exhaustion` | 500 topics with 12, 64 and 256 descriptors | 5000 topics |
 | `shm_full` | not run | a small dedicated tmpfs filled (needs sudo to mount) |
+| `remap_storm` | 4 topics, 4 writers moving, 3 readers switching, 2 moved from outside, 4 s at 500 Hz | 6 topics, 8 writers, 6 + 3 readers, 10 min |
+| `churn` | 40 processes born (4 at once, 1 in 4 killed), components made in a loop | 3000 processes, 8 at once |
+| `lifecycle_100hz` | 3 phases of 300 transitions at 100 Hz | 3 phases of 30000 |
+| `reconfigure` | 3 setters, 3 s, as fast as answered | 6 setters, 5 min |
+| `mode_storm` | 4 components, 4 modes, 2 askers for 3 s | 6 components, 10 min |
+| `soak` | 60 s | 2 h (`--duration`, at most 8 h) |
+| `rt_under_load` | a real-time chain at 1 kHz, 7 s, and cyclictest 7 s, under load | 1, 2 and 5 kHz, 240 s each and cyclictest as long (`CROM_STRESS_RT_SECS`) |
+| `nonrt_under_load` | ordinary cycles at 1 kHz, 500 Hz and 250 Hz, 6 s, under load | 120 s (`CROM_STRESS_RT_SECS`) |
+| `rt_churn` | a real-time chain at 1 kHz, 10 s (cyclictest 5 s), under load, a kill every 150 to 600 ms | 2 kHz, 180 s (cyclictest 60 s) |
 
 ### Scale
 
@@ -142,6 +155,159 @@ Every scenario checks, at its end:
   crom_stress run shm_full --level full --shm-mount /mnt/crom-stress-shm
   sudo umount /mnt/crom-stress-shm
   ```
+
+### Dynamics
+
+Messages carry, in the upper bits of their flags, the visit of their writer (how many times
+it moved) or the level of a parameter a component saw; their number counts within the visit.
+
+- **`remap_storm`**: writers (half elastic, half fixed and written in place, all with a
+  history of 256) move their output to another topic every 40 to 250 ms (`Out::remap`);
+  readers that drain switch by themselves (`remap`, and every third switch
+  `remap_when_ready`), and others are moved from outside by the bench (`crom::remote::remap`,
+  as `crom remap`). Each writer logs its visits (topic, when it began and ended, how many it
+  wrote) and each reader its stays on a topic (when they began and ended, the longest time
+  without looking, what it read of each writer and visit). Invariants: no torn message;
+  after a switch only messages of the new topic; numbers grow per writer and visit within a
+  stay; nothing skipped within a visit while the reader looks in time; a visit that began
+  after a reader came to its topic and ended before it left is read whole, from its first
+  message to its last (a writer that appears while a reader is there gives it all it writes,
+  with history); excused, and counted, a reader that did not look for longer than the visit
+  lasted or the history covers; every remap asked from outside made, and seen by its reader
+  in the order asked; every write and move succeeds; the last message of the writers on each
+  reader's last topic is seen.
+- **`churn`** (runs cromd): processes born and dying in a loop, a few at once, each writing a
+  topic, reading another and asking a service for 100 to 400 ms, one in four killed; in a
+  long-lived process, components made and dropped in a loop (ports, a client, a server). A
+  writer, a reader, a server, a client asking without end and a reader switching between the
+  topics of the processes that come and go keep working. Invariants: the processes not killed
+  did all they tried without error; the long-lived ones never fail, never stall (a second
+  without data, two without an answer) and every request is answered once; resources of the
+  long-lived processes stop growing; the daemon cleans after the killed ones and nothing is
+  left.
+- **`lifecycle_100hz`**: a managed component that refuses one activation in five, stepping
+  every millisecond, driven at 100 Hz through its status page (`crom::manage::transition`, as
+  `crom lifecycle set`), then through the services of ROS 2 (`change_state`, `get_state`),
+  then both at once. Invariants: every transition is answered once, in time; with one
+  requester the state seen after each answer is the one asked; the code of each transition
+  ran once per transition answered done, and each refusal was told; no step ran while it was
+  not active (the core's rule: a component that is not active publishes nothing), and every
+  transition started where it was.
+- **`reconfigure`**: setters change parameters of a component that steps every millisecond,
+  as fast as it answers (`crom::manage::set_parameters`, half of them through a `Manager`):
+  `s<k>` alone and `a<k>` with `b<k>` in one request, always growing; the component changes
+  one of its own every step meanwhile. Invariants: every change answered and taken; a value
+  seen in a step never goes back; parameters set in one request are seen together; the last
+  value set is the one the component has and the one read back.
+- **`mode_storm`** (runs cromd): components with a life cycle and a parameter `level`, and a
+  table of modes from all of them at work to one alone, each mode giving its own level; two
+  processes ask for modes every 2 to 20 ms (`Modes::set` and `crom::modes::send`), then the
+  bench asks for the last one. Invariants: the last mode asked is reached; every component is
+  at work or not as it says, with its level; after it is reached no component writes as in
+  another mode (a level that is not the mode's, or one that should be still); the epoch of
+  the modes grew once per mode reached (by the history) and never went back; every request
+  was reached or superseded, numbered in order.
+
+### Duration
+
+- **`soak`** (runs cromd): the workloads above mixed for a long time. For the whole run: a
+  writer at 200 Hz of a topic with history (256) and of a fixed topic written in place, a
+  reader that drains and one that takes the latest, and a server. Around them, in a loop at
+  seeded random moments: writers of big messages (half fixed in place, half elastic with
+  history, so they grow and move) killed with SIGKILL and replaced; readers killed and
+  replaced on topics with few places; processes of clients born, asking a few hundred
+  requests and leaving; and, early in the run, cromd killed while a writer and a reader die,
+  then started again. Invariants: those of the workloads (no torn message, numbers
+  increasing, last messages seen, every write succeeds, every request answered once and
+  served once, the slots and places of the dead taken back, data flowing without the daemon
+  and a new daemon cleaning after the dead), and the resources bounded (below); every
+  process ends cleanly when told, the daemon cleans the domain and stops when asked, nothing
+  is left in the domain directory nor in `/dev/shm`. The full level is 2 h, so the whole bench
+  at the full level stays within 8 hours. Pending (its quick test is ignored until then): a
+  reader that opens the memory of a writer killed but not yet collected now and then takes it
+  for corrupt memory; `crom-shm` test
+  `a_writer_that_ended_but_is_not_collected_yet_is_gone_not_corrupt`.
+
+The resource watcher (`src/watch.rs`) is what judges the duration; any scenario can start
+one (`Watcher::start`, `steady_from_now`, `steady_until_now`, `finish` once its processes
+ended). It samples every process the bench started (found as its children: workers and
+cromd) from `/proc` (RSS, anonymous and shared RSS, segments of shared memory mapped,
+descriptors, threads) and what the scenario holds in its domain
+directory (entries, KiB) and in `/dev/shm` outside it (entries named `crom-...-<pid>` after
+one of its processes), about 3600 times a run (every 0.5 s to 4 s). It writes
+`resources.csv` and `files.csv` as it goes. The rule: the steady part of each process's life
+(after the scenario's warm-up, and after its own warm-up of the same length for one started
+late, as cromd again) is cut into 8 equal windows, and the floor (the smallest sample) of
+each window is taken. Allocator noise and transient buffers raise peaks, never every sample
+of a window, so a floor moves only when something is kept. Memory is judged as the process's own (anonymous RSS:
+where a leak of the heap shows) and the segments of shared memory it maps (where a leak of
+mappings shows); the total RSS also counts the pages of mapped segments a reader happened to
+touch, which go up and down with the slots alive (a reader that drains maps the history of
+each slot), so it is in the series but not judged. It fails when the last floor is above the
+first by more than a tolerance (anonymous RSS 8 MiB or 10 %, eight mappings, two
+descriptors, one thread, domain entries 4 or 10 %, domain 16 MiB or 10 %, nothing more in
+`/dev/shm`), which absorbs a one-off shift (an arena added, a slot not yet cleaned), or
+when, for anonymous RSS and the bytes of the domain, the floor rises in every window by
+1 MiB or 2 % in all: a slow leak under the tolerance, which unrelated noise does not produce
+over seven windows in a row. A heap may also step once past the tolerance and then hold
+(glibc keeps big blocks in the heap once the first ones are freed: a reader that drains
+takes a scratch buffer as large as a message for each history it opens): anonymous RSS
+fails past the tolerance only while it still rises in the second half of the steady part
+by more than 1 MiB or 2 %.
+Processes that live less than a quarter of the steady part (killed ones, clients) are not
+judged one by one: what they leave is, in the domain, in `/dev/shm` and in the daemon. The
+report gives, per kind of process, its floors at the start and the end of its steady life.
+The writers of `soak` use few distinct sizes: the readers count each size they see, and that
+count must not be what grows.
+
+### Real time under load
+
+Needs `stress-ng` (and `cyclictest`, package rt-tests, for the kernel baseline) in the
+`PATH`, and real time for the user (`ulimit -r` 90 or more, `ulimit -l unlimited`); without
+them a scenario says `skipped: ...` among its untested lines and passes. The real-time chain
+runs on the fastest processor but the first; stress-ng saturates up to 8 others (its siblings
+first, then those sharing its last cache, fastest first): `--cpu`, two `--vm` of 256 MiB
+(512 MiB at the full level), `--cache` and `--hdd` writing in `~/.cache/crom_tmp` (never
+`/tmp`, which is memory). It is killed whole (its process group) at the end.
+
+The worker `rt_cycler` is a chain (`crom::run`) of two components: the first takes the input
+from a writer, the second writes the output to a reader; together they work a twentieth of
+the period. Real time is asked as CROM grants it (`Schedule::realtime(Required)` and
+`cpu(n)`: `SCHED_FIFO` at the priority of the deadline, 80 at 1 kHz, the memory locked, the
+thread pinned). Every cycle it stamps the start of its first step and the end of its last
+one, and keeps what CROM told the step (its lateness, the late and skipped cycles so far),
+in memory taken before the run. At its end it rebuilds CROM's drift-free schedule from its
+own stamps (8.2: whole periods that went by are dropped) and compares cycle by cycle. In
+real time the phase comes from its stamps alone; an ordinary thread never wakes on time (the
+timer slack), so its phase is CROM's. A cycle ending within 30 us of its deadline may be
+counted either way.
+
+- **`rt_under_load`**: cyclictest under the load, on the same processor at the same priority
+  and period, as long as the chain; then the chain with its writer and reader. Measures:
+  start latency (p50 to worst), jitter, the work of a cycle, the time from CROM's start of
+  the cycle to its step, the age of the input when read, the latency of the output to its
+  reader, the busy share of the loaded processors. Invariants: real time granted (priority,
+  processor); CROM's late cycles are those measured, cycle by cycle, and so are its skipped
+  ones; CROM never says a cycle started later than its step did; **no late cycle**, unless
+  the kernel alone (cyclictest's worst) went past the slack (period minus the p99 work):
+  then the run is reported `KERNEL-LIMITED, not judged` with its numbers among the untested
+  lines of the report; the data invariants (no torn message, numbers increasing, last message
+  seen, every write succeeds); the load ran the whole time.
+- **`nonrt_under_load`**: three ordinary chains (no real time) under the same load, beside
+  the same cycles without CROM (`rt_bare`: a thread that sleeps until each instant and does
+  the same work). Invariants: CROM's late cycles are those measured (outside real time CROM
+  may end a cycle after our stamp, or start its step well after its own start: counted and
+  said, its instant followed); late cycles at most 2 % plus twice the share of the same
+  cycles without CROM; no gap between two cycles over 100 ms; the data invariants.
+- **`rt_churn`** (runs cromd): the real-time chain under the same load while, at seeded
+  moments, the writer of its input, a reader of its output and a bystander (writing and
+  reading a topic of its own) are killed and started again, and two writers publish at
+  10 kHz to a reader. Invariants: those of `rt_under_load`, and the 10 kHz topics whole.
+  **Fails now and then**: finding a new writer of a real-time input reads the whole directory
+  of the domain between cycles, at a cost that grows with the domain and that the wait
+  does not foresee; the cycle after it is late, and after it the look waits up to a second,
+  so a new writer can go unseen that long (test `tests/rt_discovery.rs`, ignored until
+  fixed).
 
 ## What needs sudo
 

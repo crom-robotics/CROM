@@ -162,6 +162,9 @@ pub struct Scn {
     cromd: Option<Child>,
     cromd_runs: u32,
     leftovers_seen: Vec<String>,
+    // Descriptors a process may hold more after warm-up, by name: one per live process
+    // where it watches them (the daemon holds a pidfd per process).
+    fd_slack: HashMap<String, u64>,
 }
 
 impl Scn {
@@ -185,7 +188,7 @@ impl Scn {
         // The sampler, and the last watchdog: past the budget and a grace, every process
         // started is killed and the bench ends.
         let (w, hard, log) = (watched.clone(), deadline + Duration::from_secs(60), dir.join("watchdog.txt"));
-        std::thread::spawn(move || loop {
+        let sampler = crom::Worker::spawn("sampler", move |_| loop {
             std::thread::sleep(Duration::from_millis(200));
             let mut g = w.lock().unwrap_or_else(|e| e.into_inner());
             if g.done {
@@ -206,7 +209,10 @@ impl Scn {
                 eprintln!("crom_stress: watchdog: scenario past its budget; see {}", log.display());
                 std::process::exit(4);
             }
-        });
+        })
+        .map_err(|e| format!("cannot start the sampler: {e}"))?;
+        // It leaves by itself once the scenario is done: never joined.
+        std::mem::forget(sampler);
         Ok(Scn {
             name: name.to_string(),
             dir,
@@ -228,6 +234,7 @@ impl Scn {
             cromd: None,
             cromd_runs: 0,
             leftovers_seen: Vec::new(),
+            fd_slack: HashMap::new(),
         })
     }
 
@@ -303,14 +310,17 @@ impl Scn {
         let stdin = child.stdin.take();
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
-            std::thread::spawn(move || {
+            let reader = crom::Worker::spawn("worker-out", move |_| {
                 for line in BufReader::new(out).lines() {
                     let Ok(l) = line else { break };
                     if tx.send(l).is_err() {
                         break;
                     }
                 }
-            });
+            })
+            .map_err(|e| format!("cannot read {name}: {e}"))?;
+            // Blocked on the pipe until the worker ends: never joined.
+            std::mem::forget(reader);
         }
         self.watch(name, pid);
         self.procs.push(Proc {
@@ -518,6 +528,18 @@ impl Scn {
         self.metrics.push((name.to_string(), v));
     }
 
+    /// Process `name` holds a descriptor per live process it watches: while up to `n` come
+    /// and go, its descriptors may differ by as many.
+    pub fn fds_follow_processes(&mut self, name: &str, n: u64) {
+        self.fd_slack.insert(name.to_string(), n);
+    }
+
+    /// Process `name` checks its own descriptors where they must not grow (between the
+    /// lives of what it makes and drops): sampled at any moment, they say nothing.
+    pub fn fds_checked_inside(&mut self, name: &str) {
+        self.fd_slack.insert(name.to_string(), u64::MAX / 2);
+    }
+
     /// From now on resources must not grow.
     pub fn steady_from_now(&mut self) {
         self.steady.0 = Some(self.start.elapsed().as_secs_f64());
@@ -603,9 +625,19 @@ impl Scn {
 
     /// Waits up to `timeout` for the domain to hold nothing left; what is still there.
     pub fn wait_clean(&mut self, timeout: Duration) -> Vec<String> {
+        self.wait_clean_but(timeout, None)
+    }
+
+    // The same, leaving out what the live process `pid` (the daemon) has of its own.
+    fn wait_clean_but(&mut self, timeout: Duration, pid: Option<u32>) -> Vec<String> {
+        let own = |path: &String| {
+            let base = path.rsplit('/').next().unwrap_or(path);
+            pid.is_some_and(|p| base.starts_with(&format!("{p}-")) || base.contains(&format!("%23{p}-")))
+        };
         let deadline = Instant::now() + timeout;
         loop {
-            let left = self.leftovers();
+            let mut left = self.leftovers();
+            left.retain(|l| !own(l));
             if left.is_empty() || Instant::now() >= deadline {
                 return left;
             }
@@ -642,7 +674,9 @@ impl Scn {
         self.resources();
         // The daemon cleans after the killed ones; then it leaves, and nothing is left.
         if self.cromd_running() {
-            self.leftovers_seen = self.wait_clean(Duration::from_secs(15));
+            // What the daemon has of its own while it runs (its outputs, its pages) is not left.
+            let daemon = self.cromd.as_ref().map(Child::id);
+            self.leftovers_seen = self.wait_clean_but(Duration::from_secs(15), daemon);
             let left = self.leftovers_seen.clone();
             self.check(
                 "the daemon cleaned the domain after the processes",
@@ -692,7 +726,7 @@ impl Scn {
             if rss.1 > rss.0 + rss_slack {
                 bad.push(format!("{name}: RSS {} -> {} KiB", rss.0, rss.1));
             }
-            if fds.1 > fds.0 + 2 {
+            if fds.1 > fds.0 + 2 + self.fd_slack.get(name).copied().unwrap_or(0) {
                 bad.push(format!("{name}: descriptors {} -> {}", fds.0, fds.1));
             }
             if thr.1 > thr.0 + 1 {
@@ -789,6 +823,15 @@ fn summarize(left: &[String]) -> String {
     format!("{} left: {}{}", left.len(), shown.join(", "), if left.len() > 8 { ", ..." } else { "" })
 }
 
+// A file of the domain, or the lock kept beside one changed in place (`crom_shm::files`):
+// a lock file is never taken away, by design (removing it would race whoever takes it).
+// As `crom_shm::files::WRITING` names it.
+const WRITING: &str = ".writing";
+
+fn is_domain_file(file: &str, name: &str) -> bool {
+    name == file || name.strip_suffix(WRITING).is_some_and(|f| f == file)
+}
+
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -802,7 +845,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
                 continue;
             }
             walk(root, &path, out);
-        } else if !(top && crom::Domain::FILES.iter().any(|f| f.name == name)) {
+        } else if !(top && crom::Domain::FILES.iter().any(|f| is_domain_file(f.name, &name))) {
             out.push(path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned());
         }
     }

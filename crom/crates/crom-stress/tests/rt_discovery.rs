@@ -1,0 +1,154 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Found by `rt_churn` (D-164): a real-time cycle is late when a writer of its input is
+//! replaced in a crowded domain. The look for the new writer, done between cycles
+//! (`Cycle::between_cycles`, crom/src/run.rs), reads the whole directory of the domain
+//! (`Directory::read`, crom/src/directory.rs) at a cost that grows with the domain; it is let
+//! in when the wait left is twice its recent cost, and the cost of looking when nothing
+//! changed is a few microseconds. After an expensive look its cost is kept and the look is
+//! no longer let in, but once a second whether it fits or not: another late cycle, and new
+//! writers unseen for up to a second.
+
+use crom::testing::TestDomain;
+use crom::{Component, Options, Realtime, Schedule};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_crom_stress"))
+}
+
+// Whether this user may have real time (priority 80, memory locked).
+fn rt_allowed() -> bool {
+    let limits = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
+    let soft = |name: &str| {
+        limits
+            .lines()
+            .find(|l| l.starts_with(name))
+            .and_then(|l| l[name.len()..].split_whitespace().next().map(String::from))
+    };
+    let rtprio = soft("Max realtime priority").unwrap_or_default();
+    let memlock = soft("Max locked memory").unwrap_or_default();
+    (rtprio == "unlimited" || rtprio.parse::<i32>().unwrap_or(0) >= 80) && memlock == "unlimited"
+}
+
+// The fastest processor but the first.
+fn fast_cpu() -> usize {
+    let freq = |c: usize| {
+        std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))
+            .ok()
+            .and_then(|f| f.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get());
+    (1..n).max_by_key(|c| (freq(*c), *c)).unwrap_or(0)
+}
+
+// A worker of the bench in the domain `id` at `dir`.
+fn worker(dir: &Path, id: u32, role: &str, json: &str) -> Child {
+    Command::new(exe())
+        .args(["worker", role, json])
+        .env("CROM_SHM_DIR", dir)
+        .env("ROS_DOMAIN_ID", id.to_string())
+        .env("CROM_AUTOSTART", "0")
+        .env("CROM_ZENOH_ROUTER", "tcp/127.0.0.1:9")
+        .env("CROM_SECURITY_DIR", dir.join("no-security"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a worker starts")
+}
+
+fn end(mut c: Child) {
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+#[test]
+#[ignore = "CROM bug found by rt_churn: the look for a new writer between real-time cycles overruns the wait"]
+fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
+    if !rt_allowed() {
+        eprintln!("skipped: no real time for this user (ulimit -r 80, ulimit -l unlimited)");
+        return;
+    }
+    let td = TestDomain::new();
+    let domain = td.domain();
+    let logs = std::env::temp_dir();
+    let log = |n: &str| logs.join(format!("crom-rt-discovery-{}-{n}.jsonl", std::process::id())).display().to_string();
+    // A crowded domain: 400 topics of another process.
+    let crowd_json =
+        format!(r#"{{"most":400,"port":{{"size":256}},"name":"crowd","log":"{}","life":60,"seed":1}}"#, log("crowd"));
+    let mut crowd = worker(&td.dir, td.id, "hog", &crowd_json);
+    std::thread::sleep(Duration::from_secs(3));
+    let mut c = Component::builder("rt").domain(domain).build().unwrap();
+    let options = Options { fixed: true, ..Options::with_capacity(512).local() };
+    let mut input = c.connect_in_bytes("/rt/in", "std_msgs/msg/UInt8MultiArray", options).unwrap();
+    // Writers of the input, each replaced by a new process every 300 ms from the second second.
+    let td_dir = td.dir.clone();
+    let td_id = td.id;
+    let writers = Arc::new(Mutex::new(0u32));
+    let count = writers.clone();
+    let churn = crom::Worker::spawn("churn", move |stop| {
+        let mut last: Option<Child> = None;
+        if stop.sleep(Duration::from_secs(1)) {
+            return;
+        }
+        for n in 1.. {
+            let json = format!(
+                r#"{{"id":{n},"go":true,"rate":1000.0,"outs":[{{"topic":"/rt/in","tid":1,"min":256,"max":256,"fixed":true,"capacity":512}}],"name":"w{n}","log":"{}","life":60,"seed":1}}"#,
+                logs.join(format!("crom-rt-discovery-{}-w.jsonl", std::process::id())).display()
+            );
+            let next = worker(&td_dir, td_id, "pubsub", &json);
+            if let Some(old) = last.replace(next) {
+                end(old);
+            }
+            *count.lock().unwrap() += 1;
+            if stop.sleep(Duration::from_millis(300)) {
+                break;
+            }
+        }
+        if let Some(old) = last {
+            end(old);
+        }
+    })
+    .unwrap();
+    // 1 kHz in real time, 600 us of work: 400 us of slack.
+    let schedule =
+        Schedule::every(Duration::from_millis(1)).realtime(Realtime::Required).cpu(fast_cpu()).max_cycles(6000);
+    let report = c
+        .run(schedule, &mut input, |_, input| {
+            let start = Instant::now();
+            let _ = input.take();
+            while start.elapsed() < Duration::from_micros(600) {
+                std::hint::spin_loop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(churn);
+    let _ = crowd.stdin.as_mut().map(|s| writeln!(s, "exit"));
+    end(crowd);
+    let replaced = *writers.lock().unwrap();
+    assert!(replaced >= 10, "the writers were replaced {replaced} times");
+    assert_eq!(
+        report.deadline_misses, 0,
+        "{} late cycles of {} (worst start {:?}) with {replaced} writers replaced",
+        report.deadline_misses, report.steps, report.max_late
+    );
+}

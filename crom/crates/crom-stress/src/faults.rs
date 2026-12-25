@@ -26,12 +26,12 @@ fn secs(s: f64) -> Duration {
 }
 
 // Writers of the slots of `topic` that are gone.
-fn dead_slots(scn: &Scn, topic: &str) -> usize {
+pub(crate) fn dead_slots(scn: &Scn, topic: &str) -> usize {
     crom::inspect::slots(&scn.domain(), topic).iter().filter(|(_, s)| !s.writer_alive).count()
 }
 
 // Reader places of the slots of `topic` held by processes that are gone.
-fn dead_places(scn: &Scn, topic: &str) -> usize {
+pub(crate) fn dead_places(scn: &Scn, topic: &str) -> usize {
     crom::inspect::slots(&scn.domain(), topic).iter().map(|(_, s)| s.readers.iter().filter(|r| !r.alive).count()).sum()
 }
 

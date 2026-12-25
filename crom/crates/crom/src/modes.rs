@@ -1356,4 +1356,26 @@ mod tests {
         assert!(Look::decode_all("").is_empty());
         assert!(Look::decode_all("machine\tx\nT\tbroken\n").is_empty());
     }
+
+    // A program that asks for modes all its life keeps nothing of the requests it no longer
+    // follows. Found writing the dynamics of the stress bench (D-164): `Work::sent` only grows.
+    #[test]
+    #[ignore = "D-xxx pending: Modes keeps every request it ever sent"]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn the_requests_nobody_follows_are_not_kept() {
+        let t = crate::testing::TestDomain::new();
+        let domain = t.domain();
+        // Modes here and no daemon: each request fails at once, as it is sent.
+        table().write(&domain).unwrap();
+        let modes = Modes::new(domain, "/asker".into()).unwrap();
+        for _ in 0..1000 {
+            drop(modes.set("degraded"));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !modes.shared.work.lock().unwrap().to_send.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let kept = modes.shared.work.lock().unwrap().sent.len();
+        assert!(kept <= 1, "{kept} requests kept after they were all dropped");
+    }
 }

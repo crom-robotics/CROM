@@ -3389,7 +3389,14 @@ shared states and mailboxes, `Rate` by period. C++ and Python: an action client'
 
 ### 8.28 A bench that takes CROM to its limits (D-164)
 
-**Status.** Accepted by fmrico (2026-12-25); scale and faults implemented (`crates/crom-stress`). fmrico: "CROM tiene que ser robusto
+**Status.** Accepted by fmrico (2026-12-25); scale, faults, dynamics, duration and real time
+under load implemented (`crates/crom-stress`, its README lists each scenario, its invariants and
+its levels). Network, bindings, tools and concurrency tooling are next. What the bench found is
+fixed (D-165; the seat of a reader that dies after its slot closed, 8.2) or kept as an ignored
+regression test until fixed: `Modes` keeps every request it sent; a writer killed but not yet
+collected is taken for corrupt sealed memory; writer discovery reads the whole directory from a
+real-time thread between cycles (late cycles, a new writer unseen for up to 1 s). The quick
+`soak` waits for the second fix; the quick `rt_churn` fails at times until the third. fmrico: "CROM tiene que ser robusto
 como una roca. Nuestro banco de pruebas debe llevarlo al límite, en todas sus dimensiones, y
 comprobar que no falla." With sudo; the full level at most 8 hours.
 

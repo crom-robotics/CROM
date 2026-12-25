@@ -28,14 +28,14 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// Commands from the orchestrator, one per line of stdin.
-struct Control {
+pub(crate) struct Control {
     rx: Receiver<String>,
 }
 
 impl Control {
     fn start() -> Control {
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        let reader = crom::Worker::spawn("commands", move |_| {
             for line in std::io::stdin().lock().lines() {
                 let Ok(l) = line else { break };
                 if tx.send(l).is_err() {
@@ -45,35 +45,46 @@ impl Control {
             // Nobody to obey any more: the orchestrator is gone or done.
             let _ = tx.send("exit".to_string());
         });
+        match reader {
+            // Blocked on stdin until the end: never joined, it ends with the process.
+            Ok(reader) => std::mem::forget(reader),
+            // Deaf: it lives out its life and says why.
+            Err(e) => eprintln!("crom_stress worker: cannot read its commands: {e}"),
+        }
         Control { rx }
     }
 
-    fn poll(&self) -> Option<String> {
+    pub(crate) fn poll(&self) -> Option<String> {
         self.rx.try_recv().ok()
     }
 
-    fn wait(&self, timeout: Duration) -> Option<String> {
+    pub(crate) fn wait(&self, timeout: Duration) -> Option<String> {
         self.rx.recv_timeout(timeout).ok()
+    }
+
+    // The commands, for a thread of their own; this one hears nothing more.
+    pub(crate) fn detach(&mut self) -> Receiver<String> {
+        std::mem::replace(&mut self.rx, channel().1)
     }
 }
 
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
 }
 
-struct Worker {
-    args: Value,
-    log: Log,
-    control: Control,
+pub(crate) struct Worker {
+    pub(crate) args: Value,
+    pub(crate) log: Log,
+    pub(crate) control: Control,
     start: Instant,
     life: Duration,
-    rng: Rng,
+    pub(crate) rng: Rng,
 }
 
 impl Worker {
-    fn too_old(&self) -> bool {
+    pub(crate) fn too_old(&self) -> bool {
         self.start.elapsed() > self.life
     }
 }
@@ -103,6 +114,7 @@ pub fn main(role: &str, args: &str) -> i32 {
         "server" => server(&mut w),
         "client" => client(&mut w),
         "hog" => hog(&mut w),
+        other if crate::roles::ROLES.contains(&other) => crate::roles::run(other, &mut w),
         other => Err(format!("unknown role {other}")),
     };
     match result {
@@ -118,7 +130,7 @@ pub fn main(role: &str, args: &str) -> i32 {
     }
 }
 
-fn component(name: &str) -> Result<Component, String> {
+pub(crate) fn component(name: &str) -> Result<Component, String> {
     let domain = crom::Domain::from_env().map_err(|e| e.to_string())?;
     Component::builder(name).domain(domain).build().map_err(|e| e.to_string())
 }
@@ -135,7 +147,7 @@ fn options(d: &Value) -> Options {
     o
 }
 
-fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     crom::monotonic_now_ns()
 }
 
@@ -754,7 +766,7 @@ fn pubsub(w: &mut Worker) -> Result<(), String> {
 }
 
 // Waits for `exit`, answering `status` with `status`.
-fn until_exit(w: &mut Worker, status: impl Fn() -> Value) -> Result<(), String> {
+pub(crate) fn until_exit(w: &mut Worker, status: impl Fn() -> Value) -> Result<(), String> {
     loop {
         if w.too_old() {
             return Err("lived longer than its life".into());

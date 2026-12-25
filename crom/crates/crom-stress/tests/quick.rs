@@ -110,3 +110,53 @@ fn exhaustion() {
 fn shm_full_is_untested_at_the_quick_level() {
     run("shm_full");
 }
+
+#[test]
+fn remap_storm() {
+    run("remap_storm");
+}
+
+#[test]
+fn churn() {
+    run("churn");
+}
+
+#[test]
+fn lifecycle_100hz() {
+    run("lifecycle_100hz");
+}
+
+#[test]
+fn reconfigure() {
+    run("reconfigure");
+}
+
+#[test]
+fn mode_storm() {
+    run("mode_storm");
+}
+
+// Fails now and then until a writer killed but not yet collected is gone, not corrupt memory
+// (crom-shm sealed.rs, a_writer_that_ended_but_is_not_collected_yet_is_gone_not_corrupt).
+#[test]
+#[ignore = "pending: a reader may take the memory of a writer just killed for corrupt"]
+fn soak() {
+    run("soak");
+}
+
+#[test]
+fn rt_under_load() {
+    run("rt_under_load");
+}
+
+#[test]
+fn nonrt_under_load() {
+    run("nonrt_under_load");
+}
+
+// Fails now and then until finding a new writer between real-time cycles fits the wait
+// (tests/rt_discovery.rs).
+#[test]
+fn rt_churn() {
+    run("rt_churn");
+}

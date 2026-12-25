@@ -17,10 +17,15 @@
 //! domain shows, and writes a report. Every scenario is reproducible from its seed.
 
 mod check;
+mod dynamics;
 mod faults;
 mod fleet;
 mod jsonl;
+mod realtime;
+mod roles;
 mod scale;
+mod soak;
+mod watch;
 mod wire;
 mod worker;
 
@@ -127,11 +132,84 @@ const SCENARIOS: &[Scenario] = &[
         base: Base::ShmMount,
         run: faults::shm_full,
     },
+    Scenario {
+        name: "remap_storm",
+        dimension: "dynamics",
+        about: "writers move and readers switch topics all the time, asked from inside and outside",
+        budget: (90, 1800),
+        base: Base::DevShm,
+        run: dynamics::remap_storm,
+    },
+    Scenario {
+        name: "churn",
+        dimension: "dynamics",
+        about: "processes and components born and dying in a loop while others work",
+        budget: (90, 3600),
+        base: Base::DevShm,
+        run: dynamics::churn,
+    },
+    Scenario {
+        name: "lifecycle_100hz",
+        dimension: "dynamics",
+        about: "life-cycle transitions at 100 Hz through the status page and the services",
+        budget: (90, 2400),
+        base: Base::DevShm,
+        run: dynamics::lifecycle_100hz,
+    },
+    Scenario {
+        name: "reconfigure",
+        dimension: "dynamics",
+        about: "parameters changed as fast as they are taken, from several processes",
+        budget: (60, 1200),
+        base: Base::DevShm,
+        run: dynamics::reconfigure,
+    },
+    Scenario {
+        name: "mode_storm",
+        dimension: "dynamics",
+        about: "modes asked faster than they are reached; every component converges",
+        budget: (90, 1800),
+        base: Base::DevShm,
+        run: dynamics::mode_storm,
+    },
+    Scenario {
+        name: "soak",
+        dimension: "duration",
+        about: "scale and fault workloads mixed for a long time, resources watched (--duration)",
+        // Its budget follows its duration (soak::budget).
+        budget: (0, 0),
+        base: Base::DevShm,
+        run: soak::soak,
+    },
+    Scenario {
+        name: "rt_under_load",
+        dimension: "real time",
+        about: "a real-time chain while stress-ng saturates CPU, memory and I/O, against cyclictest",
+        budget: (60, 2400),
+        base: Base::DevShm,
+        run: realtime::rt_under_load,
+    },
+    Scenario {
+        name: "nonrt_under_load",
+        dimension: "real time",
+        about: "ordinary cycles under the same load: late cycles counted and bounded, data whole",
+        budget: (45, 600),
+        base: Base::DevShm,
+        run: realtime::nonrt_under_load,
+    },
+    Scenario {
+        name: "rt_churn",
+        dimension: "real time",
+        about: "a real-time chain under load while processes of its domain die, restart and flood",
+        budget: (60, 900),
+        base: Base::DevShm,
+        run: realtime::rt_churn,
+    },
 ];
 
 const USAGE: &str = "usage:
   crom_stress list
-  crom_stress run <scenario|all> [--level quick|full] [--seed N] [--out DIR] [--cromd PATH] [--shm-mount DIR]
+  crom_stress run <scenario|all> [--level quick|full] [--seed N] [--out DIR] [--cromd PATH] [--shm-mount DIR] [--duration SECS|Nm|Nh]
   crom_stress worker <role> <json>   (started by the bench)";
 
 fn main() {
@@ -139,9 +217,12 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("list") => {
             for s in SCENARIOS {
-                println!("{:14} {:7} {}", s.name, s.dimension, s.about);
+                println!("{:15} {:8} {}", s.name, s.dimension, s.about);
             }
             0
+        }
+        Some("worker") if args.len() == 3 && realtime::ROLES.contains(&args[1].as_str()) => {
+            realtime::worker(&args[1], &args[2])
         }
         Some("worker") if args.len() == 3 => worker::main(&args[1], &args[2]),
         Some("run") if args.len() >= 2 => match run(&args[1], &args[2..]) {
@@ -200,6 +281,7 @@ fn run(which: &str, rest: &[String]) -> Result<bool, String> {
             "--out" => out = Some(PathBuf::from(value()?)),
             "--cromd" => cromd = Some(PathBuf::from(value()?)),
             "--shm-mount" => shm_mount = Some(PathBuf::from(value()?)),
+            "--duration" => soak::set_duration(soak::parse_duration(&value()?)?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -234,7 +316,7 @@ fn run(which: &str, rest: &[String]) -> Result<bool, String> {
             Some(false) => "FAIL",
             None => "UNTESTED",
         };
-        summary.push_str(&format!("{name:14} {said}\n"));
+        summary.push_str(&format!("{name:15} {said}\n"));
     }
     let _ = std::fs::write(out.join("summary.txt"), &summary);
     println!("{summary}seed {seed}; reports in {}", out.display());
@@ -243,7 +325,10 @@ fn run(which: &str, rest: &[String]) -> Result<bool, String> {
 
 // Whether its invariants held; `None` when it could not be tried.
 fn run_one(bench: &Bench, s: &Scenario) -> Result<Option<bool>, String> {
-    let budget = Duration::from_secs(if bench.level == Level::Full { s.budget.1 } else { s.budget.0 });
+    let mut budget = Duration::from_secs(if bench.level == Level::Full { s.budget.1 } else { s.budget.0 });
+    if s.name == "soak" {
+        budget = soak::budget(bench.level);
+    }
     let base = match s.base {
         Base::DevShm => PathBuf::from("/dev/shm"),
         Base::ShmMount => {

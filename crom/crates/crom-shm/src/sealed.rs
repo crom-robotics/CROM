@@ -219,6 +219,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // Found by the stress bench (D-164, soak): a writer killed after the opening has closed
+    // its descriptors but is still in /proc until it is collected (a zombie): ended, so gone.
+    #[test]
+    #[ignore = "pending: a writer killed but not yet collected is taken for corrupt memory"]
+    #[cfg_attr(miri, ignore = "reads links under /proc, which Miri does not emulate")]
+    fn a_writer_that_ended_but_is_not_collected_yet_is_gone_not_corrupt() {
+        let d = dir("zombie");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let zombie = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !zombie() {
+            assert!(std::time::Instant::now() < deadline, "the child never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let link = d.join("zombie");
+        std::os::unix::fs::symlink(format!("/proc/{pid}/fd/3"), &link).unwrap();
+        let got = identify(&link);
+        child.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(matches!(got, Err(Error::NotFound)), "{got:?}");
+    }
+
     // Verifies SR-7.
     #[test]
     fn a_link_names_its_process() {
