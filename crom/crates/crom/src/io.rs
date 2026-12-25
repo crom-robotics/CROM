@@ -176,6 +176,10 @@ struct Joined {
     // When it was connected: an input that is not in a real-time cycle waits a moment for its
     // writer to take it.
     at: Instant,
+    // Set by the input as it takes it: its number and what was read of it (carried from the
+    // slot it moved from, in a reshape), and whether a later one moved on from it.
+    carried: Option<(u64, u64, u64, u64, u64)>,
+    superseded: bool,
 }
 
 /// What the discoverer hands an input when the writers of its topic change (D-170): the new
@@ -349,7 +353,14 @@ impl Giving {
                         }
                     }
                     self.known.push(writer.clone());
-                    joins.push(Joined { writer: writer.clone(), reader, history, at: Instant::now() });
+                    joins.push(Joined {
+                        writer: writer.clone(),
+                        reader,
+                        history,
+                        at: Instant::now(),
+                        carried: None,
+                        superseded: false,
+                    });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
                 // (D-113), whose link is all that is left: removed, as any leftover.
@@ -553,6 +564,37 @@ impl Sources {
     fn take_prepared(&mut self) -> bool {
         let Sources { taker, list, present, clash, failure, next_key, changes, current, withheld, .. } = self;
         let taken = taker.take(|left, delta| {
+            // The slot a known writer moved to (reshape): its history carries what the one
+            // before kept, read from where that one was left; the one before gives nothing
+            // more. Found among what it had, before what left is dropped.
+            // Several moves in one delta chain from one to the next.
+            for i in 0..delta.joins.len() {
+                let (done, rest) = delta.joins.split_at_mut(i);
+                let joined = &mut rest[0];
+                let mut carried = None;
+                if joined.history.is_some() {
+                    let same = |w: &str| lineage(w) == lineage(&joined.writer);
+                    if let Some(j) =
+                        done.iter_mut().rev().find(|j| j.history.is_some() && !j.superseded && same(&j.writer))
+                    {
+                        j.superseded = true;
+                        carried = j.carried.map(|(key, taken, good, refused, declined)| {
+                            j.carried = Some((key, u64::MAX, good, refused, declined));
+                            (key, taken, good, refused, declined)
+                        });
+                    } else if let Some(s) =
+                        list.iter_mut().find(|s| s.history.is_some() && !s.superseded && same(&s.writer))
+                    {
+                        s.superseded = true;
+                        let taken = std::mem::replace(&mut s.taken, u64::MAX);
+                        carried = Some((s.key, taken, s.good, s.refused, s.declined));
+                    }
+                }
+                joined.carried = Some(carried.unwrap_or_else(|| {
+                    *next_key += 1;
+                    (*next_key - 1, 0, 0, 0, 0)
+                }));
+            }
             let (old_current, old_withheld) = (current.take(), withheld.take());
             let mut next = std::mem::take(&mut delta.list);
             // Who stays: a writer still there, or one that left but still holds what the
@@ -577,24 +619,8 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at } = joined;
-                // The slot a known writer moved to (reshape): its history carries what the one
-                // before kept, read from where that one was left; the one before gives nothing
-                // more.
-                let before = history.as_ref().and_then(|_| {
-                    next.iter()
-                        .position(|s| s.history.is_some() && !s.superseded && lineage(&s.writer) == lineage(&writer))
-                });
-                let (key, taken, good, refused, declined) = match before.map(|i| &mut next[i]) {
-                    Some(s) => {
-                        s.superseded = true;
-                        (s.key, std::mem::replace(&mut s.taken, u64::MAX), s.good, s.refused, s.declined)
-                    }
-                    None => {
-                        *next_key += 1;
-                        (*next_key - 1, 0, 0, 0, 0)
-                    }
-                };
+                let Joined { writer, reader, history, at, carried, superseded } = joined;
+                let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
                 next.push(Source {
                     writer,
                     key,
@@ -605,7 +631,7 @@ impl Sources {
                     refused,
                     declined,
                     left: false,
-                    superseded: false,
+                    superseded,
                     joined: at,
                 });
                 *changes += 1;
