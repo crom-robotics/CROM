@@ -248,6 +248,23 @@ impl View {
         nodes.into_iter().collect()
     }
 
+    // Who of process `pid` reads the hidden topic `topic` of a service: its servers read the
+    // requests, its clients their replies.
+    fn service_readers(&self, pid: u32, topic: &str) -> Vec<String> {
+        let Some((service, part)) = crom_core::endpoint::service_part(topic) else { return Vec::new() };
+        let reads = match part {
+            crom_core::endpoint::ServicePart::Requests => Direction::ServiceServer,
+            crom_core::endpoint::ServicePart::Replies => Direction::ServiceClient,
+        };
+        let nodes: BTreeSet<String> = self
+            .services
+            .iter()
+            .filter(|r| r.direction == reads && r.pid == pid && r.topic == service)
+            .map(fqn)
+            .collect();
+        nodes.into_iter().collect()
+    }
+
     /// What is outside of one kind on `topic`.
     pub fn outside_of(&self, kind: GraphKind, topic: &str) -> Vec<&GraphEntry> {
         self.outside_entries().iter().filter(|e| e.kind == kind && e.name == topic).collect()
@@ -300,6 +317,10 @@ pub struct NodeRow {
     /// Times its reads had to look again because a publication came in between (Aud-1);
     /// counted by process and topic, so components of one process reading one topic share it.
     pub retries: u64,
+    /// Messages it lost: overwritten in their writers' histories before it read them (D-171,
+    /// rule 2), its requests as a server and its answers as a client too; counted by process
+    /// and topic, as the retries.
+    pub lost: u64,
     /// What its cycles are doing, if it runs some.
     pub cycle: Option<CycleRow>,
 }
@@ -446,6 +467,7 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
             outputs: 0,
             services: 0,
             retries: 0,
+            lost: 0,
             cycle: None,
         });
         match r.direction {
@@ -456,10 +478,21 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
         }
     }
     for slot in &view.slots {
-        for reader in slot.info.readers.iter().filter(|r| r.retries > 0) {
+        for reader in slot.info.readers.iter().filter(|r| r.retries > 0 || r.lost > 0) {
             for node in view.reader_nodes(reader.pid, &slot.topic) {
                 if let Some(row) = local.get_mut(&(node, reader.pid)) {
                     row.retries += reader.retries;
+                    row.lost += reader.lost;
+                }
+            }
+        }
+    }
+    // What servers and clients lost of their requests and answers (D-171).
+    for slot in &view.service_slots {
+        for reader in slot.info.readers.iter().filter(|r| r.lost > 0) {
+            for node in view.service_readers(reader.pid, &slot.topic) {
+                if let Some(row) = local.get_mut(&(node, reader.pid)) {
+                    row.lost += reader.lost;
                 }
             }
         }
@@ -475,6 +508,7 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
             outputs: 0,
             services: 0,
             retries: 0,
+            lost: 0,
             cycle: None,
         });
         row.cycle = Some(CycleRow::new(info.status, view.mono_ns).with_cause(&info.cause).with_role(&info.role));
@@ -495,6 +529,7 @@ fn outside_rows(view: &View) -> Vec<NodeRow> {
             outputs: 0,
             services: 0,
             retries: 0,
+            lost: 0,
             cycle: None,
         });
         match e.kind {
@@ -509,7 +544,7 @@ fn outside_rows(view: &View) -> Vec<NodeRow> {
 
 /// `crom ps`, as text.
 pub fn ps(view: &View) -> String {
-    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "RETRY", "CYCLE"]
+    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "RETRY", "LOST", "CYCLE"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>()];
@@ -523,6 +558,7 @@ pub fn ps(view: &View) -> String {
             n.outputs.to_string(),
             n.services.to_string(),
             n.retries.to_string(),
+            n.lost.to_string(),
             n.cycle.as_ref().map_or("-".into(), CycleRow::text),
         ]);
     }
@@ -550,6 +586,7 @@ pub fn ps_json(view: &View) -> String {
                 ("outputs", count(n.outputs)),
                 ("services", count(n.services)),
                 ("retries", Value::Int(i64::try_from(n.retries).unwrap_or(i64::MAX))),
+                ("lost", Value::Int(i64::try_from(n.lost).unwrap_or(i64::MAX))),
                 ("cycle", n.cycle.as_ref().map_or(Value::Null, cycle_json)),
             ])
         })
@@ -587,6 +624,7 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("lock_max_hold", seconds(s.lock_max_hold_ns)),
         // Only where the process watches them (Aud-4): otherwise not known, not 0.
         ("allocations", if s.watched == 1 { int(s.allocations) } else { Value::Null }),
+        ("lost", int(s.lost)),
         ("cause", text(&c.cause)),
         ("role", text(&c.role)),
     ])
@@ -1033,6 +1071,12 @@ fn why_here(view: &View, topic: &str) -> String {
                 problems.push(format!(
                     "reader {name} refused {} message(s) of writer {who}: their check did not match (integrity)",
                     reader.rejected
+                ));
+            }
+            if reader.lost > 0 {
+                problems.push(format!(
+                    "reader {name} lost {} message(s) of writer {who}: overwritten in its history before they were read",
+                    reader.lost
                 ));
             }
         }

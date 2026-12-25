@@ -1,0 +1,25 @@
+system: s
+machines:
+  m:
+    ssh: h
+    processes:
+      p:
+        run: x
+modes:
+  nominal:
+    active: [/camera, /lidar, /pilot]
+    parameters:
+      /pilot:
+        max_speed: 1.0
+        name: 'fast one'
+  degraded:
+    active: [/lidar, /pilot]
+    parameters:
+      /pilot:
+        max_speed: 0.3
+  safe_stop:
+    active: [/lidar, /stopper]
+  within: 800ms
+  when:
+    lost /camera: degraded
+    stale /scan 300ms: safe_stop

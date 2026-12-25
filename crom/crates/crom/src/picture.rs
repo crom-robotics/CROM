@@ -92,7 +92,10 @@ impl Picture {
                     .map(|r| {
                         let pinned = r.pinned.map_or("-".to_string(), |p| p.to_string());
                         let (alive, waiting) = (u8::from(r.alive), u8::from(r.waiting));
-                        format!("{}:{alive}:{pinned}:{waiting}:{}:{}:{}", r.pid, r.read_seq, r.rejected, r.retries)
+                        format!(
+                            "{}:{alive}:{pinned}:{waiting}:{}:{}:{}:{}",
+                            r.pid, r.read_seq, r.rejected, r.retries, r.lost
+                        )
                     })
                     .collect();
                 out.push_str(&format!(
@@ -180,13 +183,14 @@ impl Picture {
                     let mut readers = Vec::new();
                     for r in rest[10].split(',').filter(|s| !s.is_empty()) {
                         let g: Vec<&str> = r.split(':').collect();
-                        // The count of refused samples came with D-110, the retries with Aud-1: a
-                        // picture from before has none.
-                        let (pid, alive, pinned, waiting, read_seq, rejected, retries) = match g.as_slice() {
-                            [p, a, n, w, s] => (p, a, n, w, s, &"0", &"0"),
-                            [p, a, n, w, s, x] => (p, a, n, w, s, x, &"0"),
+                        // The count of refused samples came with D-110, the retries with Aud-1, the
+                        // losses with D-171: a picture from before has none.
+                        let (pid, alive, pinned, waiting, read_seq, rejected, retries, lost) = match g.as_slice() {
+                            [p, a, n, w, s] => (p, a, n, w, s, &"0", &"0", &"0"),
+                            [p, a, n, w, s, x] => (p, a, n, w, s, x, &"0", &"0"),
+                            [p, a, n, w, s, x, t] => (p, a, n, w, s, x, t, &"0"),
                             // Fields of later versions are left for them.
-                            [p, a, n, w, s, x, t, ..] => (p, a, n, w, s, x, t),
+                            [p, a, n, w, s, x, t, l, ..] => (p, a, n, w, s, x, t, l),
                             _ => return Err(bad(format!("a reader '{r}'"))),
                         };
                         readers.push(ReaderInfo {
@@ -197,6 +201,7 @@ impl Picture {
                             read_seq: num(read_seq).map_err(bad)?,
                             rejected: num(rejected).map_err(bad)?,
                             retries: num(retries).map_err(bad)?,
+                            lost: num(lost).map_err(bad)?,
                         });
                     }
                     let info = SlotInfo {
@@ -268,7 +273,7 @@ fn unhex(text: &str) -> Option<[u8; TYPE_HASH_LEN]> {
 pub fn cycle_line(c: &StatusInfo) -> String {
     let s = &c.status;
     format!(
-        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
         esc(&c.name),
         c.pid,
         u8::from(c.alive),
@@ -294,13 +299,15 @@ pub fn cycle_line(c: &StatusInfo) -> String {
         s.lock_max_hold_ns,
         s.allocations,
         s.watched,
-        s.cpu
+        s.cpu,
+        s.lost
     )
 }
 
 /// A cycle from the fields after `cycle` of [`cycle_line`]: 15 numbers from a machine of
 /// before the guarded states (D-98), 18 from one of before the watched allocations (Aud-4),
-/// 20 from one of before the processor (D-154); more from a newer one, which only adds.
+/// 20 from one of before the processor (D-154), 21 from one of before the losses (D-171);
+/// more from a newer one, which only adds.
 pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
     let [name, pid, alive, role, cause, numbers] = f;
     let v: Vec<u64> = numbers.split(' ').map(num).collect::<Result<_, _>>()?;
@@ -336,6 +343,7 @@ pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
             allocations: more(3),
             watched: more(4),
             cpu: more(5),
+            lost: more(6),
         },
         cause: unesc(cause),
         role: unesc(role),

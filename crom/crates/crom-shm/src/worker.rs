@@ -53,7 +53,8 @@ impl Worker {
 
     /// Starts `body` in a thread called `name`; `body` gets the stop it is to look at (and to
     /// wait on: [`Stop::sleep`], `wait_many`). An error if the thread cannot be made or is
-    /// not running within [`Worker::READY_WITHIN`].
+    /// not running within [`Worker::READY_WITHIN`]. Dropped before `body` begins, `body`
+    /// never runs: a worker is not for work that is waited for (`std::thread::scope` is).
     pub fn spawn(name: &str, body: impl FnOnce(&Stop) + Send + 'static) -> std::io::Result<Worker> {
         Worker::start(name, Worker::READY_WITHIN, |_| Ok(()), move |stop, ()| body(stop)).map_err(std::io::Error::other)
     }
@@ -115,6 +116,20 @@ impl Worker {
                 Err(format!("the thread {name} was not ready within {} ms", within.as_millis()))
             }
         }
+    }
+
+    /// Starts `body` in a thread called `name` of `scope`, for work that is waited for (joined,
+    /// never stopped): not with the real time, nor on the processor, of whoever made it. An
+    /// error, not a panic, if the thread cannot be made.
+    pub fn scoped<'scope, T: Send + 'scope>(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        name: &str,
+        body: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+        std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, move || {
+            let _ = crate::rt::ordinary();
+            body()
+        })
     }
 
     /// Its name.
@@ -192,6 +207,25 @@ mod tests {
         drop(w);
         assert!(start.elapsed() < Duration::from_secs(5), "stopped at once, not after its sleep");
         assert_eq!(turns.load(Ordering::SeqCst), 0);
+    }
+
+    // A scoped thread is named, borrows, always does its work and gives back what it made.
+    #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
+    fn a_scoped_thread_is_named_and_always_does_its_work() {
+        let made = AtomicU32::new(0);
+        for _ in 0..100 {
+            let name = std::thread::scope(|scope| {
+                let thread = Worker::scoped(scope, "crom-test-scoped", || {
+                    made.fetch_add(1, Ordering::SeqCst);
+                    std::thread::current().name().map(str::to_string)
+                })
+                .unwrap();
+                thread.join().unwrap()
+            });
+            assert_eq!(name.as_deref(), Some("crom-test-scoped"));
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 100);
     }
 
     // A panic in it is kept, said by died(), and does not reach whoever owns it.

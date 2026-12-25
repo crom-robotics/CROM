@@ -140,6 +140,14 @@ class SampleInfo:
     stamp: 'Time'
     #: Which writer of the topic it comes from, among those this input has seen.
     writer: int
+    #: How many messages of the same writer were lost just before this one: overwritten in
+    #: its history before this input read them (D-171). Only a drain says it.
+    lost: int = 0
+
+
+def _sample_info(c):
+    """The SampleInfo of a crom_sample_info_t."""
+    return SampleInfo(c.seq, Time(c.stamp_ns), c.writer, c.lost)
 
 
 def _message_class(message_type):
@@ -282,7 +290,7 @@ class In(_Handle):
         _lib.check(_lib.lib.crom_in_settle(self._get(), refuse, ctypes.byref(info), ctypes.byref(available)))
         if not available.value:
             return None, (info.generation, None)
-        return SampleInfo(info.seq, Time(info.stamp_ns), info.writer), (info.generation, info.writer, info.seq)
+        return _sample_info(info), (info.generation, info.writer, info.seq)
 
     def _candidate(self, function, lent=None):
         """Takes a candidate (crom_in_take or crom_in_latest) and decodes it: refused through the
@@ -395,7 +403,7 @@ class In(_Handle):
             except BaseException as error:  # noqa: B902 - re-raised below
                 failures.append(error)
                 return int(Status.MESSAGE)
-            sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
+            sample = _sample_info(info.contents)
             taken.append((value, sample))
             # Accepted by what decoding says: what receive does does not change it.
             try:
@@ -441,6 +449,13 @@ class In(_Handle):
         """How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
         never fresh, and holding a cycle whose input asks for freshness."""
         return _lib.lib.crom_in_invalid_times(self._get())
+
+    @property
+    def lost(self):
+        """How many messages of its topic were lost: overwritten in their writer's history
+        before a drain read them (D-171). A drain says them too, in the ``lost`` of the info
+        of the next message of the same writer."""
+        return _lib.lib.crom_in_lost(self._get())
 
     def remap(self, topic):
         """Point this input at another topic of the same type, while running."""
@@ -503,7 +518,7 @@ class GenericIn(_Handle):
             # Nothing may be raised through the C interface.
             try:
                 raw = ctypes.string_at(data, size) if size else b''
-                sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
+                sample = _sample_info(info.contents)
                 if receive is not None:
                     receive(raw, sample)
                 taken.append((raw, sample))
@@ -542,6 +557,13 @@ class GenericIn(_Handle):
         """How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
         never fresh, and holding a cycle whose input asks for freshness."""
         return _lib.lib.crom_in_invalid_times(self._get())
+
+    @property
+    def lost(self):
+        """How many messages of its topic were lost: overwritten in their writer's history
+        before a drain read them (D-171). A drain says them too, in the ``lost`` of the info
+        of the next message of the same writer."""
+        return _lib.lib.crom_in_lost(self._get())
 
 
 class GenericOut(_Handle):
@@ -1919,6 +1941,12 @@ class Server(_Handle):
         """The type of the service."""
         return self._service
 
+    @property
+    def lost(self):
+        """How many requests it lost: overwritten in their clients' histories before it took
+        them (D-171). Each client is told which: its take raises ``Status.LOST``."""
+        return _lib.lib.crom_server_lost(self._get())
+
     def take(self):
         """Return the next request not taken yet and its ticket, or ``None``.
 
@@ -2023,6 +2051,13 @@ class Client(_Handle):
         """Fully qualified name of the service."""
         return self._name
 
+    @property
+    def lost(self):
+        """How many of its calls it was told were lost (D-171): answers overwritten before it
+        took them, and requests its server lost. Each loss also raises ``Status.LOST`` once
+        from :meth:`take`."""
+        return _lib.lib.crom_client_lost(self._get())
+
     def server_ready(self):
         """Whether a server is there. A request sent while there is none is not answered."""
         ready = ctypes.c_bool()
@@ -2044,7 +2079,10 @@ class Client(_Handle):
         return _encode(request)
 
     def take(self):
-        """Return the next answer that arrived, as ``(number, response)``, or ``None``."""
+        """Return the next answer that arrived, as ``(number, response)``, or ``None``.
+
+        Raises ``Status.LOST`` once for each loss, before the answers left: answers
+        overwritten before they were taken, or requests its server lost (D-171)."""
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         seq, available = ctypes.c_uint64(), ctypes.c_bool()
         _lib.check(_lib.lib.crom_client_take(

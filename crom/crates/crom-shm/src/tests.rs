@@ -206,10 +206,11 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, rejected), 40);
     assert_eq!(off!(HazHeader, ann), 48);
     assert_eq!(off!(HazHeader, retries), 56);
+    assert_eq!(off!(HazHeader, lost), 64);
     assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
-    assert_eq!(VERSION, 9);
+    assert_eq!(VERSION, 10);
     // Per-slot overhead, reported in the crate docs.
-    assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
+    assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 72));
     assert_eq!(registry_size(0), 64);
     // An entry and its ack (D-170) per reader.
     assert_eq!(registry_size(10), 304);
@@ -960,6 +961,7 @@ fn registry_claim_and_free_edges() {
 
 // Verifies SR-10.
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_registry_whose_reader_ids_ran_out_admits_nobody_and_says_so() {
     let dir = TestDir::new("ids");
     let writer = slot(&dir, 2);
@@ -1793,8 +1795,8 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_11 = [
-        ("slot", 9),
+    let at_format_12 = [
+        ("slot", 10),
         ("history", 3),
         ("status", 8),
         ("control", 2),
@@ -1805,11 +1807,11 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
         ("lifeline", 1),
         ("faults", 1),
         ("boxring", 1),
-        ("service", 2),
+        ("service", 3),
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (11, at_format_11),
+        (12, at_format_12),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

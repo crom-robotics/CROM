@@ -122,12 +122,12 @@ Without `cromd` the commands still work for this machine, and say so.
 The outputs on this page are examples.
 
 ```
-COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  RETRY  CYCLE
-/listener    local         495188  alive  1   0    -    0      -
-/relay       local         495201  alive  1   1    -    0      running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
-/talker      local         495216  alive  0   1    -    0      -
-/driver      crom@robot-b  -       alive  1   1    0    0      -
-/rviz        ros2          -       alive  3   1    7    0      -
+COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
+/listener    local         495188  alive  1   0    -    0      0     -
+/relay       local         495201  alive  1   1    -    0      0     running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/talker      local         495216  alive  0   1    -    0      0     -
+/driver      crom@robot-b  -       alive  1   1    0    0      0     -
+/rviz        ros2          -       alive  3   1    7    0      0     -
 ```
 
 `STATE` is `dead` for a component whose process is gone and has not been cleaned up yet
@@ -137,6 +137,11 @@ was published while they took one. A reader of a `fixed` topic, or of one a real
 uses, looks at most twice and is then given the message by its writer: it never waits. Any
 other reader looks again as often as it needs, so a large count there means its writer
 publishes faster than it reads.
+`LOST` counts the messages a local component lost: overwritten in their writer's history before
+it read them (a drain of events, the requests a server takes, the answers a client takes). A
+loss is never silent: the drain says it with the next message of that writer, the input counts
+it (`lost()`), the component says it in its log, a client is told which of its requests its
+server lost, and `crom topic info` names the reader and the writer.
 
 `CYCLE` is there for a local component that hands its loop to CROM (`run`): its rate and
 what happened so far.

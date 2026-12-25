@@ -159,9 +159,10 @@ impl Shape {
     }
 
     /// The shape of the reply topic of a client whose requests keep `kept` messages (D-171):
-    /// as many answers as it can have requests waiting, if more than this one keeps.
+    /// as many answers as it can have requests waiting, and the notice of the requests its
+    /// server lost before them (rule 2), if more than this one keeps.
     pub fn answering(self, kept: u64) -> Shape {
-        let kept = u32::try_from(kept.min(crom_shm::MAX_HISTORY_DEPTH as u64)).unwrap_or(u32::MAX);
+        let kept = u32::try_from(kept.saturating_add(1).min(crom_shm::MAX_HISTORY_DEPTH as u64)).unwrap_or(u32::MAX);
         Shape { history: self.history.max(kept), ..self }
     }
 
@@ -403,7 +404,7 @@ mod tests {
         let replies = Shape::new(Class::Replies, c, &options(), "/t").unwrap();
         assert_eq!(replies.history, 16);
         // A client's reply topic keeps what its requests keep, when more; never past the store.
-        assert_eq!((replies.answering(4).history, replies.answering(64).history), (16, 64));
+        assert_eq!((replies.answering(4).history, replies.answering(64).history), (16, 65), "room for a notice too");
         assert_eq!(replies.answering(u64::MAX).history as usize, crom_shm::MAX_HISTORY_DEPTH);
         let kept = |class| Shape::new(class, c, &options(), "/t").unwrap().history;
         assert_eq!(

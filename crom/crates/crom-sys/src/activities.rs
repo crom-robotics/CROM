@@ -1113,42 +1113,25 @@ pub unsafe extern "C" fn crom_turns_run(
 ) -> crom_status_t {
     // SAFETY: the header's contract: a handle made by this library, `error` writable if not
     // null, and the rest as crom_run_components takes them, alive until this call returns
-    // (it waits for the thread it hands them to).
+    // (it waits for the thread of the run, which ends the turns when it is over).
     let (told, status) = unsafe {
         let told = crate::Out::new(error);
         let status = match shared(turns, "turns") {
             Ok(turns) => {
-                // In a thread of CROM, with the stack the core's threads have, not in the
-                // caller's: a thread of the pool of Node has a small one. This one waits for it
-                // (dropping the worker joins its thread).
-                let inner = turns.inner.clone();
                 let (list, room) = (components as usize, reports as usize);
-                let said = std::sync::Arc::new(std::sync::Mutex::new(None));
-                let told = said.clone();
-                let ran = crom::Worker::spawn("crom-run", move |_| {
+                // The text of its failure is read in the thread of the run, where it was said.
+                let ran = turns.inner.run(move || {
                     let none = (std::ptr::null(), std::ptr::null());
                     let (list, room) = (list as *const *mut crom_component_t, room as *mut crom_run_report_t);
                     let status = crom_run_components(list, count, none.0, 0, none.1, 0, room, report_count);
-                    inner.end();
-                    let text = std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned();
-                    *told.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, text));
+                    (status, std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned())
                 });
                 match ran {
-                    Ok(worker) => {
-                        drop(worker);
-                        let done = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                        match done {
-                            Some((status, text)) => {
-                                crate::remember(&text);
-                                status
-                            }
-                            None => guard(|| Err(argument("the thread of the run panicked"))),
-                        }
+                    Ok((status, text)) => {
+                        crate::remember(&text);
+                        status
                     }
-                    Err(e) => {
-                        turns.inner.end();
-                        guard(|| Err(Fail::from(crom::Error::Io(e))))
-                    }
+                    Err(e) => guard(|| Err(Fail::from(e))),
                 }
             }
             Err(fail) => guard(|| Err(fail)),

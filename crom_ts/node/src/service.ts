@@ -26,10 +26,11 @@ const serverDestroy = lib.func('void crom_server_destroy(void *)');
 const serverTake = lib.func('int crom_server_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_ticket_t *, _Out_ bool *)');
 const serverReply = lib.func('int crom_server_reply(void *, const crom_ticket_t *, const uint8_t *, size_t)');
 const serverWait = lib.func('int crom_server_wait(void *, int64_t, _Out_ bool *)');
+const serverLost = lib.func('uint64_t crom_server_lost(void *)');
+const clientLost = lib.func('uint64_t crom_client_lost(void *)');
 const AnswerFn = koffi.proto('int crom_answer_fn(void *user, const uint8_t *request, size_t len, void *reply)');
 const serverServe = lib.func('int crom_server_serve(void *, crom_answer_fn *, void *, _Out_ size_t *, _Out_ void **)');
 const replySet = lib.func('int crom_reply_set(void *, const uint8_t *, size_t)');
-const clientCreate = lib.func('int crom_client_create(void *, const char *, const char *, void *, _Out_ void **)');
 const clientDestroy = lib.func('void crom_client_destroy(void *)');
 const clientReady = lib.func('int crom_client_ready(void *, _Out_ bool *)');
 const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_t, _Out_ uint64_t *)');
@@ -161,6 +162,12 @@ export class Server<Req = Message, Res = Message> {
     return this.waiting > 0;
   }
 
+  /** How many requests it lost: overwritten in their clients' histories before it took them
+   * (D-171). Each client is told which: its take() throws Status.Lost. */
+  lost(): number {
+    return Number(serverLost(this.open()));
+  }
+
   close(): void {
     if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: closed while it waits`);
     if (this.handle) serverDestroy(this.handle);
@@ -188,10 +195,8 @@ export class Client<Req = Message, Res = Message> {
   private closing = false;
 
   /** @internal */
-  constructor(component: unknown, name: string, type: string, request: Codec<Req>, response: Codec<Res>) {
-    const out: unknown[] = [null];
-    check(clientCreate(component, name, type, null, out));
-    this.handle = out[0];
+  constructor(handle: unknown, name: string, request: Codec<Req>, response: Codec<Res>) {
+    this.handle = handle;
     this.name = name;
     this.request = request;
     this.response = response;
@@ -213,8 +218,16 @@ export class Client<Req = Message, Res = Message> {
     return BigInt(seq[0] as number | bigint);
   }
 
+  /** How many of its calls it was told were lost (D-171): answers overwritten before it took
+   * them, and requests its server lost. */
+  lost(): number {
+    return Number(clientLost(this.free('lost')));
+  }
+
   /** The next answer that arrived, with the number of the request it answers (what call()
-   * gave), or undefined: for several requests in flight. */
+   * gave), or undefined: for several requests in flight. Throws Status.Lost once for each loss,
+   * before the answers left: answers overwritten before they were taken, or requests its
+   * server lost (D-171). */
   take(): [bigint, Res] | undefined {
     const data: unknown[] = [null];
     const len = [0];

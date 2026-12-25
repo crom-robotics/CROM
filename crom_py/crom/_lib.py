@@ -103,6 +103,8 @@ class CSampleInfo(Sized):
         ('writer', ctypes.c_uint64),
         # What the input was bound to when it gave it (1.14, D-166).
         ('generation', ctypes.c_uint64),
+        # Messages of the same writer lost just before it (1.14, D-171).
+        ('lost', ctypes.c_uint64),
     ]
 
 
@@ -434,6 +436,9 @@ def _declare(lib):
         'crom_in_writers': (size_t, [void_p]),
         'crom_in_refused': (c.c_uint64, [void_p]),
         'crom_in_invalid_times': (c.c_uint64, [void_p]),
+        'crom_in_lost': (c.c_uint64, [void_p]),
+        'crom_server_lost': (c.c_uint64, [void_p]),
+        'crom_client_lost': (c.c_uint64, [void_p]),
         'crom_in_max_age': (c.c_int64, [void_p]),
         'crom_out_capacity': (size_t, [void_p]),
         'crom_out_readers': (size_t, [void_p]),

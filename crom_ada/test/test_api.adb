@@ -4994,6 +4994,109 @@ procedure Test_Api is
       end;
    end Stamped_Velocities_And_A_View_Per_Activity;
 
+   --  D-171: a loss is never silent; D-166: the core checks what a cycle with a contract accepts.
+   procedure Losses_Are_Never_Silent is
+      Node    : Crom.Component;
+      Out_1   : Strings.Output;
+      In_1    : Strings.Input;
+      Count   : Natural;
+      Firsts  : array (1 .. 64) of Crom.Sample_Info;
+      Got     : Natural := 0;
+      Said    : Interfaces.Unsigned_64 := 0;
+
+      procedure Keep (M : Std_Msgs.String_Msg.Message; Info : Crom.Sample_Info) is
+         pragma Unreferenced (M);
+      begin
+         Got := Got + 1;
+         if Got <= Firsts'Last then
+            Firsts (Got) := Info;
+         end if;
+         Said := Said + Info.Lost;
+      end Keep;
+
+      procedure Drain_Keeping is new Strings.Drain (Keep);
+      procedure Answer_All is new Adders.Answer_All (Add);
+
+      Steps : Natural := 0;
+      procedure Count_Steps (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+      end Count_Steps;
+      procedure Run_Count is new Crom.Run (Count_Steps);
+
+      Server    : Adders.Server;
+      Client    : Adders.Client;
+      Answer    : Example_Interfaces.AddTwoInts_Response.Message;
+      Seq       : Interfaces.Unsigned_64;
+      Available : Boolean;
+      Kept      : Interfaces.Unsigned_64 := 0;
+      Told      : Boolean := False;
+      Bad       : Garbled.Output;
+      Checked   : Strings.Input;
+      Inputs    : Crom.Input_Set;
+      Report    : Crom.Run_Report;
+      M         : Std_Msgs.String_Msg.Message;
+      Fresh     : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      --  A history of about four of its largest messages, read late: the drain says the loss.
+      Strings.Connect (Out_1, Node, "/events", (History => 4, Capacity => 32, Fixed => True, others => <>));
+      Strings.Connect (In_1, Node, "/events");
+      Strings.Set (Out_1, Text ("m1"));
+      Drain_Keeping (In_1, Count);
+      Check (Count = 1 and then Firsts (1).Lost = 0, "nothing lost yet");
+      Got := 0;
+      Said := 0;
+      for N in 2 .. 31 loop
+         Strings.Set (Out_1, Text ("m" & Ada.Strings.Fixed.Trim (Integer'Image (N), Ada.Strings.Left)));
+      end loop;
+      Drain_Keeping (In_1, Count);
+      Check (Said > 0 and then Firsts (1).Lost = Said, "the first after the gap says it");
+      Check (Firsts (1).Seq = 2 + Said, "lost just before it");
+      Check (Interfaces.Unsigned_64 (Got) + Said = 30, "every message delivered or counted");
+      Check (Crom.Lost (In_1) = Said, "the input counts it");
+
+      --  A client that calls faster than its server takes is told which requests were lost.
+      Adders.Serve (Server, Node, "/add");
+      Adders.Connect (Client, Node, "/add", (History => 4, others => <>));
+      Answer_All (Server);
+      Check (Adders.Ready (Client), "the server is there");
+      for N in 1 .. 40 loop
+         Adders.Call (Client, (a => Interfaces.Integer_64 (N), b => 0), Seq);
+      end loop;
+      Answer_All (Server);
+      Check (Adders.Lost (Server) > 0, "the server lost requests");
+      loop
+         begin
+            Adders.Take (Client, Answer, Seq, Available);
+            exit when not Available;
+            Kept := Kept + 1;
+            Check (Answer.sum = Interfaces.Integer_64 (Seq), "the answer of its request");
+         exception
+            when Crom.Lost_Error =>
+               Told := True;
+         end;
+      end loop;
+      Check (Told, "the client was told");
+      Check (Kept + Adders.Lost (Server) = 40, "every request answered or told lost");
+      Check (Adders.Lost (Client) = Adders.Lost (Server), "what it was told is what the server lost");
+
+      --  A cycle with a freshness contract does not run on what cannot be decoded.
+      Garbled.Connect (Bad, Node, "/checked");
+      Strings.Connect (Checked, Node, "/checked");
+      Crom.Set_Max_Age (Checked, 0.05);
+      Crom.Watch (Inputs, Checked);
+      Garbled.Set (Bad, Text ("ignored"));
+      Run_Count (Node, (Period => 0.001, Max_Cycles => 2, Handle_Signals => False, others => <>), Inputs, Report);
+      Check (Steps = 0 and then Report.Held = 2, "held: the core refused the sample");
+      Check (Crom.Refused (Checked) = 1, "counted");
+      Strings.Get (Checked, M, Fresh);
+      Check (not Fresh, "no value");
+   end Losses_Are_Never_Silent;
+
+   procedure T66 is new Test (Losses_Are_Never_Silent);
+
    procedure T63 is new Test (Every_Kind_Moves_As_Tf2_Moves_It);
    procedure T64 is new Test (Stamped_Velocities_And_A_View_Per_Activity);
 
@@ -5300,8 +5403,8 @@ procedure Test_Api is
       end;
    end A_Single_Goal_Server_Is_A_Port;
 
-   procedure T66 is new Test (What_Wakes_An_Activity_And_Its_Rate);
-   procedure T67 is new Test (A_Single_Goal_Server_Is_A_Port);
+   procedure T67 is new Test (What_Wakes_An_Activity_And_Its_Rate);
+   procedure T68 is new Test (A_Single_Goal_Server_Is_A_Port);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -5377,8 +5480,9 @@ begin
    T63 ("every kind of value moves as tf2 moves it");
    T64 ("stamped values, velocities, and a view of the frames per activity");
    T65 ("a component says how it runs");
-   T66 ("what wakes an activity, its rate, a chain step on requests, Run on its inputs");
-   T67 ("a single-goal server is a port");
+   T66 ("a loss is never silent, and the core checks what a cycle with a contract accepts");
+   T67 ("what wakes an activity, its rate, a chain step on requests, Run on its inputs");
+   T68 ("a single-goal server is a port");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

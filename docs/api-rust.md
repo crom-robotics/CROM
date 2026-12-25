@@ -185,6 +185,7 @@ writes it.
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` (as of at most 0.1 s ago) | whether the topic has live writers, and how many |
 | `refused()` | with integrity on, how many messages it refused because their check did not match |
+| `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
@@ -788,7 +789,13 @@ There are no callbacks. `Server::serve` answers every request that arrived, in o
 `take` and `reply` do it one at a time, for a server that answers later (the `Ticket` of a
 request goes with its answer). `Client::server_ready` tells whether somebody serves: a
 request made while nobody does is asked to nobody, and a server does not do what was asked
-before it started. An answer is not lost because the server that gave it has left. Every client gets only its own answers. `Options::capacity` is the
+before it started. An answer is not lost because the server that gave it has left. Every client gets only its own answers.
+A loss is never silent (D-171): a client that asks more than its server keeps for it without
+looking, or that calls faster than its server takes (its requests overwritten in its own
+history, `Options::history` of the client), gets `Error::Lost` from `take` once for each
+loss (`requests` says which), then the answers kept; `Server::lost()` and `Client::lost()`
+count them, and `crom ps` shows them (`LOST`). `Client::wait` sleeps until an answer may have
+arrived (not in a step). `Options::capacity` is the
 largest request and the largest response. A server with no rate of its own waits for its
 requests: `while crom::ok() { if service.wait(Duration::from_secs(1))? { service.serve(add)?; } }`
 (`wait` is refused inside a step, which looks with `serve` and does not wait). An activity

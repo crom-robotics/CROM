@@ -4,7 +4,8 @@ The bench that takes CROM to its limits and checks that it does not fail (D-164,
 `docs/design.md` section 8.28). Each scenario starts processes in a domain of its own,
 checks invariants from what they report and what the domain shows, and writes a report.
 Every scenario is reproducible from its seed. It covers the dimensions **scale**,
-**faults**, **dynamics**, **duration**, **real time under load** and **network**.
+**faults**, **dynamics**, **duration**, **real time under load** and **network**; the
+dimension **concurrency and memory** is run by the tools listed at the end.
 
 ## Running it
 
@@ -396,6 +397,19 @@ Needs `unshare`, `nsenter`, `ip` and `tc` (util-linux, iproute2), user namespace
 make network namespaces, `rmw_zenohd` (ROS 2 sourced, or `CROM_STRESS_ZENOHD`) and, for the
 bridge, `python3` with `rclpy`, `std_msgs` and `example_interfaces`; otherwise the scenario
 says `UNTESTED` with why (as in a CI container).
+
+### Concurrency and memory
+
+Not scenarios of this crate: tools that run beside it (8.28).
+
+| Tool | What it checks | How to run it |
+|---|---|---|
+| loom (`crom/verify`) | every interleaving of the protocols: the store, the rings, requests, the black box, and since D-164 a writer that moves and a reader that inherits by lineage (D-165, `loom_reshape`), the two-phase acceptance against a writer (D-166, `loom_accept`), the stuck watch (D-168, `loom_watch`), the clock's seqlock and futex wait (D-168, `loom_clock`), a client's reply topic (D-171, `loom_reply`); each with broken variants its tests show it catches | `RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=3 cargo test --manifest-path verify/Cargo.toml --release --test loom_reshape ...` (CI `verify`) |
+| Miri | undefined behaviour in the lib tests of `crom-core`, `crom-idl`, `crom-shm`, `crom` and the tests of `crom-formats`; what Miri cannot run says why with `cfg_attr(miri, ignore)` | `tools/miri.sh [crate...]` (weekly `miri.yml`) |
+| cargo fuzz (`crom/fuzz`) | `cdr` (several types), `msg`, `yaml`, `abi` (arguments of the C interface, interleavings of making and destroying), `system` (system file with modes, the description v1 and v2, the modes table), `recording` (MCAP, QoS, traces, black box frames); seeds in `crom/fuzz/seeds` | `tools/fuzz.sh [seconds] [target...]` (CI 20 s each, weekly `fuzz.yml` 600 s) |
+| Sanitizers | libcrom_c with Rust's sanitizer, the C program of `crom-sys` and the gtests of `crom_cpp` with gcc's, the tests of `crom-sys`: AddressSanitizer with UBSan and LeakSanitizer, then ThreadSanitizer | `tools/sanitizers.sh [address\|thread]` (CI `sanitizers`) |
+
+What they found is in `crom-sys/tests/fuzz_found.rs` (ignored until fixed).
 
 ## What needs sudo
 

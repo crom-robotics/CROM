@@ -116,6 +116,8 @@ const SampleInfo = koffi.struct('crom_sample_info_t', {
   writer: 'uint64_t',
   // What the input was bound to when it gave it (1.14, D-166).
   generation: 'uint64_t',
+  // Messages of the same writer lost just before it (1.14, D-171).
+  lost: 'uint64_t',
 });
 const COptions = koffi.struct('crom_options_t', {
   size: 'size_t',
@@ -187,6 +189,9 @@ const componentTransition = lib.func(
 const componentState = lib.func('int crom_component_state(void *, _Out_ int32_t *)');
 const componentFollow = lib.func('int crom_component_follow(void *, void *)');
 const transitionFail = lib.func('int crom_transition_fail(const char *)');
+const clientCreate = lib.func(
+  'int crom_client_create(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
+);
 const connectIn = lib.func(
   'int crom_connect_in(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
 );
@@ -210,6 +215,7 @@ const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
 const inWriters = lib.func('size_t crom_in_writers(void *)');
 const inRefused = lib.func('uint64_t crom_in_refused(void *)');
 const inInvalidTimes = lib.func('uint64_t crom_in_invalid_times(void *)');
+const inLost = lib.func('uint64_t crom_in_lost(void *)');
 const inMaxAge = lib.func('int64_t crom_in_max_age(void *)');
 const SampleFn = koffi.proto('void crom_sample_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
 const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _Out_ size_t *)');
@@ -482,6 +488,15 @@ export interface SampleInfo {
   stampNs: bigint;
   /** Which writer wrote it. */
   writer: bigint;
+  /** How many messages of the same writer were lost just before this one: overwritten in its
+   * history before this input read them (D-171). Only a drain says it. */
+  lost: bigint;
+}
+
+// The SampleInfo of a crom_sample_info_t, decoded.
+function sampleInfo(i: Record<string, unknown>): SampleInfo {
+  const n = (k: string) => BigInt(i[k] as number | bigint);
+  return { seq: n('seq'), stampNs: n('stamp_ns'), writer: n('writer'), lost: n('lost') };
 }
 
 export class In<T = Message> {
@@ -566,11 +581,7 @@ export class In<T = Message> {
     check(inSettle(this.use(), refuse, info, available));
     const generation = String(info['generation']);
     if (available[0] !== true) return [undefined, `${generation}:`];
-    const sample = {
-      seq: BigInt(info['seq'] as number | bigint),
-      stampNs: BigInt(info['stamp_ns'] as number | bigint),
-      writer: BigInt(info['writer'] as number | bigint),
-    };
+    const sample = sampleInfo(info);
     return [sample, `${generation}:${sample.writer}:${sample.seq}`];
   }
 
@@ -640,8 +651,7 @@ export class In<T = Message> {
     // Called before crom_in_drain_each returns, in this thread.
     const decode = koffi.register((data: unknown, len: number | bigint, info: unknown): number => {
       try {
-        const i = koffi.decode(info, SampleInfo) as Record<string, number | bigint>;
-        const sample = { seq: BigInt(i['seq']!), stampNs: BigInt(i['stamp_ns']!), writer: BigInt(i['writer']!) };
+        const sample = sampleInfo(koffi.decode(info, SampleInfo) as Record<string, unknown>);
         taken.push([this.codec.decode(copied(data, len as number)), sample]);
         return 0;
       } catch (e) {
@@ -720,6 +730,13 @@ export class In<T = Message> {
    * never fresh, and holding a cycle whose input asks for freshness. */
   invalidTimes(): number {
     return Number(inInvalidTimes(this.use()));
+  }
+
+  /** How many messages of its topic were lost: overwritten in their writer's history before
+   * a drain read them (D-171). A drain says them too, in the `lost` of the info of the next
+   * message of the same writer. */
+  lost(): number {
+    return Number(inLost(this.use()));
   }
 
   /** Points it at another topic of the same type, at once; or, with `whenReady` seconds,
@@ -1259,7 +1276,11 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
   const ran = new Promise<unknown>((resolve) => {
     turnsRun.async(turns, handles, components.length, reports, room, said, (error: unknown, status: number) => {
       over = true;
-      if (error) fail(error);
+      // The call itself failed: nothing ran to end the turns, so the wait for them ends here.
+      if (error) {
+        fail(error);
+        turnsEnd(turns);
+      }
       resolve(error || status === Status.Ok ? undefined : toldError(status, said[0]));
     });
   });
@@ -1590,10 +1611,13 @@ export class Component {
     return this.keep(new Server(this.handle, text(name, 'name'), text(srvType, 'type'), request, response));
   }
 
-  /** Asks service `name` of type `srvType`. */
-  client<K extends string>(name: string, srvType: K): Client<RequestOf<K>, ResponseOf<K>> {
+  /** Asks service `name` of type `srvType`; `options.history` is how many of its requests
+   * wait for the server (its server loses the older ones, and tells it, D-171). */
+  client<K extends string>(name: string, srvType: K, options?: Options): Client<RequestOf<K>, ResponseOf<K>> {
     const [request, response] = serviceCodecs(srvType);
-    return this.keep(new Client(this.handle, text(name, 'name'), text(srvType, 'type'), request, response));
+    const out: unknown[] = [null];
+    check(clientCreate(this.handle, text(name, 'name'), text(srvType, 'type'), cOptions(options), out));
+    return this.keep(new Client(out[0], text(name, 'name'), request, response));
   }
 
   /** Declares parameter `name`; its value is `defaultValue` unless one was given from
