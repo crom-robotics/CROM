@@ -2089,3 +2089,58 @@ fn a_component_declares_its_schedule_from_c() {
         crom_component_destroy(component);
     }
 }
+
+// Every run of crom_turns_run makes its components run and ends its turns: a run that never
+// ran left crom_turns_next waiting for ever (the hang of the TypeScript suite, 2026-12-25).
+// CROM_TURNS_RUNS sets how many (200 by default).
+#[test]
+fn every_run_through_turns_runs_and_ends_its_turns() {
+    let n: usize = std::env::var("CROM_TURNS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let t = TestDir::new();
+    let mut lost = 0;
+    for i in 0..n {
+        let component = t.component(&format!("q{i}"));
+        let mut turns = null_mut();
+        assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+        let (name, schedule) = (c("work"), every_ms(1));
+        let (mut act, book) = (null_mut(), Book::default());
+        unsafe {
+            assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+            let mut given = stage(&book, &[]);
+            given.step = None;
+            assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        }
+        let (t_addr, c_addr) = (turns as usize, component as usize);
+        let run = std::thread::spawn(move || {
+            let mut error = null_mut();
+            let components = [c_addr as *mut crom_component_t];
+            let status = unsafe {
+                crom_turns_run(t_addr as *const crom_turns_t, components.as_ptr(), 1, null_mut(), 0, &mut error)
+            };
+            (status, told_text(error))
+        });
+        loop {
+            let (mut id, mut tick) =
+                (0u64, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+            assert_eq!(unsafe { crom_turns_next(turns, 1_000_000_000, &mut id, &mut tick, null_mut()) }, CROM_OK);
+            match tick.kind {
+                CROM_TICK_STEP => assert_eq!(unsafe { crom_turns_done(turns, id, true, true) }, CROM_OK),
+                CROM_TICK_STOP => break,
+                // Over and its turns not ended: counted, and ended so the test goes on.
+                _ if run.is_finished() => {
+                    lost += 1;
+                    unsafe { crom_turns_end(turns) };
+                }
+                _ => {}
+            }
+        }
+        let (status, said) = run.join().unwrap();
+        assert_eq!(status, CROM_OK, "run {i}: {said}");
+        unsafe {
+            crom_turns_destroy(turns);
+            crom_activity_destroy(act);
+            crom_component_destroy(component);
+        }
+    }
+    assert_eq!(lost, 0, "{lost} of {n} runs left their turns waiting");
+}
