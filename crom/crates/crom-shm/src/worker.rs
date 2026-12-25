@@ -118,18 +118,17 @@ impl Worker {
         }
     }
 
-    /// Starts `body` in a thread called `name` of `scope`, for work that is waited for (joined,
-    /// never stopped): not with the real time, nor on the processor, of whoever made it. An
-    /// error, not a panic, if the thread cannot be made.
+    /// Starts `body` in a thread called `name` of `scope`, for the program's work that is
+    /// waited for (joined, never stopped: a run of activities, a run through turns). It keeps
+    /// the scheduling of whoever made it (the processors a deployment gave the process); a
+    /// cycle sets the real time and the processor its contract declares (D-167). An error, not
+    /// a panic, if the thread cannot be made.
     pub fn scoped<'scope, T: Send + 'scope>(
         scope: &'scope std::thread::Scope<'scope, '_>,
         name: &str,
         body: impl FnOnce() -> T + Send + 'scope,
     ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
-        std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, move || {
-            let _ = crate::rt::ordinary();
-            body()
-        })
+        std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, body)
     }
 
     /// Its name.

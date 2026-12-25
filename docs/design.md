@@ -3825,9 +3825,9 @@ failed before).
 **Status.** Implemented. From the independent audit of 2026-12-24 (I03, RT-06 in its code
 part, SAFE-03 in its documented part, N08, I04, I05, I39, I16, TIME-03, I08, I10 = SAFE-06)
 and its verification on `e15cd32`. The threads of a run of activities borrow what they run,
-so they are made with `std::thread::Builder::spawn_scoped` (an error, not a panic) and held
-at a gate until all were made and are there (5 s), instead of `crom::Worker`; so is the
-thread of a run through turns (`Turns::run`, 8.25), which is waited for, not stopped.
+so they are made with `crom::Worker::scoped` (a scoped thread named by its activity or
+chain, an error, not a panic) and held at a gate until all were made and are there (5 s); so
+is the thread of a run through turns (`Turns::run`, 8.25), which is waited for, not stopped.
 
 **The problem.** The parts of CROM that watch or decide for others can fail without anybody
 knowing, or wait without bound:
@@ -9037,7 +9037,7 @@ starts the worker again. `activity::run` raises `Stop` through a drop guard, so 
 activity that panics ends the run and does not hang the process.
 
 **Rules.**
-- No `std::thread::spawn` or `std::thread::Builder` outside `worker.rs` (guarded), but for the scoped threads of a run of activities, which borrow what they run (`activity.rs`, D-168).
+- No `std::thread::spawn`, `std::thread::Builder` or `spawn_scoped` outside `worker.rs` (guarded by `tools/one_way.sh`, which leaves out only `#[cfg(test)]` modules). The scoped threads of a run of activities and of a run through turns, which borrow what they run and are joined, not stopped, are made by `Worker::scoped`: named, and with the scheduling of whoever made them (a cycle sets what its contract declares, D-167).
 - No wait that cannot be stopped: a wait takes a `Stop` or a deadline.
 - The death of a thread is always seen and reported by somebody.
 - Components have no background threads of the core (D-31); `Worker` is for the daemon,
