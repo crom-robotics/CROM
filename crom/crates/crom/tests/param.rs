@@ -943,3 +943,45 @@ fn frozen_parameters_do_not_change_from_inside_or_outside() {
     assert_eq!(results, [Ok(())]);
     assert_eq!((*speed.get(), *count.get(), *late.get()), (2.0, 4, true));
 }
+
+// Whoever is told a change is done reads the new value at once, from any thread: the count of
+// changes moves before the answer is given (a TypeScript test saw the old value, 1 in 30
+// runs under load, 2026-12-25).
+#[test]
+fn a_change_told_done_is_read_at_once() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot_done");
+    let mut watched = c.param("max_speed", 1.0).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let runner = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let _speed = c.param("max_speed", 1.0).unwrap();
+            c.run(every(1), (), |ctx, _| {
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap()
+        })
+    };
+    let mut asker = t.component("tool_done");
+    let mut tool = Tool::new(&mut asker, "/robot_done");
+    let deadline = Instant::now() + LONG;
+    while !tool.ready() {
+        assert!(Instant::now() < deadline, "the parameters never appeared");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for n in 1..=200 {
+        let value = 1.0 + f64::from(n);
+        if n % 2 == 0 {
+            assert_eq!(tool.set(&[("max_speed", Some(ParamValue::Double(value)))], &|| {}), [Ok(())]);
+        } else {
+            assert_eq!(tool.set_all(&[("max_speed", Some(ParamValue::Double(value)))], &|| {}), Ok(()));
+        }
+        assert_eq!(*watched.get(), value, "change {n}: told done, read before");
+    }
+    stop.store(true, Ordering::SeqCst);
+    runner.join().unwrap();
+}

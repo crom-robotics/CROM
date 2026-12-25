@@ -502,10 +502,7 @@ impl ParamShared {
         };
         if asked {
             quiet(&mut || {
-                let changed = self.lock().serve_changes();
-                if changed > 0 {
-                    self.changes.fetch_add(changed, Ordering::SeqCst);
-                }
+                self.lock().serve_changes(&self.changes);
             });
         }
     }
@@ -902,8 +899,11 @@ impl State {
     }
 
     // Applies the changes asked for. Returns how many parameters changed.
-    fn serve_changes(&mut self) -> u64 {
-        let Some(mut services) = self.services.take() else { return 0 };
+    // Applies the changes asked for; `count` moves with each before its answer is given, so
+    // that whoever was told "done" reads the new value at once (a get() that sees the count
+    // waits for the lock held here).
+    fn serve_changes(&mut self, count: &AtomicU64) {
+        let Some(mut services) = self.services.take() else { return };
         let mut buffer = std::mem::take(&mut self.buffer);
         // The changes: each on its own, or all of them or none.
         let mut changed: Vec<(String, ParamValue)> = Vec::new();
@@ -917,13 +917,19 @@ impl State {
         };
         answer_each_by(&mut services.set, &mut buffer, |r, out, pid| {
             let asked = wire::read_parameters(r)?;
-            let mut w = Writer::new(out);
-            w.len(asked.len())?;
+            let before = changed.len();
+            let mut results = Vec::with_capacity(asked.len());
             for (name, value) in asked {
                 let detail = text(&name, &value);
                 let result = frozen(&name).map_or_else(|| apply(entries, &name, value, &mut changed), Err);
                 audited.push((pid, detail, crate::audit::result_of(&result)));
-                wire::put_result(&mut w, &result)?;
+                results.push(result);
+            }
+            count.fetch_add((changed.len() - before) as u64, Ordering::SeqCst);
+            let mut w = Writer::new(out);
+            w.len(results.len())?;
+            for result in &results {
+                wire::put_result(&mut w, result)?;
             }
             Ok(())
         });
@@ -938,9 +944,11 @@ impl State {
                 (_, None) => Some(format!("parameter '{name}' cannot be undeclared")),
             });
             if refused.is_none() {
+                let before = changed.len();
                 for (name, value) in asked {
                     let _ = apply(entries, &name, value, &mut changed);
                 }
+                count.fetch_add((changed.len() - before) as u64, Ordering::SeqCst);
             }
             let result: Result<(), String> = refused.map_or(Ok(()), Err);
             audited.push((pid, details.join(" "), crate::audit::result_of(&result)));
@@ -967,7 +975,6 @@ impl State {
             let told: Vec<(&str, &ParamValue)> = changed.iter().map(|(n, v)| (n.as_str(), v)).collect();
             self.tell(&[], &told);
         }
-        changed.len() as u64
     }
 
     // Tells on `/parameter_events` the parameters that are new and the ones that changed.
