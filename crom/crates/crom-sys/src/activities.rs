@@ -500,7 +500,7 @@ pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *cons
         let component = component.ok_or_else(|| argument("stage: component is null"))?;
         let schedule = inner
             .schedule()
-            .for_stage(
+            .of_step(
                 duration_of(given.period_ns, "stage: period")?,
                 duration_of(given.deadline_ns, "stage: deadline")?,
                 state_of(given.start_state, "stage: start state")?,

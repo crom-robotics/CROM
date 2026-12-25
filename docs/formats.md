@@ -42,8 +42,8 @@ could not be read any more would change its name, not its version.
 |---|---|---|
 | Black box on disk (`CRBX` records) | 1 | `crom/tests/formats/blackbox/v1.crombox` |
 | Who did what on disk (`audit.kept` or `$XDG_STATE_HOME/crom/audit`): the black box's records, the fields of an entry separated by `\x1f` | 1 | `crom/tests/audit.rs` |
-| Seal (`crom__sealed`) | 1 | `crom/tests/formats/seal/v1.yaml` |
-| Description (`crom__describe`) | 1 | `crom-cli/tests/formats/describe/v1.yaml` |
+| Seal (`crom__sealed`) | 2: the execution contract of each cycle and the `max_age` of each input (D-167) | `crom/tests/formats/seal/v1.yaml`, `v2.yaml` |
+| Description (`crom__describe`) | 2: each cycle as its execution contract (`period`, `min_gap`, `sources`, `realtime: try\|required`, `priority`, `cpus`, `chains`, `locks`, reactions; D-167) | `crom-cli/tests/formats/describe/v1.yaml`, `v2.yaml` |
 | Recordings | MCAP, profile `ros2` | the standard: read by `ros2 bag` too |
 | Answers of `--json` | 1 | their shapes (`crom-cli/src/shape.rs`): every answer is checked against its shape by the tests, and `@crom/types` has their TypeScript |
 

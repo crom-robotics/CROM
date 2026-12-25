@@ -1546,6 +1546,10 @@ impl<T: Message> Port for In<T> {
         "input"
     }
 
+    fn port_max_age(&self) -> Option<Duration> {
+        self.max_age()
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
         Ok(())
@@ -1807,6 +1811,10 @@ impl crate::trigger::InputPort for DynIn {
 impl Port for DynIn {
     fn port_kind(&self) -> &'static str {
         "input"
+    }
+
+    fn port_max_age(&self) -> Option<Duration> {
+        self.max_age()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2074,6 +2082,10 @@ impl crate::trigger::InputPort for BytesIn {
 impl Port for BytesIn {
     fn port_kind(&self) -> &'static str {
         "input"
+    }
+
+    fn port_max_age(&self) -> Option<Duration> {
+        self.max_age()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {

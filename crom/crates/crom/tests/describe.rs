@@ -337,13 +337,13 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert!(d.output.status.success(), "{how:?}: {}", String::from_utf8_lossy(&d.output.stderr));
         assert!(d.took < Duration::from_secs(5), "{:?}", d.took);
         let y = description(&d.stdout());
-        assert_eq!(scalar(&y, &["crom__describe", "version"]), "1");
+        assert_eq!(scalar(&y, &["crom__describe", "version"]), "2");
         // What runs it: this test binary.
         let exe = std::env::current_exe().unwrap();
         let exe = exe.file_name().unwrap().to_string_lossy();
         assert_eq!(crom::yaml::unquoted(scalar(&y, &["crom__describe", "program"])), exe);
         let c = ["/controller", "crom"];
-        assert_eq!(scalar(&y, &[c[0], c[1], "cycle", "rate"]), "100.0");
+        assert_eq!(scalar(&y, &[c[0], c[1], "cycle", "period"]), "10ms");
         assert_eq!(scalar(&y, &[c[0], c[1], "cycle", "deadline"]), "5ms");
         assert_eq!(keys(&y, &[c[0], c[1], "inputs"]), ["/odom", "/plain", "/scan"]);
         assert_eq!(scalar(&y, &[c[0], c[1], "inputs", "/scan", "type"]), "t/msg/Text");
@@ -381,12 +381,12 @@ fn every_component_of_the_process_is_there_also_one_made_after_the_first_started
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     let y = description(&d.stdout());
     assert_eq!(keys(&y, &[]), ["crom__describe", "/first", "/second"]);
-    assert_eq!(scalar(&y, &["/first", "crom", "cycle", "rate"]), "10.0");
+    assert_eq!(scalar(&y, &["/first", "crom", "cycle", "period"]), "100ms");
     assert_eq!(scalar(&y, &["/first", "crom", "cycle", "deadline"]), "100ms");
     assert_eq!(keys(&y, &["/first", "crom", "outputs"]), ["/first"]);
-    assert_eq!(scalar(&y, &["/second", "crom", "cycle", "rate"]), "4.0");
+    assert_eq!(scalar(&y, &["/second", "crom", "cycle", "period"]), "250ms");
     assert_eq!(keys(&y, &["/second", "crom", "cycles"]), ["fast"]);
-    assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "rate"]), "1000.0");
+    assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "period"]), "1ms");
     assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "deadline"]), "1ms");
     assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "start"]), "inactive");
     assert_eq!(keys(&y, &["/second", "crom", "inputs"]), ["/fast", "/first"]);
@@ -401,30 +401,32 @@ fn activities_and_chains_say_what_is_their_own() {
     let text = d.stdout();
     let y = description(&text);
     assert_eq!(keys(&y, &["/base", "crom", "cycles"]), ["control"], "{text}");
-    assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "rate"]), "500.0");
+    assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "period"]), "2ms");
     let owns = |path: &[&str]| match get(&y, path) {
         Some(Yaml::List(items)) => items.iter().map(|i| crom::yaml::unquoted(i).into_owned()).collect::<Vec<_>>(),
         other => panic!("{path:?}: {other:?} in {text}"),
     };
     assert_eq!(owns(&["/base", "crom", "cycles", "control", "owns"]), ["output /cmd", "shared reader speed"]);
-    assert_eq!(crom::yaml::unquoted(scalar(&y, &["/sensor", "crom", "cycles", "rt", "chain"])), "rt");
+    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "chains"]), ["rt"]);
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "owns"]), ["output /scan"]);
     // The triggers of the loop: who may raise them, who runs on them and how often at most.
     assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "raises"]), ["news"]);
-    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "on"]), ["news"]);
-    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "at_most"]), "100.0", "{text}");
-    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "rate"]), "50.0", "{text}");
-    assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "on"]).is_none(), "{text}");
-    // What they share: the activity by its cycle, the loop by each of its stages.
-    // A guarded state nobody was declared for is shared by every cycle of the process.
-    assert_eq!(owns(&["/base", "crom", "cycles", "control", "shares"]), ["board", "grid", "state*"]);
-    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "shares"]), ["board", "grid", "state*"]);
-    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "shares"]), ["board", "grid", "state*"]);
-    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "holds", "board"]), "50us", "{text}");
-    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "holds", "state*"]), "700us", "{text}");
-    // And the most each is held, where declared (D-139).
-    assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "holds", "grid"]), "300us", "{text}");
-    assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "holds", "grid"]), "300us", "{text}");
+    assert_eq!(owns(&["/filter", "crom", "cycles", "rt", "sources"]), ["trigger news"]);
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "min_gap"]), "10ms", "{text}");
+    assert_eq!(scalar(&y, &["/filter", "crom", "cycles", "rt", "period"]), "20ms", "{text}");
+    assert!(get(&y, &["/sensor", "crom", "cycles", "rt", "sources"]).is_none(), "{text}");
+    // A step of a chain runs by the thread of its chain: its contract says how (D-167).
+    assert_eq!(scalar(&y, &["/sensor", "crom", "cycles", "rt", "deadline"]), "5ms", "{text}");
+    // What they may hold: the activity by its cycle, the loop by each of its stages, with the
+    // most each is held where declared (D-139). A guarded state nobody was declared for may be
+    // held by any thread of the process: open.
+    let held = |node: &str, cycle: &str| keys(&y, &[node, "crom", "cycles", cycle, "locks"]);
+    for (node, cycle) in [("/base", "control"), ("/sensor", "rt"), ("/filter", "rt")] {
+        assert_eq!(held(node, cycle), ["board", "grid", "state*"], "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "grid"]), "300us", "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board"]), "50us open", "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "state*"]), "700us open", "{text}");
+    }
     nothing_left(&d.real);
 }
 
@@ -435,9 +437,9 @@ fn a_rate_that_is_asked_is_said_as_it_would_be_now() {
     let text = d.stdout();
     let y = description(&text);
     let of = |node: &str, key: &str| scalar(&y, &[node, "crom", "cycle", key]).to_string();
-    assert_eq!((of("/b", "rate"), of("/b", "at_most")), ("20.0".into(), "40.0".into()), "{text}");
+    assert_eq!((of("/b", "period"), of("/b", "min_gap")), ("50ms".into(), "25ms".into()), "{text}");
     // One it cannot give yet: that of its sequence.
-    assert_eq!(of("/late", "rate"), "100.0", "{text}");
+    assert_eq!(of("/late", "period"), "10ms", "{text}");
     nothing_left(&d.real);
 }
 
@@ -577,9 +579,9 @@ fn a_sequence_says_every_stage_with_its_cycle() {
     assert!(d.took < Duration::from_secs(3), "{:?}", d.took);
     let y = description(&d.stdout());
     assert_eq!(keys(&y, &[]), ["crom__describe", "/controller", "/sensor"]);
-    assert_eq!(scalar(&y, &["/sensor", "crom", "cycle", "rate"]), "100.0");
+    assert_eq!(scalar(&y, &["/sensor", "crom", "cycle", "period"]), "10ms");
     assert!(get(&y, &["/controller", "crom", "cycle"]).is_none());
-    assert_eq!(scalar(&y, &["/controller", "crom", "cycles", "fast", "rate"]), "50.0");
+    assert_eq!(scalar(&y, &["/controller", "crom", "cycles", "fast", "period"]), "20ms");
     assert_eq!(scalar(&y, &["/controller", "crom", "inputs", "/reading", "max_age"]), "30ms");
     nothing_left(&d.real);
 }
@@ -589,7 +591,7 @@ fn a_program_that_takes_its_time_to_start_its_cycle_is_described_whole() {
     let d = describe("slow_start", &[("CROM_DESCRIBE", "1")], &[]);
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     let y = description(&d.stdout());
-    assert_eq!(scalar(&y, &["/slow", "crom", "cycle", "rate"]), "20.0");
+    assert_eq!(scalar(&y, &["/slow", "crom", "cycle", "period"]), "50ms");
     assert_eq!(keys(&y, &["/slow", "crom", "outputs"]), ["/slow"]);
     nothing_left(&d.real);
 }

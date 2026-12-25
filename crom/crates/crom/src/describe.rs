@@ -22,9 +22,8 @@
 //! are written and it ends at once, without running its exit code. In every language:
 //! they all start their cycles here.
 
+use crate::contract::{ExecutionContract, Lock};
 use crate::param::ParamShared;
-use crate::run::Schedule;
-use crate::run::State;
 use crate::{Domain, Error, ParamValue};
 use crom_core::endpoint::{is_internal, scan, Direction, EndpointRecord};
 use std::collections::BTreeMap;
@@ -39,8 +38,9 @@ use std::time::{Duration, Instant};
 pub const VARIABLE: &str = "CROM_DESCRIBE";
 /// The same, on the command line.
 pub const FLAG: &str = "--crom-describe";
-/// Version of what is written, under `crom__describe`.
-pub const VERSION: u32 = 1;
+/// Version of what is written, under `crom__describe`. Version 2 writes each cycle as its
+/// execution contract (D-167); version 1 is still read.
+pub const VERSION: u32 = 2;
 /// How long nothing has to be declared, once a cycle started, before writing.
 const QUIET: Duration = Duration::from_millis(500);
 /// The same while no cycle started: a program that makes its cycles after a long start,
@@ -86,21 +86,13 @@ struct Component {
 }
 
 struct CycleEntry {
-    component: Option<String>,
-    name: Option<String>,
-    schedule: Schedule,
+    // What it asks of its execution (D-167), as the cycle has it now.
+    contract: ExecutionContract,
     // It started; or it starts when another cycle does (a stage of a sequence).
     started: bool,
     led: bool,
-    // The ports given to it as its own (an activity, a stage of a chain): "output /cmd".
-    owns: Vec<String>,
-    // The chain it is a stage of.
-    in_chain: Option<String>,
-    // The triggers of its sequence (D-144): those it may raise, those it runs on besides its
-    // rate, and the least time between two of its cycles.
-    raises: Vec<String>,
-    on: Vec<String>,
-    at_most: Option<Duration>,
+    // It only drives the life cycle of its component: not said.
+    driver: bool,
 }
 
 // What an output takes in the store: now, at most, once fixed for real time.
@@ -198,89 +190,30 @@ pub(crate) fn declared() {
     }
 }
 
-/// A cycle was made; its number, to say later what it is and that it started.
-pub(crate) fn cycle(schedule: Schedule) -> usize {
+/// A cycle was made with `contract`; its number, to say later what it is and that it started.
+pub(crate) fn cycle(contract: &ExecutionContract) -> usize {
     let mut r = registry();
-    r.cycles.push(CycleEntry {
-        component: None,
-        name: None,
-        schedule,
-        started: false,
-        led: false,
-        owns: Vec::new(),
-        in_chain: None,
-        raises: Vec::new(),
-        on: Vec::new(),
-        at_most: None,
-    });
+    r.cycles.push(CycleEntry { contract: contract.clone(), started: false, led: false, driver: false });
     touch(&mut r);
     r.cycles.len() - 1
 }
 
-/// The cycle `index` is one of `component`, `name` unless it is its main one.
-pub(crate) fn cycle_of(index: usize, component: &str, name: Option<&str>) {
+/// The cycle `index` only drives the life cycle of its component: it runs no step and is not
+/// said (D-167).
+pub(crate) fn driver(index: usize) {
+    if let Some(c) = registry().cycles.get_mut(index) {
+        c.driver = true;
+    }
+}
+
+/// The contract of the cycle `index` as it is now: its identity, its ports, its chain, its
+/// triggers, a rate asked (D-147).
+pub(crate) fn contract(index: usize, contract: &ExecutionContract) {
     let mut r = registry();
     if let Some(c) = r.cycles.get_mut(index) {
-        c.component = Some(component.to_string());
-        c.name = name.map(str::to_string);
-    }
-}
-
-/// How a port is said in the description: `output /cmd`; empty for what is not told.
-pub(crate) fn port_line(port: &dyn crate::run::Port) -> String {
-    let kind = port.port_kind();
-    if kind.is_empty() {
-        String::new()
-    } else {
-        format!("{kind} {}", port.port_topic())
-    }
-}
-
-/// The ports given to the cycle `index` as its own: an activity, a stage of a chain of a run.
-pub(crate) fn owns<P: crate::run::Ports + ?Sized>(index: Option<usize>, ports: &mut P) {
-    if index.is_none() {
-        return;
-    }
-    let mut said = Vec::new();
-    ports.each(&mut |port| said.push(port_line(port)));
-    owned(index, said);
-}
-
-/// The same, already said.
-pub(crate) fn owned(index: Option<usize>, said: Vec<String>) {
-    let Some(index) = index else { return };
-    let mut r = registry();
-    if let Some(c) = r.cycles.get_mut(index) {
-        c.owns.extend(said.into_iter().filter(|line| !line.is_empty()));
+        c.contract = contract.clone();
     }
     touch(&mut r);
-}
-
-/// The cycle `index` is a stage of the chain `name`.
-pub(crate) fn in_chain(index: Option<usize>, name: &str) {
-    let Some(index) = index else { return };
-    let mut r = registry();
-    if let Some(c) = r.cycles.get_mut(index) {
-        c.in_chain = Some(name.to_string());
-    }
-}
-
-/// The triggers of the cycle `index`, a stage of a sequence (D-144).
-pub(crate) fn triggers(index: Option<usize>, raises: Vec<String>, on: Vec<String>, at_most: Option<Duration>) {
-    let Some(index) = index else { return };
-    let mut r = registry();
-    if let Some(c) = r.cycles.get_mut(index) {
-        (c.raises, c.on, c.at_most) = (raises, on, at_most);
-    }
-}
-
-/// The rate that the cycle `index`, a stage, asked for with a function (D-147).
-pub(crate) fn rate(index: Option<usize>, period: Duration) {
-    let Some(index) = index else { return };
-    let mut r = registry();
-    if let Some(c) = r.cycles.get_mut(index) {
-        c.schedule = c.schedule.rated(period);
-    }
 }
 
 /// The freshness contract of the input of `node` on `topic`.
@@ -307,7 +240,6 @@ pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
     touch(&mut r);
 }
 
-/// The cycle `index` starts: it will never run.
 /// A guarded state and who shares it: said again when it is shared again.
 pub(crate) fn guarded(name: &str, users: Vec<crate::activity::Described>) {
     let mut r = registry();
@@ -327,6 +259,7 @@ pub(crate) fn guarded_hold(name: &str, most: Duration) {
     touch(&mut r);
 }
 
+/// The cycle `index` starts: it will never run.
 pub(crate) fn started(index: usize) {
     let mut r = registry();
     if let Some(c) = r.cycles.get_mut(index) {
@@ -469,6 +402,30 @@ fn value_text(value: &ParamValue) -> String {
     }
 }
 
+// The guarded states the cycle `index` may hold (D-98, D-139): those shared with it as an
+// activity or as a step of a chain, and those nobody was declared for, which any thread of
+// the process may hold (open). One of a family is said with it (D-150).
+fn locks(r: &Registry, index: usize, contract: &ExecutionContract) -> Vec<Lock> {
+    use crate::activity::Described;
+    r.guarded
+        .iter()
+        .filter(|(name, _)| !r.guarded.keys().any(|family| family != *name && in_family(name, family)))
+        .filter(|(_, users)| {
+            users.is_empty()
+                || users.iter().any(|u| match u {
+                    Described::Cycle(i) => *i == Some(index),
+                    Described::Chain(name) => contract.chains.iter().any(|c| c == name),
+                })
+        })
+        .map(|(name, users)| Lock {
+            name: name.clone(),
+            max_hold: r.holds.get(name).copied(),
+            per_step: None,
+            open: users.is_empty(),
+        })
+        .collect()
+}
+
 struct Port {
     ros_type: String,
     hash: String,
@@ -498,87 +455,26 @@ fn text(r: &Registry) -> String {
     fqns.dedup();
     for fqn in fqns {
         let _ = writeln!(out, "{fqn}:\n  crom:");
-        // Its cycles: the main one, and those with a name.
+        // Its cycles, the main one and those with a name, each as its contract with the
+        // guarded states it may hold.
         let cycles: Vec<(usize, &CycleEntry)> =
-            r.cycles.iter().enumerate().filter(|(_, c)| c.component.as_deref() == Some(fqn)).collect();
-        // The guarded states a cycle shares: as an activity, or as a stage of a chain.
-        let shares = |index: usize, c: &CycleEntry| -> Vec<String> {
-            use crate::activity::Described;
-            r.guarded
-                .iter()
-                // One of a family is said with it (D-150).
-                .filter(|(name, _)| !r.guarded.keys().any(|family| family != *name && in_family(name, family)))
-                .filter(|(_, users)| {
-                    // Nobody declared: anybody's (a blackboard of the whole program), so every
-                    // cycle of the process may wait for it.
-                    users.is_empty()
-                        || users.iter().any(|u| match u {
-                            Described::Cycle(i) => *i == Some(index),
-                            Described::Chain(name) => c.in_chain.as_deref() == Some(name.as_str()),
-                        })
-                })
-                .map(|(name, _)| name.clone())
-                .collect()
+            r.cycles.iter().enumerate().filter(|(_, c)| !c.driver && c.contract.identity.component == fqn).collect();
+        let contract_text = |out: &mut String, (index, c): (usize, &CycleEntry), indent: &str| {
+            let mut contract = c.contract.clone();
+            contract.locks = locks(r, index, &contract);
+            contract.write(out, indent);
         };
-        let cycle_text = |out: &mut String, (index, c): (usize, &CycleEntry), indent: &str| {
-            let s = &c.schedule;
-            let _ = writeln!(out, "{indent}rate: {}", rate_text(s.period()));
-            let _ = writeln!(out, "{indent}deadline: {}", duration_text(s.deadline_or_period()));
-            if s.realtime_asked() {
-                let _ = writeln!(out, "{indent}realtime: true");
-            }
-            if let Some(cpu) = s.cpu_asked() {
-                let _ = writeln!(out, "{indent}cpu: {cpu}");
-            }
-            if let Some(budget) = s.budget_asked() {
-                let _ = writeln!(out, "{indent}budget: {}", duration_text(budget));
-            }
-            if s.start_state() != State::Active {
-                let _ = writeln!(out, "{indent}start: {}", s.start_state().name().to_lowercase());
-            }
-            if let Some(name) = &c.in_chain {
-                let _ = writeln!(out, "{indent}chain: {}", crate::param_file::quoted(name));
-            }
-            for (key, names) in [("raises", &c.raises), ("on", &c.on)] {
-                if !names.is_empty() {
-                    let quoted: Vec<String> = names.iter().map(|n| crate::param_file::quoted(n)).collect();
-                    let _ = writeln!(out, "{indent}{key}: [{}]", quoted.join(", "));
-                }
-            }
-            if let Some(gap) = c.at_most {
-                let _ = writeln!(out, "{indent}at_most: {}", rate_text(gap));
-            }
-            if !c.owns.is_empty() {
-                let owned: Vec<String> = c.owns.iter().map(|o| crate::param_file::quoted(o)).collect();
-                let _ = writeln!(out, "{indent}owns: [{}]", owned.join(", "));
-            }
-            let shared = shares(index, c);
-            if !shared.is_empty() {
-                // A family is quoted: its * would mean something else in YAML.
-                let said = |name: &String| match name.ends_with('*') {
-                    true => format!("\"{name}\""),
-                    false => name.clone(),
-                };
-                let _ = writeln!(out, "{indent}shares: [{}]", shared.iter().map(said).collect::<Vec<_>>().join(", "));
-                let holds: Vec<String> = shared
-                    .iter()
-                    .filter_map(|name| r.holds.get(name).map(|d| format!("{}: {}", said(name), duration_text(*d))))
-                    .collect();
-                if !holds.is_empty() {
-                    let _ = writeln!(out, "{indent}holds: {{{}}}", holds.join(", "));
-                }
-            }
-        };
-        if let Some(&main) = cycles.iter().find(|(_, c)| c.name.is_none()) {
+        if let Some(&main) = cycles.iter().find(|(_, c)| c.contract.identity.activity.is_none()) {
             out.push_str("    cycle:\n");
-            cycle_text(&mut out, main, "      ");
+            contract_text(&mut out, main, "      ");
         }
-        let named: Vec<(usize, &CycleEntry)> = cycles.iter().copied().filter(|(_, c)| c.name.is_some()).collect();
+        let named: Vec<(usize, &CycleEntry)> =
+            cycles.iter().copied().filter(|(_, c)| c.contract.identity.activity.is_some()).collect();
         if !named.is_empty() {
             out.push_str("    cycles:\n");
             for (index, c) in named {
-                let _ = writeln!(out, "      {}:", c.name.as_deref().unwrap_or_default());
-                cycle_text(&mut out, (index, c), "        ");
+                let _ = writeln!(out, "      {}:", c.contract.identity.activity.as_deref().unwrap_or_default());
+                contract_text(&mut out, (index, c), "        ");
             }
         }
         // What it connects, by kind.

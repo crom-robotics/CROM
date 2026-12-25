@@ -26,12 +26,34 @@ fn a_description_of_version_1_is_read() {
     assert_eq!(pilot.fqn, "/pilot");
     let cycle = &pilot.cycles[0];
     assert_eq!(
-        (cycle.period, cycle.deadline, cycle.realtime),
-        (Duration::from_millis(20), Duration::from_millis(10), true)
+        (cycle.period(), cycle.deadline(), cycle.contract.executor.policy),
+        (Some(Duration::from_millis(20)), Duration::from_millis(10), crom::contract::Policy::Try)
     );
-    assert_eq!(cycle.budget, Some(Duration::from_millis(2)));
+    assert_eq!(cycle.contract.budget, Some(Duration::from_millis(2)));
     let scan = &pilot.ports["inputs"]["/scan"];
     assert_eq!((scan.max_age, scan.integrity), (Some(Duration::from_millis(100)), true));
     let cmd = &pilot.ports["outputs"]["/cmd_vel"];
     assert!(cmd.fixed && cmd.integrity && cmd.bytes == Some(1024));
+}
+
+#[test]
+fn a_description_of_version_2_is_read() {
+    use crom::contract::{Arrival, Policy, Source};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/formats/describe/v2.yaml");
+    let text = std::fs::read_to_string(&path).expect("a kept format is never removed");
+    let cs = crom_cli::check::read(&text, "v2.yaml").unwrap();
+    let pilot = &cs[0];
+    let main = &pilot.cycles[0].contract;
+    assert_eq!(main.arrival, Arrival::Periodic { period: Duration::from_millis(20) });
+    assert_eq!(
+        (main.executor.policy, main.executor.priority, main.executor.cpus.clone()),
+        (Policy::Required, Some(70), vec![1])
+    );
+    let listen = &pilot.cycles[1].contract;
+    assert_eq!(
+        listen.arrival,
+        Arrival::Sporadic { min_gap: Some(Duration::from_millis(25)), sources: vec![Source::Data] }
+    );
+    assert_eq!(listen.locks[0].max_hold, Some(Duration::from_micros(300)));
+    assert!(listen.locks[1].open && listen.locks[1].max_hold.is_none());
 }

@@ -15,7 +15,7 @@
 //! What `schedule:` declares, checked against what the processes declare, and made into
 //! the table of each machine (D-49 (2)).
 
-use super::{duration_text, error, warning, Component, Cycle, Finding, Level};
+use super::{duration_text, error, warning, Component, Cycle, Finding};
 use crate::deploy::system::ScheduleDecl;
 use crom::schedule::{Entry, Table};
 use crom::DomainTable as _;
@@ -28,12 +28,13 @@ fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a C
         .map_err(|_| format!("'{activity}' is not an activity (as /c or /c:rt)"))?;
     let c = cs.iter().find(|c| c.fqn == fqn).ok_or_else(|| format!("{fqn} is not a component here"))?;
     let cycle = match name {
-        Some(name) => c.cycles.iter().find(|y| y.name.as_deref() == Some(name)),
-        None => c.cycles.iter().find(|y| y.name.is_none()).or_else(|| c.cycles.first().filter(|_| c.cycles.len() == 1)),
+        Some(name) => c.cycles.iter().find(|y| y.name() == Some(name)),
+        None => {
+            c.cycles.iter().find(|y| y.name().is_none()).or_else(|| c.cycles.first().filter(|_| c.cycles.len() == 1))
+        }
     };
     cycle.map(|y| (c, y)).ok_or_else(|| {
-        let mut names: Vec<String> =
-            c.cycles.iter().map(|y| crom::names::Activity::name(fqn, y.name.as_deref())).collect();
+        let mut names: Vec<String> = c.cycles.iter().map(|y| crom::names::Activity::name(fqn, y.name())).collect();
         names.sort();
         if names.is_empty() {
             format!("{fqn} runs no cycles")
@@ -44,7 +45,7 @@ fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a C
 }
 
 fn note(text: String) -> Finding {
-    Finding { level: Level::Note, text }
+    Finding::note(text)
 }
 
 /// The findings of `decl` and the table of each machine (`""` for components of no machine).
@@ -63,6 +64,14 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
         if found.len() != order.activities.len() || found.is_empty() {
             continue;
         }
+        // An order is of activities with a clock: one woken only by data has no period.
+        if let Some((a, _)) = found.iter().find(|(_, (_, y))| y.period().is_none()) {
+            out.push(error(format!(
+                "{at}: {a} runs only when woken, with no clock: an order is of periodic activities"
+            )));
+            continue;
+        }
+        let per = |y: &Cycle| y.period().unwrap_or_default();
         // One machine: an order between machines is not one (each has its clock).
         let machines: Vec<&str> = found.iter().map(|(_, (c, _))| c.machine.as_deref().unwrap_or("")).collect();
         if machines.iter().any(|m| *m != machines[0]) {
@@ -78,10 +87,10 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
         let period = match order.period {
             Some(p) => {
                 for (a, (_, y)) in &found {
-                    if y.period != p {
+                    if per(y) != p {
                         out.push(note(format!(
                             "{at}: {a} declares {}, runs every {} in the order",
-                            duration_text(y.period),
+                            duration_text(per(y)),
                             duration_text(p)
                         )));
                     }
@@ -89,13 +98,13 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
                 p
             }
             None => {
-                let first = found[0].1 .1.period;
-                if let Some((a, (_, y))) = found.iter().find(|(_, (_, y))| y.period != first) {
+                let first = per(found[0].1 .1);
+                if let Some((a, (_, y))) = found.iter().find(|(_, (_, y))| per(y) != first) {
                     out.push(error(format!(
                         "{at}: {} runs every {} and {a} every {}: one period for all (or say period:)",
                         found[0].0,
                         duration_text(first),
-                        duration_text(y.period)
+                        duration_text(per(y))
                     )));
                     continue;
                 }
@@ -103,8 +112,9 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
             }
         };
         // Each starts when the one before must have ended: the deadlines must fit.
-        let total: Duration = found.iter().map(|(_, (_, y))| y.deadline).sum();
-        let parts: Vec<String> = found.iter().map(|(a, (_, y))| format!("{a} {}", duration_text(y.deadline))).collect();
+        let total: Duration = found.iter().map(|(_, (_, y))| y.deadline()).sum();
+        let parts: Vec<String> =
+            found.iter().map(|(a, (_, y))| format!("{a} {}", duration_text(y.deadline()))).collect();
         if total > period {
             out.push(error(format!(
                 "{at}: the deadlines add up to {} and the period is {}: they do not fit ({})",
@@ -142,7 +152,7 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
                 period,
                 offset,
             });
-            offset += y.deadline;
+            offset += y.deadline();
         }
         out.push(note(format!("{at}: every {}, {}", duration_text(period), parts.join(" → "))));
     }

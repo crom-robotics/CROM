@@ -80,7 +80,7 @@ fn hash_of_text() -> String {
 }
 
 fn port(ros_type: &str, hash: &str) -> SealedPort {
-    SealedPort { ros_type: ros_type.into(), hash: hash.into() }
+    SealedPort { ros_type: ros_type.into(), hash: hash.into(), max_age: None }
 }
 
 // A talker on the robot and a listener anywhere, as `crom check --seal` writes them.
@@ -225,4 +225,41 @@ fn a_running_system_sealed_afterwards_takes_nothing_new() {
     // What it had goes on; something new is refused.
     let e = closed(listener.connect_in_dyn("/new", TEXT, Options::default()));
     assert!(e.contains("input /new"), "{e}");
+}
+
+// The seal covers the contract (D-167, SAFE-01): a cycle whose period, policy, deadline or
+// reactions changed, or an input whose freshness changed, does not run as it was checked.
+#[test]
+fn a_cycle_runs_only_with_the_contract_and_the_freshness_that_were_sealed() {
+    use crom::contract::ExecutionContract;
+    use crom::{Miss, Schedule};
+    let t = TestDomain::new();
+    let checked = Schedule::every(Duration::from_millis(10)).deadline(Duration::from_millis(5)).handle_signals(false);
+    let mut s = system();
+    let listener = s.components.get_mut("/listener").unwrap();
+    listener.contracts.insert(String::new(), ExecutionContract::of(&checked).unwrap());
+    listener.ports.get_mut("inputs").unwrap().get_mut("/chatter").unwrap().max_age = Some(Duration::from_millis(50));
+    sealed::seal(&t.domain(), &s, "robot").unwrap();
+    let run = |schedule: Schedule, age: Option<u64>| {
+        let mut listener = t.component("listener").unwrap();
+        let mut heard = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
+        heard.set_max_age(age.map(Duration::from_millis));
+        listener.run(schedule.max_cycles(1), &mut heard, |_, _| Ok(()))
+    };
+    // As checked: it runs.
+    assert!(run(checked, Some(50)).is_ok());
+    // Another period, another reaction, another freshness: refused, saying what differs.
+    let e = closed(run(checked.on_miss(Miss::Stop, 1, 1), Some(50)));
+    assert!(e.contains("it does not run as it was checked: it runs with [on_miss: stop 1/1]"), "{e}");
+    let e = closed(run(
+        Schedule::every(Duration::from_millis(100)).deadline(Duration::from_millis(5)).handle_signals(false),
+        Some(50),
+    ));
+    assert!(e.contains("period: 100ms") && e.contains("period: 10ms"), "{e}");
+    let e = closed(run(checked, Some(500)));
+    assert!(e.contains("input /chatter has max_age 500ms (sealed: 50ms)"), "{e}");
+    // A seal of before the contracts says nothing of them.
+    let old = system();
+    sealed::seal(&t.domain(), &old, "robot").unwrap();
+    assert!(run(checked.on_miss(Miss::Stop, 1, 1), None).is_ok());
 }

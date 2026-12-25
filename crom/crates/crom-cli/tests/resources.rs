@@ -289,14 +289,14 @@ fn memory_is_judged_by_process_and_by_machine() {
 #[test]
 fn an_output_of_a_real_time_activity_that_cannot_be_fixed_is_said_before() {
     let mut c = sized("/ctrl", "p", 4096, None);
-    c.cycles.push(Cycle {
-        name: Some("rt".into()),
-        period: Duration::from_millis(10),
-        deadline: Duration::from_millis(10),
-        realtime: true,
-        owns: vec!["output /cmd".into(), "output /pose".into()],
-        ..Cycle::default()
-    });
+    let mut contract =
+        crom::contract::ExecutionContract::periodic(Duration::from_millis(10)).with_policy(crom::contract::Policy::Try);
+    contract.identity.component = "/ctrl".into();
+    contract.identity.activity = Some("rt".into());
+    for topic in ["/cmd", "/pose"] {
+        contract.own(crom::contract::Own { direction: crom::contract::Direction::Output, name: topic.into() });
+    }
+    c.cycles.push(Cycle::of(contract));
     let outputs = c.ports.entry("outputs".into()).or_default();
     outputs.insert("/cmd".into(), Port { ros_type: "t/msg/S".into(), bytes: Some(4096), ..Port::default() });
     outputs.insert(

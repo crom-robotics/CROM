@@ -75,10 +75,10 @@ fn seal() -> Sealed {
         ..Sealed::default()
     };
     let mut c = SealedComponent { machine: "robot".into(), ..SealedComponent::default() };
-    c.ports
-        .entry("inputs".into())
-        .or_default()
-        .insert("/scan".into(), SealedPort { ros_type: "sensor_msgs/msg/LaserScan".into(), hash: "RIHS01_aa".into() });
+    c.ports.entry("inputs".into()).or_default().insert(
+        "/scan".into(),
+        SealedPort { ros_type: "sensor_msgs/msg/LaserScan".into(), hash: "RIHS01_aa".into(), max_age: None },
+    );
     s.components.insert("/pilot".into(), c);
     s
 }
@@ -90,4 +90,29 @@ fn a_seal_of_version_1_is_read_with_its_fingerprint() {
     assert_eq!(back.fingerprint(), seal().fingerprint(), "the same seal, the same fingerprint");
     assert_eq!(back.components["/pilot"].machine, "robot");
     assert!(back.faults && back.blackbox);
+}
+
+// A seal of version 2 also covers the contract of each cycle and the freshness of each input
+// (D-167).
+fn seal_v2() -> Sealed {
+    use crom::contract::ExecutionContract;
+    let mut s = seal();
+    let c = s.components.get_mut("/pilot").unwrap();
+    c.ports.get_mut("inputs").unwrap().get_mut("/scan").unwrap().max_age = Some(std::time::Duration::from_millis(100));
+    let schedule = crom::Schedule::every(std::time::Duration::from_millis(20))
+        .deadline(std::time::Duration::from_millis(10))
+        .realtime(crom::Realtime::Required)
+        .on_miss(crom::Miss::Deactivate, 3, 10);
+    c.contracts.insert(String::new(), ExecutionContract::of(&schedule).unwrap());
+    s
+}
+
+#[test]
+fn a_seal_of_version_2_is_read_with_its_fingerprint() {
+    let bytes = kept("seal", "v2.yaml", || seal_v2().text().into_bytes());
+    let back = Sealed::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert_eq!(back.fingerprint(), seal_v2().fingerprint(), "the same seal, the same fingerprint");
+    let pilot = &back.components["/pilot"];
+    assert_eq!(pilot.ports["inputs"]["/scan"].max_age, Some(std::time::Duration::from_millis(100)));
+    assert_eq!(pilot.contracts[""].executor.policy, crom::contract::Policy::Required);
 }

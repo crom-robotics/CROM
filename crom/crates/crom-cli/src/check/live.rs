@@ -88,20 +88,23 @@ pub fn components(view: &View) -> Vec<Component> {
         let (period, deadline) =
             (Duration::from_nanos(info.status.period_ns), Duration::from_nanos(info.status.deadline_ns));
         if !period.is_zero() {
+            // What crom ps shows of it, as a contract (D-167): its period, deadline, real time
+            // (granted: whether it was asked as Try or Required is only in descriptions) and the
+            // chain of a stage. What each cycle owns is only in descriptions.
+            let mut contract = crom::contract::ExecutionContract::periodic(period);
+            contract.deadline = if deadline.is_zero() { period } else { deadline };
+            if info.status.rt_priority > 0 {
+                contract.executor.policy = crom::contract::Policy::Try;
+                contract.executor.priority = i32::try_from(info.status.rt_priority).ok();
+            }
+            contract.identity.component = info.name.clone();
+            contract.chains.extend(info.role.strip_prefix("chain ").map(str::to_string));
             found[i].cycles.push(Cycle {
-                name: None,
-                period,
-                deadline: if deadline.is_zero() { period } else { deadline },
-                realtime: info.status.rt_priority > 0,
-                // What crom ps shows: the chain of a stage. What each cycle owns is only in
-                // descriptions.
-                in_chain: info.role.strip_prefix("chain ").map(str::to_string),
-                owns: Vec::new(),
+                contract,
                 // What it has taken at most so far: a measure, not a guarantee (D-99).
                 measured: Some(Duration::from_nanos(info.status.max_step_ns)).filter(|d| !d.is_zero()),
                 // And how late it started at most: what the declared jitter must cover (D-139).
                 measured_late: Some(Duration::from_nanos(info.status.max_late_ns)).filter(|d| !d.is_zero()),
-                ..Cycle::default()
             });
         }
     }

@@ -17,6 +17,7 @@
 
 #[path = "support/executable.rs"]
 mod executable;
+use crom::contract::{Arrival, Direction, ExecutionContract, Own, Policy, Source};
 use crom::{Component as CromComponent, Domain, Options, Schedule};
 use crom_cli::check::collect::collect;
 use crom_cli::check::{
@@ -61,16 +62,16 @@ fn comp(fqn: &str) -> Component {
 }
 
 fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
-    c.cycles.push(Cycle {
-        name: None,
-        period: MS(period_ms),
-        deadline: MS(deadline_ms),
-        realtime: false,
-        in_chain: None,
-        owns: Vec::new(),
-        ..Cycle::default()
-    });
+    let mut contract = ExecutionContract::periodic(MS(period_ms));
+    contract.deadline = MS(deadline_ms);
+    contract.identity.component.clone_from(&c.fqn);
+    c.cycles.push(Cycle::of(contract));
     c
+}
+
+// The same cycle under real time.
+fn realtime(c: &mut Cycle) {
+    c.contract = c.contract.clone().with_policy(Policy::Try);
 }
 
 fn with(mut c: Component, kind: &str, name: &str, ros_type: &str) -> Component {
@@ -204,38 +205,34 @@ fn a_description_is_read_whole() {
     assert_eq!(c.from, "d.yaml");
     assert_eq!(c.program.as_deref(), Some("python3.12"));
     assert!(c.is_python());
+    // Version 1: its rate in hertz, real time without telling Try from Required (Try, the
+    // weaker), the triggers it runs on as names.
+    let main = &c.cycles[0].contract;
+    assert_eq!(main.identity.name(), "/controller");
+    assert_eq!((main.arrival.clone(), main.deadline), (Arrival::Periodic { period: MS(10) }, MS(5)));
+    assert_eq!((main.executor.policy, main.executor.cpus.clone()), (Policy::Try, vec![2]));
+    assert_eq!(main.executor.priority, Some(crom::rt::priority_for(5_000_000)));
+    assert_eq!((main.budget, main.raises.clone()), (Some(Duration::from_micros(1500)), vec!["news".to_string()]));
+    // Without a deadline, its period.
+    let slow = &c.cycles[1].contract;
+    assert_eq!(slow.identity.name(), "/controller:slow");
     assert_eq!(
-        c.cycles,
+        slow.arrival,
+        Arrival::Mixed {
+            period: MS(2000),
+            min_gap: Some(MS(500)),
+            sources: vec![Source::Trigger("more".into()), Source::Trigger("news".into())]
+        }
+    );
+    assert_eq!(
+        (slow.deadline, slow.start, slow.chains.clone()),
+        (MS(2000), crom::State::Inactive, vec!["background".to_string()])
+    );
+    assert_eq!(
+        slow.owns,
         [
-            Cycle {
-                name: None,
-                period: MS(10),
-                deadline: MS(5),
-                realtime: true,
-                in_chain: None,
-                owns: vec![],
-                shares: vec![],
-                raises: vec!["news".into()],
-                on: vec![],
-                at_most: None,
-                holds: Default::default(),
-                cpu: Some(2),
-                budget: Some(Duration::from_micros(1500)),
-                measured: None,
-                measured_late: None,
-            },
-            // Without a deadline, its period.
-            Cycle {
-                name: Some("slow".into()),
-                period: MS(2000),
-                deadline: MS(2000),
-                realtime: false,
-                in_chain: Some("background".into()),
-                owns: vec!["output /status".into(), "shared writer plan".into()],
-                on: vec!["news".into(), "more".into()],
-                at_most: Some(MS(500)),
-                ..Cycle::default()
-            },
+            Own { direction: Direction::Output, name: "/status".into() },
+            Own { direction: Direction::SharedWriter, name: "plan".into() }
         ]
     );
     let scan = &c.ports["inputs"]["/scan"];
@@ -288,7 +285,7 @@ crom__system:
 fn every_mistake_of_a_description_is_said_at_once_with_where_it_is() {
     let text = "\
 crom__describe:
-  version: 2
+  version: 7
 /a:
   crom:
     cycle:
@@ -317,7 +314,7 @@ crom__describe:
 ";
     let e = read(text, "bad.yaml").unwrap_err();
     for part in [
-        "bad.yaml: crom__describe.version: 2 is not 1",
+        "bad.yaml: crom__describe.version: 7 is not 1 to 2",
         "bad.yaml: /a.crom.cycle.rate: 'fast' is not a rate in hertz",
         "bad.yaml: /a.crom.cycle.deadline: 'soon' is not a duration",
         "bad.yaml: /a.crom.cycle: 'rate' is missing",
@@ -547,15 +544,16 @@ fn freshness_is_judged_by_the_activity_that_writes_the_output() {
     // A component with a fast activity and a slow one; the slow one owns /plan (D-87). A
     // reader of /plan that wants it at most 50 ms old is wrong, whatever the fast one does.
     let mut writer = cycle(cycle(output(comp("/robot"), "/plan"), 10, 10), 500, 100);
-    writer.cycles[1].name = Some("plan".into());
-    writer.cycles[1].owns = vec!["output /plan".into()];
+    let plan = Own { direction: Direction::Output, name: "/plan".into() };
+    writer.cycles[1].contract.identity.activity = Some("plan".into());
+    writer.cycles[1].contract.own(plan.clone());
     let reader = aged(input(comp("/ctrl"), "/plan"), "/plan", 50);
     let e = errors(&setup(vec![writer.clone(), reader.clone()]));
     assert_eq!(e.len(), 1, "{e:#?}");
     assert!(e[0].contains("/robot writes it every 500ms, so it is often older"), "{e:?}");
     // Owned by the fast one instead: fresh enough.
-    writer.cycles[1].owns.clear();
-    writer.cycles[0].owns = vec!["output /plan".into()];
+    writer.cycles[1].contract.owns.clear();
+    writer.cycles[0].contract.own(plan);
     assert!(check(&setup(vec![writer, reader])).is_empty());
 }
 
@@ -592,28 +590,51 @@ fn loops_without_a_cycle_are_said_and_those_with_one_are_not() {
     assert!(check(&s).is_empty());
 }
 
+// A cycle in real time on processor `cpu`, its step at most `budget` long: its response is
+// proven.
+fn proven(mut c: Component, budget_ms: u64, cpu: usize) -> Component {
+    let y = c.cycles.last_mut().unwrap();
+    realtime(y);
+    y.contract.budget = Some(MS(budget_ms));
+    y.contract.executor.cpus = vec![cpu];
+    c
+}
+
 // Verifies CK-31, CK-33.
 #[test]
-fn chains_are_bounded_by_the_period_and_deadline_of_each_component() {
+fn chains_are_bounded_by_the_period_and_proven_response_of_each_component() {
     let cs = vec![
         output(cycle(comp("/lidar"), 100, 20), "/scan"),
-        output(input(cycle(comp("/filter"), 50, 10), "/scan"), "/clean"),
-        output(input(cycle(comp("/ctrl"), 10, 5), "/clean"), "/cmd_vel"),
+        output(input(proven(cycle(comp("/filter"), 50, 10), 2, 0), "/scan"), "/clean"),
+        output(input(proven(cycle(comp("/ctrl"), 10, 5), 1, 1), "/clean"), "/cmd_vel"),
         output(input(comp("/events"), "/clean"), "/ev"),
     ];
     let with_chains = |chains: Vec<Chain>| Setup { chains, ..setup(cs.clone()) };
-    // 50+10 and 10+5: 75 ms at most.
-    let ok = check(&with_chains(vec![chain("main", &["/scan", "/filter", "/clean", "/ctrl", "/cmd_vel"], 75)]));
-    assert_eq!(
-        texts(&ok, Level::Note),
-        ["chain main (/scan → /filter → /clean → /ctrl → /cmd_vel): at most 75ms (limit 75ms)"]
+    // 50+2 and 10+1: 63 ms at most.
+    let ok = check(&with_chains(vec![chain("main", &["/scan", "/filter", "/clean", "/ctrl", "/cmd_vel"], 63)]));
+    assert!(
+        texts(&ok, Level::Note).contains(
+            &"chain main (/scan → /filter → /clean → /ctrl → /cmd_vel): at most 63ms (limit 63ms)".to_string()
+        ),
+        "{ok:#?}"
     );
     assert!(texts(&ok, Level::Error).is_empty());
-    let e = errors(&with_chains(vec![chain("main", &["/scan", "/filter", "/clean", "/ctrl", "/cmd_vel"], 74)]));
+    let e = errors(&with_chains(vec![chain("main", &["/scan", "/filter", "/clean", "/ctrl", "/cmd_vel"], 62)]));
     assert_eq!(
         e,
-        ["chain main (/scan → /filter → /clean → /ctrl → /cmd_vel): at most 75ms (limit 74ms): \
-          /filter 50ms period + 10ms deadline, /ctrl 10ms period + 5ms deadline"]
+        ["chain main (/scan → /filter → /clean → /ctrl → /cmd_vel): at most 63ms (limit 62ms): \
+          /filter 50ms period + 2ms response, /ctrl 10ms period + 1ms response"]
+    );
+    // Without real time a response is not proven: the deadline is a hypothesis, never a bound.
+    let plain = vec![
+        output(cycle(comp("/lidar"), 100, 20), "/scan"),
+        output(input(cycle(comp("/filter"), 50, 10), "/scan"), "/clean"),
+    ];
+    let e = errors(&Setup { chains: vec![chain("p", &["/scan", "/filter", "/clean"], 1000)], ..setup(plain) });
+    assert_eq!(
+        e,
+        ["chain p (/scan → /filter → /clean): not proven: if /filter ends within its deadline 10ms (not real time: its \
+          response is not analysed), it is at most 60ms (limit 1s)"]
     );
     // Every problem of a chain at once, in one line.
     let e = errors(&with_chains(vec![chain("bad", &["/scan", "/ctrl", "/x", "/ghost", "/y", "/events", "/ev"], 1000)]));
@@ -641,10 +662,18 @@ fn chains_are_bounded_by_the_period_and_deadline_of_each_component() {
         let e = errors(&Setup { chains: vec![chain("p", &["/scan", "/filter", "/clean"], 1000)], ..setup(ts) });
         assert_eq!(e.iter().any(|e| e.contains("/filter runs in Node")), said, "{program}: {e:?}");
     }
-    // The slowest cycle of a component bounds it.
-    let two = vec![cycle(cycle(output(input(comp("/c"), "/a"), "/b"), 10, 1), 100, 50)];
-    let s = Setup { chains: vec![chain("t", &["/a", "/c", "/b"], 150)], ..setup(two) };
-    assert_eq!(texts(&check(&s), Level::Note), ["chain t (/a → /c → /b): at most 150ms (limit 150ms)"]);
+    // The cycle that owns the output is the one in the chain (I13); among several that own
+    // nothing, which one writes it is not said.
+    let mut two = cycle(cycle(output(input(comp("/c"), "/a"), "/b"), 10, 1), 100, 50);
+    two.cycles[1].contract.identity.activity = Some("slow".into());
+    let s = Setup { chains: vec![chain("t", &["/a", "/c", "/b"], 150)], ..setup(vec![two.clone()]) };
+    let said = "chain t (/a → /c → /b): which cycle of /c writes /b is not said (outputs() of its activity)";
+    assert!(errors(&s).contains(&said.to_string()), "{:#?}", errors(&s));
+    two.cycles[1].contract.own(Own { direction: Direction::Output, name: "/b".into() });
+    two = proven(two, 5, 0);
+    let s = Setup { chains: vec![chain("t", &["/a", "/c", "/b"], 150)], ..setup(vec![two]) };
+    let n = texts(&check(&s), Level::Note);
+    assert!(n.contains(&"chain t (/a → /c → /b): at most 105ms (limit 150ms)".to_string()), "{n:#?}");
 }
 
 // Verifies CK-12, CK-24, CK-27.
@@ -669,13 +698,19 @@ fn the_report_says_errors_first_and_counts_them() {
         multi: vec!["/none".into()],
         ..setup(vec![
             input(comp("/l"), "/scna"),
-            output(aged(input(cycle(comp("/relay"), 500, 500), "/chatter"), "/chatter", 2500), "/relay"),
+            output(
+                aged(input(proven(cycle(comp("/relay"), 500, 500), 500, 0), "/chatter"), "/chatter", 2500),
+                "/relay",
+            ),
             output(comp("/t"), "/chatter"),
         ])
     };
+    // Written fixed: no advice for the real-time reader.
+    let mut s = s;
+    port(&mut s.components[2], "outputs", "/chatter").fixed = true;
     let found = check(&s);
     let levels: Vec<Level> = found.iter().map(|f| f.level).collect();
-    assert_eq!(levels, [Level::Error, Level::Warning, Level::Note]);
+    assert_eq!(levels, [Level::Error, Level::Warning, Level::Note, Level::Note, Level::Note]);
     let (text, n) = report("crom check: 3 components in 3 processes", &found);
     assert_eq!(n, 1);
     assert_eq!(
@@ -683,10 +718,17 @@ fn the_report_says_errors_first_and_counts_them() {
         "crom check: 3 components in 3 processes\n\
          \x20 ! /l reads /scna (t/msg/Text): nobody writes it, and it is not external\n\
          \x20 ~ multi: nothing here writes /none\n\
+         \x20   this computer: the jitter of activations and the cost of a switch are not declared: the response \
+         times leave them out (timing: in the file)\n\
+         \x20   processor 0 of this computer: 1 real-time activity, utilization 1.00\n\
+         \x20     /relay  C 500ms (budget), T 500ms, D 500ms: R 500ms\n\
          \x20   chain c (/chatter → /relay → /relay): at most 1s (limit 2s)\n\
          1 error, 1 warning\n"
     );
-    let two = [Finding { level: Level::Error, text: "a".into() }, Finding { level: Level::Error, text: "b".into() }];
+    let two = [
+        Finding { level: Level::Error, text: "a".into(), demanded: false },
+        Finding { level: Level::Error, text: "b".into(), demanded: false },
+    ];
     assert!(report("h", &two).0.ends_with("\n2 errors, 0 warnings\n"));
 }
 
@@ -694,7 +736,7 @@ fn the_report_says_errors_first_and_counts_them() {
 #[test]
 fn a_daemon_in_real_time_above_the_network_or_a_component_is_said() {
     let rt = |mut c: Component, machine: &str| {
-        c.cycles[0].realtime = true;
+        realtime(&mut c.cycles[0]);
         c.machine = Some(machine.into());
         c
     };
@@ -1054,7 +1096,10 @@ fn program() {
             scan.set_max_age(Some(MS(age)));
             let ty = std::env::var("CROM_TEST_CMD_TYPE").unwrap_or_else(|_| "t/msg/Text".into());
             let mut cmd = c.connect_out_dyn("/cmd_vel", &ty, Options::default()).unwrap();
-            c.run(Schedule::hz(100.0).deadline(MS(5)), (&mut scan, &mut cmd), never).unwrap();
+            // In real time on processor 0 with its budget: its response, in the chain, is proven.
+            let schedule =
+                Schedule::hz(100.0).deadline(MS(5)).budget(MS(5)).cpu(0).realtime(crom::Realtime::IfPermitted);
+            c.run(schedule, (&mut scan, &mut cmd), never).unwrap();
         }
         "base" => {
             let mut c = component("base");
@@ -1103,10 +1148,17 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     assert_eq!(
         text,
         "crom check: 3 components in 3 processes\n\
+         \x20 ~ /controller has a real-time cycle and reads /scan, which /lidar writes with memory that grows: when \
+         it grows, a real-time cycle sees it one cycle later; declare the output fixed, or write it from a real-time \
+         cycle\n\
+         \x20   robot: the jitter of activations and the cost of a switch are not declared: the response times leave \
+         them out (timing: in the file)\n\
+         \x20   processor 0 of robot: 1 real-time activity, utilization 0.50\n\
+         \x20     /controller  C 5ms (budget), T 10ms, D 5ms: R 5ms\n\
          \x20   memory of robot: 33.2 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
          /cmd_vel 16.6 KiB and grows, /scan 16.6 KiB and grows\n\
          \x20   chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 15ms)\n\
-         fine: 0 errors, 0 warnings\n"
+         fine: 0 errors, 1 warning\n"
     );
     // Nothing of the real domain was touched.
     assert!(!ws.0.join("domain").exists() || std::fs::read_dir(ws.0.join("domain")).unwrap().next().is_none());
@@ -1124,7 +1176,7 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     );
     assert!(text.contains("! /cmd_vel has 2 types: t/msg/Other (/controller), t/msg/Text (/base)"), "{text}");
     assert!(text.contains("! chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 14ms)"), "{text}");
-    assert!(text.ends_with("3 errors, 0 warnings\n"), "{text}");
+    assert!(text.ends_with("3 errors, 1 warning\n"), "{text}");
 
     // The same from descriptions written before, without the system.
     let described = ws.0.join("lidar.yaml");
@@ -1267,7 +1319,7 @@ fn a_running_domain_is_checked_as_it_is() {
 fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     let realtime = |mut c: Component| {
         c = cycle(c, 10, 5);
-        c.cycles[0].realtime = true;
+        realtime(&mut c.cycles[0]);
         c
     };
     let said = "has a real-time cycle and reads /scan, which /driver writes with memory that grows";

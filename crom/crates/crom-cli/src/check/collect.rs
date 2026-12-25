@@ -45,11 +45,12 @@ struct Asked {
     dir: PathBuf,
     ended: Option<std::process::ExitStatus>,
     machine: String,
+    process: String,
 }
 
-// Components that run on `machine`.
-fn on(found: Vec<Component>, machine: &str) -> Vec<Component> {
-    found.into_iter().map(|c| Component { machine: Some(machine.to_string()), ..c }).collect()
+// Components that run on `machine`, in `process`: fields, never parsed back from text (I12).
+fn on(found: Vec<Component>, machine: &str, process: &str) -> Vec<Component> {
+    found.into_iter().map(|c| c.placed(Some(machine), Some(process))).collect()
 }
 
 // A directory of our own for the answers, gone with it.
@@ -108,7 +109,7 @@ pub fn collect(system: &System, workspace: &Path, timeout: Duration) -> Result<C
                     let from = format!("{file} (process {name})");
                     match std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display())) {
                         Ok(text) => match read(&text, &from) {
-                            Ok(found) => out.components.extend(on(found, &machine.name)),
+                            Ok(found) => out.components.extend(on(found, &machine.name, &p.name)),
                             Err(e) => out.findings.push(error(e)),
                         },
                         Err(e) => {
@@ -141,7 +142,14 @@ pub fn collect(system: &System, workspace: &Path, timeout: Duration) -> Result<C
                         .process_group(0)
                         .spawn()
                         .map_err(|e| format!("process {name}: cannot start bash: {e}"))?;
-                    asked.push(Asked { name, child, dir, ended: None, machine: machine.name.clone() });
+                    asked.push(Asked {
+                        name,
+                        child,
+                        dir,
+                        ended: None,
+                        machine: machine.name.clone(),
+                        process: p.name.clone(),
+                    });
                 }
             }
         }
@@ -175,7 +183,7 @@ pub fn collect(system: &System, workspace: &Path, timeout: Duration) -> Result<C
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap_or_default();
             match read(&text, &format!("process {}", a.name)) {
-                Ok(found) => out.components.extend(on(found, &a.machine)),
+                Ok(found) => out.components.extend(on(found, &a.machine, &a.process)),
                 Err(e) => out.findings.push(error(e)),
             }
         }

@@ -17,7 +17,7 @@
 //! checked against what its components declare. The memory is that of the store, in
 //! `/dev/shm`, which counts in the memory of the process that writes each slot.
 
-use super::{error, warning, Component, Finding, Level};
+use super::{error, warning, Component, Finding};
 use crom_core::ros_args::RosArg;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -224,12 +224,12 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
     // An output of a real-time activity that cannot be fixed (D-85): said now, not when it starts.
     for c in cs {
-        for y in c.cycles.iter().filter(|y| y.realtime) {
-            for owned in &y.owns {
-                let Some(topic) = owned.strip_prefix("output ") else { continue };
+        for y in c.cycles.iter().filter(|y| y.realtime()) {
+            let outputs = y.contract.owns.iter().filter(|o| o.direction == crom::contract::Direction::Output);
+            for topic in outputs.map(|o| o.name.as_str()) {
                 let port = c.ports.get("outputs").and_then(|p| p.get(topic));
                 if port.is_some_and(|p| p.bytes.is_some() && p.bytes_realtime.is_none()) {
-                    let activity = crom::names::Activity::name(&c.fqn, y.name.as_deref());
+                    let activity = y.contract.identity.name();
                     out.push(error(format!(
                         "{activity} writes {topic} in real time, and its type has no largest size: declare its capacity \
                          (Options::capacity), or make it fixed"
@@ -291,14 +291,11 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
         let plus = if grows { "+" } else { "" };
         // Sealed memory (D-113) is the memory of the processes, not of /dev/shm.
         if resources.sealed.get(&machine).copied().unwrap_or(false) {
-            out.push(Finding {
-                level: Level::Note,
-                text: format!(
-                    "memory of {at}: {}{plus} in the memory of its processes (sealed, not in /dev/shm); largest: {}",
-                    size_text(total),
-                    list.join(", ")
-                ),
-            });
+            out.push(Finding::note(format!(
+                "memory of {at}: {}{plus} in the memory of its processes (sealed, not in /dev/shm); largest: {}",
+                size_text(total),
+                list.join(", ")
+            )));
             continue;
         }
         // Not known to seal: as if it did not (crom doctor says whether it does).
@@ -317,17 +314,14 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
                 } else if share > 80.0 {
                     warning(format!("{line}: little room left"))
                 } else {
-                    Finding { level: Level::Note, text: line }
+                    Finding::note(line)
                 });
             }
-            None => out.push(Finding {
-                level: Level::Note,
-                text: format!(
-                    "memory of {at}: {}{plus} in the store (its /dev/shm is not known: shm: in the file); largest: {}",
-                    size_text(total),
-                    list.join(", ")
-                ),
-            }),
+            None => out.push(Finding::note(format!(
+                "memory of {at}: {}{plus} in the store (its /dev/shm is not known: shm: in the file); largest: {}",
+                size_text(total),
+                list.join(", ")
+            ))),
         }
     }
     out

@@ -294,7 +294,7 @@ impl<'a> Activity<'a> {
             self.engine = Engine::Waiting(cycle, schedule);
             return Err(e);
         }
-        crate::describe::owns(cycle.described(), &mut ports);
+        cycle.own(&mut ports);
         // On data, requests or triggers too: a chain of one step; by its clock only: direct,
         // unless it runs in the calling thread, as a step of the chain of that thread.
         let (raises, on) = (cycle.triggers().0.to_vec(), cycle.triggers().1.to_vec());
@@ -320,18 +320,14 @@ impl<'a> Activity<'a> {
                     cycle.at_most_every(gap);
                 }
             }
-            // Its steps are counted on it (max_cycles): see `Schedule::whole_of_one`.
-            let mut steps = crate::run::StepCount::new(schedule.most_steps());
+            // Its cycles are counted on it (max_cycles): its whole only keeps time
+            // (`Cycle::pace_alone`).
             Built::Stage(Box::new(crate::run::StageOf::new(
                 *cycle,
                 ports,
-                move |event: Event<'_, '_>, ports: &mut P| {
-                    let counted = steps.count(&event);
-                    if let Event::Step(ctx) = event {
-                        step(ctx, ports)?;
-                    }
-                    counted.stop_if_last();
-                    Ok(())
+                move |event: Event<'_, '_>, ports: &mut P| match event {
+                    Event::Step(ctx) => step(ctx, ports),
+                    Event::Transition(_) => Ok(()),
                 },
             )))
         });
@@ -377,8 +373,8 @@ impl Activity<'_> {
         if let Some(e) = failure {
             return Err(e);
         }
-        if let Engine::Waiting(cycle, _) = &self.engine {
-            crate::describe::owns(cycle.described(), ports);
+        if let Engine::Waiting(cycle, _) = &mut self.engine {
+            cycle.own(ports);
         }
         Ok(self)
     }
@@ -736,7 +732,9 @@ fn driver_every<S: Source>(
     managed: bool,
 ) -> Result<Cycle, Error> {
     let schedule = Schedule::every(period).managed(managed).start_in(start);
-    Cycle::for_component(component, schedule)
+    let mut cycle = Cycle::for_component(component, schedule)?;
+    cycle.drives_only();
+    Ok(cycle)
 }
 
 // An activity of a run, built, with its label and the triggers it raises and runs on.
@@ -756,7 +754,8 @@ struct OneStep<'a> {
     owner: Arc<Owner>,
     label: String,
     stage: Box<dyn Stage + Send + 'a>,
-    schedule: Schedule,
+    // It runs in the calling thread (a run of one activity, or one that asks for it).
+    here: bool,
 }
 
 // What it did.
@@ -777,18 +776,16 @@ impl Work<'_, '_> {
                 steps(&mut cycle).map(Done::Activity)
             }
             Work::Chain(one) => {
-                let OneStep { owner, label, stage, schedule } = *one;
+                let OneStep { owner, label, stage, .. } = *one;
                 let _running = Running::enter(&owner);
+                // The signals are for the thread that drives the run.
+                let whole = stage.cycle().pace_alone(false);
                 let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
-                let done = Sequence::from_chain(vec![(label, StageSetup::default(), make)], Vec::new()).run_until(
-                    schedule.for_whole_of_one(),
-                    Some(together),
-                    None,
-                )?;
-                // The report of its step, ended as the whole was.
-                let mut report = done.stages.into_iter().next().map(|(_, r)| r).unwrap_or(done.whole);
-                report.stop = done.whole.stop;
-                Ok(Done::Activity(report))
+                let done = Sequence::from_chain(vec![(label.clone(), StageSetup::default(), make)], Vec::new())
+                    .run_whole(whole, Some(together), None, Some(&label))?;
+                Ok(Done::Activity(
+                    done.stages.first().map_or(done.whole, |(_, step)| RunReport::of_step(step, &done.whole)),
+                ))
             }
             Work::Steps(chained) => {
                 let Chain { owner, schedule, stages, triggers } = *chained;
@@ -1048,9 +1045,7 @@ fn drive_all(
                 let here = schedule.calls_in_thread();
                 let work = match build(woken || here) {
                     Built::Direct(cycle, steps) => Work::Activity(Box::new((owner, *cycle, steps))),
-                    Built::Stage(stage) => {
-                        Work::Chain(Box::new(OneStep { owner, label: label.clone(), stage, schedule }))
-                    }
+                    Built::Stage(stage) => Work::Chain(Box::new(OneStep { owner, label: label.clone(), stage, here })),
                 };
                 ready.push((label, work, (raises, on)));
             }
@@ -1075,16 +1070,14 @@ fn drive_all(
     }
     check_shared_triggers(&ready, &chains)?;
     // What runs in this thread, if one activity or chain says so (D-161): at most one.
-    let asking =
-        ready.iter().filter(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread())).count()
-            + chains.iter().filter(|l| l.schedule.calls_in_thread()).count();
+    let asking = ready.iter().filter(|(_, work, _)| matches!(work, Work::Chain(one) if one.here)).count()
+        + chains.iter().filter(|l| l.schedule.calls_in_thread()).count();
     if asking > 1 {
         return Err(Error::Argument(format!(
             "{asking} activities or chains ask for the calling thread (in_calling_thread): at most one of a run"
         )));
     }
-    let here_at =
-        ready.iter().position(|(_, work, _)| matches!(work, Work::Chain(one) if one.schedule.calls_in_thread()));
+    let here_at = ready.iter().position(|(_, work, _)| matches!(work, Work::Chain(one) if one.here));
     let chain_here_at = chains.iter().position(|l| l.schedule.calls_in_thread());
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
@@ -1216,6 +1209,10 @@ impl Stage for DriverStage<'_, '_> {
     }
 
     fn each_port(&mut self, _f: &mut dyn FnMut(&mut dyn crate::run::Port)) {}
+
+    fn is_driver(&self) -> bool {
+        true
+    }
 }
 
 // Runs `here` in this thread, with the life cycles of the run made between its steps: the
@@ -1236,13 +1233,15 @@ fn drive_here(
             (name, StageSetup::default(), make)
         })
         .collect();
-    let (whole, triggers, chain_name, owner) = match here {
+    let (whole, triggers, chain_name, owner, alone) = match here {
         Here::Work(Work::Chain(one)) => {
-            let OneStep { owner, label, stage, schedule } = *one;
+            let OneStep { owner, label, stage, .. } = *one;
+            // The signals are installed by the drivers of the run.
+            let whole = stage.cycle().pace_alone(false);
             let make: crate::run::MakeStage<'_> =
                 Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage as Box<dyn Stage>));
-            stages.push((label, StageSetup::default(), make));
-            (schedule.whole_of_one(), Vec::new(), None, owner)
+            stages.push((label.clone(), StageSetup::default(), make));
+            (whole, Vec::new(), None, owner, Some(label))
         }
         Here::Work(_) => return Err(Error::Argument("only a chain runs in the calling thread".into())),
         Here::Steps(chained) => {
@@ -1253,24 +1252,17 @@ fn drive_here(
                 stages.push((name, setup, make));
             }
             let name = owner.name.clone();
-            (schedule, triggers, Some(name), owner)
+            (schedule, triggers, Some(name), owner, None)
         }
     };
     let _running = Running::enter(&owner);
     let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
-    let done = Sequence::of_stages(stages, triggers).run_until(whole, Some(together), chained.as_ref())?;
+    let done =
+        Sequence::of_stages(stages, triggers).run_whole(whole, Some(together), chained.as_ref(), alone.as_deref())?;
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match chain_name {
         Some(_) => Done::Steps(ChainReport { whole: done.whole, stages: steps.collect() }),
-        None => {
-            let mut report = steps.next().map_or(done.whole, |(_, report)| report);
-            // The step ending the chain is what the step's own report already says (its
-            // cycles done, or its step asking); anything else that ended it is the chain's.
-            if done.whole.stop != crate::Stop::Step {
-                report.stop = done.whole.stop;
-            }
-            Done::Activity(report)
-        }
+        None => Done::Activity(steps.next().map_or(done.whole, |(_, step)| RunReport::of_step(&step, &done.whole))),
     })
 }
 

@@ -13,14 +13,26 @@
 // limitations under the License.
 
 //! Whether the real-time activities of a machine fit in its processors, before anything
-//! runs (D-99): response-time analysis of fixed priorities, core by core, with the
-//! priorities CROM gives (from the deadlines) and the cost of each step (a budget, or what
-//! was measured). What CROM itself adds is counted too (D-139): the blocking of the guarded
-//! states shared with activities of less priority, the jitter of each activation and the
-//! cost of switching to and from each step, all declared and all watched as they run.
+//! runs (D-99, D-167): a verdict per property, `PASS`, `FAIL`, `UNKNOWN` (with what is
+//! missing) or `NA`, by the model of design 11.6 and nothing beyond it:
+//! - the tasks are the contracts with real time (`Try` or `Required`), a chain one task with
+//!   its steps merged; a sporadic arrival without a least gap is unknown, a mixed one adds
+//!   the demand of both;
+//! - the holders of a guarded state are all the contracts that declare it, with real time or
+//!   not, and one nobody was declared for has an unknown holder;
+//! - merging the steps of a chain is a union (the longest hold per state, unknown
+//!   dominates): nothing depends on an order;
+//! - a task not tied to one processor interferes with every processor it may run on, and its
+//!   own response is unknown;
+//! - a guarded state shared across processors, or a deadline beyond the least separation of
+//!   the arrivals (`D > T`), is outside the model: unknown, not a number.
+//!
+//! What a verdict does depends on rigor (11.9): of a contract that declares it, a `FAIL` or an
+//! `UNKNOWN` is an error; of one that does not, advice.
 
-use super::{duration_text, error, warning, Component, Finding, Level};
-use std::collections::BTreeMap;
+use super::{demanded, duration_text, warning, Component, Finding};
+use crom::contract::{ExecutionContract, Lock, Policy};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// Where the cost of a step comes from, from the most to the least reliable.
@@ -44,36 +56,111 @@ impl Source {
     }
 }
 
-/// One real-time task: an activity, or a chain (its stages one after the other).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The verdict on one property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    /// Proven.
+    Pass,
+    /// Proven not to hold, or the bound passes the limit.
+    Fail,
+    /// Not proven either way: something is missing, or it is outside the model.
+    Unknown,
+    /// Does not apply.
+    Na,
+}
+
+/// What the analysis says of one property of one subject (a task, a processor, a chain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    /// What it is about: the activity, the chain, the processor.
+    pub subject: String,
+    /// Which property: `response`, `utilization`, `processor`, `latency`.
+    pub property: &'static str,
+    /// The verdict.
+    pub verdict: Verdict,
+    /// Whether its subject declares rigor: a `FAIL` or `UNKNOWN` of it is an error.
+    pub rigor: bool,
+    /// What was found, with the figures and what is missing.
+    pub text: String,
+}
+
+impl Property {
+    /// As a finding: what the declaration demands and is not proven is an error, what is not
+    /// demanded is advice, what is proven is a note; nothing for what does not apply.
+    pub fn finding(&self) -> Option<Finding> {
+        match (self.verdict, self.rigor) {
+            (Verdict::Fail | Verdict::Unknown, true) => Some(demanded(self.text.clone())),
+            (Verdict::Fail | Verdict::Unknown, false) => Some(warning(self.text.clone())),
+            (Verdict::Pass, _) => Some(Finding::note(self.text.clone())),
+            (Verdict::Na, _) => None,
+        }
+    }
+}
+
+/// The response of a task, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Proven: at most this long from its release.
+    Pass(Duration),
+    /// The bound passes its deadline.
+    Fail(String),
+    /// Not proven: what is missing.
+    Unknown(String),
+}
+
+/// One thread of a machine: an activity, or a chain (its steps merged); a task when it has
+/// real time, a holder of guarded states either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     /// The activity (`/component`, `/component:name`) or `chain <name> of <process>`.
     pub name: String,
     /// Its machine (empty: this computer).
     pub machine: String,
-    /// Time between two of its cycles (for one woken by data, the period of the writer).
-    pub period: Duration,
-    /// How long a cycle may take.
+    /// Its process (empty: not known).
+    pub process: String,
+    /// Whether it runs under real time (`Try` or `Required`).
+    pub realtime: bool,
+    /// The least separation of each stream of its steps, whose demands add; or what is missing.
+    pub streams: Result<Vec<Duration>, String>,
+    /// How long a step may take.
     pub deadline: Duration,
-    /// Its `SCHED_FIFO` priority, from the deadline.
+    /// Its `SCHED_FIFO` priority (0 without real time: below every real-time thread).
     pub priority: i32,
-    /// The processor it is tied to.
-    pub cpu: Option<usize>,
+    /// The processors it may run on; `None`: any.
+    pub cpus: Option<Vec<usize>>,
     /// What its step costs, and how that is known.
     pub cost: Option<(Duration, Source)>,
-    /// Its process (`process p`): a guarded state is of one process.
-    pub process: String,
-    /// The guarded states it uses, and the most each is held where declared.
-    pub locks: Vec<(String, Option<Duration>)>,
-    /// How late it may be woken after its time: of the machine, and, woken by data, the
-    /// deadline of who writes it.
+    /// The guarded states it may hold.
+    pub locks: Vec<Lock>,
+    /// How late it may be woken after its time (of its machine).
     pub jitter: Duration,
     /// What switching to it and away from it costs, once each way.
     pub switch: Duration,
-    /// The longest it waits for sections of less priority (filled by [`tasks`]).
-    pub blocking: Duration,
-    /// The guarded states whose most is not declared: its blocking is not known.
-    pub blocking_unknown: Vec<String>,
+    /// The longest it waits for sections of less priority (filled by [`tasks`]), or why it
+    /// is not known.
+    pub blocking: Result<Duration, String>,
+    /// Whether it declares rigor.
+    pub rigor: bool,
+}
+
+impl Task {
+    /// The processor it is tied to, if exactly one.
+    pub fn cpu(&self) -> Option<usize> {
+        match self.cpus.as_deref() {
+            Some([only]) => Some(*only),
+            _ => None,
+        }
+    }
+
+    // Whether it may run on processor `c`.
+    fn may_run_on(&self, c: usize) -> bool {
+        self.cpus.as_ref().map_or(true, |cpus| cpus.contains(&c))
+    }
+
+    /// The shortest of its separations, if known.
+    pub fn period(&self) -> Option<Duration> {
+        self.streams.as_ref().ok().and_then(|s| s.iter().min().copied())
+    }
 }
 
 /// The jitter of the activations and the cost of a switch of a machine (`timing:`).
@@ -106,186 +193,313 @@ impl Machines {
     }
 }
 
-// The activity a cycle is, as the schedule and the budgets name it.
-fn activity(c: &Component, name: Option<&str>) -> String {
-    name.map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn))
+/// What the system declares of rigor besides each contract (11.9): `closed: true`, and the
+/// components on the paths of its `chains:`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rigor {
+    /// The system is closed: every property is demanded.
+    pub closed: bool,
+    /// The components on a declared chain.
+    pub chained: BTreeSet<String>,
 }
 
-fn priority(deadline: Duration) -> i32 {
-    crom::rt::priority_for(crom_shm::ns_of(deadline))
+impl Rigor {
+    fn of(&self, c: &Component, contract: &ExecutionContract) -> bool {
+        self.closed || contract.declares_rigor() || self.chained.contains(&c.fqn)
+    }
 }
 
-/// The real-time tasks of the components: one per activity, one per chain. `on` gives, for
-/// an activity woken by data, the topic that wakes it.
+// Merges the guarded states of a step into those of its chain: a union, the longest hold per
+// state, unknown dominates (I02).
+fn merge(into: &mut Vec<Lock>, from: &[Lock]) {
+    for lock in from {
+        match into.iter_mut().find(|l| l.name == lock.name) {
+            Some(l) => {
+                l.max_hold = l.max_hold.zip(lock.max_hold).map(|(a, b)| a.max(b));
+                l.per_step = l.per_step.zip(lock.per_step).map(|(a, b)| a.max(b));
+                l.open |= lock.open;
+            }
+            None => into.push(lock.clone()),
+        }
+    }
+    into.sort();
+}
+
+/// The threads of the components, each a task if it has real time: one per contract, one per
+/// chain (its steps merged). `on` gives the activities the schedule of the system activates on
+/// the data of a topic: their arrival has no least gap.
 pub fn tasks(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>) -> Vec<Task> {
-    let process_of = |c: &Component| {
-        let process = c.from.strip_prefix("process ").unwrap_or_default().to_string();
-        machines.processes.get(&(c.machine.clone().unwrap_or_default(), process))
-    };
+    tasks_with(cs, machines, on, &Rigor::default())
+}
+
+fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Task> {
     let mut out: Vec<Task> = Vec::new();
-    // Chains, by machine, process and name: one task whose cost is that of all its stages.
-    let mut loops: BTreeMap<(String, String, String), Task> = BTreeMap::new();
+    let mut chains: BTreeMap<(String, String, String), Task> = BTreeMap::new();
+    // The clock and the gaps of the steps of each chain, by its name.
+    type Arrivals = (Option<Duration>, Vec<Result<Duration, String>>);
+    let mut streams_of: BTreeMap<String, Arrivals> = BTreeMap::new();
     for c in cs {
-        let machine = c.machine.clone().unwrap_or_default();
-        let declared = process_of(c);
-        for y in c.cycles.iter().filter(|y| y.realtime) {
-            let name = activity(c, y.name.as_deref());
+        for y in &c.cycles {
+            let k = &y.contract;
+            let machine = k.identity.machine.clone().unwrap_or_default();
+            let process = k.identity.process.clone().unwrap_or_default();
+            let name = k.identity.name();
             let cost = machines
                 .budgets
                 .get(&name)
                 .map(|d| (*d, Source::File))
-                .or(y.budget.map(|d| (d, Source::Budget)))
+                .or(k.budget.map(|d| (d, Source::Budget)))
                 .or(y.measured.map(|d| (d, Source::Measured)));
-            // Its processor: its own, or the only one its process may use.
-            let cpu = y.cpu.or_else(|| match declared.map(|d| d.0.as_slice()) {
-                Some([only]) => usize::try_from(*only).ok(),
-                _ => None,
-            });
-            // Woken by data: as often as the data comes, at most as often as it is written, and
-            // as late as its writer may end (its deadline bounds its response).
-            let writers: Vec<&super::Cycle> = on
-                .get(&name)
-                .map(|topic| cs.iter().filter(|w| w.has("outputs", topic)).flat_map(|w| w.cycles.iter()).collect())
-                .unwrap_or_default();
-            let period = writers.iter().map(|w| w.period).min().map_or(y.period, |p| p.min(y.period));
-            let data_jitter = writers.iter().min_by_key(|w| w.period).map_or(Duration::ZERO, |w| w.deadline);
+            // Its processors: its own, or those its process may use (I12: by fields).
+            let cpus = if k.executor.cpus.is_empty() {
+                machines
+                    .processes
+                    .get(&(machine.clone(), process.clone()))
+                    .map(|(cpus, _)| cpus.iter().filter_map(|n| usize::try_from(*n).ok()).collect::<Vec<_>>())
+                    .filter(|cpus| !cpus.is_empty())
+            } else {
+                Some(k.executor.cpus.clone())
+            };
+            let streams = match on.get(&name) {
+                Some(topic) => {
+                    Err(format!("activated on the data of {topic} (schedule:): no least gap between its activations"))
+                }
+                None => k.arrival.streams(),
+            };
             let timing = machines.timing_of(&machine).unwrap_or_default();
-            let locks = y
-                .shares
-                .iter()
-                .map(|g| (g.clone(), machines.sections.get(g).or_else(|| y.holds.get(g)).copied()))
-                .collect();
+            let mut locks = k.locks.clone();
+            for lock in &mut locks {
+                if let Some(d) = machines.sections.get(&lock.name) {
+                    lock.max_hold = Some(*d);
+                }
+            }
             let task = Task {
                 name,
                 machine: machine.clone(),
-                period,
-                deadline: y.deadline,
-                priority: priority(y.deadline),
-                cpu,
+                process: process.clone(),
+                realtime: k.executor.policy != Policy::Off,
+                streams,
+                deadline: k.deadline,
+                priority: k.executor.priority.unwrap_or(0),
+                cpus,
                 cost,
-                process: c.from.clone(),
                 locks,
-                jitter: timing.jitter + data_jitter,
+                jitter: timing.jitter,
                 switch: timing.switch,
-                blocking: Duration::ZERO,
-                blocking_unknown: Vec::new(),
+                blocking: Ok(Duration::ZERO),
+                rigor: rigor.of(c, k),
             };
-            match &y.in_chain {
-                None => out.push(task),
-                Some(l) => {
-                    let key = (machine.clone(), c.from.clone(), l.clone());
-                    let process = c.from.strip_prefix("process ").unwrap_or(&c.from).to_string();
-                    let whole = loops.entry(key).or_insert_with(|| Task {
-                        name: format!("chain {l} of {process}"),
-                        cost: Some((Duration::ZERO, Source::File)),
-                        ..task.clone()
-                    });
-                    // The chain runs at its fastest stage, by the deadline of its strictest;
-                    // every stage counted in every cycle: a bound that holds.
-                    whole.period = whole.period.min(task.period);
-                    whole.deadline = whole.deadline.min(task.deadline);
-                    whole.priority = priority(whole.deadline);
-                    whole.cpu = whole.cpu.or(task.cpu);
-                    whole.cost = match (whole.cost, task.cost) {
-                        (Some((a, s)), Some((b, t))) => Some((a + b, s.max(t))),
-                        _ => None,
-                    };
-                    whole.jitter = whole.jitter.max(task.jitter);
-                    for lock in task.locks {
-                        if !whole.locks.iter().any(|(n, _)| *n == lock.0) {
-                            whole.locks.push(lock);
-                        }
-                    }
+            if k.chains.is_empty() {
+                out.push(task);
+                continue;
+            }
+            for l in &k.chains {
+                let label = if process.is_empty() { c.from.clone() } else { process.clone() };
+                let whole = chains.entry((machine.clone(), process.clone(), l.clone())).or_insert_with(|| Task {
+                    name: format!("chain {l} of {label}"),
+                    cost: Some((Duration::ZERO, Source::File)),
+                    locks: Vec::new(),
+                    ..task.clone()
+                });
+                // Its steps one after the other in each of its cycles, at the pace of the most
+                // frequent clock, by the deadline of the strictest, at the priority of its thread,
+                // with the gaps of every step woken besides: a bound, whatever their order.
+                let arrivals = streams_of.entry(whole.name.clone()).or_insert((None, Vec::new()));
+                if let Some(p) = k.arrival.period() {
+                    arrivals.0 = Some(arrivals.0.map_or(p, |q: Duration| q.min(p)));
                 }
+                match (on.get(&task.name), k.arrival.min_gap()) {
+                    (Some(_), _) => arrivals.1.push(task.streams.clone().map(|_| Duration::ZERO)),
+                    (None, Some(gap)) => arrivals.1.push(
+                        gap.ok_or_else(|| format!("{}: no least gap between its activations (at_most)", task.name)),
+                    ),
+                    (None, None) => {}
+                }
+                whole.deadline = whole.deadline.min(task.deadline);
+                whole.priority = whole.priority.max(task.priority);
+                whole.realtime |= task.realtime;
+                whole.cpus = match (&whole.cpus, &task.cpus) {
+                    (Some(a), Some(b)) => {
+                        let mut all: Vec<usize> = a.iter().chain(b).copied().collect();
+                        all.sort_unstable();
+                        all.dedup();
+                        Some(all)
+                    }
+                    _ => None,
+                };
+                whole.cost = match (whole.cost, task.cost) {
+                    (Some((a, s)), Some((b, t))) => Some((a + b, s.max(t))),
+                    _ => None,
+                };
+                whole.jitter = whole.jitter.max(task.jitter);
+                whole.rigor |= task.rigor;
+                merge(&mut whole.locks, &task.locks);
             }
         }
     }
-    out.extend(loops.into_values());
+    for mut whole in chains.into_values() {
+        if let Some((clock, gaps)) = streams_of.remove(&whole.name) {
+            whole.streams = gaps.into_iter().collect::<Result<Vec<Duration>, String>>().map(|mut all| {
+                all.extend(clock);
+                all.sort();
+                all
+            });
+        }
+        out.push(whole);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.machine.cmp(&b.machine)));
     blocking(&mut out);
     out
 }
 
-/// The blocking of each task (D-139), by the protocol of priority inheritance without
-/// nesting: once per guarded state that one of less priority uses and that it, or one of at
-/// least its priority, uses too (a holder raised above it blocks it as well), at most the
-/// longest section of each; and at most once per task of less priority. The smaller of the
-/// two sums, in its process (a guarded state is of one). A family (`nav_state*`, D-150) is any
-/// number of states: only the second sum bounds it.
+/// The blocking of each task (D-139), by priority inheritance without nesting: once per
+/// guarded state that a holder of less priority holds and that it, or one at least as high,
+/// uses; at most once per holder of less priority. The smaller of the two sums; a family
+/// (`nav_state*`, D-150) is any number of states: only the second bounds it. Unknown when a
+/// holder's section is not declared, when a state has no declared users (any thread may hold
+/// it), or when its users are not all on the one processor of the task (blocking across
+/// processors is outside the model).
 fn blocking(tasks: &mut [Task]) {
     let snapshot: Vec<Task> = tasks.to_vec();
-    for t in tasks.iter_mut() {
+    for t in tasks.iter_mut().filter(|t| t.realtime) {
         let same = |o: &&Task| o.machine == t.machine && o.process == t.process && o.name != t.name;
-        let lower: Vec<&Task> = snapshot.iter().filter(same).filter(|o| o.priority < t.priority).collect();
-        // The guarded states that can block it: used by one below it, and by it or one at or
-        // above it (the ceiling of the state reaches it).
-        let reaches = |g: &str| {
-            t.locks.iter().any(|(n, _)| n == g)
-                || snapshot.iter().filter(same).any(|o| o.priority >= t.priority && o.locks.iter().any(|(n, _)| n == g))
-        };
+        // The states that can block it: its own, and those of one at or above it.
+        let mut reach: BTreeSet<&str> = t.locks.iter().map(|l| l.name.as_str()).collect();
+        for o in snapshot.iter().filter(same).filter(|o| o.realtime && o.priority >= t.priority) {
+            reach.extend(o.locks.iter().map(|l| l.name.as_str()));
+        }
+        let lower: Vec<&Task> =
+            snapshot.iter().filter(same).filter(|o| !o.realtime || o.priority < t.priority).collect();
         let mut by_lock: BTreeMap<&str, Duration> = BTreeMap::new();
         let mut by_task = Duration::ZERO;
         let mut families = false;
         let mut unknown: Vec<String> = Vec::new();
+        let here = t.cpu();
+        // Only states some holder below it holds can block it.
+        let held_below: BTreeSet<&str> =
+            lower.iter().flat_map(|j| j.locks.iter().map(|l| l.name.as_str())).filter(|g| reach.contains(g)).collect();
+        for g in &held_below {
+            let users: Vec<&Task> = snapshot
+                .iter()
+                .filter(|o| o.machine == t.machine && o.process == t.process)
+                .filter(|o| o.locks.iter().any(|l| l.name == *g))
+                .collect();
+            let alone_here = |o: &&Task| here.is_some() && o.cpu() == here;
+            if users.iter().any(|o| o.locks.iter().any(|l| l.name == *g && l.open)) {
+                unknown.push(format!("'{g}' has no declared users: any thread of its process may hold it"));
+            } else if !users.iter().all(alone_here) {
+                unknown.push(format!("'{g}' is used by threads not all on its one processor: outside the model"));
+            }
+        }
         for j in &lower {
             let mut longest = Duration::ZERO;
-            for (g, hold) in j.locks.iter().filter(|(g, _)| reaches(g)) {
-                match hold {
+            for lock in j.locks.iter().filter(|l| reach.contains(l.name.as_str())) {
+                match lock.max_hold {
                     Some(h) => {
-                        families |= g.ends_with('*');
-                        longest = longest.max(*h);
-                        let e = by_lock.entry(g.as_str()).or_default();
-                        *e = (*e).max(*h);
+                        families |= lock.name.ends_with('*');
+                        longest = longest.max(h);
+                        let e = by_lock.entry(lock.name.as_str()).or_default();
+                        *e = (*e).max(h);
                     }
-                    None if !unknown.contains(g) => unknown.push(g.clone()),
-                    None => {}
+                    None => unknown.push(format!(
+                        "how long {} holds '{}' is not declared (max_hold in its code, or sections: in the file)",
+                        j.name, lock.name
+                    )),
                 }
             }
             by_task += longest;
         }
-        t.blocking = if families { by_task } else { by_task.min(by_lock.values().sum()) };
-        t.blocking_unknown = unknown;
+        unknown.sort();
+        unknown.dedup();
+        t.blocking = if !unknown.is_empty() {
+            Err(unknown.join("; "))
+        } else if families {
+            Ok(by_task)
+        } else {
+            Ok(by_task.min(by_lock.values().sum()))
+        };
     }
 }
 
-/// The response time of `task` among `others` on its processor, by fixed priorities: its
-/// cost and that of every task at or above its priority each time it comes (equal
-/// priorities do not preempt each other under FIFO: counted as interference, a bound that
-/// holds). `None` if it goes past the deadline, or a cost is not known.
-pub fn response(task: &Task, others: &[&Task]) -> Option<Duration> {
-    if !task.blocking_unknown.is_empty() {
-        return None;
+// The most iterations of the recurrence: past them the bound is unknown, never a number.
+const MOST_ITERATIONS: u32 = 100_000;
+
+/// The response of `task` among `others` on its processor, by fixed priorities: its cost
+/// once per stream of its own (at most one step of each waits within its deadline), its
+/// blocking, and the cost of every task at or above its priority that may run there each time
+/// it comes (equal priorities do not preempt each other under FIFO: counted as interference,
+/// a bound that holds). In integer nanoseconds, with a bounded number of iterations.
+pub fn response(task: &Task, others: &[&Task]) -> Outcome {
+    let unknown = |why: String| Outcome::Unknown(why);
+    let Some(cpu) = task.cpu() else {
+        return unknown("not tied to one processor (cpu() for it, or cpus: of its process)".into());
+    };
+    let streams = match &task.streams {
+        Ok(s) => s.clone(),
+        Err(e) => return unknown(e.clone()),
+    };
+    let Some(shortest) = streams.iter().min().copied() else { return unknown("no arrival".into()) };
+    if task.deadline > shortest {
+        return unknown(format!(
+            "its deadline {} is longer than the least time between its activations {} (D > T): outside the model",
+            duration_text(task.deadline),
+            duration_text(shortest)
+        ));
     }
-    // Each step pays a switch to it and one away from it.
-    let paid = |t: &Task| t.cost.map(|(c, _)| c + t.switch * 2);
-    let cost = paid(task)?;
-    let above: Vec<(Duration, Duration, Duration)> = others
-        .iter()
-        .filter(|o| o.priority >= task.priority && o.name != task.name)
-        .map(|o| paid(o).map(|c| (c, o.period, o.jitter)))
-        .collect::<Option<_>>()?;
-    // w = C + B + sum of ceil((w + Jj) / Tj) Cj; R = J + w.
-    let mut w = cost + task.blocking;
-    loop {
-        let interference: Duration = above
-            .iter()
-            .map(|(c, t, j)| {
-                let n = (w + *j).as_nanos().div_ceil(t.as_nanos().max(1));
-                c.saturating_mul(u32::try_from(n).unwrap_or(u32::MAX))
-            })
-            .sum();
-        let next = cost + task.blocking + interference;
-        if task.jitter + next > task.deadline {
-            return None;
+    let blocking = match &task.blocking {
+        Ok(b) => *b,
+        Err(e) => return unknown(e.clone()),
+    };
+    let ns = |d: Duration| d.as_nanos();
+    let paid = |t: &Task| t.cost.map(|(c, _)| ns(c) + 2 * ns(t.switch));
+    let Some(cost) = paid(task) else {
+        return unknown("its cost is not known (Schedule::budget, budgets: in the file)".into());
+    };
+    let mut above: Vec<(u128, Vec<u128>, u128)> = Vec::new();
+    for o in others.iter().filter(|o| o.realtime && o.name != task.name && o.priority >= task.priority) {
+        if !o.may_run_on(cpu) {
+            continue;
+        }
+        let Some(c) = paid(o) else {
+            return unknown(format!("the cost of {}, which may run before it, is not known", o.name));
+        };
+        match &o.streams {
+            Ok(s) => above.push((c, s.iter().map(|d| ns(*d).max(1)).collect(), ns(o.jitter))),
+            Err(e) => return unknown(format!("{}, which may run before it: {e}", o.name)),
+        }
+    }
+    // w = n C + B + sum of ceil((w + Jj) / Tjk) Cj; R = J + w.
+    let own = cost * streams.len() as u128 + ns(blocking);
+    let (deadline, jitter) = (ns(task.deadline), ns(task.jitter));
+    let as_duration = |n: u128| Duration::from_nanos(u64::try_from(n).unwrap_or(u64::MAX));
+    let mut w = own;
+    for _ in 0..MOST_ITERATIONS {
+        let interference: u128 =
+            above.iter().map(|(c, ts, j)| ts.iter().map(|t| (w + j).div_ceil(*t) * c).sum::<u128>()).sum();
+        let next = own + interference;
+        if jitter + next > deadline {
+            return Outcome::Fail(format!(
+                "with what may run before it there, it may take {} or longer",
+                duration_text(as_duration(jitter + next))
+            ));
         }
         if next == w {
-            return Some(task.jitter + w);
+            return Outcome::Pass(as_duration(jitter + w));
         }
         w = next;
     }
+    unknown("the response did not settle".into())
 }
 
+// Utilization of tasks whose cost and arrival are known.
 fn utilization<'a>(tasks: impl Iterator<Item = &'a Task>) -> f64 {
-    tasks.filter_map(|t| t.cost.map(|(c, _)| c.as_secs_f64() / t.period.as_secs_f64())).sum()
+    tasks
+        .filter_map(|t| {
+            let (c, _) = t.cost?;
+            let streams = t.streams.as_ref().ok()?;
+            Some(streams.iter().map(|p| c.as_secs_f64() / p.as_secs_f64()).sum::<f64>())
+        })
+        .sum()
 }
 
 fn where_(machine: &str) -> String {
@@ -296,58 +510,120 @@ fn where_(machine: &str) -> String {
     }
 }
 
-/// What the analysis finds: for each machine, its processors one by one.
-pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>) -> Vec<Finding> {
-    let tasks = tasks(cs, machines, on);
+/// The verdict on every property of every machine: each processor that is there, the
+/// utilization of each processor and of each machine, and the response of each task.
+pub fn analyse(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Property> {
+    let tasks = tasks_with(cs, machines, on, rigor);
     let mut out = Vec::new();
     let mut by_machine: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
-    for t in &tasks {
+    for t in tasks.iter().filter(|t| t.realtime) {
+        by_machine.entry(t.machine.as_str()).or_default().push(t);
+    }
+    for (machine, ts) in &by_machine {
+        let at = where_(machine);
+        let cores = machines.cores.get(*machine).copied();
+        if let Some(n) = cores {
+            for t in ts {
+                if let Some(c) = t.cpus.iter().flatten().copied().find(|c| *c >= n as usize) {
+                    out.push(Property {
+                        subject: t.name.clone(),
+                        property: "processor",
+                        verdict: Verdict::Fail,
+                        rigor: true,
+                        text: format!("{} is tied to processor {c} of {at}, which has {n} (0 to {})", t.name, n - 1),
+                    });
+                }
+            }
+        }
+        let mut pinned: BTreeMap<usize, Vec<&Task>> = BTreeMap::new();
+        for t in ts {
+            if let Some(c) = t.cpu() {
+                pinned.entry(c).or_default().push(t);
+            }
+        }
+        for (core, on_core) in &pinned {
+            let u = utilization(on_core.iter().copied());
+            if u > 1.0 {
+                let parts: Vec<String> = on_core
+                    .iter()
+                    .filter_map(|t| {
+                        let (c, _) = t.cost?;
+                        Some(format!("{} {}/{}", t.name, duration_text(c), duration_text(t.period()?)))
+                    })
+                    .collect();
+                out.push(Property {
+                    subject: format!("processor {core} of {at}"),
+                    property: "utilization",
+                    verdict: Verdict::Fail,
+                    rigor: on_core.iter().any(|t| t.rigor),
+                    text: format!("processor {core} of {at}: utilization {u:.2} (more than 1): {}", parts.join(", ")),
+                });
+            }
+        }
+        if ts.iter().any(|t| t.cpu().is_none()) {
+            let u = utilization(ts.iter().copied());
+            if let Some(n) = cores.filter(|n| u > f64::from(*n)) {
+                out.push(Property {
+                    subject: at.clone(),
+                    property: "utilization",
+                    verdict: Verdict::Fail,
+                    rigor: ts.iter().any(|t| t.rigor),
+                    text: format!("{at}: real-time utilization {u:.2} with {n} processors: it does not fit"),
+                });
+            }
+        }
+        for t in ts {
+            let (verdict, text) = match response(t, ts) {
+                Outcome::Pass(r) if t.cost.is_some_and(|(_, s)| s == Source::Measured) => (
+                    Verdict::Unknown,
+                    format!(
+                        "{} of {at}: not proven: its cost is the longest step seen, not a guarantee (R {} with it)",
+                        t.name,
+                        duration_text(r)
+                    ),
+                ),
+                Outcome::Pass(r) => (Verdict::Pass, format!("{} of {at}: R {}", t.name, duration_text(r))),
+                Outcome::Fail(why) => (
+                    Verdict::Fail,
+                    format!(
+                        "{} on processor {} of {at} can miss its deadline of {}: {why}",
+                        t.name,
+                        t.cpu().unwrap_or_default(),
+                        duration_text(t.deadline)
+                    ),
+                ),
+                Outcome::Unknown(why) => (Verdict::Unknown, format!("{} of {at}: not proven: {why}", t.name)),
+            };
+            out.push(Property { subject: t.name.clone(), property: "response", verdict, rigor: t.rigor, text });
+        }
+    }
+    out
+}
+
+/// What the analysis finds, as findings: each property that fails or is not proven (an error
+/// if demanded, advice if not), and, for each processor, its table.
+pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>, rigor: &Rigor) -> Vec<Finding> {
+    let tasks = tasks_with(cs, machines, on, rigor);
+    let mut out: Vec<Finding> = analyse(cs, machines, on, rigor)
+        .iter()
+        .filter(|p| p.verdict != Verdict::Pass)
+        .filter_map(Property::finding)
+        .collect();
+    let rt: Vec<&Task> = tasks.iter().filter(|t| t.realtime).collect();
+    let mut by_machine: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
+    for t in &rt {
         by_machine.entry(t.machine.as_str()).or_default().push(t);
     }
     for (machine, ts) in by_machine {
         let at = where_(machine);
-        let cores = machines.cores.get(machine).copied();
-        // Processors that are not there.
-        if let Some(n) = cores {
-            for t in ts.iter().filter(|t| t.cpu.is_some_and(|c| c >= n as usize)) {
-                out.push(error(format!(
-                    "{} is tied to processor {} of {at}, which has {n} (0 to {})",
-                    t.name,
-                    t.cpu.unwrap_or_default(),
-                    n - 1
-                )));
-            }
-        }
-        // Sections whose most is not declared: the blocking they cause is not known.
-        let mut undeclared: Vec<String> = Vec::new();
-        for t in &ts {
-            for g in &t.blocking_unknown {
-                if !undeclared.contains(g) {
-                    undeclared.push(g.clone());
-                }
-            }
-        }
-        if !undeclared.is_empty() {
-            out.push(warning(format!(
-                "guarded state{} {} of {at} without a declared most held, not guaranteed: what waits for {} is not \
-                 known (max_hold in its code, or sections: in the file)",
-                if undeclared.len() == 1 { "" } else { "s" },
-                undeclared.iter().map(|g| format!("'{g}'")).collect::<Vec<_>>().join(", "),
-                if undeclared.len() == 1 { "it" } else { "them" }
-            )));
-        }
         // Declared and watched: a real-time cycle seen starting later than the jitter of its
         // machine says the response times are optimistic (--live).
         if let Some(declared) = machines.timing_of(machine) {
             let mut late: Vec<(Duration, String)> = cs
                 .iter()
-                .filter(|c| c.machine.as_deref().unwrap_or_default() == machine)
-                .flat_map(|c| {
-                    c.cycles
-                        .iter()
-                        .filter(|y| y.realtime)
-                        .filter_map(move |y| y.measured_late.map(|l| (l, activity(c, y.name.as_deref()))))
-                })
+                .flat_map(|c| c.cycles.iter())
+                .filter(|y| y.contract.identity.machine.as_deref().unwrap_or_default() == machine && y.realtime())
+                .filter_map(|y| y.measured_late.map(|l| (l, y.contract.identity.name())))
                 .filter(|(l, _)| *l > declared.jitter)
                 .collect();
             late.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -362,47 +638,20 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
             }
         }
         // Not declared, they count as nothing: said once, where processors are analysed.
-        if machines.timing_of(machine).is_none() && ts.iter().any(|t| t.cpu.is_some()) {
-            out.push(Finding {
-                level: Level::Note,
-                text: format!(
-                    "{at}: the jitter of activations and the cost of a switch are not declared: the response times \
-                     leave them out (timing: in the file)"
-                ),
-            });
-        }
-        let costless: Vec<&str> = ts.iter().filter(|t| t.cost.is_none()).map(|t| t.name.as_str()).collect();
-        if !costless.is_empty() {
-            out.push(warning(format!(
-                "{} real-time activit{} of {at} without a budget, not guaranteed: {} (Schedule::budget, budgets: \
-                 in the file, or crom check --live)",
-                costless.len(),
-                if costless.len() == 1 { "y" } else { "ies" },
-                costless.join(", ")
+        if machines.timing_of(machine).is_none() && ts.iter().any(|t| t.cpu().is_some()) {
+            out.push(Finding::note(format!(
+                "{at}: the jitter of activations and the cost of a switch are not declared: the response times leave \
+                 them out (timing: in the file)"
             )));
         }
-        let pinned: BTreeMap<usize, Vec<&Task>> =
-            ts.iter().filter_map(|t| t.cpu.map(|c| (c, *t))).fold(BTreeMap::new(), |mut m, (c, t)| {
-                m.entry(c).or_insert_with(Vec::new).push(t);
-                m
-            });
-        let free: Vec<&Task> = ts.iter().filter(|t| t.cpu.is_none()).copied().collect();
-        // Each processor: utilization, and the response of each task against its deadline.
+        let mut pinned: BTreeMap<usize, Vec<&Task>> = BTreeMap::new();
+        for t in &ts {
+            if let Some(c) = t.cpu() {
+                pinned.entry(c).or_default().push(t);
+            }
+        }
         for (core, on_core) in &pinned {
             let u = utilization(on_core.iter().copied());
-            if u > 1.0 {
-                let parts: Vec<String> = on_core
-                    .iter()
-                    .filter_map(|t| {
-                        t.cost.map(|(c, _)| format!("{} {}/{}", t.name, duration_text(c), duration_text(t.period)))
-                    })
-                    .collect();
-                out.push(error(format!(
-                    "processor {core} of {at}: utilization {u:.2} (more than 1): {}",
-                    parts.join(", ")
-                )));
-                continue;
-            }
             let mut lines = vec![format!(
                 "processor {core} of {at}: {} real-time activit{}, utilization {u:.2}",
                 on_core.len(),
@@ -412,70 +661,33 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
             sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)));
             for t in &sorted {
                 let cost = t.cost.map_or("C ?".to_string(), |(c, s)| format!("C {} ({})", duration_text(c), s.word()));
-                // What CROM adds, where it adds anything.
                 let mut extra = String::new();
-                for (word, d) in [("B", t.blocking), ("J", t.jitter)] {
+                for (word, d) in [("B", t.blocking.clone().unwrap_or_default()), ("J", t.jitter)] {
                     if !d.is_zero() {
                         extra.push_str(&format!(", {word} {}", duration_text(d)));
                     }
                 }
-                match (t.cost, response(t, on_core)) {
-                    _ if !t.blocking_unknown.is_empty() => lines.push(format!(
-                        "  {}  {cost}: not known (the most {} is held is not declared)",
-                        t.name,
-                        t.blocking_unknown.iter().map(|g| format!("'{g}'")).collect::<Vec<_>>().join(", ")
-                    )),
-                    (Some(_), Some(r)) => lines.push(format!(
-                        "  {}  {cost}, T {}, D {}{extra}: R {}",
-                        t.name,
-                        duration_text(t.period),
-                        duration_text(t.deadline),
-                        duration_text(r)
-                    )),
-                    (Some(_), None) if on_core.iter().all(|o| o.cost.is_some()) => out.push(error(format!(
-                        "{} on processor {core} of {at} can miss its deadline of {}: with what runs before it there \
-                         ({cost}, T {}{extra}), it may take longer",
-                        t.name,
-                        duration_text(t.deadline),
-                        duration_text(t.period)
-                    ))),
-                    _ => lines.push(format!("  {}  {cost}: not known (a cost before it is not known)", t.name)),
-                }
+                let period = t.period().map_or("?".to_string(), duration_text);
+                let said = match response(t, &ts) {
+                    Outcome::Pass(r) if t.cost.is_some_and(|(_, s)| s == Source::Measured) => {
+                        format!("R {} (measured, not a guarantee)", duration_text(r))
+                    }
+                    Outcome::Pass(r) => format!("R {}", duration_text(r)),
+                    Outcome::Fail(_) => "can miss its deadline".to_string(),
+                    Outcome::Unknown(_) => "not proven".to_string(),
+                };
+                lines.push(format!("  {}  {cost}, T {period}, D {}{extra}: {said}", t.name, duration_text(t.deadline)));
             }
-            out.push(Finding { level: Level::Note, text: lines.join("\n    ") });
+            out.push(Finding::note(lines.join("\n    ")));
             // Equal priorities on one processor do not preempt each other.
             let mut by_priority: BTreeMap<i32, Vec<&str>> = BTreeMap::new();
             for t in on_core {
                 by_priority.entry(t.priority).or_default().push(&t.name);
             }
             for (p, names) in by_priority.into_iter().filter(|(_, n)| n.len() > 1) {
-                out.push(Finding {
-                    level: Level::Note,
-                    text: format!(
-                        "processor {core} of {at}: {} share priority {p}: they do not preempt each other, the one \
-                         that comes first ends first",
-                        names.join(", ")
-                    ),
-                });
-            }
-        }
-        // Not tied: Linux puts them where it can; no exact bound for that.
-        if !free.is_empty() {
-            let u = utilization(free.iter().copied().chain(pinned.values().flatten().copied()));
-            if let Some(n) = cores.filter(|n| u > f64::from(*n)) {
-                out.push(error(format!("{at}: real-time utilization {u:.2} with {n} processors: it does not fit")));
-            }
-            let names: Vec<&str> = free.iter().map(|t| t.name.as_str()).collect();
-            if !pinned.is_empty() {
-                out.push(warning(format!(
-                    "{} of {at} not tied to a processor while others are: it may land where one of more priority \
-                     runs (cpu() for each)",
-                    names.join(", ")
-                )));
-            } else if free.iter().all(|t| t.cost.is_some()) {
-                out.push(warning(format!(
-                    "{at}: real-time utilization {u:.2}, but {} not tied to processors: not guaranteed (cpu() for each \
-                     and crom check proves it)",
+                out.push(Finding::note(format!(
+                    "processor {core} of {at}: {} share priority {p}: they do not preempt each other, the one that \
+                     comes first ends first",
                     names.join(", ")
                 )));
             }
@@ -485,12 +697,7 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
             let Some(asked) = realtime.filter(|_| m == machine) else { continue };
             let below: Vec<String> = ts
                 .iter()
-                .filter(|t| {
-                    cs.iter().any(|c| {
-                        c.from == format!("process {process}")
-                            && (t.name == c.fqn || t.name.starts_with(&format!("{}:", c.fqn)))
-                    }) && i64::from(asked) > i64::from(t.priority)
-                })
+                .filter(|t| t.process == *process && i64::from(asked) > i64::from(t.priority))
                 .map(|t| format!("{} ({})", t.name, t.priority))
                 .collect();
             if !below.is_empty() {
@@ -505,15 +712,28 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String
     out
 }
 
-/// The response time of each analysed activity (for the chains), where it is known.
-pub fn responses(cs: &[Component], machines: &Machines, on: &BTreeMap<String, String>) -> BTreeMap<String, Duration> {
-    let tasks = tasks(cs, machines, on);
+/// The response of each thread, proven or not, with why: what the chains are built from.
+pub fn responses(
+    cs: &[Component],
+    machines: &Machines,
+    on: &BTreeMap<String, String>,
+    rigor: &Rigor,
+) -> BTreeMap<String, Outcome> {
+    let tasks = tasks_with(cs, machines, on, rigor);
+    let rt: Vec<&Task> = tasks.iter().filter(|t| t.realtime).collect();
     let mut out = BTreeMap::new();
-    for t in tasks.iter().filter(|t| t.cpu.is_some()) {
-        let same: Vec<&Task> = tasks.iter().filter(|o| o.machine == t.machine && o.cpu == t.cpu).collect();
-        if let Some(r) = response(t, &same) {
-            out.insert(t.name.clone(), r);
-        }
+    for t in &tasks {
+        let outcome = match (t.realtime, t.cost) {
+            (false, _) => Outcome::Unknown("not real time: its response is not analysed".into()),
+            (true, Some((_, Source::Measured))) => {
+                Outcome::Unknown("its cost is the longest step seen, not a guarantee".into())
+            }
+            _ => {
+                let same: Vec<&Task> = rt.iter().copied().filter(|o| o.machine == t.machine).collect();
+                response(t, &same)
+            }
+        };
+        out.insert(t.name.clone(), outcome);
     }
     out
 }

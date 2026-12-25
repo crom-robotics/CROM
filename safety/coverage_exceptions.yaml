@@ -392,13 +392,6 @@ CE-61:
   never: "false"
   kind: system
   reason: "A stage's status page is made with it; missing only when the system could not make it."
-CE-62:
-  file: "crom/crates/crom/src/run.rs"
-  condition: "if let Some(index) = cycle.described {"
-  never: "true"
-  kind: outside
-  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
-  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
 CE-63:
   file: "crom/crates/crom/src/run.rs"
   condition: "if let Some(index) = stage.described {"
@@ -413,12 +406,6 @@ CE-64:
   kind: outside
   reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
   shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
-CE-65:
-  file: "crom/crates/crom/src/run.rs"
-  condition: "if self.rt.is_none() && self.schedule.realtime != Realtime::Off {"
-  never: "false"
-  kind: defensive
-  reason: "Real time is entered on the first cycle only, when it was not entered yet."
 CE-66:
   file: "crom/crates/crom/src/run.rs"
   condition: "if let Some(lifecycle) = &mut self.lifecycle {"
@@ -740,13 +727,6 @@ CE-117:
   kind: outside
   reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
   shown_by: ["crom/crates/crom/tests/describe.rs::a_rate_that_is_asked_is_said_as_it_would_be_now"]
-CE-118:
-  file: "crom/crates/crom/src/run.rs"
-  condition: "if stage.cycle().described.is_some() {"
-  never: "true"
-  kind: outside
-  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
-  shown_by: ["crom/crates/crom/tests/describe.rs::activities_and_chains_say_what_is_their_own"]
 CE-119:
   file: "crom/crates/crom/src/run.rs"
   condition: "if !self.rates_owed() || self.enter_step() != Entry::Entered {"
@@ -780,3 +760,10 @@ CE-123:
   kind: interleaving
   reason: "A message overwritten while it is read: the writer moves the tail past it between the reader's look at its length and the check. Only some orders of the two threads take it; the reader then looks again."
   shown_by: ["crom/crates/crom-shm/tests/history.rs::readers_follow_a_fast_writer_without_ever_seeing_half_a_message"]
+CE-124:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(gap) = rates.most.as_mut().and_then(|f| period_of_hz((f.0)()).ok()) {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_rate_that_is_asked_is_said_as_it_would_be_now"]
