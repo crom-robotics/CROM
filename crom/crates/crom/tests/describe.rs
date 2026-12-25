@@ -81,7 +81,8 @@ fn run_program(which: &str) {
             scan.set_max_age(Some(Duration::from_millis(150)));
             let mut odom = text_in(&mut c, "odom");
             odom.set_max_age(Some(Duration::from_micros(1500)));
-            let _plain = text_in(&mut c, "/plain");
+            // In real time it reads only writers that help it (D-177).
+            let _plain = c.connect_in_dyn("/plain", "t/msg/Text", Options::default().wait_free()).unwrap();
             let good_for = Options::default().local().valid_for(Duration::from_millis(300));
             let mut cmd = c.connect_out_dyn("/cmd_vel", "t/msg/Text", good_for).unwrap();
             let _speed = c.param("max_speed", 1.5).unwrap();
@@ -366,6 +367,9 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert_eq!(scalar(&y, &[c[0], c[1], "inputs", "/odom", "max_age"]), "1500us");
         // Without a contract, none is said.
         assert!(get(&y, &[c[0], c[1], "inputs", "/plain", "max_age"]).is_none());
+        // Wait-free reads, where asked (D-177).
+        assert_eq!(scalar(&y, &[c[0], c[1], "inputs", "/plain", "wait_free"]), "true");
+        assert!(get(&y, &[c[0], c[1], "inputs", "/scan", "wait_free"]).is_none());
         assert_eq!(keys(&y, &[c[0], c[1], "outputs"]), ["/cmd_vel"]);
         assert_eq!(scalar(&y, &[c[0], c[1], "outputs", "/cmd_vel", "local"]), "true");
         assert_eq!(scalar(&y, &[c[0], c[1], "outputs", "/cmd_vel", "valid_for"]), "300ms");
