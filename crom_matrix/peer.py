@@ -157,13 +157,16 @@ def trigger_request(peer):
     # The first answer may wait for the server to start; then five in a row, each woken by
     # its request: a clock of 1 Hz alone would take four seconds or more.
     client.ask(AddTwoInts.Request(a=1, b=1), timeout=PATIENCE)
+    # Each 0.1 s after the answer before: later than the step's at_most (20 Hz) allows another
+    # run, so each wakes it; the clock alone would answer one a second.
     started = time.monotonic()
     for k in range(5):
+        time.sleep(0.1)
         answer = client.ask(AddTwoInts.Request(a=k, b=7), timeout=PATIENCE)
         if answer.sum != k + 7:
             raise Fail(f'{k} + 7 answered {answer.sum}')
     took = time.monotonic() - started
-    if took > 2.5:
+    if took > 3.0:
         raise Fail(f'five requests took {took:.2f} s: answered by the clock, not woken by them')
 
 
