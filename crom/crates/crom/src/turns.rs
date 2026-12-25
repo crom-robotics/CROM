@@ -360,19 +360,11 @@ mod tests {
         loop {
             assert!(heard.read(&mut buf).unwrap() > 0, "rung");
             let t0 = Instant::now();
-            let mut over = false;
-            loop {
-                match turns.next(Some(Duration::ZERO)) {
-                    Some(turn) => {
-                        seen.push(turn.id);
-                        assert!(turns.done(turn.id, Answer { ok: true, stop: false, failed: None }));
-                    }
-                    None => {
-                        over = turns.over();
-                        break;
-                    }
-                }
+            while let Some(turn) = turns.next(Some(Duration::ZERO)) {
+                seen.push(turn.id);
+                assert!(turns.done(turn.id, Answer { ok: true, stop: false, failed: None }));
             }
+            let over = turns.over();
             assert!(t0.elapsed() < Duration::from_secs(1), "taking never waits");
             if over {
                 break;

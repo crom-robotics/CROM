@@ -2522,7 +2522,6 @@ mod stamped {
         if r.remaining() != 0 {
             return Err(TfError::Message(format!("{ty}: {} bytes more than the message holds", r.remaining())));
         }
-        drop(w);
         Ok(out)
     }
 }
