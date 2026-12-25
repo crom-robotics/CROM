@@ -652,7 +652,7 @@ unsafe extern "C" fn failing_transition(user: *mut c_void, transition: i32) -> b
 }
 
 #[test]
-fn code_for_a_transition_that_fails_ends_the_run_with_its_error() {
+fn code_for_a_transition_that_fails_goes_to_error_processing_and_ends_the_run() {
     // Refusing would leave the run waiting for ever, unconfigured: failing ends it.
     let t = TestDir::new();
     let component = t.component("robot");
@@ -677,8 +677,12 @@ fn code_for_a_transition_that_fails_ends_the_run_with_its_error() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "it waited");
     assert_ne!(status, CROM_OK);
     assert!(last_error().contains("its code for configure failed: the map is missing"), "{}", last_error());
-    assert_eq!(*driver.transitions.lock().unwrap(), [1]);
+    // Then its error processing, which fails too: finalized, and a new run is refused.
+    assert_eq!(*driver.transitions.lock().unwrap(), [1, 60]);
     assert_eq!(book.steps.load(Ordering::SeqCst), 0);
+    let again = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_ne!(again, CROM_OK);
+    assert!(last_error().contains("make the component anew"), "{}", last_error());
     // Outside code for a transition it is said and forgotten; a null text is "an error".
     assert_eq!(unsafe { crom_transition_fail(null()) }, CROM_OK);
     unsafe {

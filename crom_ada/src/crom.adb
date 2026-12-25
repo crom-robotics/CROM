@@ -409,6 +409,11 @@ package body Crom is
       Handle   : aliased System.Address := System.Null_Address;
       Tick     : aliased Crom.C.Tick := (Crom.C.Tick_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       Result   : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      --  The first exception of code for a transition, kept to leave Run once its run ends.
+      Failed   : Boolean := False;
+      Failure  : Ada.Exceptions.Exception_Occurrence;
+      --  Read only once Failed says it was saved.
+      pragma Warnings (Off, Failure);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
@@ -448,7 +453,15 @@ package body Crom is
       Check (Integer (Crom.C.Cycle_Create (Node.Handle, Settings'Access, Handle'Access)));
       begin
          loop
-            Check (Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access)));
+            declare
+               Begun : constant Integer := Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access));
+            begin
+               --  The run ends with the failure of a transition: its exception leaves Run.
+               if Begun /= 0 and then Failed then
+                  Ada.Exceptions.Reraise_Occurrence (Failure);
+               end if;
+               Check (Begun);
+            end;
             exit when Tick.Kind = Crom.C.Tick_Stop;
             if Tick.Kind = Crom.C.Tick_Transition then
                --  The code of the component for it: no step in progress.
@@ -463,10 +476,15 @@ package body Crom is
                   end loop;
                   Check (Integer (Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.C_bool (Accepted))));
                exception
-                  when others =>
-                     --  A failure, not a refusal: answered, and it leaves Run.
+                  when Error : others =>
+                     --  A failure, not a refusal: told to the core, which runs the error
+                     --  processing; the first one leaves Run when the run ends with it.
+                     if not Failed then
+                        Ada.Exceptions.Save_Occurrence (Failure, Error);
+                        Failed := True;
+                     end if;
+                     Fail_Transition (Error);
                      Ignored := Crom.C.Cycle_Transition_Done (Handle, Interfaces.C.False);
-                     raise;
                end;
             elsif Tick.Kind = Crom.C.Tick_Step then
                declare
@@ -492,6 +510,9 @@ package body Crom is
                end;
             end if;
          end loop;
+         if Failed then
+            Ada.Exceptions.Reraise_Occurrence (Failure);
+         end if;
          Check (Integer (Crom.C.Cycle_Report (Handle, Result'Access)));
       exception
          when others =>
@@ -759,15 +780,36 @@ package body Crom is
    end Set_On_Transition;
 
    function Make (C : in out Component; T : Transition; Code : access Transition_Code) return Boolean is
-      Made : aliased Interfaces.C.C_bool := Interfaces.C.False;
+      Made   : aliased Interfaces.C.C_bool := Interfaces.C.False;
+      Failed : Boolean;
+      Error  : Ada.Exceptions.Exception_Occurrence;
+      Status : constant Integer :=
+        Integer
+          (Crom.C.Component_Transition
+             (Handle_Of (C), Transition_Codes (T), (if Code = null then null else Call_Code'Access),
+              (if Code = null then System.Null_Address else Code.all'Address), Made'Access));
    begin
-      Check
-        (Integer
-           (Crom.C.Component_Transition
-              (Handle_Of (C), Transition_Codes (T), (if Code = null then null else Call_Code'Access),
-               (if Code = null then System.Null_Address else Code.all'Address), Made'Access)));
+      if Code = null then
+         --  Its own code (Set_On_Transition), which the core used: what it raised, as raised.
+         First_Failure.Take (Failed, Error);
+         if Failed then
+            Ada.Exceptions.Reraise_Occurrence (Error);
+         end if;
+      end if;
+      Check (Status);
       return Boolean (Made);
    end Make;
+
+   function To_String (S : Lifecycle_State) return String is
+      use type Interfaces.Integer_32;
+   begin
+      return Interfaces.C.Strings.Value (Crom.C.State_Name (Lifecycle_State'Pos (S) + 1));
+   end To_String;
+
+   function To_String (T : Transition) return String is
+   begin
+      return Interfaces.C.Strings.Value (Crom.C.Transition_Name (Transition_Codes (T)));
+   end To_String;
 
    function Make_Transition (C : in out Component; T : Transition) return Boolean is
    begin

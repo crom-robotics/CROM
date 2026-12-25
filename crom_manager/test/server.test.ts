@@ -20,6 +20,7 @@ import assert = require('node:assert/strict');
 import { listen, Manager, MOST_CLIENTS, staticFile, version } from '../server/src/server';
 import { readState } from '../server/src/state';
 import { events, FakeRewirer, FakeSource, later, openEvents, PS, request, scratch, sleep, until } from './helpers';
+import { IDENTITY_HEADER, identityOf } from '../server/src/protocol';
 
 const s = scratch('server');
 after(s.done);
@@ -197,7 +198,7 @@ test('a change comes only from its own pages, with a session; nothing else is on
 
 // A POST of a page of this server: its session, its Origin, JSON.
 async function post(m: Manager, c: string, route: string, body: unknown, extra: Record<string, string> = {}) {
-  const headers = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json', ...extra };
+  const headers = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json', [IDENTITY_HEADER]: identityOf(m.info()), ...extra };
   const a = await request(m.port, route, headers, 'POST', typeof body === 'string' ? body : JSON.stringify(body));
   return { status: a.status, value: JSON.parse(a.body) as Record<string, unknown> };
 }
@@ -517,6 +518,35 @@ test('a page far behind in reading misses looks; the others do not wait for it',
   assert.equal(m.watching, false);
 });
 
+test('a change acts only on the identity the page confirmed: none, another server or another domain is 409', async () => {
+  const w = new FakeRewirer();
+  const m = await manager('identity', {}, new FakeSource(), 20, w);
+  try {
+    const c = await login(m);
+    const body = { node: 'here:/listener', rules: { '/a': '/b' } };
+    const info = m.info();
+    const wrong = [
+      ['none', undefined],
+      ['another server', identityOf({ ...info, pid: info.pid + 1 })],
+      ['started again', identityOf({ ...info, started_ms: info.started_ms + 1 })],
+      ['another domain', identityOf({ ...info, domain: info.domain + 1 })],
+      ['another instance', identityOf({ ...info, instance: '0f'.repeat(16) })],
+    ] as const;
+    for (const [what, id] of wrong) {
+      const headers: Record<string, string> = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json' };
+      if (id !== undefined) headers[IDENTITY_HEADER] = id;
+      const a = await request(m.port, '/api/v1/remap/apply', headers, 'POST', JSON.stringify(body));
+      assert.equal(a.status, 409, what);
+      assert.match(JSON.parse(a.body).error, /the page confirmed another Crom Manager or domain/, what);
+    }
+    assert.equal(w.asked.length, 0, 'nothing was asked of CROM');
+    // The one it serves: done.
+    assert.equal((await post(m, c, '/api/v1/remap/check', body)).status, 200);
+  } finally {
+    await m.close();
+  }
+});
+
 test('another domain from the pages: every page told, what was said forgotten, looked at again there', async () => {
   const r = new FakeSource();
   const env: Record<string, string | undefined> = { ROS_DOMAIN_ID: '3' };
@@ -539,9 +569,15 @@ test('another domain from the pages: every page told, what was said forgotten, l
     // The same one: nothing done.
     assert.equal((await post(m, c, '/api/v1/domain', { domain: 3 })).status, 200);
     assert.deepEqual(switched, []);
+    const before = identityOf(m.info());
     const answer = await post(m, c, '/api/v1/domain', { domain: 63 });
     assert.equal(answer.status, 200);
     assert.equal(answer.value['domain'], 63);
+    // A change sent for the identity confirmed before (domain 3) is refused: 409, nothing done.
+    const stale = await post(m, c, '/api/v1/domain', { domain: 4 }, { [IDENTITY_HEADER]: before });
+    assert.equal(stale.status, 409);
+    assert.match(String(stale.value['error']), /the page confirmed another Crom Manager or domain .*domain 3.*domain 63/);
+    assert.equal(env['ROS_DOMAIN_ID'], '63');
     assert.deepEqual(switched, [63]);
     assert.equal(env['ROS_DOMAIN_ID'], '63');
     await until('the page told', () => page.text().includes('"domain":63'));

@@ -518,7 +518,7 @@ fn work_nobody_did_is_dropped_with_the_run_and_transitions_stay_refused_outside_
     .unwrap()
     .cycle("rt");
     let _ = crom::run(&[&*c], vec![], vec![rt]);
-    assert!(refused.lock().unwrap().as_ref().is_some_and(|r| r.contains("cycles of its group exist")), "{refused:?}");
+    assert!(refused.lock().unwrap().as_ref().is_some_and(|r| r.contains("a run drives its group")), "{refused:?}");
     assert_eq!(Arc::strong_count(&held), 1, "work that nobody did is still kept");
     // And it is not done in a later run.
     let mut rt = Chain::new("rt", every(2).max_cycles(10));

@@ -23,10 +23,10 @@ fn the_table_of_a_release_is_taken_before_the_one_of_the_domain() {
     let dir = std::path::PathBuf::from(format!("/dev/shm/crom-schedule-env-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let domain = Domain::with_dir(9, &dir).unwrap();
-    let in_domain = Table { entries: vec![Entry::On { activity: "/a".into(), topic: "/x".into() }] };
+    let in_domain = Table { entries: vec![Entry::On { activity: "/a".into(), topic: "/x".into(), at_most: None }] };
     in_domain.write(&domain).unwrap();
     let release = dir.join("release.schedule");
-    let of_release = Table { entries: vec![Entry::On { activity: "/b".into(), topic: "/y".into() }] };
+    let of_release = Table { entries: vec![Entry::On { activity: "/b".into(), topic: "/y".into(), at_most: None }] };
     std::fs::write(&release, of_release.encode()).unwrap();
     assert_eq!(Table::effective(&domain), Ok(in_domain.clone()));
     std::env::set_var(VARIABLE, &release);

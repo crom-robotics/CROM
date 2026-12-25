@@ -106,8 +106,25 @@ pub const CROM_ERR_POISONED: crom_status_t = 17;
 /// Answers of a client were overwritten before it took them (D-171).
 pub const CROM_ERR_LOST: crom_status_t = 18;
 
-// The transform buffers of a component: its cycles take in what arrived when they begin.
-type TfList = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
+// The transform buffers made for some cycles of a component.
+type TfBuffers = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
+
+// The transform buffers a cycle takes in what arrived to when it begins: those made for it
+// by name, and those of the whole component (crom_tf_create), whichever cycle runs, an
+// activity's too (8.25, case 16).
+#[derive(Clone, Default)]
+struct TfList(Vec<TfBuffers>);
+
+impl TfList {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Port)) {
+        for list in &self.0 {
+            let buffers = list.lock().unwrap_or_else(PoisonError::into_inner);
+            for buffer in buffers.iter().filter_map(Weak::upgrade) {
+                f(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner));
+            }
+        }
+    }
+}
 
 /// A component. Each of its cycles runs in its own thread, so what a step may call (the
 /// time, saying something) does not wait for what another thread sets up.
@@ -118,7 +135,7 @@ pub struct crom_component_t {
     logger: Mutex<Option<Logger>>,
     // The buffers of transforms its cycles keep up to date, by the name of the cycles
     // ("" for the main ones).
-    tfs: Mutex<HashMap<String, TfList>>,
+    tfs: Mutex<HashMap<String, TfBuffers>>,
     // Its name and namespace, as C text.
     name: CString,
     namespace: CString,
@@ -129,10 +146,19 @@ impl crom_component_t {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // The buffers of transforms of the cycles with a name.
-    fn tfs_of(&self, cycle: &str) -> TfList {
+    // The buffers made for the cycles with a name ("": for the whole component).
+    fn buffers_of(&self, cycle: &str) -> TfBuffers {
         let mut all = self.tfs.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(all.entry(cycle.to_string()).or_default())
+    }
+
+    // The buffers the cycles with a name take in: theirs and the component's.
+    fn tfs_of(&self, cycle: &str) -> TfList {
+        let mut lists = vec![self.buffers_of("")];
+        if !cycle.is_empty() {
+            lists.push(self.buffers_of(cycle));
+        }
+        TfList(lists)
     }
 
     fn with_logger(&self, f: impl FnOnce(&mut Logger)) {
@@ -923,10 +949,50 @@ pub unsafe extern "C" fn crom_component_transition(
         // SAFETY: the header's contract: a handle made by this library and a writable `made`.
         let (mut made, wanted, component) = unsafe { (out(made, "made")?, wanted?, shared(component, "component")?) };
         let transitions = component.locked().transitions()?;
-        // Without holding the component: its code may use it.
-        let hook = on_transition.map(|code| OnTransition { code, context });
-        made.put(transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?);
+        // Without holding the component: its code may use it. Without code, its own (the core's
+        // choice: crom_component_on_transition), or none.
+        made.put(match on_transition {
+            Some(code) => {
+                let hook = OnTransition { code, context };
+                transitions.make(wanted, |t| hook.call(t))?
+            }
+            None => transitions.make_own(wanted)?,
+        });
         Ok(())
+    })
+}
+
+// The names of the states and transitions of the life cycle as C text, made once from the
+// core's words.
+fn life_name(
+    code: i32,
+    names: &'static std::sync::OnceLock<Vec<(i32, CString)>>,
+    all: fn() -> Vec<(i32, &'static str)>,
+) -> *const c_char {
+    let names =
+        names.get_or_init(|| all().into_iter().map(|(n, word)| (n, CString::new(word).unwrap_or_default())).collect());
+    names.iter().find(|(n, _)| *n == code).map_or(std::ptr::null(), |(_, word)| word.as_ptr())
+}
+
+/// The word of the core for a state of the life cycle (a CROM_STATE_ value):
+/// `unconfigured`, `inactive`, `active` or `finalized`; NULL for another number. Static text
+/// (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_state_name(state: i32) -> *const c_char {
+    static NAMES: std::sync::OnceLock<Vec<(i32, CString)>> = std::sync::OnceLock::new();
+    life_name(state, &NAMES, || {
+        (1..=4).filter_map(|n| crom::State::from_code(n).map(|s| (n as i32, s.name()))).collect()
+    })
+}
+
+/// The word of the core for a transition (a CROM_TRANSITION_ value): `configure`, `cleanup`,
+/// `activate`, `deactivate`, `shutdown` or `error`; NULL for another number. Static text
+/// (ABI 1.14).
+#[no_mangle]
+pub extern "C" fn crom_transition_name(transition: i32) -> *const c_char {
+    static NAMES: std::sync::OnceLock<Vec<(i32, CString)>> = std::sync::OnceLock::new();
+    life_name(transition, &NAMES, || {
+        (1..=60).filter_map(|n| crom::Transition::of_number(n).map(|t| (n as i32, t.name()))).collect()
     })
 }
 
@@ -2185,10 +2251,7 @@ struct CyclePorts<'a>(Inputs<'a>, TfList);
 impl Ports for CyclePorts<'_> {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
         self.0.each(f);
-        let buffers = self.1.lock().unwrap_or_else(PoisonError::into_inner);
-        for buffer in buffers.iter().filter_map(Weak::upgrade) {
-            f(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner));
-        }
+        self.1.each(f);
     }
 }
 
@@ -2466,7 +2529,7 @@ unsafe impl Send for BridgePorts {}
 
 impl Ports for BridgePorts {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-        CyclePorts(Inputs(&self.inputs), Arc::clone(&self.tfs)).each(f);
+        CyclePorts(Inputs(&self.inputs), self.tfs.clone()).each(f);
     }
 }
 
@@ -2650,7 +2713,7 @@ pub unsafe extern "C" fn crom_cycle_begin(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
+        let mut ports = CyclePorts(given, cycle.tfs.clone());
         tick.put(&tick_of(cycle.inner.begin(&mut ports)?)).map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
     })
@@ -2683,7 +2746,7 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
                 handle(cycle, "cycle")?,
             )
         };
-        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
+        let mut ports = CyclePorts(given, cycle.tfs.clone());
         tick.put(&tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?))
             .map_err(|e| argument(&format!("tick: {e}")))?;
         Ok(())
@@ -4519,7 +4582,7 @@ fn tf_create(
     tf.put(std::ptr::null_mut());
     let component = component?;
     let inner = Arc::new(Mutex::new(component.locked().tf()?));
-    let tfs = component.tfs_of(cycle);
+    let tfs = component.buffers_of(cycle);
     let mut known = tfs.lock().unwrap_or_else(PoisonError::into_inner);
     known.retain(|buffer| buffer.strong_count() > 0);
     known.push(Arc::downgrade(&inner));

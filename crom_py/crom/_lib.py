@@ -323,6 +323,8 @@ def _declare(lib):
             c.c_int, [void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(c.c_bool)]),
         'crom_component_state': (c.c_int, [void_p, c.POINTER(c.c_int32)]),
         'crom_component_name': (c.c_char_p, [void_p]),
+        'crom_state_name': (c.c_char_p, [c.c_int32]),
+        'crom_transition_name': (c.c_char_p, [c.c_int32]),
         'crom_component_namespace': (c.c_char_p, [void_p]),
         'crom_component_mode_epoch': (c.c_uint32, [void_p]),
         'crom_observe_component': (c.c_int, [void_p, char_p, out_ptr, void_p]),
@@ -627,7 +629,8 @@ if lib.crom_abi_major() != ABI_MAJOR or lib.crom_abi_minor() < ABI_MINOR:
 
 def fail_transition(error):
     """Tell the core that code for a transition failed with ``error`` (an exception): the
-    transition is refused, and the run that drives it ends with this error."""
+    transition is not made, the error processing of ROS 2 follows, and the run that drives it
+    ends with this error."""
     text = f'{type(error).__name__}: {error}'.encode('utf-8', 'replace').replace(b'\0', b' ')
     lib.crom_transition_fail(text)
 

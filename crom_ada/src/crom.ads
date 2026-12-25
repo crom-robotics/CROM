@@ -191,14 +191,22 @@ package Crom is
    --  component is unconfigured; refused, finalized. It is never asked for with Make.
    type Transition is (Configure, Cleanup, Activate, Deactivate, Shutdown, Error);
 
+   --  The words of the core for a state ("unconfigured", "inactive", "active", "finalized")
+   --  and for a transition ("configure", "cleanup", "activate", "deactivate", "shutdown",
+   --  "error").
+   function To_String (S : Lifecycle_State) return String;
+   function To_String (T : Transition) return String;
+
    --  Makes the life cycle of Leader the life cycle of C too: several components of one
    --  process that are configured, activated and shut down as one. Every cycle of C then
    --  follows where the main cycles of Leader take it. Before C has any cycle.
    procedure Follow (C : in out Component; Leader : Component'Class);
 
    --  Code of a component for the transitions of its group: whether it accepts each one.
-   --  An exception is a failure, not a refusal: the transition is refused and the run that
-   --  drives it ends with that error (Make_Transition raises it).
+   --  An exception is a failure, not a refusal: the transition is not made, the error
+   --  processing of ROS 2 follows (Error: accepted, unconfigured; otherwise
+   --  finalized, made anew) and the run that drives it ends with that error
+   --  (Make_Transition raises it).
    type Transition_Handler is abstract tagged limited null record;
 
    function On_Transition (H : in out Transition_Handler; T : Transition) return Boolean is abstract;
@@ -226,11 +234,13 @@ package Crom is
    --  Handler must live as long as C; null: they are simply made.
    procedure Set_On_Transition (C : in out Component; Handler : access Transition_Handler'Class);
 
-   --  Makes a transition by hand, with the code of C (none, or Handler) and that of its
-   --  followers, as its main cycles would: for programs without cycles, and for tests.
-   --  Whether it was made: not if it does not start from the state the group is in, nor
-   --  if it is refused going up. Argument_Error if C follows another component, or while
-   --  cycles of its group exist (but inside When_Quiet).
+   --  Makes a transition by hand, with the code of C (its own, Set_On_Transition, which the
+   --  core uses; or Handler) and that of its followers, as its main cycles would: before a
+   --  run (which then goes on from where they left it), for programs without cycles, and
+   --  for tests. Whether it was made: not if it does not start from the state the group is
+   --  in, nor if it is refused going up. What its own code raises is raised here.
+   --  Argument_Error if C follows another component, or while a run drives its group (but
+   --  inside When_Quiet).
    function Make_Transition (C : in out Component; T : Transition) return Boolean;
 
    function Make_Transition

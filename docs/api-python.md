@@ -291,7 +291,9 @@ component.on_transition = on_transition
 component.run(step, hz=10.0)
 ```
 
-An exception in `on_transition` is a failure, not a refusal: the transition is refused and
+An exception in `on_transition` is a failure, not a refusal: the transition is not made, the
+component goes through the error processing of ROS 2 (`on_transition` gets `'error'`: `True`,
+unconfigured; `False` or an exception, finalized for good, made anew to be used again), and
 the exception leaves the run, also from `crom.run` and from the code of a follower (the run of
 its leader ends with it). The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
 `crom_examples` is a complete program.
@@ -333,7 +335,7 @@ is asked for transitions. `component.state` tells where a component is; `compone
 and `component.namespace`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow_with(system,
-on_transition)` (`False` refuses; an exception fails, and the run of the leader ends with it). Going up (configure, activate) the
+on_transition)` (`False` refuses; an exception fails: error processing, and the run of the leader ends with it). Going up (configure, activate) the
 leader makes it first and then its followers, in the order they followed; if one refuses,
 those that made it are taken back (cleanup, deactivate) in reverse order and nobody
 changes state. Going down (deactivate, cleanup, shutdown) the group stops starting steps
@@ -342,8 +344,10 @@ order and the leader last, and the group goes down whoever refuses: a refusal is
 does not leave part of the group behind. No code for a transition runs during a step of
 the group. Code that tries to change its own group (another transition, a new member) is
 told no; a member dropped from it is left out at once. A transition can also be made by
-hand, with no cycle of the group running: `system.transition('configure', on_transition)`,
-for programs without cycles and for tests. A run goes on from where the component is.
+hand while no run drives the group: `system.transition('configure', on_transition)`, or
+`transition('configure')` with the component's own `on_transition` (a method of its class, or
+what was given to it). Made before a run, the run goes on from where they left it, up to its
+start state and never back down (design 9.11).
 `group_py` in `crom_examples` is a complete program.
 
 ### Activities and `crom.run`
@@ -400,7 +404,7 @@ crom.run(camera, detector, tracker)            # several components, each with i
 ```
 
 A class defines `on_transition(self, name)` instead. `False` refuses a transition; an
-exception fails it and leaves the run. Several components run in one `crom.run`, each with
+exception fails it (error processing) and leaves the run. Several components run in one `crom.run`, each with
 its own life cycle, or one for all of them with `follow` (the leader must be in the run
 too). An activity given to the run must be of one of its components.
 
@@ -723,7 +727,8 @@ known, which is not an error, and `tf.why` says what is missing. `crom.Transform
 `from_translation` and `from_xy_yaw`.
 
 A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
-holds still during the step; a program with a loop of its own calls `tf.update()`. A
+holds still during the step; so does an activity, for the component's buffer (`tf()`) and its
+own (`tf('name')`); a program with a loop of its own calls `tf.update()`. A
 little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found.extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

@@ -86,8 +86,8 @@ The exceptions are said where they are: `Rate::new` and `Rate::from_period` pani
 that is not one, written in the code (`try_new` and `try_from_period` for one that comes
 from outside), and `crom::testing` fails as assertions do. A panic in your own code is
 yours, as in any Rust program, with two places where CROM catches it: in the code of a
-transition of the life cycle, which then fails with the panic as its cause (the component
-does not change state), and at the C interface, which no panic crosses (the other
+transition of the life cycle, which then fails with the panic as its cause (the transition
+is not made and the error processing of ROS 2 follows), and at the C interface, which no panic crosses (the other
 languages get an error). In an activity that panics, the others of its run are told and
 end. CROM is not built with `panic = "abort"`, so that these catches can work.
 
@@ -365,8 +365,10 @@ with the step goes in an `Arc` (`heater.rs` keeps it in an `Arc<Mutex<_>>`).
 
 `Err(crom::refuse("why"))` refuses the transition: the component stays in the state it was
 in, and whoever asked is told. Any other error is a failure, as an exception is in the
-other languages (or a panic, or `crom::fail_transition`): the transition is refused and the
-run that drives it ends with that error. The same holds for the code given to
+other languages (or a panic, or `crom::fail_transition`): the transition is not made, the
+component goes through the error processing of ROS 2 (its code gets `Transition::Error`:
+`Ok`, unconfigured; anything else, finalized for good, and a run or a transition of it is
+an error until it is made anew) and the run that drives it ends with that error. The same holds for the code given to
 `follow_with`, `transition_with` and `add_managed`. The transitions that lead to the state
 it starts in are made at the start, like any other.
 
@@ -394,9 +396,10 @@ every thread; then the followers make it in reverse order and the leader last, a
 group goes down whoever refuses: a refusal is said, it does not leave part of the group
 behind. No code for a transition runs during a step of the group. Code that tries to
 change its own group (another transition, a new member) is told no; a member dropped from
-it is left out at once. A transition can also be made by hand, with no cycle of the group
-running: `system.transition_with(Transition::Configure, |t| ...)?`, for programs without
-cycles and for tests. A run goes on from where the component is. `group` in
+it is left out at once. A transition can also be made by hand while no run drives the group:
+`system.transition_with(Transition::Configure, |t| ...)?`, or `system.transition(t)?` with the
+code given to `on_transition` (none: simply made). Made before a run, the run goes on from
+where they left it, up to its `start_in` and never back down (design 9.11). `group` in
 `crom_examples` is a complete program.
 
 ### Activities and `crom::run`

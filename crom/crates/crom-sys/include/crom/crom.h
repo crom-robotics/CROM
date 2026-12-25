@@ -264,11 +264,13 @@ crom_status_t crom_component_follow_with(
   void * context);
 
 /* Makes a transition (a CROM_TRANSITION_ value) of the life cycle of `component` by hand,
- * with its code `on_transition` (null: none) and that of its followers, as its main cycles
- * would: for programs without cycles, and for tests. `made` says whether it was made: not
- * if it does not start from the state the group is in, nor if it is refused going up.
- * CROM_ERR_ARGUMENT if `component` follows another, or while cycles of its group exist. The
- * component is not held while the code runs: it may use it. */
+ * with its code `on_transition` (null: the component's own, crom_component_on_transition,
+ * or none) and that of its followers, as its main cycles would: before a run (which then
+ * goes on from where they left it, whatever its start state says), for programs without
+ * cycles, and for tests. `made` says whether it was made: not if it does not start from the
+ * state the group is in, nor if it is refused going up. CROM_ERR_ARGUMENT if `component`
+ * follows another, or while a run drives its group (but inside crom_component_when_quiet).
+ * The component is not held while the code runs: it may use it. */
 crom_status_t crom_component_transition(
   crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
   void * context, bool * made);
@@ -981,7 +983,8 @@ void crom_cycle_destroy(crom_cycle_t * cycle);
  * inputs it takes a picture of (they outlive the bridge). crom_bridge_next waits for the
  * next turn (at most `timeout_ns`, CROM_WAIT_FOREVER for no limit): CROM_TICK_STEP (make the
  * step, using the inputs only then, and answer crom_bridge_done(bridge, made, false)),
- * CROM_TICK_TRANSITION (answer crom_bridge_done(bridge, accepted, true)), CROM_TICK_STOP
+ * CROM_TICK_TRANSITION (answer crom_bridge_done(bridge, accepted, true); code that failed calls
+ * crom_transition_fail first, in the same thread: the error processing follows), CROM_TICK_STOP
  * (the end, again and again), or CROM_TICK_REST if none came in time; never call it from a
  * thread of a cycle of CROM. crom_bridge_stop ends the run; crom_bridge_destroy, once no
  * crom_bridge_next waits on it, gives what the cycles did in `report` (may be NULL). */
@@ -1029,10 +1032,17 @@ crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, s
 /* Accepts or refuses the transition the last crom_cycle_begin() handed out. Refused, the
  * component stays in the state it was in, and whoever asked for the transition is told. */
 crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
+/* The word of the core for a state (a crom_state_t: "unconfigured", "inactive", "active",
+ * "finalized") or a transition (a crom_transition_t: "configure", "cleanup", "activate",
+ * "deactivate", "shutdown", "error"); NULL for another number. Static text (ABI 1.14). */
+const char * crom_state_name(int32_t state);
+const char * crom_transition_name(int32_t transition);
 /* Called from code for a transition (of a cycle, a chain, a run or a follower) that
  * failed instead of refusing it, an exception for example, before it returns: the
- * transition is refused, and the run that drives it ends with this error (NULL: "an
- * error"). Refusing is returning false; failing is a fault. */
+ * transition is not made, the component goes through the error processing of ROS 2 (its
+ * code is called with CROM_TRANSITION_ERROR: accepted, unconfigured; otherwise finalized,
+ * to be made anew), and the run that drives it ends with this error (NULL: "an error").
+ * Refusing is returning false; failing is a fault. */
 crom_status_t crom_transition_fail(const char * reason);
 
 /* The state of the life cycle of the component: a crom_state_t. */
@@ -1809,7 +1819,8 @@ crom_status_t crom_turns_next(
  * CROM_ERR_ARGUMENT if `id` has no turn taken and not answered. */
 crom_status_t crom_turns_done(const crom_turns_t * turns, uint64_t id, bool ok, bool stop);
 /* Answers the turn of `id` with a failure and its reason: a step that failed, or code for a
- * transition that failed (not a refusal: crom_turns_done with ok false refuses). The run
+ * transition that failed (not a refusal: crom_turns_done with ok false refuses; a failed
+ * transition goes through the error processing, as with crom_transition_fail). The run
  * ends with that error. Never waits. */
 crom_status_t crom_turns_fail(const crom_turns_t * turns, uint64_t id, const char * reason);
 /* Runs `components` as crom_run_components with no lists (what each keeps) and ends `turns`

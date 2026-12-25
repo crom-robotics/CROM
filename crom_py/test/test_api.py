@@ -715,7 +715,7 @@ def test_a_component_has_activities_at_their_own_rates(domain):
     # A component runs no cycles with a name of its own any more (D-161): chains have them.
     assert 'cycle' not in inspect.signature(component.run).parameters
 
-    # Each stage with a name has its own picture of the frames.
+    # A stage with a name takes in its own picture of the frames and the component's (tf()).
     told = domain.component('teller').tf_broadcaster()
     main_tf, fast_tf = component.tf(), component.tf('fast')
     told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
@@ -723,7 +723,20 @@ def test_a_component_has_activities_at_their_own_rates(domain):
     crom.Chain('see', period=0.001, max_cycles=1).add(
         component, lambda cycle: seen.append((fast_tf.latest('odom', 'base'), main_tf.latest('odom', 'base'))),
         cycle='fast').run_alone(handle_signals=False)
-    assert seen[0][0] is not None and seen[0][1] is None
+    assert seen[0][0] is not None and seen[0][1] is not None
+    # And so does an activity: a Tf read in its step is up to date, nothing by hand.
+    reader = domain.component('tf_reader')
+    tf = reader.tf()
+    found = []
+
+    def read(cycle):
+        found.append(tf.latest('odom', 'base'))
+        if cycle.number >= 3:
+            cycle.stop()
+
+    reader.activity('read', read, period=0.001)
+    crom.run(reader)
+    assert found and found[-1] is not None and found[-1].transform.translation[0] == 1
     assert status_of(component.tf, '') == crom.Status.ARGUMENT
     assert status_of(component.tf, 7) == crom.Status.ARGUMENT
 
@@ -803,7 +816,8 @@ def test_a_stage_runs_its_code_for_its_transitions(domain):
     _, stages = again.run(period=0.001, max_cycles=2, handle_signals=False)
     assert (log, stages[0].steps) == ([], 2)
 
-    # An exception in the code of a transition refuses it and goes on its way.
+    # An exception in the code of a transition fails it: its error processing (which raises
+    # too, so it is finalized) and the exception leaves the run.
     def broken(name):
         raise RuntimeError('in the transition')
 
@@ -812,7 +826,12 @@ def test_a_stage_runs_its_code_for_its_transitions(domain):
     failing.add(d, lambda cycle: None, on_transition=broken)
     with pytest.raises(RuntimeError):
         failing.run(period=0.001, max_cycles=1, handle_signals=False)
-    assert d.state == 'unconfigured'
+    assert d.state == 'finalized'
+    # Finalized for good: made anew to be used again.
+    again = crom.Sequence()
+    again.add(d, lambda cycle: None)
+    with pytest.raises(crom.Error, match='make the component anew'):
+        again.run(period=0.001, max_cycles=1, handle_signals=False)
 
 
 def test_components_of_a_process_share_one_life_cycle(domain):
@@ -860,7 +879,8 @@ class GroupLog:
         def on_transition(name):
             with self.lock:
                 self.said.append(f'{who}:{name}')
-                if f'{who}:raises' in self.refused:
+                # Its error processing recovers it, unless said otherwise.
+                if f'{who}:raises' in self.refused and name != 'error':
                     raise RuntimeError(f'the code of {who}')
                 return f'{who}:{name}' not in self.refused
         return on_transition
@@ -885,18 +905,20 @@ def test_a_group_runs_the_code_of_each_member_in_order_all_or_none_going_up(doma
     assert log.take() == [
         'system:activate', 'a:activate', 'b:activate', 'a:deactivate', 'system:deactivate']
     assert b.state == 'inactive'
-    # An exception is a failure: refused and undone like a refusal, and an error.
+    # An exception is a failure: nothing is undone, the group goes to its error processing
+    # (followers first), which recovers it: unconfigured, and an error.
     log.refused = {'a:raises'}
     with pytest.raises(crom.Error, match='its code for activate failed: RuntimeError: the code of a'):
         leader.transition('activate', system)
-    assert log.take() == ['system:activate', 'a:activate', 'system:deactivate']
-    assert a.state == 'inactive'
+    assert log.take() == ['system:activate', 'a:activate', 'b:error', 'a:error', 'system:error']
+    assert (leader.state, a.state) == ('unconfigured', 'unconfigured')
     # The leader's own code: its exception leaves as it was raised.
     log.refused = {'system:raises'}
     with pytest.raises(RuntimeError, match='the code of system'):
-        leader.transition('activate', system)
-    log.take()
+        leader.transition('configure', system)
+    assert log.take() == ['system:configure', 'b:error', 'a:error', 'system:error']
     log.refused = set()
+    assert leader.transition('configure', system)
     assert leader.transition('activate', system)
     log.take()
 
@@ -1069,6 +1091,8 @@ def test_the_life_cycle_of_a_run(domain):
     component.on_transition = failing
     with pytest.raises(ValueError, match='in the transition'):
         component.run(lambda cycle: None, hz=1000, handle_signals=False)
+    # Its error processing raised too: finalized for good.
+    assert component.state == 'finalized'
     for bad in ('running', None, 3):
         assert status_of(component.start_in, bad) == crom.Status.ARGUMENT
     component.on_transition = 'x'
@@ -2602,7 +2626,10 @@ def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain)
     steps = []
     work = component.activity('work', lambda cycle: steps.append(cycle.number), period=0.001)
 
+    said = []
+
     def no_map(name):
+        said.append(name)
         if name == 'configure':
             raise LookupError('no map')
 
@@ -2611,6 +2638,8 @@ def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain)
         component.on_transition = no_map
         crom.run(component)
     assert time.monotonic() - started < 5 and steps == []
+    # Its error processing recovered it: unconfigured.
+    assert said == ['configure', 'error']
     assert component.state == 'unconfigured'
 
 
@@ -3842,3 +3871,36 @@ def test_the_testing_kit_takes_its_domain_and_daemon_from_the_core():
             pass
         left = a.dir
     assert not left.exists()
+
+
+class Blinker(crom.Component):
+    """Taken to work by its program before its run (9.11), with its own on_transition."""
+
+    def __init__(self, directory):
+        super().__init__('blinker', '/', domain_id=8, shm_dir=directory)
+        self.start_in('unconfigured')
+        self.said, self.steps, self.refuse = [], 0, None
+
+    def step(self, cycle):
+        self.steps += 1
+
+    def on_transition(self, name):
+        self.said.append(name)
+        return name != self.refuse
+
+
+def test_a_class_makes_its_transitions_by_hand_before_its_run_with_its_own_code(domain):
+    node = Blinker(domain.dir)
+    assert node.transition('configure') and node.transition('activate')
+    report = node.run(hz=1000, max_cycles=3, handle_signals=False)
+    assert (report.steps, node.steps, node.said) == (3, 3, ['configure', 'activate'])
+    # Its code refuses to activate again; code given by hand is used instead of its own.
+    assert node.transition('deactivate')
+    node.refuse = 'activate'
+    assert not node.transition('activate')
+    assert node.transition('activate', lambda name: True)
+    assert node.said == ['configure', 'activate', 'deactivate', 'activate']
+    assert node.state == 'active'
+    # The words of the states and transitions are the core's.
+    assert crom._STATES == {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
+    assert crom._TRANSITIONS[60] == 'error'

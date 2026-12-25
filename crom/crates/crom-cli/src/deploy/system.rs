@@ -540,8 +540,21 @@ impl System {
 pub struct ScheduleDecl {
     /// The orders, by name.
     pub orders: Vec<Order>,
-    /// Activities run when their input has new data: activity and topic.
-    pub activation: Vec<(String, String)>,
+    /// Activities run when their input has new data.
+    pub activation: Vec<Activation>,
+}
+
+/// An activity run when its input has new data (`<activity>: on <topic>`, or with how often at
+/// most: `{ on: <topic>, at_most: <hz> }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activation {
+    /// `/component` or `/component:activity`.
+    pub activity: String,
+    /// The topic whose data wakes it.
+    pub topic: String,
+    /// The least time between two activations (`at_most`, times per second): what the analysis
+    /// takes as its arrival, and what the runtime keeps; `None`: not said, not analysable.
+    pub at_most: Option<std::time::Duration>,
 }
 
 /// Activities run one after another in every period.
@@ -583,12 +596,32 @@ impl ScheduleDecl {
                 };
                 for (activity, how) in items {
                     let at = format!("schedule.activation.{activity}");
-                    let topic = match how {
-                        Yaml::Scalar(text) => text.strip_prefix("on ").map(str::trim).map(str::to_string),
-                        _ => None,
+                    let (topic, at_most) = match how {
+                        Yaml::Scalar(text) => (text.strip_prefix("on ").map(str::trim).map(str::to_string), None),
+                        Yaml::Map(_) => match Fields::new(&at, how, &["on", "at_most"], errors) {
+                            Some(f) => {
+                                let at_most = f.scalar("at_most", errors).and_then(|t| match crom::contract::gap_of_hz(&t) {
+                                    Ok(gap) => Some(gap),
+                                    Err(_) => {
+                                        errors.push(format!(
+                                            "{at}.at_most: '{t}' is not a rate in hertz (times per second, one a day to 1e9)"
+                                        ));
+                                        None
+                                    }
+                                });
+                                (f.required("on", errors), at_most)
+                            }
+                            None => continue,
+                        },
+                        _ => (None, None),
                     };
                     let Some(topic) = topic else {
-                        errors.push(format!("{at}: expected on <topic>, as on /goals"));
+                        // A mapping without `on` was already said.
+                        if !matches!(how, Yaml::Map(_)) {
+                            errors.push(format!(
+                                "{at}: expected on <topic>, as on /goals, or {{ on: /goals, at_most: 20 }}"
+                            ));
+                        }
                         continue;
                     };
                     if !is_activity(activity) {
@@ -598,7 +631,7 @@ impl ScheduleDecl {
                         errors.push(format!("{at}: '{topic}' is not the full name of a topic (as /goals)"));
                     }
                     once(activity, &at, errors);
-                    decl.activation.push((activity.clone(), topic));
+                    decl.activation.push(Activation { activity: activity.clone(), topic, at_most });
                 }
                 continue;
             }

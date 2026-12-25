@@ -417,8 +417,8 @@ component.run(crom::hz(10.0), crom::Inputs(input), [&](crom::Cycle & cycle) {wor
 ```
 
 Returning `false` refuses the transition: the component stays in the state it was in, and
-whoever asked is told. An exception is not a refusal but a failure: the transition is refused
-and the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
+whoever asked is told. An exception is not a refusal but a failure: the transition is not made and the component goes through the error processing of ROS 2 (`on_transition` gets `crom::Transition::Error`: accepted, unconfigured; refused or thrown, finalized, and made anew to be used again), and then
+the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
 waiting for ever). The run ends with `crom::Stop::Finalized` when the component is shut
 down. `heater.cpp` in `crom_examples` is a complete program.
 
@@ -485,8 +485,8 @@ runs code for them. `component.state()` tells where a component is; `component.n
 `component.node_namespace()`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow(system,
-[](crom::Transition t) {return ...;})` (an exception fails: refused, and the run of the
-leader ends with that error). Going up
+[](crom::Transition t) {return ...;})` (an exception fails: the group goes through its
+error processing, and the run of the leader ends with that error). Going up
 (configure, activate) the leader makes it first and then its followers, in the order they
 followed; if one refuses, those that made it are taken back (cleanup, deactivate) in
 reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) the
@@ -495,9 +495,13 @@ followers make it in reverse order and the leader last, and the group goes down 
 refuses: a refusal is said, it does not leave part of the group behind. No code for a
 transition runs during a step of the group. Code that tries to change its own group
 (another transition, a new member) is told no; a member dropped from it is left out at
-once. A transition can also be made by hand, with no cycle of the group running:
-`system.transition(crom::Transition::Configure, code)`, for programs without cycles and
-for tests. A run goes on from where the component is. `group_cpp` in `crom_examples` is a
+once. A transition can also be made by hand while no run drives the group:
+`system.transition(crom::Transition::Configure, code)`, or `transition(t)` with the
+component's own code (what `set_on_transition` gave, or the `on_transition()` of its class).
+Made before `run()`, the run goes on from where they left it, up to its `start_in` and never
+back down (design 9.11): a program configures and activates itself, runs, and deactivates and
+shuts itself down after. `crom::to_string(state)` and `crom::to_string(transition)` (and
+`<<`) give the words of the core: `"inactive"`, `"configure"`. `group_cpp` in `crom_examples` is a
 complete program.
 
 ### Activities and `crom::run`
@@ -570,7 +574,7 @@ crom::run(camera, detector, tracker);           // several components, each with
 ```
 
 A class overrides `on_transition()` instead. Returning `false` refuses a transition; an
-exception fails it and ends the run. Several components run in one `crom::run`, each with
+exception fails it (error processing) and ends the run. Several components run in one `crom::run`, each with
 its own life cycle, or one for all of them with `follow` (the leader must be in the run
 too). An activity given to the run must be of one of its components.
 
@@ -956,7 +960,8 @@ has `translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply`, `yaw`
 `from_translation` and `from_xy_yaw`.
 
 A lookup never waits. `run()` takes in what arrived when each cycle begins, and the
-picture holds still during the step; a program with a loop of its own calls `tf.update()`.
+picture holds still during the step; so does an activity, for the component's buffer
+(`tf()`) and its own (`tf("name")`); a program with a loop of its own calls `tf.update()`.
 A little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found->extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a

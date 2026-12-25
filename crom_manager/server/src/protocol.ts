@@ -72,6 +72,13 @@ export interface ManagerInfo {
   system: string | null;
 }
 
+/** The header every change (POST) carries: the identity the page confirmed (D-169). */
+export const IDENTITY_HEADER = 'x-crom-identity';
+
+/** Who a Crom Manager is and which domain it looks at, as one text: a server started again, or
+ * another domain, is another identity, and a change sent for the one before is refused. */
+export const identityOf = (info: ManagerInfo): string => `${info.instance} ${info.pid} ${info.started_ms} domain ${info.domain}`;
+
 /** POST /api/v1/domain: look at another domain of this machine. */
 export interface DomainRequest {
   domain: number;

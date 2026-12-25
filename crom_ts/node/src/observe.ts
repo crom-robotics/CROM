@@ -41,7 +41,7 @@ import {
   type TraceSpansAnswer,
   type TraceStatsAnswer,
 } from '@crom/types';
-import { check, decodeList, koffi, lib, sized, taken, text, toldError, waitNs } from './lib.ts';
+import { check, decodeList, koffi, lib, sized, stateWord, taken, text, toldError, transitionWord, waitNs } from './lib.ts';
 import { ask } from './pool.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
@@ -118,8 +118,7 @@ const askedDestroy = lib.func('void crom_asked_destroy(void *)');
 
 const PENDING = 0;
 const DONE = 1;
-const STATES = [undefined, 'unconfigured', 'inactive', 'active', 'finalized'] as const;
-const ASKED: Record<string, number> = { configure: 1, cleanup: 2, activate: 3, deactivate: 4, shutdown: 5 };
+const ASKED = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [transitionWord(n), n])) as Record<string, number>;
 
 /** One cycle of a component: its page in `crom ps`. Times in seconds. */
 export interface CycleView {
@@ -145,7 +144,7 @@ export interface CycleView {
 export interface ComponentView {
   node: string;
   /** Its life cycle; undefined if it says none. */
-  state: (typeof STATES)[number];
+  state: 'unconfigured' | 'inactive' | 'active' | 'finalized' | undefined;
   /** Why a reaction took it out of work, or that it is stuck; empty if nothing. */
   cause: string;
   /** How long its stuck step had run, in seconds; undefined if it is not stuck. */
@@ -192,7 +191,7 @@ export function observe(component: unknown, node: string): ComponentView {
     const cycles = decodeList(v['cycles'], CCycleView, count);
     return {
       node: (v['node'] as string | null) ?? '',
-      state: STATES[Number(v['state'])],
+      state: stateWord(Number(v['state'])) as ComponentView['state'],
       cause: (v['cause'] as string | null) ?? '',
       stuck: Number(v['stuck_ns']) < 0 ? undefined : seconds(v['stuck_ns']),
       pid: Number(v['pid']),

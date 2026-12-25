@@ -848,7 +848,7 @@ impl Driver<'_> {
                     return Ok(Drove::On);
                 }
                 Begin::Transition(transition) => {
-                    let accepted = crate::group::answer((self.on_transition)(transition));
+                    let accepted = crate::group::run_code(|| (self.on_transition)(transition));
                     self.cycle.transition_done(accepted);
                 }
                 Begin::Held(_) | Begin::Rest => return Ok(Drove::On),
@@ -996,9 +996,13 @@ pub fn plan_run<'a, 'l, S: Source>(
         drivers.push(Driver {
             cycle,
             on_transition: Box::new(move |transition| {
-                match code.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-                    Some(code) => code(transition),
-                    None => Ok(()),
+                let mut held = code.lock().unwrap_or_else(PoisonError::into_inner);
+                // A panic is caught while the code is held: the lock is never left poisoned,
+                // and the life cycle takes the component to its error processing (9.6).
+                let Some(code) = held.as_mut() else { return Ok(()) };
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code(transition))) {
+                    Ok(said) => said,
+                    Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
                 }
             }),
         });
@@ -1358,7 +1362,7 @@ fn drive_one(driver: &mut Driver<'_>) -> Result<(), Error> {
         match driver.cycle.begin(&mut ())? {
             Begin::Step(_) => driver.cycle.end(&mut ()),
             Begin::Transition(transition) => {
-                let accepted = crate::group::answer((driver.on_transition)(transition));
+                let accepted = crate::group::run_code(|| (driver.on_transition)(transition));
                 driver.cycle.transition_done(accepted);
             }
             Begin::Held(_) | Begin::Rest => {}

@@ -1166,10 +1166,12 @@ procedure Test_Api is
    overriding function On_Transition (M : in out Member; T : Crom.Transition) return Boolean;
 
    overriding function On_Transition (M : in out Member; T : Crom.Transition) return Boolean is
+      use type Crom.Transition;
       Entry_Text : constant String := To_String (M.Who) & ":" & Ada.Characters.Handling.To_Lower (T'Image);
    begin
       Append (Said, Entry_Text & " ");
-      if M.Raises then
+      --  Its error processing recovers it.
+      if M.Raises and then T /= Crom.Error then
          raise Constraint_Error with "the code of " & To_String (M.Who);
       end if;
       return Entry_Text /= To_String (M.Refuse);
@@ -1226,7 +1228,8 @@ procedure Test_Api is
         (Take = "system:activate a:activate b:activate a:deactivate system:deactivate",
          "undone in reverse order");
       Check (Crom.State (B) = Crom.Inactive and then Crom.State (Leader) = Crom.Inactive, "nobody moved");
-      --  An exception is a failure: refused and undone like a refusal, and an error.
+      --  An exception is a failure: nothing is undone, the group goes to its error
+      --  processing (followers first), which recovers it: unconfigured, and an error.
       Code_B.Refuse := Null_Unbounded_String;
       Code_A.Raises := True;
       begin
@@ -1240,8 +1243,11 @@ procedure Test_Api is
                   "its code for activate failed: CONSTRAINT_ERROR: the code of a") > 0,
                "the failure says what: " & Ada.Exceptions.Exception_Message (Error));
       end;
-      Check (Take = "system:activate a:activate system:deactivate", "a raised");
+      Check (Take = "system:activate a:activate b:error a:error system:error", "a raised");
+      Check (Crom.State (Leader) = Crom.Unconfigured, "recovered by its error processing");
       Code_A.Raises := False;
+      Check (Crom.Make_Transition (Leader, Crom.Configure, System'Access), "configured again");
+      Said := Null_Unbounded_String;
       Check (Crom.Make_Transition (Leader, Crom.Activate, System'Access), "activated");
       Said := Null_Unbounded_String;
 
@@ -1710,6 +1716,77 @@ procedure Test_Api is
       end;
       Ada.Environment_Variables.Clear ("CROM_AUTOSTART");
    end Activities_Of_The_Process;
+
+   --  Reads a buffer of frames in the step of an activity: nothing to update by hand.
+   type Frame_Reader is new Crom.Activities.Step_Handler with record
+      Frames : access Crom.TF.Buffer;
+      Found  : Long_Float := 0.0;
+      Steps  : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Frame_Reader; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Frame_Reader; C : in out Crom.Cycle) is
+      Seen  : Crom.TF.Stamped_Transform;
+      Known : Boolean;
+   begin
+      H.Steps := H.Steps + 1;
+      Crom.TF.Latest (H.Frames.all, "world", "robot", Seen, Known);
+      if Known then
+         H.Found := Seen.Value.Translation.X;
+         Crom.Stop (C);
+      elsif H.Steps >= 300 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   procedure Life_Cycle_By_Hand_Words_And_Frames_In_An_Activity is
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Said    : aliased Recorder;
+      Report  : Crom.Run_Report;
+      Ran     : Natural := 0;
+      Teller  : Crom.Component;
+      Asker   : Crom.Component;
+      Told    : Crom.TF.Broadcaster;
+      Frames  : aliased Crom.TF.Buffer;
+      Reader  : aliased Frame_Reader;
+      Read    : aliased Crom.Activities.Activity;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 1);
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Ran := Ran + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+   begin
+      --  Taken to work by its program before its run, with its own code: the run goes on
+      --  from there (9.11).
+      Create (Node, Dir, "blinker");
+      Crom.Start_In (Node, Crom.Unconfigured);
+      Crom.Set_On_Transition (Node, Said'Access);
+      Check (Crom.Make_Transition (Node, Crom.Configure), "configured by hand");
+      Check (Crom.Make_Transition (Node, Crom.Activate), "activated by hand");
+      Run (Node, Every (0.001, 3), Report);
+      Check (Ran = 3 and then Report.Steps = 3, "active from the start");
+      Check (To_String (Said.Said) = "CONFIGURE ACTIVATE ", "its own code, once: " & To_String (Said.Said));
+      --  The words of the core.
+      Check (Crom.To_String (Crom.Inactive) = "inactive", "a state says its word");
+      Check (Crom.To_String (Crom.Error) = "error", "a transition says its word");
+      --  A buffer of the component, read in an activity.
+      Create (Teller, Dir, "teller");
+      Create (Asker, Dir, "asker");
+      Crom.TF.Create (Told, Teller);
+      Crom.TF.Create (Frames, Asker);
+      Crom.TF.Send_Static (Told, "world", "robot", Crom.TF.From_Translation (1.0, 0.0, 0.0));
+      Reader.Frames := Frames'Unchecked_Access;
+      Read.Create (Asker, "read", Every (0.002), None, Reader'Access);
+      Crom.Activities.Run (Asker, Reports);
+      Check (Reader.Found = 1.0, "the frame, read in an activity:" & Long_Float'Image (Reader.Found));
+   end Life_Cycle_By_Hand_Words_And_Frames_In_An_Activity;
 
    --  D-126: services in Ada, what they refuse and say (the examples ask across languages).
    package Adders is new Crom.Services
@@ -2308,6 +2385,7 @@ procedure Test_Api is
          when Error : Constraint_Error =>
             Check (Ada.Exceptions.Exception_Message (Error) = "no map", "the same exception");
             Check (Ada.Calendar.Clock - Started < 5.0 and then Calm.Steps = 0, "at once, no step");
+            Check (Crom."=" (Crom.State (Fresh), Crom.Unconfigured), "recovered by its error processing");
       end;
       --  A name the core does not take, and nothing to run: refused.
       begin
@@ -3894,6 +3972,22 @@ procedure Test_Api is
       Crom.Start_In (Node, Crom.Finalized);
       Run (Node, Every (0.001, 3), Report);
       Check (Ran = 3 and then Report.Reason = Crom.By_Finalized, "over before it starts");
+      --  Its code raises: the error processing (recovered), and the exception leaves Run.
+      declare
+         Lost  : aliased No_Map;
+         Other : Crom.Component;
+      begin
+         Create (Other, New_Domain, "lost_alone");
+         Crom.Set_On_Transition (Other, Lost'Access);
+         begin
+            Run (Other, Every (0.001, 3), Report);
+            Check (False, "the exception of a transition was lost");
+         exception
+            when Error : Constraint_Error =>
+               Check (Ada.Exceptions.Exception_Message (Error) = "no map", "the same exception");
+         end;
+         Check (Crom."=" (Crom.State (Other), Crom.Unconfigured), "recovered by its error processing");
+      end;
    end A_Run_Of_One_Step_Follows_Its_Component;
 
    procedure T48 is new Test (A_View_Of_The_System_Is_Asked_In_A_Step);
@@ -4530,6 +4624,7 @@ procedure Test_Api is
    procedure T59 is new Test (Values_Are_Shared_Without_A_Copy);
    procedure T60 is new Test (The_Core_Checks_What_The_Binding_Did);
    procedure T61 is new Test (A_Value_Is_Accepted_Whole);
+   procedure T62 is new Test (Life_Cycle_By_Hand_Words_And_Frames_In_An_Activity);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -4601,6 +4696,7 @@ begin
    T59 ("values are shared without a copy");
    T60 ("the core checks what the binding did");
    T61 ("a value is accepted whole, or not at all");
+   T62 ("by hand before the run with its own code; the words of the core; frames in an activity");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

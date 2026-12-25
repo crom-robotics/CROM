@@ -16,6 +16,7 @@
 // steps: prepared, checked, confirmed and applied, verified. CROM checks and does it.
 
 import type { PortsAnswer, PsNode, RemapResult, RemoteComponent, RemotePort, TopAnswer, TopTopic } from './live';
+import { post } from './live';
 
 /** A refusal of the server or of CROM: its HTTP status and its reason. */
 export class Refused extends Error {
@@ -44,9 +45,7 @@ export const fetchPorts = (): Promise<PortsAnswer> => answered(fetch('/api/v1/po
 
 /** A change asked of the server: check, apply or reset. */
 export function change(what: 'check' | 'apply' | 'reset', body: Record<string, unknown>): Promise<RemapResult> {
-  return answered(
-    fetch(`/api/v1/remap/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  );
+  return answered(post(`/api/v1/remap/${what}`, body));
 }
 
 /** How CROM names it in a rule, on any machine: `machine:/node`. */

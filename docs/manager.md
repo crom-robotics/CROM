@@ -224,10 +224,13 @@ light and dark, and the browser remembers the choice.
 
 `node` is `machine:/node`, as `crom remap` names a component of any machine. A change is a
 POST from the console's own pages (`Origin`), with a session or the token, as
-`application/json` of at most 16 KiB; names of at most 256 characters without spaces, at
+`application/json` of at most 16 KiB, with the header `x-crom-identity` saying the Crom Manager
+and domain the page confirmed (its `manager` event: `<instance> <pid> <started_ms> domain
+<domain>`); names of at most 256 characters without spaces, at
 most 32 rules, waits of at most 60 s. Errors are `{"version": 1, "error": "<why>"}`, with
 the HTTP status: 400 a request badly made, 401 no session, 403 another origin, 409 a change
-on that component in progress (or CROM busy), 413 too large, 415 not JSON, 422 refused by
+on that component in progress (or CROM busy), or sent for another identity than the one it
+serves (none, a server started again, another domain: the page looks again), 413 too large, 415 not JSON, 422 refused by
 CROM (no such component or port, another type, a value out of range, a transition not from
 its state, a mode not reached), 502 CROM could not do it. A value or a reason is at most 1024
 characters; at most 32 parameters at once.

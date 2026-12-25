@@ -16,9 +16,9 @@
 //! per property by the model of design 11.6 (D-167).
 
 use crom::contract::{ExecutionContract, Lock, Policy};
-use crom_cli::check::timing::{analyse, response, tasks, Outcome, Rigor, Source, Task, Timing, Verdict};
+use crom_cli::check::timing::{analyse, response, tasks, OnData, Outcome, Rigor, Source, Task, Timing, Verdict};
 use crom_cli::check::{check, Component, Cycle, Finding, Level, Port, Setup};
-use crom_cli::deploy::system::System;
+use crom_cli::deploy::system::{Activation, System};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ struct A<'a>(&'a str, u64, u64, Option<u64>, Option<usize>);
 // The contract of an activity of a component, as its description would say it.
 fn contract(fqn: &str, activity: Option<&str>, period: u64, deadline: u64, policy: Policy) -> ExecutionContract {
     let mut k = ExecutionContract::periodic(ms(period));
-    k.deadline = ms(deadline);
+    k.deadline = Some(ms(deadline));
     k = k.with_policy(policy);
     k.identity.component = fqn.into();
     k.identity.activity = activity.map(str::to_string);
@@ -236,9 +236,62 @@ fn a_chain_is_one_task_with_the_cost_of_all_its_steps_whatever_their_order() {
 fn an_activity_activated_by_data_without_a_least_gap_is_not_proven() {
     let mut s = setup(&[A("/fast", 5, 5, Some(1), Some(0)), A("/planner", 1000, 50, Some(2), Some(0))], Some(2));
     s.components[0].ports.entry("outputs".into()).or_default().insert("/goal".into(), Port::default());
-    s.schedule.activation.push(("/planner".into(), "/goal".into()));
+    s.schedule.activation.push(Activation { activity: "/planner".into(), topic: "/goal".into(), at_most: None });
     let w = texts(&check(&s), Level::Warning);
     assert!(w.iter().any(|t| t.starts_with("/planner of robot: not proven: activated on the data of /goal")), "{w:#?}");
+    assert!(w.iter().any(|t| t.contains("with no at_most")), "{w:#?}");
+}
+
+// With at_most in the system file its activations have a least gap: analysed with its clock,
+// both demands added, and its deadline, if its code gives none, is that gap.
+#[test]
+fn an_activity_activated_by_data_with_at_most_in_the_file_is_analysed() {
+    // What the analysis is given of the file: its activations.
+    let with_file = |s: &Setup| {
+        let on: BTreeMap<String, OnData> = s
+            .schedule
+            .activation
+            .iter()
+            .map(|a| (a.activity.clone(), OnData { topic: a.topic.clone(), at_most: a.at_most }))
+            .collect();
+        let p = analyse(&s.components, &s.machines, &on, &Rigor::default());
+        let found = p.into_iter().find(|p| p.subject == "/planner" && p.property == "response").unwrap();
+        (found.verdict, found.text)
+    };
+    let mut s = setup(&[A("/fast", 5, 5, Some(1), Some(0)), A("/planner", 1000, 50, Some(2), Some(0))], Some(2));
+    s.components[0].ports.entry("outputs".into()).or_default().insert("/goal".into(), Port::default());
+    s.schedule.activation.push(Activation {
+        activity: "/planner".into(),
+        topic: "/goal".into(),
+        at_most: Some(ms(50)),
+    });
+    let (said, text) = with_file(&s);
+    assert_eq!(said, Verdict::Pass, "{text}");
+    // Its code gives no deadline: the gap of the file is its deadline, and too often for what it
+    // costs among the others it fails, a number and not a guess.
+    s.schedule.activation[0].at_most = Some(ms(2));
+    cycle_of(&mut s, "/planner").contract.deadline = None;
+    let (said, text) = with_file(&s);
+    assert_eq!(said, Verdict::Fail, "{text}");
+    // Without at_most: unknown, and it says so.
+    s.schedule.activation[0].at_most = None;
+    let (said, text) = with_file(&s);
+    assert_eq!(said, Verdict::Unknown);
+    assert!(text.contains("neither at_most nor a deadline") || text.contains("no at_most"), "{text}");
+}
+
+// A sporadic real-time step with neither at_most nor a deadline: its deadline is not the look
+// of its cycles (100 ms) but unknown, and the property says what is missing (D-167).
+#[test]
+fn a_sporadic_step_with_neither_at_most_nor_a_deadline_is_unknown_and_says_why() {
+    let mut s = setup(&[A("/fast", 5, 5, Some(1), Some(0)), A("/planner", 1000, 50, Some(2), Some(0))], Some(2));
+    let k = &mut cycle_of(&mut s, "/planner").contract;
+    k.arrival = crom::contract::Arrival::Sporadic { min_gap: None, sources: vec![crom::contract::Source::Data] };
+    k.deadline = None;
+    let (said, text) = verdict(&s, "/planner");
+    assert_eq!(said, Verdict::Unknown);
+    assert!(text.contains("neither at_most nor a deadline"), "{text}");
+    assert!(!text.contains("100ms"), "{text}");
 }
 
 // A mixed arrival adds both demands: a step of its clock and one for data may wait together.
@@ -653,7 +706,7 @@ fn task(name: &str, c: u64, p: u64, prio: i32) -> Task {
         process: String::new(),
         realtime: true,
         streams: Ok(vec![ms(p)]),
-        deadline: ms(p),
+        deadline: Some(ms(p)),
         priority: prio,
         cpus: Some(vec![0]),
         cost: Some((ms(c), Source::Budget)),
@@ -825,7 +878,7 @@ fn raising_a_cost_or_a_hold_never_improves_a_verdict() {
                     lock.max_hold = lock.max_hold.map(|h| h + ms(2));
                 }
             } else {
-                k.budget = k.budget.map(|b| (b + ms(1)).min(k.deadline));
+                k.budget = k.budget.map(|b| (b + ms(1)).min(k.deadline.unwrap_or(b)));
             }
             for (key, (after, text)) in verdicts(&worse) {
                 // A property that appears (a processor over its capacity) is never a pass.
@@ -923,7 +976,7 @@ fn the_response_time_is_never_below_what_a_simulator_sees() {
 #[test]
 fn a_deadline_beyond_the_period_is_outside_the_model_lehoczky() {
     let t1 = task("t1", 26, 70, 80);
-    let t2 = Task { deadline: ms(120), ..task("t2", 62, 100, 70) };
+    let t2 = Task { deadline: Some(ms(120)), ..task("t2", 62, 100, 70) };
     let seen = simulate(&[(26, 70, 80), (62, 100, 70)], 700);
     assert_eq!(seen[1], 118, "the simulator sees the fifth job");
     assert!(matches!(response(&t2, &[&t1, &t2]), Outcome::Unknown(why) if why.contains("D > T")));

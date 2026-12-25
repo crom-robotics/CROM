@@ -113,8 +113,8 @@ impl Cycle {
         self.contract.arrival.period()
     }
 
-    /// Its deadline.
-    pub fn deadline(&self) -> Duration {
+    /// Its deadline; `None` when nothing gives one (D-167).
+    pub fn deadline(&self) -> Option<Duration> {
         self.contract.deadline
     }
 
@@ -577,16 +577,17 @@ fn guarded(cs: &[Component]) -> Vec<Finding> {
                 names(&slow)
             )));
         }
-        let shortest = fast.iter().min_by_key(|(_, c)| c.deadline());
-        let longest = fast.iter().max_by_key(|(_, c)| c.deadline());
+        let timed: Vec<(&String, Duration)> = fast.iter().filter_map(|(l, c)| Some((l, c.deadline()?))).collect();
+        let shortest = timed.iter().min_by_key(|(_, d)| *d);
+        let longest = timed.iter().max_by_key(|(_, d)| *d);
         if let (Some((short, s)), Some((long, l))) = (shortest, longest) {
-            if l.deadline() >= s.deadline() * 10 {
+            if *l >= *s * 10 {
                 out.push(warning(format!(
                     "guarded state '{name}' is shared by {short} (deadline {}) and {long} (deadline {}): {short} \
                      waits for each section of {long}; keep them well under {}",
-                    crom::describe::duration_text(s.deadline()),
-                    crom::describe::duration_text(l.deadline()),
-                    crom::describe::duration_text(s.deadline())
+                    crom::describe::duration_text(*s),
+                    crom::describe::duration_text(*l),
+                    crom::describe::duration_text(*s)
                 )));
             }
         }
@@ -737,7 +738,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     let writing = writer.producers(name);
                     let Some(fastest) = writing.iter().filter_map(|c| c.period()).min() else { continue };
                     let worst =
-                        writing.iter().filter_map(|c| Some(c.period()? + c.deadline())).max().unwrap_or(fastest);
+                        writing.iter().filter_map(|c| Some(c.period()? + c.deadline()?)).max().unwrap_or(fastest);
                     if good_for < fastest {
                         out.push(error(format!(
                             "{} writes {name} every {}, each message good for {}: its readers are left with none \
@@ -768,7 +769,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                         let writing = writer.producers(name);
                         let Some(fastest) = writing.iter().filter_map(|c| c.period()).min() else { continue };
                         let worst =
-                            writing.iter().filter_map(|c| Some(c.period()? + c.deadline())).max().unwrap_or(fastest);
+                            writing.iter().filter_map(|c| Some(c.period()? + c.deadline()?)).max().unwrap_or(fastest);
                         if age < fastest {
                             out.push(error(format!(
                                 "{} reads {name} with max_age {}: {} writes it every {}, so it is often older",
@@ -824,7 +825,12 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     out.extend(daemon_priorities(setup));
     let (scheduled, tables) = schedule::check(&setup.schedule, cs);
     out.extend(scheduled);
-    let on: BTreeMap<String, String> = setup.schedule.activation.iter().cloned().collect();
+    let on: BTreeMap<String, timing::OnData> = setup
+        .schedule
+        .activation
+        .iter()
+        .map(|a| (a.activity.clone(), timing::OnData { topic: a.topic.clone(), at_most: a.at_most }))
+        .collect();
     let rigor = timing::Rigor {
         closed: setup.closed,
         chained: setup.chains.iter().flat_map(|l| l.path.iter().skip(1).step_by(2).cloned()).collect(),
@@ -863,7 +869,10 @@ fn daemon_priorities(setup: &Setup) -> Vec<Finding> {
             for cycle in c.cycles.iter().filter(|c| c.realtime()) {
                 let theirs = u32::try_from(cycle.contract.executor.priority.unwrap_or(0)).unwrap_or(0);
                 if *priority >= theirs {
-                    below.push(format!("{} ({theirs}, by its {} deadline)", c.fqn, duration_text(cycle.deadline())));
+                    let by = cycle
+                        .deadline()
+                        .map_or("how often it looks".to_string(), |d| format!("its {} deadline", duration_text(d)));
+                    below.push(format!("{} ({theirs}, by {by})", c.fqn));
                 }
             }
         }
@@ -983,7 +992,7 @@ fn writer_of<'a>(cs: &'a [Component], topic: &str) -> Option<(&'a Component, &'a
 struct Stage {
     name: String,
     period: Option<Duration>,
-    deadline: Duration,
+    deadline: Option<Duration>,
     response: timing::Outcome,
     link: schedule::Link,
 }
@@ -1024,6 +1033,10 @@ fn chain_finding(
     let mut before_stage: Option<(String, Option<String>, Option<String>)> = None;
     let mut first_wait: Option<Part> = None;
     let mut parts: Vec<Part> = Vec::new();
+    // What the bound needs and nothing gives: not even a hypothesis can stand for it (D-167).
+    let mut missing: Vec<String> = Vec::new();
+    let no_deadline =
+        |who: &str| format!("{who} has no deadline (neither at_most nor a deadline: when it must end is not known)");
     let unproven = |why: &str| match responses.get(why) {
         Some(Outcome::Unknown(r) | Outcome::Fail(r)) => r.clone(),
         _ => "its response is not analysed".to_string(),
@@ -1069,7 +1082,12 @@ fn chain_finding(
         if first {
             if let Some((w, wy)) = writer_of(cs, before) {
                 let writer = wy.contract.identity.name();
-                let d = wy.deadline();
+                let timed = matches!(link, schedule::Link::TimeTable)
+                    || (link == schedule::Link::Relay && !matches!(responses.get(&writer), Some(Outcome::Pass(_))));
+                if timed && wy.deadline().is_none() {
+                    missing.push(no_deadline(&w.fqn));
+                }
+                let d = wy.deadline().unwrap_or_default();
                 first_wait = match (link, responses.get(&writer)) {
                     (schedule::Link::TimeTable | schedule::Link::Relay, Some(Outcome::Pass(r))) => {
                         let adds = if link == schedule::Link::TimeTable { d } else { *r };
@@ -1127,13 +1145,18 @@ fn chain_finding(
             (schedule::Link::Unchained, None) => None,
             _ => Some(Duration::ZERO),
         };
+        let needs_deadline = !matches!((&s.response, next_by_table), (Outcome::Pass(_), false));
+        if needs_deadline && s.deadline.is_none() {
+            missing.push(no_deadline(&s.name));
+        }
+        let deadline = s.deadline.unwrap_or_default();
         let (bound, word, hypothesis) = match (&s.response, next_by_table) {
-            (Outcome::Pass(_), true) => (s.deadline, "deadline", None),
+            (Outcome::Pass(_), true) => (deadline, "deadline", None),
             (Outcome::Pass(r), false) => (*r, "response", None),
             (Outcome::Fail(why) | Outcome::Unknown(why), _) => (
-                s.deadline,
+                deadline,
                 "deadline",
-                Some(format!("{} ends within its deadline {} ({why})", s.name, duration_text(s.deadline))),
+                Some(format!("{} ends within its deadline {} ({why})", s.name, duration_text(deadline))),
             ),
         };
         let b = duration_text(bound);
@@ -1162,7 +1185,10 @@ fn chain_finding(
     let said: Vec<&str> = parts.iter().map(|p| p.said.as_str()).filter(|s| !s.is_empty()).collect();
     let property =
         |verdict, text| timing::Property { subject: at.clone(), property: "latency", verdict, rigor: true, text };
-    let p = if !hypotheses.is_empty() {
+    let p = if !missing.is_empty() {
+        missing.dedup();
+        property(timing::Verdict::Unknown, format!("{at}: not known: {}", missing.join("; ")))
+    } else if !hypotheses.is_empty() {
         property(
             timing::Verdict::Unknown,
             format!("{at}: not proven: if {}, it is {bound}", hypotheses.join(", and if ")),

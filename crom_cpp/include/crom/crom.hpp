@@ -2120,10 +2120,32 @@ enum class Transition
   Deactivate = CROM_TRANSITION_DEACTIVATE,
   /// From any state to finalized: the run ends.
   Shutdown = CROM_TRANSITION_SHUTDOWN,
-  /// The error processing of ROS 2, after Miss::Fault: accepted, the component is
-  /// unconfigured; refused, finalized. Never asked for from outside.
+  /// The error processing of ROS 2, after Miss::Fault or code for a transition that
+  /// failed: accepted, the component is unconfigured; refused, finalized. Never asked for
+  /// from outside.
   Error = CROM_TRANSITION_ERROR,
 };
+
+/// The word of the core for a state: "unconfigured", "inactive", "active" or "finalized".
+inline std::string to_string(State state)
+{
+  const char * word = crom_state_name(static_cast<std::int32_t>(state));
+  return word != nullptr ? word : "unknown";
+}
+
+/// The word of the core for a transition: "configure", "cleanup", "activate",
+/// "deactivate", "shutdown" or "error".
+inline std::string to_string(Transition transition)
+{
+  const char * word = crom_transition_name(static_cast<std::int32_t>(transition));
+  return word != nullptr ? word : "unknown";
+}
+
+inline std::ostream & operator<<(std::ostream & out, State state) {return out << to_string(state);}
+inline std::ostream & operator<<(std::ostream & out, Transition transition)
+{
+  return out << to_string(transition);
+}
 
 /// What the cycles do when they keep missing their deadline, or an input keeps being stale.
 enum class Miss
@@ -2151,8 +2173,9 @@ enum class Stuck
 namespace detail
 {
 
-// Tells the core that code for a transition failed with the exception being handled: it
-// is refused, and the run that drives it ends with this error (crom_transition_fail).
+// Tells the core that code for a transition failed with the exception being handled: it is
+// not made, the error processing follows, and the run that drives it ends with this error
+// (crom_transition_fail).
 inline void fail_transition() noexcept
 {
   try {
@@ -3931,8 +3954,9 @@ public:
 
   /// Like follow(), with code of this component for the transitions of the group:
   /// `on_transition(crom::Transition)` returns whether it accepts each one. An exception
-  /// is a failure, not a refusal: the transition is refused and the run of the leader
-  /// ends with that error.
+  /// is a failure, not a refusal: the transition is not made, the group goes through the
+  /// error processing of ROS 2 (Transition::Error) and the run of the leader ends with that
+  /// error.
   ///
   /// Going up (configure, activate) the leader makes it first and then its followers, in
   /// the order they followed; if one refuses, those that made it are taken back (cleanup,
@@ -3954,10 +3978,10 @@ public:
 
   /// Makes a transition of the life cycle by hand, with `on_transition(crom::Transition)`
   /// as the code of this component and that of its followers, as its main cycles would
-  /// (see follow()): for programs without cycles, and for tests. Whether it was made: not
-  /// if it does not start from the state the group is in, nor if it is refused going up.
-  /// An error if this component follows another, or while cycles of its group exist, but
-  /// inside when_quiet().
+  /// (see follow()): before run() (which then goes on from where they left it), for
+  /// programs without cycles, and for tests. Whether it was made: not if it does not start
+  /// from the state the group is in, nor if it is refused going up. An error if this
+  /// component follows another, or while a run drives its group, but inside when_quiet().
   template<typename OnTransition>
   bool transition(Transition transition, OnTransition && on_transition)
   {
@@ -3971,13 +3995,23 @@ public:
     return made;
   }
 
-  /// transition() for a component with no code of its own for it.
+  /// transition() with the code of the component: what set_on_transition() gave, or the
+  /// on_transition() of its class (the core uses the component's own code when none is
+  /// given; without any, it is simply made).
   bool transition(Transition transition)
   {
+    // Given to the core as the component's own code: the core chooses it.
+    own_code_ = std::make_unique<detail::TransitionCode>(
+      [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
+    detail::check(crom_component_on_transition(handle_.get(), &detail::TransitionCode::call, own_code_.get()));
     bool made = false;
-    detail::check(
-      crom_component_transition(
-        handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made));
+    const crom_status_t status = crom_component_transition(
+      handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made);
+    // Only for this call: the core keeps no pointer to this object once it returns.
+    crom_component_on_transition(handle_.get(), nullptr, nullptr);
+    // What the code threw leaves as it was thrown; then what the core says.
+    own_code_->rethrow();
+    detail::check(status);
     return made;
   }
 
@@ -4510,9 +4544,15 @@ private:
       crom_cycle_create(handle_.get(), &schedule, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
+    std::exception_ptr thrown;
     for (;; ) {
       crom_tick_t tick = CROM_TICK_INIT;
-      detail::check(crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick));
+      const auto begun = crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick);
+      // The run ends with the failure of a transition: its exception leaves run().
+      if (begun != CROM_OK && thrown) {
+        std::rethrow_exception(thrown);
+      }
+      detail::check(begun);
       if (tick.kind == CROM_TICK_STOP) {
         break;
       }
@@ -4522,8 +4562,20 @@ private:
         step(context);
       } else if (tick.kind == CROM_TICK_TRANSITION) {
         Answer answer{cycle.get(), false};
-        answer.accepted = on_transition(static_cast<Transition>(tick.stop));
+        try {
+          answer.accepted = on_transition(static_cast<Transition>(tick.stop));
+        } catch (...) {
+          // A failure, not a refusal: the core runs the error processing, and the first one
+          // leaves run() once it is over.
+          if (!thrown) {
+            thrown = std::current_exception();
+          }
+          detail::fail_transition();
+        }
       }
+    }
+    if (thrown) {
+      std::rethrow_exception(thrown);
     }
     return report_of(cycle.get());
   }
@@ -4607,6 +4659,8 @@ private:
     return own;
   }
   std::shared_ptr<detail::StageCode> transitions_;
+  // Its own code for transitions by hand, as the core holds it.
+  std::unique_ptr<detail::TransitionCode> own_code_;
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
   // The activities it made (D-161): each kept by the core in the component until a run
   // takes it, and no longer kept once it goes.

@@ -53,6 +53,8 @@ pub enum Entry {
         activity: String,
         /// The topic that wakes it.
         topic: String,
+        /// The least time between two activations (`at_most`): data that comes sooner waits.
+        at_most: Option<Duration>,
     },
 }
 
@@ -71,7 +73,10 @@ impl Entry {
                 let ms = offset.as_secs_f64() * 1e3;
                 format!("order {name} #{}, +{ms:.3} ms", place + 1).replace(".000 ms", " ms")
             }
-            Entry::On { topic, .. } => format!("on {topic}"),
+            Entry::On { topic, at_most: None, .. } => format!("on {topic}"),
+            Entry::On { topic, at_most: Some(gap), .. } => {
+                format!("on {topic}, at most every {}", crom_core::units::duration_text(*gap))
+            }
         }
     }
 }
@@ -120,7 +125,11 @@ impl Table {
                     period.as_nanos().to_string(),
                     offset.as_nanos().to_string(),
                 ]),
-                Entry::On { activity, topic } => w.line(&["on", activity, topic]),
+                Entry::On { activity, topic, at_most: None } => w.line(&["on", activity, topic]),
+                // The gap, when there is one: a reader of before says it does not read it.
+                Entry::On { activity, topic, at_most: Some(gap) } => {
+                    w.line(&["on".to_string(), activity.clone(), topic.clone(), gap.as_nanos().to_string()])
+                }
             };
         }
         w.finish()
@@ -144,8 +153,13 @@ impl Table {
                     offset: nanos(offset)?,
                 },
                 ["on", activity, topic] if activity.starts_with('/') && topic.starts_with('/') => {
-                    Entry::On { activity: activity.to_string(), topic: topic.to_string() }
+                    Entry::On { activity: activity.to_string(), topic: topic.to_string(), at_most: None }
                 }
+                ["on", activity, topic, gap] if activity.starts_with('/') && topic.starts_with('/') => Entry::On {
+                    activity: activity.to_string(),
+                    topic: topic.to_string(),
+                    at_most: Some(nanos(gap).ok().filter(|g| !g.is_zero()).ok_or_else(bad)?),
+                },
                 _ => return Err(bad()),
             };
             if entries.iter().any(|e: &Entry| e.activity() == entry.activity()) {
@@ -263,15 +277,29 @@ mod tests {
                     period: Duration::from_millis(10),
                     offset: Duration::from_millis(3),
                 },
-                Entry::On { activity: "/planner".into(), topic: "/goals".into() },
+                Entry::On { activity: "/planner".into(), topic: "/goals".into(), at_most: None },
+                Entry::On {
+                    activity: "/mapper".into(),
+                    topic: "/scan".into(),
+                    at_most: Some(Duration::from_millis(50)),
+                },
             ],
         };
+        assert_eq!(t.of("/mapper").map(Entry::describe), Some("on /scan, at most every 50ms".into()));
         assert_eq!(Table::decode(&t.encode()), Ok(t.clone()));
         assert_eq!(t.of("/planner").map(Entry::describe), Some("on /goals".into()));
         assert_eq!(t.of("/localizer:rt").map(Entry::describe), Some("order control #2, +3 ms".into()));
         assert_eq!(t.of("/nobody"), None);
         assert_eq!(Table::decode(""), Ok(Table::default()));
-        for bad in ["order\tc\tx\t/a\t1\t0", "order\tc\t0\ta\t1\t0", "on\t/a\tgoals", "nonsense", "on\t/a"] {
+        for bad in [
+            "order\tc\tx\t/a\t1\t0",
+            "order\tc\t0\ta\t1\t0",
+            "on\t/a\tgoals",
+            "nonsense",
+            "on\t/a",
+            "on\t/a\t/b\t0",
+            "on\t/a\t/b\tsoon",
+        ] {
             assert!(Table::decode(bad).unwrap_err().contains("line 1"), "{bad}");
         }
         assert!(Table::decode("on\t/a\t/x\non\t/a\t/y\n").unwrap_err().contains("/a has two entries"));

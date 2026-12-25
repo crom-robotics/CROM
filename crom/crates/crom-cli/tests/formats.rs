@@ -27,7 +27,7 @@ fn a_description_of_version_1_is_read() {
     let cycle = &pilot.cycles[0];
     assert_eq!(
         (cycle.period(), cycle.deadline(), cycle.contract.executor.policy),
-        (Some(Duration::from_millis(20)), Duration::from_millis(10), crom::contract::Policy::Try)
+        (Some(Duration::from_millis(20)), Some(Duration::from_millis(10)), crom::contract::Policy::Try)
     );
     assert_eq!(cycle.contract.budget, Some(Duration::from_millis(2)));
     let scan = &pilot.ports["inputs"]["/scan"];

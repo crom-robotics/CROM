@@ -268,7 +268,7 @@ impl<S: Source> ComponentBuilder<S> {
             member: None,
             hidden: self.hidden,
             log: Mutex::new(None),
-            run_life: Mutex::new(RunLife { start: crate::State::Active, code: None }),
+            run_life: Arc::new(Mutex::new(RunLife { start: crate::State::Active, code: None })),
             kept: Mutex::new(Vec::new()),
             guarded: Mutex::new(Vec::new()),
         })
@@ -283,6 +283,8 @@ pub struct Transitions {
     life: Arc<Life>,
     name: String,
     follows: bool,
+    // The code of the component for its transitions, while no run holds it.
+    own: Arc<Mutex<RunLife>>,
 }
 
 impl Transitions {
@@ -298,15 +300,35 @@ impl Transitions {
         if self.follows {
             return Err(wrong("it follows another component: its life cycle is the leader's to change"));
         }
-        if self.life.has_cycles() && !self.life.in_quiet_work() {
-            return Err(wrong("cycles of its group exist: the transitions are asked of them"));
+        if let Some(why) = self.life.broken() {
+            return Err(wrong(&format!("finalized, {why}: make the component anew")));
+        }
+        let quiet = self.life.in_quiet_work();
+        if self.life.has_drivers() && !quiet {
+            return Err(wrong("a run drives its group: the transitions are asked of it (or made in when_quiet)"));
         }
         let made = group::transition(&self.life, &self.name, transition, &mut on_transition);
+        // Before a run: the run goes on from where this left it, not from its start_in.
+        if !quiet {
+            self.life.moved_by_hand();
+        }
         // Code that failed (it did not just refuse): an error, not a refusal.
         match self.life.take_failure() {
             Some(reason) => Err(Error::Cycle { name: self.name.clone(), reason }),
             None => Ok(made),
         }
+    }
+
+    /// See [`Component::transition`]: with the code of the component, taken while it runs
+    /// (its lock is not held meanwhile, so the code may use the component).
+    pub fn make_own(&self, transition: crate::Transition) -> Result<bool, Error> {
+        let mut code = self.own.lock().unwrap_or_else(PoisonError::into_inner).code.take();
+        let made = self.make(transition, |t| code.as_mut().map_or(true, |code| group::answer(code(t))));
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        if own.code.is_none() {
+            own.code = code;
+        }
+        made
     }
 }
 
@@ -340,7 +362,7 @@ pub struct Component<S = ShareDirs> {
     pub(crate) log: Mutex<Option<crate::log::Logger>>,
     // What a run that drives its life cycle starts it in, and its code for the transitions
     // (D-161): see `start_in` and `on_transition`.
-    run_life: Mutex<RunLife>,
+    run_life: Arc<Mutex<RunLife>>,
     // The activities it keeps until a run takes them (D-161), in the order they were kept.
     kept: Mutex<Vec<KeptActivity>>,
     // Its guarded states (D-161): a run shares them among its activities and chains.
@@ -678,12 +700,15 @@ impl<S: Source> Component<S> {
             life: self.life.clone(),
             name: names::node_fqn(&self.namespace, &self.name)?,
             follows: self.follows,
+            own: self.run_life.clone(),
         })
     }
 
-    /// [`Component::transition_with`] for a component with no code of its own for it.
+    /// [`Component::transition_with`] with the code of the component for its transitions
+    /// ([`Component::on_transition`]; a class's own `on_transition` in the other languages,
+    /// which give it to the core): without any, the transition is simply made.
     pub fn transition(&self, transition: crate::Transition) -> Result<bool, Error> {
-        self.transition_with(transition, |_| Ok(()))
+        self.transitions()?.make_own(transition)
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {

@@ -282,21 +282,33 @@ fn going_down_everybody_is_asked_and_the_group_goes_down_whoever_refuses() {
 }
 
 #[test]
-fn a_hook_that_panics_fails_the_transition() {
-    // A panic is not a decision to refuse: the transition is refused and undone as a
-    // refusal is, and it is an error, not `false`.
+fn a_hook_that_panics_starts_the_error_processing_of_the_group() {
+    // A panic is not a decision to refuse: nothing is undone, the group goes to the error
+    // processing of ROS 2, followers first. b panics there too: not recovered, finalized for
+    // good, and nothing makes it work again.
     let t = TestDomain::new();
     let g = Group::new(&t, &["a", "b"]);
     g.refuse("b:panics");
     let failed = g.leader.transition_with(Transition::Configure, |_| Ok(()));
     assert!(wrong(failed).contains("b: its code for configure failed: it panicked"));
-    assert_eq!(g.said(), ["a:configure", "b:configure", "a:cleanup"]);
-    assert_eq!(g.states()[..3], [State::Unconfigured; 3]);
-    // The leader's own code too.
+    assert_eq!(g.said(), ["a:configure", "b:configure", "b:error", "a:error"]);
+    assert_eq!(g.states(), [State::Finalized; 3]);
     g.allow_all();
-    let panics = g.leader.transition_with(Transition::Configure, |_| panic!("the leader's code"));
+    let again = g.leader.transition_with(Transition::Configure, |_| Ok(()));
+    assert!(wrong(again).contains("make the component anew"));
+    assert!(g.said().is_empty(), "nobody was asked");
+    // The leader's own code, recovered by its error processing: unconfigured, and usable.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a"]);
+    let panics = g.leader.transition_with(Transition::Configure, |t| {
+        if t == Transition::Configure {
+            panic!("the leader's code");
+        }
+        Ok(())
+    });
     assert!(wrong(panics).contains("its code for configure failed: it panicked: the leader's code"));
-    assert_eq!(g.leader.state(), State::Unconfigured);
+    assert_eq!(g.said(), ["a:error"]);
+    assert_eq!(g.states(), [State::Unconfigured; 2]);
     // Said once, taken: the next transition is not blamed for it.
     assert!(g.make(Transition::Configure));
 }
@@ -323,7 +335,11 @@ fn a_hook_that_fails_ends_the_run_of_the_leader() {
     let failed = sequence.run(every(2));
     assert!(started.elapsed() < Duration::from_secs(5), "it waited");
     assert!(wrong(failed).contains("b: its code for configure failed: it panicked"));
-    assert_eq!(g.states(), [State::Unconfigured; 3]);
+    // Its error processing: b panics there too, so the group is finalized, not undone.
+    let said = g.said();
+    assert!(!said.contains(&"system:cleanup".to_string()), "{said:?}");
+    assert!(said.ends_with(&["b:error".to_string(), "a:error".to_string(), "system:error".to_string()]), "{said:?}");
+    assert_eq!(g.states(), [State::Finalized; 3]);
 }
 
 #[test]
@@ -342,7 +358,10 @@ fn refusing_is_said_with_refuse_and_any_other_error_is_a_failure() {
     // By hand, the same: a refusal is "not made", a failure an error.
     let e = t.component("by_hand");
     assert!(!e.transition_with(Transition::Configure, |_| Err(crom::refuse("no"))).unwrap());
-    assert!(e.transition_with(Transition::Configure, |_| Err(crom::Error::Argument("broken".into()))).is_err());
+    let fails = |t| if t == Transition::Configure { Err(crom::Error::Argument("broken".into())) } else { Ok(()) };
+    assert!(e.transition_with(Transition::Configure, fails).is_err());
+    // Its error processing (accepted) took it back to unconfigured: it can be configured.
+    assert_eq!(e.state(), State::Unconfigured);
     assert!(e.transition_with(Transition::Configure, |_| Ok(())).unwrap());
     assert_eq!(crom::refuse("why").to_string(), "refused: why");
 }
@@ -367,7 +386,8 @@ fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
     }
     let failed = c.run(every(2), (), |_, ()| Ok(()));
     assert!(wrong(failed).contains("its code for activate failed: the device is gone"));
-    assert_eq!((asked.load(Ordering::SeqCst), c.state()), (1, State::Inactive));
+    // Its error processing recovered it (its code accepts `error`): unconfigured.
+    assert_eq!((asked.load(Ordering::SeqCst), c.state()), (1, State::Unconfigured));
     // Said outside code for a transition, it is not kept for the next one: this run
     // configures and activates, and ends when its step says so.
     crom::fail_transition("nobody asked");
@@ -407,6 +427,242 @@ fn code_of_a_run_of_activities_that_fails_ends_the_run() {
 }
 
 #[test]
+fn a_panic_in_the_code_of_a_run_is_its_error_processing_recovered_or_not() {
+    // As ROS 2 does with an exception in a callback of its life cycle: the error processing;
+    // recovered, unconfigured and usable again; not, finalized and made anew.
+    for recovers in [true, false] {
+        let t = TestDomain::new();
+        let mut c = t.component("robot");
+        let seen: Log = Arc::default();
+        let seen2 = seen.clone();
+        c.on_transition(move |transition| {
+            seen2.lock().unwrap().push(transition.name().to_string());
+            match transition {
+                Transition::Activate => panic!("the motors are gone"),
+                Transition::Error if !recovers => panic!("cannot recover either"),
+                _ => Ok(()),
+            }
+        });
+        let failed = c.run(every(2), (), |_, ()| Ok(()));
+        assert!(wrong(failed).contains("its code for activate failed: it panicked: the motors are gone"));
+        assert_eq!(*seen.lock().unwrap(), ["configure", "activate", "error"]);
+        let again = c.run(every(2), (), |ctx, ()| {
+            if ctx.number() >= 2 {
+                ctx.stop();
+            }
+            Ok(())
+        });
+        if recovers {
+            // Usable: configured again, and its code panicked again.
+            assert!(wrong(again).contains("its code for activate failed"));
+            assert_eq!(seen.lock().unwrap().len(), 6);
+            assert_eq!(c.state(), State::Unconfigured);
+        } else {
+            assert!(wrong(again).contains("make the component anew"));
+            assert_eq!(c.state(), State::Finalized);
+            assert!(wrong(c.transition_with(Transition::Configure, |_| Ok(()))).contains("make the component anew"));
+            // Made anew, it works.
+            let mut fresh = t.component("robot");
+            let report = fresh
+                .run(every(2), (), |ctx, ()| {
+                    if ctx.number() >= 2 {
+                        ctx.stop();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(report.stop, Stop::Step);
+        }
+    }
+}
+
+#[test]
+fn a_panic_in_the_code_of_a_run_of_activities_leaves_it_to_its_error_processing() {
+    // The code, held by the run, is poisoned by the panic: only its error processing runs on
+    // it again (D-168), and its answer decides.
+    for recovers in [true, false] {
+        let t = TestDomain::new();
+        let c = t.component("robot");
+        let mut idle = c.activity("idle", every(1)).unwrap();
+        idle.step((), |_, ()| Ok(())).unwrap();
+        let errors = Arc::new(AtomicU32::new(0));
+        let errors2 = errors.clone();
+        c.on_transition(move |transition| match transition {
+            Transition::Configure => panic!("no map"),
+            Transition::Error => {
+                errors2.fetch_add(1, Ordering::SeqCst);
+                if recovers {
+                    Ok(())
+                } else {
+                    Err(crom::refuse("the map is lost"))
+                }
+            }
+            _ => Ok(()),
+        });
+        let started = Instant::now();
+        let failed = crom::run(&[&c], vec![idle], vec![]);
+        assert!(started.elapsed() < Duration::from_secs(5), "it waited");
+        assert!(wrong(failed).contains("its code for configure failed: it panicked: no map"));
+        assert_eq!(errors.load(Ordering::SeqCst), 1);
+        let expected = if recovers { State::Unconfigured } else { State::Finalized };
+        assert_eq!(c.state(), expected);
+    }
+}
+
+// Verifies SR-38.
+#[test]
+fn a_follower_that_fails_in_a_run_takes_its_group_to_the_error_processing() {
+    // b fails at activate while the leader's cycles run: nothing is undone (no deactivate),
+    // everybody is told of the error, and the leader's code recovers the group.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a", "b"]);
+    let log = g.log.clone();
+    let mut b = t.component("c");
+    b.follow_with_verdict(&g.leader, |transition| {
+        if transition == Transition::Activate {
+            crom::fail_transition("the arm is stuck");
+        }
+        true
+    })
+    .unwrap();
+    let mut sequence = Sequence::new();
+    sequence
+        .add_managed(&g.leader, (), move |event, ()| {
+            if let Event::Transition(t) = event {
+                log.lock().unwrap().push(format!("system:{}", t.name()));
+            }
+            Ok(())
+        })
+        .unwrap()
+        .start_in(State::Active);
+    let failed = sequence.run(every(2));
+    assert!(wrong(failed).contains("/c: its code for activate failed: the arm is stuck"));
+    let said = g.said();
+    assert!(!said.iter().any(|s| s.ends_with(":deactivate")), "undone: {said:?}");
+    assert!(said.ends_with(&["b:error".to_string(), "a:error".to_string(), "system:error".to_string()]), "{said:?}");
+    assert_eq!(g.leader.state(), State::Unconfigured);
+    drop(b);
+}
+
+#[test]
+fn a_transition_by_hand_without_code_uses_the_code_of_the_component() {
+    // Its own code (on_transition), as a run would use it; without any, simply made.
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    assert!(c.transition(Transition::Configure).unwrap(), "no code: made");
+    let said: Log = Arc::default();
+    let said2 = said.clone();
+    c.on_transition(move |transition| {
+        said2.lock().unwrap().push(transition.name().to_string());
+        match transition {
+            Transition::Activate => Err(crom::refuse("not yet")),
+            _ => Ok(()),
+        }
+    });
+    assert!(!c.transition(Transition::Activate).unwrap(), "its code refused it");
+    assert!(c.transition(Transition::Cleanup).unwrap());
+    assert_eq!(*said.lock().unwrap(), ["activate", "cleanup"]);
+    assert_eq!(c.state(), State::Unconfigured);
+    // Code given by hand is used instead.
+    assert!(c.transition_with(Transition::Configure, |_| Ok(())).unwrap());
+    assert_eq!(said.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn transitions_by_hand_before_a_run_are_where_the_run_goes_on_from() {
+    // A component that starts unconfigured, taken to work by its program before its run: the
+    // run goes on from there, without undoing them to reach its start_in (9.11).
+    let t = TestDomain::new();
+    let mut c = t.component("blinker");
+    c.start_in(State::Unconfigured);
+    let said: Log = Arc::default();
+    let said2 = said.clone();
+    c.on_transition(move |transition| {
+        said2.lock().unwrap().push(transition.name().to_string());
+        Ok(())
+    });
+    assert!(c.transition(Transition::Configure).unwrap());
+    assert!(c.transition(Transition::Activate).unwrap());
+    let report = c.run(every(1).max_cycles(3), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.steps, 3, "active from the start");
+    assert_eq!(*said.lock().unwrap(), ["configure", "activate"]);
+    // After the run, by hand again; the next run with nothing moved starts as it says.
+    assert!(c.transition(Transition::Deactivate).unwrap());
+    assert!(c.transition(Transition::Shutdown).unwrap());
+    assert_eq!(c.state(), State::Finalized);
+    // With activities, which have cycles before the run: by hand is not refused, only while
+    // a run drives the group.
+    let t = TestDomain::new();
+    let a = t.component("worker");
+    a.start_in(State::Unconfigured);
+    let mut work = a.activity("work", every(1).max_cycles(3)).unwrap();
+    let steps = Arc::new(AtomicU32::new(0));
+    let steps2 = steps.clone();
+    work.step((), move |_, ()| {
+        steps2.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .unwrap();
+    assert!(a.transition(Transition::Configure).unwrap());
+    assert!(a.transition(Transition::Activate).unwrap());
+    crom::run(&[&a], vec![work], vec![]).unwrap();
+    assert_eq!(steps.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_component_shut_down_by_hand_starts_over_in_its_next_run() {
+    // Finalized by hand (not by an error processing): the run starts it over, to its start_in.
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    assert!(c.transition(Transition::Configure).unwrap());
+    assert!(c.transition(Transition::Shutdown).unwrap());
+    let report = c.run(every(1).max_cycles(2), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.steps, 2);
+}
+
+#[test]
+fn a_group_whose_undoing_fails_ends_the_run_and_whose_leader_fails_going_down_is_its_error_processing() {
+    // A follower refuses to activate: the leader is undone (deactivate), and its code for it
+    // fails: the run ends with that failure.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a"]);
+    g.refuse("a:activate");
+    let mut sequence = Sequence::new();
+    sequence
+        .add_managed(&g.leader, (), |event, ()| match event {
+            Event::Transition(Transition::Deactivate) => Err(Error::Argument("the brakes do not answer".into())),
+            _ => Ok(()),
+        })
+        .unwrap()
+        .start_in(State::Active);
+    assert!(wrong(sequence.run(every(2))).contains("its code for deactivate failed: the brakes do not answer"));
+    // Asked from outside to go down, the leader's code fails: error processing, not a refusal.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a"]);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let leader = &g.leader;
+        let main = scope.spawn(move || {
+            let mut sequence = Sequence::new();
+            sequence
+                .add_managed(leader, (), |event, ()| match event {
+                    Event::Transition(Transition::Deactivate) => Err(Error::Argument("stuck".into())),
+                    _ => Ok(()),
+                })
+                .unwrap()
+                .start_in(State::Active);
+            sequence.run(every(2))
+        });
+        wait_for("active", || g.leader.state() == State::Active);
+        assert_eq!(t.ask("/system", Transition::Deactivate), crom::TRANSITION_ERROR);
+        let failed = main.join().unwrap();
+        assert!(wrong(failed).contains("its code for deactivate failed: stuck"));
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(g.leader.state(), State::Unconfigured);
+}
+
+#[test]
 fn a_transition_that_does_not_start_from_where_the_group_is_is_not_made() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a"]);
@@ -426,22 +682,23 @@ fn a_transition_that_does_not_start_from_where_the_group_is_is_not_made() {
 }
 
 #[test]
-fn transitions_by_hand_are_the_leaders_and_only_without_cycles() {
+fn transitions_by_hand_are_the_leaders_and_only_while_no_run_drives_the_group() {
     let t = TestDomain::new();
     let g = Group::new(&t, &["a"]);
     assert!(wrong(g.followers[0].transition(Transition::Configure)).contains("leader's to change"));
-    // Any cycle of the group: the leader's, a follower's, one with a name.
-    for which in 0..3 {
-        let cycle = match which {
-            0 => Cycle::for_component(&g.leader, every(5)).unwrap(),
-            1 => Cycle::for_component(&g.followers[0], every(5)).unwrap(),
-            _ => Cycle::for_component_as(&g.followers[0], "fast", every(1)).unwrap(),
-        };
-        assert!(wrong(g.leader.transition(Transition::Configure)).contains("cycles of its group exist"));
-        drop(cycle);
-    }
+    // A cycle that drives the group (the leader's main one): asked of it.
+    let driving = Cycle::for_component(&g.leader, every(5)).unwrap();
+    assert!(wrong(g.leader.transition(Transition::Configure)).contains("a run drives its group"));
+    drop(driving);
     assert!(g.said().is_empty());
+    // Cycles that only follow (a follower's, one with a name: activities made before their
+    // run) drive nothing: by hand, as before a run.
+    let follows = [
+        Cycle::for_component(&g.followers[0], every(5)).unwrap(),
+        Cycle::for_component_as(&g.followers[0], "fast", every(1)).unwrap(),
+    ];
     assert!(g.make(Transition::Configure));
+    drop(follows);
     // A component on its own, without code: it just changes state.
     let alone = t.component("alone");
     assert!(alone.transition(Transition::Configure).unwrap());

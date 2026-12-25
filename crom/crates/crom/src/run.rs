@@ -344,7 +344,17 @@ impl Transition {
         Self::ALL.into_iter().find(|t| *t as u64 == code)
     }
 
-    /// `configure`, `activate`, `deactivate`, `cleanup` or `shutdown`.
+    /// The transition a number stands for, the error processing included (`from_code` takes
+    /// only those that can be asked).
+    pub fn of_number(code: u64) -> Option<Self> {
+        if code == Transition::Error as u64 {
+            Some(Transition::Error)
+        } else {
+            Self::from_code(code)
+        }
+    }
+
+    /// `configure`, `activate`, `deactivate`, `cleanup`, `shutdown` or `error`.
     pub fn name(self) -> &'static str {
         match self {
             Transition::Configure => "configure",
@@ -855,10 +865,15 @@ impl Schedule {
     }
 
     // Its deadline: the one it says, or its period; without a clock, its least gap if it has
-    // one (a step for data must end before the next may come), else how often it looks.
+    // one (a step for data must end before the next may come); else none (D-167).
+    pub(crate) fn deadline_declared(&self) -> Option<Duration> {
+        let natural = if self.clock { Some(self.period) } else { self.at_most };
+        self.deadline.or(natural)
+    }
+
+    // The same, or how often it looks when nothing gives one: what its cycles watch against.
     pub(crate) fn deadline_or_period(&self) -> Duration {
-        let natural = if self.clock { self.period } else { self.at_most.unwrap_or(self.period) };
-        self.deadline.unwrap_or(natural)
+        self.deadline_declared().unwrap_or(self.period)
     }
 
     pub(crate) fn realtime_policy(&self) -> Realtime {
@@ -1355,6 +1370,16 @@ pub struct Cycle {
     // What the thread that looks for stuck steps sees of these (D-104).
     watched: Option<std::sync::Arc<crate::watch::Watched>>,
     reaction: Option<Transition>,
+    // Code for a transition failed, and its error processing is under way: the run ends with
+    // this once it is over (D-91).
+    erring: Option<String>,
+    // It drives the life cycle of its component (counted in its `Life`).
+    drives: bool,
+    // When the last step woken by the data of its planned topic started, or is to start: the
+    // least gap of the system file counts from it (D-167).
+    on_data_start: Option<Instant>,
+    // That start is still to come: until then the data that comes does not move it.
+    on_data_pending: bool,
     // The bell of the daemon of its domain, and whether what its page says of its health (life
     // cycle, cause) changed in a step and is still to be told (D-118): told once the step ends.
     daemon_bell: Option<Arc<crate::directory::Directory>>,
@@ -1378,7 +1403,9 @@ impl Drop for Cycle {
         self.leave_step();
         self.release();
         if let Some(life) = &self.life {
-            life.cycle_ended();
+            if self.drives {
+                life.driver_ended();
+            }
             if !self.follows {
                 life.drop_work();
             }
@@ -1560,6 +1587,10 @@ impl Cycle {
             stale_mode: None,
             watched: None,
             reaction: None,
+            erring: None,
+            drives: false,
+            on_data_start: None,
+            on_data_pending: false,
             daemon_bell: None,
             daemon: DaemonWatch::default(),
             health_untold: false,
@@ -1652,12 +1683,15 @@ impl Cycle {
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
-        component.life().cycle_started();
         cycle.life = Some(component.life().clone());
         if cycle_name.is_none() {
             // The parameters are served by the main cycle, whoever leads the life cycle.
             cycle.params = Some(component.params().clone());
             component.params().served_by_main_cycle();
+        }
+        // Finalized by an error processing that did not recover it: it is made anew (ROS 2).
+        if let Some(why) = component.life().broken() {
+            return Err(Error::Cycle { name, reason: format!("finalized, {why}: make the component anew") });
         }
         if cycle_name.is_some() || component.follows() {
             cycle.follows = true;
@@ -1668,14 +1702,20 @@ impl Cycle {
                 // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
                 cycle.lifecycle = LifecycleServices::create(component);
             }
-            // It goes on from where the component is (a finalized one starts over).
+            component.life().driver_started();
+            cycle.drives = true;
+            // It goes on from where the component is (a finalized one starts over); moved by
+            // hand before the run, up to the state it says to start in, never down (9.11).
+            let moved = component.life().take_moved();
             let mut now = component.state();
-            if now == State::Finalized {
+            let finalized = now == State::Finalized;
+            if finalized {
                 now = State::Unconfigured;
                 component.life().store(now);
             }
             cycle.state = now;
-            cycle.startup = path(now, schedule.start);
+            let past = (now as u64) >= (schedule.start as u64);
+            cycle.startup = if moved && !finalized && past { [None, None] } else { path(now, schedule.start) };
         }
         // Seen from outside only once it says where the component is: made here, and the
         // state written at once.
@@ -1791,7 +1831,7 @@ impl Cycle {
         let ns = |d: Duration| crom_shm::ns_of(d);
         CycleStatus {
             period_ns: ns(self.schedule.period),
-            deadline_ns: ns(self.contract.deadline),
+            deadline_ns: ns(self.watched_deadline()),
             cycle: self.number,
             steps: self.report.steps,
             held: self.report.held,
@@ -1969,7 +2009,7 @@ impl Cycle {
         }
         // Watched from its first cycle on, with its name and its page of status (D-104).
         if self.watched.is_none() && !self.driven {
-            let deadline = self.contract.deadline;
+            let deadline = self.watched_deadline();
             let after = crate::watch::threshold(self.schedule.stuck_after, deadline);
             self.watched = Some(crate::watch::watch(
                 &self.label,
@@ -2147,7 +2187,11 @@ impl Cycle {
             }
             // Run on the data of an input (D-49 (2)): as soon as it has some; with none in a
             // period, at the period anyway, and the input is stale as always.
-            if let Some(crate::schedule::Entry::On { topic, .. }) = &self.planned {
+            // With a least gap (`at_most`), data that comes sooner waits for it: a start already
+            // set for the data that came is waited for by the clock.
+            let gap_kept = self.on_data_pending;
+            if let Some(crate::schedule::Entry::On { topic, at_most, .. }) = self.planned.as_ref().filter(|_| !gap_kept)
+            {
                 let mut came = None;
                 let wait = left.min(SLEEP_SLICE);
                 ports.each(&mut |port| {
@@ -2156,7 +2200,16 @@ impl Cycle {
                     }
                 });
                 match came {
-                    Some(true) => self.scheduled = Instant::now(),
+                    Some(true) => {
+                        let now = Instant::now();
+                        let start = match (self.on_data_start, at_most) {
+                            (Some(last), Some(gap)) => (last + *gap).max(now),
+                            _ => now,
+                        };
+                        self.on_data_start = Some(start);
+                        self.on_data_pending = start > now;
+                        self.scheduled = start;
+                    }
                     Some(false) if !left.is_zero() => continue,
                     // Not a port of these cycles: by the clock, as without it.
                     _ => {}
@@ -2209,6 +2262,7 @@ impl Cycle {
             }
         }
         self.idled = false;
+        self.on_data_pending = false;
         self.number += 1;
         let started = Instant::now();
         // Watched from the start of the cycle, before its inputs are taken: a wait while
@@ -2531,9 +2585,10 @@ impl Cycle {
 
     /// Accepts or refuses the transition [`Cycle::begin`] handed out. Accepted, the
     /// component is in its new state; refused, it stays where it was, and whoever asked
-    /// for the transition is told. If its code failed instead ([`fail_transition`]; a
-    /// panic in the code of a follower), it is refused and the next `begin` gives the
-    /// error: the run ends with it.
+    /// for the transition is told. If its code failed instead (an error, a panic,
+    /// [`fail_transition`]), it is not made: the next `begin` hands out
+    /// [`Transition::Error`], the error processing of ROS 2, and the one after gives the
+    /// failure: the run ends with it.
     ///
     /// [`fail_transition`]: crate::fail_transition
     pub fn transition_done(&mut self, accepted: bool) {
@@ -2582,51 +2637,78 @@ impl Cycle {
 
     fn finish_transition(&mut self, mut accepted: bool) {
         let Some((request, transition, mut target)) = self.awaiting.take() else { return };
-        // Its code failed, said in this thread (`crom_transition_fail`): refused, and kept.
-        let mut errored = false;
-        if let Some(reason) = crate::group::take_failed() {
+        // Its code failed, said in this thread (an error, a panic, `crom_transition_fail`).
+        let mut failure = crate::group::take_failed().map(|reason| {
             accepted = false;
-            errored = true;
-            let reason = format!("its code for {} failed: {reason}", transition.name());
-            self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
-            self.fail(reason);
-        }
-        // The error processing of ROS 2: recovered, unconfigured; not, finalized.
-        if transition == Transition::Error && !accepted {
-            accepted = true;
-            target = State::Finalized;
-        }
+            format!("its code for {} failed: {reason}", transition.name())
+        });
         if matches!(request, Asker::Rollback) {
+            // Undoing what the group refused: code that fails then ends the run.
+            if let Some(reason) = failure {
+                self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
+                self.fail(reason);
+            }
             return;
         }
         let group = self.life.as_ref().filter(|life| !self.follows && life.has_members()).cloned();
         if let Some(life) = group {
             if crate::group::goes_down(transition) {
                 // The followers already went down: the group does not stay half way.
-                if !accepted {
+                if !accepted && failure.is_none() {
                     self.say(
                         Kind::Lifecycle,
                         crate::log::Level::Error,
                         &format!("refused to {}; the group made it all the same", transition.name()),
                     );
                 }
-                accepted = true;
+                accepted |= failure.is_none();
             } else if accepted {
                 if let Err(refused) = life.up(transition) {
-                    self.say(
-                        Kind::Lifecycle,
-                        crate::log::Level::Error,
-                        &format!("{refused} refused to {}: nobody made it", transition.name()),
-                    );
                     accepted = false;
-                    self.rollback = crate::group::undo(transition);
+                    if !life.has_failure() {
+                        self.say(
+                            Kind::Lifecycle,
+                            crate::log::Level::Error,
+                            &format!("{refused} refused to {}: nobody made it", transition.name()),
+                        );
+                        self.rollback = crate::group::undo(transition);
+                    }
                 }
             }
         }
-        // A follower's code that failed ends the run of whoever drives the group.
+        // A follower's code that failed is the group's failure, as the leader's own.
         if let Some(reason) = self.life.as_ref().filter(|_| !self.follows).and_then(|life| life.take_failure()) {
-            self.fail(reason);
-            errored = !accepted;
+            failure.get_or_insert(reason);
+        }
+        // The error processing of ROS 2: recovered, unconfigured; not, finalized for good.
+        if transition == Transition::Error {
+            if !accepted || failure.is_some() {
+                accepted = true;
+                target = State::Finalized;
+                if let Some(life) = &self.life {
+                    life.break_for(&format!("its error processing did not recover it from {}", self.state.name()));
+                }
+            }
+            if let Some(reason) = failure.take() {
+                self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
+            }
+            // The failure that started it ends the run, recovered or not (D-91).
+            if let Some(reason) = self.erring.take() {
+                self.fail(reason);
+            }
+        }
+        let errored = failure.is_some();
+        if let Some(reason) = failure {
+            // Code that failed: not a refusal but a fault, and the error processing follows.
+            self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
+            if let Some(status) = &self.status {
+                status.set_cause(line(format_args!("error: {reason}")).as_str());
+            }
+            self.health_changed();
+            self.erring.get_or_insert(reason);
+            self.reaction = Some(Transition::Error);
+            self.startup = [None, None];
+            accepted = false;
         }
         if accepted {
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
@@ -2642,8 +2724,8 @@ impl Cycle {
         // The state first: whoever asked reads it as soon as it has the answer.
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
         let answer = match (accepted, errored) {
-            (true, _) => TRANSITION_OK,
-            (false, true) => TRANSITION_ERROR,
+            (_, true) => TRANSITION_ERROR,
+            (true, false) => TRANSITION_OK,
             (false, false) => TRANSITION_FAILED,
         };
         self.answer(request, answer);
@@ -2991,7 +3073,7 @@ impl Cycle {
         };
         Schedule {
             period: look,
-            deadline: Some(c.deadline.min(Duration::from_secs(86_400))),
+            deadline: Some(c.deadline.unwrap_or(look).min(Duration::from_secs(86_400))),
             realtime: c.executor.policy.into(),
             cpu: c.executor.cpus.first().copied(),
             budget: None,
@@ -3229,7 +3311,7 @@ impl Cycle {
             let (n, worst) = (self.warned.1, self.warned.2);
             let text = line(format_args!(
                 "{n} cycle(s) over their deadline of {} (the worst took {}{}; said at most every {} s)",
-                DurationText(self.contract.deadline),
+                DurationText(self.watched_deadline()),
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WaitText(self.warned_wait.as_ref()),
                 WARN_EVERY.as_secs()
@@ -3242,10 +3324,15 @@ impl Cycle {
             let cause = line(format_args!(
                 "deadline: {} of the last {within} cycles over {}",
                 self.misses.count_ones(),
-                DurationText(self.contract.deadline)
+                DurationText(self.watched_deadline())
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
         }
+    }
+
+    // What its steps are watched against: its deadline, or how often it looks when it has none.
+    fn watched_deadline(&self) -> Duration {
+        self.contract.deadline.unwrap_or(self.schedule.period)
     }
 
     // Leaves the mark of a real-time step, if one was put: what it allocated meanwhile.
@@ -3366,7 +3453,7 @@ impl Cycle {
         let finished = Instant::now();
         let by_data = std::mem::take(&mut self.by_data);
         let took = finished.saturating_duration_since(if by_data { self.data_started } else { self.scheduled });
-        let missed = took > self.contract.deadline;
+        let missed = took > self.watched_deadline();
         if missed {
             self.report.deadline_misses += 1;
         }
@@ -3534,7 +3621,7 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
                     // `crom::refuse` refuses it; any other error is a failure, which ends the run.
                     // What follows it (another transition, the step) is in this same cycle.
                     let accepted =
-                        crate::group::answer((self.on_event)(Event::Transition(transition), &mut self.ports));
+                        crate::group::run_code(|| (self.on_event)(Event::Transition(transition), &mut self.ports));
                     self.cycle.transition_done(accepted);
                 }
                 // The end of the run is the business of the sequence, which sees the same request.
@@ -4278,7 +4365,7 @@ impl<S: Source> Component<S> {
                 }
                 Begin::Transition(transition) => {
                     // `crom::refuse` refuses it; any other error is a failure, which ends the run.
-                    let accepted = crate::group::answer(on_event(Event::Transition(transition), &mut ports));
+                    let accepted = crate::group::run_code(|| on_event(Event::Transition(transition), &mut ports));
                     cycle.transition_done(accepted);
                 }
                 Begin::Held(_) | Begin::Rest => {}

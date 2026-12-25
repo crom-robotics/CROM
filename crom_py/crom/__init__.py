@@ -2013,8 +2013,9 @@ class Component(_Handle):
 
         ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
         ``'deactivate'``, ``'cleanup'`` or ``'shutdown'``; returning ``False`` refuses. An
-        exception is a failure, not a refusal: the transition is refused and the run of the
-        leader ends with that error. Going up (configure, activate) the leader
+        exception is a failure, not a refusal: the transition is not made, the group goes
+        through the error processing of ROS 2 (``'error'``) and the run of the leader ends
+        with that error. Going up (configure, activate) the leader
         makes it first and then its followers, in the order they followed; if one refuses,
         those that made it are taken back (cleanup, deactivate) in reverse order and
         nobody changes state. Going down (deactivate, cleanup, shutdown) the group stops
@@ -2034,20 +2035,35 @@ class Component(_Handle):
         """Make a transition of the life cycle by hand; whether it was made.
 
         With ``on_transition(name)`` as the code of this component and that of its
-        followers, as its main cycles would (see follow_with()): for programs without
-        cycles, and for tests. Not made if it does not start from the state the group is
-        in, nor if it is refused going up. An error if this component follows another, or
-        while cycles of its group exist, but inside :meth:`when_quiet`.
+        followers, as its main cycles would (see follow_with()); without it, the component's
+        own: its ``on_transition`` (a method of its class, or what was given to it), which the
+        core uses. Before a run (which then goes on from where they left it), for programs
+        without cycles, and for tests. Not made if it does not start from the state the group
+        is in, nor if it is refused going up. An error if this component follows another, or
+        while a run drives its group, but inside :meth:`when_quiet`.
         """
         codes = {transition: code for code, transition in _TRANSITIONS.items()}
         if name not in codes:
             raise Error(Status.ARGUMENT, f'{name!r} is not a transition')
         thrown = []
-        code = _lib.TRANSITION_FN() if on_transition is None else self._transition_code(
-            on_transition, thrown)
+        own = None
+        if on_transition is None:
+            # The component's own code, given to the core, which uses it when none is given.
+            mine = getattr(self, 'on_transition', None)
+            if callable(mine):
+                own = self._transition_code(mine, thrown)
+                _lib.check(_lib.lib.crom_component_on_transition(self._get(), own, None))
+            code = _lib.TRANSITION_FN()
+        else:
+            code = self._transition_code(on_transition, thrown)
         made = ctypes.c_bool(False)
-        status = _lib.lib.crom_component_transition(
-            self._get(), codes[name], code, None, ctypes.byref(made))
+        try:
+            status = _lib.lib.crom_component_transition(
+                self._get(), codes[name], code, None, ctypes.byref(made))
+        finally:
+            if own is not None:
+                # Only for this call: the core keeps nothing of it once it returns.
+                _lib.lib.crom_component_on_transition(self._get(), _lib.TRANSITION_FN(), None)
         # What the code raised leaves as it was raised; then what the library says.
         if thrown:
             raise thrown[0]
@@ -2550,10 +2566,11 @@ class Component(_Handle):
 
 #: The levels of the messages for people, with the numbers of rcl_interfaces/msg/Log.
 _LEVELS = {'debug': 10, 'info': 20, 'warn': 30, 'error': 40, 'fatal': 50}
-#: The states of the life cycle of a component, with the numbers the library gives them.
-_STATES = {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
-#: The transitions, by the number the library hands out.
-_TRANSITIONS = {1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error'}
+#: The states of the life cycle of a component, with the numbers the library gives them: the
+#: words are the core's.
+_STATES = {_lib.lib.crom_state_name(n).decode(): n for n in range(1, 5)}
+#: The transitions, by the number the library hands out, with the words of the core.
+_TRANSITIONS = {n: _lib.lib.crom_transition_name(n).decode() for n in (1, 2, 3, 4, 5, 60)}
 #: What the cycles do when they keep missing their deadline, or an input keeps being stale.
 _MISSES = {'warn': 0, 'deactivate': 1, 'fault': 2, 'stop': 3}
 
@@ -3061,8 +3078,13 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
     with _Signals(schedule, handle_signals):
         try:
             _create_cycle(component, cycle, schedule, pointer)
+            thrown = None
             while True:
-                _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
+                begun = lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick))
+                # The run ends with the failure of a transition: its exception leaves run.
+                if begun != 0 and thrown is not None:
+                    raise thrown
+                _lib.check(begun)
                 if tick.kind == _lib.TICK_STOP:
                     break
                 if tick.kind == _lib.TICK_STEP:
@@ -3074,10 +3096,16 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
                 elif tick.kind == _lib.TICK_TRANSITION:
                     accepted = False
                     try:
-                        # Refused by returning False; an exception fails it and leaves run.
+                        # Refused by returning False; an exception fails it: the core runs the
+                        # error processing, and the first one leaves run once it is over.
                         accepted = on_transition(_TRANSITIONS.get(tick.stop, 'unknown')) is not False
+                    except BaseException as error:  # noqa: B902 - raised when the run ends
+                        thrown = thrown or error
+                        _lib.fail_transition(error)
                     finally:
                         lib.crom_cycle_transition_done(pointer, accepted)
+            if thrown is not None:
+                raise thrown
             return _report(pointer)
         finally:
             if pointer:

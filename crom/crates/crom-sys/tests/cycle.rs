@@ -1110,7 +1110,7 @@ fn a_group_runs_the_code_of_each_member_in_order() {
             crom_component_transition(t.component, CROM_TRANSITION_DEACTIVATE, None, null_mut(), &mut made),
             CROM_ERR_ARGUMENT
         );
-        assert!(last_error().contains("cycles of its group exist"), "{}", last_error());
+        assert!(last_error().contains("a run drives its group"), "{}", last_error());
         assert_eq!(
             crom_component_transition(a, CROM_TRANSITION_DEACTIVATE, None, null_mut(), &mut made),
             CROM_ERR_ARGUMENT
@@ -1324,4 +1324,72 @@ fn the_schedule_says_whether_the_services_of_a_managed_node_are_offered() {
         assert!(none.is_null());
         assert_eq!(unsafe { crom_schedule_check(&asked) }, CROM_ERR_ARGUMENT);
     }
+}
+
+// What the component's own code (crom_component_on_transition) was asked.
+static OWN_SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn own_code(_user: *mut c_void, transition: i32) -> bool {
+    OWN_SAID.lock().unwrap().push(transition);
+    true
+}
+
+#[test]
+fn a_transition_without_code_uses_the_code_of_the_component() {
+    // The core decides: no code given, the component's own; none, simply made.
+    let t = Test::new();
+    OWN_SAID.lock().unwrap().clear();
+    let mut made = false;
+    unsafe {
+        assert_eq!(
+            crom_component_transition(t.component, CROM_TRANSITION_CONFIGURE, None, null_mut(), &mut made),
+            CROM_OK
+        );
+        assert!(made);
+        assert_eq!(crom_component_on_transition(t.component, Some(own_code), null_mut()), CROM_OK);
+        assert_eq!(
+            crom_component_transition(t.component, CROM_TRANSITION_ACTIVATE, None, null_mut(), &mut made),
+            CROM_OK
+        );
+        assert!(made);
+    }
+    assert_eq!(*OWN_SAID.lock().unwrap(), [CROM_TRANSITION_ACTIVATE]);
+}
+
+#[test]
+fn the_words_of_states_and_transitions_are_the_core_s() {
+    let word =
+        |p: *const std::ffi::c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string());
+    let states: Vec<_> = (0..=5).map(|n| word(crom_state_name(n))).collect();
+    assert_eq!(
+        states,
+        [
+            None,
+            Some("unconfigured".into()),
+            Some("inactive".into()),
+            Some("active".into()),
+            Some("finalized".into()),
+            None
+        ]
+    );
+    let transitions: Vec<_> =
+        [1, 2, 3, 4, 5, 60, 0, 6, 61, -1].into_iter().map(|n| word(crom_transition_name(n))).collect();
+    assert_eq!(
+        transitions,
+        [
+            Some("configure"),
+            Some("cleanup"),
+            Some("activate"),
+            Some("deactivate"),
+            Some("shutdown"),
+            Some("error"),
+            None,
+            None,
+            None,
+            None
+        ]
+        .map(|w| w.map(str::to_string))
+    );
+    // The same text every time.
+    assert_eq!(crom_state_name(2), crom_state_name(2));
 }

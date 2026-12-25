@@ -92,7 +92,7 @@ pub fn components(view: &View) -> Vec<Component> {
             // (granted: whether it was asked as Try or Required is only in descriptions) and the
             // chain of a stage. What each cycle owns is only in descriptions.
             let mut contract = crom::contract::ExecutionContract::periodic(period);
-            contract.deadline = if deadline.is_zero() { period } else { deadline };
+            contract.deadline = Some(if deadline.is_zero() { period } else { deadline });
             if info.status.rt_priority > 0 {
                 contract.executor.policy = crom::contract::Policy::Try;
                 contract.executor.priority = i32::try_from(info.status.rt_priority).ok();
