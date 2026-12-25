@@ -943,3 +943,40 @@ fn frozen_parameters_do_not_change_from_inside_or_outside() {
     assert_eq!(results, [Ok(())]);
     assert_eq!((*speed.get(), *count.get(), *late.get()), (2.0, 4, true));
 }
+
+// Parameters set from outside while an activity runs in the calling thread, next to another:
+// the driver of the life cycle answers them between its steps, as the component's own, not as
+// a write of that activity (D-173: they were refused, and nobody was answered).
+#[test]
+fn parameters_are_answered_when_an_activity_runs_in_the_calling_thread() {
+    let t = TestDomain::new();
+    let mut c = t.component("pilot");
+    let mut speed = c.param("speed", 1.0).unwrap();
+    let seen = Arc::new(Mutex::new(1.0));
+    let s = seen.clone();
+    let mut draw = c.activity("draw", every(10).in_calling_thread()).unwrap();
+    draw.step((), move |ctx, ()| {
+        let now = *speed.get();
+        *s.lock().unwrap() = now;
+        if now == 0.5 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut beat = c.activity("beat", every(10)).unwrap();
+    beat.step((), |_, ()| Ok(())).unwrap();
+    let mut asking = t.component("boss");
+    let asker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        crom::manage::set_parameters(
+            &mut asking,
+            "/pilot",
+            &[("speed", ParamValue::Double(0.5))],
+            Duration::from_secs(5),
+        )
+    });
+    crom::run(&[&c], vec![draw, beat], vec![]).unwrap();
+    assert_eq!(asker.join().unwrap(), Ok(()));
+    assert_eq!(*seen.lock().unwrap(), 0.5);
+}

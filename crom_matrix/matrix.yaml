@@ -71,7 +71,8 @@ models:
 
 # What each feature checks. `two_steps` needs a model with two steps; `clock` is the rate of
 # the clock of the step (and of the ticks of the models woken by data); a slow clock proves
-# that what came sooner was woken by something else. `not_applicable` says, per model,
+# that what came sooner was woken by something else, which wakes it at most 20 times a second
+# (at_most: without it, a step woken besides its clock runs for it at most as often as its clock). `not_applicable` says, per model,
 # language or `language model`, why a cell does not apply; `open` names a cell that fails for a
 # reason being worked on (the test expects it to fail, so that a fix is seen). `prints` are
 # lines the program must print, in that order; `ends: by itself` a program that ends without
@@ -137,6 +138,11 @@ features:
     clock: 1.0
     not_applicable:
       ada run: "Crom.Run takes inputs, not servers: a step woken by requests names its server in an activity (Crom.Activities.Set_Schedule)"
+    open:
+      run: &deferred "a lone step with a clock, woken by requests at most 20 times a second: a request that comes sooner than at_most after the last run waits for the next instant of the clock (1 s), not for the end of its gap; five requests in a row take 3 s (the stage defers it, run.rs decide, and the sequence sleeps until its clock)"
+      schedule: *deferred
+      activity: *deferred
+      calling_thread: *deferred
   max_age:
     says: "an input with max_age holds the step when stale: every step sees a fresh value"
   valid_for:

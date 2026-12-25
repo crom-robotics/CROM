@@ -134,6 +134,10 @@ fn schedule_of<P>(cell: &Cell<P>, base: Schedule) -> Schedule {
     if cell.requests {
         s = s.on_request();
     }
+    // What wakes it besides a slow clock wakes it at most 20 times a second.
+    if cell.clock < 20.0 {
+        s = s.at_most(20.0);
+    }
     s
 }
 

@@ -3402,7 +3402,7 @@ things are new:
 - **A rate from the configuration** (row 13): `Activity::hz_from(f)` in Rust,
   `Schedule::hz_from(f)` in C++, the `rate` of the stage of an activity in C: asked each time
   the component becomes active; its schedule is the most often it runs. Such an activity runs
-  as a chain of one step, which asks rates. Python, Ada and TypeScript: pending.
+  as a chain of one step, which asks rates. Python `hz_from=` and Ada `Hz_From` since D-173; TypeScript: pending (the core asks the rate in a thread of CROM, which may not call JavaScript; see 16.22).
 - **`crom::Trigger` declared empty** (D-160, C++): a member made later with
   `Component::trigger()` or the `trigger()` of a chain.
 - **The process.** Its code for transitions and its starting state are given before the run:
@@ -3536,6 +3536,11 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
   port (by its place in the list) has data the step has not had.
 - **An activity too.** `crom::on_new_data_of(ports...)` in the schedule of an activity: it
   wakes on those ports without owning them (where `crom::on_new_data(inputs...)` owns them).
+  Implemented with D-173 (the matrix found it missing): Rust `Activity::on_new_data_of` and
+  `Activity::on_topics` (on topics by name, D-161 use case 3), C `crom_activity_on_new_data_of`
+  and `crom_activity_on_topics` on an activity made with a NULL stage before its step, C++
+  `Schedule::on_new_data_of` and `on_topics`, Python `on_new_data_of=` and `on_topics=`, Ada
+  `Data_Of` and `Topics`, TypeScript `onNewDataOf` and `onTopics`.
 
 **How.**
 - A port keeps the topic it reads now in a small shared cell (an `Arc` with a lock that is
@@ -9622,6 +9627,13 @@ A contribution is complete when:
   format has its version and its entry in `docs/formats.md`; a changed command has its
   row in the grammar table and in `docs/cli.md`;
 - it has tests that fail without it, including the invalid inputs and the failure paths;
+- a new feature a step uses, or a new execution model, has its row or column in
+  `crom_matrix/matrix.yaml` and its code in every language's cell, and the matrix passes
+  (16.22); a program of the site's examples changed is changed in `crom_acceptance` too;
+- the battery runs the timing-sensitive suites a second time under load (`stress-ng` on part
+  of the cores, 16.22 rule 4); a test that fails there either assumed timing it must not (it is
+  made deterministic: a clock of its own, an order instead of a duration) or found a defect;
+  never a wider margin;
 - it adds no periodic wake-up, no allocation in steady state and no thread outside
   `Worker`;
 - this document describes it.
@@ -9663,7 +9675,7 @@ next caller would undo; one rule closes the whole class.
 
 ### 16.22 Tested from what the user wants, in every combination (D-173)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented.
+**Status.** Implemented (2026-12-25). Accepted by fmrico (2026-12-25). See "As implemented".
 
 **Why.** On 2026-12-25, with more than 3000 tests passing, the audit, the stress bench and the
 first examples written from a user's goal found defects in basic things: TF never updated in
@@ -9698,6 +9710,72 @@ and the runtime disagreeing about the same cycle. The causes were in how CROM wa
 - A feature or execution model is not done until its row or column of the matrix passes.
 - A defect found outside the tests gets the test that would have found it, in the matrix
   when it is a combination.
+
+**As implemented.**
+- **The matrix: `crom_matrix`**, a colcon package that is a test of CROM (nothing installed).
+  `matrix.yaml` is the one table: 21 features (topic, drain, service, action, parameter,
+  rate_param (`hz_from`), tf, tf_view (the per-cycle view), lifecycle, lifecycle_error, modes,
+  shared (`Shared` and `Mailbox`), trigger_data, trigger_port, trigger_topic, trigger_named,
+  trigger_request, max_age, valid_for, integrity, acceptance (D-166)) by 7 models (`run`,
+  `schedule` (D-174), `activity`, `calling_thread`, `chain`, `on_data`, `on_data_calling`) by
+  5 languages. What does not apply says why, per model, language or both (a model may say it
+  for a language: TypeScript has no chains); `open` marks a cell that fails for a reason being
+  worked on, and its test expects the failure, so a fix is seen. `generate.py` gives the cells
+  and writes, per language, the table its program dispatches on: a feature or a model added to
+  the table does not build until each language has it. One program per language
+  (`cells/<language>`) runs any `<feature> <model>`; `peer.py` plays the other side (data,
+  requests, goals, parameters, transforms, transitions, the cromd of the modes) and judges by
+  orders, values, counts and stamps, never by how fast a machine is, except where a wake-up is
+  told from a slow clock (a factor of ten). `test/test_matrix.py` runs the cells of a language
+  four at a time and reports each (one ctest per language: `matrix_rust`, `matrix_cpp`,
+  `matrix_python`, `matrix_ada`, `matrix_typescript`), about a minute each; a summary per
+  language is written next to the build (`matrix_<language>.txt`) and shown by the CI.
+- **What the matrix found** (each fixed in the core, with its test there):
+  - a server, a client or an action owned by one of several activities did not make its reply
+    topics (opened later, per client) the activity's: every answer was refused;
+  - in the calling thread the driver of the life cycle ran as the activity it shares the thread
+    with: the answers of the component's services (parameters) were refused;
+  - an activity could not wake on inputs it does not own nor on topics by name, as D-161 and
+    D-162 say it does: `Activity::on_new_data_of`, `Activity::on_topics`, C
+    `crom_activity_on_new_data_of`, `crom_activity_on_topics` (ABI 1.14, additive), and in
+    every language;
+  - a step of a chain could not wake on requests from the C interface:
+    `crom_chain_add_on_request`;
+  - cycles driven by the program (`crom_cycle_create`) ignored a schedule that wakes on data or
+    requests: refused now; C++, Python, Ada and TypeScript run a step given to `run()` that
+    wakes on its own inputs or servers as an activity of one step, as Rust does; a rate from
+    the configuration and waking on what it does not own are refused there (an activity's);
+  - Python, Ada had no `hz_from` for an activity; the Ada single-goal action server was not a
+    port an activity could own;
+  - a step asleep on its requests with a slow clock did not see a new client until its next
+    cycle: the data watch says when writers came and the sequence attends its servers;
+  - a component that declares nothing was described as an empty block that `crom check` could
+    not read: now `crom: {}`.
+- **Open** (in the table, with why): `acceptance` in the languages that decode their own types
+  (C++, Python, Ada, TypeScript): a sample that does not decode is refused in the step with an
+  error that ends the run, where Rust's picture refuses it before the step, which reads the value
+  it had; the core checks the CDR of byte inputs with a freshness contract only (D-171), and
+  should check it for every input a binding will decode. `rate_param` in TypeScript: the core
+  asks the rate in a thread of CROM, which may not call JavaScript (a turn for it, or a rate the
+  core reads from a parameter: a decision).
+- **Examples: `crom_acceptance`**, a colcon package with the ten programs of the site's "Code
+  examples", as the page shows them, for ROS 2 (`ros2/`, the reference, built on Rolling) and
+  for CROM (`crom/`), in C++ and Python. Each is started as a user starts it (a second program
+  1 s after the first), stopped with SIGINT, must end with code 0, and its output is judged by
+  what it is for: it talks and is heard, a service answers with the sums, an action ends with
+  its sequence after its feedback, the rates keep their order, the transforms are on their
+  circle, the transitions come in order. They were kept apart from `crom_examples` (another
+  repository): they gate CROM's own CI, as the guide does (`crom_guide_test`).
+- **Round trips.** For every model, `test_matrix.py` takes a program with a clock (topic) and
+  one woken by requests (trigger_request) through what it describes (`--crom-describe`), what
+  `crom check` reads of that (every component, nothing of the file refused) and what runs
+  (`crom ps --json`): the same cycles, with the same identities, periods and deadlines. What a
+  port accepted is what every binding shows: the `acceptance` row (D-166).
+- **Under load.** The battery runs its timing-sensitive suites again with background load
+  (16.20). The load-sensitive failures seen so far were tests that assumed timing (fixed: the
+  window of missed deadlines and the schedule of `Rate` are judged on a clock of their own) or
+  defects (fixed: a parameter was counted as changed after its answer was given, so whoever was
+  answered could still read the value before).
 
 ## 17. Packages, build, distribution and platforms
 
@@ -14612,7 +14690,8 @@ down (`tools/unsafe_budget.sh`); one way to do each thing (`tools/one_way.sh`); 
 internals from the command line, which only go down (`tools/public_api.sh`); the count of
 system calls on the data path; the reproducible build; that [formats.md](formats.md)
 matches the header of the C interface, and that the layout of the C interface only adds
-within 1.x; the pages of Crom Manager; every fuzz target for a few seconds, and the C interface
+within 1.x; the matrix of features, execution models and languages, with its round trips, and
+the site's code examples, ROS 2 and CROM (16.22); the pages of Crom Manager; every fuzz target for a few seconds, and the C interface
 and the C and C++ bindings under AddressSanitizer, UBSan and ThreadSanitizer. Every week, Miri
 and `cargo fuzz` for longer.
 

@@ -867,6 +867,8 @@ export interface RunOptions {
   onNewData?: In[];
   /** Also runs as soon as one of these servers is asked (as onNewData). */
   onRequest?: (Server | ActionServer | GoalsServer)[];
+  /** With onNewData or onRequest, the most runs per second for them, besides the clock. */
+  atMost?: number;
 }
 
 // Seconds as nanoseconds for the schedule: how long something lasts, judged by the core (D-166).
@@ -898,7 +900,7 @@ type Limits = Pick<RunOptions, 'maxCycles' | 'deadline' | 'budget' | 'onMiss' | 
 // What a run takes: one rule with an activity, an option it does not know is an error.
 const RUN_KEYS = new Set([
   'hz', 'maxCycles', 'inputs', 'name', 'start', 'onTransition', 'handleSignals', 'deadline', 'budget', 'onMiss',
-  'onStale', 'onStuck', 'onDaemonLost', 'lifecycleServices', 'onNewData', 'onRequest',
+  'onStale', 'onStuck', 'onDaemonLost', 'lifecycleServices', 'onNewData', 'onRequest', 'atMost',
 ]);
 
 // Refuses an option `known` does not have, said for `what` (a run, an activity).
@@ -1773,6 +1775,9 @@ export class Component {
       }
       const given = options as RunOptions;
       if (given.onNewData !== undefined || given.onRequest !== undefined) return this.runWoken(given, step);
+      if (given.atMost !== undefined) {
+        throw new CromError(Status.Argument, 'atMost is of what wakes a step besides its clock: onNewData or onRequest');
+      }
       return runOf(this, false, given, step);
     }
     const given = (options ?? {}) as RunComponentsOptions;

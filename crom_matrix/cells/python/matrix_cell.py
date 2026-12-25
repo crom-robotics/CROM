@@ -367,6 +367,9 @@ def wake(feature, extra):
         keywords['on_topics'] = feature.topics_of
     if feature.rate is not None:
         keywords['hz_from'] = feature.rate
+    if feature.clock < 20:
+        # What wakes it besides a slow clock wakes it at most 20 times a second.
+        keywords['at_most'] = 20.0
     return keywords
 
 

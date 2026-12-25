@@ -299,6 +299,8 @@ function options(f: Feature, extra: In[]): Record<string, unknown> {
     ...(onNewData.length ? { onNewData } : {}), ...(w.onRequest ? { onRequest: w.onRequest } : {}),
     ...(w.onNewDataOf ? { onNewDataOf: w.onNewDataOf } : {}), ...(w.onTopics ? { onTopics: w.onTopics } : {}),
     ...(w.on ? { on: w.on } : {}),
+    // What wakes it besides a slow clock wakes it at most 20 times a second.
+    ...(f.clock < 20 ? { atMost: 20 } : {}),
   };
 }
 
@@ -322,6 +324,7 @@ async function modelRun(f: Feature): Promise<void> {
   await running(f, cell, () => cell.run({
     hz: f.clock, inputs: f.inputs, start: f.start, onTransition: (t) => f.onTransition(t),
     ...(onNewData ? { onNewData } : {}), ...(onRequest ? { onRequest: onRequest as Server[] } : {}),
+    ...(f.clock < 20 ? { atMost: 20 } : {}),
   }, step));
 }
 

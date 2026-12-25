@@ -415,6 +415,10 @@ procedure Matrix_Cell is
    begin
       S.On_New_Data := S.On_New_Data or Data;
       S.On_Request := S.On_Request or Requests;
+      --  What wakes it besides a slow clock wakes it at most 20 times a second.
+      if Clock < 20.0 then
+         S := Crom.At_Most_Hz (S, 20.0);
+      end if;
       return S;
    end With_Wakes;
 

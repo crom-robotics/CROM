@@ -1209,3 +1209,29 @@ fn a_server_asleep_on_its_requests_attends_a_client_that_comes_later() {
     assert!(ready < Duration::from_secs(10), "{ready:?}");
     assert_eq!(served.load(Ordering::SeqCst), 3);
 }
+
+// A server owned by one of several activities of its component answers: the reply topic of
+// each client, opened later, belongs to that activity too (D-173: every answer was refused).
+#[test]
+fn a_server_of_one_of_several_activities_answers_every_client() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let mut answer = side.activity("answer", Schedule::every(Duration::from_millis(10)).handle_signals(false)).unwrap();
+    let served = Arc::new(AtomicU32::new(0));
+    let s = served.clone();
+    answer
+        .step(server, move |ctx, server| {
+            let n = u32::try_from(server.serve(add)?).unwrap_or(0);
+            if s.fetch_add(n, Ordering::SeqCst) + n >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut beat = side.activity("beat", Schedule::every(Duration::from_millis(10)).handle_signals(false)).unwrap();
+    beat.step((), |_, ()| Ok(())).unwrap();
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(20));
+    crom::run(&[&side], vec![answer, beat], vec![]).unwrap();
+    assert_eq!(asking.join().unwrap().len(), 3);
+}

@@ -450,6 +450,8 @@ crom::Schedule declared(Feature & f, crom::Schedule s)
   if (!f.topics_of.empty()) {s.on_topics(f.topics_of);}
   for (auto & trigger : f.on) {s.on(trigger);}
   if (f.rate) {s.hz_from(f.rate);}
+  // What wakes it besides a slow clock wakes it at most 20 times a second.
+  if (f.clock < 20.0) {s.at_most(20.0);}
   return s;
 }
 
@@ -482,6 +484,7 @@ void model_run(Feature & f)
   for (auto * list : {&f.data, &f.servers}) {
     for (auto & declare : *list) {declare(schedule);}
   }
+  if (f.clock < 20.0) {schedule.at_most(20.0);}
   running(f, cell, [&] {
       const auto report = cell.run(schedule, f.all, [&f](crom::Cycle & c) {f.step(c);});
       std::cout << "REPORT " << report << std::endl;

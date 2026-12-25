@@ -696,8 +696,7 @@ impl Schedule {
 
     /// With [`Schedule::on_new_data`], the most runs for data per second, besides those of
     /// the clock: data that comes sooner waits, and several that wait are one run. Without
-    /// it, a run each time data comes (a step of a chain with others: at most as many runs
-    /// for data as the chain has cycles).
+    /// it, as many runs for data as the clock has cycles.
     pub fn at_most(mut self, hz: f64) -> Self {
         match period_of_hz(hz) {
             Ok(gap) => self.at_most = Some(gap),
@@ -3320,8 +3319,7 @@ impl Cycle {
     // is already late must not be made later.
     fn watch_deadline(&mut self, missed: bool, took: Duration, now: Instant) {
         let (miss, after, within) = self.schedule.miss;
-        let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
-        self.misses = ((self.misses << 1) | u64::from(missed)) & mask;
+        self.misses = miss_window(self.misses, missed, within);
         if missed {
             self.warned.1 += 1;
             if took >= self.warned.2 {
@@ -4146,17 +4144,12 @@ impl<'a> Sequence<'a> {
             triggers.push(trigger);
         }
         check_triggers(&triggers, &stages, schedule.period)?;
-        // On data without at_most: at most as many runs for data as the sequence has cycles,
-        // so that a fast sensor never drags the other steps to its rate. A lone step (an
-        // activity, a run) has no others: it runs each time data comes, as its contract says
-        // (a least gap only from at_most, D-167).
-        let several = stages.iter().filter(|(_, stage)| !stage.is_driver()).count() > 1;
+        // On data without at_most: at most as many runs for data as the sequence has cycles.
         for (_, stage) in &mut stages {
             let cycle = stage.cycle_mut();
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
             // One that runs only on data runs each time it comes, unless it says at_most.
-            if several
-                && cycle.on.iter().any(crate::Trigger::is_data)
+            if cycle.on.iter().any(crate::Trigger::is_data)
                 && cycle.schedule.at_most.is_none()
                 && !most_asked
                 && cycle.schedule.clock
@@ -4584,4 +4577,34 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// The last `within` cycles as bits, the newest lowest, after one that `missed` or not: what a
+// reaction to missed deadlines counts (D-82), whatever the clock says.
+fn miss_window(window: u64, missed: bool, within: u32) -> u64 {
+    let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
+    ((window << 1) | u64::from(missed)) & mask
+}
+
+#[cfg(test)]
+mod miss_window_tests {
+    use super::miss_window;
+
+    // A miss every fifth cycle never makes two in the last three, and a reaction to 2 in 3
+    // never comes; two in a row do (D-173: the test of reactions asserted this through the
+    // time a machine under load takes, and failed there).
+    #[test]
+    fn misses_out_of_the_window_do_not_count() {
+        let mut window = 0;
+        for cycle in 0..60 {
+            window = miss_window(window, cycle % 5 == 0, 3);
+            assert!(window.count_ones() < 2, "cycle {cycle}: {window:b}");
+        }
+        window = miss_window(window, true, 3);
+        window = miss_window(window, true, 3);
+        assert_eq!(window.count_ones(), 2);
+        // At most 64 cycles are kept.
+        let all = (0..100).fold(0, |w, _| miss_window(w, true, 64));
+        assert_eq!(all.count_ones(), 64);
+    }
 }

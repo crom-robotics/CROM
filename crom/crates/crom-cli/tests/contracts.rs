@@ -63,15 +63,16 @@ fn run_program(variant: &str) {
         .insert("t/srv/Add", "int64 a\nint64 b\n---\nint64 sum")
         .insert("t/msg/Text", "string data");
     let domain = crom::Domain::with_dir(7, std::env::var("CROM_TEST_DOMAIN").unwrap()).unwrap();
-    let mut c = Component::builder("audit").domain(domain.clone()).interfaces(source.clone()).build().unwrap();
-    // A component of the run that declares nothing but its life cycle, next to it.
-    let idle = Component::builder("idle").domain(domain).interfaces(source).build().unwrap();
     if variant == "idle_neighbour" {
+        // A component of the run that declares nothing but its life cycle, next to another.
+        let c = Component::builder("audit").domain(domain.clone()).interfaces(source.clone()).build().unwrap();
+        let idle = Component::builder("idle").domain(domain).interfaces(source).build().unwrap();
         let mut a = c.activity("work", Schedule::every(ms(100)).handle_signals(false)).unwrap();
         a.step((), never).unwrap();
         crom::run(&[&c, &idle], vec![a], vec![]).unwrap();
         return;
     }
+    let mut c = Component::builder("audit").domain(domain).interfaces(source).build().unwrap();
     let schedule = schedule(variant);
     let requests = variant.ends_with("request") || variant.ends_with("both");
     let activity = variant.starts_with("act_");
