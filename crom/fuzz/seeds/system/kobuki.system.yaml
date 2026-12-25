@@ -1,0 +1,28 @@
+system: kobuki_nav
+domain: 7
+leader: /system_node
+start_timeout: 90
+environment: robot
+build: [easynav_system, kobuki_driver]
+machines:
+  kobuki:
+    ssh: crom@192.168.1.10
+    platform: linux-aarch64
+    root: ~/crom
+    clock: system
+    processes:
+      easynav:
+        run: system_main --ros-args --params-file config/easynav.yaml
+        after: [driver, lidar]
+        realtime: 50
+        cpus: [2, 3]
+        memory: 1G
+        env:
+          RMW_IMPLEMENTATION: rmw_zenoh_cpp
+          GREETING: "it's here"
+      driver:
+        run: kobuki_ros_node
+        nice: -5
+      lidar:
+        run: rplidar_node --ros-args -p serial_port:=/dev/ttyUSB0
+        after: driver

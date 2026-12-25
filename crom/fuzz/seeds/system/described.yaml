@@ -1,0 +1,53 @@
+# What this program declares (crom --crom-describe).
+crom__describe:
+  version: 1
+  crom: 0.0.1
+  program: "python3.12"
+/controller:
+  crom:
+    cycle:
+      rate: 100.0
+      deadline: 5ms
+      realtime: true
+      cpu: 2
+      budget: 1500us
+      raises: [news]
+    cycles:
+      slow:
+        rate: 0.5
+        start: inactive
+        chain: background
+        on: [news, more]
+        at_most: 2.0
+        owns: [output /status, shared writer plan]
+    inputs:
+      /scan:
+        type: sensor_msgs/msg/LaserScan
+        hash: RIHS01_aa
+        max_age: 150ms
+        local: true
+    outputs:
+      /cmd_vel:
+        type: geometry_msgs/msg/Twist
+    services:
+      /reset:
+        type: std_srvs/srv/Empty
+    clients:
+      /map:
+        type: nav_msgs/srv/GetMap
+    actions:
+      /go:
+        type: nav2_msgs/action/NavigateToPose
+    action_clients:
+      /dock:
+        type: t/action/Dock
+    parameters:
+      gain:
+        range: [0.0, 10.0]
+  ros__parameters:
+    gain: 2.0
+/robot/second:
+  crom:
+    outputs:
+      /second:
+        type: t/msg/Text
