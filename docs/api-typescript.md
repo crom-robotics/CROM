@@ -62,6 +62,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `maxAge` | the freshness contract, in seconds: a cycle runs its step only if the input is at most that old (else it is held); `undefined` for none |
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `refused()`, `invalidTimes()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `maxAge` is the contract the core keeps |
+| `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `lost` of the info of the next message of that writer |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
 An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`,
@@ -376,7 +377,10 @@ requests in flight, `call()` returns the number of each (a `bigint`) and `take()
 next answer that arrived as `[number, response]`; `await client.wait(seconds)` resolves when
 one may have arrived, away from the thread of Node. A client is used by one call at a time:
 asks and waits go in line, and while one is in flight the other calls are refused
-(`Status.WouldBlock`).
+(`Status.WouldBlock`). A loss is never silent (D-171): answers overwritten before the client
+took them, or requests its server lost because it called faster than the server took them,
+make `take()` throw `Status.Lost` once for each loss, before the answers kept;
+`server.lost()` and `client.lost()` count them.
 
 Every wait in TypeScript takes seconds as the core does (D-118): `0` does not wait,
 `Infinity` has no limit, and a negative number or `NaN` is a `CromError` with

@@ -28,3 +28,10 @@ declare function clearTimeout(t: unknown): void;
 declare function setInterval(f: () => void, ms: number): unknown;
 declare function clearInterval(t: unknown): void;
 declare function require(id: string): unknown;
+// What the declarations of @crom/node use of Node (its TF keeps a view per activity).
+declare module 'node:async_hooks' {
+  export class AsyncLocalStorage<T> {
+    getStore(): T | undefined;
+    run<R>(store: T, f: () => R): R;
+  }
+}

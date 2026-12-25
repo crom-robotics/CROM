@@ -891,6 +891,48 @@ fn a_client_that_asks_more_than_its_server_keeps_without_looking_is_told_what_it
 }
 
 #[test]
+fn a_client_that_calls_faster_than_its_server_takes_is_told_which_requests_were_lost() {
+    // Its requests overwritten in its own history before the server took them: the server
+    // counts them, and tells the client, whose take gives `Lost` (requests) once, before the
+    // answers to the ones kept; never a silent timeout (D-171, rule 2).
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut client = client_side.client_with::<Add>("/add", Options { history: 4, ..Options::default() }).unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0, "the server sees its client");
+    assert!(client.server_ready());
+    for n in 1..=40 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+    }
+    let served = server.serve(add).unwrap() as u64;
+    let lost = server.lost();
+    assert!(lost > 0, "its history keeps about four");
+    assert_eq!(served + lost, 40);
+    let told = client.take().unwrap_err();
+    let said = told.to_string();
+    assert!(matches!(told, Error::Lost { count, requests: true, .. } if count == lost), "{told:?}");
+    assert!(said.starts_with("/add: ") && said.contains("lost by the server"), "{said}");
+    let mut kept = Vec::new();
+    while let Some((number, answer)) = client.take().unwrap() {
+        assert_eq!(answer.sum, number as i64);
+        kept.push(number);
+    }
+    let expected: Vec<u64> = (lost + 1..=40).collect();
+    assert_eq!(kept, expected, "the ones kept, answered in order");
+    assert_eq!(client.lost(), lost);
+    // `crom ps` shows what the server lost.
+    let ps = crom::system::answer(&t.domain(), "ps", None).unwrap();
+    assert!(ps.contains(&format!("\"lost\": {lost}")) || ps.contains(&format!("\"lost\":{lost}")), "{ps}");
+    // Keeping up, nothing more is lost, and the client is not told again.
+    for n in 41..=43 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+        assert_eq!(server.serve(add).unwrap(), 1);
+        assert_eq!(client.take().unwrap().map(|(number, _)| number), Some(n as u64));
+    }
+    assert_eq!((server.lost(), client.lost(), client.take().unwrap()), (lost, lost, None));
+}
+
+#[test]
 fn a_client_that_keeps_many_requests_is_kept_as_many_answers() {
     // Its reply topic keeps what its requests keep, when more than the server keeps: the
     // client decides how many it may have in flight (the gateway asks so).

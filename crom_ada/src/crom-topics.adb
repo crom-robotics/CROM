@@ -34,7 +34,7 @@ package body Crom.Topics is
    function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
    function To_Info (Info : Crom.C.Sample_Info) return Sample_Info is
-     (Seq => Info.Seq, Stamp => To_Time (Info.Stamp_Ns), Writer => Info.Writer);
+     (Seq => Info.Seq, Stamp => To_Time (Info.Stamp_Ns), Writer => Info.Writer, Lost => Info.Lost);
 
    ------------
    -- Output --
@@ -169,7 +169,7 @@ package body Crom.Topics is
      (I : Input; Refuse : Boolean; Available : out Boolean; Info : out Crom.C.Sample_Info; Which : out Key)
    is
       Flag : aliased Interfaces.C.unsigned_char := 0;
-      Got  : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0);
+      Got  : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0, 0);
    begin
       Check
         (Integer
@@ -184,7 +184,7 @@ package body Crom.Topics is
    procedure Take (I : in out Input) is
       Data      : aliased System.Address := System.Null_Address;
       Len       : aliased Interfaces.C.size_t := 0;
-      Info      : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0);
+      Info      : aliased Crom.C.Sample_Info := (Crom.C.Sample_Info_Size, 0, 0, 0, 0, 0);
       Available : aliased Interfaces.C.unsigned_char := 0;
       Holds     : Boolean;
       Now       : Crom.C.Sample_Info;

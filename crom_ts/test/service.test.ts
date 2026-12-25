@@ -301,3 +301,29 @@ test('a client takes answers by number and waits for them: 0 does not wait, Infi
   server.close();
   node.close();
 });
+
+test('a client that calls faster than its server takes is told which requests were lost (D-171)', () => {
+  const node = new Component('ts_greedy');
+  const server = node.serve('/ts_greedy', TYPE);
+  const client = node.client('/ts_greedy', TYPE, { history: 4 });
+  const add = (r: Record<string, unknown>) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) });
+  assert.equal(server.serve(add), 0);
+  assert(client.ready());
+  for (let n = 1n; n <= 40n; n++) client.call({ a: n, b: 0n });
+  const served = server.serve(add);
+  const lost = server.lost();
+  assert(lost > 0, 'its history keeps the newest ones');
+  assert.equal(served + lost, 40);
+  assert.throws(() => client.take(), (e: unknown) => e instanceof CromError && e.status === Status.Lost && /lost by the server/.test(e.message));
+  const kept: bigint[] = [];
+  for (let a = client.take(); a; a = client.take()) {
+    assert.equal(a[1]['sum'], a[0]);
+    kept.push(a[0]);
+  }
+  assert.equal(kept.length, served);
+  assert.equal(kept[0], BigInt(lost + 1));
+  assert.equal(client.lost(), lost);
+  client.close();
+  server.close();
+  node.close();
+});

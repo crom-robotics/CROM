@@ -39,6 +39,10 @@ use std::time::{Duration, Instant};
 /// Which request a message is, or answers: 8 bytes before it.
 pub(crate) const HEADER: usize = 8;
 
+/// In the header of an answer: not an answer, but the requests from the number in the rest
+/// of the header on, as many as its 8 bytes of body say, which the server lost (D-171).
+pub(crate) const LOST_MARK: u64 = 1 << 63;
+
 /// How long a wait of a client sleeps at most before looking whether the process is being
 /// shut down (Ctrl-C): a wait is never longer than this past it.
 pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -127,8 +131,9 @@ struct Inbox {
 }
 
 impl Inbox {
-    // Takes what arrived, once all before was handed out; `note` sees every message.
-    fn refill(&mut self, input: &mut RawIn, mut note: impl FnMut(SampleInfo)) -> Result<(), Error> {
+    // Takes what arrived, once all before was handed out; `note` sees every message, with
+    // the number its header gives, if it has one.
+    fn refill(&mut self, input: &mut RawIn, mut note: impl FnMut(SampleInfo, Option<u64>)) -> Result<(), Error> {
         if !self.items.is_empty() {
             return Ok(());
         }
@@ -137,7 +142,7 @@ impl Inbox {
         input.take_each(
             &mut (bytes, items),
             |(bytes, items), message, info: SampleInfo| {
-                note(info);
+                note(info, split(message).map(|(seq, _)| seq));
                 // What is too short to say which request it is, is not one: it is left out.
                 if let Some((seq, body)) = split(message) {
                     let start = bytes.len();
@@ -164,6 +169,9 @@ pub struct BytesServer {
     answers: Answers,
     inbox: Inbox,
     buffer: Vec<u8>,
+    // Requests lost in the history of a client, to tell it: (its writer, the number of the
+    // first, how many); reused.
+    lost: Vec<(u64, u64, u64)>,
     movable: Movable,
 }
 
@@ -424,7 +432,8 @@ impl BytesServer {
         movable: Movable,
     ) -> Self {
         let answers = Answers::new(domain, reply, shape);
-        let mut server = BytesServer { requests, answers, inbox: Inbox::default(), buffer: Vec::new(), movable };
+        let mut server =
+            BytesServer { requests, answers, inbox: Inbox::default(), buffer: Vec::new(), lost: Vec::new(), movable };
         server.answers.follow(&mut server.requests, true);
         server
     }
@@ -499,11 +508,34 @@ impl BytesServer {
         }
     }
 
-    // Takes what arrived, and follows the clients that came with it.
+    // Takes what arrived, and follows the clients that came with it. A client whose requests
+    // its history overwrote before they were taken is told which (D-171): the numbers of a
+    // client's requests go one by one, as their sequence does, so the ones lost are the ones
+    // just before the first that came after them.
     fn refill(&mut self) -> Result<(), Error> {
-        let taken = self.inbox.refill(&mut self.requests, |_| {});
+        let lost = &mut self.lost;
+        let taken = self.inbox.refill(&mut self.requests, |info, number| {
+            if let (true, Some(number)) = (info.lost > 0, number) {
+                lost.push((info.writer, number.saturating_sub(info.lost), info.lost));
+            }
+        });
         self.answers.follow(&mut self.requests, false);
+        for i in 0..self.lost.len() {
+            let (writer, first, count) = self.lost[i];
+            self.buffer.clear();
+            self.buffer.extend_from_slice(&(LOST_MARK | first).to_le_bytes());
+            self.buffer.extend_from_slice(&count.to_le_bytes());
+            // A client gone has nobody to tell; one that cannot be told counts it anyway.
+            let _ = self.answers.send(self.answers.number(writer), &self.buffer);
+        }
+        self.lost.clear();
         taken
+    }
+
+    /// How many requests it lost: overwritten in the histories of their clients before it
+    /// took them (D-171, rule 2). Each client is told which of its requests were lost.
+    pub fn lost(&self) -> u64 {
+        self.requests.lost()
     }
 
     /// The next request that was not taken yet, oldest first, with the ticket its answer
@@ -572,12 +604,20 @@ pub struct BytesClient {
     answered: u64,
     // The answer `ask` and `answer` hand out.
     answer: Vec<u8>,
-    // The number of the last answer each writer of its topic gave it, by the number its
-    // input gives the writer: every answer of a writer is for it, so a number skipped is an
-    // answer lost; and how many were lost since `take` last said so.
-    heard: Vec<(u64, u64)>,
+    // Answers of its own lost in its reply topic (the core counts them, D-171) not said yet
+    // by `take`; every call it was told was lost; and the last request it was told its
+    // server lost (a second server tells it again).
+    unsaid: u64,
     lost: u64,
+    told: u64,
     movable: Movable,
+}
+
+// What a client takes next: an answer (its number and where its bytes are in the inbox), or
+// calls lost: requests its server lost, or answers of its own.
+enum Got {
+    Answer(u64, usize, usize),
+    Lost { requests: bool, count: u64 },
 }
 
 impl BytesClient {
@@ -590,8 +630,9 @@ impl BytesClient {
             next: 1,
             answered: 0,
             answer: Vec::new(),
-            heard: Vec::new(),
+            unsaid: 0,
             lost: 0,
+            told: 0,
             movable,
         }
     }
@@ -633,8 +674,7 @@ impl BytesClient {
         }
         // What the old one still had to say does not come.
         self.inbox.items.clear();
-        self.heard.clear();
-        self.lost = 0;
+        self.unsaid = 0;
         Ok(())
     }
 
@@ -677,52 +717,64 @@ impl BytesClient {
     }
 
     /// The next answer that arrived, with the number of the request it answers. `None`
-    /// when there is none yet. [`Error::Lost`] once, before the answers that are left, when
-    /// some were overwritten before they were taken: it asked more than its server keeps
-    /// for it without looking (D-171).
+    /// when there is none yet. [`Error::Lost`] once for each loss, before the answers that
+    /// are left: answers overwritten before they were taken (it asked more than its server
+    /// keeps for it without looking), or requests its server lost (it called faster than the
+    /// server took them, D-171).
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
-        self.outside();
-        loop {
-            if self.inbox.items.is_empty() {
-                let (heard, lost) = (&mut self.heard, &mut self.lost);
-                self.inbox.refill(&mut self.replies, |info| {
-                    let index = heard.iter().position(|(writer, _)| *writer == info.writer).unwrap_or_else(|| {
-                        heard.push((info.writer, 0));
-                        heard.len() - 1
-                    });
-                    let last = &mut heard[index].1;
-                    *lost += info.seq.saturating_sub(*last).saturating_sub(1);
-                    *last = (*last).max(info.seq);
-                })?;
-                self.forget_writers_gone();
-            }
-            if self.lost > 0 {
-                let count = std::mem::take(&mut self.lost);
-                return Err(Error::Lost { name: self.movable.name().to_string(), count });
-            }
-            match self.inbox.items.front().copied() {
-                None => return Ok(None),
-                // Answered already (by another server), or an answer to nothing we asked.
-                Some((_, seq, _, _)) if seq <= self.answered || seq >= self.next => {
-                    self.inbox.items.pop_front();
-                }
-                Some((_, seq, start, end)) => {
-                    self.inbox.items.pop_front();
-                    self.answered = seq;
-                    return Ok(Some((seq, &self.inbox.bytes[start..end])));
-                }
-            }
+        match self.next_got()? {
+            None => Ok(None),
+            Some(Got::Answer(seq, start, end)) => Ok(Some((seq, &self.inbox.bytes[start..end]))),
+            Some(Got::Lost { requests, count }) => Err(self.lost_error(requests, count)),
         }
     }
 
-    // The writers of its topic it heard from and that are gone are forgotten, once they
-    // are more than the ones there.
-    fn forget_writers_gone(&mut self) {
-        if self.heard.len() <= self.replies.writers() + 2 {
-            return;
+    // What `take` gives next.
+    fn next_got(&mut self) -> Result<Option<Got>, Error> {
+        self.outside();
+        loop {
+            if self.inbox.items.is_empty() {
+                // Every answer on its topic is for it: what the core counts lost there is its own.
+                let unsaid = &mut self.unsaid;
+                self.inbox.refill(&mut self.replies, |info, _| *unsaid += info.lost)?;
+            }
+            if self.unsaid > 0 {
+                let count = std::mem::take(&mut self.unsaid);
+                self.lost += count;
+                return Ok(Some(Got::Lost { requests: false, count }));
+            }
+            let Some((_, seq, start, end)) = self.inbox.items.pop_front() else { return Ok(None) };
+            if seq & LOST_MARK != 0 {
+                // Requests its server lost: of what it asked, and not answered yet.
+                let said =
+                    self.inbox.bytes.get(start..end).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
+                let end = (seq & !LOST_MARK).saturating_add(said).min(self.next);
+                let first = (seq & !LOST_MARK).max(self.told + 1);
+                if end > first {
+                    self.told = end - 1;
+                    self.lost += end - first;
+                    return Ok(Some(Got::Lost { requests: true, count: end - first }));
+                }
+                continue;
+            }
+            // Answered already (by another server), or an answer to nothing we asked.
+            if seq <= self.answered || seq >= self.next {
+                continue;
+            }
+            self.answered = seq;
+            return Ok(Some(Got::Answer(seq, start, end)));
         }
-        let there: Vec<u64> = self.replies.writer_ids().map(|(key, _, _)| key).collect();
-        self.heard.retain(|(writer, _)| there.contains(writer));
+    }
+
+    fn lost_error(&self, requests: bool, count: u64) -> Error {
+        Error::Lost { name: self.movable.name().to_string(), count, requests }
+    }
+
+    /// How many of its calls it was told were lost (D-171, rule 2): answers overwritten in its
+    /// reply topic before it took them, and requests its server lost. Each loss is also an
+    /// [`Error::Lost`] of [`BytesClient::take`].
+    pub fn lost(&self) -> u64 {
+        self.lost
     }
 
     /// Blocks until an answer may have arrived, for at most `timeout`. Not for a step
@@ -798,18 +850,19 @@ impl BytesClient {
 
     // Takes what arrived; whether the answer to request `number` was there. If it was,
     // it is kept to be handed out; the others are dropped, and so is a loss of them: the
-    // answer to the last request is the newest, never the one overwritten.
+    // answer to the last request is the newest, never the one overwritten, and the last
+    // request is never the one its server lost (only a newer one overwrites it).
     fn keep_answer_to(&mut self, number: u64) -> Result<bool, Error> {
         let mut kept = std::mem::take(&mut self.answer);
         let mut found = false;
         let taken = loop {
-            match self.take() {
-                Ok(Some((answered, bytes))) if answered == number => {
+            match self.next_got() {
+                Ok(Some(Got::Answer(answered, start, end))) if answered == number => {
                     kept.clear();
-                    kept.extend_from_slice(bytes);
+                    kept.extend_from_slice(&self.inbox.bytes[start..end]);
                     found = true;
                 }
-                Ok(Some(_)) | Err(Error::Lost { .. }) => {}
+                Ok(Some(_)) => {}
                 Ok(None) => break Ok(found),
                 Err(e) => break Err(e),
             }
@@ -850,6 +903,11 @@ impl<S: Service> Server<S> {
     /// Fully qualified name of the service.
     pub fn name(&self) -> &str {
         self.raw.name()
+    }
+
+    /// How many requests it lost. See [`BytesServer::lost`].
+    pub fn lost(&self) -> u64 {
+        self.raw.lost()
     }
 
     /// The next request that was not taken yet, oldest first, with the ticket its answer
@@ -942,6 +1000,16 @@ impl<S: Service> Client<S> {
     /// Fully qualified name of the service.
     pub fn name(&self) -> &str {
         self.raw.name()
+    }
+
+    /// How many of its calls it was told were lost. See [`BytesClient::lost`].
+    pub fn lost(&self) -> u64 {
+        self.raw.lost()
+    }
+
+    /// Blocks until an answer may have arrived, for at most `timeout`. See [`BytesClient::wait`].
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.raw.wait(timeout)
     }
 
     /// Whether a server of the service is there. A request sent while there is none is
@@ -1038,6 +1106,10 @@ macro_rules! service_port {
                 self.name()
             }
 
+            fn port_lost(&self) -> u64 {
+                self.lost()
+            }
+
             fn request_topics(&self, topics: &mut Vec<String>) {
                 self.asked_on(topics);
             }
@@ -1069,6 +1141,10 @@ macro_rules! typed_service_port {
 
             fn port_topic(&self) -> &str {
                 self.name()
+            }
+
+            fn port_lost(&self) -> u64 {
+                self.raw.port_lost()
             }
 
             fn request_topics(&self, topics: &mut Vec<String>) {

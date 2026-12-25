@@ -252,6 +252,8 @@ package body Crom is
    function Invalid_Times (I : Any_Input'Class) return Interfaces.Unsigned_64 is
      (Crom.C.In_Invalid_Times (Open_Handle (I)));
 
+   function Lost (I : Any_Input'Class) return Interfaces.Unsigned_64 is (Crom.C.In_Lost (Open_Handle (I)));
+
    procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class) is
    begin
       if Set.Count = Set.Items'Last then
@@ -989,6 +991,7 @@ package body Crom is
       Field ("crom_sample_info_t.stamp_ns", R1.Stamp_Ns'Position, R1.Stamp_Ns'Size / 8);
       Field ("crom_sample_info_t.writer", R1.Writer'Position, R1.Writer'Size / 8);
       Field ("crom_sample_info_t.generation", R1.Generation'Position, R1.Generation'Size / 8);
+      Field ("crom_sample_info_t.lost", R1.Lost'Position, R1.Lost'Size / 8);
       Size ("crom_remote_port_t", C.Remote_Port'Object_Size / 8, C.Remote_Port'Alignment);
       Field ("crom_remote_port_t.size", R2.Size'Position, R2.Size'Size / 8);
       Field ("crom_remote_port_t.kind", R2.Kind'Position, R2.Kind'Size / 8);

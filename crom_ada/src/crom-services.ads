@@ -79,6 +79,10 @@ package Crom.Services is
    --  Not for a step (Would_Block_Error there).
    function Wait (S : in out Server; Timeout : Duration) return Boolean;
 
+   --  How many requests it lost: overwritten in their clients' histories before it took them
+   --  (D-171). Each client is told which: its Take raises Lost_Error.
+   function Lost (S : Server) return Interfaces.Unsigned_64;
+
    --  Releases it now; closing twice is harmless.
    procedure Close (S : in out Server);
 
@@ -98,13 +102,18 @@ package Crom.Services is
    --  Whether a server of the service is there.
    function Ready (Cl : Client) return Boolean;
 
+   --  How many of its calls it was told were lost (D-171): answers overwritten before it took
+   --  them, and requests its server lost.
+   function Lost (Cl : Client) return Interfaces.Unsigned_64;
+
    --  Sends a request without waiting: for a step, which looks at Answer in later cycles.
    procedure Call (Cl : in out Client; R : Request);
    --  The same, with the number of the request, which its answer carries (see Take).
    procedure Call (Cl : in out Client; R : Request; Seq : out Interfaces.Unsigned_64);
 
    --  The next answer that arrived, with the number of the request it answers; Available is
-   --  False if there is none. Never waits.
+   --  False if there is none. Never waits. Lost_Error once for each loss, before the answers
+   --  left: answers overwritten before they were taken, or requests its server lost (D-171).
    procedure Take
      (Cl : in out Client; A : out Response; Seq : out Interfaces.Unsigned_64; Available : out Boolean);
 

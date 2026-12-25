@@ -861,7 +861,9 @@ impl<S: Source> Component<S> {
     /// Connects for reading a topic as encoded bytes, with the type given by name.
     pub fn connect_in_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesIn, Error> {
         let record = self.record(Direction::Subscription, name, ros_type, &options)?;
-        Ok(BytesIn::new(RawIn::open(&self.domain, record)?))
+        // Its type, for the check of what a cycle accepts under a freshness contract (D-166).
+        let codec = self.codec(name, ros_type)?;
+        Ok(BytesIn::new(RawIn::open(&self.domain, record)?, codec))
     }
 
     /// Connects for writing a topic as encoded bytes, with the type given by name.

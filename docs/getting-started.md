@@ -693,9 +693,9 @@ While the relay runs, `crom ps` shows what its cycles are doing, without asking 
 anything:
 
 ```
-COMPONENT  WHERE  PID     STATE  IN  OUT  SRV  RETRY  CYCLE
-/relay     local  872106  alive  1   1    -    0      running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
-/talker    local  872108  alive  0   1    -    0      -
+COMPONENT  WHERE  PID     STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
+/relay     local  872106  alive  1   1    -    0      0     running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/talker    local  872108  alive  0   1    -    0      0     -
 ```
 
 With the talker stopped, the same line says `held: 2.0 Hz, 15 steps, 7 held, ...`: the
@@ -840,10 +840,10 @@ in `crom ps`, three rows in `crom trace stats`, each with its own counters and i
 freshness contracts.
 
 ```
-COMPONENT    WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
-/controller  local  1016078  alive  1   0    -    0      running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 9 us (max 10 us)
-/filter      local  1016078  alive  1   1    -    0      running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 3 us (max 6 us)
-/sensor      local  1016078  alive  0   1    -    0      running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 6 us (max 8 us)
+COMPONENT    WHERE  PID      STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
+/controller  local  1016078  alive  1   0    -    0      0     running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 9 us (max 10 us)
+/filter      local  1016078  alive  1   1    -    0      0     running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 3 us (max 6 us)
+/sensor      local  1016078  alive  0   1    -    0      0     running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 6 us (max 8 us)
 ```
 
 `chain_pipeline_cpp` and `chain_pipeline_py` are the same program. A number as argument is how many
@@ -870,11 +870,11 @@ the controller; the slow part is an **activity** of the controller, `plan`.
 line of `crom ps` has its own rate, its own counters, and the chain it runs in (`loop`):
 
 ```
-COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  CYCLE
-/controller       local  2203454  alive  0   1    5    0      running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 2 us) [drives the life cycle]
-/controller:fast  local  2203454  alive  0   0    0    0      running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [chain fast]
-/controller:plan  local  2203454  alive  0   0    0    0      running: 5.0 Hz, 10 steps, 0 held, 0 late, 0 skipped, step 19 us (max 55 us)
-/sensor           local  2203454  alive  0   0    0    0      running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [chain fast]
+COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
+/controller       local  2203454  alive  0   1    5    0      0     running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 2 us) [drives the life cycle]
+/controller:fast  local  2203454  alive  0   0    0    0      0     running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [chain fast]
+/controller:plan  local  2203454  alive  0   0    0    0      0     running: 5.0 Hz, 10 steps, 0 held, 0 late, 0 skipped, step 19 us (max 55 us)
+/sensor           local  2203454  alive  0   0    0    0      0     running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [chain fast]
 ```
 
 A rate of its own is kept without drift whatever the two rates are: thirty times per

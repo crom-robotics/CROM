@@ -562,6 +562,107 @@ TEST(Api, a_stale_value_never_comes_back_and_a_value_keeps_its_own_expiry)
   crom_component_destroy(raw);
 }
 
+TEST(Api, a_drain_says_what_its_writer_lost_and_the_input_counts_it)
+{
+  // A loss is never silent (D-171): with the next message of its writer, and in lost().
+  Domain domain;
+  auto component = domain.component("node");
+  crom::Options small = crom::Options::with_capacity(32).as_fixed();
+  small.history = 4;
+  auto out = component.connect_out<String>("/events", small);
+  auto input = component.connect_in<String>("/events");
+  out.set(text("m1"));
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> got;
+  const auto collect = [&](const String &, const crom::SampleInfo & info) {
+      got.emplace_back(info.seq, info.lost);
+    };
+  input.drain(collect);
+  ASSERT_EQ(got, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{1, 0}}));
+  for (int n = 2; n <= 31; ++n) {
+    out.set(text("m" + std::to_string(n)));
+  }
+  got.clear();
+  input.drain(collect);
+  ASSERT_FALSE(got.empty());
+  const std::uint64_t lost = got[0].second;
+  EXPECT_GT(lost, 0u) << "the history keeps about four";
+  EXPECT_EQ(got[0].first, 2 + lost);
+  EXPECT_EQ(got.size() + lost, 30u);
+  for (std::size_t i = 1; i < got.size(); ++i) {
+    EXPECT_EQ(got[i].second, 0u);
+  }
+  EXPECT_EQ(input.lost(), lost);
+}
+
+TEST(Api, a_client_that_calls_faster_than_its_server_takes_is_told)
+{
+  // The requests its history overwrote before the server took them (D-171).
+  using crom::example_interfaces::srv::AddTwoInts;
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve<AddTwoInts>("/add");
+  crom::Options keep;
+  keep.history = 4;
+  auto client = node.client<AddTwoInts>("/add", keep);
+  const auto add = [](const AddTwoInts::Request & r) {
+      AddTwoInts::Response response;
+      response.sum = r.a + r.b;
+      return response;
+    };
+  EXPECT_EQ(server.serve(add), 0u);
+  ASSERT_TRUE(client.server_ready());
+  for (std::int64_t n = 1; n <= 40; ++n) {
+    AddTwoInts::Request request;
+    request.a = n;
+    client.call(request);
+  }
+  const std::uint64_t served = server.serve(add);
+  const std::uint64_t lost = server.lost();
+  EXPECT_GT(lost, 0u);
+  EXPECT_EQ(served + lost, 40u);
+  EXPECT_EQ(status_of([&] {client.take();}), crom::Status::Lost);
+  std::vector<std::uint64_t> kept;
+  while (auto answer = client.take()) {
+    EXPECT_EQ(answer->second.sum, static_cast<std::int64_t>(answer->first));
+    kept.push_back(answer->first);
+  }
+  ASSERT_EQ(kept.size(), served);
+  EXPECT_EQ(kept.front(), lost + 1);
+  EXPECT_EQ(kept.back(), 40u);
+  EXPECT_EQ(client.lost(), lost);
+}
+
+TEST(Run, a_cycle_with_a_freshness_contract_does_not_run_on_what_cannot_be_decoded)
+{
+  // The core checks the sample against its type before the cycle accepts it (D-166).
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/s");
+  auto input = component.connect_in<String>("/s");
+  input.set_max_age(50ms);
+  crom_component_t * raw = nullptr;
+  ASSERT_EQ(crom_component_create_in("raw", nullptr, 6, domain.dir().c_str(), &raw), CROM_OK);
+  crom_out_t * bad = nullptr;
+  ASSERT_EQ(crom_connect_out(raw, "/s", String::TYPE, nullptr, &bad), CROM_OK);
+  const std::uint8_t garbage[] = {0x00, 0x01, 0x00, 0x00};
+  ASSERT_EQ(crom_out_set(bad, garbage, sizeof(garbage), nullptr), CROM_OK);
+  int ran = 0;
+  auto report = component.run(
+    crom::Schedule::every(1ms).handle_signals(false).max_cycles(2), crom::Inputs(input),
+    [&](crom::Cycle &) {++ran;});
+  EXPECT_EQ(ran, 0);
+  EXPECT_EQ(report.held, 2u);
+  EXPECT_EQ(input.refused(), 1u);
+  out.set(text("good"));
+  std::string seen;
+  component.run(
+    crom::Schedule::every(1ms).handle_signals(false).max_cycles(1), crom::Inputs(input),
+    [&](crom::Cycle &) {seen = input.get()->data;});
+  EXPECT_EQ(seen, "good");
+  crom_out_destroy(bad);
+  crom_component_destroy(raw);
+}
+
 TEST(Api, a_stamp_from_the_future_has_no_age_and_is_counted)
 {
   // TIME-01: a stamp 10 s ahead is invalid time, kept as a value, never fresh (D-166).

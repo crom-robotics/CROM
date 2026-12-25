@@ -146,6 +146,8 @@ pub(crate) struct Refused {
     rarely: Rarely,
     // Values accepted with a stamp ahead of the clock (D-166): not fresh, counted, said.
     ahead: Rarely,
+    // Messages its writers' histories overwrote before it read them (D-171, rule 2).
+    lost: Rarely,
 }
 
 impl Refused {
@@ -154,8 +156,8 @@ impl Refused {
     }
 
     fn every(teller: Teller, clock: Option<crate::Clock>, who: String, topic: &str, every: Duration) -> Self {
-        let (rarely, ahead) = (Rarely::new(every), Rarely::new(every));
-        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely, ahead }
+        let (rarely, ahead, lost) = (Rarely::new(every), Rarely::new(every), Rarely::new(every));
+        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely, ahead, lost }
     }
 
     /// How many it refused.
@@ -181,6 +183,20 @@ impl Refused {
         self.ahead.total()
     }
 
+    /// Counts `n` messages lost: overwritten in a writer's history before they were read
+    /// (D-171); said now if it may be.
+    pub(crate) fn note_lost(&mut self, n: u64) {
+        if n > 0 {
+            self.lost.count_many(n);
+            self.say();
+        }
+    }
+
+    /// How many messages were lost.
+    pub(crate) fn lost(&self) -> u64 {
+        self.lost.total()
+    }
+
     /// Says what was refused and not said yet, if it may now: never inside a step, at most
     /// every [`SAY_EVERY`] (the first at once).
     pub(crate) fn say(&mut self) {
@@ -191,6 +207,15 @@ impl Refused {
         if let Some(n) = self.ahead.due() {
             let text = line(format_args!(
                 "{n} message(s) of {} stamped ahead of the clock of the domain: invalid time, not fresh (said at most every {} s)",
+                self.topic,
+                SAY_EVERY.as_secs()
+            ));
+            self.teller.tell(Kind::Late, Level::Warn, &self.who, stamp(), text.as_str());
+        }
+        if let Some(n) = self.lost.due() {
+            let text = line(format_args!(
+                "lost {n} message(s) of {}: overwritten in their writer's history before they were read (read more \
+                 often, or a deeper history; said at most every {} s)",
                 self.topic,
                 SAY_EVERY.as_secs()
             ));

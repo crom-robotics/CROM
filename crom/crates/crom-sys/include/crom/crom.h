@@ -187,6 +187,9 @@ typedef struct crom_sample_info_t
   /* What the input was bound to when it gave it (ABI 1.14): changes when the input moves (its
    * remap, one from outside). A decoded copy of another generation is not its value. */
   uint64_t generation;
+  /* Messages of the same writer lost just before it, overwritten in its history before they
+   * were read (ABI 1.14, D-171): only a drain says it; 0 otherwise. */
+  uint64_t lost;
 } crom_sample_info_t;
 
 /* Writes a message into `buffer` (of `capacity` bytes) and returns its size, or a
@@ -634,6 +637,10 @@ uint64_t crom_in_refused(const crom_in_t * input);
 /* How many values it accepted stamped ahead of the clock of the domain: kept, never fresh
  * (ABI 1.14, D-166). 0 for NULL. */
 uint64_t crom_in_invalid_times(const crom_in_t * input);
+/* How many messages of its topic the input lost: overwritten in their writer's history before
+ * a drain read them (ABI 1.14, D-171). A drain also says them in the info of the next message
+ * of the same writer (`lost`). 0 for NULL. */
+uint64_t crom_in_lost(const crom_in_t * input);
 /* The freshness contract set with crom_in_set_max_age(), in nanoseconds: -1 for none and
  * for NULL (ABI 1.14, D-166). */
 int64_t crom_in_max_age(const crom_in_t * input);
@@ -1124,6 +1131,10 @@ crom_status_t crom_server_serve(
 /* The response the code of crom_server_serve answers with: `len` bytes of the response type. */
 crom_status_t crom_reply_set(crom_reply_t * reply, const uint8_t * data, size_t len);
 
+/* How many requests the server lost: overwritten in their clients' histories before it took
+ * them (ABI 1.14, D-171). Each client is told which: its take gives CROM_ERR_LOST. 0 for NULL. */
+uint64_t crom_server_lost(const crom_server_t * server);
+
 /* Makes requests to service `name`. The service does not need to be served yet. */
 crom_status_t crom_client_create(
   crom_component_t * component, const char * name, const char * service_type,
@@ -1139,8 +1150,9 @@ crom_status_t crom_client_ready(crom_client_t * client, bool * ready);
 crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, size_t len, uint64_t * seq);
 
 /* The next answer that arrived, with the number of the request it answers: `*available`
- * tells. `*data` stays valid until the next call on this client. CROM_ERR_LOST once, before
- * the answers left, when some were overwritten before they were taken (D-171). */
+ * tells. `*data` stays valid until the next call on this client. CROM_ERR_LOST once for each
+ * loss, before the answers left: answers overwritten before they were taken, or requests its
+ * server lost (D-171). */
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
 
@@ -1182,6 +1194,10 @@ crom_status_t crom_client_call_wait(
 /* Blocks until an answer may have arrived, for at most `timeout_ns`. Not for a step that
  * must not block. */
 crom_status_t crom_client_wait(crom_client_t * client, int64_t timeout_ns, bool * arrived);
+
+/* How many of its calls the client was told were lost (ABI 1.14, D-171): answers overwritten
+ * before it took them, and requests its server lost. 0 for NULL. */
+uint64_t crom_client_lost(const crom_client_t * client);
 
 /* ---- Actions: a goal that takes time, news while it is pursued, and how it ends ----
  *

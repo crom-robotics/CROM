@@ -262,6 +262,9 @@ pub struct Past<'a> {
     pub check: Check,
     /// When it was published, and its header check (D-166).
     pub written: Written,
+    /// How many messages of its writer were overwritten just before it, before this
+    /// reader got to them (D-171, rule 2).
+    pub lost: u64,
 }
 
 /// A history followed from outside.
@@ -319,7 +322,7 @@ impl HistoryReader {
         }
         let start = word(&map, OFF_START).load(SeqCst);
         let cursor = word(&map, if from_oldest { OFF_TAIL } else { OFF_HEAD }).load(SeqCst);
-        Ok(Some(HistoryReader {
+        let mut reader = HistoryReader {
             map,
             ring,
             max_payload,
@@ -328,7 +331,37 @@ impl HistoryReader {
             scratch: vec![0; padded(max_payload) as usize],
             pid,
             start,
-        }))
+        };
+        // What comes before the first message it can read is not its loss; what is
+        // overwritten from it on is.
+        reader.last_seq = reader.peek_seq().map(|seq| seq.saturating_sub(1));
+        Ok(Some(reader))
+    }
+
+    // The number of the message at the cursor, if one is there whole.
+    fn peek_seq(&self) -> Option<u64> {
+        let mut position = self.cursor;
+        // A lap mark at most once: the message is at the start of the next lap.
+        for _ in 0..2 {
+            if position >= word(&self.map, OFF_HEAD).load(SeqCst) || position % 8 != 0 || !self.intact(position) {
+                return None;
+            }
+            let length = self.at(position);
+            if length == SKIP {
+                position += self.ring - position % self.ring;
+                continue;
+            }
+            let seq = self.at(position + 8);
+            return (length <= self.max_payload && self.intact(position)).then_some(seq);
+        }
+        None
+    }
+
+    /// Says that the messages up to `seq` were written before this reader came: from the
+    /// next one on, what is overwritten before it is read is lost. Nothing if it already
+    /// knows where it starts (it found a message when it opened, or it read one).
+    pub fn expect_after(&mut self, seq: u64) {
+        self.last_seq.get_or_insert(seq);
     }
 
     /// Process that writes it.
@@ -415,12 +448,11 @@ impl HistoryReader {
                 continue;
             }
             self.cursor = position + RECORD_HEADER + padded(length);
-            if let Some(last) = self.last_seq {
-                lost += seq.saturating_sub(last).saturating_sub(1);
-            }
+            let gap = self.last_seq.map_or(0, |last| seq.saturating_sub(last).saturating_sub(1));
+            lost += gap;
             self.last_seq = Some(seq);
             patience = 10_000;
-            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written });
+            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written, lost: gap });
         }
     }
 }
@@ -548,6 +580,48 @@ mod tests {
             drop((writer, reader));
             let _ = std::fs::remove_file(&path);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // Each message says how many of its writer were overwritten just before it, from the
+    // first one the reader could have read: when it opened at an empty history, from what
+    // the writer had published then; when it opened at a full one, from its oldest message.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn each_message_says_how_many_were_lost_just_before_it() {
+        crate::sealed::files_in_this_thread();
+        let d = dir("lost");
+        let path = d.join("h.hist");
+        let writer = HistoryWriter::create(&path, 8, 4).unwrap();
+        let mut empty = HistoryReader::open(&path, true).unwrap().unwrap();
+        // Two published before this reader came, without a history of them.
+        empty.expect_after(2);
+        empty.expect_after(7);
+        for seq in 3..=40u64 {
+            writer.push(&seq.to_le_bytes(), seq, 0).unwrap();
+        }
+        let mut late = HistoryReader::open(&path, true).unwrap().unwrap();
+        let mut got = Vec::new();
+        let total = empty.read(|p| got.push((p.seq, p.lost)));
+        let first = got[0].0;
+        assert_eq!(got[0].1, first - 3, "what went before the first it read: {got:?}");
+        assert!(got[1..].iter().all(|&(_, lost)| lost == 0), "{got:?}");
+        assert_eq!(total, first - 3);
+        assert_eq!(total + got.len() as u64, 38, "every message read or counted");
+        // One that opened when the history was full lost nothing yet.
+        let mut seen = Vec::new();
+        assert_eq!(late.read(|p| seen.push(p.lost)), 0);
+        assert!(!seen.is_empty() && seen.iter().all(|&l| l == 0));
+        // A gap later is the loss of the message after it.
+        for seq in 41..=60u64 {
+            writer.push(&seq.to_le_bytes(), seq, 0).unwrap();
+        }
+        let mut again = Vec::new();
+        let lost = late.read(|p| again.push((p.seq, p.lost)));
+        assert_eq!(lost, again[0].0 - 41);
+        assert_eq!(again[0].1, lost);
+        assert_eq!(lost + again.len() as u64, 20);
+        drop((writer, empty, late));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

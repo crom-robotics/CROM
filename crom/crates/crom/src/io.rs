@@ -102,6 +102,10 @@ pub struct SampleInfo {
     /// Which writer of the topic it comes from: a number that tells the writers
     /// this reader has seen apart. It means nothing to other readers.
     pub writer: u64,
+    /// How many messages of the same writer were lost just before this one: overwritten in
+    /// its history before this reader got to them (D-171, rule 2). Only a drain of a writer
+    /// that keeps a history says it; a latest value skips what is older by its nature.
+    pub lost: u64,
 }
 
 pub(crate) fn now_ns() -> i64 {
@@ -147,6 +151,8 @@ struct Source {
     refused: u64,
     // The number of the last message of this writer a decoder refused: never offered again (D-166).
     declined: u64,
+    // Messages of its history lost and not said yet with the next one a drain delivers (D-171).
+    lost: u64,
     // Its slot is gone and it stays only for what it still holds: counted once as a change.
     left: bool,
     // A slot it moved to (reshape) carries on its history: this one gives nothing more.
@@ -163,6 +169,8 @@ struct Event {
     stamp: i64,
     source: usize,
     seq: u64,
+    // Messages of its writer lost just before it (D-171).
+    lost: u64,
     // In the arena of the drain; `None` for the latest value of a writer without history.
     range: Option<(usize, usize)>,
 }
@@ -340,10 +348,15 @@ impl Giving {
                         }
                         self.warned.push(writer.clone());
                     }
-                    // What the writer still keeps of its past is ours to read, oldest first.
+                    // What the writer still keeps of its past is ours to read, oldest first;
+                    // what it published before, and keeps no more, is not our loss (D-171).
+                    let before = reader.latest_seq();
                     let mut history = crom_shm::history_path(&self.base, &slot)
                         .ok()
                         .and_then(|path| HistoryReader::open(&path, true).ok().flatten());
+                    if let Some(history) = &mut history {
+                        history.expect_after(before);
+                    }
                     // A writer that appears while we are here: all it writes is for us. One
                     // that was there before us: only its latest value, like any topic,
                     // unless this reader asked for the past too.
@@ -630,6 +643,7 @@ impl Sources {
                     good,
                     refused,
                     declined,
+                    lost: 0,
                     left: false,
                     superseded,
                     joined: at,
@@ -773,7 +787,12 @@ impl Sources {
         let sample = source.reader.current()?;
         Some((
             sample.bytes(),
-            SampleInfo { seq: sample.seq(), stamp: Time::from_nanoseconds(sample.stamp()), writer: source.key },
+            SampleInfo {
+                seq: sample.seq(),
+                stamp: Time::from_nanoseconds(sample.stamp()),
+                writer: source.key,
+                lost: 0,
+            },
         ))
     }
 
@@ -806,7 +825,9 @@ impl Sources {
     /// writer come in sequence order and writers are merged by the monotonic time of
     /// publication (D-166); what is past its writer's `valid_for` is not handed out. `f` gets
     /// the bytes, information and expiry of each and accepts it, or refuses it with an error
-    /// (counted; the others still come). Returns how many were accepted, or the first error.
+    /// (counted; the others still come). What a history lost is counted, and said by the
+    /// information of the next message of its writer that is accepted (D-171). Returns how
+    /// many were accepted, or the first error.
     fn take_each(
         &mut self,
         mut f: impl FnMut(&[u8], SampleInfo, Option<u64>) -> Result<(), Error>,
@@ -818,14 +839,17 @@ impl Sources {
         arena.clear();
         let check = self.check;
         let mut refused: Option<(u64, Refusal)> = None;
+        let mut lost_now = 0u64;
         for (index, source) in self.list.iter_mut().enumerate() {
-            let Source { history, reader, taken, refused: highest_refused, declined, .. } = source;
+            let Source { history, reader, taken, refused: highest_refused, declined, lost, .. } = source;
             let declined = *declined;
             if let Some(history) = history {
                 let (taken_before, before) = (*taken, events.len());
                 let (mut bad, mut highest) = (0u64, *highest_refused);
-                history.read(|past| {
+                let lost_here = history.read(|past| {
                     if past.seq <= taken_before || past.seq == declined {
+                        // Said with the next message of its writer that comes out.
+                        *lost += past.lost;
                         return;
                     }
                     // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
@@ -839,6 +863,7 @@ impl Sources {
                         Some(Refusal::Header)
                     };
                     if let Some(why) = why {
+                        *lost += past.lost;
                         if past.seq > highest {
                             highest = past.seq;
                             bad += 1;
@@ -853,9 +878,13 @@ impl Sources {
                         stamp: past.stamp,
                         source: index,
                         seq: past.seq,
+                        lost: past.lost,
                         range: Some((start, arena.len())),
                     });
                 });
+                // Counted where the tools see it, and by the port (D-171).
+                reader.note_lost(lost_here);
+                lost_now += lost_here;
                 // What the history brought counts as taken, so that the latest value is
                 // not delivered once more below.
                 if let Some(last) = events[before..].last() {
@@ -872,6 +901,7 @@ impl Sources {
                 self.refused.note(why);
             }
         }
+        self.refused.note_lost(lost_now);
         // The latest value of the writers that keep no history, and of the ones whose
         // history brought nothing newer (a writer that was there before this reader): the
         // one read now, or the one `get` read before, if no drain handed it out yet.
@@ -879,7 +909,7 @@ impl Sources {
             let Some(current) = source.reader.current() else { continue };
             if current.seq() > source.taken && current.seq() != source.declined {
                 let (written, stamp, seq) = (current.write_time(), current.stamp(), current.seq());
-                events.push(Event { written, stamp, source: index, seq, range: None });
+                events.push(Event { written, stamp, source: index, seq, lost: 0, range: None });
             }
         }
         // Each writer in sequence order (its write times never go back), writers merged by
@@ -888,15 +918,19 @@ impl Sources {
         let now = crom_shm::monotonic_now_ns();
         let (mut first_error, mut accepted) = (None, 0);
         for event in &events {
-            self.list[event.source].taken = self.list[event.source].taken.max(event.seq);
+            let source = &mut self.list[event.source];
+            source.taken = source.taken.max(event.seq);
+            // What was lost before it, and before the ones of its writer that did not come out.
+            let lost = event.lost + std::mem::take(&mut source.lost);
             // Expired: not data any more (D-166); it counts as taken.
-            let expires = expiry_of(self.list[event.source].reader.valid_for(), event.written);
+            let expires = expiry_of(source.reader.valid_for(), event.written);
             if expires.is_some_and(|at| now > at) {
+                source.lost = lost;
                 continue;
             }
             self.current = Some(event.source);
-            let key = self.list[event.source].key;
-            let info = SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key };
+            let key = source.key;
+            let info = SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key, lost };
             let bytes = match event.range {
                 Some((start, end)) => &arena[start..end],
                 None => match self.list[event.source].reader.current() {
@@ -906,8 +940,10 @@ impl Sources {
             };
             match f(bytes, info, expires) {
                 Ok(()) => accepted += 1,
-                // A bad sample does not hide the others; it counts as taken.
+                // A bad sample does not hide the others; it counts as taken. What was lost
+                // before it is said by the next one of its writer.
                 Err(e) => {
+                    self.list[event.source].lost = lost;
                     if matches!(e, Error::Message { .. }) {
                         self.list[event.source].declined = event.seq;
                         self.list[event.source].reader.note_rejected();
@@ -1517,6 +1553,12 @@ impl RawIn {
     /// How many messages of its topic it refused because their check did not match (D-110).
     pub(crate) fn refused(&self) -> u64 {
         self.sources.refused.total()
+    }
+
+    /// How many messages of its topic were lost: overwritten in their writer's history
+    /// before it read them (D-171, rule 2).
+    pub(crate) fn lost(&self) -> u64 {
+        self.sources.refused.lost()
     }
 
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
@@ -2207,6 +2249,13 @@ impl<T: Message> In<T> {
         self.inner.raw.refused()
     }
 
+    /// How many messages of its topic were lost: overwritten in the history of their writer
+    /// before a drain read them (D-171). A drain says them too, with the next message of the
+    /// same writer ([`SampleInfo::lost`]); the latest value skips what is older by its nature.
+    pub fn lost(&self) -> u64 {
+        self.inner.raw.lost()
+    }
+
     /// Calls `f` with the new value of every writer of the topic and returns how many there
     /// were. Afterwards [`In::get`] returns the last one.
     ///
@@ -2275,6 +2324,10 @@ impl<T: Message> Port for In<T> {
 
     fn port_max_age(&self) -> Option<Duration> {
         self.max_age()
+    }
+
+    fn port_lost(&self) -> u64 {
+        self.lost()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2454,6 +2507,11 @@ impl DynIn {
         self.inner.raw.refused()
     }
 
+    /// How many messages of its topic were lost. See [`In::lost`].
+    pub fn lost(&self) -> u64 {
+        self.inner.raw.lost()
+    }
+
     /// Calls `f` with the new value of every writer of the topic. See [`In::drain`].
     pub fn drain(&mut self, f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
         self.inner.drain(decode_value(&self.codec), f)
@@ -2474,6 +2532,10 @@ impl Port for DynIn {
 
     fn port_max_age(&self) -> Option<Duration> {
         self.max_age()
+    }
+
+    fn port_lost(&self) -> u64 {
+        self.lost()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2539,10 +2601,14 @@ impl DynOut {
 ///
 /// For code that brings its own encoding: bindings to other languages, bridges, recorders.
 /// The bytes are the value: what `take` and `latest` hand out is accepted (D-166). Code that
-/// decodes them and cannot ([`BytesIn::reject`]) puts back what the input had.
+/// decodes them and cannot ([`BytesIn::reject`]) puts back what the input had. An input with
+/// a freshness contract ([`BytesIn::set_max_age`]) has what a cycle accepts checked by the
+/// core against its type first: a malformed sample does not make the cycle run.
 #[derive(Debug)]
 pub struct BytesIn {
     raw: RawIn,
+    // The type, to check the samples a cycle accepts while there is a freshness contract (D-166).
+    codec: Codec,
     // A cycle accepted a sample that `take` has not handed out yet: what was accepted before
     // it, and it.
     owed: Option<(Option<Accepted>, Accepted)>,
@@ -2554,9 +2620,9 @@ pub struct BytesIn {
 }
 
 impl BytesIn {
-    pub(crate) fn new(raw: RawIn) -> Self {
+    pub(crate) fn new(raw: RawIn, codec: Codec) -> Self {
         let generation = raw.generation();
-        BytesIn { raw, owed: None, open: None, generation, cycle: Snapshot::default() }
+        BytesIn { raw, codec, owed: None, open: None, generation, cycle: Snapshot::default() }
     }
 
     /// How old the value the input holds is. See [`In::age`].
@@ -2755,6 +2821,11 @@ impl BytesIn {
         self.raw.refused()
     }
 
+    /// How many messages of its topic were lost. See [`In::lost`].
+    pub fn lost(&self) -> u64 {
+        self.raw.lost()
+    }
+
     // What was asked from outside (`crom remap`), done between cycles; what the old topic
     // gave is forgotten. Every call ends what was handed out before: it is accepted.
     fn outside(&mut self) {
@@ -2790,6 +2861,10 @@ impl Port for BytesIn {
         self.max_age()
     }
 
+    fn port_lost(&self) -> u64 {
+        self.lost()
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
         self.raw.require_help()
@@ -2798,13 +2873,22 @@ impl Port for BytesIn {
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
         self.outside();
         // The bytes are the value: accepted now (D-166); whoever decodes them in the step
-        // may refuse them, and then the input has none for the rest of it.
+        // may refuse them, and then the input has none for the rest of it. With a freshness
+        // contract the core checks them against the type first, so that a malformed sample
+        // is refused, counted and said, and the contract is judged on what the input had
+        // (as a typed input does); without one, nothing is looked at.
         let before = self.raw.accepted();
+        let check = self.cycle.max_age.map(|_| &self.codec);
         let fresh = match self.raw.candidate(Which::New)? {
-            Some((_, candidate)) => {
-                self.raw.accept(candidate);
-                self.owed = self.raw.accepted().map(|now| (before, now));
-                true
+            Some((bytes, candidate)) => {
+                if check.is_some_and(|codec| codec.validate(bytes).is_err()) {
+                    self.raw.refuse(candidate);
+                    false
+                } else {
+                    self.raw.accept(candidate);
+                    self.owed = self.raw.accepted().map(|now| (before, now));
+                    true
+                }
             }
             None => false,
         };
