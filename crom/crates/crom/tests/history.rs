@@ -229,6 +229,11 @@ fn a_reader_that_takes_gets_the_values_of_a_writer_that_grew() {
         assert_eq!(taken(&mut input), None, "taken once");
         assert_eq!(typed.get().unwrap().map(|m| m.0.clone()), Some(m));
     }
+    // A reader that comes after it grew takes its latest value, then what it writes.
+    let mut late = c.connect_in_bytes("/grows", TEXT, Options::default()).unwrap();
+    assert_eq!(taken(&mut late).map(|(_, s)| s), Some(5));
+    out.set(&Text("d".into())).unwrap();
+    assert_eq!(taken(&mut late).map(|(_, s)| s), Some(6));
 }
 
 #[test]
