@@ -633,7 +633,9 @@ mod tests {
         crate::sealed::files_in_this_thread();
         let d = dir("lying-start");
         let path = d.join("h.hist");
-        let cases: Vec<(&str, Box<dyn Fn(&Path)>)> = vec![
+        // A damage done to a history file, named.
+        type Damage<'a> = (&'a str, Box<dyn Fn(&Path)>);
+        let cases: Vec<Damage> = vec![
             ("tail not in words", Box::new(|p| patch(p, OFF_TAIL, &4u64.to_le_bytes()))),
             ("a length past what it takes", Box::new(|p| patch(p, OFF_DATA, &1000u64.to_le_bytes()))),
         ];
