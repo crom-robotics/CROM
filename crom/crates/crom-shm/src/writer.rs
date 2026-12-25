@@ -144,7 +144,7 @@ const MAP_AGAIN: Duration = Duration::from_millis(20);
 
 impl Job for ReadersJob {
     fn run(&self, change: &Change<'_>) -> Option<Duration> {
-        if !change.readers() {
+        if !change.readers() && !change.due() {
             return None;
         }
         // A registry cut short under the writer is not read past its end (it would fault): its

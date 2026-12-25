@@ -41,8 +41,6 @@ thread_local! {
     static STEPS: Cell<u32> = const { Cell::new(0) };
     // How many of them are real-time ones.
     static REALTIME_STEPS: Cell<u32> = const { Cell::new(0) };
-    // Whether this thread is taking the picture of the inputs, as a cycle begins.
-    static BEGINNING: Cell<bool> = const { Cell::new(false) };
     // Whether the ports being readied for real time are of cycles that require it (D-170).
     static REQUIRED: Cell<bool> = const { Cell::new(false) };
 }
@@ -54,31 +52,18 @@ pub(crate) fn realtime_required() -> bool {
     REQUIRED.with(Cell::get)
 }
 
-/// Whether this thread is inside a cycle: taking the picture of its inputs, or in its
-/// step. What a real-time cycle must not do (look for new writers) waits for the end.
-pub(crate) fn in_cycle() -> bool {
-    in_step() || BEGINNING.with(Cell::get)
+/// Runs `f` as the readying of ports of cycles that require real time: for tests.
+#[cfg(test)]
+pub(crate) fn requiring_realtime<R>(f: impl FnOnce() -> R) -> R {
+    REQUIRED.with(|r| r.set(true));
+    let out = f();
+    REQUIRED.with(|r| r.set(false));
+    out
 }
 
 /// Whether this thread is in the step of a real-time cycle, or of a stage of one.
 pub(crate) fn in_realtime_step() -> bool {
     REALTIME_STEPS.with(|steps| steps.get() > 0)
-}
-
-// Marks the picture of the inputs as being taken, while it lives.
-struct Beginning;
-
-impl Beginning {
-    fn enter() -> Self {
-        BEGINNING.with(|b| b.set(true));
-        Beginning
-    }
-}
-
-impl Drop for Beginning {
-    fn drop(&mut self) {
-        BEGINNING.with(|b| b.set(false));
-    }
 }
 
 /// Whether this thread is running the step of a component right now.
@@ -2249,7 +2234,6 @@ impl Cycle {
         {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
-            let _beginning = Beginning::enter();
             ports.each(&mut |port| match port.begin_cycle(tick.now) {
                 Ok(s) => {
                     // Too old, or never written: either way, the input that holds the cycle.

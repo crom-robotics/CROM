@@ -249,6 +249,13 @@ impl Reader {
         }
     }
 
+    /// Whether its writer helps it, so that it pins in a counted number of steps (Aud-1): a
+    /// fixed writer, and a place among the readers it helps.
+    #[must_use]
+    pub fn helped(&self) -> bool {
+        self.index < self.geometry.help_entries
+    }
+
     // The word that wakes it and the value it is to sleep on: its writer's, once taken, and
     // its registry's until then (D-170).
     fn wake_word(&self) -> (&AtomicU32, u32) {

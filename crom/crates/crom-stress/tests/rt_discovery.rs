@@ -12,14 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Found by `rt_churn` (D-164): a real-time cycle is late when a writer of its input is
-//! replaced in a crowded domain. The look for the new writer, done between cycles
-//! (`Cycle::between_cycles`, crom/src/run.rs), reads the whole directory of the domain
-//! (`Directory::read`, crom/src/directory.rs) at a cost that grows with the domain; it is let
-//! in when the wait left is twice its recent cost, and the cost of looking when nothing
-//! changed is a few microseconds. After an expensive look its cost is kept and the look is
-//! no longer let in, but once a second whether it fits or not: another late cycle, and new
-//! writers unseen for up to a second.
+//! Found by `rt_churn` (D-164): a real-time cycle was late when a writer of its input was
+//! replaced in a crowded domain. The look for the new writer, done between cycles, read the
+//! whole directory of the domain at a cost that grows with the domain, and was let in by an
+//! estimate of its cost: late cycles, and new writers unseen for up to a second. Since D-170
+//! the discoverer of the process does that work on its own thread; between cycles the input
+//! only swaps the table it prepared.
 
 use crom::testing::TestDomain;
 use crom::{Component, Options, Realtime, Schedule};
@@ -81,7 +79,6 @@ fn end(mut c: Child) {
 }
 
 #[test]
-#[ignore = "CROM bug found by rt_churn: the look for a new writer between real-time cycles overruns the wait"]
 fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     if !rt_allowed() {
         eprintln!("skipped: no real time for this user (ulimit -r 80, ulimit -l unlimited)");
@@ -91,11 +88,11 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     let domain = td.domain();
     let logs = std::env::temp_dir();
     let log = |n: &str| logs.join(format!("crom-rt-discovery-{}-{n}.jsonl", std::process::id())).display().to_string();
-    // A crowded domain: 400 topics of another process.
+    // A crowded domain: 2000 topics of another process.
     let crowd_json =
-        format!(r#"{{"most":400,"port":{{"size":256}},"name":"crowd","log":"{}","life":60,"seed":1}}"#, log("crowd"));
+        format!(r#"{{"most":2000,"port":{{"size":256}},"name":"crowd","log":"{}","life":60,"seed":1}}"#, log("crowd"));
     let mut crowd = worker(&td.dir, td.id, "hog", &crowd_json);
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(5));
     let mut c = Component::builder("rt").domain(domain).build().unwrap();
     let options = Options { fixed: true, ..Options::with_capacity(512).local() };
     let mut input = c.connect_in_bytes("/rt/in", "std_msgs/msg/UInt8MultiArray", options).unwrap();
@@ -131,10 +128,17 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     // 1 kHz in real time, 600 us of work: 400 us of slack.
     let schedule =
         Schedule::every(Duration::from_millis(1)).realtime(Realtime::Required).cpu(fast_cpu()).max_cycles(6000);
+    // How many times the step read another writer than before: each new one is read.
+    let (mut last, mut switches) = (None, 0u32);
     let report = c
         .run(schedule, &mut input, |_, input| {
             let start = Instant::now();
             let _ = input.take();
+            let writer = input.info().map(|i| i.writer);
+            if writer.is_some() && writer != last {
+                switches += 1;
+                last = writer;
+            }
             while start.elapsed() < Duration::from_micros(600) {
                 std::hint::spin_loop();
             }
@@ -145,6 +149,12 @@ fn a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late() {
     let _ = crowd.stdin.as_mut().map(|s| writeln!(s, "exit"));
     end(crowd);
     let replaced = *writers.lock().unwrap();
+    eprintln!(
+        "{} late cycles of {} (worst start {:?}), {replaced} writers replaced, {switches} read",
+        report.deadline_misses, report.steps, report.max_late
+    );
+    // The last one may come too late to be read before the run ends.
+    assert!(switches + 1 >= replaced, "{replaced} writers came and only {switches} were read");
     assert!(replaced >= 10, "the writers were replaced {replaced} times");
     assert_eq!(
         report.deadline_misses, 0,

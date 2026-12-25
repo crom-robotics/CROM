@@ -50,6 +50,7 @@ pub struct Change<'a> {
     slots: bool,
     readers: bool,
     asked: bool,
+    due: bool,
     domain: &'a Round,
 }
 
@@ -72,6 +73,11 @@ impl Change<'_> {
     /// Some job of the process asked the discoverer to run ([`poke`]).
     pub fn asked(&self) -> bool {
         self.asked
+    }
+
+    /// It runs because it asked to run again after a while ([`Job::run`]'s answer).
+    pub fn due(&self) -> bool {
+        self.due
     }
 
     /// The slots of its domain now: the directory is read once per change, whoever asks.
@@ -273,7 +279,7 @@ fn work(stop: &Stop) {
                     continue;
                 }
                 let change =
-                    Change { first: *first, slots: slots_moved || *due, readers: readers_moved || *due, asked, domain: &round };
+                    Change { first: *first, slots: slots_moved, readers: readers_moved, asked, due: *due, domain: &round };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&change)));
                 // A job that panics is looked at again in a while, as one that failed.
                 let again = ran.unwrap_or(Some(Duration::from_secs(1)));

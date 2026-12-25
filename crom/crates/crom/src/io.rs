@@ -224,23 +224,60 @@ struct Giving {
     warned: Vec<String>,
     present: Vec<String>,
     clash: bool,
+    // For a real-time input without the daemon: the daemon's beat and the lifelines of the
+    // domain, kept open (looked at every LIVENESS_PERIOD without mapping anything again).
+    beat: Option<crom_shm::lifeline::WatchView>,
+    lines: Vec<((u32, u64), crom_shm::lifeline::Lifeline)>,
 }
 
 impl crom_shm::discoverer::Job for InputJob {
     fn run(&self, change: &crom_shm::discoverer::Change<'_>) -> Option<Duration> {
         let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !change.slots() && !giving.clash {
-            return None;
-        }
         let realtime = self.realtime.load(Ordering::SeqCst);
-        match change.listing() {
-            Ok(listing) => giving.round(&listing, realtime),
-            Err(_) => Some(ATTACH_PERIOD),
+        let mut again = None;
+        if change.slots() || (change.due() && giving.clash) {
+            again = match change.listing() {
+                Ok(listing) => giving.round(&listing, realtime),
+                Err(_) => Some(ATTACH_PERIOD),
+            };
         }
+        // A real-time input never looks at /proc (it may block on a process being torn
+        // down): without the daemon, the discoverer looks for it, and marks who died in its
+        // lifeline, which the input reads without a system call (D-170).
+        if realtime != NOT_REALTIME && !giving.known.is_empty() && !giving.daemon_watches() {
+            giving.mark_the_dead();
+            again = Some(again.map_or(LIVENESS_PERIOD, |a: Duration| a.min(LIVENESS_PERIOD)));
+        }
+        again
     }
 }
 
 impl Giving {
+    // Whether the daemon of the domain beats: it marks who dies, at once.
+    fn daemon_watches(&mut self) -> bool {
+        if self.beat.is_none() {
+            self.beat = crom_shm::lifeline::WatchView::open(&self.base);
+        }
+        self.beat.as_ref().is_some_and(crom_shm::lifeline::WatchView::fresh)
+    }
+
+    // Looks at /proc for every process with a lifeline in the domain: who is found dead is
+    // marked for everybody (what the daemon does). Lifelines are opened once each.
+    fn mark_the_dead(&mut self) {
+        let listed = crom_shm::lifeline::listed(&self.base);
+        self.lines.retain(|(id, line)| listed.contains(id) && !line.dead());
+        for id in listed {
+            if !self.lines.iter().any(|(known, _)| *known == id) {
+                if let Some(line) = crom_shm::lifeline::Lifeline::open(&self.base, id.0, id.1) {
+                    self.lines.push((id, line));
+                }
+            }
+        }
+        for (_, line) in &self.lines {
+            let _ = line.check();
+        }
+    }
+
     // Says something about the writers of the input on the console, as its component.
     fn say(&self, text: &str) {
         let stamp = now_ns();
@@ -442,6 +479,8 @@ impl Sources {
                 warned: Vec::new(),
                 present: Vec::new(),
                 clash: false,
+                beat: None,
+                lines: Vec::new(),
             }),
             realtime: std::sync::atomic::AtomicU8::new(NOT_REALTIME),
         });
@@ -581,11 +620,12 @@ impl Sources {
         }
     }
 
-    // Brings the list in line with what the discoverer prepared. Inside a real-time cycle
-    // what is there is read; what came is taken between cycles. Outside real time, a change
-    // of the domain is waited for until the discoverer has seen it: one way for both (D-170).
+    // Brings the list in line with what the discoverer prepared. Inside the step of a
+    // real-time cycle what is there is read; what came is taken between cycles, the last time
+    // as the next cycle takes its picture. Outside real time, a change of the domain is waited
+    // for until the discoverer has seen it: one way for both (D-170).
     fn refresh(&mut self) -> Result<(), Error> {
-        if self.deferred && crate::run::in_cycle() {
+        if self.deferred && crate::run::in_step() {
             return self.status();
         }
         self.take_prepared();
@@ -901,19 +941,20 @@ impl Sources {
         self.writers() > 0
     }
 
-    // No system call while the daemon watches the writers, or inside a step: what is known
-    // is enough, and is kept up to date between cycles. Otherwise, a look at /proc when
-    // what is known is older than `LIVENESS_PERIOD`.
+    // No system call while the daemon watches the writers, inside a step, or for a real-time
+    // input (the discoverer looks for it, D-170): what is known is enough. Otherwise, a look
+    // at /proc when what is known is older than `LIVENESS_PERIOD`.
     fn writers(&self) -> usize {
-        if self.watched() || crate::run::in_step() {
+        if self.watched() || crate::run::in_step() || self.deferred {
             return self.list.iter().filter(|s| !s.reader.writer_known_gone()).count();
         }
         self.look()
     }
 
-    // Between cycles: the look at /proc a step does not make, unless the daemon makes it.
+    // Between cycles: the look at /proc a step does not make, unless the daemon or the
+    // discoverer (for a real-time input) makes it.
     fn check_writers(&self) {
-        if !self.watched() {
+        if !self.deferred && !self.watched() {
             self.look();
         }
     }
@@ -1456,6 +1497,8 @@ impl RawIn {
         let required = crate::run::realtime_required();
         let mode = if required { REALTIME_REQUIRED } else { REALTIME_WARN };
         self.sources.job.realtime.store(mode, Ordering::SeqCst);
+        // Its job now also looks for who died, for it (D-170).
+        crom_shm::discoverer::poke();
         let mut giving = self.sources.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for source in self.sources.list.iter().filter(|s| !s.left && !s.reader.helped()) {
             let text = unhelped(&self.record.topic, &source.writer, required);
@@ -2893,5 +2936,42 @@ impl BytesOut {
     /// Moves this output to another topic name, while running. See [`Out::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
         self.raw.remap(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::run::Port;
+    use crate::testing::TestDomain;
+    use crate::{Component, Options};
+    use std::time::{Duration, Instant};
+
+    const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
+
+    // A writer without help that comes after a real-time input that requires real time was
+    // readied is not read; one with help is (D-170, MEM-01).
+    #[test]
+    fn a_writer_without_help_that_comes_later_is_not_read_by_a_required_real_time_input() {
+        let t = TestDomain::new();
+        let mut c = Component::builder("rt").domain(t.domain()).build().unwrap();
+        let mut input = c.connect_in_bytes("/later", TYPE, Options::default()).unwrap();
+        crate::run::requiring_realtime(|| input.prepare_realtime()).unwrap();
+        let mut w = Component::builder("writers").domain(t.domain()).build().unwrap();
+        let mut elastic = w.connect_out_bytes("/later", TYPE, Options::with_capacity(64)).unwrap();
+        let fixed = Options { fixed: true, ..Options::with_capacity(64) };
+        let mut helped = w.connect_out_bytes("/later", TYPE, fixed).unwrap();
+        elastic.set(&[0, 1, 0, 0, 9, 0, 0, 0]).unwrap();
+        helped.set(&[0, 1, 0, 0, 7, 0, 0, 0]).unwrap();
+        let start = Instant::now();
+        while input.writers() < 1 {
+            input.between_cycles();
+            assert!(start.elapsed() < Duration::from_secs(5), "the helped writer was never taken");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A few more rounds: the elastic one stays out.
+        std::thread::sleep(Duration::from_millis(50));
+        input.between_cycles();
+        assert_eq!(input.writers(), 1);
+        assert_eq!(input.latest().unwrap().map(|(b, _)| b.to_vec()), Some(vec![0, 1, 0, 0, 7, 0, 0, 0]));
     }
 }

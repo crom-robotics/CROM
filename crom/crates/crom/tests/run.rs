@@ -1280,9 +1280,18 @@ fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
     })
     .unwrap();
     assert_eq!(inside, Some((None, Some(text("hello")))));
-    // Between cycles it finds it, and nothing was missed.
-    late.between_cycles();
-    assert_eq!(late.get().unwrap(), Some(&text("hello")));
+    // Between cycles it takes it once the discoverer prepared it (D-170), and nothing was
+    // missed.
+    let start = Instant::now();
+    loop {
+        late.between_cycles();
+        if let Some(got) = late.get().unwrap() {
+            assert_eq!(got, &text("hello"));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never found the writer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     drop(kept);
 }
 
@@ -1411,27 +1420,25 @@ impl Port for Slow {
 
 // Verifies SR-31.
 #[test]
-fn bookkeeping_that_does_not_fit_in_the_wait_still_happens_now_and_then() {
-    // A cycle of 5 ms whose ports take 4 ms to look for new writers: it never fits with room
-    // to spare after the first time; it still happens at least once a second, between
-    // cycles. Before, a port like this never looked again: an input left blind for good.
+fn the_bookkeeping_between_cycles_is_done_once_in_every_wait() {
+    // What a port does between cycles is cheap since the discoverer finds the writers
+    // (D-170): no admission by cost, once per wait, whatever it takes.
     let looks = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut port = Slow { looks: looks.clone() };
-    let mut cycle = crom::Cycle::new(every(5).max_cycles(500)).unwrap();
-    let started = Instant::now();
+    let mut cycle = crom::Cycle::new(every(5).max_cycles(100)).unwrap();
+    let mut steps = 0u32;
     loop {
         match cycle.begin(&mut port).unwrap() {
-            crom::Begin::Step(_) => cycle.end(&mut port),
+            crom::Begin::Step(_) => {
+                steps += 1;
+                cycle.end(&mut port);
+            }
             crom::Begin::Stop(_) => break,
             _ => {}
         }
     }
-    let seconds = started.elapsed().as_secs_f64();
     let looks = looks.load(Ordering::SeqCst);
-    assert!(seconds > 2.0, "{seconds}");
-    assert!(f64::from(looks) >= seconds.floor(), "{looks} looks in {seconds:.1} s");
-    // And not in every cycle: it does not fit.
-    assert!(looks < 100, "{looks}");
+    assert!(looks + 1 >= steps && looks <= steps + 1, "{looks} looks for {steps} cycles");
 }
 
 // Verifies SR-31.
@@ -1838,4 +1845,69 @@ fn a_component_not_at_work_under_a_simulated_clock_waits_and_obeys() {
     ender.join().unwrap();
     assert_eq!((report.stop, report.steps), (Stop::Finalized, 0));
     drop(source);
+}
+
+// A writer that comes while a real-time run reads its topic is read within one change of the
+// discoverer of the process (D-170): a few cycles, not a second.
+// Verifies SR-32.
+#[test]
+fn a_new_writer_of_a_real_time_input_is_read_within_one_change_of_the_discoverer() {
+    let t = TestDomain::new();
+    let mut c = t.component("reader");
+    let mut writer_side = t.component("writer");
+    let mut input = c.connect_in::<Text>("/arrives").unwrap();
+    let fixed = Options { fixed: true, ..Options::with_capacity(64) };
+    let mut out = None;
+    let (mut came, mut read) = (None, None);
+    let mut cycle = 0u32;
+    c.run(every(2).max_cycles(400).realtime(Realtime::IfPermitted), &mut input, |_, input| {
+        cycle += 1;
+        if cycle == 20 {
+            let mut o = writer_side.connect_out_with::<Text>("/arrives", fixed)?;
+            o.set(&text("here"))?;
+            out = Some(o);
+            came = Some(Instant::now());
+        }
+        if read.is_none() && input.get()?.is_some() {
+            read = Some((cycle, Instant::now()));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (at, when) = read.expect("the writer that came was never read");
+    let after = when - came.unwrap();
+    assert!(at > 20 && after < Duration::from_millis(200), "read at cycle {at}, {after:?} after it came");
+    drop(out);
+}
+
+// A real-time input whose writer gives it no help (an elastic writer) reads with retries
+// that have no bound (MEM-01): its run does not start when its cycles require real time,
+// and starts saying so when they only ask for it (D-170).
+// Verifies SR-32.
+#[test]
+fn a_writer_without_help_of_a_real_time_input_is_refused_when_required_and_said_otherwise() {
+    let t = TestDomain::new();
+    let mut writer_side = t.component("writer");
+    let mut elastic = writer_side.connect_out::<Text>("/elastic").unwrap();
+    elastic.set(&text("grows")).unwrap();
+    let mut c = t.component("reader");
+    let mut input = c.connect_in::<Text>("/elastic").unwrap();
+    let refused = c.run(every(5).max_cycles(3).realtime(Realtime::Required), &mut input, |_, _| Ok(()));
+    match refused {
+        Err(Error::Options { topic, reason }) => {
+            assert_eq!(topic, "/elastic");
+            assert!(reason.contains("gives it no help"), "{reason}");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    // Asked for, not required: it runs, and reads it.
+    let mut c = t.component("lenient");
+    let mut input = c.connect_in::<Text>("/elastic").unwrap();
+    let mut got = None;
+    c.run(every(5).max_cycles(3).realtime(Realtime::IfPermitted), &mut input, |_, input| {
+        got = input.get()?.cloned();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(got, Some(text("grows")));
 }

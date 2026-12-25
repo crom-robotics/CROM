@@ -83,7 +83,7 @@ struct Giving {
 impl Job for WatchJob {
     fn run(&self, change: &Change<'_>) -> Option<Duration> {
         let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !change.slots() && !giving.moved {
+        if !change.slots() && !change.due() && !giving.moved {
             return None;
         }
         match change.listing() {
