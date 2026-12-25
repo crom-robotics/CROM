@@ -305,7 +305,7 @@ jobs:
         run: cargo test --no-fail-fast --locked --offline
 
   verify:
-    name: Model checking of the store and the mailbox ring
+    name: Model checking of the store, the rings and the protocols
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
@@ -325,10 +325,61 @@ jobs:
           RUSTFLAGS: --cfg loom
           LOOM_MAX_PREEMPTIONS: "3"
           CARGO_TARGET_DIR: verify/target-loom
-        run: cargo test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring --test loom_request --test loom_box
+        run: |
+          cargo test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring --test loom_request --test loom_box \
+            --test loom_reshape --test loom_accept --test loom_watch --test loom_clock --test loom_reply
       - name: Generated message code
         working-directory: crom
         run: cargo test --manifest-path gentest/Cargo.toml
+
+  fuzz_smoke:
+    # Every fuzz target from its seeds for a few seconds (D-164): a target that no longer builds,
+    # or a seed that breaks it, is seen on every push; the long runs are fuzz.yml's.
+    name: Fuzzing, a smoke of every target
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: *container
+    env:
+      RUST_TOOLCHAIN: nightly
+    steps:
+      - *apt
+      - *checkout
+      - *rosdep
+      - *user
+      - name: cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+      - name: Each target, 20 seconds
+        run: tools/fuzz.sh 20
+      - name: What broke it
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-smoke
+          path: crom/fuzz/artifacts
+
+  sanitizers:
+    # libcrom_c with the sanitizers of Rust, the C program and the gtests of crom_cpp with gcc's,
+    # the tests of crom-sys (D-164): AddressSanitizer with UBSan and LeakSanitizer, then
+    # ThreadSanitizer. Locally: tools/sanitizers.sh [address|thread].
+    name: Sanitizers (ASan, UBSan, TSan) on the C interface and the C and C++ bindings
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: *container
+    env:
+      RUST_TOOLCHAIN: nightly
+      RUST_COMPONENTS: rust-src
+    steps:
+      - *apt
+      - name: googletest sources and gcc's sanitizers
+        shell: bash
+        run: apt-get install -y --no-install-recommends googletest g++ llvm
+      - *checkout
+      - *rosdep
+      - *user
+      - name: AddressSanitizer and UBSan
+        run: tools/sanitizers.sh address
+      - name: ThreadSanitizer
+        run: tools/sanitizers.sh thread
 
   coverage_core:
     # Every branch and condition of the safety core taken both ways by a test, or excused in

@@ -22,6 +22,17 @@
 //! - `tests/loom_request.rs`: every interleaving of a request to a component and its
 //!   withdrawal (loom, D-108).
 //! - `tests/loom_box.rs`: every interleaving of the ring of the black box (loom, D-109).
+//! - `tests/loom_reshape.rs`: a writer that moves twice and a reader that inherits by lineage
+//!   (loom, D-165).
+//! - `tests/loom_accept.rs`: the two-phase acceptance of an input against a writer (loom, D-166).
+//! - `tests/loom_watch.rs`: the stuck watch, publish/leave and register/notify (loom, D-168).
+//! - `tests/loom_clock.rs`: the seqlock of the domain clock and its futex wait (loom, D-168).
+//! - `tests/loom_reply.rs`: the reply topic of a client, opened when seen and closed when it
+//!   goes (loom, D-171).
+//!
+//! The last five copy the protocol words of files that need the whole crate (`io.rs`,
+//! `watch.rs`, `service.rs`, `clock.rs`); each has broken variants whose tests show the model
+//! fails when the ordering it depends on is taken out (D-164).
 //!
 //! The protocol source is compiled here a second time so that, under `cfg(loom)`,
 //! its atomics are loom's. `crom-shm` itself never depends on loom.

@@ -1,6 +1,8 @@
-# Fuzzing guided by coverage of what reads data from outside (Aud-19): CDR, the parser of
-# .msg and the YAML of parameter and system files. Every week and by hand; the property
-# tests of crom/verify/tests/fuzz.rs run on every push.
+# Fuzzing guided by coverage of what reads data from outside (Aud-19) and of the C interface
+# (D-164): CDR, the parser of .msg, the YAML of parameter files, the system file and the
+# description, recordings, the arguments of crom-sys. Every week and by hand, from the seeds
+# of crom/fuzz/seeds; ci.yml runs each for 20 seconds on every push, and the property tests of
+# crom/verify/tests/fuzz.rs.
 name: Fuzz
 
 on:
@@ -19,20 +21,27 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    # The C interface needs a store (/dev/shm) and the message types of ROS.
+    container:
+      image: ros:rolling
+      options: --shm-size=2g
     strategy:
       fail-fast: false
       matrix:
-        target: [cdr, msg, yaml]
+        target: [cdr, msg, yaml, abi, system, recording]
     steps:
+      - name: System packages
+        run: apt-get update && apt-get install -y --no-install-recommends curl git ros-rolling-std-msgs
       - uses: actions/checkout@v4
       - name: Nightly and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo +nightly install cargo-fuzz --locked
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain nightly
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          $HOME/.cargo/bin/cargo +nightly install cargo-fuzz --locked
       - name: Fuzz
-        working-directory: crom/fuzz
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=${{ inputs.seconds || 600 }} -rss_limit_mb=2048
+        shell: bash
+        run: source /opt/ros/rolling/setup.bash && tools/fuzz.sh ${{ inputs.seconds || 600 }} ${{ matrix.target }}
       - name: What broke it
         if: failure()
         uses: actions/upload-artifact@v4

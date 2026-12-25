@@ -333,6 +333,7 @@ mod tests {
     // thread waits on a long one wakes it; its step is said stuck, not looked at only after
     // the long wait.
     #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
     fn a_short_step_registered_after_a_long_one_is_said() {
         let ms = Duration::from_millis;
         let add = |n| watch("probe-c", ms(n), ms(5), Stuck::Warn, None, Default::default()).unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "crom-fuzz"
-description = "Fuzzing guided by coverage (cargo fuzz, nightly) of what reads data from outside (Aud-19); not part of the released package"
+description = "Fuzzing guided by coverage (cargo fuzz, nightly) of what reads data from outside (Aud-19) and of the arguments of the C interface (D-164); not part of the released package"
 version = "0.0.1"
 edition = "2021"
 license = "Apache-2.0"
@@ -16,6 +16,11 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 crom-idl = { path = "../crates/crom-idl" }
 crom-core = { path = "../crates/crom-core" }
+# The C interface, the system file and the description, recordings (D-164).
+crom = { path = "../crates/crom" }
+crom-sys = { path = "../crates/crom-sys" }
+crom-cli = { path = "../crates/crom-cli" }
+crom-formats = { path = "../crates/crom-formats" }
 
 [[bin]]
 name = "cdr"
@@ -34,6 +39,27 @@ bench = false
 [[bin]]
 name = "yaml"
 path = "fuzz_targets/yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "abi"
+path = "fuzz_targets/abi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "system"
+path = "fuzz_targets/system.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording"
+path = "fuzz_targets/recording.rs"
 test = false
 doc = false
 bench = false
