@@ -16,6 +16,7 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ManagerInfo, Sample } from '../../server/src/protocol';
+import { IDENTITY_HEADER, identityOf } from '../../server/src/protocol';
 
 export type {
   CycleStatus,
@@ -171,6 +172,22 @@ export function useNow(ms = 1000): number {
   return now;
 }
 
+// The identity of the server confirmed on this connection, or null: what every change carries.
+let confirmedAs: string | null = null;
+
+/** The identity every change carries from now on: the server and domain confirmed, or none. */
+export function confirmIdentity(info: ManagerInfo | null): void {
+  confirmedAs = info === null ? null : identityOf(info);
+}
+
+/** A change (POST) asked of the server, with the identity the page confirmed: the server refuses
+ * it (409) if it is not the one it serves (D-169), or if none was confirmed. */
+export function post(route: string, body: unknown): Promise<Response> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (confirmedAs !== null) headers[IDENTITY_HEADER] = confirmedAs;
+  return fetch(route, { method: 'POST', headers, body: JSON.stringify(body) });
+}
+
 /** The connection to the server and what it last said. */
 export function useLive(url = '/api/v1/events'): Live {
   const [live, setLive] = useState<Live>(NOTHING);
@@ -186,5 +203,7 @@ export function useLive(url = '/api/v1/events'): Live {
     source.addEventListener('error', () => setLive((l) => told(l, { kind: 'lost' })));
     return () => source.close();
   }, [url]);
+  // What changes carry: the identity confirmed on this connection, and none while it is not.
+  useEffect(() => confirmIdentity(live.confirmed ? live.info : null), [live.confirmed, live.info]);
   return live;
 }

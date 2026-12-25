@@ -23,6 +23,7 @@ import { BadRequest } from '../server/src/rewire';
 import { incidentOf, modeRequest, secondsOf, NotDone, paramsRequest, sinceOf, transitionRequest, typed, valueOf } from '../server/src/manage';
 import { Manager } from '../server/src/server';
 import { FakeRewirer, FakeSource, FakeSteward, later, request, scratch, until } from './helpers';
+import { IDENTITY_HEADER, identityOf } from '../server/src/protocol';
 
 const s = scratch('manage');
 after(s.done);
@@ -62,7 +63,7 @@ async function get(m: Manager, c: string, route: string) {
 }
 
 async function post(m: Manager, c: string, route: string, body: unknown) {
-  const headers = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json' };
+  const headers = { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json', [IDENTITY_HEADER]: identityOf(m.info()) };
   const a = await request(m.port, route, headers, 'POST', JSON.stringify(body));
   return { status: a.status, value: JSON.parse(a.body) as Record<string, unknown> };
 }

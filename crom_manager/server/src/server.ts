@@ -22,6 +22,7 @@ import { cookie, cookieName, hostAllowed, originAllowed, same, secret, Sessions 
 import { removeState, State, writeState } from './state';
 import type { Where } from './args';
 import type { ManagerInfo, Sample, SystemAnswer } from './protocol';
+import { IDENTITY_HEADER, identityOf } from './protocol';
 import { answers, BadRequest, cromRewirer, domainRequest, httpStatus, Operations, remapRequest, resetRequest, Rewirer } from './rewire';
 import { cromSource, Source, WatchOptions, Watcher } from './watch';
 import { Deployer, deployRequest, Deployments, MOST_LOG_LINES } from './deploy';
@@ -463,6 +464,17 @@ export class Manager {
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) {
       req.resume();
       return this.json(res, 415, { version: 1, error: 'a change is sent as application/json' });
+    }
+    // Only on the identity the page confirmed: another server, or another domain, is refused.
+    const asked = req.headers[IDENTITY_HEADER];
+    const serving = identityOf(this.info());
+    if (asked !== serving) {
+      req.resume();
+      const said = typeof asked === 'string' ? `'${asked}'` : 'none';
+      return this.json(res, 409, {
+        version: 1,
+        error: `the page confirmed another Crom Manager or domain (${said}; this one is '${serving}'): it shows that one, look again`,
+      });
     }
     try {
       const body = await this.body(req);

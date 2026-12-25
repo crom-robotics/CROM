@@ -16,6 +16,7 @@
 
 import { useState } from 'react';
 import type { ManagerInfo } from './live';
+import { post } from './live';
 import { Refused } from './rewire';
 
 /** The highest ROS_DOMAIN_ID. */
@@ -24,7 +25,7 @@ export const MOST_DOMAIN = 232;
 async function lookAt(domain: number): Promise<void> {
   let r: Response;
   try {
-    r = await fetch('/api/v1/domain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain }) });
+    r = await post('/api/v1/domain', { domain });
   } catch {
     throw new Refused(0, 'Crom Manager does not answer');
   }

@@ -24,6 +24,7 @@ import type { DeployJob } from '../server/src/protocol';
 import { BadRequest } from '../server/src/rewire';
 import { Manager } from '../server/src/server';
 import { events, FakeRewirer, FakeSource, FakeSteward, later, request, scratch, sleep, until } from './helpers';
+import { IDENTITY_HEADER, identityOf } from '../server/src/protocol';
 
 const s = scratch('deploy');
 after(s.done);
@@ -414,7 +415,7 @@ const get = async (m: Manager, c: string, route: string) => {
   return { status: a.status, value: JSON.parse(a.body) as Record<string, unknown> };
 };
 const post = async (m: Manager, c: string, route: string, body: unknown) => {
-  const a = await request(m.port, route, { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json' }, 'POST', JSON.stringify(body));
+  const a = await request(m.port, route, { Cookie: c, Origin: `http://127.0.0.1:${m.port}`, 'Content-Type': 'application/json', [IDENTITY_HEADER]: identityOf(m.info()) }, 'POST', JSON.stringify(body));
   return { status: a.status, value: JSON.parse(a.body) as Record<string, unknown> };
 };
 

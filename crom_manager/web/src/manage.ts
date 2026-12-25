@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CycleStatus, PsNode } from './live';
+import { post } from './live';
 import { Refused } from './rewire';
 
 export type {
@@ -54,7 +55,7 @@ export const read = <T>(route: string): Promise<T> => answered(fetch(route));
 
 /** A change asked of the server: done, or refused with the reason of CROM. */
 export const ask = (route: string, body: Record<string, unknown>): Promise<{ version: 1; done: true }> =>
-  answered(fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+  answered(post(route, body));
 
 export const why = (e: unknown) => (e instanceof Refused ? e.message : String(e));
 
