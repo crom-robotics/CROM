@@ -122,10 +122,13 @@ fn a_goal_is_sent_pursued_and_ended_through_the_c_interface() {
     let (server, client) = (t.server("/fib"), t.client("/fib"));
     let (mut ready, mut busy, mut requested) = (false, true, true);
     unsafe {
+        // The server is there for a client once it has looked (D-171).
+        assert_eq!(crom_action_client_ready(client, &mut ready), CROM_OK);
+        assert!(!ready);
+        assert_eq!(step(server, true), None);
         assert_eq!(crom_action_client_ready(client, &mut ready), CROM_OK);
         assert_eq!(crom_action_client_busy(client, &mut busy), CROM_OK);
         assert!(ready && !busy);
-        assert_eq!(step(server, true), None);
         assert_eq!(crom_action_server_stop_requested(server, &mut requested), CROM_OK);
         assert!(!requested);
 

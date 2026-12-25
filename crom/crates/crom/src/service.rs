@@ -678,13 +678,11 @@ impl BytesClient {
             if self.inbox.items.is_empty() {
                 let (heard, lost) = (&mut self.heard, &mut self.lost);
                 self.inbox.refill(&mut self.replies, |info| {
-                    let last = match heard.iter_mut().find(|(writer, _)| *writer == info.writer) {
-                        Some((_, last)) => last,
-                        None => {
-                            heard.push((info.writer, 0));
-                            &mut heard.last_mut().expect("just pushed").1
-                        }
-                    };
+                    let index = heard.iter().position(|(writer, _)| *writer == info.writer).unwrap_or_else(|| {
+                        heard.push((info.writer, 0));
+                        heard.len() - 1
+                    });
+                    let last = &mut heard[index].1;
                     *lost += info.seq.saturating_sub(*last).saturating_sub(1);
                     *last = (*last).max(info.seq);
                 })?;

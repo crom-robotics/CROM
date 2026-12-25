@@ -499,7 +499,8 @@ fn services_cross_the_gateway_both_ways() {
         ]);
         assert!(said.contains(&format!("sum={}", a + b)), "{said}");
     }
-    let _ros_server = world.node_with("demo_nodes_cpp", "add_two_ints_server", &["--ros-args", "-r", "add_two_ints:=/ros_add"]);
+    let _ros_server =
+        world.node_with("demo_nodes_cpp", "add_two_ints_server", &["--ros-args", "-r", "add_two_ints:=/ros_add"]);
     let mut asking = world.component("crom_asker");
     let mut clients: Vec<_> = (0..3).map(|_| asking.client::<AddTwoInts>("/ros_add").unwrap()).collect();
     for (n, client) in clients.iter_mut().enumerate() {
@@ -539,7 +540,8 @@ fn actions_cross_the_gateway_both_ways() {
             }
         })
     };
-    let said = world.cli(&["action", "send_goal", "/crom_fibonacci", "example_interfaces/action/Fibonacci", "{order: 5}"]);
+    let said =
+        world.cli(&["action", "send_goal", "/crom_fibonacci", "example_interfaces/action/Fibonacci", "{order: 5}"]);
     let numbers: Vec<&str> = said.lines().filter_map(|l| l.trim().strip_prefix("- ")).collect();
     assert!(said.contains("SUCCEEDED") && numbers == ["0", "1", "1", "2", "3", "5", "8"], "{said}");
 
@@ -561,7 +563,8 @@ print('serving', flush=True)
 rclpy.spin(node)
 "#;
     let python = std::path::PathBuf::from("/usr/bin/python3");
-    let mut child = world.command(python).args(["-c", script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child =
+        world.command(python).args(["-c", script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let lines = output_lines(&mut child);
     let _ros_server = Proc(child);
     assert!(lines.recv_timeout(TIMEOUT).is_ok_and(|l| l.contains("serving")), "the ROS 2 action server");

@@ -397,7 +397,10 @@ impl Component<ShareDirs> {
 fn served_as(domain: &Domain, service: &EndpointRecord) -> Result<(), Error> {
     let records = crom_core::endpoint::scan(&domain.endpoints_dir()).unwrap_or_default();
     let other = records.into_iter().filter_map(|(_, r)| r.ok()).any(|r| {
-        r.direction == Direction::ServiceServer && r.topic == service.topic && r.type_hash != service.type_hash && r.alive()
+        r.direction == Direction::ServiceServer
+            && r.topic == service.topic
+            && r.type_hash != service.type_hash
+            && r.alive()
     });
     if other {
         return Err(Error::TypeMismatch { topic: service.topic.clone(), requested: service.ros_type.clone() });

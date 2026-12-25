@@ -506,7 +506,13 @@ impl CalledShared {
     // A reply topic for each client of `requests` that has none, and none for those gone:
     // opened once the client's requests are read, so that what it asks once it sees
     // someone serve is never lost.
-    fn follow(&self, context: &Context<'_>, name: &str, shape: &Shape, requests: &BTreeSet<Slot>) -> Vec<(String, String)> {
+    fn follow(
+        &self,
+        context: &Context<'_>,
+        name: &str,
+        shape: &Shape,
+        requests: &BTreeSet<Slot>,
+    ) -> Vec<(String, String)> {
         let mut problems = Vec::new();
         let mut replies = locked(&self.replies);
         let Some(replies) = replies.as_mut() else { return problems };
@@ -1033,6 +1039,8 @@ mod tests {
         let other = &described["/other"];
         assert!(other.server.is_none() && other.client.is_some() && other.reply_reader.is_none());
         // A record with a writer id that cannot be one names no slot.
-        assert!(slots(&[record(Direction::Publisher, "/add/_crom_reply/c1", "p/srv/Add_Response", "no/such")]).is_empty());
+        assert!(
+            slots(&[record(Direction::Publisher, "/add/_crom_reply/c1", "p/srv/Add_Response", "no/such")]).is_empty()
+        );
     }
 }

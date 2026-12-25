@@ -44,8 +44,8 @@ pub enum Class {
     Topic,
     /// The requests of a client: kept while the server is busy or not there yet.
     Requests,
-    /// The answers of a server: kept until each client looks. All its clients share them,
-    /// so they are many: what one look of the server answers at once.
+    /// The answers of a server to one client, on a topic of its own (D-171): kept until it
+    /// looks; as many as its own calls between two looks, whatever the others ask.
     Replies,
     /// What changed, told to whoever watches: parameter events, transitions of the life
     /// cycle. Nobody may miss one.
@@ -63,7 +63,7 @@ impl Class {
         match self {
             Class::Topic => 0,
             Class::Requests => 16,
-            Class::Replies => 64,
+            Class::Replies => 16,
             Class::Events => 64,
             Class::Feedback => 32,
             Class::Log => 64,
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(s.for_message(100_000).unwrap().capacity, 131_072);
         assert_eq!(s.for_readers().unwrap().buffers, 8);
         // Growing keeps the bytes of the history, not the count.
-        let kept = Shape::new(Class::Replies, start, &options(), "/t").unwrap();
+        let kept = Shape::new(Class::Events, start, &options(), "/t").unwrap();
         assert_eq!((kept.capacity, kept.history), (START_CAPACITY, 64));
         assert_eq!(kept.for_message(5000).unwrap().history, 32);
         assert_eq!(kept.for_message(1 << 20).unwrap().history, 1);
@@ -393,7 +393,7 @@ mod tests {
         let c = capacity(0, None, 16);
         assert_eq!(Shape::new(Class::Topic, c, &options(), "/t").unwrap().history, 0);
         assert_eq!(Shape::new(Class::Requests, c, &options(), "/t").unwrap().history, 16);
-        assert_eq!(Shape::new(Class::Replies, c, &options(), "/t").unwrap().history, 64);
+        assert_eq!(Shape::new(Class::Replies, c, &options(), "/t").unwrap().history, 16);
         let kept = |class| Shape::new(class, c, &options(), "/t").unwrap().history;
         assert_eq!(
             (kept(Class::Events), kept(Class::Feedback), kept(Class::Log), kept(Class::Transforms)),

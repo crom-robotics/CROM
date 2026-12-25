@@ -109,9 +109,9 @@ Every scenario checks, at its end:
   takes the next number and no reader ever sees the refused one), bytes that are not CDR
   refused.
 - **`many_services`**: S servers (`AddTwoInts`), each asked by C clients spread over S
-  processes, each client with a window of requests in flight, up to R requests. The server
-  history is large enough for every request in flight several times over, so nothing may be
-  lost. Invariants: every request answered exactly once with the right sum (the request
+  processes, each client with a window of requests in flight, up to R requests. Each client
+  is answered on a reply topic of its own (D-171), whose history holds its own window several
+  times over, whatever the other clients ask, so nothing may be lost. Invariants: every request answered exactly once with the right sum (the request
   carries the client and its number), none lost, every request served once, no error.
   Measures: requests per second and latency of the round trip.
 - **`high_rate`**: one writer as fast as it can, then paced at 10 kHz, with three readers
@@ -182,9 +182,11 @@ it moved) or the level of a parameter a component saw; their number counts withi
   writer, a reader, a server, a client asking without end and a reader switching between the
   topics of the processes that come and go keep working. Invariants: the processes not killed
   did all they tried without error; the long-lived ones never fail, never stall (a second
-  without data, two without an answer) and every request is answered once; resources of the
-  long-lived processes stop growing; the daemon cleans after the killed ones and nothing is
-  left.
+  without data, two without an answer) and every request is answered once, by a server with
+  the default reply history (each client has a reply topic of its own, D-171); the reader
+  places and the reply topics of the killed ones are taken back while the long-lived writer
+  and server live; resources of the long-lived processes stop growing; the daemon cleans
+  after the killed ones and nothing is left.
 - **`lifecycle_100hz`**: a managed component that refuses one activation in five, stepping
   every millisecond, driven at 100 Hz through its status page (`crom::manage::transition`, as
   `crom lifecycle set`), then through the services of ROS 2 (`change_state`, `get_state`),
@@ -192,7 +194,8 @@ it moved) or the level of a parameter a component saw; their number counts withi
   requester the state seen after each answer is the one asked; the code of each transition
   ran once per transition answered done, and each refusal was told; no step ran while it was
   not active (the core's rule: a component that is not active publishes nothing), and every
-  transition started where it was.
+  transition started where it was. Resources are steady from the last phase on, once every
+  requester is there: each client of a service costs its server a reply topic while it lives.
 - **`reconfigure`**: setters change parameters of a component that steps every millisecond,
   as fast as it answers (`crom::manage::set_parameters`, half of them through a `Manager`):
   `s<k>` alone and `a<k>` with `b<k>` in one request, always growing; the component changes

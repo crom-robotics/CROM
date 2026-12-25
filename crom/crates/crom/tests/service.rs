@@ -989,3 +989,58 @@ fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
     let err = crom::run(&[&lone], vec![nothing], vec![]).map(|r| r.activities).unwrap_err();
     assert!(err.to_string().contains("no server"), "{err}");
 }
+
+// Shared memory the domain takes now: the pages written, not the length of the files.
+fn memory(t: &TestDomain) -> u64 {
+    std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| std::os::unix::fs::MetadataExt::blocks(&e.metadata().unwrap()) * 512)
+        .sum()
+}
+
+// A server with `n` clients that asked once and took their answer; how long `rounds` rounds
+// of every client asking once and taking once took, in µs.
+fn clients_cost(t: &TestDomain, n: usize, rounds: usize) -> (u64, u128) {
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("clients"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut clients: Vec<_> = (0..n).map(|_| client_side.client::<Add>("/add").unwrap()).collect();
+    server.serve(add).unwrap();
+    for c in &mut clients {
+        assert!(c.server_ready());
+        c.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    }
+    server.serve(add).unwrap();
+    for c in &mut clients {
+        assert!(c.take().unwrap().is_some());
+    }
+    let bytes = memory(t);
+    let started = Instant::now();
+    for _ in 0..rounds {
+        for c in &mut clients {
+            c.call(&AddRequest { a: 2, b: 2 }).unwrap();
+        }
+        assert_eq!(server.serve(add).unwrap(), n);
+        for c in &mut clients {
+            assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(4));
+        }
+    }
+    (bytes, started.elapsed().as_micros())
+}
+
+#[test]
+fn memory_per_client_is_one_small_reply_topic() {
+    // What one more client costs, server and client together, in shared memory written; and
+    // what it costs every client to take its answers when the others are answered too.
+    let (one, many) = (TestDomain::new(), TestDomain::new());
+    let (one_bytes, one_us) = clients_cost(&one, 1, 50);
+    let (many_bytes, many_us) = clients_cost(&many, 17, 50);
+    let per_client = (many_bytes - one_bytes) / 16;
+    eprintln!(
+        "memory: 1 client {one_bytes} B, 17 clients {many_bytes} B, {per_client} B per client; \
+         50 rounds: 1 client {one_us} us, 17 clients {many_us} us ({} us per client)",
+        many_us / 17
+    );
+    // A reply topic of its own (4 KiB to start, 16 answers) and its request topic.
+    assert!(per_client < 160 << 10, "{per_client} B per client");
+}

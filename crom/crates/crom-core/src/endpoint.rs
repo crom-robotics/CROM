@@ -415,10 +415,16 @@ mod tests {
         assert_eq!(reply_topic("/add", "1234-5_3"), "/add/_crom_reply/c1234_5");
         assert_eq!(reply_topic("/a/b", "gw-7-2_1"), "/a/b/_crom_reply/cgw_7_2");
         assert_eq!(lineage("9-1_4"), "9-1");
-        assert_eq!((writer_pid("9-1_4"), writer_pid("gw-77-3"), writer_pid("x"), writer_pid("a-1")), (Some(9), Some(77), None, None));
+        assert_eq!(
+            (writer_pid("9-1_4"), writer_pid("gw-77-3"), writer_pid("x"), writer_pid("a-1")),
+            (Some(9), Some(77), None, None)
+        );
         assert_eq!(service_part("/add/_crom_request"), Some(("/add", ServicePart::Requests)));
         assert_eq!(service_part("/add/_crom_reply/c1_2"), Some(("/add", ServicePart::Replies)));
-        assert_eq!(service_part("/f/_action/get_result/_crom_reply/c1"), Some(("/f/_action/get_result", ServicePart::Replies)));
+        assert_eq!(
+            service_part("/f/_action/get_result/_crom_reply/c1"),
+            Some(("/f/_action/get_result", ServicePart::Replies))
+        );
         for not in ["/add", "/add/_crom_reply", "/add/_crom_reply/", "/add/_crom_reply/c1/x", "/add/_crom_request/x"] {
             assert_eq!(service_part(not), None, "{not}");
             assert!(!is_internal(not), "{not}");

@@ -314,7 +314,16 @@ impl Sources {
                             (self.next_key - 1, 0, 0, 0)
                         }
                     };
-                    self.list.push(Source { writer: writer.clone(), key, reader, history, taken, good, refused, left: false });
+                    self.list.push(Source {
+                        writer: writer.clone(),
+                        key,
+                        reader,
+                        history,
+                        taken,
+                        good,
+                        refused,
+                        left: false,
+                    });
                     self.changes += 1;
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -939,7 +948,11 @@ impl RawIn {
     /// [`SampleInfo::writer`] gives each, the id of its slot); a writer that grew may show
     /// twice for a moment, with one number.
     pub(crate) fn writer_ids(&self) -> impl Iterator<Item = (u64, &str)> {
-        self.sources.list.iter().filter(|s| !s.left && !s.reader.writer_known_gone()).map(|s| (s.key, s.writer.as_str()))
+        self.sources
+            .list
+            .iter()
+            .filter(|s| !s.left && !s.reader.writer_known_gone())
+            .map(|s| (s.key, s.writer.as_str()))
     }
 
     /// The newest sample, borrowed from shared memory. It stays pinned (and so
