@@ -267,12 +267,6 @@ CE-42:
   never: "false"
   kind: defensive
   reason: "A delay is looked at only for a source that holds a sample."
-CE-43:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "if past.seq > *refused {"
-  never: "false"
-  kind: defensive
-  reason: "A history gives each message once: one refused is not read again."
 CE-45:
   file: "crom/crates/crom/src/io.rs"
   condition: "if crate::describe::requested() {"
