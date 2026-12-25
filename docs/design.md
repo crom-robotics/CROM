@@ -3124,7 +3124,9 @@ Leaving the API: `Sequence`, `Loop`, `run_as` (Python `run(cycle=)`), the lists 
 `crom::run(component, {activities}, {loops})`, and `start`/`on_transition` as arguments of a
 run.
 Staying:
-- `node.run(schedule)` with the virtual `step()` (D-157), a component with one activity;
+- `step()` + `schedule(s)` (D-157, D-174): a component with one way of executing declares it, and
+  that is exactly an activity with its name; `node.run()` runs it, `node.run(schedule)` is the
+  short form, `crom::run(a, b, c)` runs several, each with its own;
 - the program's own loop with `crom::ok()`, `In::wait()`, `Rate` and `Throttle`;
 - the cycle driven by the program (`crom_cycle_begin`/`end` in C, `Cycle::begin`/`end` in
   Rust), the layer the bindings and the TypeScript bridge are built on.
@@ -3187,8 +3189,10 @@ crom::run(sensors, localizer, controller, rt);
 crom::run(camera, detector, tracker);
 robot.activity("drive", crom::hz(20.0).inputs(scan), [&](crom::Cycle &) {...});
 
-// 12. The simplest, like a ROS 2 timer (D-157): override step() and
-node.run(crom::hz(10.0));
+// 12. The simplest, like a ROS 2 timer (D-157): override step(), say how it runs in the
+//     constructor and run it (D-174); run(schedule) is the short form.
+schedule(crom::hz(10.0));                 // or crom::on_new_data(chatter_), crom::on_request(sum_)
+node.run();                               // crom::run(a, b, c): each with its schedule
 
 // 13. A ROS 2 program with CROM's scheduling, without a CROM component (D-124).
 crom::Activity control("control", crom::every(2ms).deadline(1ms), [&](crom::Cycle &) {...});
@@ -3300,7 +3304,7 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 | 30 | `Cycle`: `number`, `now`, `span`, `late`, `skipped`, `deadline_misses`, `mode_changed`, `transition_done` | unchanged | all |
 | 31 | `component.tf(cycle)`, transforms taken in when a cycle begins | per activity | 16 |
 | 32 | a server answered in a periodic step or in the program's own loop (`wait()` + `serve()`) | the same, and `crom::on_request(server)` (new) | 7 |
-| 33 | virtual `step()` + `node.run(schedule)`, `add(node)` (D-157) | unchanged | 12, 9 |
+| 33 | virtual `step()` + `node.run(schedule)`, `add(node)` (D-157) | `schedule(s)` in the constructor + `node.run()`, `run(schedule)` its short form (D-174); `add(node)` unchanged | 12, 9 |
 | 34 | the calling thread runs the step (`component.run`, `sequence.run`, `loop.run`) | one activity, or `in_calling_thread()` | 18 |
 | 35 | `while (crom::ok())` with `wait()`, `drain()`, `Rate`, `Throttle` | unchanged | 17 |
 | 36 | the cycle driven by the program: `crom_cycle_begin`/`end`, Rust `Cycle::begin`/`end` | unchanged (the layer of the bindings and the bridge) | 17 |
@@ -3763,8 +3767,8 @@ panic inside `Guarded::with` (the next access is `Poisoned`).
 
 ### 8.31 A component says how it runs (D-174)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found writing the site's code examples
-(each a ROS 2 program and the same in CROM, D-173 rule 2).
+**Status.** Implemented. Accepted by fmrico (2026-12-25). Found writing the site's code
+examples (each a ROS 2 program and the same in CROM, D-173 rule 2).
 
 **The problem.** The simplest form, a class that overrides `step()` and is run with its rate
 (`node.run(crom::hz(10.0))`, use case 12), stops being enough as soon as:
@@ -3818,6 +3822,39 @@ crom.run(Talker(), Listener(), Server())
 **Rejected.** A `schedule()` virtual method returning the schedule: the class would build it
 before its ports exist in some languages; a call in the constructor, after the ports, works the
 same everywhere.
+
+**As implemented.**
+- **Core.** `Component::schedule(schedule)` is `activity(<its name>, schedule)` with a mark: the
+  activity is the component's declared schedule. A second one is refused when it is made (its
+  cycle has the component's name); a run refuses a component whose declared schedule comes with
+  other activities of it, given or kept, saying to make the step one more activity. The run takes
+  it as any activity: alone, in the calling thread. The declared schedule's `lifecycle_services`
+  says whether the component offers the services of a managed node (the run that drives it takes
+  it); its `handle_signals` is not used, the run takes the signals as any run.
+- **C (additive in ABI 1.14).** `crom_component_schedule(component, schedule, stage, &activity)`:
+  `crom_activity_create` with the component's name, kept as its declared schedule; the step is
+  given then or later (`crom_activity_set_step`, `crom_activity_take_turns`). Two unsafe items in
+  crom-sys (fmrico's OK, 2026-12-25).
+- **Rust.** No `step()` to override: `node.schedule(s)?` gives the activity, which is given its
+  step (`.step(ports, f)`) and run with `crom::run(&[&node], vec![own], vec![])`; triggers with
+  `.on()`/`.raises()` as any activity.
+- **C++.** `schedule(s)` in the constructor (it returns the `Activity`, keeping it optional), with
+  every option of `Schedule`; `run()` runs it (an error says so when nothing was declared);
+  `run(schedule[, inputs])` is `schedule(...)` + `run()`. `run()` cannot tell whether
+  `on_transition()` was overridden, so a declared schedule offers the services by its start
+  unless it says `lifecycle_services` (D-157 rule 3).
+- **Python.** `self.schedule(hz=..., on_new_data=..., on_request=..., on=..., ...)` takes what
+  `activity` takes (a single port or trigger needs no list) and `lifecycle_services`; `run()` and
+  `run(hz=...)` (the short form, with the same keywords) run it. `handle_signals=False` is refused
+  there: it is of `run(step, ...)`.
+- **Ada.** `Crom.Activities.Set_Schedule (A, Node, S, Ports, Handler, Raises, On)` (`Schedule` is
+  the name of the type) and `Crom.Activities.Run (Node, Report)`.
+- **TypeScript.** `this.schedule(options, step?)`: the options of an activity and
+  `lifecycleServices`, the step by default its method `step(cycle)`; `await this.run()` runs it.
+- **The forms that are given their step** (`run(schedule, step)` in C++, `run(step, hz=...)` in
+  Python, `Component::run` in Rust, the generic `Run` in Ada, `run(options, step)` in
+  TypeScript) stay the run of the component's own cycle in the calling thread (8.25, row 1): a
+  component that is not a class, by its clock.
 
 ## 9. The life cycle
 
@@ -8316,7 +8353,8 @@ crom::run(main_loop);                   // loops of the process (D-124)
    on_transition(Transition)` (accepts by default), and a virtual destructor. `run(schedule
    [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
    call them; each one only hands the existing overload a closure, so there is no second
-   path. The step of an activity may be a method too: `count_.step(this, &Node::count)`
+   path. Since D-174 (8.31) the class says how it runs with `schedule(s)` in its constructor,
+   an activity with its name, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
    (with ports first, if any), and so may the step of a stage, when one component has
    several steps in several loops: `rt.add(controller, &Controller::cycle_rt)`, or a method
    of another object for that component, `rt.add(sensors, *this, &System::sense_rt)` (the

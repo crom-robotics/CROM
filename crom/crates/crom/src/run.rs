@@ -859,12 +859,11 @@ impl Schedule {
         self
     }
 
-    // Its life-cycle services and signals as `declared` says them (D-174): the schedule a
-    // component declared is also that of the run that drives it.
+    // Its life-cycle services as `declared` says them (D-174): the schedule a component
+    // declared says them for the run that drives it.
     pub(crate) fn life_of(mut self, declared: &Schedule) -> Self {
         self.lifecycle_services = declared.lifecycle_services;
         self.services_by_start = declared.services_by_start;
-        self.signals = declared.signals;
         self
     }
 

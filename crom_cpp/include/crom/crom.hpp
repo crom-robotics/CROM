@@ -2255,7 +2255,7 @@ struct RunParts;
 Schedule no_clock();
 std::shared_ptr<ActivityState> make_activity(
   crom_component_t * component, const std::string & name, const Schedule & schedule,
-  std::function<void(Cycle &)> step);
+  std::function<void(Cycle &)> step, bool declared);
 }  // namespace detail
 
 class Schedule
@@ -2464,7 +2464,7 @@ private:
   friend struct detail::RunParts;
   friend Schedule detail::no_clock();
   friend std::shared_ptr<detail::ActivityState> detail::make_activity(
-    crom_component_t *, const std::string &, const Schedule &, std::function<void(Cycle &)>);
+    crom_component_t *, const std::string &, const Schedule &, std::function<void(Cycle &)>, bool);
   Schedule() = default;
   // The core says whether the cycles can run like that; nothing changes if not.
   // A field whose zero means "not said": the library judges it (D-118).
@@ -3911,6 +3911,7 @@ public:
       transitions_ = std::move(other.transitions_);
       handle_ = std::move(other.handle_);
       activities_ = std::move(other.activities_);
+      declared_ = std::move(other.declared_);
     }
     return *this;
   }
@@ -3921,8 +3922,8 @@ public:
     handle_.reset();
   }
 
-  /// The step of a component written as a class (D-157): what run(schedule) and
-  /// Chain::add(component) call in each cycle. Override it:
+  /// The step of a component written as a class (D-157): what its schedule (schedule()),
+  /// run(schedule) and Chain::add(component) call in each cycle. Override it:
   ///
   ///     class Motor : public crom::Component
   ///     {
@@ -4440,23 +4441,35 @@ public:
     return run_cycles(own, inputs, step, [this](Transition t) {return !transition_code_ || transition_code_(t);});
   }
 
-  /// Runs step() and on_transition() of a component written as a class (D-157), or the code
-  /// given with set_on_transition() instead. It offers the services of a ROS 2 managed node
-  /// only if `schedule` says so (Schedule::lifecycle_services()) or it does not start
-  /// active: C++ cannot tell here whether on_transition() was overridden.
-  RunReport run(const Schedule & schedule, const Inputs & inputs)
-  {
-    crom_schedule_t own = own_schedule(schedule);
-    own.managed = true;
-    // Managed because it may have code for its transitions: the core decides by its start.
-    if (own.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
-      own.lifecycle_services = CROM_LIFECYCLE_SERVICES_BY_START;
-    }
-    auto own_step = [this](Cycle & cycle) {step(cycle);};
-    return run_cycles(
-      own, inputs, own_step,
-      [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
-  }
+  /// How a component written as a class runs, when it runs in one way (D-174): its step()
+  /// with `schedule`, said in its constructor after its ports. It is exactly
+  /// `activity(name(), schedule, &C::step)`, an activity with the component's name, and
+  /// every option of a Schedule holds (rates, on_new_data(), on_request(), on(), deadlines,
+  /// real time). run() runs it; crom::run(a, b, c) runs several components, each with its
+  /// own schedule in its own thread. A component with activities is refused by the run: its
+  /// step is then one more activity. It offers the services of a ROS 2 managed node only if
+  /// `schedule` says so (Schedule::lifecycle_services()) or it does not start active.
+  ///
+  ///     Listener() : crom::Component("listener")
+  ///     {
+  ///       chatter_ = connect_in<String>("/chatter");
+  ///       schedule(crom::on_new_data(chatter_));
+  ///     }
+  ///
+  /// Keeping the Activity it returns is optional.
+  Activity schedule(const Schedule & schedule);
+
+  /// Runs the schedule this component declared (schedule()) in this thread until it ends:
+  /// the step calls Cycle::stop(), SIGINT or SIGTERM, Schedule::max_cycles(), the component
+  /// is shut down, or the step throws (the exception leaves run()). It starts in the state the
+  /// component says (start_in()) and its transitions go to set_on_transition()'s code or to
+  /// on_transition().
+  RunReport run();
+
+  /// The short form of schedule(schedule) + run() (D-174), for a program that says the rate
+  /// from outside: `motor.run(crom::hz(10.0))`. `inputs` are those whose picture each cycle
+  /// takes, as Schedule::inputs() says them.
+  RunReport run(const Schedule & schedule, const Inputs & inputs);
 
   /// run() of a component written as a class that reads no inputs: `motor.run(schedule)`.
   RunReport run(const Schedule & schedule) {return run(schedule, Inputs());}
@@ -4665,6 +4678,8 @@ private:
   // The activities it made (D-161): each kept by the core in the component until a run
   // takes it, and no longer kept once it goes.
   std::vector<std::shared_ptr<detail::ActivityState>> activities_;
+  // Its declared schedule (D-174), one of the above, until a run takes it.
+  std::shared_ptr<detail::ActivityState> declared_;
 };
 
 namespace detail
@@ -5459,10 +5474,11 @@ std::function<void(Cycle &)> as_step(Step && step)
   }
 }
 
-// Makes an activity of `component` (nullptr: of the process) in the core.
+// Makes an activity of `component` (nullptr: of the process) in the core, or its declared
+// schedule (D-174).
 inline std::shared_ptr<ActivityState> make_activity(
   crom_component_t * component, const std::string & name, const Schedule & schedule,
-  std::function<void(Cycle &)> step)
+  std::function<void(Cycle &)> step, bool declared = false)
 {
   if (!step) {
     throw Error(Status::Argument, "activity '" + name + "': it needs its step");
@@ -5484,7 +5500,9 @@ inline std::shared_ptr<ActivityState> make_activity(
   c.on = schedule.on_.data();
   c.on_count = schedule.on_.size();
   crom_activity_t * made = nullptr;
-  check(crom_activity_create(component, name.c_str(), &schedule.c_, &c, &made));
+  check(
+    declared ? crom_component_schedule(component, &schedule.c_, &c, &made) :
+    crom_activity_create(component, name.c_str(), &schedule.c_, &c, &made));
   state->handle.reset(made);
   return state;
 }
@@ -5889,6 +5907,44 @@ inline RunReports RunParts::run()
   return out;
 }
 }  // namespace detail
+
+inline Activity Component::schedule(const Schedule & schedule)
+{
+  Schedule own = schedule;
+  // A class takes part in its transitions because it may have code for them: it offers the
+  // services by its start, unless its schedule says (D-157).
+  if (own.c_.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
+    own.c_.lifecycle_services = CROM_LIFECYCLE_SERVICES_BY_START;
+  }
+  auto state = detail::make_activity(handle_.get(), name(), own, [this](Cycle & cycle) {step(cycle);}, true);
+  activities_.push_back(state);
+  declared_ = state;
+  return Activity(state);
+}
+
+inline RunReport Component::run(const Schedule & schedule, const Inputs & inputs)
+{
+  Schedule with = schedule;
+  with.ports_.insert(with.ports_.end(), inputs.ports_.begin(), inputs.ports_.end());
+  this->schedule(with);
+  return run();
+}
+
+inline RunReport Component::run()
+{
+  if (!declared_ || declared_->ran) {
+    throw Error(
+            Status::Argument, "component '" + name() +
+            "' declares no schedule: schedule(...) in its constructor, or crom::run(component) for its activities");
+  }
+  detail::RunParts parts;
+  parts.components.push_back(this);
+  // C++ cannot tell here whether on_transition() was overridden: a class takes part (D-157).
+  parts.overrides.push_back(true);
+  auto reports = parts.run();
+  declared_.reset();
+  return reports.activities.at(0);
+}
 
 /// Runs what it is given until one of its activities ends, or until SIGINT or SIGTERM
 /// (D-161): components (every activity each one made), activities of the process and

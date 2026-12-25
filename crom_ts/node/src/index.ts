@@ -36,6 +36,7 @@ export type { InstalledTypes } from './messages.ts';
 export { Activity, Component, Cycle, In, Out, LAYOUT, now, run, Trigger } from './component.ts';
 export type {
   ActivityOptions,
+  ScheduleOptions,
   ActivityReport,
   LogLevel,
   Options,

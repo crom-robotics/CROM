@@ -4910,3 +4910,235 @@ TEST(Lifecycle, states_and_transitions_say_the_words_of_the_core)
   EXPECT_EQ(out.str(), "finalized configure");
   EXPECT_EQ(crom::to_string(static_cast<crom::State>(9)), "unknown");
 }
+
+// ---- A component says how it runs (D-174) ----
+
+namespace
+{
+
+class Talker : public crom::Component
+{
+public:
+  Talker(const Domain & domain, std::uint64_t until)
+  : crom::Component("talker", "/", 6, domain.dir()), until_(until)
+  {
+    out_ = connect_out<String>("/declared_chatter");
+    schedule(crom::every(20ms).handle_signals(false));
+  }
+
+  void step(crom::Cycle & cycle) override
+  {
+    out_.set(text(std::to_string(cycle.number())));
+    if (cycle.number() >= until_) {
+      cycle.stop();
+    }
+  }
+
+private:
+  crom::Out<String> out_;
+  std::uint64_t until_;
+};
+
+class Listener : public crom::Component
+{
+public:
+  explicit Listener(const Domain & domain)
+  : crom::Component("listener", "/", 6, domain.dir())
+  {
+    chatter_ = connect_in<String>("/declared_chatter");
+    schedule(crom::on_new_data(chatter_).handle_signals(false));
+  }
+
+  void step(crom::Cycle &) override
+  {
+    chatter_.drain([&](const String & m, const crom::SampleInfo &) {heard.push_back(m.data);});
+  }
+
+  std::vector<std::string> heard;
+
+private:
+  crom::In<String> chatter_;
+};
+
+class Adder : public crom::Component
+{
+public:
+  Adder(const Domain & domain, std::uint64_t answers)
+  : crom::Component("adder", "/", 6, domain.dir())
+  {
+    sum_ = serve<AddTwoInts>("/declared_add");
+    schedule(crom::on_request(sum_).max_cycles(answers).handle_signals(false));
+  }
+
+  void step(crom::Cycle &) override {sum_.serve(add);}
+
+private:
+  crom::Server<AddTwoInts> sum_;
+};
+
+// A class that declares its schedule and makes an activity too.
+class Both : public crom::Component
+{
+public:
+  explicit Both(const Domain & domain)
+  : crom::Component("both", "/", 6, domain.dir())
+  {
+    schedule(crom::every(1ms).handle_signals(false));
+    activity("report", crom::every(1ms), [] {});
+  }
+
+  void step(crom::Cycle &) override {}
+};
+
+}  // namespace
+
+TEST(Declared, a_class_declares_its_schedule_and_run_runs_it_in_this_thread)
+{
+  Domain domain;
+  Counter counter(domain, "counter", 5);
+  const auto own = counter.schedule(every(2ms));
+  EXPECT_EQ(own.name(), "counter");
+  const auto me = std::this_thread::get_id();
+  const auto report = counter.run();
+  EXPECT_EQ(report.steps, 5u);
+  EXPECT_EQ(report.stop, crom::Stop::Step);
+  EXPECT_EQ(counter.steps, 5);
+  EXPECT_EQ(std::this_thread::get_id(), me);
+  // Used up by the run: run() again has nothing declared, and says how to say it.
+  try {
+    counter.run();
+    ADD_FAILURE() << "run() without a schedule ran";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("declares no schedule"), std::string::npos) << e.what();
+  }
+  // Declared twice: said at once.
+  Counter twice(domain, "twice", 1);
+  twice.schedule(every(2ms));
+  EXPECT_EQ(status_of([&] {twice.schedule(every(3ms));}), crom::Status::Argument);
+}
+
+TEST(Declared, components_with_their_own_schedules_run_together_on_data_and_by_rate)
+{
+  Domain domain;
+  Talker talker(domain, 10);
+  Listener listener(domain);
+  const auto reports = crom::run(talker, listener);
+  ASSERT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(reports.activities[0].steps, 10u);
+  EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
+  EXPECT_EQ(reports.activities[1].stop, crom::Stop::Together);
+  // The listener ran on the data: it heard what was said, in order, the last maybe not yet.
+  ASSERT_GE(listener.heard.size(), 8u);
+  for (std::size_t i = 0; i < listener.heard.size(); ++i) {
+    EXPECT_EQ(listener.heard[i], std::to_string(i + 1));
+  }
+  EXPECT_LE(reports.activities[1].steps, 10u);
+}
+
+TEST(Declared, several_classes_with_different_rates_run_each_at_its_own)
+{
+  Domain domain;
+  Counter fast(domain, "fast", 50), middle(domain, "middle"), slow(domain, "slow");
+  fast.schedule(every(10ms));
+  middle.schedule(every(25ms));
+  slow.schedule(every(100ms));
+  const auto reports = crom::run(fast, middle, slow);
+  ASSERT_EQ(reports.activities.size(), 3u);
+  // Half a second: 50 at 100 Hz, about 20 at 40 Hz and 5 at 10 Hz.
+  EXPECT_EQ(reports.activities[0].steps, 50u);
+  EXPECT_GE(reports.activities[1].steps, 15u);
+  EXPECT_LE(reports.activities[1].steps, 25u);
+  EXPECT_GE(reports.activities[2].steps, 3u);
+  EXPECT_LE(reports.activities[2].steps, 7u);
+}
+
+TEST(Declared, a_server_declares_its_schedule_on_its_requests)
+{
+  Domain domain;
+  Adder adder(domain, 3);
+  auto asking = domain.component("asking");
+  auto client = asking.client<AddTwoInts>("/declared_add");
+  std::atomic<int> answered{0};
+  std::thread asker([&] {
+      for (std::int64_t n = 0; n < 3; ++n) {
+        std::this_thread::sleep_for(30ms);
+        client.call(numbers(n, 1));
+        for (int i = 0; i < 2000 && !client.take(); ++i) {
+          std::this_thread::sleep_for(1ms);
+        }
+        ++answered;
+      }
+    });
+  const auto report = adder.run();
+  asker.join();
+  EXPECT_EQ(report.steps, 3u);
+  EXPECT_EQ(report.stop, crom::Stop::MaxCycles);
+  EXPECT_EQ(answered.load(), 3);
+}
+
+TEST(Declared, a_schedule_and_activities_on_one_component_are_refused_by_the_run)
+{
+  Domain domain;
+  Both both(domain);
+  try {
+    crom::run(both);
+    ADD_FAILURE() << "a component with its schedule and an activity ran";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Argument);
+    EXPECT_NE(std::string(e.what()).find("make its step one more activity"), std::string::npos) << e.what();
+  }
+}
+
+namespace
+{
+
+// Plans and raises `ready` in some of its cycles.
+class Planner : public crom::Component
+{
+public:
+  explicit Planner(const Domain & domain)
+  : crom::Component("planner", "/", 6, domain.dir())
+  {
+    ready = trigger("ready");
+    schedule(crom::every(5ms).raises(ready).handle_signals(false));
+  }
+
+  void step(crom::Cycle & cycle) override
+  {
+    if (cycle.number() % 2 == 0 && cycle.number() <= 8) {
+      ready.raise();
+    }
+    if (cycle.number() >= 20) {
+      cycle.stop();
+    }
+  }
+
+  crom::Trigger ready;
+};
+
+// Runs only when the planner says its plan is ready.
+class Follower : public crom::Component
+{
+public:
+  Follower(const Domain & domain, const crom::Trigger & ready)
+  : crom::Component("follower", "/", 6, domain.dir())
+  {
+    schedule(crom::on(ready));
+  }
+
+  void step(crom::Cycle &) override {++followed;}
+
+  std::atomic<int> followed{0};
+};
+
+}  // namespace
+
+TEST(Declared, a_trigger_of_one_component_wakes_the_schedule_of_another)
+{
+  Domain domain;
+  Planner planner(domain);
+  Follower follower(domain, planner.ready);
+  const auto reports = crom::run(planner, follower);
+  EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
+  EXPECT_EQ(follower.followed.load(), 4);
+}

@@ -2388,67 +2388,105 @@ class Component(_Handle):
             return Client(pointer, found, name)
         return wrapper(pointer, found)
 
-    def run(self, step=None, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True,
+    def run(self, step=None, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
+            on=(), raises=(), at_most=None, deadline=None, max_cycles=None, handle_signals=True,
             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
             lifecycle_services=None):
-        """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
+        """Run this component until it ends; return a RunReport.
 
-        A component written as a class (D-157) defines ``step(self, cycle)`` and, if it
-        wants, ``on_transition(self, name)``, and runs without them: ``motor.run(hz=10)``.
-        It then offers the services of a ROS 2 managed node only if ``lifecycle_services``
-        says so or it does not start active, as in C++.
+        A component written as a class (D-157, D-174) runs the schedule it declared with
+        :meth:`schedule`: ``listener.run()``. Given a schedule, ``motor.run(hz=10)`` is the
+        short form of ``motor.schedule(hz=10)`` and ``motor.run()``, for a program that says
+        the rate from outside; it takes what :meth:`schedule` takes. The run is that of
+        :func:`crom.run` with this component alone: in this thread, taking the signals.
 
-        The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
-        cycle works on a picture of ``inputs``: what each of them held when the cycle began
-        is what ``get()`` gives during the whole step, whatever is published meanwhile.
-        The first cycle starts at once and the next ones at fixed instants, without drift.
-
-        An input with a freshness contract (``input.max_age``) must have a value that is
-        recent enough, or the step does not run in that cycle: the cycle is held, and
-        counted. ``deadline`` (seconds, by default the period) says how long a cycle may
-        take before it counts as late. ``budget`` (seconds) is how long the step takes at
-        most: ``crom check`` counts on it, and a step that takes longer is counted
-        (``report.budget_overruns``) and said. Python is never real time: a budget here is
-        a note for the check, not a guarantee. ``on_stuck=(seconds, 'exit')`` ends the
-        process when a step goes on that long (``'warn'``: says it once); without it a step
-        is said stuck after ten times its deadline, at least a second.
-
-        ``on_miss`` says what to do when the deadline is missed: ``'warn'`` (the default:
-        say it, at most every ten seconds), ``'deactivate'`` (inactive until something
-        activates it again), ``'fault'`` (the error processing of ROS 2: ``on_transition``
-        gets ``'error'``; accepted, the component is unconfigured, refused, finalized) or
-        ``'stop'`` (the run ends with ``Stop.DEADLINE_MISSED``). ``('stop', 2, 5)`` reacts
-        after 2 misses in the last 5 cycles (at most 64). ``on_stale`` does the same when an
-        input keeps being stale: ``('stop', 3)`` after 3 held cycles in a row
-        (``Stop.STALE``). Only on the clock of the system. ``on_daemon_lost`` does the same
-        when the daemon of the domain is gone, once it was seen: ``('stop', 5.0)`` after 5 s
-        (``Stop.DAEMON_LOST``); by default ``'warn'`` after 3 s, said once, and once more
-        when it is back.
-
-        The run ends when the step calls ``cycle.stop()``, on SIGINT or SIGTERM (the cycle
-        in progress finishes first; ``handle_signals=False`` leaves them alone), after
-        ``max_cycles``, when the component is shut down, or when the step raises: the
-        exception leaves ``run``.
+        Given a step, ``component.run(step, hz=10)`` runs ``step(cycle)`` at a fixed rate in
+        this thread, for a component that is not a class: ``hz`` cycles per second or one
+        cycle every ``period`` seconds, each on a picture of ``inputs`` (what each held when
+        the cycle began). An input with a freshness contract (``input.max_age``) must have a
+        value that is recent enough, or the cycle is held, and counted. ``deadline``
+        (seconds, by default the period) says how long a cycle may take before it counts as
+        late; ``budget`` (seconds) how long the step takes at most, for ``crom check``;
+        ``on_stuck=(seconds, 'exit')`` ends the process when a step goes on that long.
+        ``on_miss``, ``on_stale`` and ``on_daemon_lost`` say what to do when the deadline is
+        missed, an input keeps being stale or the daemon is gone: ``'warn'``,
+        ``'deactivate'``, ``'fault'`` or ``'stop'``, or a tuple with how often. It ends when
+        the step calls ``cycle.stop()``, on SIGINT or SIGTERM (``handle_signals=False`` leaves
+        them alone), after ``max_cycles``, when the component is shut down, or when the step
+        raises: the exception leaves ``run``. Waking on data, requests and triggers is of a
+        schedule (:meth:`schedule`, :meth:`activity`).
 
         Every component has the life cycle of a ROS 2 managed node, and its step only runs
         while it is active. It starts in the state :meth:`start_in` said (``'active'`` by
         default), and its ``on_transition(name)``, a method or an attribute, is called with
         ``'configure'``, ``'activate'``, ``'deactivate'``, ``'cleanup'`` or ``'shutdown'``
         when it is asked to change state, and ``'error'`` after a fault; returning ``False``
-        refuses the change (D-161, as in a run of its activities).
+        refuses the change.
         """
+        schedule = dict(
+            hz=hz, period=period, inputs=inputs, outputs=outputs, on_new_data=on_new_data,
+            on_request=on_request, on=on, raises=raises, at_most=at_most, deadline=deadline,
+            max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck,
+            on_daemon_lost=on_daemon_lost, lifecycle_services=lifecycle_services)
+        if step is None:
+            if handle_signals is not True:
+                raise Error(Status.ARGUMENT, 'a run of a component takes the signals, as crom.run does: '
+                            'handle_signals is for run(step, ...)')
+            if any(value not in (None, ()) for value in schedule.values()):
+                self.schedule(**schedule)
+            return self._run_declared()
+        if outputs or on_new_data or on_request or on or raises or at_most is not None:
+            raise Error(Status.ARGUMENT, 'a step given to run() runs by its clock: outputs, on_new_data, '
+                        'on_request, on, raises and at_most are of a schedule (schedule(), activity())')
         on_transition = getattr(self, 'on_transition', None)
         start = self.__dict__.get('_start', 'active')
-        if step is None:
-            step = self._own_step()
-            if on_transition is not None and lifecycle_services is None:
-                # Offered unless it starts active: the core's rule for a class (D-163).
-                lifecycle_services = _BY_START
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
             on_transition, start, None, on_miss, on_stale, budget, on_stuck, on_daemon_lost,
             lifecycle_services)
+
+    def schedule(self, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(), on_request=(),
+                 on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None, max_cycles=None,
+                 on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None,
+                 lifecycle_services=None):
+        """How a component written as a class runs, when it runs in one way (D-174): its
+        ``step(self, cycle)`` and when, said in its ``__init__`` after its ports::
+
+            class Listener(crom.Component):
+                def __init__(self):
+                    super().__init__('listener')
+                    self.chatter = self.connect_in(String, '/chatter')
+                    self.schedule(on_new_data=self.chatter)   # or hz=2, on_request=self.sum
+
+        It is exactly ``activity(<its name>, self.step, ...)``, with what :meth:`activity`
+        takes (a single input, server or trigger needs no list): :meth:`run` runs it, and
+        ``crom.run(a, b, c)`` runs several components, each with its schedule in its thread.
+        A component that also has activities is refused by the run: its step is then one more
+        activity. It offers the services of a ROS 2 managed node only if
+        ``lifecycle_services`` says so or it does not start active. Keeping the
+        :class:`Activity` it returns is optional.
+        """
+        def listed(value):
+            return value if isinstance(value, (list, tuple)) else (value,)
+
+        made = _activity(
+            self, None, self._own_step(), hz=hz, period=period, inputs=listed(inputs), outputs=listed(outputs),
+            on_new_data=listed(on_new_data), on_request=listed(on_request), on=listed(on), raises=listed(raises),
+            at_most=at_most, in_calling_thread=in_calling_thread, deadline=deadline, max_cycles=max_cycles,
+            on_miss=on_miss, on_stale=on_stale, budget=budget, on_stuck=on_stuck, on_daemon_lost=on_daemon_lost,
+            lifecycle_services=_BY_START if lifecycle_services is None else lifecycle_services)
+        self.__dict__.setdefault('_activities', []).append(made)
+        self.__dict__['_declared'] = made
+        return made
+
+    def _run_declared(self):
+        declared = self.__dict__.get('_declared')
+        if declared is None or declared._ran:
+            raise Error(Status.ARGUMENT, f'component {self.name!r} declares no schedule: schedule(...) in its '
+                        '__init__, or crom.run(component) for its activities')
+        reports = run(self)
+        self.__dict__['_declared'] = None
+        return reports.activities[0]
 
     def _own_step(self):
         # The step of a component written as a class (D-157).
@@ -3050,6 +3088,17 @@ def _create_cycle(component, cycle, schedule, pointer):
             ctypes.byref(pointer)))
 
 
+def _lifecycle_services(schedule, offered):
+    # Whether a component offers the services of a managed node: by the rule (None), by its
+    # start (_BY_START, a class), or as said.
+    if offered is _BY_START:
+        schedule.lifecycle_services = _lib.LIFECYCLE_SERVICES_BY_START
+    elif offered is not None:
+        if not isinstance(offered, bool):
+            raise Error(Status.ARGUMENT, 'lifecycle_services is True or False (None: by the rule)')
+        schedule.lifecycle_services = _LIFECYCLE_SERVICES_OFFERED if offered else _LIFECYCLE_SERVICES_NOT_OFFERED
+
+
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
          on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None,
          on_stuck=None, on_daemon_lost=None, lifecycle_services=None):
@@ -3066,13 +3115,7 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
         raise Error(Status.ARGUMENT, 'on_transition must be callable')
     schedule.start_state = _STATES[start]
     schedule.managed = on_transition is not None
-    if lifecycle_services is _BY_START:
-        schedule.lifecycle_services = _lib.LIFECYCLE_SERVICES_BY_START
-    elif lifecycle_services is not None:
-        if not isinstance(lifecycle_services, bool):
-            raise Error(Status.ARGUMENT, 'lifecycle_services is True or False (None: by the rule)')
-        schedule.lifecycle_services = (
-            _LIFECYCLE_SERVICES_OFFERED if lifecycle_services else _LIFECYCLE_SERVICES_NOT_OFFERED)
+    _lifecycle_services(schedule, lifecycle_services)
     pointer = ctypes.c_void_p()
     tick, lib = _lib.CTick(), _lib.lib
     with _Signals(schedule, handle_signals):
@@ -3579,8 +3622,10 @@ class DataTrigger(Trigger):
 def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs=(), on_new_data=(),
               on_request=(), on=(), raises=(), at_most=None, in_calling_thread=False, deadline=None,
               max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
-              on_daemon_lost=None):
-    _lib.text(name, 'the name of the activity')
+              on_daemon_lost=None, lifecycle_services=None):
+    # No name: the schedule of the component, with its name (D-174).
+    if name is not None:
+        _lib.text(name, 'the name of the activity')
     on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
     woken = bool(on_new_data or on_request or on)
     # No clock: no period either, the core looks between wake-ups at a pace of its own.
@@ -3603,6 +3648,7 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
     schedule.run_flags = flags
     if at_most is not None:
         _at_most(schedule, at_most)
+    _lifecycle_services(schedule, lifecycle_services)
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     for trigger in (*on, *raises):
         if not getattr(trigger, '_shared', False):
@@ -3661,6 +3707,10 @@ class Activity:
     :func:`crom.activity` for the component of the process; run with :func:`crom.run`."""
 
     def __init__(self, component, name, step, schedule, ports, count, on=(), raises=()):
+        # No name: the schedule of its component, with its name (D-174).
+        declared = name is None
+        if declared:
+            name = component.name
         self._component, self._name, self._ran, self._runner = component, name, False, None
         activity = self
 
@@ -3684,9 +3734,13 @@ class Activity:
         stage.on, stage.on_count = _trigger_list(on)
         self._alive = (ports, schedule, stage, on, raises)
         made = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_activity_create(
-            None if component is None else component._get(), _lib.text(name, 'the name of the activity'),
-            ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
+        if declared:
+            _lib.check(_lib.lib.crom_component_schedule(
+                component._get(), ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
+        else:
+            _lib.check(_lib.lib.crom_activity_create(
+                None if component is None else component._get(), _lib.text(name, 'the name of the activity'),
+                ctypes.byref(schedule), ctypes.byref(stage), ctypes.byref(made)))
         self._made = made
 
     @property

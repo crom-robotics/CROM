@@ -306,22 +306,37 @@ node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
 ### A component written as a class
 
 A subclass of `crom.Component` defines `step(self, cycle)` and, if it wants,
-`on_transition(self, name)` (D-157); `run` and `Chain.add` take it without a step:
+`on_transition(self, name)` (D-157). When it runs in one way it says how in its `__init__`,
+after its ports, with `schedule()` (D-174); `run()` runs it, and `Chain.add` takes the class
+too:
 
 ```python
-class Motor(crom.Component):
+class Listener(crom.Component):
     def __init__(self):
-        super().__init__('motor')
-        self.x = 0.0
+        super().__init__('listener')
+        self.chatter = self.connect_in(String, '/chatter')
+        self.schedule(on_new_data=self.chatter)   # or hz=2, on_request=self.sum, ...
 
     def step(self, cycle):
-        self.x += 1.0
+        for message, _ in self.chatter.drain():
+            self.info(f'I heard: {message.data}')
 
     def on_transition(self, name):   # optional
         return True
 
-Motor().run(hz=10)
+Listener().run()                       # alone, in this thread
+crom.run(Talker(), Listener(), Server())   # several, each with its schedule, its thread
+Motor().run(hz=10)                     # short form: schedule(hz=10) + run()
 ```
+
+`schedule` takes what `activity` takes (`hz`, `period`, `inputs`, `outputs`, `on_new_data`,
+`on_request`, `on`, `raises`, `at_most`, `deadline`, `max_cycles`, `budget`, the reactions;
+a single port or trigger needs no list) and `lifecycle_services`; `run` takes the same. It is
+exactly `activity('<its name>', self.step, ...)`: `crom ps`, `crom check`, the reports and the
+trace see an activity. Declared twice is refused at once, and a component with its schedule
+and activities is refused by the run, saying to make the step one more activity. `run()` with
+nothing declared says so. `run(step, hz=...)` with a step of its own runs it by its clock, for
+a component that is not a class; `handle_signals` is for that form only.
 
 A class always takes part in its transitions, and offers the services of a ROS 2 managed
 node only with `lifecycle_services=True` or a `start` other than `'active'`, as in C++. One

@@ -12,7 +12,7 @@ languages use the same names ([C++](api-cpp.md), [Python](api-python.md),
 | subscription | **input** (`connect_in`, `get`, `drain`) | No callback: the program reads it when it wants, or an activity wakes on its new data (`Schedule::on_data`). It holds the latest value; `drain` gives every new one |
 | queue depth (QoS history) | `history` of an output | Without it a topic holds its latest value, which is what state needs |
 | QoS deadline, lifespan | **freshness contract** (`set_max_age`), `valid_for` | Checked by CROM: a step does not run on data older than declared |
-| timer and its callback | **cycle** and its **step** (`component.run(schedule, ...)`, or an activity) | CROM runs the loop at the rate of a `Schedule`, and says how late each step started |
+| timer and its callback | **cycle** and its **step** (`step()` and `schedule(crom::hz(...))` in a class, `component.run(schedule, ...)`, or an activity) | CROM runs the loop at the rate of a `Schedule`, and says how late each step started. A component that runs in one way says it with `schedule` (on a rate, new data, requests or triggers); several ways are activities |
 | executor | `crom::run` and **activities** (`activity`), **chains** (`Chain`) | Each activity has its schedule and a thread CROM makes; a chain runs components in a fixed order the program gives, never in the order threads wake up |
 | component container | several components in one process (`crom::run(&[&a, &b], ...)`) | Each one is still a node, with its own counters and contracts |
 | managed (lifecycle) node | every component (`on_transition` and `start_in` for code of its own) | `crom lifecycle` and `ros2 lifecycle` drive it |

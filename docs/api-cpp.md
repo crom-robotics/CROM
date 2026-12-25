@@ -430,22 +430,40 @@ node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
 ### A component written as a class
 
 A class derived from `crom::Component` overrides `step()` and, if it wants, `on_transition()`
-(D-157). `run` takes it without a closure, and so does `add` of a chain:
+(D-157). When it runs in one way it says how in its constructor, after its ports, with
+`schedule()` (D-174), and `run()` runs it; `add` of a chain takes the class too:
 
 ```cpp
-class Motor : public crom::Component
+class Listener : public crom::Component
 {
 public:
-  Motor() : crom::Component("motor") {}
+  Listener() : crom::Component("listener")
+  {
+    chatter_ = connect_in<String>("/chatter");
+    schedule(crom::on_new_data(chatter_));       // or crom::hz(2.0), crom::on_request(sum_), ...
+  }
   void step(crom::Cycle & cycle) override {...}
   bool on_transition(crom::Transition t) override {...}   // optional: accepts by default
+
+private:
+  crom::In<String> chatter_;
 };
 
-Motor motor;
-motor.run(crom::hz(10.0));                    // or run(schedule, crom::Inputs(...))
+Listener listener;
+listener.run();                                // alone, in this thread
+crom::run(talker, listener, server);           // several, each with its schedule, its thread
+motor.run(crom::hz(10.0));                     // short form: schedule(crom::hz(10.0)) + run()
 ```
 
-`run()` of a class without `step()` throws `component 'x' has no step`, and `add()` of one
+`schedule(s)` is exactly `activity("<its name>", s, &C::step)`: one activity, made by the core,
+with the component's name, which `crom ps`, `crom check`, the reports and the trace see as any
+activity; every option of a `Schedule` holds (rates, `on_new_data`, `on_request`, `on`,
+`raises`, `inputs`, `outputs`, deadlines, real time). Declared twice is refused at once, and a
+component with its schedule and activities is refused by the run, saying to make the step one
+more activity: one way of executing is `step()` + `schedule`, several are activities. `run()`
+with nothing declared throws and says so; it returns the `RunReport` of the schedule.
+
+A class without `step()` throws `component 'x' has no step` when it runs, and `add()` of one
 does not compile. A class always takes part in its transitions, and offers the services of a
 ROS 2 managed node only when its schedule says so (`lifecycle_services(true)`) or it does not
 start active (the core decides by its start, D-163); in a chain, when it overrides `on_transition()`. `std::cout << report` prints a

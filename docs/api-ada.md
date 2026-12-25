@@ -393,6 +393,23 @@ component with no activity lives until the run is stopped, answering its service
 handlers, the ports and the activities and chains must outlive the run.
 `activities.adb` in `crom_examples` is a complete program.
 
+**A component that runs in one way** says so with `Set_Schedule` (D-174): exactly `Create`
+with the name of the component, an activity as `crom ps`, `crom check` and the trace see it,
+with every option of the schedule (rates, `On_New_Data`, `On_Request`, triggers, deadlines,
+real time). `Crom.Activities.Run (Node, Report)` runs it in this task; a run of several
+components runs each with its schedule in a task of its own:
+
+```ada
+Talk.Set_Schedule (Talker, Crom.Hz (2.0), Talker_Ports, Speaker'Access);
+Listen.Set_Schedule (Listener, Crom.On_New_Data, Listener_Ports, Hearer'Access);
+Crom.Activities.Run
+  (Crom.Activities.Component_List'(Talker'Access, Listener'Access), Crom.Activities.No_Sequences, Reports);
+```
+
+A second `Set_Schedule` of a component raises `Crom.Argument_Error` at once; a run of a
+component with its schedule and activities too raises it, saying to make the step one more
+activity. (`Schedule` is the name of the type, hence `Set_Schedule`.)
+
 The task that calls `Run` drives the life cycle of the component, with no step of it in
 progress. Before the run, `Crom.Start_In (Base, Crom.Unconfigured)` says the state it starts
 in (active by default) and `Crom.Set_On_Transition (Base, Handler'Access)` its code for the

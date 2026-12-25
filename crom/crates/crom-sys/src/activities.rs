@@ -821,13 +821,16 @@ pub unsafe extern "C" fn crom_component_schedule(
     })
 }
 
+// A stage read from C and the shared triggers it raises and runs on.
+type GivenStage<'a> = (Stage<'a>, (Vec<crom::Trigger>, Vec<crom::Trigger>));
+
 // An activity of `component` called `name`, or its declared schedule (`None`, D-174), kept by
 // the component; given its step now if `stage` says it.
 fn make_activity(
     component: &crom_component_t,
     name: Option<&str>,
     schedule: crom::Schedule,
-    stage: Option<(Stage<'_>, (Vec<crom::Trigger>, Vec<crom::Trigger>))>,
+    stage: Option<GivenStage<'_>>,
 ) -> Result<crom_activity_t, Fail> {
     let (mut inner, label, own) = {
         let locked = component.locked();

@@ -542,8 +542,8 @@ impl<S: Source> Component<S> {
     /// `crom ps`, `crom check`, the reports and the trace see as any other. Given its step,
     /// [`run`] runs it, in the calling thread when it is the only one. A component that
     /// declares its schedule and also has activities is refused by the run: its step is
-    /// then one more activity. Its schedule's `lifecycle_services` and `handle_signals` are
-    /// those of the run that drives the component.
+    /// then one more activity. Its schedule's `lifecycle_services` says whether the component
+    /// offers the services of a managed node; the run takes the signals, as any run.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), crom::Error> {
@@ -756,7 +756,7 @@ pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle
 // The same, at the pace of what runs in the calling thread (D-161); `managed` when the
 // component has code for its transitions: only then is it told of them, and only then (or
 // when it does not start active) it offers the services of a managed node of ROS 2 (D-136).
-// A schedule the component declared says it otherwise, and whether signals end the run (D-174).
+// A schedule the component declared says it otherwise (D-174).
 fn driver_every<S: Source>(
     component: &Component<S>,
     start: State,

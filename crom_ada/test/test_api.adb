@@ -4626,6 +4626,124 @@ procedure Test_Api is
    procedure T61 is new Test (A_Value_Is_Accepted_Whole);
    procedure T62 is new Test (Life_Cycle_By_Hand_Words_And_Frames_In_An_Activity);
 
+   ------------------------------------------------------------------
+   --  D-174: a component says how it runs.
+
+   procedure A_Component_Says_How_It_Runs is
+      Dir      : constant String := New_Domain;
+      Talker   : aliased Crom.Component;
+      Fast     : aliased Crom.Component;
+      Middle   : aliased Crom.Component;
+      Slow     : aliased Crom.Component;
+      Listener : aliased Crom.Component;
+      Writer   : aliased Crom.Component;
+      Node     : aliased Crom.Component;
+      Asking   : aliased Crom.Component;
+      Both     : aliased Crom.Component;
+      Planner  : aliased Crom.Component;
+      Follower : aliased Crom.Component;
+      Talk, F, M, S, Listen, Answer, Own, Other, Plan, Follow : aliased Crom.Activities.Activity;
+      Talked, Fasts, Middles, Slows, Heard, Planned, Followed : aliased Counts_Runs;
+      Code     : aliased Answers;
+      Server   : aliased Adders.Server;
+      News     : Strings.Input;
+      Ready    : aliased Crom.Activities.Trigger;
+      None     : Crom.Activities.Port_Set;
+      Heard_P  : Crom.Activities.Port_Set;
+      Served_P : Crom.Activities.Port_Set;
+      Report   : Crom.Run_Report;
+      Reports  : Crom.Activities.Report_List (1 .. 3);
+      Sums     : Natural;
+   begin
+      --  By its clock, run here alone.
+      Create (Talker, Dir, "talker");
+      Talked.Main := Ada.Task_Identification.Current_Task;
+      Talked.Stop_At := 5;
+      Talk.Set_Schedule (Talker, Every (0.002), None, Talked'Access);
+      Crom.Activities.Run (Talker, Report);
+      Check (Report.Steps = 5 and then Report.Reason = Crom.By_Step, "five steps by its clock");
+      Check (Talked.Here = 5, "every step in this task");
+      --  Declared twice: said at once.
+      begin
+         Own.Set_Schedule (Talker, Every (0.002), None, Talked'Access);
+         Other.Set_Schedule (Talker, Every (0.003), None, Talked'Access);
+         Check (False, "a component declared its schedule twice");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  Several components, each at its rate in its task.
+      Create (Fast, Dir, "fast");
+      Create (Middle, Dir, "middle");
+      Create (Slow, Dir, "slow");
+      Fasts.Stop_At := 50;
+      F.Set_Schedule (Fast, Every (0.01), None, Fasts'Access);
+      M.Set_Schedule (Middle, Every (0.025), None, Middles'Access);
+      S.Set_Schedule (Slow, Every (0.1), None, Slows'Access);
+      Crom.Activities.Run
+        (Crom.Activities.Component_List'(Fast'Unchecked_Access, Middle'Unchecked_Access, Slow'Unchecked_Access),
+         Crom.Activities.No_Sequences, Reports);
+      Check (Reports (1).Steps = 50, "50 at 100 Hz");
+      Check (Middles.Runs in 14 .. 26, "about 20 at 40 Hz:" & Natural'Image (Middles.Runs));
+      Check (Slows.Runs in 3 .. 7, "about 5 at 10 Hz:" & Natural'Image (Slows.Runs));
+      --  On new data.
+      Create (Listener, Dir, "listener");
+      Create (Writer, Dir, "writer");
+      Strings.Connect (News, Listener, "/news161");
+      Crom.Activities.Own (Heard_P, News);
+      Heard.Stop_At := 1;
+      Listen.Set_Schedule (Listener, Crom.On_New_Data, Heard_P, Heard'Access);
+      declare
+         Later : Late_Writer;
+      begin
+         Later.Start (Writer'Unchecked_Access, 0.2);
+         Crom.Activities.Run (Listener, Report);
+      end;
+      Check (Heard.Runs = 1 and then Report.Steps = 1, "once, for the data");
+      --  On requests.
+      Create (Node, Dir, "server");
+      Create (Asking, Dir, "asker");
+      Adders.Serve (Server, Node, "/asked161");
+      Crom.Activities.Own (Served_P, Server);
+      Code.Server := Server'Unchecked_Access;
+      Answered := 0;
+      Answer.Set_Schedule (Node, Crom.On_Request, Served_P, Code'Access);
+      declare
+         Client : Asker;
+      begin
+         Client.Start (Asking'Unchecked_Access);
+         Crom.Activities.Run (Node, Report);
+         Client.Done (Sums);
+      end;
+      Check (Sums = 9 and then Answered = 3, "the answers: 2 + 3 + 4");
+      --  On a trigger another component raises.
+      Create (Planner, Dir, "planner");
+      Create (Follower, Dir, "follower");
+      Ready.Create (Planner, "ready");
+      Planned.Raises := Ready'Unchecked_Access;
+      Planned.Stop_At := 9;
+      Plan.Set_Schedule (Planner, Every (0.005), None, Planned'Access, Raises => (1 => Ready'Unchecked_Access));
+      Follow.Set_Schedule (Follower, Crom.On_Trigger, None, Followed'Access, On => (1 => Ready'Unchecked_Access));
+      Crom.Activities.Run
+        (Crom.Activities.Component_List'(Planner'Unchecked_Access, Follower'Unchecked_Access),
+         Crom.Activities.No_Sequences, Reports);
+      Check (Followed.Runs in 3 .. 4, "woken by each raise:" & Natural'Image (Followed.Runs));
+      --  Its schedule and an activity: the run refuses both.
+      Create (Both, Dir, "both");
+      Own.Set_Schedule (Both, Every (0.002), None, Talked'Access);
+      Other.Create (Both, "report", Every (0.002), None, Talked'Access);
+      begin
+         Crom.Activities.Run (Both, Report);
+         Check (False, "a component with its schedule and an activity ran");
+      exception
+         when E : Crom.Argument_Error =>
+            Check
+              (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "one more activity") > 0,
+               Ada.Exceptions.Exception_Message (E));
+      end;
+   end A_Component_Says_How_It_Runs;
+
+   procedure T63 is new Test (A_Component_Says_How_It_Runs);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -4697,6 +4815,7 @@ begin
    T60 ("the core checks what the binding did");
    T61 ("a value is accepted whole, or not at all");
    T62 ("by hand before the run with its own code; the words of the core; frames in an activity");
+   T63 ("a component says how it runs");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");
