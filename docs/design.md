@@ -1262,8 +1262,9 @@ Shared memory is ephemeral: it is rebuilt when its processes start, so it has no
 keep. The rule is **one version per domain**.
 
 One number, `crom_shm::STORE_FORMAT`, summarises the formats of all segments (slot, history,
-status page, control page, mailbox, trace, black-box ring, clock, lifeline, faults), each of
-which has its own version listed by `crom_shm::formats()`. The first process of a domain
+status page, control page, mailbox, trace, black-box ring, clock, lifeline, faults) and of the
+messages of services laid on them (D-171), each of which has its own version listed by
+`crom_shm::formats()`. The first process of a domain
 writes the number into `.format`. A process of another format **does not join**, and says so
 once, with the two numbers and what to do (stop the processes of the domain and start them
 again). `cromd` obeys the same rule. A format left by processes that are all gone is taken
@@ -1279,8 +1280,8 @@ library of the same major and the same or a later minor (15.3). The table of all
 domain failed segment by segment, with unrelated errors. One number gives one clear error.
 
 **Rules.**
-- Any change to the layout of a shared-memory segment raises that segment's version, raises
-  `STORE_FORMAT`, and adds a line to the table in `docs/formats.md`. A test of `crom-shm`
+- Any change to the layout of a shared-memory segment, or to the messages of services, raises
+  its version, raises `STORE_FORMAT`, and adds a line to the table in `docs/formats.md`. A test of `crom-shm`
   lists every segment with its version and fails otherwise.
 - Do not add compatibility code between store formats; a domain runs one version of CROM.
 
@@ -7142,6 +7143,8 @@ from the text above:
   readiness (within a cycle; 100 ms at most for a run on requests only). A server asleep in
   `wait` wakes when a writer of its requests comes or goes (`RawIn::wait_or_writers`). A client
   that never calls costs its server a topic all the same.
+- **One version per domain.** The messages of services are listed with the segments of the
+  store (`service` 2) and the store goes to format 9: a process of before does not join.
 - **Named by the writer the client asks with**: `c<pid>_<n>` from its id `<pid>-<n>`, the same
   while it grows (`endpoint::reply_topic`, `lineage`); the gateway's writers keep their
   lineage too when they grow (`gw-<pid>-<n>_<k>`). The header of a message shrinks to 8 bytes
