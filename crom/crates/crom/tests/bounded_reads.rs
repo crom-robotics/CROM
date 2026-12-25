@@ -327,3 +327,29 @@ fn a_fixed_tf_broadcaster_is_read_wait_free() {
         other => panic!("not refused: {other:?}"),
     }
 }
+
+// A remap keeps how a real-time input reads (D-177): bounded, its busy count going on; one that
+// asks for wait-free reads does not move to a topic of an elastic writer, and stays where it was.
+#[test]
+fn a_remap_keeps_how_a_real_time_input_reads() {
+    let t = TestDomain::new();
+    let mut w = t.component("writer");
+    let mut elastic = w.connect_out::<Text>("/elastic").unwrap();
+    elastic.set(&Text("grows".into())).unwrap();
+    let mut fixed = w.connect_out_with::<Text>("/fixed", Options::with_capacity(64).fixed()).unwrap();
+    fixed.set(&Text("kept".into())).unwrap();
+    let mut c = t.component("reader");
+    let mut bounded = c.connect_in::<Text>("/fixed").unwrap();
+    bounded.prepare_realtime().unwrap();
+    bounded.remap("/elastic").unwrap();
+    assert_eq!(bounded.get().unwrap(), Some(&Text("grows".into())));
+    assert_eq!(bounded.busy(), 0);
+    let mut strict = c.connect_in_with::<Text>("/fixed", Options::default().wait_free()).unwrap();
+    strict.prepare_realtime().unwrap();
+    match strict.remap("/elastic") {
+        Err(Error::Options { reason, .. }) => assert!(reason.contains("asks for wait-free reads"), "{reason}"),
+        other => panic!("moved to an elastic writer: {other:?}"),
+    }
+    assert_eq!(strict.topic(), "/fixed");
+    assert_eq!(strict.get().unwrap(), Some(&Text("kept".into())));
+}
