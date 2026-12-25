@@ -45,9 +45,17 @@ pub struct Sample<'a> {
     stamp: i64,
     write_time: u64,
     check: Check,
+    intact: bool,
 }
 
 impl<'a> Sample<'a> {
+    /// Whether its header matches its local check (D-166): a damaged one is refused, so that
+    /// it cannot make the message live longer.
+    #[must_use]
+    pub fn intact(&self) -> bool {
+        self.intact
+    }
+
     /// Payload, inside the writer segment (no copy).
     #[must_use]
     pub fn bytes(&self) -> &'a [u8] {
@@ -350,7 +358,8 @@ impl Reader {
         // For the tools that show how far behind each reader is; nothing depends on it.
         self.hazard.view::<HazHeader>(0).read_seq.store(seq, Relaxed);
         let check = Check::from_word(header.check);
-        Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono, check }))
+        let intact = self.header_intact(seq, header.write_mono, header.meta);
+        Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono, check, intact }))
     }
 
     /// Pins and returns the latest sample; `None` if there is none (or the segment is corrupt).
@@ -413,7 +422,8 @@ impl Reader {
         let len = usize::try_from(header.len).ok().filter(|len| *len <= self.geometry.capacity)?;
         let bytes = self.data.bytes(self.geometry.payload_offset(idx), len);
         let check = Check::from_word(header.check);
-        Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono, check })
+        let intact = self.header_intact(header.seq, header.write_mono, header.meta);
+        Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono, check, intact })
     }
 
     /// Blocks until any of `readers` is [`Reader::updated`], for at most `timeout`.
@@ -636,6 +646,13 @@ impl Reader {
     #[must_use]
     pub fn valid_for(&self) -> Option<Duration> {
         (self.valid_for_ns != 0).then(|| Duration::from_nanos(self.valid_for_ns))
+    }
+
+    /// Whether message `seq`, published at `write_mono` with header check `meta`, is what this
+    /// slot's writer wrote (D-166): its number, write time, `valid_for` and writer.
+    #[must_use]
+    pub fn header_intact(&self, seq: u64, write_mono: u64, meta: u64) -> bool {
+        crate::integrity::header_check(seq, write_mono, self.valid_for_ns, self.nonce) == meta
     }
 
     /// Whether a message published at `write_time` (see [`Sample::write_time`]) is past

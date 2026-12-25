@@ -62,7 +62,7 @@ use std::time::Duration;
 /// and fields at the end of the structs that start with their size.
 pub const ABI_MAJOR: u32 = 1;
 /// See [`ABI_MAJOR`].
-pub const ABI_MINOR: u32 = 13;
+pub const ABI_MINOR: u32 = 14;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -139,7 +139,9 @@ impl crom_component_t {
 /// A topic open for reading.
 pub struct crom_in_t {
     inner: BytesIn,
-    topic: CString,
+    // Its topic as C text, and the generation it was made at: made again when it moved,
+    // also by a remap from outside (D-166).
+    topic: Mutex<(u64, CString)>,
 }
 
 /// A topic open for writing.
@@ -193,6 +195,8 @@ pub struct crom_sample_info_t {
     pub stamp_ns: i64,
     /// Which writer of the topic it comes from.
     pub writer: u64,
+    /// What the input was bound to when it was given (ABI 1.14, D-166): see `crom_in_settle`.
+    pub generation: u64,
 }
 
 /// Fills a buffer with a message; returns its size or a negative number.
@@ -578,7 +582,7 @@ sized! {
     // What the library writes where its caller says, no further than its size.
     written crom_tick_t [since 1.0 before deadline_misses] => crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() },
     written crom_run_report_t [since 1.0 before allocations] => crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() },
-    written crom_sample_info_t => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
+    written crom_sample_info_t [since 1.0 before generation] => crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() },
     written activities::crom_guarded_stats_t [since 1.0 before hold_overruns] => activities::crom_guarded_stats_t { size: std::mem::size_of::<activities::crom_guarded_stats_t>(), ..Default::default() },
     written observe::crom_topic_view_t => observe::crom_topic_view_t { size: std::mem::size_of::<observe::crom_topic_view_t>(), ..Default::default() },
 }
@@ -651,12 +655,13 @@ unsafe fn options(given: *const crom_options_t) -> Result<Options, Fail> {
     })
 }
 
-fn info(i: SampleInfo) -> crom_sample_info_t {
+fn info(i: SampleInfo, generation: u64) -> crom_sample_info_t {
     crom_sample_info_t {
         size: std::mem::size_of::<crom_sample_info_t>(),
         seq: i.seq,
         stamp_ns: i.stamp.nanoseconds(),
         writer: i.writer,
+        generation,
     }
 }
 
@@ -1482,7 +1487,7 @@ pub unsafe extern "C" fn crom_connect_in(
             )
         };
         let inner = component.locked().connect_in_bytes(topic, ros_type, opts)?;
-        let topic = c_topic(inner.topic());
+        let topic = Mutex::new((inner.generation(), c_topic(inner.topic())));
         input.put(Box::into_raw(Box::new(crom_in_t { inner, topic })));
         Ok(())
     })
@@ -1538,7 +1543,19 @@ pub unsafe extern "C" fn crom_out_destroy(output: *mut crom_out_t) {
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_topic(input: *const crom_in_t) -> *const c_char {
     // SAFETY: a non-null handle was created by this library.
-    unsafe { input.as_ref() }.map_or(EMPTY.as_ptr().cast(), |i| i.topic.as_ptr())
+    unsafe { input.as_ref() }.map_or(EMPTY.as_ptr().cast(), crom_in_t::topic_now)
+}
+
+impl crom_in_t {
+    // Its topic as C text, made again if the input moved since (its remap, one from outside).
+    fn topic_now(&self) -> *const c_char {
+        let mut topic = self.topic.lock().unwrap_or_else(PoisonError::into_inner);
+        if topic.0 != self.inner.generation() {
+            *topic = (self.inner.generation(), c_topic(self.inner.topic()));
+        }
+        // Freed only when it is made again, by a later call on the input.
+        topic.1.as_ptr()
+    }
 }
 
 /// Topic of an output; an empty string for a null handle.
@@ -1594,11 +1611,12 @@ unsafe fn lent<'a>(data: *mut *const u8, len: *mut usize, available: *mut bool) 
 // A sample handed out; its info only if there is one.
 fn give_sample(
     found: Option<(&[u8], SampleInfo)>,
+    generation: u64,
     lent: Lent<'_>,
     mut sample_info: sized::Out<'_, crom_sample_info_t>,
 ) -> Result<(), Fail> {
     if let Some((_, i)) = &found {
-        sample_info.put(&info(*i)).map_err(|e| argument(&format!("info: {e}")))?;
+        sample_info.put(&info(*i, generation)).map_err(|e| argument(&format!("info: {e}")))?;
     }
     lent.put(found.map(|(bytes, _)| bytes));
     Ok(())
@@ -1624,7 +1642,8 @@ pub unsafe extern "C" fn crom_in_take(
                 handle(input, "input")?,
             )
         };
-        give_sample(input.inner.take()?, Lent { data, len, available }, sample_info)?;
+        let generation = input.inner.generation();
+        give_sample(input.inner.take()?, generation, Lent { data, len, available }, sample_info)?;
         Ok(())
     })
 }
@@ -1685,7 +1704,8 @@ pub unsafe extern "C" fn crom_in_latest(
                 handle(input, "input")?,
             )
         };
-        give_sample(input.inner.latest()?, Lent { data, len, available }, sample_info)?;
+        let generation = input.inner.generation();
+        give_sample(input.inner.latest()?, generation, Lent { data, len, available }, sample_info)?;
         Ok(())
     })
 }
@@ -1702,14 +1722,104 @@ pub unsafe extern "C" fn crom_in_drain(
         let receive = receive.ok_or_else(|| argument("receive is null"))?;
         // SAFETY: the header's contract: a handle made by this library and a writable `count` if not null.
         let (input, count) = unsafe { (handle(input, "input")?, Out::new(count)) };
+        let generation = input.inner.generation();
         let n = input.inner.drain(|bytes, i| {
-            let i = info(i);
+            let i = info(i, generation);
             // SAFETY: the callback gets a valid buffer and info for the duration of the call.
             unsafe { receive(bytes.as_ptr(), bytes.len(), &i, user) };
         })?;
         if let Some(mut count) = count {
             count.put(n);
         }
+        Ok(())
+    })
+}
+
+/// Decides whether one sample of `crom_in_drain_each` is accepted (D-166).
+pub type crom_decode_fn = Option<
+    unsafe extern "C" fn(
+        data: *const u8,
+        len: usize,
+        info: *const crom_sample_info_t,
+        user: *mut c_void,
+    ) -> crom_status_t,
+>;
+
+/// The new sample of every writer, each accepted only if `decode` returns `CROM_OK` (ABI 1.14).
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_drain_each(
+    input: *mut crom_in_t,
+    decode: crom_decode_fn,
+    user: *mut c_void,
+    count: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        let decode = decode.ok_or_else(|| argument("decode is null"))?;
+        // SAFETY: the header's contract: a handle made by this library and a writable `count` if not null.
+        let (input, count) = unsafe { (handle(input, "input")?, Out::new(count)) };
+        let generation = input.inner.generation();
+        let topic = input.inner.topic().to_string();
+        let mut n = 0;
+        let drained = input.inner.drain_decoding(|bytes, i| {
+            let i = info(i, generation);
+            // SAFETY: the callback gets a valid buffer and info for the duration of the call.
+            match unsafe { decode(bytes.as_ptr(), bytes.len(), &i, user) } {
+                CROM_OK => {
+                    n += 1;
+                    Ok(())
+                }
+                _ => Err(Error::Message { topic: topic.clone(), reason: "refused by its decoder".into() }),
+            }
+        });
+        // What the decoder refused, it knows: counted, not a failure of the call.
+        match drained {
+            Ok(_) | Err(Error::Message { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if let Some(mut count) = count {
+            count.put(n);
+        }
+        Ok(())
+    })
+}
+
+/// Ends the sample `crom_in_take` or `crom_in_latest` handed out, refusing it if `refuse`, and
+/// gives what the input holds then (ABI 1.14, D-166).
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_settle(
+    input: *mut crom_in_t,
+    refuse: bool,
+    sample_info: *mut crom_sample_info_t,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and two writable outputs.
+        let (mut sample_info, mut available, input) = unsafe {
+            (
+                sized::Out::new(sample_info).ok_or_else(|| argument("info is null"))?,
+                out(available, "available")?,
+                handle(input, "input")?,
+            )
+        };
+        if refuse {
+            input.inner.reject()?;
+        }
+        let held = input.inner.info();
+        let given = held.unwrap_or(SampleInfo { seq: 0, stamp: crom::Time::from_nanoseconds(0), writer: 0 });
+        sample_info.put(&info(given, input.inner.generation())).map_err(|e| argument(&format!("info: {e}")))?;
+        available.put(held.is_some());
+        Ok(())
+    })
+}
+
+/// How long something lasts, from seconds: the one conversion of every language (ABI 1.14, D-166).
+#[no_mangle]
+pub unsafe extern "C" fn crom_duration_ns(seconds: f64, what: *const c_char, ns: *mut i64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a NUL-terminated text and a writable output.
+        let (mut ns, what) = unsafe { (out(ns, "ns")?, text(what, "what")?) };
+        let lasting = crom::lasting(seconds, what)?;
+        ns.put(i64::try_from(lasting.as_nanos()).unwrap_or(i64::MAX));
         Ok(())
     })
 }
@@ -1732,7 +1842,6 @@ pub unsafe extern "C" fn crom_in_remap(
         } else {
             input.inner.remap_when_ready(topic, timeout(wait_ns, "wait")?)?
         };
-        input.topic = c_topic(input.inner.topic());
         if let Some(mut switched) = switched {
             switched.put(done);
         }

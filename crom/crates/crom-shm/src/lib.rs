@@ -192,7 +192,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 8;
+pub const STORE_FORMAT: u32 = 9;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
@@ -222,7 +222,7 @@ pub use clock::{
 pub use error::{Error, Result};
 #[cfg(not(loom))]
 pub use history::{
-    history_bytes, history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD,
+    history_bytes, history_path, HistoryReader, HistoryWriter, Past, Written, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD,
 };
 #[cfg(not(loom))]
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo, Slots};

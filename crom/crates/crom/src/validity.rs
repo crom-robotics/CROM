@@ -56,27 +56,33 @@ impl crom_core::table::DomainTable for ValidFor {
     }
 }
 
-// What `domain` declares now: its table and its seal. A table that does not read declares
-// nothing (one that is wrong was refused when it was written).
-fn read(domain: &Domain) -> BTreeMap<String, Duration> {
+// What `domain` declares now: its table and its seal. Absent, valid or damaged: a damaged one
+// is an error with its path, never "nothing declared" (D-166).
+fn read(domain: &Domain) -> Result<BTreeMap<String, Duration>, String> {
     use crom_core::table::DomainTable as _;
-    let mut topics = ValidFor::read(domain).ok().flatten().unwrap_or_default().0;
-    if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
+    let mut topics = ValidFor::read(domain)?.unwrap_or_default().0;
+    if let Some(seal) = crate::sealed::of_domain(domain)? {
         for (topic, d) in seal.valid_for {
             let shorter = topics.get(&topic).map_or(d, |had| (*had).min(d));
             topics.insert(topic, shorter);
         }
     }
-    topics
+    Ok(topics)
 }
 
-/// What `domain` declares, for this process: read once per domain.
-pub fn declared(domain: &Domain) -> Arc<BTreeMap<String, Duration>> {
+/// What `domain` declares, for this process: read once per domain, when it reads; a failed
+/// read is not kept, and is the error of the port that needed it (D-166).
+pub fn declared(domain: &Domain) -> Result<Arc<BTreeMap<String, Duration>>, String> {
     type Read = Mutex<HashMap<PathBuf, Arc<BTreeMap<String, Duration>>>>;
     static READ: OnceLock<Read> = OnceLock::new();
     let read_ = READ.get_or_init(Read::default);
     let mut known = read_.lock().unwrap_or_else(|e| e.into_inner());
-    known.entry(domain.shm_dir().to_path_buf()).or_insert_with(|| Arc::new(read(domain))).clone()
+    if let Some(read) = known.get(domain.shm_dir()) {
+        return Ok(read.clone());
+    }
+    let read = Arc::new(read(domain)?);
+    known.insert(domain.shm_dir().to_path_buf(), read.clone());
+    Ok(read)
 }
 
 /// What an output of `topic` is good for: what its code says and what the system declares,

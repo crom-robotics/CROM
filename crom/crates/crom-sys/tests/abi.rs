@@ -1207,3 +1207,122 @@ fn a_test_domain_and_a_fake_daemon_come_from_the_core() {
         std::fs::remove_dir_all(&path).unwrap();
     }
 }
+
+// D-166: what crom_in_take hands out is the value unless crom_in_settle refuses it; the input
+// then keeps what it had, with its information and its expiry.
+#[test]
+fn a_value_refused_by_its_decoder_leaves_the_input_as_it_was() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let options = crom_options_t { valid_for_ns: 100_000_000, ..options_default_c() };
+    let out = connect_out(component, "/cmd", Some(options));
+    let input = connect_in(component, "/cmd");
+    let mut info = crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() };
+    let (mut available, mut expired) = (true, false);
+    unsafe {
+        assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
+        assert!(!available, "nothing yet");
+        let generation = info.generation;
+        assert_eq!(crom_in_settle(input, true, &mut info, &mut available), CROM_ERR_ARGUMENT, "nothing to refuse");
+        set(out, b"\x02\0\0\0A\0");
+        let (_, a) = sample(crom_in_take, input).unwrap();
+        assert_eq!((a.seq, a.generation), (1, generation));
+        assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
+        assert!(available && info.seq == 1);
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        assert_eq!(crom_in_expired(input, &mut expired), CROM_OK);
+        assert!(expired);
+        // A sample its decoder cannot read: refused, the input as it was.
+        set(out, b"");
+        assert!(sample(crom_in_take, input).is_some());
+        assert_eq!(crom_in_settle(input, true, &mut info, &mut available), CROM_OK);
+        assert!(available && info.seq == 1);
+        assert_eq!(crom_in_expired(input, &mut expired), CROM_OK);
+        assert!(expired, "A keeps its own expiry");
+        assert!(sample(crom_in_take, input).is_none(), "never offered again");
+        assert!(sample(crom_in_latest, input).is_none(), "not even as the newest");
+        assert_eq!(crom_in_settle(null_mut(), false, &mut info, &mut available), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_in_settle(input, false, null_mut(), &mut available), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_in_settle(input, false, &mut info, null_mut()), CROM_ERR_ARGUMENT);
+        // A remap: another generation, no value, and its topic as it is now.
+        let empty = c("/empty");
+        assert_eq!(crom_in_remap(input, empty.as_ptr(), CROM_REMAP_AT_ONCE, null_mut()), CROM_OK);
+        assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
+        assert!(!available && info.generation != generation);
+        assert_eq!(CStr::from_ptr(crom_in_topic(input)).to_str(), Ok("/empty"));
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+fn options_default_c() -> crom_options_t {
+    let mut o = crom_options_t { size: std::mem::size_of::<crom_options_t>(), ..unsafe { std::mem::zeroed() } };
+    assert_eq!(unsafe { crom_options_default(&mut o) }, CROM_OK);
+    o
+}
+
+// D-166: a drain whose decoder accepts or refuses each sample.
+#[test]
+fn a_drain_each_accepts_only_what_its_decoder_reads() {
+    unsafe extern "C" fn decode(
+        data: *const u8,
+        len: usize,
+        info: *const crom_sample_info_t,
+        user: *mut c_void,
+    ) -> i32 {
+        // SAFETY: what the library gives for the call.
+        let (bytes, info, seen) =
+            unsafe { (std::slice::from_raw_parts(data, len), &*info, &mut *user.cast::<Vec<u64>>()) };
+        seen.push(info.seq);
+        if bytes.len() > 4 {
+            CROM_OK
+        } else {
+            CROM_ERR_MESSAGE
+        }
+    }
+    let t = TestDir::new();
+    let component = t.component("node");
+    let options = crom_options_t { history: 8, ..options_default_c() };
+    let out = connect_out(component, "/h", Some(options));
+    let input = connect_in(component, "/h");
+    let mut seen: Vec<u64> = vec![];
+    let mut count = 0usize;
+    let mut info = crom_sample_info_t { size: std::mem::size_of::<crom_sample_info_t>(), ..Default::default() };
+    let mut available = false;
+    unsafe {
+        set(out, b"\x02\0\0\0A\0");
+        set(out, b"");
+        let user = (&mut seen as *mut Vec<u64>).cast::<c_void>();
+        assert_eq!(crom_in_drain_each(input, Some(decode), user, &mut count), CROM_OK, "{}", last_error());
+        assert_eq!((seen.as_slice(), count), (&[1, 2][..], 1));
+        assert_eq!(crom_in_settle(input, false, &mut info, &mut available), CROM_OK);
+        assert!(available && info.seq == 1, "the last one it accepted");
+        assert_eq!(crom_in_drain_each(input, None, null_mut(), &mut count), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_in_drain_each(null_mut(), Some(decode), user, &mut count), CROM_ERR_ARGUMENT);
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+// D-166 (I20): one conversion of a duration, strict, for every language.
+#[test]
+fn a_duration_is_converted_by_the_core() {
+    let what = c("valid_for");
+    let mut ns = -1i64;
+    unsafe {
+        assert_eq!(crom_duration_ns(0.3, what.as_ptr(), &mut ns), CROM_OK);
+        assert_eq!(ns, 300_000_000);
+        assert_eq!(crom_duration_ns(0.0, what.as_ptr(), &mut ns), CROM_OK);
+        assert_eq!(ns, 0);
+        assert_eq!(crom_duration_ns(5e-10, what.as_ptr(), &mut ns), CROM_OK);
+        assert_eq!(ns, 1);
+        for bad in [1e-10, -1e-9, f64::NAN, f64::INFINITY, -f64::INFINITY, 1e300] {
+            assert_eq!(crom_duration_ns(bad, what.as_ptr(), &mut ns), CROM_ERR_ARGUMENT, "{bad}");
+            assert!(last_error().contains("valid_for"), "{}", last_error());
+        }
+        assert_eq!(crom_duration_ns(1.0, null(), &mut ns), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_duration_ns(1.0, what.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+    }
+}

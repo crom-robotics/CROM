@@ -282,10 +282,10 @@ CE-43:
   reason: "A history gives each message once: one refused is not read again."
 CE-44:
   file: "crom/crates/crom/src/io.rs"
-  condition: "if let Some((bytes, info)) = found {"
+  condition: "None => match self.list[event.source].reader.current() {"
   never: "false"
   kind: defensive
-  reason: "An event found names a source that holds a sample."
+  reason: "An event of a latest value names a source that holds that sample."
 CE-45:
   file: "crom/crates/crom/src/io.rs"
   condition: "if crate::describe::requested() {"
@@ -344,12 +344,6 @@ CE-53:
   never: "false"
   kind: defensive
   reason: "The writers listed have valid names, made the same way."
-CE-54:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "let Some((bytes, _)) = self.raw.held() else { return Ok(()) };"
-  never: "false"
-  kind: defensive
-  reason: "A sample pending to decode is the one held since the cycle began."
 CE-55:
   file: "crom/crates/crom/src/io.rs"
   condition: "if let Some(decoded) = value.as_ref() {"
@@ -358,13 +352,13 @@ CE-55:
   reason: "keep leaves a value, or returns its error before this."
 CE-56:
   file: "crom/crates/crom/src/io.rs"
-  condition: "if !self.owed || self.cycle.expired {"
+  condition: "let Some(owed) = self.owed.take() else { return Ok(None) };"
   never: "true"
   kind: defensive
   reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."
 CE-57:
   file: "crom/crates/crom/src/io.rs"
-  condition: "return Ok(if self.cycle.expired { None } else { self.raw.held() });"
+  condition: "return Ok(if self.cycle.unusable(&self.raw) { None } else { self.raw.held() });"
   never: "true"
   kind: defensive
   reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."

@@ -27,7 +27,7 @@ use crom_core::domain::Domain;
 use crom_core::endpoint::EndpointRecord;
 use crom_idl::cdr::{Codec, Value};
 use crom_idl::TypeHash;
-use crom_shm::{HistoryReader, HistoryWriter, Reader, Writer};
+use crom_shm::{HistoryReader, HistoryWriter, Reader, Writer, Written};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,9 +148,11 @@ struct Source {
     refused: u64,
 }
 
-// One message of a drain: where it comes from and where its bytes are.
+// One message of a drain: where it comes from, when it was published and where its bytes are.
 #[derive(Debug, Clone, Copy)]
 struct Event {
+    // Monotonic time of its publication: what writers are merged by (D-166).
+    written: u64,
     stamp: i64,
     source: usize,
     seq: u64,
@@ -203,6 +205,8 @@ struct Sources {
     // With integrity (D-110): what the topic is in the checks, and what was refused.
     check: Option<u32>,
     refused: crate::integrity::Refused,
+    // The sample refused last (writer key, sequence): never offered again (D-166).
+    refused_sample: Option<(u64, u64)>,
 }
 
 impl Sources {
@@ -238,6 +242,7 @@ impl Sources {
             withheld: None,
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
+            refused_sample: None,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -360,18 +365,21 @@ impl Sources {
             if only_updated && !source.reader.updated() {
                 continue;
             }
-            let (written, seq, verdict) = match source.reader.try_get() {
+            let (written, seq, intact, verdict) = match source.reader.try_get() {
                 Ok(Some(sample)) => {
                     let verdict = self
                         .check
                         .map(|topic| sample.check().verify(topic, sample.seq(), sample.stamp(), sample.bytes()));
-                    (sample.write_time(), sample.seq(), verdict)
+                    (sample.write_time(), sample.seq(), sample.intact(), verdict)
                 }
                 Ok(None) => continue,
                 Err(e) => return Err(Error::Shm(e)),
             };
+            // A header that does not match its local check cannot say how long it lives (D-166).
+            let verdict = if intact { verdict } else { Some(Verdict::Wrong) };
             if let Some(verdict) = verdict {
                 let why = match verdict {
+                    _ if !intact => Some(Refusal::Header),
                     Verdict::Good if seq < source.good => Some(Refusal::Back),
                     Verdict::Good => None,
                     Verdict::Unchecked => Some(Refusal::Unchecked),
@@ -387,7 +395,9 @@ impl Sources {
                     }
                     continue;
                 }
-                source.good = seq;
+                if intact {
+                    source.good = seq;
+                }
             }
             self.fresh.push((written, index));
         }
@@ -398,9 +408,7 @@ impl Sources {
     // When the sample `index` holds stops being good, if its writer said (Aud-8).
     fn expiry(&self, index: usize) -> Option<u64> {
         let source = self.list.get(index)?;
-        let valid_for = source.reader.valid_for()?;
-        let written = source.reader.current()?.write_time();
-        Some(written.saturating_add(u64::try_from(valid_for.as_nanos()).unwrap_or(u64::MAX)))
+        expiry_of(source.reader.valid_for(), source.reader.current()?.write_time())
     }
 
     fn sample(&self, index: usize) -> Option<(&[u8], SampleInfo)> {
@@ -436,10 +444,16 @@ impl Sources {
         age < crom_shm::signed_ns_of(delay)
     }
 
-    /// Calls `f` with what no drain handed out yet, oldest first, and returns how many
-    /// there were: every message of the writers that keep a history, and the latest value
-    /// of the others; what `get` read too.
-    fn take_each(&mut self, mut f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
+    /// Calls `f` with what no drain handed out yet: every message of the writers that keep a
+    /// history, and the latest value of the others (what `get` read too). The messages of one
+    /// writer come in sequence order and writers are merged by the monotonic time of
+    /// publication (D-166); what is past its writer's `valid_for` is not handed out. `f` gets
+    /// the bytes, information and expiry of each and accepts it, or refuses it with an error
+    /// (counted; the others still come). Returns how many were accepted, or the first error.
+    fn take_each(
+        &mut self,
+        mut f: impl FnMut(&[u8], SampleInfo, Option<u64>) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
         // The latest values are taken too, so that they do not count as news afterwards.
         self.collect(true)?;
         let (mut events, mut arena) = (std::mem::take(&mut self.events), std::mem::take(&mut self.arena));
@@ -448,18 +462,23 @@ impl Sources {
         let check = self.check;
         let mut refused: Option<(u64, Refusal)> = None;
         for (index, source) in self.list.iter_mut().enumerate() {
-            if let Some(history) = &mut source.history {
-                let (taken, before) = (source.taken, events.len());
-                let (mut bad, mut highest) = (0u64, source.refused);
+            let Source { history, reader, taken, refused: highest_refused, .. } = source;
+            if let Some(history) = history {
+                let (taken_before, before) = (*taken, events.len());
+                let (mut bad, mut highest) = (0u64, *highest_refused);
                 history.read(|past| {
-                    if past.seq <= taken {
+                    if past.seq <= taken_before {
                         return;
                     }
-                    // What does not match its check is not handed out (D-110).
-                    let why = match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
-                        None | Some(Verdict::Good) => None,
-                        Some(Verdict::Unchecked) => Some(Refusal::Unchecked),
-                        Some(Verdict::Wrong) => Some(Refusal::Wrong),
+                    // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
+                    let why = if reader.header_intact(past.seq, past.written.mono, past.written.meta) {
+                        match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
+                            None | Some(Verdict::Good) => None,
+                            Some(Verdict::Unchecked) => Some(Refusal::Unchecked),
+                            Some(Verdict::Wrong) => Some(Refusal::Wrong),
+                        }
+                    } else {
+                        Some(Refusal::Header)
                     };
                     if let Some(why) = why {
                         if past.seq > highest {
@@ -472,6 +491,7 @@ impl Sources {
                     let start = arena.len();
                     arena.extend_from_slice(past.bytes);
                     events.push(Event {
+                        written: past.written.mono,
                         stamp: past.stamp,
                         source: index,
                         seq: past.seq,
@@ -481,11 +501,11 @@ impl Sources {
                 // What the history brought counts as taken, so that the latest value is
                 // not delivered once more below.
                 if let Some(last) = events[before..].last() {
-                    source.taken = source.taken.max(last.seq);
+                    *taken = (*taken).max(last.seq);
                 }
-                source.refused = highest;
+                *highest_refused = highest;
                 for _ in 0..bad {
-                    source.reader.note_rejected();
+                    reader.note_rejected();
                 }
             }
         }
@@ -498,47 +518,83 @@ impl Sources {
         // history brought nothing newer (a writer that was there before this reader): the
         // one read now, or the one `get` read before, if no drain handed it out yet.
         for index in 0..self.list.len() {
-            if let Some((_, info)) = self.sample(index) {
-                if info.seq > self.list[index].taken {
-                    events.push(Event { stamp: info.stamp.nanoseconds(), source: index, seq: info.seq, range: None });
-                }
+            let Some(current) = self.list[index].reader.current() else { continue };
+            if current.seq() > self.list[index].taken {
+                let (written, stamp, seq) = (current.write_time(), current.stamp(), current.seq());
+                events.push(Event { written, stamp, source: index, seq, range: None });
             }
         }
-        // Oldest first; messages of one writer keep their order.
-        events.sort_by_key(|e| (e.stamp, e.source, e.seq));
-        let mut first_error = None;
+        // Each writer in sequence order (its write times never go back), writers merged by
+        // when they wrote: a total order, whatever the stamps say (D-166).
+        events.sort_by_key(|e| (e.written, e.source, e.seq));
+        let now = crom_shm::monotonic_now_ns();
+        let (mut first_error, mut accepted) = (None, 0);
         for event in &events {
-            self.current = Some(event.source);
             self.list[event.source].taken = self.list[event.source].taken.max(event.seq);
+            // Expired: not data any more (D-166); it counts as taken.
+            let expires = expiry_of(self.list[event.source].reader.valid_for(), event.written);
+            if expires.is_some_and(|at| now > at) {
+                continue;
+            }
+            self.current = Some(event.source);
             let key = self.list[event.source].key;
-            let found = match event.range {
-                Some((start, end)) => Some((
-                    &arena[start..end],
-                    SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key },
-                )),
-                None => self.sample(event.source),
+            let info = SampleInfo { seq: event.seq, stamp: Time::from_nanoseconds(event.stamp), writer: key };
+            let bytes = match event.range {
+                Some((start, end)) => &arena[start..end],
+                None => match self.list[event.source].reader.current() {
+                    Some(sample) => sample.bytes(),
+                    None => continue,
+                },
             };
-            if let Some((bytes, info)) = found {
+            match f(bytes, info, expires) {
+                Ok(()) => accepted += 1,
                 // A bad sample does not hide the others; it counts as taken.
-                if let Err(e) = f(bytes, info) {
+                Err(e) => {
+                    if matches!(e, Error::Message { .. }) {
+                        self.refused_sample = Some((key, event.seq));
+                        self.list[event.source].reader.note_rejected();
+                        self.refused.note(Refusal::Malformed);
+                    }
                     first_error.get_or_insert(e);
                 }
             }
         }
-        let count = events.len();
         (self.events, self.arena) = (events, arena);
         match first_error {
             Some(e) => Err(e),
-            None => Ok(count),
+            None => Ok(accepted),
         }
     }
 
-    /// The newest sample the topic holds, taken before or not.
+    /// The newest sample the topic holds, taken before or not; never one refused (D-166).
     fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(false)?;
-        let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        let refused = self.refused_sample;
+        let not_refused = |index: usize| {
+            let source = &self.list[index];
+            source.reader.current().is_some_and(|s| refused != Some((source.key, s.seq())))
+        };
+        let Some(index) = self.fresh.iter().rev().map(|&(_, index)| index).find(|&i| not_refused(i)) else {
+            return Ok(None);
+        };
         self.current = Some(index);
         Ok(self.sample(index))
+    }
+
+    /// Counts the sample of writer `key` numbered `seq` as refused by whoever decoded it, and
+    /// never offers it again (D-166).
+    fn refuse(&mut self, key: u64, seq: u64) {
+        self.refused_sample = Some((key, seq));
+        if let Some(source) = self.list.iter().find(|s| s.key == key) {
+            source.reader.note_rejected();
+        }
+        self.refused.note(Refusal::Malformed);
+    }
+
+    /// The pinned bytes of the sample of writer `key` numbered `seq`, if it is still pinned.
+    fn pinned(&self, key: u64, seq: u64) -> Option<&[u8]> {
+        let sample = self.list.iter().find(|s| s.key == key)?.reader.current()?;
+        (sample.seq() == seq).then(|| sample.bytes())
     }
 
     /// Blocks until a newer sample is available, for at most `timeout`.
@@ -610,6 +666,11 @@ impl Sources {
     }
 }
 
+// When a message published at `written` stops being good, if its writer said (Aud-8).
+fn expiry_of(valid_for: Option<Duration>, written: u64) -> Option<u64> {
+    valid_for.map(|v| written.saturating_add(u64::try_from(v.as_nanos()).unwrap_or(u64::MAX)))
+}
+
 /// What an input is to the cycle of a component: see [`crate::Component::run`].
 #[derive(Debug, Default, Clone, Copy)]
 struct Snapshot {
@@ -617,43 +678,77 @@ struct Snapshot {
     max_age: Option<Duration>,
     // Inside a cycle the input shows what it held when the cycle began.
     frozen: bool,
-    // Whether the cycle began with a sample not seen before.
+    // Whether the cycle began by accepting a sample not seen before.
     fresh: bool,
-    // A sample taken at the start of a cycle and not decoded yet.
-    pending: Option<SampleInfo>,
     // Whether, when the cycle began, its value was past what its writer said it is good
     // for (Aud-8): none for the whole step.
     expired: bool,
+    // Whether what the cycle accepted was refused afterwards by whoever decodes it (a
+    // binding, D-166): none for the rest of the step.
+    refused: bool,
 }
 
 impl Snapshot {
-    fn begin(&mut self, taken: Option<SampleInfo>) {
+    fn begin(&mut self, fresh: bool, expired: bool) {
         self.frozen = true;
-        self.fresh = taken.is_some();
-        if taken.is_some() {
-            self.pending = taken;
+        self.fresh = fresh;
+        self.expired = expired;
+        self.refused = false;
+    }
+
+    // Whether the value may be used now: as when the cycle began inside one.
+    fn unusable(&self, raw: &RawIn) -> bool {
+        if self.frozen {
+            self.expired || self.refused
+        } else {
+            raw.expired()
         }
     }
 
-    // Whether the contract holds at `now` for a value with this information.
-    fn state(&self, now: Time, decoded: Option<SampleInfo>) -> PortState {
-        // Its writer's word holds whether this input asked for freshness or not.
-        if self.expired {
-            return PortState::Stale;
-        }
-        let Some(max_age) = self.max_age else { return PortState::Ready };
-        match self.pending.or(decoded) {
-            None => PortState::Missing,
-            Some(info) => {
-                let age = u64::try_from(now.nanoseconds().saturating_sub(info.stamp.nanoseconds())).unwrap_or(0);
-                if Duration::from_nanos(age) > max_age {
-                    PortState::Stale
-                } else {
-                    PortState::Ready
-                }
-            }
-        }
+    // A move of the port forgets what the cycle had.
+    fn forget(&mut self) {
+        self.fresh = false;
     }
+}
+
+/// What an input accepted last (D-166): the information of one sample, when it stops being
+/// good and the epoch of the clock it was accepted in, replaced together or not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Accepted {
+    info: SampleInfo,
+    // Monotonic time of this machine after which it is no longer good (Aud-8).
+    expires_at: Option<u64>,
+    epoch: u32,
+}
+
+/// A sample taken and neither accepted nor refused yet (D-166): nothing the port holds
+/// changed, but the sample is consumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub(crate) struct Candidate(Accepted);
+
+/// Which sample a reading takes as its candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    // The newest one not taken yet.
+    New,
+    // The newest one the topic holds, taken or not (a view).
+    Newest,
+}
+
+/// How far ahead of the clock a stamp may be and still have an age: the uncertainty of the
+/// clock (D-27). Zero: every writer of this machine stamps with the clock of the domain, and
+/// the gateway stamps what comes from outside at most at its arrival (D-28).
+const CLOCK_UNCERTAINTY_NS: i64 = 0;
+
+/// Whether an age, by the clock, can be told: none for a stamp ahead (D-166).
+enum Age {
+    // How old.
+    Of(Duration),
+    // Stamped ahead of the clock by more than its uncertainty: InvalidTime.
+    Ahead,
+    // Accepted before the clock of the domain started again: stale until a new sample.
+    Before,
 }
 
 /// Byte-level reader: follows every writer of its topic, as they come and go.
@@ -674,10 +769,13 @@ pub(crate) struct RawIn {
     waiting: Option<(Taken, Sources, Instant)>,
     // Who says what this input refuses (D-110).
     teller: Teller,
-    // When what it handed out last stops being good, as its writer said (Aud-8): the
-    // monotonic time of this machine. Kept here, not asked of the slot: a writer that
-    // stops or dies may take its slot with it, and its last message must still expire.
-    expires_at: Option<u64>,
+    // What it accepted last (D-166), with when it stops being good as its writer said (Aud-8).
+    // Kept here, not asked of the slot: a writer that stops or dies may take its slot with
+    // it, and its last message must still expire.
+    accepted: Option<Accepted>,
+    // Bumped whenever what it is bound to changes (its own remap, one from outside): who keeps
+    // a decoded copy drops it when this moves (D-166).
+    generation: u64,
     // The topic it reads now, for a trigger on its data in another thread (D-162).
     now: Arc<crate::trigger::TopicNow>,
 }
@@ -719,14 +817,10 @@ impl RawIn {
             control,
             waiting: None,
             teller,
-            expires_at: None,
+            accepted: None,
+            generation: 0,
             now: Arc::new(crate::trigger::TopicNow::new(record_topic)),
         })
-    }
-
-    /// The clock of the domain of this input.
-    pub(crate) fn clock(&self) -> &Clock {
-        &self.clock
     }
 
     pub(crate) fn topic(&self) -> &str {
@@ -752,7 +846,7 @@ impl RawIn {
             return Ok(true);
         }
         self.sealed_against(&topic)?;
-        let mut candidate = self.candidate(&topic)?;
+        let mut candidate = self.sources_of(&topic)?;
         if let Some(timeout) = wait_for_data {
             if !candidate.wait(timeout)? {
                 // Nothing arrived in time: the candidate is dropped, the old topic stays.
@@ -771,7 +865,7 @@ impl RawIn {
 
     // The writers of `topic`, to read them instead. A topic of another type is refused
     // here, before anything is touched.
-    fn candidate(&self, topic: &str) -> Result<Sources, Error> {
+    fn sources_of(&self, topic: &str) -> Result<Sources, Error> {
         Sources::open(&self.base, topic, &self.record, (self.teller.clone(), Some(self.clock.clone())))
     }
 
@@ -787,6 +881,9 @@ impl RawIn {
         if let Some(control) = &self.control {
             control.moved(&self.record.topic);
         }
+        // What the old topic gave says nothing of the new one (D-166).
+        self.accepted = None;
+        self.generation += 1;
         // Whoever watches its data looks at its topic again (D-162).
         self.now.set(self.topic.clone());
         crate::control::note_moved();
@@ -831,10 +928,10 @@ impl RawIn {
                 (Err(e), _) => (taken, Err(e)),
                 (Ok(topic), _) if topic == previous => (taken, Ok(())),
                 (Ok(topic), None) => {
-                    let result = self.candidate(&topic).and_then(|c| self.switch(topic, c));
+                    let result = self.sources_of(&topic).and_then(|c| self.switch(topic, c));
                     (taken, result)
                 }
-                (Ok(topic), Some(wait)) => match self.candidate(&topic) {
+                (Ok(topic), Some(wait)) => match self.sources_of(&topic) {
                     Ok(candidate) => {
                         taken.target = topic;
                         self.waiting = Some((taken, candidate, Instant::now() + wait));
@@ -859,48 +956,148 @@ impl RawIn {
         self.sources.updated()
     }
 
-    /// Calls `f` with the newest sample if it has not been taken yet.
-    pub(crate) fn take<R>(
-        &mut self,
-        f: impl FnOnce(&[u8]) -> Result<R, Error>,
-    ) -> Result<Option<(R, SampleInfo)>, Error> {
-        // The sample counts as taken even if `f` fails: a bad one must not be retried forever.
-        let taken = self.sources.take()?.map(|(bytes, info)| (f(bytes), info));
-        if taken.is_some() {
-            self.note_expiry();
-        }
-        match taken {
-            Some((value, info)) => Ok(Some((value?, info))),
-            None => Ok(None),
-        }
+    /// The candidate of a reading (D-166): its bytes, borrowed from shared memory, and what
+    /// accepting it makes the value. `None` if there is nothing to take.
+    fn candidate(&mut self, which: Which) -> Result<Option<(&[u8], Candidate)>, Error> {
+        let found = match which {
+            Which::New => self.sources.take()?,
+            Which::Newest => self.sources.latest()?,
+        };
+        let Some(info) = found.map(|(_, info)| info) else { return Ok(None) };
+        let Some(index) = self.sources.current else { return Ok(None) };
+        let expires_at = self.sources.expiry(index);
+        let epoch = self.clock.state().epoch;
+        let Some((bytes, _)) = self.sources.sample(index) else { return Ok(None) };
+        Ok(Some((bytes, Candidate(Accepted { info, expires_at, epoch }))))
     }
 
-    /// The newest sample if it has not been taken yet, borrowed from shared memory.
-    pub(crate) fn take_borrowed(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        if self.sources.take()?.is_none() {
-            return Ok(None);
+    /// Makes the candidate the value: information, expiry and epoch together.
+    fn accept(&mut self, candidate: Candidate) {
+        let accepted = candidate.0;
+        // The one it holds, read again (a view): nothing changes, not even its epoch.
+        if self.accepted.is_some_and(|had| had.info == accepted.info) {
+            return;
         }
-        self.note_expiry();
-        Ok(self.held())
+        // Stamped ahead of the clock: kept, but not fresh, and counted (D-166).
+        if self.clock.now().nanoseconds().saturating_add(CLOCK_UNCERTAINTY_NS) < accepted.info.stamp.nanoseconds() {
+            self.sources.refused.note_ahead();
+        }
+        self.accepted = Some(accepted);
     }
 
-    // What it handed out now stops being good when its writer said (Aud-8).
-    fn note_expiry(&mut self) {
-        self.expires_at = self.sources.current.and_then(|index| self.sources.expiry(index));
+    /// Refuses the candidate: the port keeps what it held, the refusal is counted, and the
+    /// sample is not offered again.
+    fn refuse(&mut self, candidate: Candidate) {
+        self.sources.refuse(candidate.0.info.writer, candidate.0.info.seq);
     }
 
-    /// Whether what it handed out last is past what its writer said it is good for
+    /// What it accepted last.
+    pub(crate) fn accepted(&self) -> Option<Accepted> {
+        self.accepted
+    }
+
+    /// Puts back what it had accepted before a candidate a binding refused (D-166).
+    fn restore(&mut self, before: Option<Accepted>, refused: Option<Accepted>) {
+        if let Some(refused) = refused {
+            self.sources.refuse(refused.info.writer, refused.info.seq);
+        }
+        self.accepted = before;
+    }
+
+    /// Information of what it accepted last.
+    pub(crate) fn info(&self) -> Option<SampleInfo> {
+        self.accepted.map(|a| a.info)
+    }
+
+    /// See the field: bumped when what it is bound to changes.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The bytes of what it accepted last, if they are still pinned in shared memory.
+    pub(crate) fn held(&self) -> Option<(&[u8], SampleInfo)> {
+        let info = self.accepted?.info;
+        Some((self.sources.pinned(info.writer, info.seq)?, info))
+    }
+
+    /// Whether what it accepted last is past what its writer said it is good for
     /// (Aud-8). No system call.
     pub(crate) fn expired(&self) -> bool {
-        self.expires_at.is_some_and(|at| crom_shm::monotonic_now_ns() > at)
+        self.accepted.and_then(|a| a.expires_at).is_some_and(|at| crom_shm::monotonic_now_ns() > at)
     }
 
-    /// Calls `f` with the sample of each writer that has not been taken yet, oldest first.
-    pub(crate) fn take_each(&mut self, f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
-        let drained = self.sources.take_each(f);
-        // What came last is what `get` gives from now on, for as long as its writer said.
-        if !matches!(drained, Ok(0)) {
-            self.note_expiry();
+    // How old what it accepted is at `now`, if that can be told (D-166).
+    fn age_at(&self, now: Time) -> Option<Age> {
+        let accepted = self.accepted?;
+        if accepted.epoch != self.clock.state().epoch {
+            return Some(Age::Before);
+        }
+        let ahead = accepted.info.stamp.nanoseconds().saturating_sub(now.nanoseconds());
+        Some(match ahead {
+            ahead if ahead > CLOCK_UNCERTAINTY_NS => Age::Ahead,
+            ahead => Age::Of(Duration::from_nanos(u64::try_from(ahead.saturating_neg()).unwrap_or(0))),
+        })
+    }
+
+    /// How old what it accepted is, by the clock of the domain; `None` before any value, for
+    /// a stamp ahead of the clock (InvalidTime) and for a value of before the clock started
+    /// again (D-166).
+    pub(crate) fn age(&self) -> Option<Duration> {
+        match self.age_at(self.clock.now())? {
+            Age::Of(age) => Some(age),
+            Age::Ahead | Age::Before => None,
+        }
+    }
+
+    /// Whether what it accepted is at most `max_age` old and not expired.
+    pub(crate) fn fresh(&self, max_age: Duration) -> bool {
+        self.age().is_some_and(|age| age <= max_age) && !self.expired()
+    }
+
+    /// Whether the freshness contract `max_age` holds at `now`, the value having `expired`
+    /// or not when the cycle began: judged on what it accepted (D-166).
+    fn state(&self, max_age: Option<Duration>, now: Time, expired: bool) -> PortState {
+        // Its writer's word holds whether this input asked for freshness or not.
+        if expired {
+            return PortState::Stale;
+        }
+        let Some(max_age) = max_age else { return PortState::Ready };
+        match self.age_at(now) {
+            None => PortState::Missing,
+            Some(Age::Ahead) => PortState::InvalidTime,
+            Some(Age::Before) => PortState::Stale,
+            Some(Age::Of(age)) if age > max_age => PortState::Stale,
+            Some(Age::Of(_)) => PortState::Ready,
+        }
+    }
+
+    /// How many values it accepted stamped ahead of the clock (D-166).
+    pub(crate) fn ahead(&self) -> u64 {
+        self.sources.refused.ahead()
+    }
+
+    /// Calls `decode` with each message no drain handed out yet (see `Sources::take_each`);
+    /// each it decodes is accepted, and then given to `deliver`. Returns how many.
+    pub(crate) fn take_each<S>(
+        &mut self,
+        state: &mut S,
+        mut decode: impl FnMut(&mut S, &[u8], SampleInfo) -> Result<(), Error>,
+        mut deliver: impl FnMut(&mut S, &[u8], SampleInfo),
+    ) -> Result<usize, Error> {
+        let (sources, clock, accepted) = (&mut self.sources, &self.clock, &mut self.accepted);
+        let mut ahead = 0u64;
+        let drained = sources.take_each(|bytes, info, expires_at| {
+            decode(state, bytes, info)?;
+            // Accepted before the program sees it.
+            *accepted = Some(Accepted { info, expires_at, epoch: clock.state().epoch });
+            if clock.now().nanoseconds().saturating_add(CLOCK_UNCERTAINTY_NS) < info.stamp.nanoseconds() {
+                ahead += 1;
+            }
+            deliver(state, bytes, info);
+            Ok(())
+        });
+        for _ in 0..ahead {
+            self.sources.refused.note_ahead();
         }
         drained
     }
@@ -908,21 +1105,6 @@ impl RawIn {
     /// Blocks until a newer sample is available, for at most `timeout`.
     pub(crate) fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
         self.sources.wait(timeout)
-    }
-
-    /// The newest sample, borrowed from shared memory. It stays pinned (and so
-    /// unchanged) until the next call on this reader.
-    pub(crate) fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        if self.sources.latest()?.is_some() {
-            self.note_expiry();
-            return Ok(self.held());
-        }
-        Ok(None)
-    }
-
-    /// The sample handed out last, still pinned; nothing is looked at.
-    pub(crate) fn held(&self) -> Option<(&[u8], SampleInfo)> {
-        self.sources.current.and_then(|index| self.sources.sample(index))
     }
 
     /// Whether some writer of the topic is attached and its process is alive.
@@ -1130,7 +1312,14 @@ impl RawOut {
         // (it lived between two of its looks) still gets all of it.
         if let (Some(old), Some(new)) = (&self.history, &history) {
             if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {
-                past.read(|p| drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check)));
+                let (before, after) = (&self.writer, &writer);
+                past.read(|p| {
+                    // Only what the old slot kept intact, sealed again by the new one (D-166).
+                    if before.header_check(p.seq, p.written.mono) == p.written.meta {
+                        let written = Written { mono: p.written.mono, meta: after.header_check(p.seq, p.written.mono) };
+                        drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
+                    }
+                });
             }
         }
         crate::describe::memory(&record, &shape);
@@ -1209,8 +1398,10 @@ impl RawOut {
             }
         };
         if let Some(history) = &self.history {
-            // It fits: the topic just took it.
-            let _ = history.push_checked(bytes, seq, stamp, check);
+            // It fits: the topic just took it; with when it did, and its header check (D-166).
+            let mono = self.writer.written_at();
+            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let _ = history.push_checked(bytes, seq, stamp, check, written);
         }
         Ok(seq)
     }
@@ -1261,11 +1452,16 @@ impl RawOut {
             let changed = corrupt(&loan);
             loan.copy_from_slice(&changed);
         }
+        let seq = loan.commit_checked(stamp, check);
         if let Some(history) = &self.history {
-            // This writer is the only one of its slot: the number the commit gives is known.
-            let _ = history.push_checked(&loan, loan_seq, stamp, check);
+            // After the topic took it: when it did, and its header check (D-166). A drain that
+            // came in between found it as the latest value and does not take it twice.
+            let mono = self.writer.written_at();
+            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let _ = history.push_checked(self.writer.published(), seq, stamp, check, written);
         }
-        Ok(loan.commit_checked(stamp, check))
+        debug_assert_eq!(seq, loan_seq);
+        Ok(seq)
     }
 
     // A cycle begins: what was asked from outside is done now, and not again until it ends.
@@ -1288,38 +1484,200 @@ impl RawOut {
     }
 }
 
-/// A topic open for reading.
+/// What a reading did (D-166).
+enum Read {
+    // Nothing new to take.
+    Nothing,
+    // A sample was decoded and accepted.
+    Accepted,
+    // A sample could not be decoded: refused, counted; the port keeps what it had.
+    Refused(Error),
+}
+
+/// The value of an input that decodes, and the reading of it, for every kind of typed
+/// input (D-166): one acceptance, judged and frozen the same way.
 #[derive(Debug)]
-pub struct In<T> {
+struct Typed<V> {
     raw: RawIn,
-    value: Option<T>,
-    // The value before, decoded into next time: what it holds is reused.
-    spare: Option<T>,
-    info: Option<SampleInfo>,
+    value: Option<V>,
+    // The value before, decoded into next time: what it holds is reused (D-47).
+    spare: Option<V>,
+    // The generation of the binding of the port the value belongs to.
+    generation: u64,
     cycle: Snapshot,
 }
 
-// Decodes `bytes` into `spare` and makes it the value, the old value becoming the next
-// spare: in steady state strings and sequences reuse what they hold (D-47). A message that
-// cannot be decoded leaves the value as it was.
-fn keep<T: Message>(value: &mut Option<T>, spare: &mut Option<T>, bytes: &[u8], topic: &str) -> Result<(), Error> {
-    let failed = |e: MessageError| Error::Message { topic: topic.to_string(), reason: e.0 };
-    match spare {
-        Some(old) => old.decode_into(bytes).map_err(failed)?,
-        None => *spare = Some(T::decode(bytes).map_err(failed)?),
+impl<V> Typed<V> {
+    fn new(raw: RawIn) -> Self {
+        let generation = raw.generation();
+        Typed { raw, value: None, spare: None, generation, cycle: Snapshot::default() }
     }
-    std::mem::swap(value, spare);
-    Ok(())
+
+    // What was asked from outside (`crom remap`), done between cycles; a value of what the
+    // port is no longer bound to is forgotten.
+    fn outside(&mut self) {
+        if !self.cycle.frozen {
+            self.raw.outside();
+        }
+        self.follow();
+    }
+
+    fn follow(&mut self) {
+        if self.raw.generation() != self.generation {
+            self.generation = self.raw.generation();
+            self.value = None;
+            self.cycle.forget();
+        }
+    }
+
+    // Takes a candidate, decodes it into the spare and accepts it, or refuses it.
+    fn read(
+        &mut self,
+        which: Which,
+        decode: &mut impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
+    ) -> Result<Read, Error> {
+        let topic = self.raw.topic_shared();
+        let Some((bytes, candidate)) = self.raw.candidate(which)? else { return Ok(Read::Nothing) };
+        match decode(&mut self.spare, bytes) {
+            Ok(()) => {
+                std::mem::swap(&mut self.value, &mut self.spare);
+                self.raw.accept(candidate);
+                Ok(Read::Accepted)
+            }
+            Err(e) => {
+                self.raw.refuse(candidate);
+                Ok(Read::Refused(Error::Message { topic: topic.to_string(), reason: e.0 }))
+            }
+        }
+    }
+
+    fn get(
+        &mut self,
+        mut decode: impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
+    ) -> Result<Option<&V>, Error> {
+        self.outside();
+        if !self.cycle.frozen {
+            if let Read::Refused(e) = self.read(Which::New, &mut decode)? {
+                return Err(e);
+            }
+        }
+        // Past what its writer said it is good for (Options::valid_for): none.
+        if self.cycle.unusable(&self.raw) {
+            return Ok(None);
+        }
+        Ok(self.value.as_ref())
+    }
+
+    fn get_fresh(
+        &mut self,
+        max_age: Duration,
+        decode: impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
+    ) -> Result<Option<&V>, Error> {
+        self.get(decode)?;
+        Ok(if self.raw.fresh(max_age) && !self.cycle.unusable(&self.raw) { self.value.as_ref() } else { None })
+    }
+
+    fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.raw.described_max_age(max_age);
+        self.cycle.max_age = max_age;
+    }
+
+    fn updated(&mut self) -> Result<bool, Error> {
+        self.outside();
+        if self.cycle.frozen {
+            return Ok(self.cycle.fresh);
+        }
+        self.raw.updated()
+    }
+
+    fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.outside();
+        // A step has a pace to keep: it looks (`updated`), it does not wait.
+        if !timeout.is_zero() {
+            crate::run::may_wait(self.raw.topic(), "wait()", "updated() and get()")?;
+        }
+        self.raw.wait(timeout)
+    }
+
+    fn remap(&mut self, name: &str, wait: Option<Duration>) -> Result<bool, Error> {
+        let switched = self.raw.remap(name, wait)?;
+        self.follow();
+        Ok(switched)
+    }
+
+    fn drain<F: FnMut(&V, SampleInfo)>(
+        &mut self,
+        mut decode: impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
+        f: F,
+    ) -> Result<usize, Error> {
+        self.outside();
+        let topic = self.raw.topic_shared();
+        let mut state = (&mut self.value, &mut self.spare, f);
+        self.raw.take_each(
+            &mut state,
+            |(value, spare, _), bytes, _| {
+                decode(spare, bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })?;
+                std::mem::swap(&mut **value, &mut **spare);
+                Ok(())
+            },
+            // After it is accepted, the program sees it (D-166).
+            |(value, _, f), _, info| {
+                if let Some(decoded) = value.as_ref() {
+                    f(decoded, info);
+                }
+            },
+        )
+    }
+
+    // The picture of a cycle: what it accepts now is what the step reads, and its freshness
+    // is judged on that (D-166).
+    fn begin_cycle(
+        &mut self,
+        now: Time,
+        mut decode: impl FnMut(&mut Option<V>, &[u8]) -> Result<(), MessageError>,
+    ) -> Result<PortState, Error> {
+        self.outside();
+        // A sample that cannot be decoded is refused, counted and said: the cycle goes on
+        // with what the input had.
+        let fresh = matches!(self.read(Which::New, &mut decode)?, Read::Accepted);
+        self.cycle.begin(fresh, self.raw.expired());
+        Ok(self.raw.state(self.cycle.max_age, now, self.cycle.expired))
+    }
+
+    fn between_cycles(&mut self) {
+        self.raw.between_cycles();
+        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
+        // that sleeps until data comes would otherwise never take it.
+        self.outside();
+    }
+}
+
+// Decodes `bytes` into `spare`: in steady state strings and sequences reuse what it holds
+// (D-47). After an error the spare is unspecified; the value is untouched.
+fn decode_into<T: Message>(spare: &mut Option<T>, bytes: &[u8]) -> Result<(), MessageError> {
+    match spare {
+        Some(old) => old.decode_into(bytes),
+        None => {
+            *spare = Some(T::decode(bytes)?);
+            Ok(())
+        }
+    }
+}
+
+/// A topic open for reading.
+#[derive(Debug)]
+pub struct In<T> {
+    inner: Typed<T>,
 }
 
 impl<T: Message> In<T> {
     pub(crate) fn new(raw: RawIn) -> Self {
-        In { raw, value: None, spare: None, info: None, cycle: Snapshot::default() }
+        In { inner: Typed::new(raw) }
     }
 
     /// Fully qualified topic name.
     pub fn topic(&self) -> &str {
-        self.raw.topic()
+        self.inner.raw.topic()
     }
 
     /// The latest value, or `None` if nothing was ever written.
@@ -1328,55 +1686,26 @@ impl<T: Message> In<T> {
     /// after its writer is gone. If the topic has several writers, this is the
     /// value published last, whoever wrote it; see [`In::drain`] to get one from each.
     ///
+    /// A value is accepted whole or not at all (D-166): a message that cannot be decoded is
+    /// an error, counted in [`In::refused`], and the input keeps the value it had, with its
+    /// own expiry and information.
+    ///
     /// Inside a cycle of [`crate::Component::run`] it is the value the topic held when
     /// the cycle began, however many times it is asked.
     pub fn get(&mut self) -> Result<Option<&T>, Error> {
-        self.outside();
-        self.settle()?;
-        if !self.cycle.frozen {
-            let topic = self.raw.topic_shared();
-            let (value, spare) = (&mut self.value, &mut self.spare);
-            if let Some(((), info)) = self.raw.take(|bytes| keep(value, spare, bytes, &topic))? {
-                self.info = Some(info);
-            }
-        }
-        // Past what its writer said it is good for (Options::valid_for): none.
-        if self.expired() {
-            return Ok(None);
-        }
-        Ok(self.value.as_ref())
-    }
-
-    // Whether its value is past what its writer said it is good for (Aud-8): as of the
-    // start of the cycle inside one, now otherwise.
-    fn expired(&self) -> bool {
-        if self.cycle.frozen {
-            self.cycle.expired
-        } else {
-            self.raw.expired()
-        }
-    }
-
-    // Decodes the sample taken when the cycle began, if that is still to be done.
-    fn settle(&mut self) -> Result<(), Error> {
-        let Some(info) = self.cycle.pending.take() else { return Ok(()) };
-        let Some((bytes, _)) = self.raw.held() else { return Ok(()) };
-        keep(&mut self.value, &mut self.spare, bytes, self.raw.topic())?;
-        self.info = Some(info);
-        Ok(())
+        self.inner.get(decode_into::<T>)
     }
 
     /// The freshness contract of this input for [`crate::Component::run`]: a cycle only
     /// runs if the input has a value at most `max_age` old by its source timestamp.
     /// `None` (the default) asks for nothing.
     pub fn set_max_age(&mut self, max_age: Option<Duration>) {
-        self.raw.described_max_age(max_age);
-        self.cycle.max_age = max_age;
+        self.inner.set_max_age(max_age);
     }
 
     /// The freshness contract set with [`In::set_max_age`].
     pub fn max_age(&self) -> Option<Duration> {
-        self.cycle.max_age
+        self.inner.cycle.max_age
     }
 
     /// Like [`In::get`], but only if the value is at most `max_age` old by its
@@ -1386,18 +1715,13 @@ impl<T: Message> In<T> {
     /// The age compares the writer's clock with this machine's: across machines
     /// it is only as good as their clock synchronization.
     pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
-        self.get()?;
-        Ok(if fresh(self.age(), max_age) && !self.expired() { self.value.as_ref() } else { None })
+        self.inner.get_fresh(max_age, decode_into::<T>)
     }
 
     /// True when a value newer than the one last returned by [`In::get`] is available.
     /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
-        self.outside();
-        if self.cycle.frozen {
-            return Ok(self.cycle.fresh);
-        }
-        self.raw.updated()
+        self.inner.updated()
     }
 
     /// Blocks until [`In::updated`] would be true, for at most `timeout`.
@@ -1405,24 +1729,26 @@ impl<T: Message> In<T> {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
-        self.outside();
-        // A step has a pace to keep: it looks (`updated`), it does not wait.
-        if !timeout.is_zero() {
-            crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
-        }
-        self.raw.wait(timeout)
+        self.inner.wait(timeout)
     }
 
-    /// Sequence and timestamp of the value last returned by [`In::get`].
+    /// Sequence and timestamp of the value the input holds (the one it accepted last).
     pub fn info(&self) -> Option<SampleInfo> {
-        self.info
+        self.inner.raw.info()
     }
 
-    /// How old the value last returned by [`In::get`] is, by its source timestamp and the
-    /// clock of the domain (a simulator's or a recording's when they drive it); zero if it
-    /// is stamped ahead. `None` before any value.
+    /// How old the value the input holds is, by its source timestamp and the clock of the
+    /// domain (a simulator's or a recording's when they drive it). `None` before any value,
+    /// for a value stamped ahead of the clock (its time is invalid) and for one of before
+    /// the clock started again (D-166).
     pub fn age(&self) -> Option<Duration> {
-        self.info.map(|info| self.raw.clock().age_of(info.stamp))
+        self.inner.raw.age()
+    }
+
+    /// How many values it accepted stamped ahead of the clock of the domain (D-166): kept,
+    /// never fresh, and holding a cycle whose input asks for freshness.
+    pub fn invalid_times(&self) -> u64 {
+        self.inner.raw.ahead()
     }
 
     /// Points this input at another topic of the same type, while running.
@@ -1431,82 +1757,48 @@ impl<T: Message> In<T> {
     /// is forgotten: [`In::get`] returns `None` until the new topic has data. If
     /// the new topic exists with another type, an error is returned and nothing changes.
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
-        let before = self.raw.topic().to_string();
-        self.raw.remap(name, None)?;
-        if self.raw.topic() != before {
-            self.value = None;
-            self.info = None;
-            self.cycle.pending = None;
-            self.cycle.fresh = false;
-        }
-        Ok(())
+        self.inner.remap(name, None).map(|_| ())
     }
 
     /// Like [`In::remap`], but switches only once the new topic has data, so the
     /// input is never left without a value. Returns `false`, changing nothing,
     /// if no data arrives within `timeout`.
     pub fn remap_when_ready(&mut self, name: &str, timeout: Duration) -> Result<bool, Error> {
-        let before = self.raw.topic().to_string();
-        let switched = self.raw.remap(name, Some(timeout))?;
-        if switched && self.raw.topic() != before {
-            self.value = None;
-            self.info = None;
-            self.cycle.pending = None;
-            self.cycle.fresh = false;
-        }
-        Ok(switched)
+        self.inner.remap(name, Some(timeout))
     }
 
     /// Whether the topic currently has a live writer.
     pub fn has_writer(&self) -> bool {
-        self.raw.has_writer()
+        self.inner.raw.has_writer()
     }
 
     /// How many live writers the topic has, as of the last read.
     pub fn writers(&self) -> usize {
-        self.raw.writers()
+        self.inner.raw.writers()
     }
 
-    /// How many messages of its topic it refused because their check did not match, with
-    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    /// How many messages of its topic it refused: their check did not match, with
+    /// integrity on (see [`crate::Options::integrity`]), their header was damaged, or they
+    /// could not be decoded (D-166). They were as if they had not come.
     pub fn refused(&self) -> u64 {
-        self.raw.refused()
+        self.inner.raw.refused()
     }
 
-    /// Calls `f` with the new value of every writer of the topic, oldest first,
-    /// and returns how many there were. Afterwards [`In::get`] returns the last one.
+    /// Calls `f` with the new value of every writer of the topic and returns how many there
+    /// were. Afterwards [`In::get`] returns the last one.
     ///
-    /// Where [`In::get`] keeps only the value published last, this gives the
-    /// latest of each writer: what a topic like `/tf`, fed by several
-    /// components with different data, needs. A writer that publishes twice
-    /// between two calls still contributes only its newest value.
+    /// The messages of one writer come in the order it wrote them, and writers are merged by
+    /// when they wrote. Where [`In::get`] keeps only the value published last, this gives
+    /// the latest of each writer: what a topic like `/tf`, fed by several components with
+    /// different data, needs; a writer that keeps a history gives all of it. Each value is
+    /// accepted before `f` sees it; one that cannot be decoded is refused (the others still
+    /// come, and the first error is returned at the end), and one past what its writer said
+    /// it is good for is not data any more and does not come (D-166).
     ///
     /// Inside a cycle it still looks at the topic when called: it is not part of the
     /// picture taken when the cycle began.
-    pub fn drain(&mut self, mut f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
-        self.outside();
-        self.settle()?;
-        let topic = self.raw.topic_shared();
-        let (value, spare, last) = (&mut self.value, &mut self.spare, &mut self.info);
-        self.raw.take_each(|bytes, info| {
-            keep(value, spare, bytes, &topic)?;
-            if let Some(decoded) = value.as_ref() {
-                f(decoded, info);
-            }
-            *last = Some(info);
-            Ok(())
-        })
-    }
-
-    // What was asked from outside (`crom remap`), done between cycles: what the old topic
-    // gave is forgotten.
-    fn outside(&mut self) {
-        if !self.cycle.frozen && self.raw.outside() {
-            self.value = None;
-            self.info = None;
-            self.cycle.pending = None;
-            self.cycle.fresh = false;
-        }
+    pub fn drain(&mut self, f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
+        self.inner.drain(decode_into::<T>, f)
     }
 }
 
@@ -1515,29 +1807,41 @@ impl<T: Viewable> In<T> {
     ///
     /// Unlike [`In::get`], nothing is copied: the view borrows shared memory,
     /// which stays untouched until the next call on this reader. For images and
-    /// point clouds this avoids copying the data.
+    /// point clouds this avoids copying the data. A message whose view cannot be read is
+    /// refused (D-166) and never offered again; the value it had may no longer be in shared
+    /// memory, so a view after it gives the newest message accepted that still is, or none.
     ///
     /// Inside a cycle it is the value the topic held when the cycle began.
     pub fn view(&mut self) -> Result<Option<T::View<'_>>, Error> {
-        self.outside();
-        let topic = self.raw.topic_shared();
-        let sample = if self.cycle.frozen {
-            self.raw.held()
-        } else {
-            // What a cycle left to decode is not lost for a later `get`.
-            self.settle()?;
-            self.raw.latest()?
-        };
-        let Some((bytes, info)) = sample else { return Ok(None) };
-        self.info = Some(info);
-        T::view(bytes).map(Some).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })
+        let inner = &mut self.inner;
+        inner.outside();
+        let topic = inner.raw.topic_shared();
+        let refused = |e: MessageError| Error::Message { topic: topic.to_string(), reason: e.0 };
+        if !inner.cycle.frozen {
+            if let Some((bytes, candidate)) = inner.raw.candidate(Which::Newest)? {
+                // Read once to judge it, and again to lend it: a view costs little.
+                let bad = T::view(bytes).err();
+                if let Some(e) = bad {
+                    inner.raw.refuse(candidate);
+                    return Err(refused(e));
+                }
+                inner.raw.accept(candidate);
+            }
+        } else if inner.cycle.unusable(&inner.raw) {
+            return Ok(None);
+        }
+        if !inner.cycle.frozen && inner.raw.expired() {
+            return Ok(None);
+        }
+        let Some((bytes, _)) = inner.raw.held() else { return Ok(None) };
+        T::view(bytes).map(Some).map_err(refused)
     }
 }
 
 impl<T> crate::trigger::sealed::Sealed for In<T> {}
 impl<T> crate::trigger::InputPort for In<T> {
     fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
-        self.raw.topic_now()
+        self.inner.raw.topic_now()
     }
 }
 
@@ -1547,35 +1851,28 @@ impl<T: Message> Port for In<T> {
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
-        self.raw.prepare_realtime();
+        self.inner.raw.prepare_realtime();
         Ok(())
     }
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
-        self.outside();
-        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
-        self.cycle.begin(taken);
-        self.cycle.expired = self.raw.expired();
-        Ok(self.cycle.state(now, self.info))
+        self.inner.begin_cycle(now, decode_into::<T>)
     }
 
     fn end_cycle(&mut self) {
-        self.cycle.frozen = false;
+        self.inner.cycle.frozen = false;
     }
 
     fn port_topic(&self) -> &str {
-        self.raw.topic()
+        self.inner.raw.topic()
     }
 
     fn between_cycles(&mut self) {
-        self.raw.between_cycles();
-        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
-        // that sleeps until data comes would otherwise never take it.
-        self.outside();
+        self.inner.between_cycles();
     }
 
     fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
-        Some(self.raw.wait(timeout).unwrap_or(false))
+        Some(self.inner.raw.wait(timeout).unwrap_or(false))
     }
 }
 
@@ -1643,78 +1940,48 @@ impl<T: Message> Out<T> {
 /// A topic open for reading, with values decoded from the type definition at run time.
 #[derive(Debug)]
 pub struct DynIn {
-    raw: RawIn,
+    inner: Typed<Value>,
     codec: Codec,
-    value: Option<Value>,
-    info: Option<SampleInfo>,
-    cycle: Snapshot,
+}
+
+// The decoding of a dynamic input: a new value each time.
+fn decode_value(codec: &Codec) -> impl FnMut(&mut Option<Value>, &[u8]) -> Result<(), MessageError> + '_ {
+    move |spare, bytes| {
+        *spare = Some(codec.decode(bytes).map_err(|e| MessageError(e.to_string()))?);
+        Ok(())
+    }
 }
 
 impl DynIn {
     pub(crate) fn new(raw: RawIn, codec: Codec) -> Self {
-        DynIn { raw, codec, value: None, info: None, cycle: Snapshot::default() }
+        DynIn { inner: Typed::new(raw), codec }
     }
 
     /// Fully qualified topic name.
     pub fn topic(&self) -> &str {
-        self.raw.topic()
+        self.inner.raw.topic()
     }
 
     /// The latest value, or `None` if nothing was ever written.
     /// Inside a cycle, the value the topic held when the cycle began: see [`In::get`].
     pub fn get(&mut self) -> Result<Option<&Value>, Error> {
-        self.outside();
-        self.settle()?;
-        if !self.cycle.frozen {
-            let (codec, topic) = (&self.codec, self.raw.topic_shared());
-            let taken = self.raw.take(|bytes| {
-                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.to_string() })
-            })?;
-            if let Some((value, info)) = taken {
-                self.value = Some(value);
-                self.info = Some(info);
-            }
-        }
-        // Past what its writer said it is good for (Options::valid_for): none.
-        let expired = if self.cycle.frozen { self.cycle.expired } else { self.raw.expired() };
-        if expired {
-            return Ok(None);
-        }
-        Ok(self.value.as_ref())
-    }
-
-    // Decodes the sample taken when the cycle began, if that is still to be done.
-    fn settle(&mut self) -> Result<(), Error> {
-        let Some(info) = self.cycle.pending.take() else { return Ok(()) };
-        let Some((bytes, _)) = self.raw.held() else { return Ok(()) };
-        let value = self
-            .codec
-            .decode(bytes)
-            .map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.to_string() })?;
-        self.value = Some(value);
-        self.info = Some(info);
-        Ok(())
+        self.inner.get(decode_value(&self.codec))
     }
 
     /// The freshness contract of this input. See [`In::set_max_age`].
     pub fn set_max_age(&mut self, max_age: Option<Duration>) {
-        self.raw.described_max_age(max_age);
-        self.cycle.max_age = max_age;
+        self.inner.set_max_age(max_age);
     }
 
     /// The freshness contract set with [`DynIn::set_max_age`].
     pub fn max_age(&self) -> Option<Duration> {
-        self.cycle.max_age
+        self.inner.cycle.max_age
     }
 
     /// True when a value newer than the one last returned by [`DynIn::get`] is available.
     /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
-        self.outside();
-        if self.cycle.frozen {
-            return Ok(self.cycle.fresh);
-        }
-        self.raw.updated()
+        self.inner.updated()
     }
 
     /// Blocks until [`DynIn::updated`] would be true, for at most `timeout`.
@@ -1722,85 +1989,54 @@ impl DynIn {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
-        self.outside();
-        // A step has a pace to keep: it looks (`updated`), it does not wait.
-        if !timeout.is_zero() {
-            crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
-        }
-        self.raw.wait(timeout)
+        self.inner.wait(timeout)
     }
 
-    /// Sequence and timestamp of the value last returned by [`DynIn::get`].
+    /// Sequence and timestamp of the value the input holds. See [`In::info`].
     pub fn info(&self) -> Option<SampleInfo> {
-        self.info
+        self.inner.raw.info()
     }
 
-    /// How old the value last returned by [`DynIn::get`] is. See [`In::age`].
+    /// How old the value the input holds is. See [`In::age`].
     pub fn age(&self) -> Option<Duration> {
-        self.info.map(|info| self.raw.clock().age_of(info.stamp))
+        self.inner.raw.age()
+    }
+
+    /// How many values it accepted stamped ahead of the clock. See [`In::invalid_times`].
+    pub fn invalid_times(&self) -> u64 {
+        self.inner.raw.ahead()
     }
 
     /// Points this input at another topic of the same type, while running. See [`In::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
-        let before = self.raw.topic().to_string();
-        self.raw.remap(name, None)?;
-        if self.raw.topic() != before {
-            self.value = None;
-            self.info = None;
-            self.cycle.pending = None;
-            self.cycle.fresh = false;
-        }
-        Ok(())
+        self.inner.remap(name, None).map(|_| ())
     }
 
     /// Whether the topic currently has a live writer.
     pub fn has_writer(&self) -> bool {
-        self.raw.has_writer()
+        self.inner.raw.has_writer()
     }
 
     /// How many live writers the topic has, as of the last read.
     pub fn writers(&self) -> usize {
-        self.raw.writers()
+        self.inner.raw.writers()
     }
 
-    /// How many messages of its topic it refused because their check did not match, with
-    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    /// How many messages of its topic it refused. See [`In::refused`].
     pub fn refused(&self) -> u64 {
-        self.raw.refused()
+        self.inner.raw.refused()
     }
 
-    /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
-    pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
-        self.outside();
-        self.settle()?;
-        let (codec, topic) = (&self.codec, self.raw.topic_shared());
-        let (value, last) = (&mut self.value, &mut self.info);
-        self.raw.take_each(|bytes, info| {
-            let decoded =
-                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.to_string() })?;
-            f(&decoded, info);
-            *value = Some(decoded);
-            *last = Some(info);
-            Ok(())
-        })
-    }
-
-    // What was asked from outside (`crom remap`), done between cycles: what the old topic
-    // gave is forgotten.
-    fn outside(&mut self) {
-        if !self.cycle.frozen && self.raw.outside() {
-            self.value = None;
-            self.info = None;
-            self.cycle.pending = None;
-            self.cycle.fresh = false;
-        }
+    /// Calls `f` with the new value of every writer of the topic. See [`In::drain`].
+    pub fn drain(&mut self, f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
+        self.inner.drain(decode_value(&self.codec), f)
     }
 }
 
 impl crate::trigger::sealed::Sealed for DynIn {}
 impl crate::trigger::InputPort for DynIn {
     fn topic_now(&self) -> Arc<crate::trigger::TopicNow> {
-        self.raw.topic_now()
+        self.inner.raw.topic_now()
     }
 }
 
@@ -1810,31 +2046,24 @@ impl Port for DynIn {
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
-        self.raw.prepare_realtime();
+        self.inner.raw.prepare_realtime();
         Ok(())
     }
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
-        self.outside();
-        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
-        self.cycle.begin(taken);
-        self.cycle.expired = self.raw.expired();
-        Ok(self.cycle.state(now, self.info))
+        self.inner.begin_cycle(now, decode_value(&self.codec))
     }
 
     fn end_cycle(&mut self) {
-        self.cycle.frozen = false;
+        self.inner.cycle.frozen = false;
     }
 
     fn port_topic(&self) -> &str {
-        self.raw.topic()
+        self.inner.raw.topic()
     }
 
     fn between_cycles(&mut self) {
-        self.raw.between_cycles();
-        // What is asked from outside (`crom remap`) is taken between cycles too: an activity
-        // that sleeps until data comes would otherwise never take it.
-        self.outside();
+        self.inner.between_cycles();
     }
 }
 
@@ -1878,47 +2107,60 @@ impl DynOut {
 /// A topic open for reading, as encoded bytes (CDR, with its 4-byte header).
 ///
 /// For code that brings its own encoding: bindings to other languages, bridges, recorders.
+/// The bytes are the value: what `take` and `latest` hand out is accepted (D-166). Code that
+/// decodes them and cannot ([`BytesIn::reject`]) puts back what the input had.
 #[derive(Debug)]
 pub struct BytesIn {
     raw: RawIn,
-    // Information of the sample handed out last.
-    last: Option<SampleInfo>,
-    // A cycle took a sample that `take` has not handed out yet.
-    owed: bool,
+    // A cycle accepted a sample that `take` has not handed out yet: what was accepted before
+    // it, and it.
+    owed: Option<(Option<Accepted>, Accepted)>,
+    // The sample handed out last, and what was accepted before it, until the next call:
+    // refusing it puts that back (D-166).
+    open: Option<(Option<Accepted>, Accepted)>,
+    generation: u64,
     cycle: Snapshot,
-}
-
-// What fresh is, for every input and binding (D-118): there is a value, and it is at most
-// `max_age` old by its source timestamp.
-fn fresh(age: Option<Duration>, max_age: Duration) -> bool {
-    age.is_some_and(|age| age <= max_age)
 }
 
 impl BytesIn {
     pub(crate) fn new(raw: RawIn) -> Self {
-        BytesIn { raw, last: None, owed: false, cycle: Snapshot::default() }
+        let generation = raw.generation();
+        BytesIn { raw, owed: None, open: None, generation, cycle: Snapshot::default() }
     }
 
-    /// How old the sample handed out last is. See [`In::age`].
+    /// How old the value the input holds is. See [`In::age`].
     pub fn age(&self) -> Option<Duration> {
-        self.last.map(|info| self.raw.clock().age_of(info.stamp))
+        self.raw.age()
     }
 
-    /// Whether the sample handed out last is at most `max_age` old (see [`In::get_fresh`]),
+    /// Whether the value the input holds is at most `max_age` old (see [`In::get_fresh`]),
     /// and still good by what its writer said (see [`crate::Options::valid_for`]).
     pub fn fresh(&self, max_age: Duration) -> bool {
-        fresh(self.age(), max_age) && !self.expired()
+        self.raw.fresh(max_age) && !self.cycle.unusable(&self.raw)
     }
 
-    /// Whether the sample handed out last is past what its writer said it is good for (see
-    /// [`crate::Options::valid_for`]). Inside a cycle, as when it began: the same all
-    /// through the step.
+    /// Whether the value the input holds may not be used: past what its writer said it is
+    /// good for (see [`crate::Options::valid_for`]). Inside a cycle, as when it began, and
+    /// refused since by whoever decodes it: the same all through the step.
     pub fn expired(&self) -> bool {
-        if self.cycle.frozen {
-            self.cycle.expired
-        } else {
-            self.raw.expired()
-        }
+        self.cycle.unusable(&self.raw)
+    }
+
+    /// Sequence, timestamp and writer of the value the input holds (the one it accepted
+    /// last, D-166).
+    pub fn info(&self) -> Option<SampleInfo> {
+        self.raw.info()
+    }
+
+    /// A number that changes whenever what the input is bound to changes (a remap of its
+    /// own, one from outside): a decoded copy of another one is not its value (D-166).
+    pub fn generation(&self) -> u64 {
+        self.raw.generation()
+    }
+
+    /// How many values it accepted stamped ahead of the clock. See [`In::invalid_times`].
+    pub fn invalid_times(&self) -> u64 {
+        self.raw.ahead()
     }
 
     /// Fully qualified topic name.
@@ -1930,8 +2172,8 @@ impl BytesIn {
     /// Inside a cycle: whether its picture holds a sample not taken yet.
     pub fn updated(&mut self) -> Result<bool, Error> {
         self.outside();
-        if self.cycle.frozen || self.owed {
-            return Ok(self.owed);
+        if self.cycle.frozen || self.owed.is_some() {
+            return Ok(self.owed.is_some());
         }
         self.raw.updated()
     }
@@ -1966,27 +2208,37 @@ impl BytesIn {
     pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.outside();
         if self.cycle.frozen {
-            if !self.owed || self.cycle.expired {
+            let Some(owed) = self.owed.take() else { return Ok(None) };
+            if self.cycle.unusable(&self.raw) {
                 return Ok(None);
             }
-            self.owed = false;
+            self.open = Some(owed);
             return Ok(self.raw.held());
         }
-        if self.owed {
-            self.owed = false;
+        if let Some(owed) = self.owed.take() {
             if !self.raw.updated()? {
-                return Ok(if self.raw.expired() { None } else { self.raw.held() });
+                if self.raw.expired() {
+                    return Ok(None);
+                }
+                self.open = Some(owed);
+                return Ok(self.raw.held());
             }
         }
-        let info = self.raw.take_borrowed()?.map(|(_, info)| info);
-        if info.is_some() {
-            self.last = info;
-        }
-        // Past what its writer said it is good for (Options::valid_for): none.
-        if info.is_none() || self.raw.expired() {
+        if !self.hand_out(Which::New)? || self.raw.expired() {
             return Ok(None);
         }
         Ok(self.raw.held())
+    }
+
+    // Takes a candidate and accepts it, remembering what it replaces: whether there was one.
+    fn hand_out(&mut self, which: Which) -> Result<bool, Error> {
+        let before = self.raw.accepted();
+        let Some((_, candidate)) = self.raw.candidate(which)? else { return Ok(false) };
+        self.raw.accept(candidate);
+        if self.raw.accepted() != before {
+            self.open = self.raw.accepted().map(|now| (before, now));
+        }
+        Ok(true)
     }
 
     /// The newest sample the topic holds, taken before or not, borrowed from shared memory.
@@ -1994,25 +2246,50 @@ impl BytesIn {
     pub fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.outside();
         if self.cycle.frozen {
-            return Ok(if self.cycle.expired { None } else { self.raw.held() });
+            return Ok(if self.cycle.unusable(&self.raw) { None } else { self.raw.held() });
         }
-        let info = self.raw.latest()?.map(|(_, info)| info);
-        if info.is_some() {
-            self.last = info;
-        }
-        if info.is_none() || self.raw.expired() {
+        self.hand_out(Which::Newest)?;
+        if self.raw.expired() {
             return Ok(None);
         }
         Ok(self.raw.held())
     }
 
-    /// Calls `f` with the new sample of every writer of the topic, oldest first. See [`In::drain`].
+    /// Refuses the sample handed out last by [`BytesIn::take`] or [`BytesIn::latest`]: whoever
+    /// decodes it could not (D-166). The input keeps what it had before, with its expiry and
+    /// information; the refusal is counted in [`BytesIn::refused`] and the sample is not
+    /// offered again. Inside a cycle the input has no value for the rest of the step. An
+    /// error if nothing was handed out since the last call.
+    pub fn reject(&mut self) -> Result<(), Error> {
+        let Some((before, refused)) = self.open.take() else {
+            return Err(Error::Argument(format!(
+                "{}: nothing to refuse (refuse what take or latest handed out, before any other call)",
+                self.topic()
+            )));
+        };
+        self.raw.restore(before, Some(refused));
+        if self.cycle.frozen {
+            self.cycle.refused = true;
+        }
+        Ok(())
+    }
+
+    /// Calls `f` with the new sample of every writer of the topic. See [`In::drain`]: every
+    /// sample is accepted.
     pub fn drain(&mut self, mut f: impl FnMut(&[u8], SampleInfo)) -> Result<usize, Error> {
         self.outside();
-        self.raw.take_each(|bytes, info| {
-            f(bytes, info);
-            Ok(())
-        })
+        self.raw.take_each(&mut f, |_, _, _| Ok(()), |f, bytes, info| f(bytes, info))
+    }
+
+    /// Like [`BytesIn::drain`], for code that decodes: `decode` gets each sample and accepts it
+    /// (`Ok`) or refuses it with an error (D-166). Returns how many it accepted; the first
+    /// error, after all the others came.
+    pub fn drain_decoding(
+        &mut self,
+        mut decode: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        self.outside();
+        self.raw.take_each(&mut decode, |decode, bytes, info| decode(bytes, info), |_, _, _| {})
     }
 
     /// Points this input at another topic of the same type, while running. See [`In::remap`].
@@ -2026,14 +2303,9 @@ impl BytesIn {
     }
 
     fn remap_when(&mut self, name: &str, wait: Option<Duration>) -> Result<bool, Error> {
-        let before = self.raw.topic().to_string();
+        self.open = None;
         let switched = self.raw.remap(name, wait)?;
-        if switched && self.raw.topic() != before {
-            // What was read from the old topic says nothing about the new one.
-            self.last = None;
-            self.owed = false;
-            self.cycle.fresh = false;
-        }
+        self.follow();
         Ok(switched)
     }
 
@@ -2047,19 +2319,26 @@ impl BytesIn {
         self.raw.writers()
     }
 
-    /// How many messages of its topic it refused because their check did not match, with
-    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    /// How many messages of its topic it refused. See [`In::refused`].
     pub fn refused(&self) -> u64 {
         self.raw.refused()
     }
 
-    // What was asked from outside (`crom remap`), done between cycles: what the old topic
-    // gave is forgotten.
+    // What was asked from outside (`crom remap`), done between cycles; what the old topic
+    // gave is forgotten. Every call ends what was handed out before: it is accepted.
     fn outside(&mut self) {
-        if !self.cycle.frozen && self.raw.outside() {
-            self.last = None;
-            self.owed = false;
-            self.cycle.fresh = false;
+        self.open = None;
+        if !self.cycle.frozen {
+            self.raw.outside();
+        }
+        self.follow();
+    }
+
+    fn follow(&mut self) {
+        if self.raw.generation() != self.generation {
+            self.generation = self.raw.generation();
+            self.owed = None;
+            self.cycle.forget();
         }
     }
 }
@@ -2083,16 +2362,19 @@ impl Port for BytesIn {
 
     fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
         self.outside();
-        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
-        if taken.is_some() {
-            self.last = taken;
-            self.owed = true;
-        }
-        self.cycle.begin(taken);
-        self.cycle.expired = self.raw.expired();
-        // Nothing is left to decode here: the bytes are handed out as they are.
-        self.cycle.pending = None;
-        Ok(self.cycle.state(now, self.last))
+        // The bytes are the value: accepted now (D-166); whoever decodes them in the step
+        // may refuse them, and then the input has none for the rest of it.
+        let before = self.raw.accepted();
+        let fresh = match self.raw.candidate(Which::New)? {
+            Some((_, candidate)) => {
+                self.raw.accept(candidate);
+                self.owed = self.raw.accepted().map(|now| (before, now));
+                true
+            }
+            None => false,
+        };
+        self.cycle.begin(fresh, self.raw.expired());
+        Ok(self.raw.state(self.cycle.max_age, now, self.cycle.expired))
     }
 
     fn end_cycle(&mut self) {

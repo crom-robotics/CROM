@@ -127,8 +127,6 @@ fn the_clock_is_the_systems_until_somebody_drives_it() {
     // Every copy of the clock says the same, also the ones taken before.
     assert_eq!((clock.source(), clock.now().nanoseconds()), (ClockSource::Simulation, T0));
     assert_eq!(t.component("other").now().nanoseconds(), T0);
-    assert_eq!(clock.age_of(Time::from_nanoseconds(T0 - 5 * MS)), Duration::from_millis(5));
-    assert_eq!(clock.age_of(Time::from_nanoseconds(T0 + 5 * MS)), Duration::ZERO);
     drop(simulator);
     assert_eq!(clock.source(), ClockSource::System);
     assert!((clock.now().nanoseconds() - wall()).abs() < 1_000_000_000);
@@ -753,9 +751,10 @@ fn the_age_of_a_value_is_counted_by_the_clock_of_the_domain() {
     assert_eq!(typed.age(), Some(Duration::ZERO));
     simulator.set(Time::from_nanoseconds(T0 + 2_000 * MS), 0.0);
     assert_eq!(typed.age(), Some(Duration::from_secs(2)));
-    // Back before the stamp: stamped ahead, zero.
+    // Back before the stamp: stamped ahead, its age cannot be told (D-166), never zero.
     simulator.set(Time::from_nanoseconds(T0 - MS), 0.0);
-    assert_eq!(typed.age(), Some(Duration::ZERO));
+    assert_eq!(typed.age(), None);
+    assert!(!typed.fresh(Duration::from_secs(10)));
 }
 
 #[test]

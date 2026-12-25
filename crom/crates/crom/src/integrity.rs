@@ -69,25 +69,30 @@ impl crom_core::table::DomainTable for Checked {
     }
 }
 
-// What `domain` declares now: its table and its seal. A table that does not read checks
-// nothing more (one that is wrong was refused when it was written; one damaged since is
-// said by `crom check`).
-fn read(domain: &Domain) -> BTreeSet<String> {
+// What `domain` declares now: its table and its seal. Absent, valid or damaged: a damaged one
+// is an error with its path, never "nothing checked" (D-166).
+fn read(domain: &Domain) -> Result<BTreeSet<String>, String> {
     use crom_core::table::DomainTable as _;
-    let mut topics: BTreeSet<String> = Checked::read(domain).ok().flatten().unwrap_or_default().0.into_iter().collect();
-    if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
+    let mut topics: BTreeSet<String> = Checked::read(domain)?.unwrap_or_default().0.into_iter().collect();
+    if let Some(seal) = crate::sealed::of_domain(domain)? {
         topics.extend(seal.integrity);
     }
-    topics
+    Ok(topics)
 }
 
-/// The topics `domain` checks by declaration, for this process: read once per domain.
-pub fn declared(domain: &Domain) -> Arc<BTreeSet<String>> {
+/// The topics `domain` checks by declaration, for this process: read once per domain, when
+/// it reads; a failed read is not kept, and is the error of the port that needed it (D-166).
+pub fn declared(domain: &Domain) -> Result<Arc<BTreeSet<String>>, String> {
     type Read = Mutex<HashMap<PathBuf, Arc<BTreeSet<String>>>>;
     static READ: OnceLock<Read> = OnceLock::new();
     let read_ = READ.get_or_init(Read::default);
     let mut known = read_.lock().unwrap_or_else(|e| e.into_inner());
-    known.entry(domain.shm_dir().to_path_buf()).or_insert_with(|| Arc::new(read(domain))).clone()
+    if let Some(read) = known.get(domain.shm_dir()) {
+        return Ok(read.clone());
+    }
+    let read = Arc::new(read(domain)?);
+    known.insert(domain.shm_dir().to_path_buf(), read.clone());
+    Ok(read)
 }
 
 /// Why a message was refused: by a reader, or by the daemon that carries it.
@@ -99,6 +104,10 @@ pub enum Refusal {
     Unchecked,
     /// Its number goes back: a message of before, again.
     Back,
+    /// Its header does not match its local check: damaged (D-166).
+    Header,
+    /// It could not be decoded as a message of its type (D-166).
+    Malformed,
 }
 
 impl Refusal {
@@ -117,6 +126,8 @@ impl Refusal {
             Refusal::Wrong => "its check does not match: damaged, or of another topic",
             Refusal::Unchecked => "it carries no check: integrity must be declared where it is written too",
             Refusal::Back => "its number goes back: a message of before, again",
+            Refusal::Header => "its header does not match its check: damaged",
+            Refusal::Malformed => "it could not be decoded as a message of its type",
         }
     }
 }
@@ -133,6 +144,8 @@ pub(crate) struct Refused {
     topic: String,
     last: Option<Refusal>,
     rarely: Rarely,
+    // Values accepted with a stamp ahead of the clock (D-166): not fresh, counted, said.
+    ahead: Rarely,
 }
 
 impl Refused {
@@ -141,7 +154,8 @@ impl Refused {
     }
 
     fn every(teller: Teller, clock: Option<crate::Clock>, who: String, topic: &str, every: Duration) -> Self {
-        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely: Rarely::new(every) }
+        let (rarely, ahead) = (Rarely::new(every), Rarely::new(every));
+        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely, ahead }
     }
 
     /// How many it refused.
@@ -156,17 +170,36 @@ impl Refused {
         self.say();
     }
 
+    /// Counts a value stamped ahead of the clock (D-166); said now if it may be.
+    pub(crate) fn note_ahead(&mut self) {
+        self.ahead.count();
+        self.say();
+    }
+
+    /// How many values were stamped ahead of the clock.
+    pub(crate) fn ahead(&self) -> u64 {
+        self.ahead.total()
+    }
+
     /// Says what was refused and not said yet, if it may now: never inside a step, at most
     /// every [`SAY_EVERY`] (the first at once).
     pub(crate) fn say(&mut self) {
-        let Some(why) = self.last else { return };
         if crate::run::in_step() {
             return;
         }
+        let stamp = || self.clock.as_ref().map_or_else(crate::io::now_ns, |c| c.now().nanoseconds());
+        if let Some(n) = self.ahead.due() {
+            let text = line(format_args!(
+                "{n} message(s) of {} stamped ahead of the clock of the domain: invalid time, not fresh (said at most every {} s)",
+                self.topic,
+                SAY_EVERY.as_secs()
+            ));
+            self.teller.tell(Kind::Late, Level::Warn, &self.who, stamp(), text.as_str());
+        }
+        let Some(why) = self.last else { return };
         let Some(n) = self.rarely.due() else { return };
         let text = line(format_args!("{}", refusal_words(n, &self.topic, "", why, SAY_EVERY)));
-        let stamp = self.clock.as_ref().map_or_else(crate::io::now_ns, |c| c.now().nanoseconds());
-        self.teller.tell(Kind::Integrity, Level::Error, &self.who, stamp, text.as_str());
+        self.teller.tell(Kind::Integrity, Level::Error, &self.who, stamp(), text.as_str());
     }
 }
 

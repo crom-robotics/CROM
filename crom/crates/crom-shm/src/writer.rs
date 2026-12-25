@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use crate::error::{Error, Result};
 use crate::futex;
 use crate::history::{history_path, HistoryWriter};
-use crate::integrity::Check;
+use crate::integrity::{header_check, Check};
 use crate::layout::{
     entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, ENTRY_WATCHING,
     HAZ_MAGIC, HAZ_SIZE, HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
@@ -132,6 +132,11 @@ pub struct Writer {
     busy: Vec<u64>,
     seq: u64,
     latest_idx: u32,
+    /// How long its messages are good for (Aud-8), as its header says; 0: for ever.
+    valid_for_ns: u64,
+    /// Monotonic time and length of its last publication.
+    written_at: u64,
+    written_len: usize,
     /// Publications that had to wake blocked readers (a system call each).
     wakes: u64,
     /// Change counter of the directory, bumped when the slot appears and goes.
@@ -225,6 +230,7 @@ impl Writer {
         epoch: Epoch,
     ) -> Result<Self> {
         let max_readers = config.max_readers;
+        let valid_for_ns = config.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
         let nonce = proc::nonce();
         let pid = proc::own_pid();
         let start = proc::start_time(pid).ok_or(Error::Corrupt("cannot read own start time"))?;
@@ -265,7 +271,7 @@ impl Writer {
                 name: name_bytes,
                 notify: AtomicU32::new(0),
                 help_entries: geometry.help_entries,
-                valid_for_ns: config.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
+                valid_for_ns,
             };
             map.write(0, header);
             let meta = file.metadata()?;
@@ -307,6 +313,9 @@ impl Writer {
             busy: vec![0; protocol::busy_words(geometry.n_buffers)],
             seq: 0,
             latest_idx: 0,
+            valid_for_ns,
+            written_at: 0,
+            written_len: 0,
             wakes: 0,
             epoch,
             lifeline: None,
@@ -452,6 +461,28 @@ impl Writer {
         Ok(loan.commit_checked(stamp, check))
     }
 
+    /// Monotonic time of its last publication (0 before any): what a history keeps with it.
+    #[must_use]
+    pub fn written_at(&self) -> u64 {
+        self.written_at
+    }
+
+    /// The payload of its last publication, as it is in the slot (empty before any): the
+    /// writer does not write that buffer again until its next publication.
+    #[must_use]
+    pub fn published(&self) -> &[u8] {
+        if self.seq == 0 || self.written_at == 0 {
+            return &[];
+        }
+        self.data.bytes(self.geometry.payload_offset(self.latest_idx), self.written_len)
+    }
+
+    /// The header check (D-166) of message `seq` published at `write_mono` by this writer.
+    #[must_use]
+    pub fn header_check(&self, seq: u64, write_mono: u64) -> u64 {
+        header_check(seq, write_mono, self.valid_for_ns, self.nonce)
+    }
+
     /// Numbers the messages of this writer after `seq`, as the writer it takes over from
     /// did: its readers see no jump back. Only before the first message; ignored after.
     pub fn continue_from(&mut self, seq: u64) {
@@ -535,8 +566,9 @@ impl Loan<'_> {
     pub fn commit_checked(self, stamp: i64, check: Check) -> u64 {
         let writer = self.writer;
         let seq = writer.seq + 1;
-        let header =
-            BufHeader { seq, stamp, write_mono: proc::monotonic_ns(), len: self.len as u64, check: check.word() };
+        let write_mono = proc::monotonic_ns();
+        let meta = header_check(seq, write_mono, writer.valid_for_ns, writer.nonce);
+        let header = BufHeader { seq, stamp, write_mono, len: self.len as u64, check: check.word(), meta };
         // The buffer is free (not latest, not pinned): no reader reads it until the publish.
         let at = writer.geometry.buf_offset(self.idx);
         writer.data.write(at, header);
@@ -553,6 +585,8 @@ impl Loan<'_> {
         }
         writer.seq = seq;
         writer.latest_idx = self.idx;
+        writer.written_at = write_mono;
+        writer.written_len = self.len;
         seq
     }
 

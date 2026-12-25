@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x4948_5243; // "CRHI"
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 4;
 const OFF_PID: usize = 16;
@@ -43,8 +43,9 @@ const OFF_HEAD: usize = 48;
 const OFF_TAIL: usize = 56;
 const OFF_DATA: usize = 4096;
 // A record: its length (or the mark that the rest of the lap is unused), the sequence
-// number, the timestamp, its check (D-110), and the payload padded to whole words.
-const RECORD_HEADER: u64 = 32;
+// number, the timestamp, its check (D-110), the monotonic time of its publication and the
+// header check of that time (D-166), and the payload padded to whole words.
+const RECORD_HEADER: u64 = 48;
 const SKIP: u64 = u64::MAX;
 /// Largest message a history holds.
 pub const MAX_HISTORY_PAYLOAD: usize = 1 << 24;
@@ -168,11 +169,12 @@ impl HistoryWriter {
     /// No system call, no allocation, never waits. A message that is too large is
     /// refused and nothing changes.
     pub fn push(&self, bytes: &[u8], seq: u64, stamp: i64) -> Result<()> {
-        self.push_checked(bytes, seq, stamp, Check::NONE)
+        self.push_checked(bytes, seq, stamp, Check::NONE, Written::default())
     }
 
-    /// [`HistoryWriter::push`] with the check of the message (D-110).
-    pub fn push_checked(&self, bytes: &[u8], seq: u64, stamp: i64, check: Check) -> Result<()> {
+    /// [`HistoryWriter::push`] with the check of the message (D-110) and when its topic
+    /// published it, with the header check of its writer (D-166).
+    pub fn push_checked(&self, bytes: &[u8], seq: u64, stamp: i64, check: Check, written: Written) -> Result<()> {
         let len = bytes.len() as u64;
         if len > self.max_payload {
             return Err(Error::PayloadTooLarge { len: bytes.len(), capacity: self.max_payload as usize });
@@ -203,6 +205,8 @@ impl HistoryWriter {
         self.at(start + 8).store(seq, Relaxed);
         self.at(start + 16).store(stamp as u64, Relaxed);
         self.at(start + 24).store(check.word(), Relaxed);
+        self.at(start + 32).store(written.mono, Relaxed);
+        self.at(start + 40).store(written.meta, Relaxed);
         let mut chunks = bytes.chunks_exact(8);
         let mut position = start + RECORD_HEADER;
         for chunk in &mut chunks {
@@ -235,6 +239,16 @@ impl Drop for HistoryWriter {
     }
 }
 
+/// When a message of a history was published, by the monotonic clock of the machine, and the
+/// header check its writer made of it (D-166, see [`crate::integrity::header_check`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Written {
+    /// Monotonic time of the publication.
+    pub mono: u64,
+    /// Its header check.
+    pub meta: u64,
+}
+
 /// One message of a history, as a reader gets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Past<'a> {
@@ -246,6 +260,8 @@ pub struct Past<'a> {
     pub stamp: i64,
     /// Its check, as its writer left it (D-110).
     pub check: Check,
+    /// When it was published, and its header check (D-166).
+    pub written: Written,
 }
 
 /// A history followed from outside.
@@ -385,6 +401,7 @@ impl HistoryReader {
             }
             let (seq, stamp) = (self.at(position + 8), self.at(position + 16) as i64);
             let check = Check::from_word(self.at(position + 24));
+            let written = Written { mono: self.at(position + 32), meta: self.at(position + 40) };
             let words = (padded(length) / 8) as usize;
             for (index, chunk) in self.scratch.chunks_exact_mut(8).take(words).enumerate() {
                 chunk.copy_from_slice(&self_at(&self.map, self.ring, position + RECORD_HEADER + 8 * index as u64));
@@ -398,7 +415,7 @@ impl HistoryReader {
             }
             self.last_seq = Some(seq);
             patience = 10_000;
-            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check });
+            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written });
         }
     }
 }

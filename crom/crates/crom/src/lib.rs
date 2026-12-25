@@ -187,7 +187,7 @@ pub use service::{Answered, BytesClient, BytesServer, Client, Served, Server, Se
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{FrameInfo, StampedTransform, Tf, TfBroadcaster, TfError, TfTree, Transform};
 pub use throttle::Throttle;
-pub use time::{ns_from_msg, ns_to_msg, Duration, Time};
+pub use time::{lasting, ns_from_msg, ns_to_msg, Duration, Time};
 pub use trigger::{DataTrigger, InputPort, TopicNow, Trigger, Which, MOST_TOPICS};
 pub use watch::{Stuck, STUCK_EXIT};
 

@@ -1,4 +1,4 @@
-abi 1.13
+abi 1.14
 crom_options_t 48 8
 crom_options_t.size 0 8
 crom_options_t.capacity 8 8
@@ -12,11 +12,12 @@ crom_options_t.wait_free_readers 32 4
 crom_options_t.fixed 36 1
 crom_options_t.integrity 37 1
 crom_options_t.valid_for_ns 40 8
-crom_sample_info_t 32 8
+crom_sample_info_t 40 8
 crom_sample_info_t.size 0 8
 crom_sample_info_t.seq 8 8
 crom_sample_info_t.stamp_ns 16 8
 crom_sample_info_t.writer 24 8
+crom_sample_info_t.generation 32 8
 crom_remote_port_t 40 8
 crom_remote_port_t.size 0 8
 crom_remote_port_t.kind 8 8
