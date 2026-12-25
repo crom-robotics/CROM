@@ -591,8 +591,9 @@ fn counted_step(cycle: &mut Cycle, body: impl FnOnce()) -> usize {
 
 // Drains in a real-time step: writers with histories that lose messages between two cycles
 // (D-171), one without history, samples refused by the core because they carry no check
-// (D-110, D-166) and samples expired before they are drained (D-166). The first drain, of a
-// whole history at once, does not allocate either.
+// (D-110, D-166) and samples expired before they are drained (D-166). More than a sort on the
+// stack holds comes each cycle, and a burst larger than any before comes late: the first
+// drain, of a whole history at once, and that burst do not allocate either.
 // Verifies SR-30.
 #[test]
 fn drains_with_losses_refusals_and_expiry_do_not_allocate() {
@@ -603,7 +604,9 @@ fn drains_with_losses_refusals_and_expiry_do_not_allocate() {
     let kept = Options { history: 8, ..Options::default() };
     let mut losing = w.connect_out_with::<Reading>("/r", kept.integrity()).unwrap();
     let mut keeping =
-        w.connect_out_with::<Reading>("/r", Options { history: 64, ..Options::default() }.integrity()).unwrap();
+        w.connect_out_with::<Reading>("/r", Options { history: 128, ..Options::default() }.integrity()).unwrap();
+    let mut bursting =
+        w.connect_out_with::<Reading>("/r", Options { history: 256, ..Options::default() }.integrity()).unwrap();
     let mut latest = w.connect_out_with::<Reading>("/r", Options::default().integrity()).unwrap();
     // Written without a check: a reader with integrity refuses all of it.
     let mut unchecked = w.connect_out_with::<Reading>("/r", kept).unwrap();
@@ -622,8 +625,10 @@ fn drains_with_losses_refusals_and_expiry_do_not_allocate() {
         for k in 0..12 {
             losing.set(&Reading { count: n * 100 + k, value: 1.0 }).unwrap();
         }
-        for k in 0..3 {
+        for k in 0..70 {
             keeping.set(&Reading { count: n * 100 + k, value: 2.0 }).unwrap();
+        }
+        for k in 0..3 {
             unchecked.set(&Reading { count: n * 100 + k, value: 3.0 }).unwrap();
             expired.set(&Reading { count: n * 100 + k, value: 4.0 }).unwrap();
         }
@@ -653,16 +658,21 @@ fn drains_with_losses_refusals_and_expiry_do_not_allocate() {
     let mut counted = 0;
     for n in 10..200 {
         write(n, &mut losing, &mut keeping, &mut latest, &mut unchecked, &mut expired);
+        if n == 150 {
+            for k in 0..200 {
+                bursting.set(&Reading { count: k, value: 6.0 }).unwrap();
+            }
+        }
         counted += counted_step(&mut cycle, || drain(&mut input));
     }
     let (drained, lost) = (drained.get(), lost.get());
     assert_eq!(counted, 0, "draining allocated (warm-up: {warm})");
-    // Each round: eight of one history, three of the other, the latest value.
+    // Each round: eight of one history, seventy of the other, the latest value; and the burst.
     assert!(first >= 64, "the waiting history was not drained: {first}");
-    assert!(drained - first >= 190 * 12, "{}", drained - first);
+    assert!(drained - first >= 190 * 79 + 200, "{}", drained - first);
     assert!(lost >= 190 * 3, "losses not said: {lost}");
     assert!(input.refused() >= 190, "refusals not counted: {}", input.refused());
-    drop((cycle, losing, keeping, latest, unchecked, expired, input, w, c));
+    drop((cycle, losing, keeping, bursting, latest, unchecked, expired, input, w, c));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

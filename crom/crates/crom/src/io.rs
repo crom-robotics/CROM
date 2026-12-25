@@ -729,6 +729,10 @@ impl Sources {
         if taken.is_some() {
             // The writers may have changed: what was known about them is forgotten.
             self.alive.set(None);
+            // Room for one sample of each, made here and not when they all have news at once.
+            if self.fresh.capacity() < self.list.len() {
+                self.fresh.reserve(self.list.len() - self.fresh.len());
+            }
         }
         taken.is_some()
     }
