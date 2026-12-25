@@ -45,20 +45,31 @@ What the system must make true. Each one has its identifier in the
 
 ## What CROM detects, and how soon
 
-| Fault | How it is found | How soon | What happens |
-|---|---|---|---|
-| An input older than its `max_age`, or with no value | At the start of every cycle | The first cycle after it is too old | The step does not run; `on_stale` after its count |
-| A missed deadline | When the step ends, on the monotonic clock | At the end of that step | Counted; `on_miss` after its count within its window |
-| A step that never ends | The watcher of the process | Past `on_stuck` (by default the longer of 10 deadlines and 1 s) | Said with its cause; with `exit`, the process ends and systemd starts it again |
-| A writer that dies | Its lifeline: the daemon is told by the kernel; without it, a reader looks at `/proc` between cycles | Under 100 ms with the daemon, under 500 ms without it (measured in tests) | Readers keep its last value and see it gone; `writers()` and `has_writer()` say so; the `lost` rule of the modes |
-| A damaged sample on a topic with integrity | Its CRC-32C, when the snapshot is taken | At once | Refused, counted, never decoded; it refreshes nothing |
-| A sample past the time its writer said it is good for (`valid_for`) | When the snapshot is taken | At once | Not given as valid |
-| A message lost because a history was full | A gap in the sequence numbers of its writer | When the next one is read | Counted; the tools that drain say it |
-| The daemon gone or hung | Its beat, read by every cycle without a system call | 3 s by default (`on_daemon_lost`, at least 0.5 s) | Said, and said again when it is back; or the declared reaction |
-| A component that falls (a reaction left it inactive or unconfigured, its process died) | The daemon, from its status page and its lifeline | As soon as the page changes or the kernel tells | Put back up to `max` times within `within`; then lost, and the modes react |
-| A change of mode that fails or runs out of time | The daemon, step by step | Within the `within` of the modes | The fallback, then the safe mode; what was reached and what is missing is said |
-| Memory of a writer written or truncated by another process of the user | Prevented: read-only mappings and sealed memory | Before it happens | Refused by the kernel |
-| A segment of another format, name or type, or cut short | Checked when it is opened | At once | Refused; a process of another store format does not join |
+Each row says who looks, the threshold, how often it looks (the interval of observation: the
+worst detection time is the threshold plus that interval plus what the scheduling adds), and
+which scheduling it depends on. A mechanism that runs in an ordinary thread (the watcher of a
+process, the threads of the daemon) has no bound while real-time tasks that never yield hold
+every processor it may run on: on such a system, keep a processor free of real-time work. Times
+marked *measured* come from tests on a laptop, not from a proof.
+
+| Fault | Who looks | Threshold | Interval of observation | Depends on | What happens |
+|---|---|---|---|---|---|
+| An input older than its `max_age`, or with no value | Its own cycle, at the start of every cycle | `max_age` | One period of the cycle | The cycle's own scheduling | The step does not run; `on_stale` after its count |
+| A missed deadline | Its own cycle, when the step ends, on the monotonic clock | The deadline | None: at the end of that step | The cycle's own scheduling | Counted; `on_miss` after its count within its window |
+| A step that never ends | The watcher of the process (`crom-watch`), an ordinary thread started with the first component; a component whose watcher cannot start is not made | `on_stuck` (by default the longer of 10 deadlines and 1 s) | It sleeps until the next step is due, on the monotonic clock; a set of cycles outside a step is looked at again after its threshold (at least every 50 ms): worst case, the threshold plus that scheduling | Ordinary scheduling: no bound under real-time tasks that never yield on every processor | Said with its cause, in its status page; with `exit`, the process ends and systemd starts it again. A step that ends while it is being said is never left marked stuck |
+| A writer that dies | Its lifeline: the daemon is told by the kernel; without it, a reader looks at `/proc` between cycles | The death itself | With the daemon, when the kernel tells; without it, between the reader's cycles | The daemon's threads (ordinary) or the reader's cycle | Readers keep its last value and see it gone; `writers()` and `has_writer()` say so; the `lost` rule of the modes. *Measured*: under 100 ms with the daemon, under 500 ms without it |
+| A damaged sample on a topic with integrity | The reader, its CRC-32C when the snapshot is taken | Any mismatch | None: at the snapshot | The reader's cycle | Refused, counted, never decoded; it refreshes nothing |
+| A sample past the time its writer said it is good for (`valid_for`) | The reader, when the snapshot is taken | `valid_for` | None: at the snapshot | The reader's cycle | Not given as valid |
+| A message lost because a history was full | The reader, a gap in the sequence numbers of its writer | One message | When the next one is read | The reader | Counted; the tools that drain say it |
+| The daemon gone or hung | Every cycle, its beat, without a system call | `on_daemon_lost`: 3 s by default, at least 0.5 s | One period of the cycle | The cycle's own scheduling | Said, and said again when it is back; or the declared reaction |
+| A component that falls (a reaction left it inactive or unconfigured, its process died) | The restarts of the daemon, from its status page and its lifeline | The fall itself | When the page changes or the kernel tells | The daemon's threads (ordinary) | Put back up to `max` times within `within`; then lost, and the modes react |
+| A rule of the modes whose input cannot be read (the board of components, a topic) | The modes of the daemon | — | At each look of the modes | The daemon's threads (ordinary) | Unknown for that rule only, the others still looked at; by default the mode is kept and it is said (`crom mode`), or the rule acts (`on_unknown: act`) |
+| A thread of the daemon (modes, restarts) that ends without being asked, or cannot start | The daemon's loop; its start is a handshake | — | At each look of the daemon | The daemon's main thread | Said, and started again (the modes are retried every second) |
+| A change of mode that fails or runs out of time | The modes of the daemon, step by step | `within` of the modes | Each step of the change | The daemon's threads (ordinary) | The fallback, then the safe mode; what was reached and what is missing is said |
+| A source of time that stops in the middle of a write, or whose lock cannot be asked | Every reader of the clock | 100 ms | None: the reader sleeps on the word the source wakes | The source's scheduling | The reader keeps its last reading with its age (time goes on at its pace, no jump); only a source known dead hands the clock to the system |
+| A panic in the middle of an update of a guarded state | The guarded state itself | The panic | None: at once | — | Poisoned: every use is refused (`Poisoned`) until its owner recovers it |
+| Memory of a writer written or truncated by another process of the user | Prevented: read-only mappings and sealed memory | — | Before it happens | — | Refused by the kernel |
+| A segment of another format, name or type, or cut short | Checked when it is opened | — | At once | — | Refused; a process of another store format does not join |
 
 ## What CROM does not detect
 

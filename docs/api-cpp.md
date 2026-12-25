@@ -835,7 +835,9 @@ const double cost = costmap.with([&](Costmap & c) {return c.at(cell);});  // in 
 
 It is reached only inside `with`, which holds it and returns what the function returns (a
 value: the state is not reached outside); what the function throws leaves `with` once the
-state is given back. One made with `component.guarded(name, value)` is shared, when a run
+state is given back, and poisons it: it may be half updated, so every later `with` throws
+`crom::Status::Poisoned` until `recover(f)` gives `f` the state as it was left, to check it or
+build it again (said in the log). One made with `component.guarded(name, value)` is shared, when a run
 starts, by the activities of that component and the chains with a step of it: nobody lists
 its users. Only they use it while they run (`crom::Status::Activity` from anywhere else);
 before and after, any thread. One made with `crom::Guarded<T>(name, value)`, of no

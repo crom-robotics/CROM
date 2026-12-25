@@ -126,6 +126,12 @@ pub enum Error {
     /// Code for a transition refuses it (`crom::refuse`, D-136): the component stays where
     /// it was. Any other error of that code is a failure, which ends the run.
     Refused(String),
+    /// A guarded state that a panic left in the middle of an update (D-168): nobody reaches
+    /// it until its owner calls [`crate::Guarded::recover`].
+    Poisoned {
+        /// The guarded state.
+        name: String,
+    },
     /// Shared memory failure.
     Shm(crom_shm::Error),
     /// File system failure.
@@ -161,6 +167,10 @@ impl fmt::Display for Error {
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),
             Error::Refused(why) => write!(f, "refused: {why}"),
+            Error::Poisoned { name } => write!(
+                f,
+                "guarded state '{name}': a panic inside with() left it half updated; recover() it to use it again"
+            ),
         }
     }
 }

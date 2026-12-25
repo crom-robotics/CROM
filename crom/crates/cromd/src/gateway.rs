@@ -130,6 +130,9 @@ impl ClockPolicy {
 const CLOCK_GRACE: Duration = Duration::from_secs(2);
 // How long after a world of Gazebo could not be driven it is tried again.
 const CONDUCT_RETRY: Duration = Duration::from_secs(5);
+
+// How long after the thread of the modes failed to start it is tried again (D-168).
+const MODES_RETRY: Duration = Duration::from_secs(1);
 // The number of the daemon as a client of the world it drives.
 const CONDUCT_ENTITY: u32 = u32::MAX - 1;
 
@@ -388,6 +391,7 @@ impl Gateway {
             conduct_failed: None,
             modes: None,
             modes_unread: None,
+            modes_failed: None,
             supervision: Arc::default(),
             supervisor: None,
             supervisor_unread: None,
@@ -546,6 +550,8 @@ struct State {
     modes: Option<crate::modes::Manager>,
     // A table of modes that could not be read, said once.
     modes_unread: Option<String>,
+    // When the thread of the modes last failed to start: tried again after MODES_RETRY.
+    modes_failed: Option<Instant>,
     // The restarts of the machine (D-112), kept while the domain has a table of them; what
     // they share with the modes; a table that could not be read, said once.
     supervision: Arc<crate::supervise::Shared>,
@@ -855,8 +861,9 @@ impl State {
     // The modes: kept while the domain has a table of them, started again when it changes;
     // told there is news at each look (a process gone, a page changed, a request).
     fn sync_modes(&mut self) {
-        // A thread of the modes that died is said, in the box too, and started again: the
-        // modes are never left unkept without a word (D-118).
+        // A thread of the modes that ended without being asked (a panic, or its loop that
+        // returned) is said, in the box too, and started again: the modes are never left
+        // unkept without a word (D-118, D-168).
         if let Some(why) = self.modes.as_ref().and_then(crate::modes::Manager::died) {
             self.voice.say(
                 Kind::Mode,
@@ -888,11 +895,23 @@ impl State {
             }
             Some(table) if self.modes.as_ref().map_or(true, |m| m.table != table) => {
                 self.modes = None;
+                // One that could not start is tried again, not at every look.
+                if self.modes_failed.is_some_and(|at| at.elapsed() < MODES_RETRY) {
+                    return;
+                }
                 let (domain, voice, shared) =
                     (self.config.domain.clone(), self.voice.clone(), self.supervision.clone());
                 match crate::modes::Manager::start(domain, table, &self.host, voice, shared) {
-                    Ok(manager) => self.modes = Some(manager),
-                    Err(e) => self.problem("modes".into(), &format!("cannot keep the modes: {e}")),
+                    Ok(manager) => {
+                        self.modes = Some(manager);
+                        self.modes_failed = None;
+                        self.reported.remove("modes");
+                    }
+                    Err(e) => {
+                        self.modes_failed = Some(Instant::now());
+                        let text = format!("cannot keep the modes: {e}; tried again every {} s", MODES_RETRY.as_secs());
+                        self.problem("modes".into(), &text);
+                    }
                 }
             }
             Some(_) => {

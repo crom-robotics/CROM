@@ -13,18 +13,23 @@
 // limitations under the License.
 
 //! A step that does not end (D-104). Its deadline is looked at when it ends: one that never
-//! does would say nothing, ever. One thread per process looks at the steps in progress, a
-//! few times a second, and says the one that takes far longer than it may; declared so, it
-//! ends the process, the only thing that brings a stuck thread back (systemd starts it
-//! again). A thread that is stuck cannot be undone from outside, and no transition of the
-//! life cycle can be made while a step is in progress: deactivating is not possible.
+//! does would say nothing, ever. One thread per process looks at the steps in progress and
+//! says the one that takes far longer than it may; declared so, it ends the process, the only
+//! thing that brings a stuck thread back (systemd starts it again). A thread that is stuck
+//! cannot be undone from outside, and no transition of the life cycle can be made while a
+//! step is in progress: deactivating is not possible.
 //!
 //! The thread is born with the first component of the process, not with its first cycle: a
 //! thread inherits the real time, the processor and the filters of whoever makes it, and a
-//! cycle may run on a real-time thread. It frees itself of the first two at once, and with
-//! nothing to look at it waits without waking.
+//! cycle may run on a real-time thread. It frees itself of the first two at once. It never
+//! sleeps a fixed time (D-168): it waits on a condition until the next step is due, computed
+//! on the monotonic clock, and a new set of cycles wakes it at once (the generation of the
+//! register); with nothing to look at it waits without waking. A step entering is one store
+//! and wakes nobody, so while a set of cycles is outside a step it is looked at again after
+//! its threshold (never more often than every [`LEAST_LOOK`]).
 
 use crate::log::Level;
+use crom_shm::{Stop, Worker};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -42,14 +47,15 @@ pub enum Stuck {
 /// The code a process ends with when a step of it was stuck and said `Stuck::Exit`.
 pub const STUCK_EXIT: i32 = 70;
 
-// The fewest milliseconds between two looks of the thread.
-const LEAST_LOOK: Duration = Duration::from_millis(50);
+/// The least time between two looks at a set of cycles outside a step.
+pub(crate) const LEAST_LOOK: Duration = Duration::from_millis(50);
 
 // The bit of `started` that says the step in progress was said stuck.
 const SAID: u64 = 1 << 63;
 
 /// One set of cycles the thread looks at: when its step started (monotonic ns, 0 outside a
-/// step; with `SAID` once it was said stuck), how long it may take, and what to do.
+/// step; with `SAID` once it was said stuck), how long it may take, and what to do. The
+/// value of `started` is the generation of the step: no two steps of a set share it.
 #[derive(Debug)]
 pub(crate) struct Watched {
     started: AtomicU64,
@@ -84,10 +90,10 @@ impl Watched {
     }
 
     // Whether its step has been in progress for longer than it may, at `now`, and was not
-    // said yet: then it is marked said, for that very step (D-118). A step that ended (or
-    // another that started) since it was looked at is not touched: the mark is set only on
-    // the value that was looked at.
-    fn overdue(&self, now: u64) -> Option<Duration> {
+    // said yet: then it is marked said, for that very step (D-118), and its generation is
+    // given with how long it took. A step that ended (or another that started) since it was
+    // looked at is not touched: the mark is set only on the value that was looked at.
+    fn overdue(&self, now: u64) -> Option<(u64, Duration)> {
         let started = self.started.load(Ordering::Acquire);
         if started == 0 || started & SAID != 0 {
             return None;
@@ -97,7 +103,43 @@ impl Watched {
             return None;
         }
         self.started.compare_exchange(started, started | SAID, Ordering::AcqRel, Ordering::Acquire).ok()?;
-        Some(took)
+        Some((started, took))
+    }
+
+    // When (monotonic ns) it is to be looked at next, seen at `now`: when its step in
+    // progress is due, or, outside a step (or with its step already said), after its threshold.
+    fn next_look(&self, now: u64) -> u64 {
+        let started = self.started.load(Ordering::Acquire);
+        if started != 0 && started & SAID == 0 {
+            return started.saturating_add(crom_shm::ns_of(self.after)).saturating_add(1);
+        }
+        now.saturating_add(crom_shm::ns_of(self.after.max(LEAST_LOOK)))
+    }
+
+    // Says the step of generation `started` stuck in its page, and checks after writing it
+    // that the step is still that one: one that ended meanwhile is undone (its end may have
+    // cleared the page before this wrote it). Whether it is still stuck. `written` runs
+    // between the writing and the check (a test forces the race there).
+    fn publish(&self, started: u64, took: Duration, written: impl FnOnce()) -> bool {
+        let still = || self.started.load(Ordering::Acquire) == started | SAID;
+        let Some(status) = &self.status else {
+            written();
+            return still();
+        };
+        status.set_stuck(Some(took));
+        status.set_cause(&format!("stuck in its step for {}", text(took)));
+        written();
+        let stuck = still();
+        if !stuck {
+            status.set_stuck(None);
+            status.set_cause("");
+        }
+        // The daemon (restarts, modes) is told at once: this thread is in no step.
+        let base = status.path().parent().and_then(std::path::Path::parent);
+        if let Some(bell) = base.and_then(|base| crate::directory::Directory::of(base).ok()) {
+            bell.epoch().ring_daemon();
+        }
+        stuck
     }
 }
 
@@ -112,8 +154,10 @@ fn say(teller: &crate::report::Teller, level: Level, label: &str, what: &str) {
 #[derive(Default)]
 struct Registry {
     watched: Vec<Weak<Watched>>,
+    // Changes with every set of cycles registered: the thread looks again at once.
+    generation: u64,
     // The thread that looks, once it was started.
-    looking: bool,
+    worker: Option<Worker>,
 }
 
 // The registry, and what wakes the thread when there is something new to look at.
@@ -122,18 +166,36 @@ fn shared() -> &'static (Mutex<Registry>, Condvar) {
     SHARED.get_or_init(Default::default)
 }
 
+// A list of weak references and a counter: no update of it can be seen half done.
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
-    shared().0.lock().unwrap_or_else(|e| e.into_inner())
+    shared().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Starts the thread that looks, once per process: from the making of a component, before
-/// its cycles, so that it is not made by a thread that runs them.
-pub(crate) fn start() {
+/// its cycles, so that it is not made by a thread that runs them. An error if it cannot be
+/// made or does not say it is ready within its bound (D-168): never a process unwatched in
+/// silence.
+pub(crate) fn start() -> Result<(), crate::Error> {
     let mut r = registry();
-    if !r.looking {
-        let started = std::thread::Builder::new().name("crom-watch".into()).spawn(look);
-        r.looking = started.is_ok();
+    if r.worker.is_none() {
+        let worker = Worker::start("crom-watch", Worker::READY_WITHIN, ready, |stop, ()| look(stop))
+            .map_err(|why| crate::Error::Io(std::io::Error::other(format!("the watch of stuck steps: {why}"))))?;
+        r.worker = Some(worker);
     }
+    Ok(())
+}
+
+// Not with the real time or on the processor of the thread that made it: said if it cannot.
+fn ready(_: &Stop) -> Result<(), String> {
+    if let Err(e) = crom_shm::rt::ordinary() {
+        say(
+            &crate::report::Teller::default(),
+            Level::Warn,
+            "crom-watch",
+            &format!("runs as the thread that made it: {e}"),
+        );
+    }
+    Ok(())
 }
 
 /// How long a step may take before it is said stuck: what was declared, or ten times its
@@ -142,7 +204,8 @@ pub(crate) fn threshold(declared: Option<Duration>, deadline: Duration) -> Durat
     declared.unwrap_or_else(|| deadline.saturating_mul(10).max(Duration::from_secs(1)))
 }
 
-/// Watches the steps of the cycles called `label`.
+/// Watches the steps of the cycles called `label`; the thread that looks is started if it
+/// was not (a cycle made without a component), and an error if it cannot be.
 pub(crate) fn watch(
     label: &str,
     after: Duration,
@@ -150,7 +213,8 @@ pub(crate) fn watch(
     stuck: Stuck,
     status: Option<Arc<crom_shm::StatusWriter>>,
     teller: crate::report::Teller,
-) -> Arc<Watched> {
+) -> Result<Arc<Watched>, crate::Error> {
+    start()?;
     let watched = Arc::new(Watched {
         started: AtomicU64::new(0),
         after,
@@ -160,68 +224,60 @@ pub(crate) fn watch(
         status,
         teller,
     });
-    // Started with the component; here only if it could not be then.
-    start();
     let mut r = registry();
     r.watched.retain(|w| w.strong_count() > 0);
     r.watched.push(Arc::downgrade(&watched));
+    r.generation = r.generation.wrapping_add(1);
     shared().1.notify_one();
-    watched
+    Ok(watched)
 }
 
-// The thread that looks: a quarter of the shortest time a step may take between two looks
-// (never less than LEAST_LOOK), and nothing else; with no cycles, it waits until one comes.
-fn look() {
-    // Not with the real time or on the processor of the thread that made it.
-    if let Err(e) = crom_shm::rt::ordinary() {
-        say(
-            &crate::report::Teller::default(),
-            Level::Warn,
-            "crom-watch",
-            &format!("runs as the thread that made it: {e}"),
-        );
-    }
-    loop {
-        let alive: Vec<Arc<Watched>> = {
-            let mut r = registry();
-            loop {
-                r.watched.retain(|w| w.strong_count() > 0);
-                if !r.watched.is_empty() {
-                    break;
-                }
-                r = shared().1.wait(r).unwrap_or_else(|e| e.into_inner());
-            }
-            r.watched.iter().filter_map(Weak::upgrade).collect()
-        };
-        let shortest = alive.iter().map(|w| w.after).min().unwrap_or(Duration::from_secs(1));
+// The thread that looks: at each set of cycles when it is due, and nothing else.
+fn look(stop: &Stop) {
+    let (_, moved) = shared();
+    let mut r = registry();
+    while !stop.stopped() {
+        r.watched.retain(|w| w.strong_count() > 0);
+        let alive: Vec<Arc<Watched>> = r.watched.iter().filter_map(Weak::upgrade).collect();
+        let generation = r.generation;
+        drop(r);
         let now = crom_shm::monotonic_now_ns();
+        let mut next: Option<u64> = None;
         for w in &alive {
-            let Some(took) = w.overdue(now) else { continue };
-            let what = format!(
-                "stuck in its step for {} (deadline {}, said after {})",
-                text(took),
-                text(w.deadline),
-                text(w.after)
-            );
-            if let Some(status) = &w.status {
-                status.set_stuck(Some(took));
-                status.set_cause(&format!("stuck in its step for {}", text(took)));
-                // The daemon (restarts, modes) is told at once: this thread is in no step.
-                let base = status.path().parent().and_then(std::path::Path::parent);
-                if let Some(bell) = base.and_then(|base| crate::directory::Directory::of(base).ok()) {
-                    bell.epoch().ring_daemon();
-                }
+            if let Some((started, took)) = w.overdue(now) {
+                act(w, started, took);
             }
-            match w.stuck {
-                Stuck::Warn => say(&w.teller, Level::Error, &w.label, &what),
-                Stuck::Exit => {
-                    say(&w.teller, Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
-                    std::process::exit(STUCK_EXIT);
-                }
-            }
+            let at = w.next_look(now);
+            next = Some(next.map_or(at, |n| n.min(at)));
         }
         drop(alive);
-        std::thread::sleep((shortest / 4).max(LEAST_LOOK));
+        r = registry();
+        // Until the first one is due, or a new set of cycles comes.
+        let unchanged = |r: &mut Registry| r.generation == generation;
+        r = match next {
+            None => moved.wait_while(r, unchanged).unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(at) => {
+                let left = Duration::from_nanos(at.saturating_sub(crom_shm::monotonic_now_ns()));
+                moved.wait_timeout_while(r, left, unchanged).unwrap_or_else(std::sync::PoisonError::into_inner).0
+            }
+        };
+    }
+}
+
+// A step found stuck: said in its page, then in words, and the process ends if declared so;
+// nothing of it if the step ended while it was being said.
+fn act(w: &Watched, started: u64, took: Duration) {
+    if !w.publish(started, took, || {}) {
+        return;
+    }
+    let what =
+        format!("stuck in its step for {} (deadline {}, said after {})", text(took), text(w.deadline), text(w.after));
+    match w.stuck {
+        Stuck::Warn => say(&w.teller, Level::Error, &w.label, &what),
+        Stuck::Exit => {
+            say(&w.teller, Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
+            std::process::exit(STUCK_EXIT);
+        }
     }
 }
 
@@ -255,7 +311,7 @@ mod tests {
         assert_eq!(w.overdue(later(1_000_000_000)), None, "outside a step");
         w.enter();
         assert_eq!(w.overdue(crom_shm::monotonic_now_ns()), None, "not yet");
-        let took = w.overdue(later(10_000_000)).expect("over its time");
+        let (_, took) = w.overdue(later(10_000_000)).expect("over its time");
         assert!(took >= Duration::from_millis(10));
         assert_eq!(w.overdue(later(20_000_000)), None, "said once");
         status.set_stuck(Some(took));
@@ -271,5 +327,76 @@ mod tests {
         assert_eq!(w.started.load(Ordering::Acquire), 0);
         drop(status);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The audit's probe C (I03): a set of cycles with a short threshold registered while the
+    // thread waits on a long one wakes it; its step is said stuck, not looked at only after
+    // the long wait.
+    #[test]
+    fn a_short_step_registered_after_a_long_one_is_said() {
+        let ms = Duration::from_millis;
+        let add = |n| watch("probe-c", ms(n), ms(5), Stuck::Warn, None, Default::default()).unwrap();
+        let slow = add(4000);
+        std::thread::sleep(ms(120));
+        let fast = add(20);
+        fast.enter();
+        std::thread::sleep(ms(200));
+        assert!(fast.leave(), "a 20 ms step 200 ms in progress was said stuck");
+        drop(slow);
+    }
+
+    // The race of the audit (I03): the step ends while the watch writes it stuck in its page.
+    // The end cleared the page before the watch wrote it: the watch finds the step gone after
+    // writing, and undoes it; the page never stays stuck.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_step_that_ends_while_it_is_said_stuck_leaves_the_page_clean() {
+        let dir = std::env::temp_dir().join(format!("crom-watch-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let status = Arc::new(crom_shm::StatusWriter::create(&dir, "/w").unwrap());
+        let read = |s: &crom_shm::StatusWriter| crom_shm::read_status(s.path()).unwrap().unwrap();
+        let w = watched(Some(status.clone()));
+        w.enter();
+        let (started, took) = w.overdue(crom_shm::monotonic_now_ns() + 10_000_000).unwrap();
+        // It ends between the writing and the check: its end clears a page not written yet.
+        let mut ended = false;
+        let stuck = w.publish(started, took, || ended = w.leave());
+        assert!(ended && !stuck, "the end was said, and the watch saw the step gone");
+        assert_eq!(read(&status).stuck, None, "the page is not left stuck");
+        assert_eq!(read(&status).cause, "");
+        // Another step that started in between is not this one either: undone too.
+        w.enter();
+        let (started, took) = w.overdue(crom_shm::monotonic_now_ns() + 10_000_000).unwrap();
+        assert!(!w.publish(started, took, || {
+            w.leave();
+            w.enter();
+        }));
+        assert_eq!(read(&status).stuck, None);
+        // Still in progress after the writing: it stays said.
+        w.leave();
+        w.enter();
+        let (started, took) = w.overdue(crom_shm::monotonic_now_ns() + 10_000_000).unwrap();
+        assert!(w.publish(started, took, || {}));
+        assert!(read(&status).stuck.is_some());
+        assert!(w.leave());
+        assert_eq!(read(&status).stuck, None);
+        drop(status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // When a set of cycles is looked at next: when its step is due, or after its threshold
+    // outside a step (never more often than LEAST_LOOK).
+    #[test]
+    fn the_next_look_is_when_the_step_is_due() {
+        let mut w = watched(None);
+        w.after = Duration::from_secs(2);
+        let now = crom_shm::monotonic_now_ns();
+        assert_eq!(w.next_look(now), now + 2_000_000_000, "outside a step: after its threshold");
+        w.enter();
+        let started = w.started.load(Ordering::Acquire);
+        assert_eq!(w.next_look(now), started + 2_000_000_001, "in a step: when it is due");
+        w.after = Duration::from_millis(1);
+        w.leave();
+        assert_eq!(w.next_look(now), now + crom_shm::ns_of(LEAST_LOOK), "never more often");
     }
 }

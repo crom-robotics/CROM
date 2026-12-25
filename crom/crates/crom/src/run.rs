@@ -1190,10 +1190,10 @@ pub struct Cycle {
     led: Vec<Arc<StatusWriter>>,
     last_step: Duration,
     last_late: Duration,
-    // Real-time scheduling of the thread that runs the cycles, once it was asked for.
-    rt: Option<RealTime>,
-    // Tied to a processor without real time.
-    pinned: Option<rt::Pinned>,
+    // Real-time scheduling of the thread that runs the cycles, once it was asked for, and a
+    // processor without real time: kept by that thread, given back there when the run ends.
+    rt: Option<rt::Kept>,
+    pinned: Option<rt::Kept>,
     // The execution trace of the component, and the clock of its spans seen from `Instant`.
     trace: Option<TraceWriter>,
     // The faults of its domain, if this process accepts them (D-106).
@@ -1775,7 +1775,7 @@ impl Cycle {
                 .rt
                 .as_ref()
                 .and_then(|rt| rt.cpu())
-                .or_else(|| self.pinned.as_ref().map(|p| p.cpu()))
+                .or_else(|| self.pinned.as_ref().and_then(rt::Kept::cpu))
                 .map_or(0, |cpu| cpu as u64 + 1),
         }
     }
@@ -1924,7 +1924,7 @@ impl Cycle {
                 self.schedule.stuck,
                 self.status.clone(),
                 self.teller.clone(),
-            ));
+            )?);
         }
         if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.
@@ -1944,7 +1944,7 @@ impl Cycle {
                 match RealTime::enter(rt::priority_for(ns), self.schedule.cpu) {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
-                        self.rt = Some(entered);
+                        self.rt = Some(rt::Kept::realtime(entered));
                     }
                     Err(e) if self.schedule.realtime == Realtime::Required => return Err(Error::Io(e)),
                     // Allowed to go on without it: the report says so.
@@ -1954,7 +1954,7 @@ impl Cycle {
             // A processor asked for is kept with or without real time; one that cannot be
             // had is an error, as anything else asked for that cannot be done.
             if let (None, None, Some(cpu)) = (&self.rt, &self.pinned, self.schedule.cpu) {
-                self.pinned = Some(rt::Pinned::enter(cpu).map_err(Error::Io)?);
+                self.pinned = Some(rt::Kept::pinned(rt::Pinned::enter(cpu).map_err(Error::Io)?));
             }
             // The first cycle starts when it is asked for, not when the object was made; in
             // an order, at its place in the period of the machine.
@@ -3038,6 +3038,9 @@ impl Cycle {
     }
 
     fn finish(&mut self, stop: Stop) -> Begin {
+        // The run ends on the thread that took its real time and processor: given back here.
+        self.rt = None;
+        self.pinned = None;
         self.over = Some(stop);
         self.report.stop = stop;
         self.publish(CYCLE_STOPPED);

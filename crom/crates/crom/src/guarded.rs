@@ -31,7 +31,7 @@ use crate::activity::{self, Owner};
 use crate::error::Error;
 use crom_shm::PiLock;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -148,6 +148,8 @@ struct Inner<T> {
     measures: Measures,
     // The most it may be held, declared (0: not declared): what `crom check` counts on.
     limit_ns: AtomicU64,
+    // A `with` that did not finish left the value half updated: refused until recovered.
+    poisoned: AtomicBool,
 }
 
 /// Large state shared by the activities declared when it is made, reached only inside
@@ -202,6 +204,28 @@ impl Drop for Holding<'_> {
     }
 }
 
+// Poisons the state when dropped: forgotten once the code that holds it returns, so only a
+// panic inside it drops it.
+struct Unfinished<'a>(&'a AtomicBool, &'a Arc<str>);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        poison(self.0, self.1);
+    }
+}
+
+fn poison(poisoned: &AtomicBool, name: &str) {
+    if !poisoned.swap(true, Ordering::AcqRel) {
+        say(name, crate::log::Level::Error, "poisoned: its code did not finish, it may be half updated");
+    }
+}
+
+// Said in the log of the process (a guarded state belongs to no domain).
+fn say(name: &str, level: crate::log::Level, what: &str) {
+    let who = format!("guarded:{name}");
+    crate::report::Teller::default().tell(crate::blackbox::Kind::Log, level, &who, crate::io::now_ns(), what);
+}
+
 impl<T> Guarded<T> {
     /// Makes it: its name (what errors and measures say), its value (all its memory taken
     /// now: nothing is reserved inside `with`), and who uses it: the activities given, as
@@ -230,6 +254,7 @@ impl<T> Guarded<T> {
                 users: RwLock::new(users.iter().map(|u| (*u).clone()).collect()),
                 measures: Measures::default(),
                 limit_ns: AtomicU64::new(0),
+                poisoned: AtomicBool::new(false),
             }),
         })
     }
@@ -256,19 +281,9 @@ impl<T> Guarded<T> {
             });
         }
         let here = activity::current();
-        {
-            let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
-            // Nobody declared: anybody, at any time. Somebody declared: they, and any other
-            // thread while none of them runs.
-            let allowed = users.is_empty()
-                || if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
-            if !allowed {
-                return Err(Error::Activity {
-                    port: inner.name.to_string(),
-                    what: format!("it is shared by {} only, and they run: used from elsewhere", names(&users)),
-                });
-            }
-        }
+        // Nobody declared: anybody, at any time. Somebody declared: they, and any other
+        // thread while none of them runs.
+        self.allowed(here)?;
         if !inner.lock.try_lock() {
             // Who holds it, as it was before waiting: what a late cycle says. Its thread is in
             // the lock from the instant it took it; its activity, a moment later.
@@ -296,20 +311,95 @@ impl<T> Guarded<T> {
                 }
             });
         }
+        let holding = self.hold(here);
+        if inner.poisoned.load(Ordering::Acquire) {
+            drop(holding);
+            return Err(Error::Poisoned { name: inner.name.to_string() });
+        }
+        inner.measures.uses.fetch_add(1, Ordering::Relaxed);
+        // Poisoned unless `f` returns: a panic leaves the value as it was then (D-168).
+        let unfinished = Unfinished(&inner.poisoned, &inner.name);
+        let mut value = inner.value.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = f(&mut value);
+        std::mem::forget(unfinished);
+        Ok(out)
+    }
+
+    /// Brings back a state that a panic inside [`Guarded::with`] poisoned: `f` gets it as the
+    /// panic left it, to check it or build it again, and from then on it is reached as
+    /// before. Said in the log, whether it was poisoned or not. Any thread that may use it
+    /// (as `with`), never inside another `with`.
+    pub fn recover<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Error> {
+        let inner = &*self.inner;
+        if INSIDE.with(Cell::get) {
+            return Err(Error::Activity {
+                port: inner.name.to_string(),
+                what: "recovered inside a with(): guarded states are never nested".into(),
+            });
+        }
+        let here = activity::current();
+        self.allowed(here)?;
+        inner.lock.lock().map_err(Error::Io)?;
+        let _holding = self.hold(here);
+        let unfinished = Unfinished(&inner.poisoned, &inner.name);
+        let mut value = inner.value.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = f(&mut value);
+        std::mem::forget(unfinished);
+        let was = inner.poisoned.swap(false, Ordering::AcqRel);
+        let text = if was { "recovered: code that did not finish had left it half updated" } else { "recovered (it was not poisoned)" };
+        say(&inner.name, crate::log::Level::Warn, text);
+        Ok(out)
+    }
+
+    /// Whether a panic inside [`Guarded::with`] poisoned it ([`Guarded::recover`] brings it
+    /// back).
+    pub fn poisoned(&self) -> bool {
+        self.inner.poisoned.load(Ordering::Acquire)
+    }
+
+    /// Poisons it from inside a `with` whose code did not finish, for a binding whose code
+    /// fails with an exception instead of a panic. Only from inside its own `with`.
+    #[doc(hidden)]
+    pub fn poison_inside(&self) -> Result<(), Error> {
+        let inner = &*self.inner;
+        if !INSIDE.with(Cell::get) || !inner.lock.held_here() {
+            return Err(Error::Activity {
+                port: inner.name.to_string(),
+                what: "poisoned from outside its with()".into(),
+            });
+        }
+        poison(&inner.poisoned, &inner.name);
+        Ok(())
+    }
+
+    // Who may use it here, as `with` says.
+    fn allowed(&self, here: u64) -> Result<(), Error> {
+        let inner = &*self.inner;
+        let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
+        let allowed = users.is_empty()
+            || if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
+        if allowed {
+            return Ok(());
+        }
+        Err(Error::Activity {
+            port: inner.name.to_string(),
+            what: format!("it is shared by {} only, and they run: used from elsewhere", names(&users)),
+        })
+    }
+
+    // The lock is taken: this thread is inside until what this returns drops.
+    fn hold(&self, here: u64) -> Holding<'_> {
+        let inner = &*self.inner;
         INSIDE.with(|inside| inside.set(true));
         inner.holder.store(here, Ordering::Relaxed);
-        let _holding = Holding {
+        Holding {
             lock: &inner.lock,
             holder: &inner.holder,
             since: Instant::now(),
             measures: &inner.measures,
             limit_ns: inner.limit_ns.load(Ordering::Relaxed),
             name: &inner.name,
-        };
-        inner.measures.uses.fetch_add(1, Ordering::Relaxed);
-        // A panic inside an earlier `with` left the value as it was then: still the state.
-        let mut value = inner.value.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(f(&mut value))
+        }
     }
 
     /// What it measured: how many times it was used, waited for, and the longest wait and

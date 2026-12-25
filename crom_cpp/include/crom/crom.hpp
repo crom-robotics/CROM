@@ -6183,40 +6183,22 @@ public:
   }
 
   /// Runs `f` with the state, holding it, and returns what `f` returns (a value: the state
-  /// is not reached outside). What `f` throws leaves here, once the state is given back.
+  /// is not reached outside). What `f` throws leaves here, once the state is given back,
+  /// and poisons it (D-168): from then on with() throws Error(Status::Poisoned) until
+  /// recover().
   template<typename F>
   auto with(F && f)
   {
-    using R = std::invoke_result_t<F &, T &>;
-    static_assert(!std::is_reference_v<R>, "with() reaches the state only inside: return a copy");
-    struct Call
-    {
-      F * f;
-      T * value;
-      std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
-      std::exception_ptr thrown{};
-      static void body(void * user)
-      {
-        auto * call = static_cast<Call *>(user);
-        try {
-          if constexpr (std::is_void_v<R>) {
-            (*call->f)(*call->value);
-          } else {
-            call->result.emplace((*call->f)(*call->value));
-          }
-        } catch (...) {
-          call->thrown = std::current_exception();
-        }
-      }
-    };
-    Call call{&f, value_.get()};
-    detail::check(crom_guarded_with(handle_.get(), &Call::body, &call));
-    if (call.thrown) {
-      std::rethrow_exception(call.thrown);
-    }
-    if constexpr (!std::is_void_v<R>) {
-      return std::move(*call.result);
-    }
+    return hold(std::forward<F>(f), &crom_guarded_with);
+  }
+
+  /// Brings back a state that an exception inside with() poisoned: `f` gets it as it was
+  /// left, to check it or build it again, and from then on with() reaches it as before.
+  /// Said in the log.
+  template<typename F>
+  auto recover(F && f)
+  {
+    return hold(std::forward<F>(f), &crom_guarded_recover);
   }
 
   /// Declares the most any with() holds it, before its users run: the blocking `crom check`
@@ -6238,6 +6220,46 @@ public:
 
 private:
   friend class Component;
+
+  // Runs `f` holding the state through `enter` (with or recover); what `f` throws poisons it.
+  template<typename F>
+  auto hold(F && f, crom_status_t (*enter)(const crom_guarded_t *, void (*)(void *), void *))
+  {
+    using R = std::invoke_result_t<F &, T &>;
+    static_assert(!std::is_reference_v<R>, "with() reaches the state only inside: return a copy");
+    struct Call
+    {
+      F * f;
+      T * value;
+      const crom_guarded_t * handle;
+      std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
+      std::exception_ptr thrown{};
+      static void body(void * user)
+      {
+        auto * call = static_cast<Call *>(user);
+        try {
+          if constexpr (std::is_void_v<R>) {
+            (*call->f)(*call->value);
+          } else {
+            call->result.emplace((*call->f)(*call->value));
+          }
+        } catch (...) {
+          call->thrown = std::current_exception();
+          // It did not finish: the state may be half updated.
+          crom_guarded_poison(call->handle);
+        }
+      }
+    };
+    Call call{&f, value_.get(), handle_.get()};
+    detail::check(enter(handle_.get(), &Call::body, &call));
+    if (call.thrown) {
+      std::rethrow_exception(call.thrown);
+    }
+    if constexpr (!std::is_void_v<R>) {
+      return std::move(*call.result);
+    }
+  }
+
   // Of a component, as it made it (D-161).
   Guarded(crom_guarded_t * made, T value)
   : value_(std::make_shared<T>(std::move(value))),

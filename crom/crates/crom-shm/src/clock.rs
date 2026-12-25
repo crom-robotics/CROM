@@ -47,8 +47,12 @@ const PACE: usize = 32;
 const TURN: usize = 40;
 
 /// How many times in a row a reader looks at a page that is being written before it
-/// asks whether its source is still there.
-const READ_SPINS: u32 = 2_000;
+/// asks whether its source is still there and sleeps until it is written.
+const READ_SPINS: u32 = 100;
+
+/// The longest a reader waits for a live source that is in the middle of a write (D-168):
+/// past it, the clock is "unknown" and the reader keeps its last coherent reading.
+pub const READ_BOUND: Duration = Duration::from_millis(100);
 
 /// Who says what time it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +122,9 @@ pub struct ClockState {
     pub turn: u64,
     // The sequence of the page when this was read.
     seq: u32,
+    // Not read now: the last coherent reading, kept because the page could not be read
+    // (D-168), and when it was read (monotonic ns).
+    kept: Option<u64>,
 }
 
 impl ClockState {
@@ -126,6 +133,15 @@ impl ClockState {
     #[must_use]
     pub fn sequence(&self) -> u32 {
         self.seq
+    }
+
+    /// `None` if this is what the page says now; otherwise the page could not be read (its
+    /// source, alive or unknown, kept it in the middle of a write past [`READ_BOUND`], or its
+    /// lock could not be asked), this is the last coherent reading, and this is its age.
+    /// Time goes on from it at its pace: it never jumps to the clock of the system.
+    #[must_use]
+    pub fn kept(&self) -> Option<Duration> {
+        self.kept.map(|at| Duration::from_nanos(proc::monotonic_ns().saturating_sub(at)))
     }
 
     /// The time at a reading of the monotonic clock.
@@ -226,52 +242,69 @@ fn look(map: &Map) -> Option<ClockState> {
         lockstep: word(map, LOCKSTEP).load(SeqCst) == 1,
         turn: long(map, TURN).load(SeqCst),
         seq: before,
+        kept: None,
     };
     (word(map, SEQ).load(SeqCst) == before).then_some(state)
 }
 
-// What the page says: a consistent picture of it. A source that is writing is waited
-// for, however long it is kept off the processor; only one that died in the middle of a
-// word (nobody holds the clock any more) is given up on, and then the clock is the one
-// of the system until somebody claims the page again.
-fn state_of(map: &Map, lock: &Path) -> ClockState {
-    loop {
-        for _ in 0..READ_SPINS {
-            if let Some(state) = look(map) {
-                return state;
-            }
-            std::hint::spin_loop();
-        }
-        // Still being written after all that: its source lost the processor, or died.
-        if !FileLock::is_held(lock).unwrap_or(false) {
-            // Dead, unless it finished and left between the two looks.
-            return look(map).unwrap_or(ClockState {
-                source: ClockSource::System,
-                epoch: word(map, EPOCH).load(SeqCst),
-                base_ns: 0,
-                base_mono_ns: 0,
-                pace: 1.0,
-                lockstep: false,
-                turn: 0,
-                seq: word(map, SEQ).load(SeqCst),
-            });
-        }
-        std::thread::yield_now();
+// What the page says, when nobody drives it any more.
+fn abandoned(map: &Map) -> ClockState {
+    ClockState {
+        source: ClockSource::System,
+        epoch: word(map, EPOCH).load(SeqCst),
+        base_ns: 0,
+        base_mono_ns: 0,
+        pace: 1.0,
+        lockstep: false,
+        turn: 0,
+        seq: word(map, SEQ).load(SeqCst),
+        kept: None,
     }
 }
 
-fn now_of(map: &Map, lock: &Path) -> i64 {
-    // Nobody drives it, the usual case: one load and the clock of the system.
-    if word(map, SOURCE).load(SeqCst) == 0 {
-        return system_now_ns();
+// What the page says: a consistent picture of it, or `None` if it is unknown (D-168). A
+// source in the middle of a write is waited for, sleeping on the word it wakes when it ends
+// (never spinning: a reader on its processor would keep it from finishing), for at most
+// `bound`; only a source known dead (nobody holds the clock) is given up on, and then the
+// clock is the one of the system until somebody claims the page again. A lock that cannot be
+// asked, or a live source still writing after `bound`: unknown.
+fn state_of(map: &Map, lock: &Path, bound: Duration) -> Option<ClockState> {
+    let deadline = proc::monotonic_ns().saturating_add(ns_of(bound));
+    loop {
+        for _ in 0..READ_SPINS {
+            if let Some(state) = look(map) {
+                return Some(state);
+            }
+            std::hint::spin_loop();
+        }
+        let seq = word(map, SEQ).load(SeqCst);
+        if seq & 1 == 0 {
+            continue;
+        }
+        match FileLock::is_held(lock) {
+            // Dead, unless it finished and left between the two looks.
+            Ok(false) => return Some(look(map).unwrap_or_else(|| abandoned(map))),
+            Ok(true) => {}
+            Err(_) => return None,
+        }
+        let left = deadline.saturating_sub(proc::monotonic_ns());
+        if left == 0 {
+            return None;
+        }
+        // Woken when the write ends; a failure of the call is waited as a short sleep.
+        if futex::wait(word(map, SEQ), seq, Duration::from_nanos(left)).is_err() {
+            std::thread::sleep(Duration::from_nanos(left).min(Duration::from_millis(1)));
+        }
     }
-    state_of(map, lock).at(proc::monotonic_ns())
 }
 
 /// The clock of a base directory, for whoever asks what time it is.
 pub struct ClockReader {
     map: Map,
     lock: PathBuf,
+    // The last coherent reading, with when it was read: what it says while the page is
+    // unknown (D-168).
+    last: std::sync::Mutex<ClockState>,
 }
 
 impl std::fmt::Debug for ClockReader {
@@ -281,21 +314,48 @@ impl std::fmt::Debug for ClockReader {
 }
 
 impl ClockReader {
-    /// Opens the clock of `base`, creating it if missing (never the directory: D-142).
+    /// Opens the clock of `base`, creating it if missing (never the directory: D-142), and
+    /// reads it once: an error if it cannot be read within [`READ_BOUND`] (its source, alive,
+    /// keeps it in the middle of a write, or its lock cannot be asked).
     pub fn open(base: &Path) -> Result<Self> {
-        Ok(ClockReader { map: open(base, false)?, lock: lock_path(base) })
+        let (map, lock) = (open(base, false)?, lock_path(base));
+        let first = state_of(&map, &lock, READ_BOUND).ok_or_else(|| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the clock cannot be read: its source is in the middle of a write, or its lock cannot be asked",
+            ))
+        })?;
+        let last = ClockState { kept: Some(proc::monotonic_ns()), ..first };
+        Ok(ClockReader { map, lock, last: std::sync::Mutex::new(last) })
     }
 
-    /// What the clock says: a consistent picture of the page.
+    /// What the clock says: a consistent picture of the page; while it is unknown, the last
+    /// one, with its age ([`ClockState::kept`]).
     #[must_use]
     pub fn state(&self) -> ClockState {
-        state_of(&self.map, &self.lock)
+        match state_of(&self.map, &self.lock, READ_BOUND) {
+            Some(state) => {
+                // Kept for later, never waited for: a reader that is busy keeps it.
+                if let Ok(mut last) = self.last.try_lock() {
+                    *last = ClockState { kept: Some(proc::monotonic_ns()), ..state };
+                }
+                state
+            }
+            None => {
+                // A value of a few words, always whole: a panic cannot leave it half written.
+                *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+        }
     }
 
     /// The time, nanoseconds since the Unix epoch.
     #[must_use]
     pub fn now_ns(&self) -> i64 {
-        now_of(&self.map, &self.lock)
+        // Nobody drives it, the usual case: one load and the clock of the system.
+        if word(&self.map, SOURCE).load(SeqCst) == 0 {
+            return system_now_ns();
+        }
+        self.state().at(proc::monotonic_ns())
     }
 
     /// Blocks while the clock says what it said in `seen`, for at most `longest`.
@@ -511,6 +571,7 @@ mod tests {
             lockstep: false,
             turn: 0,
             seq: 0,
+            kept: None,
         };
         for pace in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
             let state = ClockState { pace, ..base };
@@ -520,5 +581,79 @@ mod tests {
         // So slow that the instant is beyond any wait: the longest wait, not a wrong one.
         let crawling = ClockState { pace: 1e-300, ..base };
         assert_eq!(crawling.until(T0 + 1_000_000_000, 1_000), Some(Duration::MAX));
+    }
+
+    fn base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("crom-clock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    // The audit's probes I16/TIME-03 (D-168): a live source stopped in the middle of a write
+    // keeps a reader for a bounded time, never for ever, and it keeps its last coherent
+    // reading with its age; a lock that cannot be asked is unknown, never a dead source: time
+    // does not jump to the clock of the system in the middle of a simulation.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_source_stopped_mid_write_or_unreadable_keeps_the_last_reading() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = base("mid-write");
+        let writer = ClockWriter::claim(&base, ClockSource::Simulation, 42_000_000_000, 1.0).unwrap().unwrap();
+        let reader = ClockReader::open(&base).unwrap();
+        let fresh = reader.state();
+        assert_eq!((fresh.source, fresh.kept()), (ClockSource::Simulation, None));
+        // The source stops halfway through a write: the counter stays odd.
+        let seq = word(&writer.map, SEQ);
+        let even = seq.load(SeqCst);
+        seq.store(even | 1, SeqCst);
+        let started = std::time::Instant::now();
+        let kept = reader.state();
+        let waited = started.elapsed();
+        assert!(waited >= READ_BOUND && waited < READ_BOUND * 10, "bounded: {waited:?}");
+        assert_eq!(kept.source, ClockSource::Simulation, "no jump to the system's");
+        assert!(kept.kept().is_some_and(|age| age >= READ_BOUND), "said kept, with its age");
+        assert!(kept.at(proc::monotonic_ns()) >= 42_000_000_000, "time goes on from it");
+        // A new reader cannot even start: it has no reading to keep.
+        assert!(ClockReader::open(&base).is_err());
+        // The lock cannot be asked: unknown at once, never taken for a dead source.
+        let lock = lock_path(&base);
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&lock).is_err() {
+            let started = std::time::Instant::now();
+            let unknown = reader.state();
+            assert!(started.elapsed() < READ_BOUND, "an unanswerable lock is not waited for");
+            assert_eq!(unknown.source, ClockSource::Simulation);
+            assert!(unknown.kept().is_some());
+        }
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The source ends its write: a reader that sleeps on it is woken at once, fresh.
+        let late = std::thread::spawn({
+            let base = base.clone();
+            move || {
+                let reader = ClockReader {
+                    map: open(&base, false).unwrap(),
+                    lock: lock_path(&base),
+                    last: std::sync::Mutex::new(fresh),
+                };
+                let started = std::time::Instant::now();
+                (reader.state(), started.elapsed())
+            }
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        seq.store(even.wrapping_add(2), SeqCst);
+        futex::wake_all(seq);
+        let (woken, took) = late.join().unwrap();
+        assert_eq!(woken.kept(), None, "read when the write ended");
+        assert!(took < READ_BOUND, "woken by the source, not by the bound: {took:?}");
+        // A source that dies in the middle of a write hands the clock over.
+        seq.store(seq.load(SeqCst) | 1, SeqCst);
+        let map = open(&base, true).unwrap();
+        drop(writer);
+        // The writer gave the page back on drop; leave it mid-write as a killed one would.
+        word(&map, SOURCE).store(ClockSource::Simulation.code(), SeqCst);
+        word(&map, SEQ).store(word(&map, SEQ).load(SeqCst) | 1, SeqCst);
+        assert_eq!(reader.state().source, ClockSource::System, "only a dead source hands over");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

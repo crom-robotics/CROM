@@ -1,5 +1,4 @@
 # What is still done another way (tools/one_way.sh, D-118): it may only go down.
 a thread of its own	crom/src/describe.rs	1
 a thread of its own	crom/src/modes.rs	1
-a thread of its own	crom/src/watch.rs	1
 a thread of its own	cromd/src/conduct.rs	1

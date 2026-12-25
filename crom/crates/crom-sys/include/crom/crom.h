@@ -115,7 +115,10 @@ typedef enum crom_status_t
   CROM_ERR_ACTIVITY = 15,
   /* The modes of the system: there are none, there is no such mode, or nobody takes a
    * change (no daemon). */
-  CROM_ERR_MODE = 16
+  CROM_ERR_MODE = 16,
+  /* A guarded state that code which did not finish left half updated (1.14, D-168):
+   * refused until crom_guarded_recover(). */
+  CROM_ERR_POISONED = 17
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -1895,7 +1898,10 @@ void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
  * and chains that do, before they run; while they run, only them (said again only while none
  * of them runs). Before and after, any thread. `crom_guarded_with` calls `body(user)` holding it: CROM_ERR_ACTIVITY,
  * and `body` is not called, from an activity not declared, from another thread while they
- * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. */
+ * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. Code
+ * of `body` that did not finish calls `crom_guarded_poison` before it returns (1.14, D-168):
+ * from then on every use is CROM_ERR_POISONED until `crom_guarded_recover` calls its `body`
+ * with the state as it was left, to check it or build it again. */
 typedef struct crom_guarded_stats_t
 {
   /* Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
@@ -1912,6 +1918,8 @@ crom_status_t crom_guarded_share(
   const crom_guarded_t * guarded, crom_activity_t * const * activities, size_t activity_count,
   crom_chain_t * const * chains, size_t chain_count);
 crom_status_t crom_guarded_with(const crom_guarded_t * guarded, void (*body)(void * user), void * user);
+crom_status_t crom_guarded_poison(const crom_guarded_t * guarded);
+crom_status_t crom_guarded_recover(const crom_guarded_t * guarded, void (*body)(void * user), void * user);
 crom_status_t crom_guarded_stats(const crom_guarded_t * guarded, crom_guarded_stats_t * stats);
 /* The most any `crom_guarded_with` holds it (1.1, D-139), `most_ns` > 0, before its users
  * run: what `crom check` counts as blocking; a longer hold is counted (`hold_overruns`) and

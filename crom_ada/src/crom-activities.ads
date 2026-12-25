@@ -278,11 +278,13 @@ private
    type Guarded_Call is abstract tagged limited record
       Raised  : Boolean := False;
       Failure : Ada.Exceptions.Exception_Occurrence;
+      Handle  : System.Address := System.Null_Address;
    end record;
 
    procedure Call (K : in out Guarded_Call) is abstract;
 
-   --  Calls K.Call holding the guarded state Handle; what it raised leaves here after.
-   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class);
+   --  Calls K.Call holding the guarded state Handle; what it raised leaves here after, and
+   --  poisons the state (D-168). With Recover, the state is brought back after K.Call.
+   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class; Recover : Boolean := False);
 
 end Crom.Activities;

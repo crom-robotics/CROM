@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A thread that works in the background, one way (D-118): named, never with the real time of
-//! whoever made it, stopped and joined when dropped, and a panic in it is kept, not lost:
-//! whoever owns it asks [`Worker::died`] and says it (and starts it again).
+//! A thread that works in the background, one way (D-118, D-168): named, never with the real
+//! time of whoever made it, stopped and joined when dropped. Starting is a handshake: the
+//! thread says it is ready, or why it is not, within a bound, and the one that starts it gets
+//! that as the result. An end nobody asked for is kept, not lost, panic or not: whoever owns
+//! it asks [`Worker::died`] and says it (and starts it again).
 
 use crate::topic::Stop;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -35,26 +38,83 @@ impl std::fmt::Debug for Worker {
     }
 }
 
+// The text of a panic.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "it panicked".to_string())
+}
+
 impl Worker {
+    /// How long a worker started with [`Worker::spawn`] may take to be running.
+    pub const READY_WITHIN: Duration = Duration::from_secs(5);
+
     /// Starts `body` in a thread called `name`; `body` gets the stop it is to look at (and to
-    /// wait on: [`Stop::sleep`], `wait_many`).
+    /// wait on: [`Stop::sleep`], `wait_many`). An error if the thread cannot be made or is
+    /// not running within [`Worker::READY_WITHIN`].
     pub fn spawn(name: &str, body: impl FnOnce(&Stop) + Send + 'static) -> std::io::Result<Worker> {
+        Worker::start(name, Worker::READY_WITHIN, |_| Ok(()), move |stop, ()| body(stop)).map_err(std::io::Error::other)
+    }
+
+    /// Starts a thread called `name` that first makes itself ready with `ready` and then
+    /// works with `body` on what `ready` made. Returns once `ready` answered: its error (or
+    /// its panic) is the error of the start, and so is a thread that cannot be made or does
+    /// not answer within `within` (it is stopped, and never runs `body`).
+    pub fn start<S: 'static>(
+        name: &str,
+        within: Duration,
+        ready: impl FnOnce(&Stop) -> Result<S, String> + Send + 'static,
+        body: impl FnOnce(&Stop, S) + Send + 'static,
+    ) -> Result<Worker, String> {
         let stop = Arc::new(Stop::new());
         let died = Arc::new(Mutex::new(None));
         let (its_stop, its_death) = (stop.clone(), died.clone());
-        let thread = std::thread::Builder::new().name(name.to_string()).spawn(move || {
-            // Not with the real time, nor on the processor, of the thread that made it.
-            let _ = crate::rt::ordinary();
-            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&its_stop))) {
-                let why = panic
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "it panicked".to_string());
-                *its_death.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        let (answer, answered) = mpsc::sync_channel::<Result<(), String>>(1);
+        let thread = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                // Not with the real time, nor on the processor, of the thread that made it.
+                let _ = crate::rt::ordinary();
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ready(&its_stop)))
+                    .unwrap_or_else(|panic| Err(panic_text(&*panic)));
+                let state = match made {
+                    Ok(state) => state,
+                    Err(why) => {
+                        let _ = answer.send(Err(why));
+                        return;
+                    }
+                };
+                // Late: whoever started it gave up and stopped it.
+                if answer.send(Ok(())).is_err() || its_stop.stopped() {
+                    return;
+                }
+                let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&its_stop, state))) {
+                    Err(panic) => panic_text(&*panic),
+                    Ok(()) if its_stop.stopped() => return,
+                    Ok(()) => "it ended without being asked".to_string(),
+                };
+                *its_death.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+            })
+            .map_err(|e| format!("cannot make the thread {name}: {e}"))?;
+        match answered.recv_timeout(within) {
+            Ok(Ok(())) => Ok(Worker { name: name.to_string(), stop, died, thread: Some(thread) }),
+            Ok(Err(why)) => {
+                let _ = thread.join();
+                Err(why)
             }
-        })?;
-        Ok(Worker { name: name.to_string(), stop, died, thread: Some(thread) })
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = thread.join();
+                Err(format!("the thread {name} ended before it was ready"))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Never joined: it may be stuck where it got to. It does nothing more.
+                stop.stop();
+                drop(answered);
+                Err(format!("the thread {name} was not ready within {} ms", within.as_millis()))
+            }
+        }
     }
 
     /// Its name.
@@ -63,10 +123,11 @@ impl Worker {
         &self.name
     }
 
-    /// Why it ended, if a panic ended it; `None` while it works (or once it ended well).
+    /// Why it ended without being asked: a panic, or its work that returned on its own.
+    /// `None` while it works, and once it ended because it was stopped.
     #[must_use]
     pub fn died(&self) -> Option<String> {
-        self.died.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.died.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Whether its thread ended, however it ended.
@@ -149,12 +210,83 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(formatted.died().as_deref(), Some("3 of 4"));
-        // One that ends well did not die.
-        let fine = Worker::spawn("crom-test-fine", |_| {}).unwrap();
-        while !fine.finished() {
+        // One that ends without being asked failed too, panic or not (D-168).
+        let unasked = Worker::spawn("crom-test-fine", |_| {}).unwrap();
+        while !unasked.finished() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(fine.died(), None);
+        assert_eq!(unasked.died().as_deref(), Some("it ended without being asked"));
+        // One that ends because it was stopped did not.
+        let asked = Worker::spawn("crom-test-asked", |stop| while !stop.sleep(Duration::from_secs(60)) {}).unwrap();
+        asked.stop_handle().stop();
+        while !asked.finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(asked.died(), None);
+    }
+
+    // Starting is a handshake (D-168): what the thread could not make ready, or a panic
+    // while it did, is the error of the start, and its work never runs.
+    #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
+    fn a_worker_that_cannot_be_ready_fails_its_start() {
+        let ran = Arc::new(AtomicU32::new(0));
+        let r = ran.clone();
+        let failed = Worker::start(
+            "crom-test-failed",
+            Duration::from_secs(5),
+            |_| Err::<(), _>("no table".to_string()),
+            move |_, ()| {
+                r.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(failed.unwrap_err(), "no table");
+        let panicked = Worker::start(
+            "crom-test-ready-panic",
+            Duration::from_secs(5),
+            |_| -> Result<(), String> { panic!("broke") },
+            |_, ()| {},
+        );
+        assert_eq!(panicked.unwrap_err(), "broke");
+        // What it made reaches its work.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let made = Worker::start(
+            "crom-test-ready",
+            Duration::from_secs(5),
+            |_| Ok(41),
+            move |stop, n: i32| {
+                let _ = tx.send(n + 1);
+                while !stop.sleep(Duration::from_secs(60)) {}
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 42);
+        drop(made);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    // One that does not answer within its bound fails its start, is stopped, and never works.
+    #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
+    fn a_worker_not_ready_in_time_fails_and_never_works() {
+        let ran = Arc::new(AtomicU32::new(0));
+        let r = ran.clone();
+        let started = std::time::Instant::now();
+        let late = Worker::start(
+            "crom-test-late",
+            Duration::from_millis(50),
+            |_| {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(())
+            },
+            move |_, ()| {
+                r.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(late.unwrap_err().contains("not ready within 50 ms"));
+        assert!(started.elapsed() < Duration::from_millis(250), "bounded");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "stopped before its work");
     }
 
     #[test]

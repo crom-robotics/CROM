@@ -174,6 +174,9 @@ pub fn modes_text(table: &Table, status: Option<&ModeStatus>, daemon: bool) -> S
         for m in &s.missing {
             out.push_str(&format!("  {m}\n"));
         }
+        for u in &s.unknown {
+            out.push_str(&format!("  unknown: {u}\n"));
+        }
     } else if daemon {
         out.push_str("mode: none yet (cromd has not taken the modes)\n");
     }
@@ -201,6 +204,13 @@ pub fn modes_text(table: &Table, status: Option<&ModeStatus>, daemon: bool) -> S
     }
     if !table.settle.is_zero() {
         out.push_str(&format!("  rules wait {} after a change\n", crate::describe::duration_text(table.settle)));
+    }
+    if !table.rules.is_empty() {
+        let what = match table.on_unknown {
+            crate::modes::OnUnknown::Keep => "the mode is kept, and said",
+            crate::modes::OnUnknown::Act => "the rule acts as if it held",
+        };
+        out.push_str(&format!("  a rule whose input cannot be read: {what}\n"));
     }
     out
 }

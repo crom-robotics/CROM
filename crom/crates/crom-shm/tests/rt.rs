@@ -212,3 +212,44 @@ fn the_stack_a_step_uses_is_there_before_it_runs() {
         .join()
         .unwrap();
 }
+
+// The processors the calling thread may run on, as the kernel says.
+fn allowed() -> String {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    status.lines().find(|l| l.starts_with("Cpus_allowed_list")).unwrap().to_string()
+}
+
+// A guard kept for an owner that moves (D-168, I08): dropped on another thread it does not
+// give that thread back, and its own stays as it is; dropped on its own, it gives it back.
+#[test]
+fn a_kept_guard_gives_back_only_the_thread_that_took_it() {
+    use crom_shm::rt::{Kept, Pinned};
+    std::thread::spawn(|| {
+        let (before, cpu) = (allowed(), current_cpu().unwrap_or(0));
+        let kept = Kept::pinned(Pinned::enter(cpu).unwrap());
+        assert!(kept.here() && kept.cpu() == Some(cpu) && kept.priority().is_none());
+        let pinned = allowed();
+        assert_ne!(pinned, before, "tied to one processor");
+        let elsewhere = std::thread::spawn(move || {
+            let theirs = allowed();
+            assert!(!kept.here());
+            drop(kept);
+            (theirs, allowed())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(elsewhere.0, elsewhere.1, "another thread is not given back");
+        assert_eq!(allowed(), pinned, "still tied: its guard stays with this thread");
+    })
+    .join()
+    .unwrap();
+    std::thread::spawn(|| {
+        let before = allowed();
+        let kept = Kept::pinned(Pinned::enter(current_cpu().unwrap_or(0)).unwrap());
+        assert_ne!(allowed(), before);
+        drop(kept);
+        assert_eq!(allowed(), before, "given back where it was taken");
+    })
+    .join()
+    .unwrap();
+}

@@ -31,6 +31,7 @@ export const Status = {
   Closed: 14,
   Activity: 15,
   Mode: 16,
+  Poisoned: 17,
 } as const;
 
 export type Status = (typeof Status)[keyof typeof Status];

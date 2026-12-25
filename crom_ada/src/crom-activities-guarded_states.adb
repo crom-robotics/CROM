@@ -79,6 +79,17 @@ package body Crom.Activities.Guarded_States is
       Use_Guarded (G.Handle, K);
    end Use_State;
 
+   procedure Recover_State (G : Guarded; W : in out Work'Class) is
+      K : Work_Call;
+   begin
+      if G.Handle = System.Null_Address then
+         raise Argument_Error with "this guarded state was not created";
+      end if;
+      K.W := W'Unchecked_Access;
+      K.Value := G.Value;
+      Use_Guarded (G.Handle, K, Recover => True);
+   end Recover_State;
+
    function To_Duration (Ns : Interfaces.Integer_64) return Duration is
    begin
       return Duration (Long_Float (Ns) / 1.0E9);

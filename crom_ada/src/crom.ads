@@ -59,6 +59,8 @@ package Crom is
    Activity_Error : exception;
    --  The modes of the system: none, no such mode, nobody to take a change (D-105).
    Mode_Error : exception;
+   --  A guarded state left half updated by code that did not finish (D-168): recover it.
+   Poisoned_Error : exception;
    --  No answer in time: nobody serves, or the server did not answer.
    Unanswered_Error : exception;
    --  A call that would wait, where nothing may wait (inside a step).

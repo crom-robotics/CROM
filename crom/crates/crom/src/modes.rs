@@ -21,7 +21,8 @@
 //! `mode <name>`; `active <mode> <component>` (in the order they are activated: whoever
 //! writes before whoever reads); `param <mode> <component> <name> <value>`; `initial
 //! <mode>`; `safe <mode>`; `within <ns>`; `lost <component> <mode>`; `stale <topic> <ns>
-//! <mode>`; since version 2, `fallback <mode> <mode>` and `settle <ns>` (D-121).
+//! <mode>`; since version 2, `fallback <mode> <mode>` and `settle <ns>` (D-121); since
+//! version 3, `on_unknown keep|act` (D-168).
 
 use crom_core::domain::Domain;
 use crom_core::record::{self, Writer};
@@ -53,6 +54,32 @@ pub enum Condition {
     Lost(String),
     /// The topic had no new data for this long.
     Stale(String, Duration),
+}
+
+/// What a rule whose input cannot be read does (D-168): the input is unknown, for that rule
+/// only, and the others are still looked at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnUnknown {
+    /// The mode is kept, and it is said (the status of the modes lists the unknown rules).
+    #[default]
+    Keep,
+    /// The rule acts as if its condition held: it goes to its mode.
+    Act,
+}
+
+impl OnUnknown {
+    /// Its word: `keep` or `act`.
+    pub fn word(self) -> &'static str {
+        match self {
+            OnUnknown::Keep => "keep",
+            OnUnknown::Act => "act",
+        }
+    }
+
+    /// The one of `word`.
+    pub fn from_word(word: &str) -> Option<OnUnknown> {
+        [OnUnknown::Keep, OnUnknown::Act].into_iter().find(|o| o.word() == word)
+    }
 }
 
 /// A rule: when `when`, go to mode `go` (only ever a safer one).
@@ -89,6 +116,8 @@ pub struct Table {
     pub settle: Duration,
     /// The rules, in their order.
     pub rules: Vec<Rule>,
+    /// What a rule whose input cannot be read does (D-168).
+    pub on_unknown: OnUnknown,
 }
 
 impl Table {
@@ -141,6 +170,9 @@ impl Table {
         if !self.settle.is_zero() {
             w.line(&["settle", &self.settle.as_nanos().to_string()]);
         }
+        if self.on_unknown != OnUnknown::Keep {
+            w.line(&["on_unknown", self.on_unknown.word()]);
+        }
         for rule in &self.rules {
             match &rule.when {
                 Condition::Lost(component) => w.line(&["lost", component, &rule.go]),
@@ -157,6 +189,7 @@ impl Table {
         let mut modes: Vec<Mode> = Vec::new();
         let (mut initial, mut safe, mut within, mut rules) = (None, None, WITHIN, Vec::new());
         let mut settle = Duration::ZERO;
+        let mut on_unknown = OnUnknown::Keep;
         for line in &lines {
             let n = line.number;
             let bad = || format!("line {n}: '{}' is not a fact of a table of modes", line.fields.join(" "));
@@ -181,6 +214,7 @@ impl Table {
                 ["safe", mode] => safe = Some(mode.to_string()),
                 ["within", ns] => within = nanos(ns)?,
                 ["settle", ns] => settle = nanos(ns)?,
+                ["on_unknown", word] => on_unknown = OnUnknown::from_word(word).ok_or_else(bad)?,
                 ["fallback", mode, to] => {
                     let mode = named(&mut modes, mode).ok_or_else(bad)?;
                     if mode.fallback.is_some() {
@@ -206,6 +240,7 @@ impl Table {
             settle,
             rules,
             modes,
+            on_unknown,
         };
         table.holds()?;
         Ok(table)
@@ -403,10 +438,12 @@ pub struct ModeStatus {
     pub missing: Vec<String>,
     /// Why the change asked did not reach it, kept down the fallbacks (D-121).
     pub how: Option<ModeHow>,
+    /// The rules whose input cannot be read now, each with why (D-168).
+    pub unknown: Vec<String>,
 }
 
-/// The version of the text of the status of the modes.
-const STATUS_VERSION: u32 = 2;
+/// The version of the text of the status of the modes (3: `unknown`, D-168).
+const STATUS_VERSION: u32 = 3;
 
 impl ModeStatus {
     /// As the file holds it.
@@ -423,6 +460,9 @@ impl ModeStatus {
         if let Some(how) = self.how {
             w.line(&["how", how.word()]);
         }
+        for line in &self.unknown {
+            w.line(&["unknown", line]);
+        }
         w.finish()
     }
 
@@ -436,6 +476,7 @@ impl ModeStatus {
             cause: String::new(),
             missing: Vec::new(),
             how: None,
+            unknown: Vec::new(),
         };
         let (_, lines) = record::read(text, "mode-status", STATUS_VERSION).ok()?;
         for line in &lines {
@@ -449,6 +490,7 @@ impl ModeStatus {
                 "cause" => status.cause = value.to_string(),
                 "missing" => status.missing.push(value.to_string()),
                 "how" => status.how = Some(ModeHow::from_word(value)?),
+                "unknown" => status.unknown.push(value.to_string()),
                 _ => return None,
             }
         }
@@ -1050,7 +1092,7 @@ impl ModeRequest {
 }
 
 /// The version of the text of a table of modes (D-118).
-pub const TABLE_VERSION: u32 = 2;
+pub const TABLE_VERSION: u32 = 3;
 
 /// How many changes the history keeps.
 pub const LOG_KEPT: usize = 1000;
@@ -1114,6 +1156,7 @@ mod tests {
                 Rule { when: Condition::Lost("/camera".into()), go: "degraded".into() },
                 Rule { when: Condition::Stale("/scan".into(), Duration::from_millis(300)), go: "safe_stop".into() },
             ],
+            on_unknown: OnUnknown::Keep,
         }
     }
 
@@ -1125,6 +1168,13 @@ mod tests {
         assert_eq!(t.components(), ["/camera", "/lidar", "/pilot", "/stopper"]);
         // Says what it is and in which version (D-118).
         assert!(t.encode().starts_with(&format!("crom-modes\t{TABLE_VERSION}\n")));
+        // What an unknown input does (D-168): kept unless the table says act.
+        assert!(!t.encode().contains("on_unknown"));
+        let acting = Table { on_unknown: OnUnknown::Act, ..t };
+        assert!(acting.encode().contains("on_unknown\tact\n"));
+        assert_eq!(Table::decode(&acting.encode()).unwrap(), acting);
+        assert_eq!(Table::decode("mode\ta\non_unknown\tkeep\n").unwrap().on_unknown, OnUnknown::Keep);
+        assert!(Table::decode("mode\ta\non_unknown\tmaybe\n").unwrap_err().contains("not a fact"));
     }
 
     // Any value of a parameter goes through whole: a tab or a line break in it once broke
@@ -1244,6 +1294,7 @@ mod tests {
             cause: "crom mode set\t(x)".into(),
             missing: vec!["/camera: activate refused".into(), "/pilot: inactive".into()],
             how: Some(ModeHow::Withdrawn),
+            unknown: vec!["rule stale /scan 300ms: the board of the components cannot be read".into()],
         };
         // Whole, tabs and all (D-118): it was cut before.
         assert_eq!(ModeStatus::decode(&s.encode()), Some(s.clone()));
@@ -1287,6 +1338,7 @@ mod tests {
             cause: "failed going to nominal: /camera did not take activate in time".into(),
             missing: vec![],
             how,
+            unknown: Vec::new(),
         };
         assert_eq!(
             outcome(Some(&status(3, "nominal", Phase::Reached, None)), "nominal", 3),
@@ -1363,6 +1415,7 @@ mod tests {
             cause: "rule lost /camera: its process is gone".into(),
             missing: vec![],
             how: None,
+            unknown: Vec::new(),
         };
         let event = ModeEvent {
             wall_ns: 5,

@@ -1122,26 +1122,55 @@ fn drive_all(
         (None, Some(i)) => chains[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
     };
+    let gate = Gate::default();
     std::thread::scope(|threads| {
         // One thread per piece of work, activities first and then chains, in the order given;
         // what runs here keeps its place in the reports.
         let work = ready.into_iter().enumerate().filter_map(|(i, w)| w.map(|w| (Some(i), None, w))).chain(
             chains.into_iter().enumerate().filter_map(|(i, l)| l.map(|l| (None, Some(i), Work::Steps(Box::new(l))))),
         );
-        let handles: Vec<_> = work
-            .map(|(a, l, work)| {
-                let together = together.clone();
-                (
-                    a,
-                    l,
-                    threads.spawn(move || {
-                        // However it ends, a panic included, the others are told (D-118).
-                        let _together = Together(together.clone());
-                        work.run(&together, run_domain.map(|domain| (domain, run_owner)))
-                    }),
-                )
-            })
-            .collect();
+        // Every thread is made, and says it is there, before any of them is let go (D-168):
+        // a thread that cannot be made ends the run with an error, and those already made end
+        // without running anything.
+        let mut handles = Vec::new();
+        let mut unmade = None;
+        for (made, (a, l, work)) in work.enumerate() {
+            let (together, gate) = (together.clone(), &gate);
+            let body = move || {
+                // However it ends, a panic included, the others are told (D-118).
+                let _together = Together(together.clone());
+                if !gate.arrive() {
+                    return Ok(None);
+                }
+                work.run(&together, run_domain.map(|domain| (domain, run_owner))).map(Some)
+            };
+            match make_thread(threads, made, body) {
+                Ok(handle) => handles.push((a, l, handle)),
+                Err(e) => {
+                    unmade = Some(Error::Io(std::io::Error::new(
+                        e.kind(),
+                        format!("cannot make the thread of activity or chain {}: {e}", made + 1),
+                    )));
+                    break;
+                }
+            }
+        }
+        if unmade.is_none() && !gate.all_arrived(handles.len(), THREADS_READY_WITHIN) {
+            unmade = Some(Error::Io(std::io::Error::other(format!(
+                "the threads of the run were not all running within {} s",
+                THREADS_READY_WITHIN.as_secs()
+            ))));
+        }
+        gate.release(unmade.is_none());
+        if let Some(e) = unmade {
+            together.store(true, Ordering::SeqCst);
+            for (_, _, handle) in handles {
+                if let Err(panic) = handle.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            return Err(e);
+        }
         // This thread drives the life cycles: nothing else, so a transition never waits for
         // a step of its own; or, with the activity or chain that runs here, between its steps.
         let mut here_done = None;
@@ -1170,8 +1199,9 @@ fn drive_all(
         }
         for (a, l, handle) in handles {
             match handle.join() {
-                Ok(Ok(Done::Activity(report))) => activities[a.unwrap_or(0)] = Some(report),
-                Ok(Ok(Done::Steps(report))) => chained[l.unwrap_or(0)] = Some(report),
+                Ok(Ok(Some(Done::Activity(report)))) => activities[a.unwrap_or(0)] = Some(report),
+                Ok(Ok(Some(Done::Steps(report)))) => chained[l.unwrap_or(0)] = Some(report),
+                Ok(Ok(None)) => {}
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
@@ -1186,6 +1216,62 @@ fn drive_all(
             }),
         }
     })
+}
+
+/// How long the threads of a run may take to be all running before it gives up (D-168).
+const THREADS_READY_WITHIN: Duration = Duration::from_secs(5);
+
+// Where the threads of a run wait until all of them were made: how many are there, and
+// whether they go (`Some(true)`) or end without running anything (`Some(false)`). Counters
+// only: nothing can be seen half done after a panic.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(usize, Option<bool>)>,
+    moved: std::sync::Condvar,
+}
+
+impl Gate {
+    // A thread is there: it waits until it is let go, and says whether it is to go.
+    fn arrive(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 += 1;
+        self.moved.notify_all();
+        let state = self.moved.wait_while(state, |s| s.1.is_none()).unwrap_or_else(PoisonError::into_inner);
+        state.1 == Some(true)
+    }
+
+    // Whether `count` threads are there within `within`.
+    fn all_arrived(&self, count: usize, within: Duration) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (state, _) =
+            self.moved.wait_timeout_while(state, within, |s| s.0 < count).unwrap_or_else(PoisonError::into_inner);
+        state.0 >= count
+    }
+
+    fn release(&self, go: bool) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(go);
+        self.moved.notify_all();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    // A test makes the thread at this place of a run fail to be made.
+    static FAIL_THREAD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+// Makes the thread at place `made` of a run: an error, not a panic, if it cannot be.
+fn make_thread<'scope, 'env, T: Send + 'scope>(
+    threads: &'scope std::thread::Scope<'scope, 'env>,
+    made: usize,
+    body: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+    #[cfg(test)]
+    if FAIL_THREAD.with(std::cell::Cell::get) == Some(made) {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "no more threads (a test)"));
+    }
+    let _ = made;
+    std::thread::Builder::new().spawn_scoped(threads, body)
 }
 
 // What runs in the calling thread (D-161): an activity as a chain of one step, or a chain.
@@ -1342,4 +1428,49 @@ fn check_shared_triggers(ready: &[ReadyWork<'_, '_>], chains: &[Chain<'_>]) -> R
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FAIL_THREAD;
+    use crate::testing::TestDomain;
+    use crate::{Component, Error, Schedule};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    // A thread that cannot be made, at any place of the run (D-168): the run ends with an
+    // error at once, no step runs, and every thread already made ends (the run returns).
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn a_thread_that_cannot_be_made_ends_the_run_with_an_error() {
+        for k in 0..3 {
+            let t = TestDomain::new();
+            let c = Component::builder("threads").domain(t.domain()).build().unwrap();
+            let ran = Arc::new(AtomicU64::new(0));
+            let mut all = Vec::new();
+            for name in ["a", "b", "c"] {
+                let mut activity =
+                    c.activity(name, Schedule::every(Duration::from_millis(1)).handle_signals(false)).unwrap();
+                let ran = ran.clone();
+                activity
+                    .step((), move |_, _| {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .unwrap();
+                all.push(activity);
+            }
+            FAIL_THREAD.with(|f| f.set(Some(k)));
+            let started = std::time::Instant::now();
+            let ended = crate::run(&[&c], all, vec![]);
+            FAIL_THREAD.with(|f| f.set(None));
+            match ended {
+                Err(Error::Io(e)) => assert!(e.to_string().contains(&format!("activity or chain {}", k + 1)), "{e}"),
+                other => panic!("thread {k}: {other:?}"),
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "never waits for a start that does not come");
+            assert_eq!(ran.load(Ordering::SeqCst), 0, "thread {k}: nothing ran");
+        }
+    }
 }

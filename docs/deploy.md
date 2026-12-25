@@ -202,6 +202,7 @@ modes:
   safe: safe_stop           # the last one if not said: where any failure ends
   within: 500ms             # what a change may take
   settle: 300ms             # after a change, the rules wait this long (0 if not said)
+  on_unknown: keep          # a rule whose input cannot be read: keep (default) or act
   when:                     # by themselves, only towards safer modes
     lost /camera: degraded
     stale /scan 300ms: safe_stop
@@ -218,7 +219,12 @@ rules do not act, and a topic watched by `stale` is watched from then. A rule go
 a component of the current mode is **lost** (its process gone, not active any more, or
 stuck in its step) or a topic is **stale** (nothing new for so long); it never goes up:
 back up is asked (`crom mode set`). The safe mode should need nothing that can be lost: a
-stopper, not the sensors.
+stopper, not the sensors. A rule whose input cannot be read (the status pages of the
+components, a topic) is **unknown**, for that rule only: the other rules are still looked at.
+With `on_unknown: keep` (the default) the mode is kept and it is said, in the log of the
+daemon and in `crom mode` (`unknown: rule ...`); with `on_unknown: act` the rule acts as if
+its condition held. A rule that cannot change anything (the system is already in its mode or
+a safer one, or still settling) never wakes the daemon.
 
 `crom check` checks the modes before anything runs: every component named exists, every
 parameter is declared and its value fits, every input with a freshness contract or in a

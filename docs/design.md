@@ -2390,7 +2390,7 @@ Ten less per decade, rounded, never above 90 and never below 1. Besides the prio
 
 Details that are part of the design:
 
-- Real time is entered on the first `begin`, in the thread that actually executes, and undone when the run ends.
+- Real time is entered on the first `begin`, in the thread that actually executes, and undone when the run ends, on that thread: `RealTime` and `Pinned` are `!Send`, and the cycle keeps them as `rt::Kept`, which gives them back only on the thread that took them (D-168).
 - It is **refused before starting** if it cannot hold: for instance if the locked-memory limit is not unlimited, which would otherwise fail later and far from its cause. The error says what to change (`ulimit -r`, `ulimit -l`). With `IfPermitted` the run continues with ordinary scheduling and `RunReport::realtime` tells which it got; with `Required` the run does not start.
 - **Affinity without real time**: `cpu(n)` pins the thread with or without real time (`crom_shm::rt::Pinned`), restores the previous affinity at the end, and a processor that cannot be obtained is an error before the first cycle, also with `IfPermitted`.
 - **Declaring real time is declaring rigour** (D-85): the ports of a real-time cycle become fixed-size, are prepared before entering the regime, and discover writers only between cycles. An output of an unbounded type with no declared capacity makes `run` refuse to start, saying what to declare.
@@ -2541,7 +2541,7 @@ is only for messages so far.
 
 `Shared` copies the whole value on every publication. For large state that one activity changes in parts and another consults (a 2000×2000 costmap, a particle filter), that copy is too expensive for a real-time step. `Guarded<T>` is the one sanctioned lock.
 
-1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic. There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
+1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
 3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them.
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
@@ -2707,7 +2707,7 @@ Deadlines are checked when the step finishes, so a stuck step (an infinite loop,
 - There is deliberately **no `Deactivate` or `Fault`** for a stuck step: they cannot be performed, and promising them would be false.
 - A stuck step counts as `lost` for the mode rules (D-105) and is not something supervised restart can repair (D-112).
 
-The watcher is born with the component (`Component::new`, normally the main thread, before any real time), once per process. With no steps to watch it sleeps without a timeout; with cycles it wakes every `max(shortest threshold / 4, 50 ms)`. At birth it puts itself under ordinary scheduling and on all processors allowed to the process (`crom_shm::rt::ordinary()`). It was first created inside the cycle's thread, where it inherited the real-time priority, the pinned processor and a seccomp filter; hence the general rule in section 8.3. What it cannot undo (a seccomp filter of the creating thread) is documented: create the component outside threads with filters.
+The watcher is born with the component (`Component::new`, normally the main thread, before any real time), once per process. With no steps to watch it sleeps without a timeout; with cycles it waits on a condition until the next step in progress is due (on the monotonic clock), looks at cycles outside a step again after their threshold (never more often than every 50 ms), and a new set of cycles wakes it at once (D-168). Its start is a handshake: a component whose watcher cannot start is not made. At birth it puts itself under ordinary scheduling and on all processors allowed to the process (`crom_shm::rt::ordinary()`). It was first created inside the cycle's thread, where it inherited the real-time priority, the pinned processor and a seccomp filter; hence the general rule in section 8.3. What it cannot undo (a seccomp filter of the creating thread) is documented: create the component outside threads with filters.
 
 Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`.
 
@@ -3635,9 +3635,11 @@ failed before).
 
 ### 8.30 What watches never fails in silence (D-168)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. From the independent audit of
-2026-12-24 (I03, RT-06 in its code part, SAFE-03 in its documented part, N08, I04, I05, I39,
-I16, TIME-03, I08, I10 = SAFE-06) and its verification on `e15cd32`.
+**Status.** Implemented. From the independent audit of 2026-12-24 (I03, RT-06 in its code
+part, SAFE-03 in its documented part, N08, I04, I05, I39, I16, TIME-03, I08, I10 = SAFE-06)
+and its verification on `e15cd32`. The threads of a run of activities borrow what they run,
+so they are made with `std::thread::Builder::spawn_scoped` (an error, not a panic) and held
+at a gate until all were made and are there (5 s), instead of `crom::Worker`.
 
 **The problem.** The parts of CROM that watch or decide for others can fail without anybody
 knowing, or wait without bound:
@@ -3947,7 +3949,7 @@ now = logical_base + (monotonic_now − monotonic_base) × rate
 - There is no `/clock` subscription per node, no thread and no callback, and all processes of the machine see exactly the same time. There is no `use_sim_time` per component: that parameter is ignored when found in a parameter file (D-60).
 - Inside a step, `cycle.now()` is the instant fixed when the cycle began, consistent with the input snapshot.
 - **The page is written by whoever is the time source, not by `cromd`.** A file lock guarantees a single source (`ClockWriter::claim`, `crom::ClockDriver`). On release the clock is the system's again. If the source dies, the next component that starts recovers the page (`release_abandoned_clock`).
-- A reader facing a half-written page **waits while the source still holds the lock**: a source that merely lost the processor in the middle of a write must not be taken for dead (an earlier version fell back to the system clock, which broke lockstep).
+- A reader facing a half-written page **waits while the source still holds the lock**: a source that merely lost the processor in the middle of a write must not be taken for dead (an earlier version fell back to the system clock, which broke lockstep). It sleeps on the futex of the page, which the source wakes when it ends the write, for at most 100 ms (`READ_BOUND`), never spinning or yielding; past it, or if the lock cannot be asked, the clock is unknown and the reader keeps its last coherent reading, with its age (`ClockState::kept`): time goes on at its pace, without jumping. Only a source known dead hands the clock to the system (D-168).
 - `crom::Clock`, one per domain and process, is what everything uses: stamps of what is published, `Tick::now_ns`, freshness (`max_age`, `get_fresh`, the age of a sample), the log, TF.
 
 The original design had `cromd` write the page and the source chosen in the system file, and included an `uncertainty` field. As built, the writer is the source, the source is determined by what is running (D-72), and the uncertainty of the common clock is shown by `crom clock` but is not a field read by components.
@@ -8224,7 +8226,7 @@ first design used another name it is given in the mechanism's section.
 | One snapshot of all components per pass of the daemon | `crom::manage::Board` |
 | Bring a component to Active | `crom::manage::bring_up` |
 | Is a domain in use | `crom::users::of` |
-| A background thread with a stop | `crom_shm::Worker::spawn`, `crom_shm::Stop` |
+| A background thread with a stop | `crom_shm::Worker::spawn` (`Worker::start` when it has something to make ready), `crom_shm::Stop` |
 | Wait on a bell; claim a cross-process request | `crom_shm::bell::{ring, until, Claim, Waited, LOOK}` |
 | Tell the daemon that something changed | `crom::daemon::tell` (the daemon bell of the domain `Epoch`) |
 | Wait for a server to appear | `crom::service::wait_for_server` |
@@ -8314,14 +8316,19 @@ the dead thread, so modes and restarts stopped being applied without anybody bei
 
 `crom_shm::Worker::spawn(name, |stop| ...)` (`crom-shm/src/worker.rs`) is the only way to
 start a thread: a named thread with ordinary, non-real-time scheduling (`rt::ordinary`),
-whose body runs under `catch_unwind`, so that `died()` tells. `stop()` stops and joins.
+whose body runs under `catch_unwind`, so that `died()` tells. Starting is a handshake
+(D-168): `Worker::start(name, within, ready, body)` returns only once `ready` answered in the
+thread, and its error, its panic, a thread that cannot be made or one that does not answer
+within the bound are the error of the start; `spawn` is the case with nothing to make
+ready. `died()` tells any end nobody asked for, a panic or a body that returned while not
+stopped. `stop()` stops and joins.
 Every wait inside the body takes `&Stop` (`Stop::sleep`, `Reader::wait_any_or`). The
 control thread of `cromd` checks `died()` on each pass, reports it to the black box and
 starts the worker again. `activity::run` raises `Stop` through a drop guard, so that an
 activity that panics ends the run and does not hang the process.
 
 **Rules.**
-- No `std::thread::spawn` or `std::thread::Builder` outside `worker.rs` (guarded).
+- No `std::thread::spawn` or `std::thread::Builder` outside `worker.rs` (guarded), but for the scoped threads of a run of activities, which borrow what they run (`activity.rs`, D-168).
 - No wait that cannot be stopped: a wait takes a `Stop` or a deadline.
 - The death of a thread is always seen and reported by somebody.
 - Components have no background threads of the core (D-31); `Worker` is for the daemon,
@@ -12373,7 +12380,14 @@ waits for it), so nothing arrives late and undoes the safe mode.
 - `lost <component>`: its process died (lifelines, D-47), a fault left it unconfigured or
   finalized, a reaction deactivated it, or its step is stuck (D-104);
 - `stale <topic> <duration>`: `cromd`'s reader of that topic has seen no fresh data for that
-  long. It is a timed wait per watched topic, not a poll.
+  long. It is a timed wait per watched topic, not a poll, and only for a rule that can change
+  something now (D-168): already in its mode or a safer one, or settling, it wakes nothing.
+
+A rule whose input cannot be read (the board of status pages, the age of a topic) is
+**unknown**, for that rule only: the others are still looked at. `on_unknown` in the table
+says what it does: `keep` (the default) keeps the mode and says it (the log of the daemon, and
+`unknown` lines in the status that `crom mode` shows), `act` acts as if the condition held
+(D-168). An age that cannot be measured is unknown, never zero.
 
 A rule can only lead to a mode safer than the current one. A failure never moves the system
 up, so it cannot oscillate. Going back up is explicit: `crom mode set nominal` or the API.
@@ -12384,7 +12398,9 @@ their status pages, it requests transitions with the same core function as
 `crom param set` (module `crom::manage`), and it is on no real-time path. The work runs in a
 dedicated thread (`cromd-modes`), not in the daemon's main loop, because a change may last
 `within`. The thread sleeps on a condition and wakes on a request, on the daemon's bell when
-a process dies or a status page changes, or on the timeout of a `stale` rule.
+a process dies or a status page changes, or on the timeout of a `stale` rule. Its start is a
+handshake (its component made, D-168): a failure is said and tried again every second, and a
+thread that ends without being asked is said and started again.
 
 The table of modes lives in the core (`crom::modes::Table`). The command-line tool is the
 only reader of the system YAML: `crom mode load <file>` runs the checks and writes the table

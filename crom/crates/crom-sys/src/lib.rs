@@ -100,6 +100,9 @@ pub const CROM_ERR_CLOSED: crom_status_t = 14;
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
 /// The modes of the system: none, no such mode, nobody to take a change (D-105).
 pub const CROM_ERR_MODE: crom_status_t = 16;
+/// A guarded state that code which did not finish left half updated (1.14, D-168): refused
+/// until `crom_guarded_recover`.
+pub const CROM_ERR_POISONED: crom_status_t = 17;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<Tf>>>>>;
@@ -230,6 +233,7 @@ impl From<Error> for Fail {
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
             Error::Mode(_) => CROM_ERR_MODE,
+            Error::Poisoned { .. } => CROM_ERR_POISONED,
         };
         Fail(status, e.to_string())
     }

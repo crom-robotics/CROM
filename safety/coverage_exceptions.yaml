@@ -36,13 +36,6 @@ CE-3:
   kind: interleaving
   reason: "Another process frees or takes the entry of a dead reader between the look and the free; free refuses a stale word."
   shown_by: ["crom/crates/crom-shm/src/tests.rs::registry_claim_and_free_edges"]
-CE-4:
-  file: "crom/crates/crom-shm/src/clock.rs"
-  condition: "if !FileLock::is_held(lock).unwrap_or(false) {"
-  never: "false"
-  kind: interleaving
-  reason: "A live source that stays in the middle of writing its page through every look of a reader."
-  shown_by: ["crom/crates/crom-shm/tests/clock.rs::readers_never_see_half_a_change"]
 CE-5:
   file: "crom/crates/crom-shm/src/clock.rs"
   condition: "if let Some(state) = look(&self.map) {"
@@ -521,12 +514,6 @@ CE-81:
 CE-82:
   file: "crom/crates/crom/src/watch.rs"
   condition: "if let Some(status) = &self.status {"
-  never: "false"
-  kind: system
-  reason: "A watched cycle has its status page, unless the system could not make it."
-CE-83:
-  file: "crom/crates/crom/src/watch.rs"
-  condition: "if let Some(status) = &w.status {"
   never: "false"
   kind: system
   reason: "A watched cycle has its status page, unless the system could not make it."
