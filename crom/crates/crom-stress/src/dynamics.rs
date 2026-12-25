@@ -420,6 +420,9 @@ pub fn churn(scn: &mut Scn) -> Result<(), String> {
     // The daemon watches every live process with a descriptor of its own (a pidfd): up to
     // `at_once` born ones, and as many dead it has not noticed yet.
     scn.fds_follow_processes("cromd", 2 * at_once as u64);
+    // The server holds the reply topic of each live client (its memory and its history,
+    // D-171): the born ones, the asker and the churner's, and as many dead not swept yet.
+    scn.fds_follow_processes("server", 3 * (2 * at_once as u64 + 2));
     let mut alive: Vec<usize> = Vec::new();
     let mut doomed: Vec<(usize, Instant)> = Vec::new();
     let (mut spawned, mut killed) = (0u64, 0u64);

@@ -185,8 +185,9 @@ it moved) or the level of a parameter a component saw; their number counts withi
   without data, two without an answer) and every request is answered once, by a server with
   the default reply history (each client has a reply topic of its own, D-171); the reader
   places and the reply topics of the killed ones are taken back while the long-lived writer
-  and server live; resources of the long-lived processes stop growing; the daemon cleans
-  after the killed ones and nothing is left.
+  and server live; resources of the long-lived processes stop growing (the server's
+  descriptors follow its live clients, a reply topic each); the daemon cleans after the
+  killed ones and nothing is left.
 - **`lifecycle_100hz`**: a managed component that refuses one activation in five, stepping
   every millisecond, driven at 100 Hz through its status page (`crom::manage::transition`, as
   `crom lifecycle set`), then through the services of ROS 2 (`change_state`, `get_state`),
