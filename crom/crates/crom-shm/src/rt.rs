@@ -99,10 +99,12 @@ impl Drop for Pinned {
 // The processors the process may run on, as it started: what ordinary() gives back.
 static PROCESS_AFFINITY: std::sync::OnceLock<libc::cpu_set_t> = std::sync::OnceLock::new();
 
-/// Remembers the processors the process was given, before any cycle pins a thread: the first
-/// component of the process calls it. Later calls change nothing.
+/// Remembers the processors the process was given (systemd's CPUAffinity=, taskset): those of
+/// its main thread, which CROM pins only while it runs a cycle itself (use case 18), after
+/// every component was made. The first component calls it; later calls change nothing.
 pub fn remember_process_affinity() {
-    if let Ok(set) = crate::sys::affinity() {
+    let main = libc::pid_t::try_from(crate::proc::own_pid()).unwrap_or(0);
+    if let Ok(set) = crate::sys::affinity_of(main) {
         let _ = PROCESS_AFFINITY.set(set);
     }
 }

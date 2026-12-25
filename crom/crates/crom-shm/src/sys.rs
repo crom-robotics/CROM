@@ -422,12 +422,17 @@ pub(crate) fn cpu_set(cpus: &[usize]) -> libc::cpu_set_t {
     set
 }
 
+/// The processors thread `tid` may run on (0: the calling thread).
+pub(crate) fn affinity_of(tid: libc::pid_t) -> io::Result<libc::cpu_set_t> {
+    let mut set = cpu_set(&[]);
+    // SAFETY: a valid set of the size given; the kernel checks the thread id.
+    zero(unsafe { libc::sched_getaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &mut set) })?;
+    Ok(set)
+}
+
 /// The processors the calling thread may run on.
 pub(crate) fn affinity() -> io::Result<libc::cpu_set_t> {
-    let mut set = cpu_set(&[]);
-    // SAFETY: a valid set of the size given, for the calling thread.
-    zero(unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) })?;
-    Ok(set)
+    affinity_of(0)
 }
 
 /// Ties the calling thread to the processors of `set`.
