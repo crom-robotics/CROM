@@ -2008,3 +2008,37 @@ fn a_step_that_fails_through_turns_with_no_reason_is_said_to_have_failed() {
         crom_component_destroy(component);
     }
 }
+
+unsafe extern "C" fn half_paint(user: *mut c_void) {
+    let sharing = unsafe { &*(user as *const Sharing) };
+    sharing.cells.fetch_add(1, Ordering::SeqCst);
+    // An exception in the code of a binding: caught, and the state said poisoned.
+    let guarded = sharing.guarded.load(Ordering::SeqCst) as *const crom_guarded_t;
+    sharing.statuses.lock().unwrap().push(unsafe { crom_guarded_poison(guarded) });
+}
+
+// Code that did not finish poisons the state (1.14, D-168): every use is refused until it
+// is recovered; poisoning from outside its body is refused.
+#[test]
+fn a_guarded_state_left_half_done_is_poisoned_until_recovered() {
+    let mut guarded = null_mut();
+    assert_eq!(unsafe { crom_guarded_create(c"poisoned".as_ptr(), &mut guarded) }, CROM_OK);
+    let shared = sharing(0);
+    shared.guarded.store(guarded as u64, Ordering::SeqCst);
+    let user = &shared as *const Sharing as *mut c_void;
+    assert_eq!(unsafe { crom_guarded_poison(guarded) }, CROM_ERR_ACTIVITY, "from outside its body");
+    assert_eq!(unsafe { crom_guarded_with(guarded, Some(half_paint), user) }, CROM_OK);
+    assert_eq!(*shared.statuses.lock().unwrap(), [CROM_OK]);
+    assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_ERR_POISONED);
+    assert_eq!(shared.cells.load(Ordering::SeqCst), 1, "a poisoned state is not reached");
+    assert_eq!(unsafe { crom_guarded_recover(guarded, None, user) }, CROM_ERR_ARGUMENT);
+    // A recover whose body does not finish leaves it poisoned.
+    assert_eq!(unsafe { crom_guarded_recover(guarded, Some(half_paint), user) }, CROM_OK);
+    assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_ERR_POISONED);
+    shared.cells.store(1, Ordering::SeqCst);
+    assert_eq!(unsafe { crom_guarded_recover(guarded, Some(paint), user) }, CROM_OK);
+    assert_eq!(shared.cells.load(Ordering::SeqCst), 2, "recover reaches it as it was left");
+    assert_eq!(unsafe { crom_guarded_with(guarded, Some(paint), user) }, CROM_OK);
+    assert_eq!(shared.cells.load(Ordering::SeqCst), 3);
+    unsafe { crom_guarded_destroy(guarded) };
+}

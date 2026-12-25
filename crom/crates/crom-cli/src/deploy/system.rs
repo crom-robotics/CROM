@@ -801,11 +801,12 @@ fn restart(node: &Yaml, errors: &mut Vec<String>) -> crom::supervise::Table {
 
 // `modes:` (D-105): modes by name, from the most capable to the safest, each with what is
 // active, the parameters it gives and where a failed change to it goes (`fallback`, D-121);
-// and `initial`, `safe`, `within`, `settle` and the rules in `when` (`lost /camera:
-// degraded`, `stale /scan 300ms: safe_stop`).
+// and `initial`, `safe`, `within`, `settle`, what a rule whose input cannot be read does
+// (`on_unknown: keep|act`, D-168) and the rules in `when` (`lost /camera: degraded`,
+// `stale /scan 300ms: safe_stop`).
 fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
     use crom::modes::{Condition, Mode, Rule, Table};
-    const SETTINGS: [&str; 5] = ["initial", "safe", "within", "settle", "when"];
+    const SETTINGS: [&str; 6] = ["initial", "safe", "within", "settle", "on_unknown", "when"];
     let Yaml::Map(entries) = node else {
         errors.push("modes: expected modes by name, each with active and parameters".into());
         return None;
@@ -819,6 +820,7 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
         within: crom::modes::WITHIN,
         settle: std::time::Duration::ZERO,
         rules: Vec::new(),
+        on_unknown: crom::modes::OnUnknown::Keep,
     };
     let scalar = |key: &str, value: &Yaml, errors: &mut Vec<String>| match value {
         Yaml::Scalar(text) if !unquoted(text).is_empty() => Some(unquoted(text).to_string()),
@@ -840,6 +842,13 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
             "settle" => match scalar(name, value, errors).map(|t| crate::check::duration(&t)) {
                 Some(Ok(d)) => table.settle = d,
                 Some(Err(_)) => errors.push("modes.settle: not a duration, as 300ms".into()),
+                None => {}
+            },
+            "on_unknown" => match scalar(name, value, errors).map(|t| crom::modes::OnUnknown::from_word(&t)) {
+                Some(Some(on)) => table.on_unknown = on,
+                Some(None) => {
+                    errors.push("modes.on_unknown: keep (the mode, and say it) or act (as if it held)".into())
+                }
                 None => {}
             },
             "when" => when = Some(value),

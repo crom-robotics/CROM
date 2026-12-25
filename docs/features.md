@@ -742,8 +742,10 @@ activity that waits for it raises the holder to its own priority until it lets g
 real-time step waits for the section of the other, never for whatever else runs. Free, it
 costs one atomic operation and no system call. `crom ps` shows, for each activity, how often
 it waited, the longest wait and hold; a cycle late for waiting says for what and who held it
-(`it waited 1.8ms for 'costmap', held by map`). In Rust, C++, Ada and C; not in Python, whose
-own lock already serializes everything.
+(`it waited 1.8ms for 'costmap', held by map`). A panic (an exception, in C++ and Ada) inside
+`with` poisons it: it may be half updated, so every later use is refused until its owner
+calls `recover`, which gets the state as it was left. In Rust, C++, Ada and C; not in Python,
+whose own lock already serializes everything.
 
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in

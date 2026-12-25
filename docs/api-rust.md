@@ -706,8 +706,10 @@ control.step((), move |_, ()| { let cost = looked.with(|c| c.at(cell))?; /* ... 
 
 For state too large to copy in every cycle as a `Shared` does, that one activity changes in
 parts and another looks at. It is reached only inside `with`, which holds it and returns what
-the closure returns; it is given back when the closure ends, also by a panic (the state stays
-as the closure left it). One made with `component.guarded(name, value)` is shared, when a
+the closure returns; it is given back when the closure ends, also by a panic. A panic
+poisons it (D-168): the state may be half updated, so every later `with` is
+`Error::Poisoned` until `recover(|state| ...)` gets it as it was left, to check it or build it
+again (said in the log); `poisoned()` asks. One made with `component.guarded(name, value)` is shared, when a
 run starts, by the activities of that component and the chains with a step of it: nobody
 lists its users. `Guarded::new(name, value, &[map.owner(), control.owner()])` names them
 instead (the `owner()` of an `Activity` or a `Chain`). Only they use it while they run;

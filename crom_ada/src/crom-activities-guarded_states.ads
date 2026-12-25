@@ -53,8 +53,14 @@ package Crom.Activities.Guarded_States is
       Chains      : Sequence_List := No_Sequences);
 
    --  Calls W.On_State with the state, holding it. What On_State raises leaves here, once
-   --  the state is given back.
+   --  the state is given back, and poisons it (D-168): from then on Use_State raises
+   --  Poisoned_Error until Recover_State.
    procedure Use_State (G : Guarded; W : in out Work'Class);
+
+   --  Brings back a state that an exception in Use_State poisoned: W.On_State gets it as it
+   --  was left, to check it or build it again; then Use_State reaches it as before. Said in
+   --  the log.
+   procedure Recover_State (G : Guarded; W : in out Work'Class);
 
    --  Declares the most any Use_State holds it, more than zero, before its users run: the
    --  blocking crom check counts on (D-139). A longer hold is counted and said.

@@ -717,6 +717,12 @@ private package Crom.C is
    function Guarded_With (Guarded : System.Address; Work : Guarded_Body; User : System.Address) return int
      with Import, Convention => C, External_Name => "crom_guarded_with";
 
+   function Guarded_Recover (Guarded : System.Address; Work : Guarded_Body; User : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_guarded_recover";
+
+   function Guarded_Poison (Guarded : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_guarded_poison";
+
    function Guarded_Stats_Of (Guarded : System.Address; Stats : access Guarded_Stats) return int
      with Import, Convention => C, External_Name => "crom_guarded_stats";
 

@@ -874,6 +874,7 @@ pub fn mode_storm(scn: &mut Scn) -> Result<(), String> {
         within: secs(5.0),
         settle: Duration::ZERO,
         rules: Vec::new(),
+        on_unknown: crom::modes::OnUnknown::Keep,
     };
     let domain = scn.domain();
     crom::DomainTable::write(&table, &domain).map_err(|e| format!("the table of modes: {e}"))?;

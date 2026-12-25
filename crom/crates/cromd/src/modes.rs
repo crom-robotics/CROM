@@ -53,6 +53,12 @@ impl crom::Message for ModeText {
 /// The topic the mode is said on, latched: a component or a node of ROS 2 reads it.
 pub(crate) const TOPIC: &str = "/crom/mode";
 
+/// How long the thread of the modes may take to be ready: its component made (D-168).
+const READY_WITHIN: Duration = Duration::from_secs(10);
+
+/// What a stale rule waits before it looks again at an input it could not read (D-168).
+const UNKNOWN_AGAIN: Duration = Duration::from_secs(1);
+
 // What wakes a thread of the daemon that sleeps until there is news (the modes, the restarts).
 #[derive(Default)]
 pub(crate) struct Wake {
@@ -106,14 +112,13 @@ impl Manager {
             host.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
         );
         let (kept, woken, shared) = (table.clone(), wake.clone(), supervision.clone());
-        let worker = crom_shm::Worker::spawn("cromd-modes", move |_| {
+        // Ready once its component is made: a failure is the error of the start (D-168).
+        let ready = move |_: &crom_shm::Stop| Keeper::new(domain, kept, &name, woken, voice, shared);
+        let worker = crom_shm::Worker::start("cromd-modes", READY_WITHIN, ready, |_, mut keeper: Keeper| {
             // An essential thread: it answers the watchdog in its loop (Aud-9).
-            let poked = woken.clone();
+            let poked = keeper.wake.clone();
             let pulse = crate::health::register("modes", move || poked.poke());
-            match Keeper::new(domain, kept, &name, woken, voice.clone(), shared) {
-                Ok(mut keeper) => keeper.run(&pulse),
-                Err(e) => voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &format!("cannot keep them: {e}")),
-            }
+            keeper.run(&pulse);
         })
         .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
         Ok(Manager { table, wake, worker: Some(worker), supervision })
@@ -124,7 +129,8 @@ impl Manager {
         self.wake.poke();
     }
 
-    /// Why its thread ended, if a panic ended it: the modes are kept no more.
+    /// Why its thread ended without being asked (a panic, or its loop that returned): the
+    /// modes are kept no more, and the daemon starts it again.
     pub(crate) fn died(&self) -> Option<String> {
         self.worker.as_ref().and_then(crom_shm::Worker::died)
     }
@@ -180,6 +186,16 @@ struct Keeper {
     told: Option<String>,
 }
 
+// What a rule says when it is looked at (D-168).
+enum Verdict {
+    // Its condition holds: how.
+    Holds(String),
+    // It does not.
+    No,
+    // Its input cannot be read: why.
+    Unknown(String),
+}
+
 impl Keeper {
     fn new(
         domain: Domain,
@@ -209,6 +225,7 @@ impl Keeper {
             cause: "start".into(),
             missing: Vec::new(),
             how: None,
+            unknown: Vec::new(),
         };
         let trace = crom_shm::TraceWriter::create(&domain.trace_dir(), "/crom/modes", 256)
             .map_err(|e| {
@@ -283,29 +300,70 @@ impl Keeper {
         Some(request)
     }
 
-    // The first rule whose condition holds and that goes to a safer mode than this one.
-    fn rule(&mut self) -> Option<(String, String)> {
-        // Right after a change the system settles: its rules wait (`settle`, D-121).
+    // Whether `rule` can change anything now: the rules wait while the system settles,
+    // and a rule only goes to a mode safer than this one. The same for acting and for
+    // waking (D-168): a rule that cannot change anything never wakes the thread.
+    fn eligible(&self, rule: &crom::modes::Rule) -> bool {
         if Instant::now() < self.settled {
-            return None;
+            return false;
         }
-        let rank = self.current.as_deref().and_then(|c| self.table.rank(c))?;
-        let rules = self.table.rules.clone();
+        let Some(rank) = self.current.as_deref().and_then(|c| self.table.rank(c)) else { return false };
+        self.table.rank(&rule.go).is_some_and(|go| go > rank)
+    }
+
+    // The first rule that can change something and whose condition holds (or is unknown,
+    // where the table says unknown acts). A rule whose input cannot be read is unknown for
+    // that rule only: the others are still looked at (D-168), and the status says it.
+    fn rule(&mut self) -> Option<(String, String)> {
+        let rules: Vec<_> = self.table.rules.iter().filter(|r| self.eligible(r)).cloned().collect();
         // Every component as it is at one moment, read once for every rule (D-118).
-        let board = crom::manage::Board::take(&self.domain).ok();
+        let board = match rules.iter().any(|r| matches!(r.when, Condition::Lost(_))) {
+            true => Some(crom::manage::Board::take(&self.domain).map_err(|e| e.to_string())),
+            false => None,
+        };
+        let mut unknown = Vec::new();
+        let mut acts = None;
         for rule in rules {
-            if self.table.rank(&rule.go).map_or(true, |go| go <= rank) {
-                continue;
-            }
-            let holds = match &rule.when {
-                Condition::Lost(component) => self.lost(board.as_ref()?, component),
+            let verdict = match &rule.when {
+                Condition::Lost(component) => match board.as_ref() {
+                    Some(Ok(board)) => self.lost(board, component).map_or(Verdict::No, Verdict::Holds),
+                    Some(Err(why)) => Verdict::Unknown(format!("the board of the components cannot be read: {why}")),
+                    None => Verdict::No,
+                },
                 Condition::Stale(topic, after) => self.stale(topic, *after),
             };
-            if let Some(how) = holds {
-                return Some((rule.go.clone(), format!("rule {}: {how}", rule.describe())));
+            match verdict {
+                Verdict::Holds(how) => {
+                    acts = Some((rule.go.clone(), format!("rule {}: {how}", rule.describe())));
+                    break;
+                }
+                Verdict::Unknown(why) if self.table.on_unknown == crom::modes::OnUnknown::Act => {
+                    acts = Some((rule.go.clone(), format!("rule {}: unknown ({why})", rule.describe())));
+                    break;
+                }
+                Verdict::Unknown(why) => unknown.push(format!("rule {}: {why}", rule.describe())),
+                Verdict::No => {}
             }
         }
-        None
+        self.say_unknown(unknown);
+        acts
+    }
+
+    // The rules that are unknown now, said when they change (never every look), and in the
+    // status: the mode is kept (D-168).
+    fn say_unknown(&mut self, unknown: Vec<String>) {
+        if unknown == self.status.unknown {
+            return;
+        }
+        for line in unknown.iter().filter(|u| !self.status.unknown.contains(u)) {
+            let text = format!("{line}: unknown, the mode is kept");
+            self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Warn, &text);
+        }
+        if unknown.is_empty() {
+            self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Info, "every rule can be read again");
+        }
+        self.status.unknown = unknown;
+        self.write_status();
     }
 
     // Whether a component this mode has active is lost, and how. One whose restarts are
@@ -348,13 +406,17 @@ impl Keeper {
     }
 
     // Whether `topic` had nothing new for `after`, and for how long.
-    fn stale(&mut self, topic: &str, after: Duration) -> Option<String> {
-        let age = self.age(topic)?;
-        (age >= after).then(|| format!("nothing new for {} ms", age.as_millis()))
+    fn stale(&mut self, topic: &str, after: Duration) -> Verdict {
+        match self.age(topic) {
+            Ok(age) if age >= after => Verdict::Holds(format!("nothing new for {} ms", age.as_millis())),
+            Ok(_) => Verdict::No,
+            Err(why) => Verdict::Unknown(why),
+        }
     }
 
-    // How long `topic` had nothing new: the age of its last value, or since it is watched.
-    fn age(&mut self, topic: &str) -> Option<Duration> {
+    // How long `topic` had nothing new: the age of its last value, or since it is watched
+    // (nothing came). An age that cannot be measured is an error, never zero (D-168).
+    fn age(&mut self, topic: &str) -> Result<Duration, String> {
         if !self.watched.contains_key(topic) {
             // Watched from now, or from when the system is settled.
             let armed = self.settled.max(Instant::now());
@@ -362,38 +424,48 @@ impl Keeper {
         }
         if self.watched[topic].reader.is_none() {
             // Its type, from whoever has it in this domain.
-            let ros_type = crom_core::endpoint::scan(&self.domain.endpoints_dir())
-                .ok()?
-                .into_iter()
-                .filter_map(|(_, r)| r.ok())
-                .find(|r| r.topic == topic)
-                .map(|r| r.ros_type);
+            let endpoints = crom_core::endpoint::scan(&self.domain.endpoints_dir())
+                .map_err(|e| format!("the endpoints of the domain cannot be read: {e}"))?;
+            let ros_type =
+                endpoints.into_iter().filter_map(|(_, r)| r.ok()).find(|r| r.topic == topic).map(|r| r.ros_type);
             if let Some(ros_type) = ros_type {
-                let reader = self.component.connect_in_bytes(topic, &ros_type, crom::Options::default()).ok();
+                let reader = self
+                    .component
+                    .connect_in_bytes(topic, &ros_type, crom::Options::default())
+                    .map_err(|e| format!("{topic} cannot be read: {e}"))?;
                 if let Some(w) = self.watched.get_mut(topic) {
-                    w.reader = reader;
+                    w.reader = Some(reader);
                 }
             }
         }
-        let watched = self.watched.get_mut(topic)?;
+        let watched = self.watched.get_mut(topic).ok_or("not watched")?;
         // Zero while the system settles (armed in the future).
         let since = Instant::now().saturating_duration_since(watched.armed);
-        match watched.reader.as_mut() {
-            Some(reader) => match reader.latest() {
-                Ok(Some(_)) => Some(reader.age().unwrap_or(since).min(since)),
-                _ => Some(since),
-            },
-            None => Some(since),
+        let Some(reader) = watched.reader.as_mut() else {
+            // Nobody has it in the domain: nothing came since it is watched.
+            return Ok(since);
+        };
+        match reader.latest() {
+            Ok(Some(_)) => {
+                let age = reader.age().ok_or_else(|| format!("the age of the last value of {topic} is not known"))?;
+                Ok(age.min(since))
+            }
+            Ok(None) => Ok(since),
+            Err(e) => Err(format!("{topic} cannot be read: {e}")),
         }
     }
 
-    // When the first watched topic would turn stale, if any is watched.
+    // When the first rule that can change something would turn stale (the eligibility of
+    // the rules, D-168); one whose input cannot be read is looked at again a while later.
     fn next_stale(&mut self) -> Option<Duration> {
-        let rules = self.table.rules.clone();
+        let rules: Vec<_> = self.table.rules.iter().filter(|r| self.eligible(r)).cloned().collect();
         let mut next: Option<Duration> = None;
         for rule in &rules {
             if let Condition::Stale(topic, after) = &rule.when {
-                let left = after.saturating_sub(self.age(topic).unwrap_or_default()) + Duration::from_millis(1);
+                let left = match self.age(topic) {
+                    Ok(age) => after.saturating_sub(age) + Duration::from_millis(1),
+                    Err(_) => UNKNOWN_AGAIN,
+                };
                 next = Some(next.map_or(left, |n| n.min(left)));
             }
         }
@@ -414,6 +486,7 @@ impl Keeper {
             cause: cause.clone(),
             missing: Vec::new(),
             how: self.status.how,
+            unknown: std::mem::take(&mut self.status.unknown),
         };
         self.write_status();
         // While it changes, nothing wanted at work, and the restarts wait (one at a time).
@@ -583,5 +656,134 @@ impl Keeper {
                 self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom::modes::{Mode, OnUnknown, Rule};
+    use crom::testing::TestDomain;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn table(rules: Vec<Rule>, on_unknown: OnUnknown) -> Table {
+        let mode = |name: &str| Mode { name: name.into(), ..Mode::default() };
+        Table {
+            modes: vec![mode("nominal"), mode("safe")],
+            initial: "nominal".into(),
+            safe: "safe".into(),
+            within: Duration::from_millis(500),
+            settle: Duration::ZERO,
+            rules,
+            on_unknown,
+        }
+    }
+
+    fn lost() -> Rule {
+        Rule { when: Condition::Lost("/camera".into()), go: "safe".into() }
+    }
+
+    fn stale(ms: u64) -> Rule {
+        Rule { when: Condition::Stale("/scan".into(), Duration::from_millis(ms)), go: "safe".into() }
+    }
+
+    // A keeper of `table` already in `mode`, its rules acting from now.
+    fn keeper(t: &TestDomain, table: Table, mode: &str) -> Keeper {
+        let (voice, shared) = (crate::blackbox::Voice::default(), Arc::default());
+        let mut k = Keeper::new(t.domain(), table, "_crom_test", Arc::default(), voice, shared).unwrap();
+        k.current = Some(mode.into());
+        k.settled = Instant::now();
+        k
+    }
+
+    // The board cannot be read (D-168, I05): the lost rule is unknown, for itself only; the
+    // stale rule is still looked at, whichever comes first, and the status says the unknown.
+    #[test]
+    fn an_unreadable_board_leaves_the_other_rules_looked_at_in_both_orders() {
+        for rules in [vec![lost(), stale(10)], vec![stale(10), lost()]] {
+            let t = TestDomain::new();
+            let mut k = keeper(&t, table(rules, OnUnknown::Keep), "nominal");
+            let status = t.domain().status_dir();
+            std::fs::create_dir_all(&status).unwrap();
+            std::fs::set_permissions(&status, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read_dir(&status).is_ok() {
+                // Root reads it anyway: nothing to prove here.
+                return;
+            }
+            // Not stale yet: nothing acts, the lost rule is unknown and the mode kept.
+            assert_eq!(k.rule(), None);
+            assert_eq!(k.status.unknown.len(), 1);
+            assert!(k.status.unknown[0].starts_with("rule lost /camera: the board"), "{:?}", k.status.unknown);
+            // Stale now: it acts, the unknown rule before it or not.
+            std::thread::sleep(Duration::from_millis(30));
+            let (go, why) = k.rule().expect("the stale rule acts");
+            assert_eq!(go, "safe");
+            assert!(why.starts_with("rule stale /scan 10ms: nothing new"), "{why}");
+            std::fs::set_permissions(&status, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // Readable again: the unknown is cleared from the status.
+            let _ = k.rule();
+            assert!(k.status.unknown.is_empty());
+        }
+    }
+
+    // Where the table says so, an unknown input acts as if its condition held.
+    #[test]
+    fn an_unknown_input_acts_where_the_table_says_so() {
+        let t = TestDomain::new();
+        let mut k = keeper(&t, table(vec![lost()], OnUnknown::Act), "nominal");
+        let status = t.domain().status_dir();
+        std::fs::create_dir_all(&status).unwrap();
+        std::fs::set_permissions(&status, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&status).is_err() {
+            let (go, why) = k.rule().expect("it acts");
+            assert_eq!(go, "safe");
+            assert!(why.contains("unknown"), "{why}");
+        }
+        std::fs::set_permissions(&status, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    // Already in the mode a stale rule goes to, with its topic unplugged (D-168, I39): the rule
+    // cannot change anything, so it never wakes the thread; in a mode it can leave, it does,
+    // when the topic turns stale.
+    #[test]
+    fn a_rule_that_cannot_change_anything_never_wakes_the_modes() {
+        let t = TestDomain::new();
+        let mut k = keeper(&t, table(vec![stale(10)], OnUnknown::Keep), "safe");
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(k.next_stale(), None, "in safe: no wake for a stale topic");
+        assert_eq!(k.rule(), None);
+        k.current = Some("nominal".into());
+        // Watched from when it can act: due after its time, then at once.
+        let first = k.next_stale().expect("in nominal it wakes");
+        assert!(first <= Duration::from_millis(11), "{first:?}");
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(k.next_stale(), Some(Duration::from_millis(1)), "stale: due now");
+        // While the system settles, no rule wakes it either.
+        k.settled = Instant::now() + Duration::from_secs(60);
+        assert_eq!(k.next_stale(), None);
+        // No mode reached (a change that failed): nothing to leave.
+        k.settled = Instant::now();
+        k.current = None;
+        assert_eq!(k.next_stale(), None);
+    }
+
+    // A keeper that cannot be made fails the start of the modes, with why, and the next start
+    // works once the cause is gone (D-168, I04: the daemon tries again).
+    #[test]
+    fn a_keeper_that_cannot_be_made_fails_the_start_and_is_tried_again() {
+        let t = TestDomain::new();
+        let domain = t.domain();
+        let dir = domain.shm_dir().to_path_buf();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let start = || {
+            let (voice, shared) = (crate::blackbox::Voice::default(), Arc::default());
+            Manager::start(domain.clone(), table(vec![], OnUnknown::Keep), "test-host", voice, shared)
+        };
+        let failed = start().err().expect("a domain that is a file cannot keep modes");
+        assert!(failed.starts_with("cannot start the thread of the modes"), "{failed}");
+        std::fs::remove_file(&dir).unwrap();
+        let manager = start().expect("started once the cause is gone");
+        assert_eq!(manager.died(), None);
     }
 }

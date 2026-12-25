@@ -35,7 +35,13 @@ pub fn priority_for(deadline_ns: u64) -> i32 {
 }
 
 /// The calling thread under real-time scheduling; it goes back to how it was when
-/// this is dropped (in the same thread).
+/// this is dropped. It never leaves its thread (D-168): dropped elsewhere it would give back
+/// that other thread and leave this one in real time.
+///
+/// ```compile_fail
+/// let rt = crom_shm::rt::RealTime::enter(10, None).unwrap();
+/// std::thread::spawn(move || drop(rt));
+/// ```
 #[derive(Debug)]
 pub struct RealTime {
     priority: i32,
@@ -43,15 +49,25 @@ pub struct RealTime {
     previous: libc::sched_param,
     // Dropped after the scheduling is given back (fields drop in order).
     pinned: Option<Pinned>,
+    _here: Here,
 }
 
+// Not `Send` nor `Sync`: what holds it stays on the thread that made it.
+type Here = std::marker::PhantomData<*const ()>;
+
 /// The calling thread tied to one processor; it goes back to the processors it had when
-/// this is dropped (in the same thread). What [`RealTime::enter`] does with a processor,
-/// on its own: no real time is needed to keep a thread on one processor.
+/// this is dropped. What [`RealTime::enter`] does with a processor, on its own: no real time
+/// is needed to keep a thread on one processor. It never leaves its thread (D-168).
+///
+/// ```compile_fail
+/// let pinned = crom_shm::rt::Pinned::enter(0).unwrap();
+/// std::thread::spawn(move || drop(pinned));
+/// ```
 #[derive(Debug)]
 pub struct Pinned {
     cpu: usize,
     before: libc::cpu_set_t,
+    _here: Here,
 }
 
 impl Pinned {
@@ -64,7 +80,7 @@ impl Pinned {
         let before = crate::sys::affinity().map_err(|e| with("cannot read the processors of this thread", e))?;
         crate::sys::set_affinity(&crate::sys::cpu_set(&[cpu]))
             .map_err(|e| with(&format!("cannot tie this thread to processor {cpu}"), e))?;
-        Ok(Pinned { cpu, before })
+        Ok(Pinned { cpu, before, _here: Here::default() })
     }
 
     /// The processor it is tied to.
@@ -176,7 +192,7 @@ impl RealTime {
             );
             return Err(error);
         }
-        Ok(RealTime { priority, previous_policy, previous, pinned })
+        Ok(RealTime { priority, previous_policy, previous, pinned, _here: Here::default() })
     }
 
     /// The priority it runs with.
@@ -198,6 +214,79 @@ impl Drop for RealTime {
         // than it had, never with less safety.
         let _ = crate::sys::set_scheduler(self.previous_policy, &self.previous);
         // `pinned` drops after this, giving the processors back.
+    }
+}
+
+thread_local! {
+    // The guards a thread keeps for whoever took them there (see `Kept`), by number.
+    static KEPT: std::cell::RefCell<Vec<(u64, Box<dyn std::any::Any>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A real-time guard ([`RealTime`] or [`Pinned`]) kept by the thread that took it, for an
+/// owner that may move between threads before it takes it and after (a cycle). Dropped on
+/// that thread, it gives the guard back there; dropped on another, the guard stays with its
+/// thread and goes when that thread ends: a guard never gives back a thread it was not
+/// taken on (D-168).
+#[derive(Debug)]
+pub struct Kept {
+    number: u64,
+    thread: std::thread::ThreadId,
+    priority: Option<i32>,
+    cpu: Option<usize>,
+}
+
+impl Kept {
+    /// Keeps `rt` on this thread.
+    #[must_use]
+    pub fn realtime(rt: RealTime) -> Kept {
+        let (priority, cpu) = (Some(rt.priority()), rt.cpu());
+        Kept::keep(Box::new(rt), priority, cpu)
+    }
+
+    /// Keeps `pinned` on this thread.
+    #[must_use]
+    pub fn pinned(pinned: Pinned) -> Kept {
+        let cpu = Some(pinned.cpu());
+        Kept::keep(Box::new(pinned), None, cpu)
+    }
+
+    fn keep(guard: Box<dyn std::any::Any>, priority: Option<i32>, cpu: Option<usize>) -> Kept {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        KEPT.with(|kept| kept.borrow_mut().push((number, guard)));
+        Kept { number, thread: std::thread::current().id(), priority, cpu }
+    }
+
+    /// The real-time priority it holds, if it is real time.
+    #[must_use]
+    pub fn priority(&self) -> Option<i32> {
+        self.priority
+    }
+
+    /// The processor it ties its thread to, if any.
+    #[must_use]
+    pub fn cpu(&self) -> Option<usize> {
+        self.cpu
+    }
+
+    /// Whether the calling thread is the one it was taken on.
+    #[must_use]
+    pub fn here(&self) -> bool {
+        std::thread::current().id() == self.thread
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if !self.here() {
+            return;
+        }
+        // Taken out before it drops: its drop never runs with the list borrowed.
+        let guard = KEPT.try_with(|kept| {
+            let mut kept = kept.borrow_mut();
+            kept.iter().position(|(n, _)| *n == self.number).map(|at| kept.remove(at))
+        });
+        drop(guard);
     }
 }
 

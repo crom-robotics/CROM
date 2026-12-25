@@ -1535,6 +1535,37 @@ pub unsafe extern "C" fn crom_guarded_with(
     })
 }
 
+/// From inside `body` of `crom_guarded_with`, for code that did not finish (an exception
+/// caught by the binding): the state is poisoned, `CROM_ERR_POISONED` for whoever uses it
+/// until `crom_guarded_recover` (1.14, D-168). `CROM_ERR_ACTIVITY` from outside its `body`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_poison(guarded: *const crom_guarded_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed.
+        let guarded = unsafe { shared(guarded, "guarded")? };
+        guarded.inner.poison_inside()?;
+        Ok(())
+    })
+}
+
+/// Calls `body(user)` holding the state, as it was left, to check it or build it again, and
+/// then it is reached as before: see [`crom::Guarded::recover`] (1.14, D-168).
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_recover(
+    guarded: *const crom_guarded_t,
+    body: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    user: *mut c_void,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed.
+        let guarded = unsafe { shared(guarded, "guarded")? };
+        let body = body.ok_or_else(|| argument("body is null"))?;
+        // SAFETY: the header's contract: `body` takes `user`, and returns (C++ catches inside).
+        guarded.inner.recover(|()| unsafe { body(user) })?;
+        Ok(())
+    })
+}
+
 /// What it measured.
 #[no_mangle]
 pub unsafe extern "C" fn crom_guarded_stats(

@@ -684,12 +684,24 @@ package body Crom.Activities is
       when Error : others =>
          B.Target.Raised := True;
          Ada.Exceptions.Save_Occurrence (B.Target.Failure, Error);
+         --  It did not finish: the state may be half updated.
+         declare
+            Ignored : constant Interfaces.C.int := Crom.C.Guarded_Poison (B.Target.Handle);
+         begin
+            null;
+         end;
    end On_Guarded_C;
 
-   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class) is
+   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class; Recover : Boolean := False) is
       B : aliased Guarded_Box := (Target => K'Unchecked_Access);
+      User : constant System.Address := Boxes.To_Address (B'Unchecked_Access);
    begin
-      Check (Integer (Crom.C.Guarded_With (Handle, On_Guarded_C'Access, Boxes.To_Address (B'Unchecked_Access))));
+      K.Handle := Handle;
+      if Recover then
+         Check (Integer (Crom.C.Guarded_Recover (Handle, On_Guarded_C'Access, User)));
+      else
+         Check (Integer (Crom.C.Guarded_With (Handle, On_Guarded_C'Access, User)));
+      end if;
       if K.Raised then
          Ada.Exceptions.Reraise_Occurrence (K.Failure);
       end if;

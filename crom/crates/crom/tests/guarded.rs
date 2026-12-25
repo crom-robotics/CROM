@@ -99,9 +99,12 @@ fn with_inside_with_is_refused_and_nothing_runs() {
     assert_eq!((a.with(|v| *v).unwrap(), b.with(|v| *v).unwrap()), (1, 2));
 }
 
+// A panic inside with gives the lock back and poisons the state (D-168): the next access is
+// refused, never handed the half-written state as if whole, until its owner recovers it.
 #[test]
-fn a_panic_inside_with_gives_it_back_and_the_state_stays() {
+fn a_panic_inside_with_poisons_it_until_recovered() {
     let g = Guarded::new("state", 5u32, &[]).unwrap();
+    assert!(!g.poisoned());
     let in_thread = g.clone();
     let died = std::thread::spawn(move || {
         in_thread
@@ -113,14 +116,40 @@ fn a_panic_inside_with_gives_it_back_and_the_state_stays() {
     })
     .join();
     assert!(died.is_err());
-    // Given back: another thread takes it at once, with what was written before the panic.
-    assert_eq!(g.with(|v| *v).unwrap(), 6);
-    // And with inside with is refused only while inside: the panic did not leave it marked.
-    let reused = std::thread::spawn({
+    assert!(g.poisoned());
+    // Given back (no wait), but poisoned: another thread is refused, and nothing runs.
+    let ran = AtomicU64::new(0);
+    match g.with(|_| ran.fetch_add(1, Ordering::SeqCst)) {
+        Err(Error::Poisoned { name }) => assert_eq!(name, "state"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    let elsewhere = std::thread::spawn({
         let g = g.clone();
-        move || g.with(|v| *v + 1)
+        move || g.with(|v| *v).map_err(|e| e.to_string())
     });
-    assert_eq!(reused.join().unwrap().unwrap(), 7);
+    assert!(elsewhere.join().unwrap().unwrap_err().contains("recover()"));
+    // Its owner sees what the panic left, and makes it whole.
+    let seen = g
+        .recover(|v| {
+            let seen = *v;
+            *v = 0;
+            seen
+        })
+        .unwrap();
+    assert_eq!(seen, 6);
+    assert!(!g.poisoned());
+    assert_eq!(g.with(|v| *v + 1).unwrap(), 1);
+    // A panic inside recover poisons it again.
+    let again = g.clone();
+    assert!(std::thread::spawn(move || again.recover(|_| panic!("no way back"))).join().is_err());
+    assert!(matches!(g.with(|v| *v), Err(Error::Poisoned { .. })));
+    // Recover inside with is refused: never nested.
+    let other = Guarded::new("other", 1u32, &[]).unwrap();
+    let nested = other.with(|_| g.recover(|_| ())).unwrap();
+    assert!(matches!(nested, Err(Error::Activity { .. })));
+    g.recover(|v| *v = 2).unwrap();
+    assert_eq!(g.with(|v| *v).unwrap(), 2);
 }
 
 #[test]

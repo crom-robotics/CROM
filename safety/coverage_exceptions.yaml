@@ -36,13 +36,6 @@ CE-3:
   kind: interleaving
   reason: "Another process frees or takes the entry of a dead reader between the look and the free; free refuses a stale word."
   shown_by: ["crom/crates/crom-shm/src/tests.rs::registry_claim_and_free_edges"]
-CE-4:
-  file: "crom/crates/crom-shm/src/clock.rs"
-  condition: "if !FileLock::is_held(lock).unwrap_or(false) {"
-  never: "false"
-  kind: interleaving
-  reason: "A live source that stays in the middle of writing its page through every look of a reader."
-  shown_by: ["crom/crates/crom-shm/tests/clock.rs::readers_never_see_half_a_change"]
 CE-5:
   file: "crom/crates/crom-shm/src/clock.rs"
   condition: "if let Some(state) = look(&self.map) {"
@@ -511,12 +504,6 @@ CE-82:
   never: "false"
   kind: system
   reason: "A watched cycle has its status page, unless the system could not make it."
-CE-83:
-  file: "crom/crates/crom/src/watch.rs"
-  condition: "if let Some(status) = &w.status {"
-  never: "false"
-  kind: system
-  reason: "A watched cycle has its status page, unless the system could not make it."
 CE-84:
   file: "crom/crates/crom/src/watch.rs"
   condition: "if let Some(bell) = base.and_then(|base| crate::directory::Directory::of(base).ok()) {"
@@ -767,3 +754,23 @@ CE-124:
   kind: outside
   reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
   shown_by: ["crom/crates/crom/tests/describe.rs::a_rate_that_is_asked_is_said_as_it_would_be_now"]
+CE-125:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if seq & 1 == 0 {"
+  never: "true"
+  kind: interleaving
+  reason: "The source ends its write between the last look of a reader and its reading of the sequence."
+  shown_by: ["crom/crates/crom-shm/src/clock.rs::a_source_stopped_mid_write_or_unreadable_keeps_the_last_reading"]
+CE-126:
+  file: "crom/crates/crom-shm/src/clock.rs"
+  condition: "if futex::wait(word(map, SEQ), seq, Duration::from_nanos(left)).is_err() {"
+  never: "true"
+  kind: system
+  reason: "A futex wait on a mapped word fails only if the kernel refuses futexes."
+CE-127:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if !w.publish(started, took, || {}) {"
+  never: "true"
+  kind: interleaving
+  reason: "The step ends while the watch writes it stuck; the race is forced on publish itself."
+  shown_by: ["crom/crates/crom/src/watch.rs::a_step_that_ends_while_it_is_said_stuck_leaves_the_page_clean"]

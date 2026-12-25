@@ -249,8 +249,9 @@ impl<S: Source> ComponentBuilder<S> {
             crate::describe::component(&node, &params);
         }
         let control = crate::control::page(&domain.control_dir(), &node);
-        // The watch of steps that do not end (D-104), made here and not by a cycle's thread.
-        crate::watch::start();
+        // The watch of steps that do not end (D-104), made here and not by a cycle's thread;
+        // a component that would be unwatched is not made (D-168).
+        crate::watch::start()?;
         let teller = crate::report::Teller::of(&domain);
         Ok(Component {
             name: self.name,

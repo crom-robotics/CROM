@@ -2557,7 +2557,8 @@ procedure Test_Api is
       --  Before they run, anybody; never nested, and nothing runs inside.
       Grids.Use_State (Grid, Nested);
       Check (Nested.Refused, "a guarded state inside another is refused");
-      --  What On_State raises leaves Use_State, the state given back as it was left.
+      --  What On_State raises leaves Use_State and poisons the state (D-168): refused until
+      --  Recover_State, which sees it as it was left.
       begin
          Grids.Use_State (Grid, Bad);
          Check (False, "the exception of the work was lost");
@@ -2565,8 +2566,16 @@ procedure Test_Api is
          when Error : Program_Error =>
             Check (Ada.Exceptions.Exception_Message (Error) = "on purpose", "the same exception");
       end;
+      begin
+         Grids.Use_State (Grid, L);
+         Check (False, "a poisoned state was reached");
+      exception
+         when Crom.Poisoned_Error => null;
+      end;
+      Grids.Recover_State (Grid, L);
+      Check (L.First = 7, "recovered as it was left");
       Grids.Use_State (Grid, L);
-      Check (L.First = 7, "given back as it was left");
+      Check (L.First = 7, "reached again once recovered");
       --  Whole again before the run: the reader checks that it stays so.
       declare
          Clean : Paint;
