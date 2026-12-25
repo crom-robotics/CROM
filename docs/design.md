@@ -6695,6 +6695,43 @@ D-140 (21.11).
 
 **Status.** Implemented.
 
+### 13.20 What crosses machines is lost only where it is counted (D-175)
+
+**Status.** Proposed (2026-12-25), for fmrico to review. Found by the stress bench's network
+dimension (D-164, `two_machines`).
+
+**The problem.** The gateway publishes on Zenoh with Zenoh's default congestion control, which
+drops a message when the link is congested (`crom-zenoh/shim/crom_zenoh_shim.c`, the
+publisher's options). A topic with history then loses messages between machines, and nothing in
+CROM counts them: under netem (20 ± 5 ms, 0.3 % loss, link cuts) a full run lost 71 083
+messages of topics with history around the cuts, none of them said anywhere. This breaks
+D-171's rule 2, "a loss is never silent", for exactly the case where a loss is most likely.
+
+**Decision (proposed).**
+1. **Topics with history are published with congestion control `Block` by the gateway**, as
+   `rmw_zenoh` does for reliable endpoints that keep their history; latest-only topics keep
+   `Drop` (an older value is worth nothing once a newer one exists). Blocking only slows the
+   gateway's forwarding thread: local writers never wait for it (their slots are shared memory),
+   and when the gateway falls behind its own slot reader, what it misses is counted by the
+   history reader that already counts losses (D-165, D-171).
+2. **The receiving gateway counts gaps** in the per-writer sequence numbers that already travel
+   with every message, and publishes them as losses of that writer: they reach `drain`,
+   `SampleInfo`, the port counters, `crom ps` and the status page through the general part of
+   D-171's rule 2, the same as a local loss.
+3. **Queries** (services and actions across machines) that Zenoh loses are already ended by
+   their timeouts; the gateway also counts them, so `crom ps` shows a service that loses
+   requests on a link.
+4. The bench's `two_machines` judges losses of topics with history: zero outside the cuts, and
+   every one counted during them.
+
+**Rejected.** Keeping `Drop` and only counting: a reliable topic would still lose messages that
+blocking would have delivered once the link recovers. `Block` for every topic: latest-only
+topics would queue values nobody needs.
+
+**Open.** Whether a topic declared `local` or with `integrity` changes anything here (it does
+not cross, or it crosses with its check); the bound of a blocked gateway on a link that never
+recovers (it falls behind and counts, it never blocks a writer).
+
 ## 14. Services, actions, parameters, TF and recording
 
 A topic that holds the latest value does not cover requests, long-running goals, configuration,
@@ -14503,3 +14540,4 @@ When you add a decision, add its row.
 | D-172 | 22.16 What 1.0 promises for safety, and how a safety function is integrated | 22.3, 22.8, 22.14, D-166, D-168 |
 | D-173 | 16.22 Tested from what the user wants, in every combination | 16.20, D-164, D-166, D-167 |
 | D-174 | 8.31 A component says how it runs | 8.25, D-157, D-173 |
+| D-175 | 13.20 What crosses machines is lost only where it is counted (proposed) | 13.x, D-171, D-164 |
