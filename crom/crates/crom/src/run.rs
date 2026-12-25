@@ -1297,6 +1297,9 @@ pub struct Cycle {
     // (as `pace`).
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
+    // The trigger on ports an activity wakes on without owning them (D-162): its sequence
+    // takes it as one of its own.
+    pub(crate) data_of: Option<crate::Trigger>,
     pending: bool,
     last_turn: Option<i64>,
     // Whether the cycle that begins runs for a trigger, and the names of its marks in the
@@ -1550,6 +1553,7 @@ impl Cycle {
             within: None,
             raises: Vec::new(),
             on: Vec::new(),
+            data_of: None,
             rates: None,
             sequence: None,
             pending: false,
@@ -3018,6 +3022,13 @@ impl Cycle {
         }
     }
 
+    // Also runs on the data of ports it does not own (D-162), through `trigger`, a trigger on
+    // ports of its own.
+    pub(crate) fn on_new_data_of(&mut self, trigger: crate::Trigger) {
+        self.on(&trigger);
+        self.data_of = Some(trigger);
+    }
+
     // Listens to `trigger`; whether it was new. The trigger of its own inputs and requests
     // is what its contract already says (on_new_data, on_request).
     fn listen(&mut self, trigger: &crate::Trigger) -> bool {
@@ -3669,7 +3680,7 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
 /// ```
 #[derive(Debug, Default)]
 pub struct StageSetup {
-    cycle: Option<String>,
+    pub(crate) cycle: Option<String>,
     period: Option<Result<Duration, f64>>,
     deadline: Option<Duration>,
     start: Option<State>,
@@ -4094,6 +4105,12 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &mut setup)?));
         }
         let mut triggers = self.triggers;
+        // A step on the data of ports it does not own (an activity, D-162): its trigger on them.
+        for (_, stage) in &stages {
+            if let Some(of) = &stage.cycle().data_of {
+                triggers.push(of.clone());
+            }
+        }
         // A stage on the data of its own inputs, or on the requests to its servers: a trigger
         // by data on their topics (D-156, D-161).
         // Which stage each of these triggers is of, to follow its ports when they move.

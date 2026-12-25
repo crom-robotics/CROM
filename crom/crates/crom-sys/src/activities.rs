@@ -49,6 +49,9 @@ pub const CROM_PORT_SERVER: i32 = 7;
 pub const CROM_PORT_ACTION_SERVER: i32 = 8;
 /// The server of an action, several goals at once (a `crom_goals_server_t`, 1.10).
 pub const CROM_PORT_GOALS_SERVER: i32 = 9;
+/// An input whose new data wakes an activity that does not own it (a `crom_in_t`, 1.14,
+/// D-162): read, drained and checked by whoever reads it, from any activity.
+pub const CROM_PORT_IN_WATCHED: i32 = 10;
 
 /// A port given to a stage or an activity: what it is, and its handle. Fixed: it never grows
 /// (a new kind of port is a new `kind`), so lists of them need no element size (Aud-23).
@@ -189,6 +192,10 @@ fn give_step(
     }
     for trigger in &on {
         activity.on(trigger)?;
+    }
+    if !stage.watched.is_empty() {
+        let ports: Vec<&dyn crom::InputPort> = stage.watched.iter().map(|i| &i.inner as &dyn crom::InputPort).collect();
+        activity.on_new_data_of(&ports)?;
     }
     let given = stage.given;
     // Its rate and the most often it runs, asked of the caller when its component becomes active.
@@ -357,9 +364,10 @@ impl AskedRate {
     }
 }
 
-unsafe fn port_list(ports: *const crom_port_t, count: usize) -> Result<Vec<RawPort>, Fail> {
+// The ports given, and apart the inputs only watched (CROM_PORT_IN_WATCHED).
+unsafe fn port_list<'a>(ports: *const crom_port_t, count: usize) -> Result<(Vec<RawPort>, Vec<&'a crom_in_t>), Fail> {
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     if ports.is_null() {
         return Err(argument("ports is null"));
@@ -367,29 +375,35 @@ unsafe fn port_list(ports: *const crom_port_t, count: usize) -> Result<Vec<RawPo
     if count > isize::MAX as usize / std::mem::size_of::<crom_port_t>() {
         return Err(argument("too many ports"));
     }
-    // SAFETY: a non-null pointer refers to `count` ports, as the header requires.
+    // SAFETY: a non-null pointer refers to `count` ports, as the header requires, and a
+    // watched input is a live handle made by this library (shared: read by others too).
     let given = unsafe { std::slice::from_raw_parts(ports, count) };
-    given
-        .iter()
-        .map(|port| {
-            if port.handle.is_null() {
-                return Err(argument("a port is null"));
+    let mut watched: Vec<&'a crom_in_t> = Vec::new();
+    let mut list = Vec::with_capacity(count);
+    for port in given {
+        if port.handle.is_null() {
+            return Err(argument("a port is null"));
+        }
+        let h = port.handle;
+        list.push(match port.kind {
+            CROM_PORT_IN => RawPort::In(h.cast()),
+            CROM_PORT_OUT => RawPort::Out(h.cast()),
+            CROM_PORT_SHARED_READER => RawPort::SharedReader(h.cast()),
+            CROM_PORT_SHARED_WRITER => RawPort::SharedWriter(h.cast()),
+            CROM_PORT_MAILBOX_RECEIVER => RawPort::MailboxReceiver(h.cast()),
+            CROM_PORT_MAILBOX_SENDER => RawPort::MailboxSender(h.cast()),
+            CROM_PORT_SERVER => RawPort::Server(h.cast()),
+            CROM_PORT_ACTION_SERVER => RawPort::ActionServer(h.cast()),
+            CROM_PORT_GOALS_SERVER => RawPort::GoalsServer(h.cast()),
+            CROM_PORT_IN_WATCHED => {
+                // SAFETY: as above.
+                watched.push(unsafe { &*h.cast::<crom_in_t>() });
+                continue;
             }
-            let h = port.handle;
-            Ok(match port.kind {
-                CROM_PORT_IN => RawPort::In(h.cast()),
-                CROM_PORT_OUT => RawPort::Out(h.cast()),
-                CROM_PORT_SHARED_READER => RawPort::SharedReader(h.cast()),
-                CROM_PORT_SHARED_WRITER => RawPort::SharedWriter(h.cast()),
-                CROM_PORT_MAILBOX_RECEIVER => RawPort::MailboxReceiver(h.cast()),
-                CROM_PORT_MAILBOX_SENDER => RawPort::MailboxSender(h.cast()),
-                CROM_PORT_SERVER => RawPort::Server(h.cast()),
-                CROM_PORT_ACTION_SERVER => RawPort::ActionServer(h.cast()),
-                CROM_PORT_GOALS_SERVER => RawPort::GoalsServer(h.cast()),
-                other => return Err(argument(&format!("{other} is not a kind of port"))),
-            })
-        })
-        .collect()
+            other => return Err(argument(&format!("{other} is not a kind of port"))),
+        });
+    }
+    Ok((list, watched))
 }
 
 // What a stage asks for when its caller does not know a field: nothing at all.
@@ -425,6 +439,8 @@ struct Stage<'a> {
     // None for an activity whose turns are taken elsewhere (crom_activity_take_turns).
     step: Option<crom_step_fn>,
     ports: Vec<RawPort>,
+    // Inputs whose data wakes the activity, not its own (D-162).
+    watched: Vec<&'a crom_in_t>,
 }
 
 // A stage of a chain (`in_chain`: its component and cycle too) or of an activity, checked in
@@ -443,8 +459,13 @@ unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_chain: bool) -> Result<Sta
             (None, None)
         };
         let step = given.step;
-        let ports = port_list(given.ports, given.port_count)?;
-        Ok(Stage { given, component, cycle, step, ports })
+        let (ports, watched) = port_list(given.ports, given.port_count)?;
+        if in_chain && !watched.is_empty() {
+            return Err(argument(
+                "stage: a step of a chain wakes on inputs it does not own through crom_chain_trigger_on_ports",
+            ));
+        }
+        Ok(Stage { given, component, cycle, step, ports, watched })
     }
 }
 
@@ -492,7 +513,7 @@ pub unsafe extern "C" fn crom_chain_add(chained: *mut crom_chain_t, stage: *cons
         // SAFETY: the header's contract: a handle made by this library and a readable stage.
         let (chained, stage) = unsafe { (handle(chained, "chain")?, stage_of(stage, true)) };
         let inner = chained.inner.as_mut().ok_or_else(|| argument("the chain already ran"))?;
-        let Stage { given, component, cycle: cycle_name, step, ports: list } = stage?;
+        let Stage { given, component, cycle: cycle_name, step, ports: list, .. } = stage?;
         let step = step.ok_or_else(|| argument("stage: step is null"))?;
         let component = component.ok_or_else(|| argument("stage: component is null"))?;
         let schedule = inner

@@ -421,6 +421,40 @@ impl Activity<'_> {
         Ok(self)
     }
 
+    /// It also runs as soon as one of `ports` has new data, without owning them (D-162): they
+    /// go on being read, drained and checked by whoever reads them, from any activity. It
+    /// follows them when they move (`crom remap`). Besides its clock, at most as often as its
+    /// schedule's `at_most` says; with [`crate::Schedule::on_triggers`], only then. The
+    /// [`crate::DataTrigger`] it gives says, in its step, which of them has new data
+    /// ([`crate::DataTrigger::has_new`] by place), and takes others with `watch`. Said once,
+    /// before its step is given.
+    ///
+    /// ```ignore
+    /// let mut sense = sensors.activity("sense", crom::Schedule::on_triggers())?;
+    /// let fresh = sense.on_new_data_of(&[&scan, &imu])?;
+    /// ```
+    pub fn on_new_data_of(&mut self, ports: &[&dyn crate::InputPort]) -> Result<crate::DataTrigger, Error> {
+        let name = format!("{}:ports", self.owner.name);
+        let cycle = match &mut self.engine {
+            Engine::Waiting(cycle, _) => cycle,
+            _ => {
+                return Err(Error::Cycle {
+                    name: self.label.clone(),
+                    reason: "the ports it wakes on are said before its step is given".into(),
+                })
+            }
+        };
+        if cycle.data_of.is_some() {
+            return Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: "on_new_data_of is said once: give it every port at once (or watch others later)".into(),
+            });
+        }
+        let trigger = crate::trigger::on_ports(&name, ports)?;
+        cycle.on_new_data_of(trigger.clone());
+        Ok(crate::DataTrigger::new(trigger))
+    }
+
     // Its cycle, while it has no step yet, for a shared trigger.
     fn waiting_cycle(&mut self, trigger: &crate::Trigger) -> Result<&mut Cycle, Error> {
         if !trigger.is_shared() {
@@ -1007,6 +1041,24 @@ pub fn plan_run<'a, 'l, S: Source>(
             return Err(Error::Argument(format!(
                 "component {name} follows a component that is not in the run: run its leader with it"
             )));
+        }
+    }
+    // The main cycle of a component given to the run is its driver: a step of a chain cannot
+    // be it too.
+    for component in components.iter().filter(|c| !c.follows()) {
+        let fqn = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let unnamed =
+            chains.iter().find(|c| c.stages.iter().any(|(name, setup, _)| *name == fqn && setup.cycle.is_none()));
+        if let Some(chain) = unnamed {
+            return Err(Error::Cycle {
+                name: fqn,
+                reason: format!(
+                    "it is a step of chain '{}' and is also given to the run, which drives its life cycle with a main \
+                     cycle of its own: name its cycle in the chain (`.cycle(\"name\")`), or give the run the chain only, \
+                     without the component",
+                    chain.owner.name
+                ),
+            });
         }
     }
     // What the components keep runs first, in the order they were kept; then what was given.

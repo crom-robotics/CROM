@@ -2222,3 +2222,61 @@ fn turns_are_rung_on_a_socket_and_taken_without_waiting() {
         crom_component_destroy(component);
     }
 }
+
+// D-162 "an activity too": an activity with no clock wakes on the data of an input it does
+// not own (CROM_PORT_IN_WATCHED), and a stage of a chain refuses one.
+#[test]
+fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
+    let t = TestDir::new();
+    let (writer, listener) = (t.component("writer"), t.component("watcher"));
+    let (ty, news) = (c(TYPE), c("/news"));
+    let (mut out, mut input) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_connect_out(writer, news.as_ptr(), ty.as_ptr(), null(), &mut out), CROM_OK);
+        assert_eq!(crom_connect_in(listener, news.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_OK);
+    }
+    let book = Book::default();
+    book.stop_after.store(3, Ordering::SeqCst);
+    let watched = [crom_port_t { kind: CROM_PORT_IN_WATCHED, handle: input.cast() }];
+    let given = stage(&book, &watched);
+    let mut schedule = every_ms(1000);
+    schedule.run_flags = CROM_RUN_WITHOUT_CLOCK;
+    let (name, mut made) = (c("sense"), null_mut());
+    let status = unsafe { crom_activity_create(listener, name.as_ptr(), &schedule, &given, &mut made) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    let o = out as usize;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = done.clone();
+    let publisher = std::thread::spawn(move || {
+        let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+        while !over.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(unsafe { crom_out_set(o as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+        }
+    });
+    let started = std::time::Instant::now();
+    let status = unsafe { crom_run(listener, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    done.store(true, Ordering::SeqCst);
+    publisher.join().unwrap();
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(book.steps.load(Ordering::SeqCst), 3);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "woken by data: {:?}", started.elapsed());
+    // The input is still free: read by anyone, never owned by the activity.
+    let mut updated = false;
+    assert_eq!(unsafe { crom_in_updated(input, &mut updated) }, CROM_OK);
+    // A step of a chain wakes on what it does not own through crom_chain_trigger_on_ports.
+    let (chain_name, mut chained) = (c("rt"), null_mut());
+    assert_eq!(unsafe { crom_chain_create(chain_name.as_ptr(), &every_ms(10), &mut chained) }, CROM_OK);
+    let mut in_chain = stage(&book, &watched);
+    in_chain.component = listener;
+    assert_eq!(unsafe { crom_chain_add(chained, &in_chain) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("crom_chain_trigger_on_ports"), "{}", last_error());
+    unsafe {
+        crom_out_destroy(out);
+        crom_chain_destroy(chained);
+        crom_activity_destroy(made);
+        crom_in_destroy(input);
+        crom_component_destroy(listener);
+        crom_component_destroy(writer);
+    }
+}

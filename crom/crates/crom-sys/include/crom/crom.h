@@ -1687,7 +1687,11 @@ typedef enum crom_port_kind_t
    * one of them is asked. */
   CROM_PORT_SERVER = 7,           /* crom_server_t */
   CROM_PORT_ACTION_SERVER = 8,    /* crom_action_server_t */
-  CROM_PORT_GOALS_SERVER = 9      /* crom_goals_server_t */
+  CROM_PORT_GOALS_SERVER = 9,     /* crom_goals_server_t */
+  /* (1.14, D-162) An input whose new data wakes the activity, which does not own it: it goes
+   * on being read, drained and checked by whoever reads it. Activities only (a step of a
+   * chain uses crom_chain_trigger_on_ports); with CROM_RUN_WITHOUT_CLOCK, only then. */
+  CROM_PORT_IN_WATCHED = 10       /* crom_in_t */
 } crom_port_kind_t;
 
 typedef struct crom_port_t

@@ -668,3 +668,16 @@ fn a_component_says_once_how_it_runs_its_schedule_or_activities() {
     let mut nothing = lone.schedule(Schedule::on_triggers()).unwrap();
     assert!(nothing.step((), |_, _| Ok(())).is_err());
 }
+
+// A component whose main cycle is a stage of a chain cannot also be given to the run, which
+// drives its life cycle with a main cycle of its own: the run says what is wrong and what to do.
+#[test]
+fn the_component_of_a_chain_given_to_the_run_is_said_clearly() {
+    let t = TestDomain::new();
+    let sensor = t.component("sensor_of_chain");
+    let mut chain = Chain::new("rt", every(5).max_cycles(3));
+    chain.add(&sensor, (), |_, _| Ok(())).unwrap();
+    let refused = crom::run(&[&sensor], vec![], vec![chain]).unwrap_err().to_string();
+    assert!(!refused.contains("give the others a name"), "{refused}");
+    assert!(refused.contains("chain 'rt'") && refused.contains(".cycle("), "{refused}");
+}
