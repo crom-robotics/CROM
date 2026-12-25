@@ -201,11 +201,13 @@ fn a_stale_input_said_is_not_said_again_within_ten_seconds() {
 // Verifies SR-26.
 #[test]
 fn misses_out_of_the_window_do_not_count() {
+    // The window itself is judged without the clock (run.rs, miss_window_tests): here, that a
+    // run whose slow cycles are spaced counts each of them. Whether a fast cycle of a loaded
+    // machine is late too is the machine's, not what is checked (D-173).
     let t = TestDomain::new();
     let mut c = t.component("sometimes");
     let n = AtomicU32::new(0);
-    // A slow cycle every fifth: never two in the last three.
-    let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 3).max_cycles(30);
+    let schedule = every(5).deadline(2 * MS).max_cycles(30);
     let report = c
         .run(schedule, (), |_, ()| {
             if n.fetch_add(1, Ordering::SeqCst) % 5 == 0 {

@@ -464,6 +464,14 @@ self.activity('answer', self.answer, on_request=[self.service])           # no c
 - **On new data** of the inputs in `on_new_data` (D-156); they become the activity's own.
 - **On a request** to a server in `on_request` (a service or an action server).
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `on_new_data_of=[scan]` wakes it on inputs another
+  part of the program reads (it follows them when they move), and `on_topics=['/scan']` on
+  topics by name, without reading them.
+
+`hz_from=f` is its rate, asked of `f` each time the component becomes active (D-147): its
+`hz` is then the most often it runs. A step given to `run()` wakes on its own inputs and
+servers too (`on_new_data`, `on_request`: it runs as an activity of one step);
+`on_new_data_of`, `on_topics` and `hz_from` are of an activity or a schedule.
 
 ```python
 class Planner(crom.Component):
@@ -526,7 +534,8 @@ in the calling thread, with nothing else; in `crom.run` it runs in a thread of i
 to the activities, with the same life cycles and the same end. `pipeline.py` (a chain run
 alone), `two_rates.py` and `reconfigure.py` in `crom_examples` are complete programs.
 
-`add` says more about a step with keywords:
+`add` says more about a step with keywords (`on_request=True`: it also runs as soon as a
+server among its ports is asked):
 
 ```python
 chain.add(controller, command, inputs=[scan], hz=30.0)             # its own rate

@@ -3692,6 +3692,48 @@ TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
     crom::Status::Argument);
 }
 
+// D-162, D-173: an activity woken by an input it does not own, or by a topic by name, under a
+// clock of a minute; a step given to run() that wakes on its inputs runs as an activity.
+TEST(Activities, wake_on_inputs_not_owned_topics_and_a_run_on_its_inputs)
+{
+  for (int how = 0; how < 3; ++how) {
+    Domain domain;
+    auto writer = domain.component("writer");
+    auto listener = domain.component("listener");
+    auto out = writer.connect_out<String>("/news");
+    auto in = listener.connect_in<String>("/news");
+    std::vector<std::string> got;
+    auto step = [&](crom::Cycle & cycle) {
+        in.drain([&](const String & m, const crom::SampleInfo &) {got.push_back(m.data);});
+        if (!got.empty()) {cycle.stop();}
+      };
+    std::thread talker([&] {
+        std::this_thread::sleep_for(300ms);
+        out.set(text("news"));
+      });
+    const auto started = std::chrono::steady_clock::now();
+    if (how == 0) {
+      listener.activity("listen", every(60s).on_new_data_of(in).at_most(100.0), step);
+      crom::run(listener);
+    } else if (how == 1) {
+      listener.activity("listen", every(60s).on_topics({"/news"}).at_most(100.0), step);
+      crom::run(listener);
+    } else {
+      listener.run(every(60s).on_new_data(in).at_most(100.0), crom::Inputs(in), step);
+    }
+    talker.join();
+    EXPECT_EQ(got, std::vector<std::string>{"news"}) << how;
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 30s) << how;
+  }
+  Domain domain;
+  auto node = domain.component("node");
+  auto in = node.connect_in<String>("/t");
+  // A step given to run() runs by its schedule and its own inputs.
+  EXPECT_EQ(status_of([&] {node.run(every(1s).on_new_data_of(in), [](crom::Cycle &) {});}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.run(every(1s).hz_from([] {return 1.0;}), [](crom::Cycle &) {});}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.activity("x", every(1s).on_topics({"/a", "/a"}), [](crom::Cycle &) {});}), crom::Status::Argument);
+}
+
 // A value that is not a message: something of the program, with memory of its own.
 struct Grid
 {

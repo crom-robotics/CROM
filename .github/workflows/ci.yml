@@ -93,6 +93,10 @@ jobs:
         run: |
           colcon test --parallel-workers 1 --event-handlers console_direct+
           colcon test-result --verbose
+      - name: The matrix and the acceptance examples (D-173)
+        if: always()
+        # Each cell and each example, passing, not applicable (and why) or open: what the tests said.
+        run: cat build/crom_matrix/matrix_*.txt build/crom_acceptance/acceptance.txt 2>/dev/null || true
 
   lyrical:
     name: colcon build and test, Lyrical

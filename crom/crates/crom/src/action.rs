@@ -35,6 +35,7 @@ use crom_idl::Source;
 use crom_shm::control::PortKind;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the result of a goal is kept after it ended, for whoever asks late.
@@ -1740,6 +1741,17 @@ macro_rules! action_port {
                 self.asked_on(topics);
             }
 
+            // Every part it writes with belongs to the activity that owns it.
+            fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+                let mut first = None;
+                self.each_part(&mut |port| {
+                    if let Err(e) = port.adopt(owner) {
+                        first.get_or_insert(e);
+                    }
+                });
+                first.map_or(Ok(()), Err)
+            }
+
             fn between_cycles(&mut self) {
                 self.each_part(&mut |port| port.between_cycles());
                 // What is asked from outside is done between cycles too (D-161).
@@ -1776,6 +1788,10 @@ macro_rules! wrapped_action_port {
 
             fn request_topics(&self, topics: &mut Vec<String>) {
                 self.raw.request_topics(topics);
+            }
+
+            fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+                self.raw.adopt(owner)
             }
 
             fn between_cycles(&mut self) {

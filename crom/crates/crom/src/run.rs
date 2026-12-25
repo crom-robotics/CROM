@@ -710,6 +710,14 @@ impl Schedule {
         self.at_most
     }
 
+    /// Whether something besides its clock wakes it, or it asks for the calling thread: what
+    /// only an activity does, never cycles the program drives (the C interface refuses it,
+    /// D-173).
+    #[doc(hidden)]
+    pub fn is_of_an_activity(&self) -> bool {
+        self.data_wake().is_some() || self.in_calling_thread
+    }
+
     // What wakes the step besides its clock, if anything does (D-161).
     pub(crate) fn data_wake(&self) -> Option<Wake> {
         (self.on_new_data || self.on_request).then_some(Wake {
@@ -2272,6 +2280,11 @@ impl Cycle {
                             }
                         }
                     }
+                    // A writer came (a new client of a server): back to the sequence, which
+                    // attends the ports of its stages between cycles (D-173).
+                    if data.lock().unwrap_or_else(|e| e.into_inner()).writers_came() {
+                        return Ok(Begin::Rest);
+                    }
                     continue;
                 }
                 let (base, base_mono) = self.clock_base;
@@ -3324,8 +3337,7 @@ impl Cycle {
     // is already late must not be made later.
     fn watch_deadline(&mut self, missed: bool, took: Duration, now: Instant) {
         let (miss, after, within) = self.schedule.miss;
-        let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
-        self.misses = ((self.misses << 1) | u64::from(missed)) & mask;
+        self.misses = miss_window(self.misses, missed, within);
         if missed {
             self.warned.1 += 1;
             if took >= self.warned.2 {
@@ -4112,6 +4124,15 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &mut setup)?));
         }
         let mut triggers = self.triggers;
+        // The triggers by data of an activity, on inputs it does not own or on topics (D-162):
+        // watched as those of a chain.
+        for (_, stage) in &stages {
+            for trigger in stage.cycle().on.iter().filter(|t| t.is_data()) {
+                if !triggers.iter().any(|t| t.same(trigger)) {
+                    triggers.push(trigger.clone());
+                }
+            }
+        }
         // A stage on the data of its own inputs, or on the requests to its servers: a trigger
         // by data on their topics (D-156, D-161).
         // Which stage each of these triggers is of, to follow its ports when they move.
@@ -4274,9 +4295,16 @@ impl<'a> Sequence<'a> {
                     }
                 }
                 Begin::Rest => {
-                    // Only a sequence with a watch rests: a port moved (`crom remap`, or the
-                    // program), and the watch follows the topics of its stages and of its
-                    // triggers on ports now (D-162).
+                    // Only a sequence with a watch rests: a writer came, and the stages woken
+                    // by requests attend their servers now, so that a new client is answered
+                    // (its reply topic opened) before their next cycle (D-173).
+                    for (_, stage) in &mut stages {
+                        if stage.cycle().schedule.on_request {
+                            stage.each_port(&mut |port| port.between_cycles());
+                        }
+                    }
+                    // Or a port moved (`crom remap`, or the program), and the watch follows the
+                    // topics of its stages and of its triggers on ports now (D-162).
                     for data in data.iter() {
                         let mut watch = data.lock().unwrap_or_else(|e| e.into_inner());
                         for (index, trigger, topics) in &mut own {
@@ -4567,4 +4595,34 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// The last `within` cycles as bits, the newest lowest, after one that `missed` or not: what a
+// reaction to missed deadlines counts (D-82), whatever the clock says.
+fn miss_window(window: u64, missed: bool, within: u32) -> u64 {
+    let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
+    ((window << 1) | u64::from(missed)) & mask
+}
+
+#[cfg(test)]
+mod miss_window_tests {
+    use super::miss_window;
+
+    // A miss every fifth cycle never makes two in the last three, and a reaction to 2 in 3
+    // never comes; two in a row do (D-173: the test of reactions asserted this through the
+    // time a machine under load takes, and failed there).
+    #[test]
+    fn misses_out_of_the_window_do_not_count() {
+        let mut window = 0;
+        for cycle in 0..60 {
+            window = miss_window(window, cycle % 5 == 0, 3);
+            assert!(window.count_ones() < 2, "cycle {cycle}: {window:b}");
+        }
+        window = miss_window(window, true, 3);
+        window = miss_window(window, true, 3);
+        assert_eq!(window.count_ones(), 2);
+        // At most 64 cycles are kept.
+        let all = (0..100).fold(0, |w, _| miss_window(w, true, 64));
+        assert_eq!(all.count_ones(), 64);
+    }
 }

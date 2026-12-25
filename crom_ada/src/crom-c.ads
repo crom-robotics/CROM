@@ -525,6 +525,10 @@ private package Crom.C is
    function Chain_Add (Handle : System.Address; S : access constant Stage) return int
      with Import, Convention => C, External_Name => "crom_chain_add";
 
+   --  (1.14, D-173) As Chain_Add, the step also woken by requests to its servers.
+   function Chain_Add_On_Request (Handle : System.Address; S : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_chain_add_on_request";
+
    --  (1.2) A trigger of a chain (D-144).
    function Chain_Trigger (Handle : System.Address; Name : char_array; Trigger : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_chain_trigger";
@@ -579,6 +583,17 @@ private package Crom.C is
 
    procedure Activity_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_activity_destroy";
+
+   --  (1.10) The step of an activity made with a null stage.
+   function Activity_Set_Step (Handle : System.Address; Code : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_activity_set_step";
+
+   --  (1.14, D-162, D-173) Before its step: also woken by inputs it does not own, or by topics.
+   function Activity_On_New_Data_Of (Handle : System.Address; Inputs : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_activity_on_new_data_of";
+
+   function Activity_On_Topics (Handle : System.Address; Topics : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_activity_on_topics";
 
    function Component_Schedule
      (Component : System.Address;

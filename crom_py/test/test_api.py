@@ -3418,6 +3418,70 @@ def test_an_activity_runs_on_new_data_without_a_clock(domain):
     assert status_of(listener.activity, 'x', listen, on_new_data=['/scan161']) == crom.Status.ARGUMENT
 
 
+def test_an_activity_wakes_on_inputs_it_does_not_own_and_on_topics(domain):
+    # D-162, D-173: under a clock of a minute, woken by the data of an input another part of
+    # the program reads, or of a topic by name; the input is read where the program keeps it.
+    for how in ('on_new_data_of', 'on_topics'):
+        writer, listener = domain.component(f'writer_{how}'), domain.component(f'listener_{how}')
+        topic = f'/scan_{how}'
+        scan = listener.connect_in(String, topic)
+        got = []
+
+        def listen(cycle):
+            got.extend(m.data for m, _ in scan.drain())
+            if got:
+                cycle.stop()
+
+        woken = {how: [scan] if how == 'on_new_data_of' else [topic]}
+        # Besides its clock, at most 100 runs a second for the data.
+        listener.activity('listen', listen, period=60.0, at_most=100.0, **woken)
+        thread, _out = _publish_later(writer, topic, 0.3)
+        started = time.monotonic()
+        crom.run(listener)
+        thread.join()
+        assert got == ['news'] and time.monotonic() - started < 30, how
+    node = domain.component('checked')
+    assert status_of(node.activity, 'x', lambda c: None, period=1.0, on_new_data_of=['/t']) == crom.Status.ARGUMENT
+    assert status_of(node.activity, 'y', lambda c: None, period=1.0, on_topics=['/t', '/t']) == crom.Status.ARGUMENT
+
+
+def test_an_activity_asks_its_rate_of_its_configuration(domain):
+    # hz_from: asked when the component becomes active; the schedule is the most often it runs.
+    node = domain.component('planner')
+    rate = node.param('rate', 20.0)
+    times = []
+
+    def plan(cycle):
+        times.append(time.monotonic())
+        if len(times) == 4:
+            cycle.stop()
+
+    node.activity('plan', plan, hz=500.0, hz_from=rate.get)
+    crom.run(node)
+    assert times[-1] - times[0] >= 0.14, 'at 20 Hz, not 500'
+    assert status_of(node.activity, 'z', plan, hz=1.0, hz_from=5.0) == crom.Status.ARGUMENT
+
+
+def test_a_step_given_to_run_wakes_on_its_inputs_as_an_activity(domain):
+    # D-161, D-173: a step that wakes on its own inputs runs as an activity of one step.
+    writer, listener = domain.component('writer_run'), domain.component('listener_run')
+    scan = listener.connect_in(String, '/scan_run')
+    got = []
+
+    def listen(cycle):
+        # The first cycle of its clock comes at once, before the data.
+        if scan.get() is not None:
+            got.append(scan.get().data)
+            cycle.stop()
+
+    thread, _out = _publish_later(writer, '/scan_run', 0.3)
+    started = time.monotonic()
+    listener.run(listen, hz=1 / 60, inputs=[scan], on_new_data=[scan], at_most=100.0)
+    thread.join()
+    assert got == ['news'] and time.monotonic() - started < 30
+    assert status_of(listener.run, listen, hz=1.0, hz_from=lambda: 1.0) == crom.Status.ARGUMENT
+
+
 def test_an_activity_answers_requests_as_they_come(domain):
     node, asker = domain.component('server'), domain.component('asker')
     server = node.serve(AddTwoInts, '/add161')
@@ -3971,10 +4035,12 @@ def test_a_class_declares_its_schedule_and_run_runs_it_here(domain):
     twice.schedule(period=0.002)
     assert status_of(twice.schedule, period=0.003) == crom.Status.ARGUMENT
     assert status_of(lambda: twice.run(handle_signals=False)) == crom.Status.ARGUMENT
-    # A step given to run() runs by its clock: waking is of a schedule.
+    # A step given to run() wakes on its own inputs and servers (D-173: as an activity of one
+    # step, test_a_step_given_to_run_wakes_on_its_inputs_as_an_activity); waking on what it does
+    # not own is of a schedule.
     plain = domain.component('plain')
     text = plain.connect_in(String, '/declared_plain')
-    assert status_of(lambda: plain.run(lambda c: None, on_new_data=[text])) == crom.Status.ARGUMENT
+    assert status_of(lambda: plain.run(lambda c: None, hz=1.0, on_new_data_of=[text])) == crom.Status.ARGUMENT
 
 
 def test_components_with_their_own_schedules_run_together_on_data_and_by_rate(domain):

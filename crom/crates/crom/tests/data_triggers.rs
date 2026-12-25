@@ -620,3 +620,53 @@ fn a_component_that_declares_its_schedule_on_data_runs_only_when_data_comes() {
     assert_eq!(got.len(), 3);
     assert!(got.iter().all(|id| *id == std::thread::current().id()), "the only activity runs in the calling thread");
 }
+
+// An activity woken by data it does not own (D-162, D-173): on an input another part of the
+// program reads, and on a topic by name. Under a clock of a minute, every run but the first
+// was woken by the data; the input is still read where the program keeps it.
+#[test]
+fn an_activity_wakes_on_inputs_it_does_not_own_and_on_topics_by_name() {
+    for by_name in [false, true] {
+        let t = TestDomain::new();
+        let mut c = t.component("watcher");
+        let mut input = c.connect_in::<Text>("/news").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        // Besides its clock, at most 100 runs a second for the data (without at_most, as many
+        // as its clock has cycles).
+        let mut work = c.activity("work", every(60_000).at_most(100.0)).unwrap();
+        if by_name {
+            work.on_topics(&["/news"]).unwrap();
+        } else {
+            work.on_new_data_of(&[&input]).unwrap();
+        }
+        let s = seen.clone();
+        work.step((), move |ctx, ()| {
+            let mut got = s.lock().unwrap();
+            input.drain(|m, _| got.push(m.0.clone()))?;
+            if got.len() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let ms = Duration::from_millis;
+        let _publisher = Publisher::start(&t, "talker", "/news", ms(200), vec![ms(0), ms(100), ms(200)]);
+        let started = Instant::now();
+        crom::run(&[&c], vec![work], vec![]).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(30), "woken by its clock, not by the data");
+        assert_eq!(seen.lock().unwrap().len(), 3, "by name: {by_name}");
+    }
+}
+
+// What wakes an activity besides its step is said before the step, and checked.
+#[test]
+fn what_wakes_an_activity_is_said_before_its_step_and_checked() {
+    let t = TestDomain::new();
+    let c = t.component("watcher");
+    let mut work = c.activity("work", every(1000)).unwrap();
+    assert!(work.on_topics(&[]).is_err(), "no topic");
+    assert!(work.on_topics(&["/a", "/a"]).is_err(), "twice");
+    assert!(work.on_topics(&["not a name"]).is_err(), "not a topic");
+    work.step((), |_, ()| Ok(())).unwrap();
+    assert!(work.on_topics(&["/a"]).is_err(), "after its step");
+}

@@ -519,6 +519,10 @@ answer.step(service, |_, service| service.serve(add).map(|_| ()))?;
 - **On a request** to a server among its ports (a service or an action):
   `Schedule::on_requests()` has no clock; `.on_request()` adds it to a clock.
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `activity.on_new_data_of(&[&scan])?` wakes it on
+  inputs another part of the program reads (it follows them when they move), and
+  `activity.on_topics(&["/scan"])?` on topics by name, without reading them. Said before the
+  step.
 
 ```rust
 let path_ready = planner.trigger("path_ready")?;
@@ -616,6 +620,9 @@ while the component is active; `component.state()` tells). No step of any of the
 while a transition is made or a change of parameters is applied: one that would start
 meanwhile holds its cycle instead of waiting. A component has one cycle with each name at
 a time. `two_rates.rs` in `crom_examples` is a complete program.
+
+`.on_request()` of a step makes it run as soon as a server among its ports is asked, also
+between the cycles of the chain.
 
 A step also runs when a step before it asks, with a trigger of the chain:
 

@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Activities;
 with Crom.Glue;
 with GNAT.Threads;
 with System.Address_To_Access_Conversions;
@@ -428,7 +429,38 @@ package body Crom is
       Failure  : Ada.Exceptions.Exception_Occurrence;
       --  Read only once Failed says it was saved.
       pragma Warnings (Off, Failure);
+
+      --  Woken by its inputs too: an activity of one step with the name of Node, run here
+      --  (D-161, D-167), as in every language; cycles the program drives run by their clock.
+      type Woken_Step is new Crom.Activities.Step_Handler with null record;
+      overriding procedure On_Step (H : in out Woken_Step; C : in out Cycle);
+      overriding procedure On_Step (H : in out Woken_Step; C : in out Cycle) is
+         pragma Unreferenced (H);
+      begin
+         Step (C);
+      end On_Step;
+
+      procedure As_Activity is
+         Code  : aliased Woken_Step;
+         Ports : Crom.Activities.Port_Set;
+         Made  : Crom.Activities.Activity;
+      begin
+         for Index in 1 .. Inputs.Count loop
+            Crom.Activities.Own (Ports, Inputs.Items (Index).all);
+         end loop;
+         Made.Set_Schedule (Node, S, Ports, Code'Access);
+         Crom.Activities.Run (Node, Report);
+      end As_Activity;
    begin
+      if S.On_Request or else S.In_Calling_Thread then
+         raise Argument_Error with
+           "a step given to Run runs by its clock and its inputs: woken by requests, or in the calling task, it is "
+           & "an activity (Crom.Activities.Set_Schedule) with its servers among its ports";
+      end if;
+      if S.On_New_Data or else S.Without_Clock then
+         As_Activity;
+         return;
+      end if;
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
         (Size           => Crom.C.Schedule_Size,

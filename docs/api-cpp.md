@@ -654,6 +654,11 @@ activity("work", crom::hz(5.0).on_request(fibonacci_), &Server::work);
 - **On a request** to a server (`Server`, `ActionServer`, `GoalsServer`):
   `crom::on_request(servers...)` has no clock; `.on_request(servers...)` adds it to a clock.
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
+- **On data it does not own** (D-162): `.on_new_data_of(scan)` wakes it on inputs another
+  part of the program reads (it follows them when they move), and `.on_topics({"/scan"})` on
+  topics by name, without reading them. A step given to `run()` wakes on its own inputs and
+  servers only (it then runs as an activity of one step); these and `hz_from` are of an
+  activity.
 
 ```cpp
 class Planner : public crom::Component
@@ -752,6 +757,8 @@ What `add` returns says more about a step:
   cycle: its main cycles take it through it, and the others follow. A component has one
   cycle with each name at a time; `component.tf("rt")` is the picture of the frames those
   cycles keep.
+- **On requests.** `.on_request()`: the step also runs as soon as a server among its ports is
+  asked, also between the cycles of the chain.
 - **Code for its transitions.** A last argument to `add`, as in `Component::run`: in a cycle
   of the chain a component is first taken through the transitions asked of it, and then its
   step runs, if it is active. `.start_in(state)` is where it starts.

@@ -2527,6 +2527,14 @@ fn cycle_create(
     schedule: Schedule,
     mut cycle: Out<'_, *mut crom_cycle_t>,
 ) -> Result<(), Fail> {
+    // Cycles driven by the program run by their clock: what else wakes a step is of an
+    // activity, which the core runs (D-161); said, never ignored (D-173).
+    if schedule.is_of_an_activity() {
+        return Err(argument(
+            "schedule: cycles driven by the program run by their clock; waking on data or requests and the \
+             calling thread are of an activity (crom_activity_create, crom_component_schedule)",
+        ));
+    }
     let (inner, tfs) = match (component, name) {
         (Some(component), None) => (Cycle::for_component(&component.locked(), schedule)?, component.tfs_of("")),
         (Some(component), Some(name)) => {
