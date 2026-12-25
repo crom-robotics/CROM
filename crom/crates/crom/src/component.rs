@@ -394,6 +394,8 @@ impl<S> Drop for Component<S> {
         if let Some(id) = self.member.take() {
             self.life.remove(id);
         }
+        // What its ports leave behind is released by the discoverer (D-170): done before it goes.
+        crom_shm::discoverer::settle(self.domain.shm_dir(), crate::io::SETTLE);
         if crate::describe::requested() {
             if let Ok(fqn) = names::node_fqn(&self.namespace, &self.name) {
                 crate::describe::component_gone(&fqn);

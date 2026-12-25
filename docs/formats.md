@@ -31,6 +31,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 8 | 0.0.1 | slot 7: a watcher in the table of readers (`ENTRY_WATCHING`), woken by the writer as a reader is, which reads nothing (D-156) |
 | 9 | 0.0.1 | slot 8 and history 3: each message carries a local check of what decides its expiry (number, write time, `valid_for`, writer), and each message of a history its own write time (D-166) |
 | 10 | 0.0.1 | service 2: each client answered on a reply topic of its own, `<service>/_crom_reply/<client>`, and only the request number (8 bytes) before each message (D-171) |
+| 11 | 0.0.1 | slot 9: a reader pins only once its writer took it into the table its publications scan (an ack word per reader after the entries of the registry, and a bell in its header), the tokens of helped pins carry the reader's id, and a word of the counter of the domain moves when readers come and go (D-170) |
 
 ## On disk: every version reads what came before
 

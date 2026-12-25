@@ -41,35 +41,29 @@ thread_local! {
     static STEPS: Cell<u32> = const { Cell::new(0) };
     // How many of them are real-time ones.
     static REALTIME_STEPS: Cell<u32> = const { Cell::new(0) };
-    // Whether this thread is taking the picture of the inputs, as a cycle begins.
-    static BEGINNING: Cell<bool> = const { Cell::new(false) };
+    // Whether the ports being readied for real time are of cycles that require it (D-170).
+    static REQUIRED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether this thread is inside a cycle: taking the picture of its inputs, or in its
-/// step. What a real-time cycle must not do (look for new writers) waits for the end.
-pub(crate) fn in_cycle() -> bool {
-    in_step() || BEGINNING.with(Cell::get)
+/// While ports are readied for real time ([`Port::prepare_realtime`]): whether their cycles
+/// declare rigor (`Realtime::Required`, D-167). A real-time input refuses a writer that gives
+/// it no help then, and warns otherwise (D-170).
+pub(crate) fn realtime_required() -> bool {
+    REQUIRED.with(Cell::get)
+}
+
+/// Runs `f` as the readying of ports of cycles that require real time: for tests.
+#[cfg(test)]
+pub(crate) fn requiring_realtime<R>(f: impl FnOnce() -> R) -> R {
+    REQUIRED.with(|r| r.set(true));
+    let out = f();
+    REQUIRED.with(|r| r.set(false));
+    out
 }
 
 /// Whether this thread is in the step of a real-time cycle, or of a stage of one.
 pub(crate) fn in_realtime_step() -> bool {
     REALTIME_STEPS.with(|steps| steps.get() > 0)
-}
-
-// Marks the picture of the inputs as being taken, while it lives.
-struct Beginning;
-
-impl Beginning {
-    fn enter() -> Self {
-        BEGINNING.with(|b| b.set(true));
-        Beginning
-    }
-}
-
-impl Drop for Beginning {
-    fn drop(&mut self) {
-        BEGINNING.with(|b| b.set(false));
-    }
 }
 
 /// Whether this thread is running the step of a component right now.
@@ -136,8 +130,9 @@ pub trait Port {
         None
     }
 
-    /// Bookkeeping that may make system calls, done while the cycle waits for the next
-    /// one and only if there is time: never inside a step (D-47). Nothing by default.
+    /// Bookkeeping done while the cycle waits for the next one, once per wait, never inside a
+    /// step (D-47): taking what the discoverer prepared (D-170); without the daemon, a look at
+    /// `/proc` for whether writers live. Nothing by default.
     fn between_cycles(&mut self) {}
 
     /// Waits, at most `timeout`, until the port has new data, without taking it: what a
@@ -523,13 +518,6 @@ struct DaemonWatch {
 
 /// How often, at most, the cycles say they missed their deadline.
 const WARN_EVERY: Duration = Duration::from_secs(10);
-
-// What the bookkeeping of the ports between cycles is taken to cost until it is measured.
-const IDLE_COST: Duration = Duration::from_micros(100);
-// The bookkeeping is done at least this often, between two cycles, also when it does not
-// fit in the wait: a port that never looks for new writers would never find them (an input
-// left blind), which is worse than one late cycle, counted and seen.
-const IDLE_AT_LEAST: Duration = Duration::from_secs(1);
 
 /// Longest window of cycles [`Schedule::on_miss`] counts in.
 pub const MAX_MISS_WINDOW: u32 = 64;
@@ -1349,10 +1337,8 @@ pub struct Cycle {
     misses: u64,
     stale_run: u32,
     stale_warned: Option<Instant>,
-    // Whether the ports did their bookkeeping in this wait, and the longest it ever took.
+    // Whether the ports did their bookkeeping in this wait.
     idled: bool,
-    idle_cost: Duration,
-    idle_done: Instant,
     warned: (Option<Instant>, u64, Duration),
     // The longest wait for a guarded state of the last step, and of the worst late cycle
     // since the last warning (D-98).
@@ -1580,8 +1566,6 @@ impl Cycle {
             stale_run: 0,
             stale_warned: None,
             idled: false,
-            idle_cost: IDLE_COST,
-            idle_done: Instant::now(),
             warned: (None, 0, Duration::ZERO),
             step_wait: None,
             warned_wait: None,
@@ -1868,25 +1852,17 @@ impl Cycle {
         }
     }
 
-    // What the ports do that may take system calls (looking for new writers, D-47): in the
-    // wait, never inside a step, whatever clock the cycles go by. Once per wait when it fits
-    // in `left` with room to spare, and at least every IDLE_AT_LEAST whether it fits or not:
-    // an input that never looks would never find its writers. Its cost is what it took
-    // lately, so one slow look cannot stop it for good. Whether it was done now.
-    fn between_cycles<P: Ports + ?Sized>(&mut self, ports: &mut P, left: Duration) -> bool {
-        let overdue = self.idle_done.elapsed() >= IDLE_AT_LEAST;
-        if !overdue && (self.idled || left < self.idle_cost.saturating_mul(2)) {
+    // What the ports do between cycles, once per wait, whatever clock the cycles go by: take
+    // what the discoverer prepared for them (a swap: no system call, nothing allocated,
+    // D-170), say what their steps refused, and look at what a step does not. Nothing in it
+    // grows with the domain. Whether it was done now.
+    fn between_cycles<P: Ports + ?Sized>(&mut self, ports: &mut P) -> bool {
+        if self.idled {
             return false;
         }
         self.idled = true;
-        let started = Instant::now();
         self.watch_daemon();
         ports.each(&mut |port| port.between_cycles());
-        // What the inputs its steps read without declaring them asked for.
-        crate::directory::serve();
-        let took = started.elapsed();
-        self.idle_cost = took.max(self.idle_cost.saturating_mul(7) / 8);
-        self.idle_done = Instant::now();
         true
     }
 
@@ -2036,11 +2012,13 @@ impl Cycle {
                 // Declaring real time declares rigor, whether the system grants it or not:
                 // the ports take all their memory now, before the regime starts.
                 let mut failure = None;
+                REQUIRED.with(|r| r.set(executor.policy == crate::contract::Policy::Required));
                 ports.each(&mut |port| {
                     if let Err(e) = port.prepare_realtime() {
                         failure.get_or_insert(e);
                     }
                 });
+                REQUIRED.with(|r| r.set(false));
                 if let Some(e) = failure {
                     return Err(e);
                 }
@@ -2117,7 +2095,7 @@ impl Cycle {
                 // Nothing runs; requests are looked at often, and the schedule starts
                 // afresh when the component is activated.
                 // In lockstep, the source of time is told that no cycle of ours is due.
-                if self.between_cycles(ports, self.schedule.period) {
+                if self.between_cycles(ports) {
                     continue;
                 }
                 match self.lockstep_clock() {
@@ -2151,10 +2129,7 @@ impl Cycle {
                     _ => now,
                 };
                 self.logical = Some((next, state.epoch));
-                // The wait left, on the wall, by the one conversion of the clock (I15): none if
-                // due, all of it while time stands still, saturated for a pace too small.
-                let left = state.until(next, mono).unwrap_or(Duration::MAX);
-                if self.between_cycles(ports, left) {
+                if self.between_cycles(ports) {
                     continue;
                 }
                 if state.lockstep {
@@ -2189,10 +2164,10 @@ impl Cycle {
                 // The clock is the system's again: the schedule starts afresh.
                 self.scheduled = self.fresh_start();
             }
-            let left = self.scheduled.saturating_duration_since(Instant::now());
-            if self.between_cycles(ports, left) {
+            if self.between_cycles(ports) {
                 continue;
             }
+            let left = self.scheduled.saturating_duration_since(Instant::now());
             // Run on the data of an input (D-49 (2)): as soon as it has some; with none in a
             // period, at the period anyway, and the input is stale as always.
             // With a least gap (`at_most`), data that comes sooner waits for it: a start already
@@ -2320,7 +2295,6 @@ impl Cycle {
         {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
-            let _beginning = Beginning::enter();
             ports.each(&mut |port| match port.begin_cycle(tick.now) {
                 Ok(s) => {
                     // Too old, or never written: either way, the input that holds the cycle.

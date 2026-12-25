@@ -261,6 +261,28 @@ impl Epoch {
         self.mode_word().fetch_add(1, SeqCst);
     }
 
+    // The readers epoch (D-170): moved when a reader joins or leaves a slot, apart from the
+    // counter of the slots (whose readers read the directory).
+    fn readers_word(&self) -> &AtomicU32 {
+        self.map.word32(16)
+    }
+
+    /// How many times readers joined or left a slot of the domain: one load.
+    #[must_use]
+    pub fn readers(&self) -> u32 {
+        self.readers_word().load(SeqCst)
+    }
+
+    /// Says a reader joined or left a slot, waking the discoverers that wait on it.
+    pub fn bump_readers(&self) {
+        self.readers_word().fetch_add(1, SeqCst);
+        futex::wake_all(self.readers_word());
+    }
+
+    pub(crate) fn readers_futex(&self) -> &AtomicU32 {
+        self.readers_word()
+    }
+
     /// `timeout`. Returns whether it rang.
     pub fn wait_daemon(&self, seen: u32, stop: Option<&Stop>, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
