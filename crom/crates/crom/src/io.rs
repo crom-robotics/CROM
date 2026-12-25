@@ -205,16 +205,17 @@ struct Delta {
     dropped: Vec<Source>,
 }
 
-// How an input in a real-time cycle takes a writer that gives it no help (D-170, MEM-01).
+// How an input in a real-time cycle takes a writer that gives it no help: read in a bounded
+// number of tries, said once (D-177); refused where the input asks for wait-free reads.
 const NOT_REALTIME: u8 = 0;
-const REALTIME_WARN: u8 = 1;
-const REALTIME_REQUIRED: u8 = 2;
+const REALTIME_BOUNDED: u8 = 1;
+const REALTIME_WAIT_FREE: u8 = 2;
 
 /// The discoverer's side of an input: the writers of its topic, as the directory says.
 #[derive(Debug)]
 struct InputJob {
     giving: std::sync::Mutex<Giving>,
-    // How the input runs: NOT_REALTIME, REALTIME_WARN or REALTIME_REQUIRED.
+    // How the input runs: NOT_REALTIME, REALTIME_BOUNDED or REALTIME_WAIT_FREE.
     realtime: std::sync::atomic::AtomicU8,
 }
 
@@ -336,9 +337,9 @@ impl Giving {
                 // later, as if the writer had left in order. Whoever was reading it keeps it.
                 Ok(reader) if !reader.writer_alive() => {}
                 Ok(reader) => {
-                    // A real-time input reads in a counted number of steps only with help (MEM-01).
+                    // Without help a real-time read is bounded, not wait-free (D-177, MEM-01).
                     if realtime != NOT_REALTIME && !reader.helped() {
-                        let required = realtime == REALTIME_REQUIRED;
+                        let required = realtime == REALTIME_WAIT_FREE;
                         if required || !self.warned.contains(writer) {
                             self.say(&unhelped(&self.topic, writer, required));
                         }
@@ -422,8 +423,15 @@ impl Giving {
 }
 
 // What is said of a writer that gives no help to a real-time input (D-170, MEM-01).
-fn unhelped(topic: &str, writer: &str, required: bool) -> String {
-    let fate = if required { "it is not read" } else { "a read may retry without bound" };
+fn unhelped(topic: &str, writer: &str, wait_free: bool) -> String {
+    let fate = if wait_free {
+        "the input asks for wait-free reads, so it is not read".to_string()
+    } else {
+        format!(
+            "a read tries at most {} times and is busy (counted) if overtaken every time",
+            crate::BOUNDED_READ_ATTEMPTS
+        )
+    };
     format!(
         "the real-time input of {topic} reads writer {writer}, which gives it no help (not fixed, or more \
          readers than it helps): {fate}; declare the output fixed (Options::fixed)"
@@ -482,6 +490,8 @@ struct Sources {
     // With integrity (D-110): what the topic is in the checks, and what was refused.
     check: Option<u32>,
     refused: crate::integrity::Refused,
+    // Real-time reads overtaken at every try (D-177).
+    busy: u64,
 }
 
 impl Sources {
@@ -543,6 +553,7 @@ impl Sources {
             withheld: None,
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
+            busy: 0,
         };
         let start = Instant::now();
         loop {
@@ -738,7 +749,9 @@ impl Sources {
             if only_updated && !source.reader.updated() {
                 continue;
             }
-            let (written, seq, intact, verdict) = match source.reader.try_get() {
+            // A real-time input reads in a bounded number of tries (D-177).
+            let read = if self.deferred { source.reader.try_get_bounded() } else { source.reader.try_get() };
+            let (written, seq, intact, verdict) = match read {
                 Ok(Some(sample)) => {
                     let verdict = self
                         .check
@@ -746,6 +759,11 @@ impl Sources {
                     (sample.write_time(), sample.seq(), sample.intact(), verdict)
                 }
                 Ok(None) => continue,
+                // Overtaken at every try: as a sample that did not come, counted (D-177).
+                Err(crom_shm::Error::Busy) => {
+                    self.busy += 1;
+                    continue;
+                }
                 Err(e) => return Err(Error::Shm(e)),
             };
             // A header that does not match its local check cannot say how long it lives (D-166).
@@ -1191,6 +1209,8 @@ pub(crate) struct RawIn {
     generation: u64,
     // The topic it reads now, for a trigger on its data in another thread (D-162).
     now: Arc<crate::trigger::TopicNow>,
+    // In a real-time cycle, it reads only writers that help it (`Options::wait_free`, D-177).
+    wait_free: bool,
 }
 
 impl RawIn {
@@ -1233,7 +1253,18 @@ impl RawIn {
             accepted: None,
             generation: 0,
             now: Arc::new(crate::trigger::TopicNow::new(record_topic)),
+            wait_free: false,
         })
+    }
+
+    /// In a real-time cycle, read only writers that help it (`Options::wait_free`, D-177).
+    pub(crate) fn ask_wait_free(&mut self, wait_free: bool) {
+        self.wait_free = wait_free;
+        if wait_free && crate::describe::requested() {
+            if let Ok(node) = crom_core::names::node_fqn(&self.record.namespace, &self.record.node) {
+                crate::describe::wait_free(&node, &self.record.topic);
+            }
+        }
     }
 
     pub(crate) fn topic(&self) -> &str {
@@ -1283,7 +1314,13 @@ impl RawIn {
     }
 
     fn switch(&mut self, topic: String, mut candidate: Sources) -> Result<(), Error> {
+        // Read as the old topic was: in real time, bounded or wait-free; its count goes on.
+        let realtime = self.sources.job.realtime.load(Ordering::SeqCst);
+        if realtime != NOT_REALTIME {
+            candidate.read_in_realtime(realtime)?;
+        }
         candidate.deferred = self.sources.deferred;
+        candidate.busy = self.sources.busy;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = crate::record::Announced::publish(&self.endpoints, &record)?;
@@ -1567,6 +1604,11 @@ impl RawIn {
         self.sources.refused.lost()
     }
 
+    /// How many of its real-time reads were overtaken by a writer at every try (D-177).
+    pub(crate) fn busy(&self) -> u64 {
+        self.sources.busy
+    }
+
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
     /// and, for a real-time cycle, the writers the discoverer prepared (D-170).
     pub(crate) fn between_cycles(&mut self) {
@@ -1584,20 +1626,28 @@ impl RawIn {
         self.sources.deferred = true;
     }
 
-    /// A real-time input reads in a counted number of steps only from writers that help it
-    /// (MEM-01, D-170): one that does not is refused when its cycles require real time (an
-    /// error now, and not read if it comes later) and said otherwise.
+    /// A real-time input reads a writer that gives it no help (an elastic one) in a bounded
+    /// number of tries (D-177), and says so once; one that asks for wait-free reads
+    /// (`Options::wait_free`) refuses it: an error now, and not read if it comes later.
     pub(crate) fn require_help(&mut self) -> Result<(), Error> {
-        let required = crate::run::realtime_required();
-        let mode = if required { REALTIME_REQUIRED } else { REALTIME_WARN };
-        self.sources.job.realtime.store(mode, Ordering::SeqCst);
+        let mode = if self.wait_free { REALTIME_WAIT_FREE } else { REALTIME_BOUNDED };
+        self.sources.read_in_realtime(mode)
+    }
+}
+
+impl Sources {
+    // Reads its writers in real time as `mode` says: bounded (an unhelped writer is said
+    // once) or wait-free (an unhelped writer is an error). Its job, from now on, too.
+    fn read_in_realtime(&mut self, mode: u8) -> Result<(), Error> {
+        self.job.realtime.store(mode, Ordering::SeqCst);
         // Its job now also looks for who died, for it (D-170).
         crom_shm::discoverer::poke();
-        let mut giving = self.sources.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for source in self.sources.list.iter().filter(|s| !s.left && !s.reader.helped()) {
-            let text = unhelped(&self.record.topic, &source.writer, required);
+        let required = mode == REALTIME_WAIT_FREE;
+        let mut giving = self.job.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for source in self.list.iter().filter(|s| !s.left && !s.reader.helped()) {
+            let text = unhelped(&self.topic, &source.writer, required);
             if required {
-                return Err(Error::Options { topic: self.record.topic.clone(), reason: text });
+                return Err(Error::Options { topic: self.topic.clone(), reason: text });
             }
             if !giving.warned.contains(&source.writer) {
                 giving.say(&text);
@@ -2262,6 +2312,14 @@ impl<T: Message> In<T> {
         self.inner.raw.lost()
     }
 
+    /// How many of its reads in a real-time cycle found nothing because a writer that gives
+    /// it no help (an elastic one) overtook every try (D-177). Such a read tries a bounded
+    /// number of times; when it is busy the input keeps what it held, and the cycle judges
+    /// freshness as for a sample that did not come.
+    pub fn busy(&self) -> u64 {
+        self.inner.raw.busy()
+    }
+
     /// Calls `f` with the new value of every writer of the topic and returns how many there
     /// were. Afterwards [`In::get`] returns the last one.
     ///
@@ -2334,6 +2392,10 @@ impl<T: Message> Port for In<T> {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2518,6 +2580,11 @@ impl DynIn {
         self.inner.raw.lost()
     }
 
+    /// How many of its real-time reads were busy. See [`In::busy`].
+    pub fn busy(&self) -> u64 {
+        self.inner.raw.busy()
+    }
+
     /// Calls `f` with the new value of every writer of the topic. See [`In::drain`].
     pub fn drain(&mut self, f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
         self.inner.drain(decode_value(&self.codec), f)
@@ -2542,6 +2609,10 @@ impl Port for DynIn {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -2832,6 +2903,11 @@ impl BytesIn {
         self.raw.lost()
     }
 
+    /// How many of its real-time reads were busy. See [`In::busy`].
+    pub fn busy(&self) -> u64 {
+        self.raw.busy()
+    }
+
     // What was asked from outside (`crom remap`), done between cycles; what the old topic
     // gave is forgotten. Every call ends what was handed out before: it is accepted.
     fn outside(&mut self) {
@@ -2869,6 +2945,10 @@ impl Port for BytesIn {
 
     fn port_lost(&self) -> u64 {
         self.lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.busy()
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -3087,14 +3167,14 @@ mod tests {
 
     const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
 
-    // A writer without help that comes after a real-time input that requires real time was
-    // readied is not read; one with help is (D-170, MEM-01).
+    // A writer without help that comes after a real-time input that asks for wait-free reads
+    // was readied is not read; one with help is (D-177, MEM-01).
     #[test]
-    fn a_writer_without_help_that_comes_later_is_not_read_by_a_required_real_time_input() {
+    fn a_writer_without_help_that_comes_later_is_not_read_by_a_wait_free_real_time_input() {
         let t = TestDomain::new();
         let mut c = Component::builder("rt").domain(t.domain()).build().unwrap();
-        let mut input = c.connect_in_bytes("/later", TYPE, Options::default()).unwrap();
-        crate::run::requiring_realtime(|| input.prepare_realtime()).unwrap();
+        let mut input = c.connect_in_bytes("/later", TYPE, Options::default().wait_free()).unwrap();
+        input.prepare_realtime().unwrap();
         let mut w = Component::builder("writers").domain(t.domain()).build().unwrap();
         let mut elastic = w.connect_out_bytes("/later", TYPE, Options::with_capacity(64)).unwrap();
         let fixed = Options { fixed: true, ..Options::with_capacity(64) };

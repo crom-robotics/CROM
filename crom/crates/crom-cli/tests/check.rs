@@ -1149,8 +1149,8 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
         text,
         "crom check: 3 components in 3 processes\n\
          \x20 ~ /controller has a real-time cycle and reads /scan, which /lidar writes with memory that grows, \
-         without help: a real-time read of it may retry without bound; declare the output fixed, or write it from a \
-         real-time cycle\n\
+         without help: a real-time read of it tries at most 16 times, and is busy (counted) when the writer \
+         overtakes every try; declare the output fixed, or write it from a real-time cycle\n\
          \x20   robot: the jitter of activations and the cost of a switch are not declared: the response times leave \
          them out (timing: in the file)\n\
          \x20   processor 0 of robot: 1 real-time activity, utilization 0.50\n\
@@ -1324,35 +1324,56 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
         c
     };
     let said = "has a real-time cycle and reads /scan, which /driver writes with memory that grows";
-    // An ordinary writer, an ordinary output: the real-time reader is told, and what to do.
+    // An ordinary writer, an ordinary output: the real-time reader is told the bound of its
+    // read, and what to do (D-177).
     let reader = realtime(input(comp("/control"), "/scan"));
     let writer = output(cycle(comp("/driver"), 100, 100), "/scan");
     let w = warnings(&setup(vec![reader.clone(), writer.clone()]));
     one(&w, said);
     one(
         &w,
-        "a real-time read of it may retry without bound; declare the output fixed, or write it from a real-time cycle",
+        "a real-time read of it tries at most 16 times, and is busy (counted) when the writer overtakes every \
+         try; declare the output fixed, or write it from a real-time cycle",
     );
     // Declared fixed, or written from a real-time cycle (fixed when it runs): nothing to say.
     let mut fixed = writer.clone();
     port(&mut fixed, "outputs", "/scan").fixed = true;
-    assert!(!warnings(&setup(vec![reader.clone(), fixed])).iter().any(|t| t.contains("memory that grows")));
+    assert!(!warnings(&setup(vec![reader.clone(), fixed.clone()])).iter().any(|t| t.contains("memory that grows")));
     let rt_writer = realtime(output(comp("/driver"), "/scan"));
     assert!(!warnings(&setup(vec![reader.clone(), rt_writer])).iter().any(|t| t.contains("memory that grows")));
     // An ordinary reader: nothing to say either.
     let ordinary = input(cycle(comp("/control"), 10, 10), "/scan");
     assert!(!warnings(&setup(vec![ordinary, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
-    // A reader whose cycle requires real time refuses it when it connects: an error (D-170).
+    // A cycle that requires real time is told the same: a warning, not an error (D-177).
+    let mut required = reader.clone();
+    required.cycles[0].contract = required.cycles[0].contract.clone().with_policy(Policy::Required);
+    one(&warnings(&setup(vec![required.clone(), writer.clone()])), said);
+    assert!(!errors(&setup(vec![required, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
+    // An input that asks for wait-free reads refuses it when its cycle starts: an error.
     let mut strict = reader.clone();
-    strict.cycles[0].contract = strict.cycles[0].contract.clone().with_policy(Policy::Required);
-    let e = errors(&setup(vec![strict, writer.clone()]));
-    one(&e, "its cycle requires real time, so the input refuses it when it connects");
-    // Read from a description: `fixed: true` is the output's.
+    port(&mut strict, "inputs", "/scan").wait_free = true;
+    let e = errors(&setup(vec![strict.clone(), writer.clone()]));
+    one(&e, "the input asks for wait-free reads (wait_free), so it refuses it when its cycle starts");
+    // And a fixed writer helps it: nothing.
+    assert!(!errors(&setup(vec![strict.clone(), fixed])).iter().any(|t| t.contains("memory that grows")));
+    // A node of ROS 2 writes through the gateway, whose writers grow: told too.
+    let mut ros2 = output(comp("/driver"), "/scan");
+    ros2.ros2 = true;
+    one(&warnings(&setup(vec![reader.clone(), ros2.clone()])), said);
+    one(&errors(&setup(vec![strict, ros2])), "asks for wait-free reads");
+    // Read from a description: `fixed: true` is the output's, `wait_free: true` the input's.
     let text = "/driver:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n";
     let read_back = read(text, "d.yaml").unwrap();
     assert!(read_back[0].ports["outputs"]["/scan"].fixed);
     assert!(read("/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n", "d.yaml")
         .is_err());
+    let text = "/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        wait_free: true\n";
+    assert!(read(text, "d.yaml").unwrap()[0].ports["inputs"]["/scan"].wait_free);
+    assert!(read(
+        "/w:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        wait_free: true\n",
+        "d.yaml"
+    )
+    .is_err());
 }
 
 // ---------------------------------------------------------------- guarded states (D-98)

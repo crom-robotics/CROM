@@ -1591,8 +1591,16 @@ impl<S: Source> Component<S> {
 
     /// Tells where frames are, on `/tf` and `/tf_static`.
     pub fn tf_broadcaster(&mut self) -> Result<TfBroadcaster, Error> {
-        let moving = Options { depth: TF_DEPTH, ..Options::default() };
-        let fixed = Options { transient_local: true, depth: 1, history: 0, ..Options::default() };
+        self.tf_broadcaster_with(Options::default())
+    }
+
+    /// [`Component::tf_broadcaster`] whose outputs take `options`: its `capacity`, `fixed`,
+    /// `max_readers`, `wait_free_readers`, `local`, `integrity` and `valid_for` (the depth and
+    /// durability are those of TF). Fixed, a real-time reader of `/tf` reads it wait-free
+    /// (D-177); a message larger than `capacity` is then an error.
+    pub fn tf_broadcaster_with(&mut self, options: Options) -> Result<TfBroadcaster, Error> {
+        let moving = Options { depth: TF_DEPTH, transient_local: false, history: 0, ..options };
+        let fixed = Options { transient_local: true, depth: 1, history: 0, valid_for: None, ..options };
         Ok(TfBroadcaster {
             moving: self.connect_out_bytes_as(
                 "/tf",

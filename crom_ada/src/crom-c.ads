@@ -53,6 +53,8 @@ private package Crom.C is
       Fixed           : unsigned_char;
       Integrity       : unsigned_char;
       Valid_For_Ns    : Unsigned_64;
+      --  For an input of a real-time cycle: reads only writers that help it (1.14, D-177).
+      Wait_Free_Reads : unsigned_char;
    end record
      with Convention => C;
 
@@ -249,6 +251,9 @@ private package Crom.C is
 
    function In_Lost (Input : System.Address) return Unsigned_64
      with Import, Convention => C, External_Name => "crom_in_lost";
+
+   function In_Busy (Input : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_in_busy";
 
    function In_Max_Age (Input : System.Address) return Integer_64
      with Import, Convention => C, External_Name => "crom_in_max_age";
@@ -1249,8 +1254,9 @@ private package Crom.C is
    function Tf_Set_Cache (Tf : System.Address; Cache_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_tf_set_cache";
 
-   function Tf_Broadcaster_Create (Component : System.Address; Broadcaster : access System.Address) return int
-     with Import, Convention => C, External_Name => "crom_tf_broadcaster_create";
+   function Tf_Broadcaster_Create_With
+     (Component : System.Address; Opts : access constant Options; Broadcaster : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_broadcaster_create_with";
 
    procedure Tf_Broadcaster_Destroy (Broadcaster : System.Address)
      with Import, Convention => C, External_Name => "crom_tf_broadcaster_destroy";

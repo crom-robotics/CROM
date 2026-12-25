@@ -5097,6 +5097,61 @@ procedure Test_Api is
 
    procedure T66 is new Test (Losses_Are_Never_Silent);
 
+   procedure A_Real_Time_Input_Of_A_Writer_That_Grows is
+      Node     : Crom.Component;
+      Out_1    : Strings.Output;
+      Strict   : Strings.Input;
+      Plain    : Strings.Input;
+      Inputs   : Crom.Input_Set;
+      Report   : Crom.Run_Report;
+      Told     : Crom.TF.Broadcaster;
+      M        : Std_Msgs.String_Msg.Message;
+      Fresh    : Boolean;
+      Refused  : Boolean := False;
+      Steps    : Natural := 0;
+      RT       : constant Crom.Schedule :=
+        (Period => 0.005, Max_Cycles => 3, Handle_Signals => False, Realtime => Crom.If_Permitted, others => <>);
+
+      procedure Count_Steps (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+      end Count_Steps;
+      procedure Run_Count is new Crom.Run (Count_Steps);
+   begin
+      Create (Node, New_Domain, "node");
+      Check (not Crom.Default_Options.Wait_Free, "not asked by default");
+      --  An elastic writer: an input that asks for wait-free reads refuses it in real time (D-177).
+      Strings.Connect (Out_1, Node, "/grows");
+      Strings.Set (Out_1, Text ("grows"));
+      Strings.Connect (Strict, Node, "/grows", (Wait_Free => True, others => <>));
+      Crom.Watch (Inputs, Strict);
+      begin
+         Run_Count (Node, RT, Inputs, Report);
+      exception
+         when Crom.Argument_Error =>
+            Refused := True;
+      end;
+      Check (Refused and then Steps = 0, "refused: the writer gives it no help");
+      --  Without it the same writer is read, bounded; a read is busy only when overtaken.
+      declare
+         Bounded : Crom.Input_Set;
+      begin
+         Strings.Connect (Plain, Node, "/grows");
+         Crom.Watch (Bounded, Plain);
+         Run_Count (Node, RT, Bounded, Report);
+      end;
+      Strings.Get (Plain, M, Fresh);
+      Check (Steps = 3 and then Fresh, "read in real time");
+      Check (Crom.Busy (Plain) = 0 and then Crom.Busy (Strict) = 0, "nothing busy");
+      --  A TF broadcaster takes options: fixed, it is read wait-free.
+      Crom.TF.Create (Told, Node, (Capacity => 2048, Fixed => True, others => <>));
+      Crom.TF.Send (Told, "odom", "base", Crom.To_Time (1), Crom.TF.Identity);
+   end A_Real_Time_Input_Of_A_Writer_That_Grows;
+
+   procedure T67 is new Test (A_Real_Time_Input_Of_A_Writer_That_Grows);
+
+
    procedure T63 is new Test (Every_Kind_Moves_As_Tf2_Moves_It);
    procedure T64 is new Test (Stamped_Velocities_And_A_View_Per_Activity);
 
@@ -5301,6 +5356,7 @@ begin
    T64 ("stamped values, velocities, and a view of the frames per activity");
    T65 ("a component says how it runs");
    T66 ("a loss is never silent, and the core checks what a cycle with a contract accepts");
+   T67 ("a real-time input reads a writer that grows bounded, unless it asks for wait-free reads");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

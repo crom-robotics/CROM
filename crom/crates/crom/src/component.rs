@@ -78,6 +78,13 @@ pub struct Options {
     /// `None` (the default): for ever. Readers outside this machine do not apply it: ROS 2
     /// sees it as the lifespan of the topic, and what expired is not sent outside (D-132).
     pub valid_for: Option<std::time::Duration>,
+    /// For an input of a real-time cycle: it reads only writers that help it, so that every
+    /// read ends in a counted number of steps whatever the writer does (wait-free). A writer
+    /// that gives no help (an elastic one) is then refused: an error when the cycle starts,
+    /// not read if it comes later, and an error of `crom check`. Without it (the default) such
+    /// a writer is read in a bounded number of tries, and a read overtaken at every try is
+    /// busy (counted, see [`crate::In::busy`]): what most programs want (D-177).
+    pub wait_free: bool,
 }
 
 impl Default for Options {
@@ -96,6 +103,7 @@ impl Default for Options {
             local: false,
             integrity: false,
             valid_for: None,
+            wait_free: false,
         }
     }
 }
@@ -121,6 +129,12 @@ impl Options {
     /// [`Options::integrity`]).
     pub fn integrity(self) -> Self {
         Options { integrity: true, ..self }
+    }
+
+    /// These options, for an input of a real-time cycle that reads only writers that help it
+    /// (see [`Options::wait_free`]).
+    pub fn wait_free(self) -> Self {
+        Options { wait_free: true, ..self }
     }
 
     /// These options, for an output whose messages are good for `valid_for` after they are
@@ -809,6 +823,14 @@ impl<S: Source> Component<S> {
         Ok((record, capacity))
     }
 
+    // The reader of a topic, as `options` say.
+    fn input(&self, name: &str, ros_type: &str, options: &Options) -> Result<RawIn, Error> {
+        let record = self.record(Direction::Subscription, name, ros_type, options)?;
+        let mut raw = RawIn::open(&self.domain, record)?;
+        raw.ask_wait_free(options.wait_free);
+        Ok(raw)
+    }
+
     /// Connects to a topic for reading, with default options.
     pub fn connect_in<T: Message>(&mut self, name: &str) -> Result<In<T>, Error> {
         self.connect_in_with(name, Options::default())
@@ -818,8 +840,7 @@ impl<S: Source> Component<S> {
     ///
     /// The topic does not need to exist yet: [`In::get`] returns `None` until someone writes it.
     pub fn connect_in_with<T: Message>(&mut self, name: &str, options: Options) -> Result<In<T>, Error> {
-        let record = self.record(Direction::Subscription, name, T::TYPE, &options)?;
-        Ok(In::new(RawIn::open(&self.domain, record)?))
+        Ok(In::new(self.input(name, T::TYPE, &options)?))
     }
 
     /// Connects to a topic for writing, with default options.
@@ -848,9 +869,9 @@ impl<S: Source> Component<S> {
 
     /// Connects for reading a topic whose type is only known by name.
     pub fn connect_in_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynIn, Error> {
-        let record = self.record(Direction::Subscription, name, ros_type, &options)?;
+        let raw = self.input(name, ros_type, &options)?;
         let codec = self.codec(name, ros_type)?;
-        Ok(DynIn::new(RawIn::open(&self.domain, record)?, codec))
+        Ok(DynIn::new(raw, codec))
     }
 
     /// Connects for writing a topic whose type is only known by name.
@@ -862,10 +883,10 @@ impl<S: Source> Component<S> {
 
     /// Connects for reading a topic as encoded bytes, with the type given by name.
     pub fn connect_in_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesIn, Error> {
-        let record = self.record(Direction::Subscription, name, ros_type, &options)?;
+        let raw = self.input(name, ros_type, &options)?;
         // Its type, for the check of what a cycle accepts under a freshness contract (D-166).
         let codec = self.codec(name, ros_type)?;
-        Ok(BytesIn::new(RawIn::open(&self.domain, record)?, codec))
+        Ok(BytesIn::new(raw, codec))
     }
 
     /// Connects for writing a topic as encoded bytes, with the type given by name.

@@ -124,21 +124,25 @@ Without `cromd` the commands still work for this machine, and say so.
 The outputs on this page are examples.
 
 ```
-COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  RETRY  LOST  CYCLE
-/listener    local         495188  alive  1   0    -    0      0     -
-/relay       local         495201  alive  1   1    -    0      0     running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
-/talker      local         495216  alive  0   1    -    0      0     -
-/driver      crom@robot-b  -       alive  1   1    0    0      0     -
-/rviz        ros2          -       alive  3   1    7    0      0     -
+COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  RETRY  LOST  BUSY  CYCLE
+/listener    local         495188  alive  1   0    -    0      0     -     -
+/relay       local         495201  alive  1   1    -    0      0     0     running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/talker      local         495216  alive  0   1    -    0      0     -     -
+/driver      crom@robot-b  -       alive  1   1    0    0      0     -     -
+/rviz        ros2          -       alive  3   1    7    0      0     -     -
 ```
 
 `STATE` is `dead` for a component whose process is gone and has not been cleaned up yet
 (`cromd` does it). `IN`/`OUT` count topics; `SRV`, services of nodes outside.
 `RETRY` counts the reads of a local component that had to look again because a new message
 was published while they took one. A reader of a `fixed` topic, or of one a real-time cycle
-uses, looks at most twice and is then given the message by its writer: it never waits. Any
-other reader looks again as often as it needs, so a large count there means its writer
-publishes faster than it reads.
+uses, looks at most twice and is then given the message by its writer: it never waits. A
+real-time cycle reading any other writer (an elastic one) looks at most 16 times; any other
+reader looks again as often as it needs, so a large count there means its writer publishes
+faster than it reads.
+`BUSY` counts, for a component with cycles, the real-time reads that found nothing because an
+elastic writer overtook every one of their 16 looks (D-177): the input kept what it held, and
+the cycle judged freshness as for a message that did not come. `-` without cycles.
 `LOST` counts the messages a local component lost: overwritten in their writer's history before
 it read them (a drain of events, the requests a server takes, the answers a client takes). A
 loss is never silent: the drain says it with the next message of that writer, the input counts

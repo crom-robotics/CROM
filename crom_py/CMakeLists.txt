@@ -20,6 +20,7 @@ if(BUILD_TESTING)
     ENV "CROM_ABI_LAYOUT_FILE=${layout}")
   ament_add_pytest_test(test_accepted test/test_accepted.py TIMEOUT 120)
   ament_add_pytest_test(test_losses test/test_losses.py TIMEOUT 120)
+  ament_add_pytest_test(test_bounded test/test_bounded.py TIMEOUT 120)
   get_filename_component(tf2_fixtures "${crom_DIR}/../test/tf2_parity.txt" ABSOLUTE)
   ament_add_pytest_test(test_tf_parity test/test_tf_parity.py TIMEOUT 120
     ENV "CROM_TF2_FIXTURES=${tf2_fixtures}")

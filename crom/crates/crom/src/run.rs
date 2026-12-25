@@ -41,24 +41,6 @@ thread_local! {
     static STEPS: Cell<u32> = const { Cell::new(0) };
     // How many of them are real-time ones.
     static REALTIME_STEPS: Cell<u32> = const { Cell::new(0) };
-    // Whether the ports being readied for real time are of cycles that require it (D-170).
-    static REQUIRED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// While ports are readied for real time ([`Port::prepare_realtime`]): whether their cycles
-/// declare rigor (`Realtime::Required`, D-167). A real-time input refuses a writer that gives
-/// it no help then, and warns otherwise (D-170).
-pub(crate) fn realtime_required() -> bool {
-    REQUIRED.with(Cell::get)
-}
-
-/// Runs `f` as the readying of ports of cycles that require real time: for tests.
-#[cfg(test)]
-pub(crate) fn requiring_realtime<R>(f: impl FnOnce() -> R) -> R {
-    REQUIRED.with(|r| r.set(true));
-    let out = f();
-    REQUIRED.with(|r| r.set(false));
-    out
 }
 
 /// Whether this thread is in the step of a real-time cycle, or of a stage of one.
@@ -136,6 +118,12 @@ pub trait Port {
         0
     }
 
+    /// How many of its real-time reads found nothing because a writer without help overtook
+    /// every try (D-177). The status page sums them. 0 by default.
+    fn port_busy(&self) -> u64 {
+        0
+    }
+
     /// Bookkeeping done while the cycle waits for the next one, once per wait, never inside a
     /// step (D-47): taking what the discoverer prepared (D-170); without the daemon, a look at
     /// `/proc` for whether writers live. Nothing by default.
@@ -204,6 +192,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_lost(&self) -> u64 {
         (**self).port_lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        (**self).port_busy()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {
@@ -1357,8 +1349,10 @@ pub struct Cycle {
     // What the guarded states did to the thread of the steps: times it waited, its longest
     // wait and hold (ns), as of the last step.
     locks: (u64, u64, u64),
-    // Messages its ports lost, as of the last wait (D-171).
+    // Messages its ports lost (D-171) and real-time reads they found busy (D-177), as of
+    // the last wait.
     lost: u64,
+    busy: u64,
     // The same for steps over their budget.
     over_budget: (Option<Instant>, u64, Duration),
     // Holds of guarded states past their declared most: when last said, and those since.
@@ -1583,6 +1577,7 @@ impl Cycle {
             warned_wait: None,
             locks: (0, 0, 0),
             lost: 0,
+            busy: 0,
             over_budget: (None, 0, Duration::ZERO),
             over_hold: (None, None),
             alloc_mark: None,
@@ -1856,6 +1851,7 @@ impl Cycle {
             allocations: self.report.allocations,
             watched: u64::from(crom_shm::watch::watched()),
             lost: self.lost,
+            busy: self.busy,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -1876,12 +1872,13 @@ impl Cycle {
         }
         self.idled = true;
         self.watch_daemon();
-        let mut lost = 0u64;
+        let (mut lost, mut busy) = (0u64, 0u64);
         ports.each(&mut |port| {
             port.between_cycles();
             lost = lost.saturating_add(port.port_lost());
+            busy = busy.saturating_add(port.port_busy());
         });
-        self.lost = lost;
+        (self.lost, self.busy) = (lost, busy);
         true
     }
 
@@ -2031,13 +2028,11 @@ impl Cycle {
                 // Declaring real time declares rigor, whether the system grants it or not:
                 // the ports take all their memory now, before the regime starts.
                 let mut failure = None;
-                REQUIRED.with(|r| r.set(executor.policy == crate::contract::Policy::Required));
                 ports.each(&mut |port| {
                     if let Err(e) = port.prepare_realtime() {
                         failure.get_or_insert(e);
                     }
                 });
-                REQUIRED.with(|r| r.set(false));
                 if let Some(e) = failure {
                     return Err(e);
                 }
@@ -3576,6 +3571,10 @@ impl Port for OutsideTheStep<'_> {
 
     fn port_lost(&self) -> u64 {
         self.0.port_lost()
+    }
+
+    fn port_busy(&self) -> u64 {
+        self.0.port_busy()
     }
 
     fn request_topics(&self, topics: &mut Vec<String>) {

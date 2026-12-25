@@ -111,6 +111,11 @@ struct Options
   /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
   /// as with a stale input. Zero (the default): for ever.
   std::chrono::nanoseconds valid_for{static_cast<std::int64_t>(detail::options_default().valid_for_ns)};
+  /// For an input of a real-time cycle: it reads only writers that help it, every read in a
+  /// counted number of steps. A writer that gives no help (an elastic one) is then refused
+  /// when the cycle starts. False (the default): such a writer is read in a bounded number of
+  /// tries, and a read overtaken at every try is busy (`busy()`, D-177).
+  bool wait_free{detail::options_default().wait_free};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -142,6 +147,14 @@ struct Options
   {
     Options options = *this;
     options.valid_for = valid_for;
+    return options;
+  }
+
+  /// These options, for an input of a real-time cycle that reads only writers that help it.
+  Options as_wait_free() const
+  {
+    Options options = *this;
+    options.wait_free = true;
     return options;
   }
 };
@@ -204,6 +217,7 @@ inline crom_options_t to_c(const Options & options)
   c.fixed = options.fixed;
   c.integrity = options.integrity;
   c.valid_for_ns = static_cast<std::uint64_t>(lasting(options.valid_for, "options: valid_for"));
+  c.wait_free = options.wait_free;
   return c;
 }
 
@@ -805,6 +819,10 @@ public:
   /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
   /// message of the same writer.
   std::uint64_t lost() const {return crom_in_lost(live_());}
+  /// How many of its reads in a real-time cycle found nothing because a writer that gives it
+  /// no help (an elastic one) overtook every try (D-177): the input kept what it held, and the
+  /// cycle judged freshness as for a sample that did not come.
+  std::uint64_t busy() const {return crom_in_busy(live_());}
 
   /// Points this input at another topic of the same type, while running. The value read
   /// from the old topic is forgotten. On failure nothing changes.
@@ -1091,6 +1109,10 @@ public:
   /// a drain read them (D-171). A drain says them too, in `SampleInfo::lost` of the next
   /// message of the same writer.
   std::uint64_t lost() const {return crom_in_lost(live_());}
+  /// How many of its reads in a real-time cycle found nothing because a writer that gives it
+  /// no help (an elastic one) overtook every try (D-177): the input kept what it held, and the
+  /// cycle judged freshness as for a sample that did not come.
+  std::uint64_t busy() const {return crom_in_busy(live_());}
 
 private:
   friend class Inputs;
@@ -4582,11 +4604,14 @@ public:
     return Tf(handle);
   }
 
-  /// What tells where frames are. See TfBroadcaster.
-  TfBroadcaster tf_broadcaster()
+  /// What tells where frames are. See TfBroadcaster. Its outputs take `options`: capacity,
+  /// fixed, readers, local, integrity, valid_for; depth and durability are those of TF. Fixed,
+  /// a real-time reader of /tf reads it wait-free (D-177).
+  TfBroadcaster tf_broadcaster(const Options & options = Options())
   {
+    const crom_options_t c_options = detail::to_c(options);
     crom_tf_broadcaster_t * handle = nullptr;
-    detail::check(crom_tf_broadcaster_create(handle_.get(), &handle));
+    detail::check(crom_tf_broadcaster_create_with(handle_.get(), &c_options, &handle));
     return TfBroadcaster(handle);
   }
 

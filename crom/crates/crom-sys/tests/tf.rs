@@ -370,6 +370,22 @@ fn misuse_is_an_error_and_changes_nothing() {
         assert_eq!(crom_tf_create(t.asker, null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_tf_broadcaster_create(null_mut(), &mut null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_tf_broadcaster_create(t.teller, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_broadcaster_create_with(null_mut(), null(), &mut null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_broadcaster_create_with(t.teller, null(), null_mut()), CROM_ERR_ARGUMENT);
+        // Options that cannot be: refused, nothing made.
+        let mut bad = options_default();
+        bad.fixed = 2;
+        let mut none = null_mut();
+        assert_eq!(crom_tf_broadcaster_create_with(t.teller, &bad, &mut none), CROM_ERR_ARGUMENT);
+        assert!(none.is_null());
+        bad.fixed = 0;
+        bad.wait_free = 2;
+        assert_eq!(crom_tf_broadcaster_create_with(t.teller, &bad, &mut none), CROM_ERR_ARGUMENT);
+        // A program of 1.0 gives options without wait_free: read as not asked.
+        bad.wait_free = 0;
+        bad.size = 48;
+        assert_eq!(crom_tf_broadcaster_create_with(t.teller, &bad, &mut none), CROM_OK, "{}", last_error());
+        crom_tf_broadcaster_destroy(none);
         crom_tf_destroy(null_mut());
         crom_tf_broadcaster_destroy(null_mut());
         assert_eq!(crom_tf_update(null_mut()), CROM_ERR_ARGUMENT);
@@ -658,5 +674,35 @@ fn each_cycle_sees_the_buffer_as_it_took_it() {
         crom_activity_destroy(activity);
         crom_cycle_destroy(fast);
         crom_cycle_destroy(main);
+    }
+}
+
+// A broadcaster whose outputs take options (D-177): fixed, a message larger than its capacity
+// is an error; null options are the defaults.
+#[test]
+fn a_broadcaster_takes_options() {
+    let t = Test::new();
+    let mut options = options_default();
+    options.capacity = 2048;
+    options.fixed = 1;
+    let mut fixed = null_mut();
+    assert_eq!(unsafe { crom_tf_broadcaster_create_with(t.teller, &options, &mut fixed) }, CROM_OK, "{}", last_error());
+    let (odom, base) = (c("odom"), c("base"));
+    let one = planar(1.0, 0.0, 0.0);
+    assert_eq!(unsafe { crom_tf_send(fixed, odom.as_ptr(), base.as_ptr(), T0, &one) }, CROM_OK);
+    let mut refused = false;
+    for i in 0..200 {
+        let child = c(&format!("a_frame_with_a_long_name_{i}"));
+        if unsafe { crom_tf_send_static(fixed, base.as_ptr(), child.as_ptr(), &one) } != CROM_OK {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "a fixed broadcaster grew");
+    let mut plain = null_mut();
+    assert_eq!(unsafe { crom_tf_broadcaster_create_with(t.teller, null(), &mut plain) }, CROM_OK, "{}", last_error());
+    unsafe {
+        crom_tf_broadcaster_destroy(fixed);
+        crom_tf_broadcaster_destroy(plain);
     }
 }

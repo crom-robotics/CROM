@@ -262,6 +262,8 @@ topic must add it ([features](features.md#checked-messages)). With `valid_for`
 (`.with_valid_for(std::chrono::milliseconds(300))`) each message of an output is good for
 that long after it is published: older, every reader of CROM takes it as none (`deadman` in
 the examples) ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `wait_free = true` (`.as_wait_free()`) asks such an input for wait-free reads only: an
+elastic writer is then refused when its cycle starts, and `crom check` says it as an error.
 
 ## Inputs: `crom::In<T>`
 
@@ -278,6 +280,7 @@ the examples) ([features](features.md#messages-that-expire)).
 | `has_writer()`, `writers()` | whether the topic has live writers, and how many |
 | `refused()`, `invalid_times()` | how many messages it refused and how many values it took stamped ahead of the clock (D-166); `max_age()` is the contract the core keeps |
 | `lost()` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in `SampleInfo::lost` of the next message of that writer |
+| `busy()` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 ```cpp
@@ -971,6 +974,8 @@ step: what the step keeps with stamps of the time before is of another time.
 ```cpp
 // Telling where frames are.
 auto told = component.tf_broadcaster();
+// Fixed, for real-time readers of /tf (D-177): its messages must fit.
+auto fixed = component.tf_broadcaster(crom::Options::with_capacity(4096).as_fixed());
 told.send_static("base_link", "laser", crom::Transform::from_translation(0.2, 0.0, 0.3));  // once
 told.send("odom", "base_link", cycle.now(), crom::Transform::from_xy_yaw(x, y, yaw));    // in the step
 

@@ -307,6 +307,47 @@ struct State {
     stopping: bool,
     work_ns: u64,
     sink: u64,
+    // Inputs of elastic writers read in the cycle (D-177): per input, samples read, busy
+    // reads, errors, the first error and its longest read.
+    elastic: Vec<Elastic>,
+}
+
+#[derive(Default)]
+struct Elastic {
+    topic: String,
+    got: u64,
+    busy: u64,
+    errors: u64,
+    first_error: Option<String>,
+    max_read_ns: u64,
+}
+
+impl Elastic {
+    fn on(&mut self, input: &mut BytesIn) {
+        let t = Instant::now();
+        let read = input.latest().map(|got| got.is_some());
+        self.max_read_ns = self.max_read_ns.max(u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        match read {
+            Ok(true) => self.got += 1,
+            Ok(false) => {}
+            Err(e) => {
+                self.errors += 1;
+                self.first_error.get_or_insert_with(|| e.to_string());
+            }
+        }
+        self.busy = input.busy();
+    }
+
+    fn summary(&self) -> Value {
+        Value::obj(vec![
+            ("topic", text(self.topic.clone())),
+            ("got", int(self.got)),
+            ("busy", int(self.busy)),
+            ("errors", int(self.errors)),
+            ("first_error", text(self.first_error.clone().unwrap_or_default())),
+            ("max_read_us", us(self.max_read_ns)),
+        ])
+    }
 }
 
 // Burns `ns` of processor from `from`: the work of a cycle.
@@ -344,6 +385,23 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
     let options = Options { fixed: true, ..Options::with_capacity(size.max(512)).local() };
     let input: BytesIn = sense.connect_in_bytes(&in_topic, wire::TYPE, options).map_err(|e| e.to_string())?;
     let output: BytesOut = act.connect_out_bytes(&out_topic, wire::TYPE, options).map_err(|e| e.to_string())?;
+    // Two topics of elastic writers, if asked (one like /tf, one that grows like the gateway's
+    // writers): a third stage reads them in the same real-time cycle, bounded (D-177).
+    let elastic_topics = list_of(a, "elastic").iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let watch = match elastic_topics.as_slice() {
+        [] => None,
+        [tf, grows] => {
+            let mut c = build(format!("{name}_watch"))?;
+            let mut open = |t: &str| c.connect_in_bytes(t, wire::TYPE, Options::default()).map_err(|e| e.to_string());
+            let ins = (open(tf)?, open(grows)?);
+            Some((c, ins))
+        }
+        other => return Err(format!("two elastic topics, not {}", other.len())),
+    };
+    let (watch_component, watch_ins) = match watch {
+        Some((c, ins)) => (Some(c), Some(ins)),
+        None => (None, None),
+    };
     // Made before the chain runs, and locked with the rest of the process when it enters
     // real time: nothing allocates inside a cycle.
     let mut samples = vec![Sample::default(); most];
@@ -360,6 +418,7 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
         stopping: false,
         work_ns,
         sink: 0,
+        elastic: elastic_topics.iter().map(|t| Elastic { topic: t.clone(), ..Elastic::default() }).collect(),
     };
     let state = Arc::new(Mutex::new(state));
     let flags = Arc::new(Flags::default());
@@ -452,7 +511,21 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?
         .cycle("rt");
-    let ran = crom::run(&[&sense, &act], vec![], vec![chain]);
+    if let (Some(c), Some(ins)) = (&watch_component, watch_ins) {
+        let s3 = state.clone();
+        chain
+            .add(c, ins, move |_: &Ctx<'_>, (tf, grows): &mut (BytesIn, BytesIn)| {
+                let mut s = s3.lock().unwrap_or_else(PoisonError::into_inner);
+                s.elastic[0].on(tf);
+                s.elastic[1].on(grows);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?
+            .cycle("rt");
+    }
+    let mut components = vec![&sense, &act];
+    components.extend(watch_component.as_ref());
+    let ran = crom::run(&components, vec![], vec![chain]);
     flags.over.store(true, Ordering::SeqCst);
     let reports = ran.map_err(|e| e.to_string())?;
     let whole = reports.chains.first().map(|c| c.whole).ok_or("the run gave no report of its chain")?;
@@ -511,6 +584,7 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
             ("id", int(u64::from(id))),
             ("outs", outs),
             ("ins", Value::List(vec![s.input.summary(&in_topic)])),
+            ("elastic", Value::List(s.elastic.iter().map(Elastic::summary).collect())),
             ("missing_finals", Value::List(missing)),
             ("rt", rtv),
             ("measured", an.value()),
@@ -1361,7 +1435,16 @@ fn work_us(hz: f64) -> u64 {
     ((1e6 / hz) / 20.0).round() as u64
 }
 
-fn cycler_args(id: u64, hz: f64, rt: Option<usize>, seconds: f64, input: (&str, u64), output: (&str, u64)) -> Value {
+// With `elastic`, the chain also reads two topics of elastic writers in its cycle (D-177).
+fn cycler_args(
+    id: u64,
+    hz: f64,
+    rt: Option<usize>,
+    seconds: f64,
+    input: (&str, u64),
+    output: (&str, u64),
+    elastic: &[String],
+) -> Value {
     let mut f = vec![
         ("id", int(id)),
         ("hz", Value::Num(hz)),
@@ -1374,6 +1457,9 @@ fn cycler_args(id: u64, hz: f64, rt: Option<usize>, seconds: f64, input: (&str, 
     ];
     if let Some(c) = rt {
         f.push(("cpu", int(c as u64)));
+    }
+    if !elastic.is_empty() {
+        f.push(("elastic", Value::List(elastic.iter().map(|t| text(t.as_str())).collect())));
     }
     Value::obj(f)
 }
@@ -1438,6 +1524,7 @@ fn rt_round(
     cpu: usize,
     base: u64,
     churn: Option<&mut Churn<'_>>,
+    elastic: &[String],
     readers: &mut Vec<usize>,
     writers: &mut Vec<usize>,
 ) -> Result<Option<Round>, String> {
@@ -1472,7 +1559,7 @@ fn rt_round(
     let c = scn.spawn(
         &format!("chain_{tag}"),
         "rt_cycler",
-        cycler_args(cid, hz, Some(cpu), seconds, (&in_topic, tin), (&out_topic, tout)),
+        cycler_args(cid, hz, Some(cpu), seconds, (&in_topic, tin), (&out_topic, tout), elastic),
     )?;
     if let Err(e) = scn.expect(c, "ready", secs(20.0)) {
         if refused_rt(&e) {
@@ -1554,6 +1641,7 @@ pub fn rt_under_load(scn: &mut Scn) -> Result<(), String> {
             cpu,
             100 * (k as u64 + 1),
             None,
+            &[],
             &mut readers,
             &mut writers,
         )? {
@@ -1593,6 +1681,7 @@ pub fn nonrt_under_load(scn: &mut Scn) -> Result<(), String> {
             seconds,
             (&topic(k, "in"), k as u64 + 1),
             (&topic(k, "out"), k as u64 + 11),
+            &[],
         );
         cyclers.push(scn.spawn(&format!("cycler_{}hz", *hz as u64), "rt_cycler", args)?);
     }
@@ -1650,6 +1739,28 @@ pub fn nonrt_under_load(scn: &mut Scn) -> Result<(), String> {
     Ok(())
 }
 
+// The elastic inputs of the chain (D-177): both read, never an error; their busy reads and
+// their longest read in a step are measured.
+fn judge_elastic(scn: &mut Scn, cycler: usize) {
+    let Some(summary) = scn.event(cycler, "summary") else { return };
+    let elastic = list_of(&summary, "elastic").to_vec();
+    let mut most_us = 0u64;
+    for e in &elastic {
+        let topic = str_of(e, "topic").to_string();
+        let (got, busy, errors) = (u64_of(e, "got"), u64_of(e, "busy"), u64_of(e, "errors"));
+        let name = topic.rsplit('/').next().unwrap_or_default().to_string();
+        scn.metric(&format!("elastic_{name}_busy"), int(busy));
+        most_us = most_us.max(u64_of(e, "max_read_us"));
+        scn.check(
+            &format!("the real-time chain reads the elastic writer of {topic}, bounded, without error"),
+            got > 0 && errors == 0,
+            format!("{got} read, {busy} busy, {errors} errors {}", str_of(e, "first_error")),
+        );
+    }
+    scn.check("the chain read two elastic topics", elastic.len() == 2, format!("{}", elastic.len()));
+    scn.metric("elastic_max_read_us", int(most_us));
+}
+
 /// A real-time chain under the same load while, in its domain (cromd running), the writer of
 /// its input, a reader of its output and a bystander are killed and started again at random,
 /// and two writers publish at 10 kHz: the chain is not disturbed.
@@ -1675,7 +1786,18 @@ pub fn rt_churn(scn: &mut Scn) -> Result<(), String> {
     }
     let ins: Vec<Value> = flood.iter().enumerate().map(|(k, t)| port(t, 90 + k as u64, vec![])).collect();
     let flood_reader = scn.spawn("flood_reader", "pubsub", reader_args(ins))?;
+    // Elastic writers the chain reads in its cycle (D-177): one at 10 kHz like a busy /tf, one
+    // whose messages grow, from 64 bytes to 64 KiB, like a writer of the gateway.
+    let elastic = vec!["/stress/rtc/tf".to_string(), "/stress/rtc/grows".to_string()];
+    let sizes = Value::List([64u64, 1024, 16 * 1024, 64 * 1024].iter().map(|n| int(*n)).collect());
+    let grows = vec![("sizes", sizes), ("repeat", int(1500))];
+    let tf_like = writer_args(910, vec![port(&elastic[0], 95, vec![])], 10_000.0);
+    let elastic_writers = vec![
+        scn.spawn("tf_like", "pubsub", tf_like)?,
+        scn.spawn("grows", "pubsub", writer_args(911, vec![port(&elastic[1], 96, grows)], 1000.0))?,
+    ];
     scn.expect_all(&flooders, "ready", secs(10.0))?;
+    scn.expect_all(&elastic_writers, "ready", secs(10.0))?;
     scn.expect(flood_reader, "ready", secs(10.0))?;
     let tag = format!("hz{}", hz as u64);
     let (in_topic, out_topic) = (format!("/stress/rt/{tag}/in"), format!("/stress/rt/{tag}/out"));
@@ -1773,6 +1895,7 @@ pub fn rt_churn(scn: &mut Scn) -> Result<(), String> {
         cpu,
         100,
         Some(&mut churn),
+        &elastic,
         &mut readers,
         &mut writers,
     )?;
@@ -1782,14 +1905,16 @@ pub fn rt_churn(scn: &mut Scn) -> Result<(), String> {
     scn.metric("killed_output_readers", int(kills.1));
     scn.metric("killed_bystanders", int(kills.2));
     scn.metric("slowest_restart_ready_ms", int(slowest_ready.as_millis() as u64));
+    judge_elastic(scn, round.cycler);
     drop(load);
     judge_rounds(scn, &[round], cpu);
     let r = reads(scn, &readers, &writers);
     judge_reads(scn, &r, true);
     judge_writes(scn, &writers);
-    for &f in &flooders {
+    for &f in flooders.iter().chain(&elastic_writers) {
         scn.send(f, "finish");
     }
+    scn.expect_all(&elastic_writers, "done", secs(10.0))?;
     scn.expect_all(&flooders, "done", secs(10.0))?;
     scn.send(flood_reader, &format!("finish {}", pairs(&[(90, 900), (91, 901)]).line().trim_end()));
     scn.expect(flood_reader, "done", secs(15.0))?;

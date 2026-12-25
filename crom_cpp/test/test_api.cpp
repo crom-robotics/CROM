@@ -594,6 +594,40 @@ TEST(Api, a_drain_says_what_its_writer_lost_and_the_input_counts_it)
   EXPECT_EQ(input.lost(), lost);
 }
 
+TEST(Api, a_real_time_input_reads_an_elastic_writer_bounded_unless_it_asks_for_wait_free)
+{
+  // D-177: a real-time input reads a writer without help in a bounded number of tries; one
+  // that asks for wait-free reads refuses it, and a fixed writer helps it.
+  Domain domain;
+  auto writer = domain.component("writer");
+  auto elastic = writer.connect_out<String>("/elastic");
+  elastic.set(text("grows"));
+  const auto rt = crom::Schedule::every(5ms).handle_signals(false).max_cycles(3).realtime(crom::Realtime::IfPermitted);
+  auto strict = domain.component("strict");
+  EXPECT_FALSE(crom::Options().wait_free);
+  auto wait_free = strict.connect_in<String>("/elastic", crom::Options().as_wait_free());
+  EXPECT_EQ(
+    status_of([&] {strict.run(rt, crom::Inputs(wait_free), [](crom::Cycle &) {});}), crom::Status::Argument);
+  auto bounded = domain.component("bounded");
+  auto input = bounded.connect_in<String>("/elastic");
+  std::string seen;
+  bounded.run(rt, crom::Inputs(input), [&](crom::Cycle &) {seen = input.get()->data;});
+  EXPECT_EQ(seen, "grows");
+  EXPECT_EQ(input.busy(), 0u);
+  // A TF broadcaster made fixed is read wait-free.
+  auto told = writer.tf_broadcaster(crom::Options::with_capacity(2048).as_fixed());
+  told.send("odom", "base", crom::Time::from_nanoseconds(1), crom::Transform::from_translation(1.0, 0.0, 0.0));
+  auto controller = domain.component("controller");
+  auto tf_in = controller.connect_in_generic("/tf", "tf2_msgs/msg/TFMessage", crom::Options().as_wait_free());
+  bool got = false;
+  controller.run(
+    rt, crom::Inputs(tf_in), [&](crom::Cycle &) {
+      tf_in.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {got = true;});
+    });
+  EXPECT_TRUE(got);
+  EXPECT_EQ(tf_in.busy(), 0u);
+}
+
 TEST(Api, a_client_that_calls_faster_than_its_server_takes_is_told)
 {
   // The requests its history overwrote before the server took them (D-171).

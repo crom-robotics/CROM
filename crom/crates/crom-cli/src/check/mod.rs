@@ -63,6 +63,8 @@ pub struct Port {
     pub fixed: bool,
     /// Its code asks for its messages to be checked (D-110).
     pub integrity: bool,
+    /// In a real-time cycle it reads only writers that help it (inputs, D-177).
+    pub wait_free: bool,
     /// Bytes it takes in the store now, at most, and once a real-time cycle fixes it
     /// (outputs, D-102); `None` when not said or unbounded.
     pub bytes: Option<u64>,
@@ -250,6 +252,7 @@ fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
             },
             ("local", Some(_)) => {}
             ("fixed", Some(f)) if kind == "outputs" => port.fixed = f == "true",
+            ("wait_free", Some(f)) if kind == "inputs" => port.wait_free = f == "true",
             ("integrity", Some(i)) if kind == "inputs" || kind == "outputs" => port.integrity = i == "true",
             ("bytes", Some(b)) if kind == "outputs" => port.bytes = b.parse().ok(),
             ("bytes_most", Some(b)) if kind == "outputs" => port.bytes_most = b.parse().ok(),
@@ -701,25 +704,31 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     ))),
                 }
             }
-            // A real-time reader of a writer without help (D-85, D-170, MEM-01): an elastic
-            // writer gives none, so a real-time read may retry without bound. Refused when the
-            // input connects if its cycle requires real time: an error; a warning otherwise.
+            // A real-time reader of a writer without help (D-85, D-177, MEM-01): an elastic
+            // writer gives none (the gateway's, which bring ROS 2 and other machines, neither),
+            // so a real-time read of it is bounded, not wait-free: a warning with the bound; an
+            // error where the input asks for wait-free reads, which refuses it when it starts.
             if family == "topic" {
                 let elastic: Vec<&str> = owners
                     .iter()
-                    .filter(|w| !w.ros2 && !w.ports[own][name].fixed && !w.cycles.iter().any(Cycle::realtime))
+                    .filter(|w| w.ros2 || (!w.ports[own][name].fixed && !w.cycles.iter().any(Cycle::realtime)))
                     .map(|w| w.fqn.as_str())
                     .collect();
-                for reader in users.iter().filter(|r| r.cycles.iter().any(Cycle::realtime)) {
+                for reader in users.iter().filter(|r| !r.ros2 && r.cycles.iter().any(Cycle::realtime)) {
                     let writers: Vec<&str> = elastic.iter().copied().filter(|w| *w != reader.fqn).collect();
                     if writers.is_empty() {
                         continue;
                     }
-                    let required = reader.cycles.iter().any(|c| c.contract.executor.policy == Policy::Required);
-                    let fate = if required {
-                        "its cycle requires real time, so the input refuses it when it connects"
+                    let wait_free = reader.ports[use_][name].wait_free;
+                    let fate = if wait_free {
+                        "the input asks for wait-free reads (wait_free), so it refuses it when its cycle starts"
+                            .to_string()
                     } else {
-                        "a real-time read of it may retry without bound"
+                        format!(
+                            "a real-time read of it tries at most {} times, and is busy (counted) when the writer \
+                             overtakes every try",
+                            crom::BOUNDED_READ_ATTEMPTS
+                        )
                     };
                     let text = format!(
                         "{} has a real-time cycle and reads {name}, which {} writes with memory that grows, \
@@ -727,7 +736,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                         reader.fqn,
                         list(&writers)
                     );
-                    out.push(if required { error(text) } else { warning(text) });
+                    out.push(if wait_free { error(text) } else { warning(text) });
                 }
             }
             // Checked (D-110): every writer must add it, or its readers refuse what it writes.

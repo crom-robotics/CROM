@@ -161,6 +161,9 @@ pub use crom_core::names;
 pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
+/// How many tries a real-time input makes to read a writer that gives it no help (an elastic
+/// one) before the read is busy (D-177): see [`In::busy`] and [`Options::wait_free`].
+pub const BOUNDED_READ_ATTEMPTS: u64 = crom_shm::protocol::BOUNDED_ATTEMPTS;
 pub use crom_shm::rt;
 /// A thread of CROM working in the background (for the C interface).
 #[doc(hidden)]

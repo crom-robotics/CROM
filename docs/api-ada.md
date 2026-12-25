@@ -214,6 +214,8 @@ topic must add it ([features](features.md#checked-messages)). With `Valid_For =>
 message of an output is good for 0.3 s after it is published: older, every reader of CROM
 takes it as none, and `Get` says it is not available (`deadman` in the examples)
 ([features](features.md#messages-that-expire)).
+An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). With `Wait_Free => True` such an input asks for wait-free reads only: an elastic writer
+is then refused when its cycle starts, and `crom check` says it as an error.
 
 ## Inputs
 
@@ -229,6 +231,7 @@ takes it as none, and `Get` says it is not available (`deadman` in the examples)
 | `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |
 | `Crom.Refused (I)`, `Crom.Invalid_Times (I)`, `Crom.Max_Age (I, Value, Has)` | how many messages it refused, how many values it took stamped ahead of the clock, and its freshness contract, as the core keeps them (D-166) |
 | `Crom.Lost (I)` | how many messages were lost: overwritten in their writer's history before a drain read them (D-171); a drain says them too, in the `Lost` of the `Sample_Info` of the next message of that writer |
+| `Crom.Busy (I)` | how many of its real-time reads found nothing because a writer without help overtook every try (D-177); the cycle judges freshness as for a sample that did not come |
 | `Remap (I, Topic)`, `Remap_When_Ready (I, Topic, Timeout)` | point the input at another topic |
 
 ```ada
@@ -846,7 +849,9 @@ makes the buffer of a named cycle of the component (an activity), which updates 
 where a frame is (`Fixed` for every instant). `Set_Future_Extrapolation` says how far ahead
 of the latest transform a lookup is still answered (50 ms by default; zero turns it off),
 `Set_Extrapolation_Window` the stretch of the past the speed of the frames is measured over
-(50 ms), and `Set_Cache` how long transforms are kept (10 s). `tf_broadcaster_ada` and `tf_listener_ada` in
+(50 ms), and `Set_Cache` how long transforms are kept (10 s). `Create (Told, Node, (Capacity => 4096,
+Fixed => True, others => <>))` makes a broadcaster whose outputs are fixed, read wait-free by
+real-time readers of `/tf` (D-177). `tf_broadcaster_ada` and `tf_listener_ada` in
 `crom_examples` are complete programs.
 
 ## Rewiring from outside: `Crom.Remote`

@@ -672,7 +672,8 @@ ends in a counted number of steps, with help from the writer:
 The cost is buffers: a reader can hold two buffers for an instant, so a fixed topic keeps
 `2 × wait_free_readers + 2` (an image of 6 MB with 4 readers takes 60 MB instead of 36). Other
 topics keep the old retry, which is cheap in memory, and **count** it: retries per reader,
-shown by `crom ps` (column `RETRY`). The proof is written in `crom_shm::protocol`, with `loom`
+shown by `crom ps` (column `RETRY`); a real-time reader of them tries a bounded number of
+times and is then *busy* (5.20, D-177). The proof is written in `crom_shm::protocol`, with `loom`
 models of one and two readers under a fast writer, and negative models (a writer that does
 not help, one that helps a served token again, one that reads `hazard` before `ann`, `R + 2`
 buffers): each of them rewrites a pinned buffer or loses wait-freedom. A writer that does not
@@ -1442,7 +1443,8 @@ asked to the discoverer's table, not under the step's lock (N07).
 **Real-time inputs read writers with help.** A real-time input whose writer gives no help
 (`fixed: false`) is an error at connection when the input's contract declares rigor
 (`realtime: Required`, D-167) and a warning otherwise; `crom check` reports the pair before
-running (MEM-01).
+running (MEM-01). *Replaced by D-177 (5.20): such a writer is read in a bounded number of
+tries under any contract; only an input that asks for wait-free reads refuses it.*
 
 **Non-real-time cycles** use the same discoverer: one way to find writers, not two. A process
 that never had a port has no discoverer.
@@ -1485,9 +1487,10 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
-- `require_help`: a real-time input of cycles that require real time refuses a writer that
-  gives it no help (`Error::Options` when it is readied, not read if it comes later), and
-  says it otherwise; `crom check` reports the pair (CK-19 warning, CK-78 error).
+- `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
+  before, one of cycles that require real time) refuses a writer that gives it no help
+  (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;
+  `crom check` reports the pair (CK-19 warning, CK-78 error).
 - Measured (`crom-stress/tests/rt_discovery.rs`, release, 2000 topics in another process, a
   writer replaced every 300 ms, 1 kHz, 600 us of work, 6000 cycles): before, 8 to 11 late
   cycles a run, starts up to 3.9 ms late, and 4 or 5 of the 17 writers ever read; after, all
@@ -1500,8 +1503,8 @@ changes, as the audit suggests for a strict profile; proposed after 1.0.
 
 ### 5.20 A real-time input of a writer that grows (D-177)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the EasyNav port: its safety
-mode (`realtime: Required`) does not start on CROM main.
+**Status.** Implemented. Accepted by fmrico (2026-12-25). Found by the EasyNav port: its safety
+mode (`realtime: Required`) did not start on CROM main.
 
 **The problem.** D-170 made a real-time input whose writer gives no help (an elastic output)
 an error when its contract requires real time, because reading such a slot retries without a
@@ -1513,7 +1516,7 @@ be made fixed today:
   known before the first message.
 So a real-time controller that reads TF or a topic from outside cannot run under `Required`.
 
-**Decision (proposed): a bounded read, said as such.** A real-time input reads an elastic
+**Decision: a bounded read, said as such.** A real-time input reads an elastic
 writer with a bounded number of attempts (the same bound for every input, fixed by the core,
 small): if a write overtakes it every time, the read gives *busy* for that cycle — the input
 keeps what it accepted before (D-166), the cycle's freshness rules decide as for a sample that
@@ -1531,6 +1534,55 @@ read TF is not usable.
 
 **Open.** The number of attempts (measured under contention by the stress bench) and whether a
 writer that grows while a real-time reader holds its old slot needs anything more (D-165).
+Both answered below.
+
+**As implemented.**
+- **The bound: 16 tries** (`crom_shm::protocol::BOUNDED_ATTEMPTS`, `crom::BOUNDED_READ_ATTEMPTS`).
+  `protocol::pin_within` is the one pin of a slot without help, `pin_counted` the same without a
+  bound; `Reader::try_get_bounded` gives `Error::Busy` when every try was overtaken, with nothing
+  pinned (the hazard is cleared: the buffer read before cannot be kept, 5.4). Measured
+  (`crom-shm/tests/bounded.rs`, release, a writer publishing flat out from another core, far
+  faster than any real topic): with 64-byte messages (8.3 million a second) 58 % of reads take
+  one try, 34 % two, and 0.3 % more than 16; with 4 KiB messages (6.9 million a second) none of
+  50 million reads took more than 10. A writer of CROM in a debug build (0.7 million a second,
+  `crom/tests/bounded_reads.rs`) overtook none of 31 million reads 16 times. Sixteen tries cost
+  a step a few microseconds at most.
+- **Busy.** An input of a real-time cycle (readied with `prepare_realtime`) reads every writer
+  with the bound; a busy read is a sample that did not come: the input keeps what it accepted
+  (D-166), the snapshot of the cycle judges freshness on it, and `busy()` counts it (`In`,
+  `DynIn`, `BytesIn`; C `crom_in_busy`; Python `busy`, C++ `busy()`, Ada `Busy`, TypeScript
+  `busy()`). The cycle sums its ports (`Port::port_busy`) into its status page
+  (`CycleStatus.busy`, word 22, zero on a page of before), which `crom ps` shows (`BUSY`, and
+  `busy` in the JSON of the cycle), the picture carries and the Manager's inspector says. A
+  remap keeps the count and the way the input reads.
+- **Said, not refused.** An input of a real-time cycle says once per writer that it reads it
+  bounded (with the bound). `Options::wait_free` (C `crom_options_t.wait_free`, appended, ABI
+  1.14; Python `wait_free`, C++ `wait_free`/`as_wait_free()`, Ada `Wait_Free`, TypeScript
+  `waitFree`) asks an input for wait-free reads only: an elastic writer is then refused (an
+  error when the cycle starts, not read if it comes later), as D-170 did for every input of a
+  cycle that required real time. The description says it (`wait_free: true` under the input),
+  and `crom check` warns of a real-time reader of an elastic writer with the bound (CK-19), a
+  node of ROS 2 included (the gateway's writers grow), and makes it an error only for an input
+  that asks for wait-free reads (CK-78). The thread-local `REQUIRED` of the run went.
+- **TF.** `Component::tf_broadcaster_with(options)` (C `crom_tf_broadcaster_create_with`, Python
+  `tf_broadcaster(options)`, C++ `tf_broadcaster(options)`, Ada `Create (B, C, Opt)`, TypeScript
+  `tfBroadcaster(options)`): its outputs take the options (capacity, fixed, readers, local,
+  integrity, valid_for), depth and durability stay those of TF. Fixed, a real-time reader of
+  `/tf` reads it wait-free; a message larger than its capacity is an error.
+- **A writer that grows while a real-time reader holds its old slot (D-165)** needs nothing
+  more: the reader keeps its pin in the old slot for the rest of the step (its mapping stays),
+  the new slot is taken between cycles, and no read is busy
+  (`a_writer_that_grows_while_a_real_time_reader_holds_its_old_slot`).
+- **Tests.** `crom-shm/tests/bounded.rs` (a pin overtaken every time pins nothing; a bounded
+  reader of a writer publishing flat out: never more than 16 tries, a busy read pins nothing,
+  what it missed is read next; the measure, `#[ignore]`); `crom/tests/bounded_reads.rs` (busy
+  counted and the value kept under a writer that never stops; the status page and `crom ps`
+  say it; the writer that grows; the wait-free refusal; a fixed TF broadcaster read
+  wait-free); `run.rs` (SR-32); `crom check` (CK-19, CK-78); every binding. `rt_churn` reads, in
+  its real-time chain (`Realtime::Required`), an elastic writer at 10 kHz like a busy `/tf` and
+  one whose messages grow from 64 bytes to 64 KiB like a writer of the gateway: quick run, 0 late
+  cycles, 0 busy reads, the longest read of either 8 us. A busy read is forced in the tests of
+  `crom` with one try (`Reader::bound_reads_for_tests`, never more than the bound).
 
 ## 6. Reading and writing: the get/set model
 
