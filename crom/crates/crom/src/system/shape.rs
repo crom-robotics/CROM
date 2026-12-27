@@ -960,6 +960,65 @@ fn ts(shape: &Shape, named: &mut Vec<(&'static str, String)>) -> String {
     }
 }
 
+// Summaries of the named responses and nested records exported by @crom/types.
+const ANSWER_DOCS: &[(&str, &str)] = &[
+    ("PsAnswer", "Result of `crom ps --json`: components and daemon visibility in the domain."),
+    ("PsNode", "A component's process, endpoints and most recent cycle observation."),
+    ("CycleStatus", "Cycle counters and timing from the status page. Timing values are in seconds."),
+    ("SilentMachine", "A machine that did not respond and how long it has been unreachable, if known."),
+    ("TopAnswer", "Result of `crom top --json`: topic statistics grouped by machine."),
+    ("TopTopic", "Observed topic counts, publication rate and shared-memory use."),
+    ("GraphAnswer", "Result of `crom graph --json`: endpoints, logical connections and graph layout data."),
+    ("TopicEnd", "A topic endpoint and the origin of its discovery information."),
+    ("MapBox", "A node in the graph visualization, with labels and health information."),
+    ("MapLink", "A topic, service or action edge in the graph visualization."),
+    ("RemapPortsAnswer", "Result of listing ports that can be remapped."),
+    ("RemapComponent", "A component and the communication ports it exposes for remapping."),
+    ("RemapPort", "A port's declared and current names and its ROS type."),
+    ("RemapAnswer", "Result of applying a set of remapping rules to one component."),
+    ("RemapRule", "The old and new bindings of a port after a successfully applied rule."),
+    ("ClockAnswer", "Result of `crom clock --json`: domain time, source and clock resets."),
+    ("TopicListAnswer", "Result of `crom topic list --json`: names, types and origins of observed topics."),
+    ("TopicInfoAnswer", "Result of `crom topic info --json` for one topic, including its endpoint settings."),
+    ("TopicEndpoint", "A publisher or subscriber and the observed settings of its connection."),
+    ("NodeListAnswer", "Result of `crom node list --json`: discovered nodes and their origins."),
+    ("ServiceListAnswer", "Result of `crom service list --json`: discovered services and types."),
+    ("Served", "A discovered service or action name and the types and origins reported for it."),
+    ("ActionListAnswer", "Result of `crom action list --json`: discovered actions and types."),
+    ("LifecycleListAnswer", "Result of `crom lifecycle list --json`: managed components and their states."),
+    ("LifecycleGetAnswer", "Result of `crom lifecycle get --json` for one component."),
+    ("ParamListAnswer", "Result of `crom param list --json`: declared parameters grouped by component."),
+    ("ParamGetAnswer", "Result of `crom param get --json`. The current value is represented as text."),
+    ("ParamDescribeAnswer", "Result of `crom param describe --json`: parameter metadata for one component."),
+    ("ParamDescribed", "A parameter's name, type, value and constraints, as reported by its component."),
+    ("ModeAnswer", "Mode tables, current state and optional change history grouped by machine."),
+    ("ModeTable", "A machine's configured modes and the rules and timings of mode changes."),
+    ("ModeStatus", "The state and outcome of the latest mode request."),
+    ("ModeEvent", "A recorded mode transition, with wall and domain timestamps in nanoseconds."),
+    ("BlackboxAnswer", "Black-box recorder configuration and the selected event history."),
+    ("BlackboxEvent", "A recorded CROM event. The three clock readings are in nanoseconds."),
+    ("BlackboxIncidentsAnswer", "The available black-box incident recordings and their event counts."),
+    ("BlackboxShowAnswer", "The events stored in the selected black-box incident recording."),
+    ("AuditAnswer", "The selected entries from the CROM audit log."),
+    ("AuditEntry", "An operation recorded in the audit log, together with its outcome and timestamps."),
+    ("CheckAnswer", "The result of checking a system: whether it fits and the findings for its components."),
+    ("TraceStatsAnswer", "Aggregated execution trace statistics for the selected observation window."),
+    ("TraceSpansAnswer", "Individual execution spans and counts of records lost or omitted."),
+    ("TraceSpan", "One execution span, timed in nanoseconds on the monotonic clock."),
+    ("DeployTargetsAnswer", "The machines and processes in a deployment plan and its optional check result."),
+    ("DeployMachine", "The target machine, workspace and processes declared for deployment."),
+    ("DoctorAnswer", "Readiness checks executed for a deployment target."),
+    ("DeployStatusAnswer", "The active deployment, known releases and managed units on a target machine."),
+    ("DeployEventAnswer", "A progress or terminal event emitted by a deployment operation."),
+    ("TfFramesAnswer", "The observed coordinate frames and their relationships."),
+    ("TfEchoAnswer", "The reported transform between the requested source and target frames."),
+    ("UsageAnswer", "Resource use per machine, process and cycle, sampled over an observation interval."),
+    ("UsageMachine", "CPU, memory, networking and process measurements for a machine."),
+    ("UsageCore", "Resource use reported for an individual CPU core."),
+    ("UsageProcess", "Resource use of one process and the cycles it runs."),
+    ("UsageCycle", "Execution measurements of one cycle in a process."),
+];
+
 /// `answers.ts` of `@crom/types`: the TypeScript of every answer of `--json`.
 pub fn typescript() -> String {
     let mut named = Vec::new();
@@ -971,7 +1030,11 @@ pub fn typescript() -> String {
          // What the commands of crom say with --json: the same in Node and in a browser.\n",
     );
     for (name, body) in &named {
-        let _ = write!(out, "\nexport interface {name} {body}\n");
+        let _ = writeln!(out);
+        if let Some((_, summary)) = ANSWER_DOCS.iter().find(|(documented, _)| documented == name) {
+            let _ = writeln!(out, "/** {summary} */");
+        }
+        let _ = writeln!(out, "export interface {name} {body}");
     }
     out
 }
@@ -1062,5 +1125,10 @@ mod tests {
             assert_eq!(text.matches(&format!("export interface {name} ")).count(), 1, "{name}");
         }
         assert_eq!(text.matches("Answer {").count(), ANSWERS.len());
+        for (comment, line) in text.lines().zip(text.lines().skip(1)) {
+            if line.starts_with("export interface ") {
+                assert!(comment.starts_with("/** "), "missing documentation for {line}");
+            }
+        }
     }
 }

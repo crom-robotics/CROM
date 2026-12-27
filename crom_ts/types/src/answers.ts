@@ -2,112 +2,167 @@
 //
 // What the commands of crom say with --json: the same in Node and in a browser.
 
+/** Result of `crom ps --json`: components and daemon visibility in the domain. */
 export interface PsAnswer { version: 1; daemon: boolean; nodes: PsNode[]; silent: SilentMachine[]; }
 
+/** A component's process, endpoints and most recent cycle observation. */
 export interface PsNode { node: string; where: string; pid: number | null; alive: boolean; inputs: number; outputs: number; services: number; retries: number; lost: number; cycle: CycleStatus | null; }
 
+/** Cycle counters and timing from the status page. Timing values are in seconds. */
 export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; lost: number; busy: number; cause: string | null; role: string | null; }
 
+/** A machine that did not respond and how long it has been unreachable, if known. */
 export interface SilentMachine { host: string; gone_for: number | null; why: string; }
 
+/** Result of `crom top --json`: topic statistics grouped by machine. */
 export interface TopAnswer { version: 1; daemon: boolean; topics: TopTopic[]; machines: { machine: string; topics: TopTopic[]; }[]; silent: SilentMachine[]; }
 
+/** Observed topic counts, publication rate and shared-memory use. */
 export interface TopTopic { topic: string; type: string; writers: number; outside_writers: number; readers: number; outside_readers: number; hz: number | null; age_s: number | null; size: number | null; memory: number; lag: number | null; }
 
+/** Result of `crom graph --json`: endpoints, logical connections and graph layout data. */
 export interface GraphAnswer { version: 1; daemon: boolean; connections: { from: string; topic: string; to: string; via: string; }[]; ends: TopicEnd[]; boxes: MapBox[]; links: MapLink[]; unreached: string | null; silent: SilentMachine[]; }
 
+/** A topic endpoint and the origin of its discovery information. */
 export interface TopicEnd { topic: string; node: string; writes: boolean; type: string; origin: 'here' | 'crom' | 'ros2'; machine: string | null; alive: boolean; kept: boolean; }
 
+/** A node in the graph visualization, with labels and health information. */
 export interface MapBox { id: string; kind: 'component' | 'ros2' | 'crom' | 'nobody'; lines: string[]; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; detail: string[]; }
 
+/** A topic, service or action edge in the graph visualization. */
 export interface MapLink { kind: 'topic' | 'service' | 'action'; name: string; from: string; to: string; health: 'ok' | 'idle' | 'outside' | 'warn' | 'bad'; rate: number | null; back_rate: number | null; detail: string[]; }
 
+/** Result of listing ports that can be remapped. */
 export interface RemapPortsAnswer { version: 1; components: RemapComponent[]; }
 
+/** A component and the communication ports it exposes for remapping. */
 export interface RemapComponent { machine: string; node: string; pid: number; ports: RemapPort[]; }
 
+/** A port's declared and current names and its ROS type. */
 export interface RemapPort { kind: 'in' | 'out' | 'server' | 'client' | 'action_server' | 'action_client'; declared: string; current: string; type: string; }
 
+/** Result of applying a set of remapping rules to one component. */
 export interface RemapAnswer { version: 1; node: string; done: boolean; rules: RemapRule[]; }
 
+/** The old and new bindings of a port after a successfully applied rule. */
 export interface RemapRule { port: string; kind: 'in' | 'out' | 'server' | 'client' | 'action_server' | 'action_client'; before: string; now: string; }
 
+/** Result of `crom clock --json`: domain time, source and clock resets. */
 export interface ClockAnswer { version: 1; source: string; now_ns: number; pace: number; resets: number; daemon: string | null; common: string | null; outside: string[]; }
 
+/** Result of `crom topic list --json`: names, types and origins of observed topics. */
 export interface TopicListAnswer { version: 1; topics: { name: string; types: string[]; origins: string[]; }[]; }
 
+/** Result of `crom topic info --json` for one topic, including its endpoint settings. */
 export interface TopicInfoAnswer { version: 1; topic: string; types: string[]; type_hash: string; publishers: TopicEndpoint[]; subscribers: TopicEndpoint[]; }
 
+/** A publisher or subscriber and the observed settings of its connection. */
 export interface TopicEndpoint { node: string; pid: number; capacity: number; fixed: boolean; grown: number; reliable: boolean; transient_local: boolean; depth: number; integrity: boolean; refused: number; }
 
+/** Result of `crom node list --json`: discovered nodes and their origins. */
 export interface NodeListAnswer { version: 1; nodes: { name: string; origin: string; machine: string | null; }[]; }
 
+/** Result of `crom service list --json`: discovered services and types. */
 export interface ServiceListAnswer { version: 1; services: Served[]; }
 
+/** A discovered service or action name and the types and origins reported for it. */
 export interface Served { name: string; types: string[]; origins: string[]; }
 
+/** Result of `crom action list --json`: discovered actions and types. */
 export interface ActionListAnswer { version: 1; actions: Served[]; }
 
+/** Result of `crom lifecycle list --json`: managed components and their states. */
 export interface LifecycleListAnswer { version: 1; components: { node: string; where: string; pid: number; state: string; }[]; }
 
+/** Result of `crom lifecycle get --json` for one component. */
 export interface LifecycleGetAnswer { version: 1; node: string; where: string; state: string; }
 
+/** Result of `crom param list --json`: declared parameters grouped by component. */
 export interface ParamListAnswer { version: 1; nodes: { node: string; parameters: string[]; error: string | null; }[]; }
 
+/** Result of `crom param get --json`. The current value is represented as text. */
 export interface ParamGetAnswer { version: 1; node: string; name: string; type: string; value: string; }
 
+/** Result of `crom param describe --json`: parameter metadata for one component. */
 export interface ParamDescribeAnswer { version: 1; node: string; parameters: ParamDescribed[]; }
 
+/** A parameter's name, type, value and constraints, as reported by its component. */
 export interface ParamDescribed { name: string; type: string; value: string | null; description: string; read_only: boolean; range: number[] | null; }
 
+/** Mode tables, current state and optional change history grouped by machine. */
 export interface ModeAnswer { version: 1; machines: { machine: string; table: ModeTable; status: ModeStatus | null; log?: ModeEvent[]; }[]; }
 
+/** A machine's configured modes and the rules and timings of mode changes. */
 export interface ModeTable { modes: { name: string; active: string[]; parameters: { component: string; name: string; value: string; }[]; fallback: string; }[]; initial: string; safe: string; within_ms: number; settle_ms: number; rules: { when: string; go: string; }[]; }
 
+/** The state and outcome of the latest mode request. */
 export interface ModeStatus { number: number; asked: string; reached: string | null; phase: string; cause: string; missing: string[]; }
 
+/** A recorded mode transition, with wall and domain timestamps in nanoseconds. */
 export interface ModeEvent { wall_ns: number; domain_ns: number; from: string | null; to: string; cause: string; phase: string; took_ms: number; detail: string[]; }
 
+/** Black-box recorder configuration and the selected event history. */
 export interface BlackboxAnswer { version: 1; on: boolean; dir: string; events: BlackboxEvent[]; }
 
+/** A recorded CROM event. The three clock readings are in nanoseconds. */
 export interface BlackboxEvent { wall_ns: number; domain_ns: number; mono_ns: number; kind: string; level: string; pid: number; source: string; text: string; }
 
+/** The available black-box incident recordings and their event counts. */
 export interface BlackboxIncidentsAnswer { version: 1; incidents: { name: string; path: string; events: number; }[]; }
 
+/** The events stored in the selected black-box incident recording. */
 export interface BlackboxShowAnswer { version: 1; events: BlackboxEvent[]; }
 
+/** The selected entries from the CROM audit log. */
 export interface AuditAnswer { version: 1; entries: AuditEntry[]; }
 
+/** An operation recorded in the audit log, together with its outcome and timestamps. */
 export interface AuditEntry { wall_ns: number; domain_ns: number; pid: number; op: string; target: string; detail: string; result: string; by: string; actor: string | null; }
 
+/** The result of checking a system: whether it fits and the findings for its components. */
 export interface CheckAnswer { version: 1; fits: boolean; errors: number; components: string[]; findings: { level: 'error' | 'warning' | 'note'; text: string; }[]; sealed: string | null; }
 
+/** Aggregated execution trace statistics for the selected observation window. */
 export interface TraceStatsAnswer { version: 1; spans: { span: string; count: number; hz: number | null; time_avg_ns: number | null; time_max_ns: number; time_p99_ns: number; period_avg_ns: number | null; period_min_ns: number | null; period_max_ns: number | null; late_max_ns: number | null; }[]; }
 
+/** Individual execution spans and counts of records lost or omitted. */
 export interface TraceSpansAnswer { version: 1; lost: number; left_out: number; spans: TraceSpan[]; }
 
+/** One execution span, timed in nanoseconds on the monotonic clock. */
 export interface TraceSpan { span: string; start_ns: number; end_ns: number; scheduled_ns: number | null; pid: number; }
 
+/** The machines and processes in a deployment plan and its optional check result. */
 export interface DeployTargetsAnswer { version: 1; system: string; file: string; build_on: string; machines: DeployMachine[]; checked: { errors: number; report: string; } | null; }
 
+/** The target machine, workspace and processes declared for deployment. */
 export interface DeployMachine { name: string; ssh: string; platform: string; root: string; processes: string[]; }
 
+/** Readiness checks executed for a deployment target. */
 export interface DoctorAnswer { version: 1; machine: string; ssh: string; ready: boolean; checks: { level: 'ok' | 'warn' | 'fail'; text: string; }[]; }
 
+/** The active deployment, known releases and managed units on a target machine. */
 export interface DeployStatusAnswer { version: 1; system: string; machine: string; ssh: string; root: string; release: number | null; from: string | null; workspace: string | null; made: string | null; environment: string | null; signature: 'none' | 'valid' | 'invalid' | null; fingerprint: string | null; covers: 'all' | 'configuration' | null; journal: string | null; active: string | null; boot: string | null; units: { unit: string; state: string; restarts: number | null; since: string | null; }[]; releases: { number: number; good: boolean; bad: boolean; current: boolean; }[]; space: string | null; }
 
+/** A progress or terminal event emitted by a deployment operation. */
 export interface DeployEventAnswer { version: 1; event: 'start' | 'step' | 'progress' | 'stepped' | 'line' | 'done' | 'failed'; system?: string; machine?: string; n?: number; done?: number; total?: number; unit?: 'packages' | 'bytes' | 'processes'; what?: string; said?: string; seconds?: number; quiet_s?: number; text?: string; release?: number; why?: string; }
 
+/** The observed coordinate frames and their relationships. */
 export interface TfFramesAnswer { version: 1; frames: { frame: string; parent: string | null; static: boolean; hz: number | null; age_s: number | null; }[]; }
 
+/** The reported transform between the requested source and target frames. */
 export interface TfEchoAnswer { version: 1; source: string; target: string; static: boolean; stamp_s: number | null; age_s: number | null; extrapolated: boolean; translation: number[]; quaternion: number[]; rpy: number[]; }
 
+/** Resource use per machine, process and cycle, sampled over an observation interval. */
 export interface UsageAnswer { version: 1; machines: UsageMachine[]; silent: SilentMachine[]; }
 
+/** CPU, memory, networking and process measurements for a machine. */
 export interface UsageMachine { machine: string; local: boolean; interval: number | null; cpu: number | null; cores: UsageCore[]; memory: { total: number | null; available: number | null; shm: number | null; crom: number; }; network: { in: number | null; out: number | null; }; temperature: number | null; processes: UsageProcess[]; cycles: UsageCycle[]; }
 
+/** Resource use reported for an individual CPU core. */
 export interface UsageCore { core: number; busy: number | null; isolated: boolean; rt: boolean; }
 
+/** Resource use of one process and the cycles it runs. */
 export interface UsageProcess { pid: number; start: number; nodes: string[]; daemon: boolean; cpu: number | null; memory: number | null; threads: number | null; switches: number | null; faults: number | null; }
 
+/** Execution measurements of one cycle in a process. */
 export interface UsageCycle { node: string; role: string | null; pid: number; state: string; period: number; deadline: number; core: number | null; rt_priority: number | null; steps: number | null; held: number | null; deadline_misses: number | null; skipped: number | null; lock_waits: number | null; allocations: number | null; last_step: number; last_late: number; max_step: number; max_late: number; }

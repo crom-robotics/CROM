@@ -72,6 +72,7 @@ package Crom.Services is
    --  exception is raised at the end. An error of the library is raised at once.
    generic
       with function Answer (R : Request) return Response;
+   --  Answers pending service requests in order using the generic handler.
    procedure Answer_All (S : in out Server);
 
    --  Sleeps until a request is there, for at most Timeout; False after it. With it a server
@@ -90,6 +91,7 @@ package Crom.Services is
    -- A client --
    ----------------
 
+   --  A service client that sends requests and reads the corresponding responses.
    type Client is new Ada.Finalization.Limited_Controlled with private;
 
    --  Asks service Name.

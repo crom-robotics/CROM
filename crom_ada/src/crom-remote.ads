@@ -36,6 +36,7 @@ package Crom.Remote is
       Kind     : Unbounded_String;
    end record;
 
+   --  A collection of ports reported for a remote component.
    package Port_Vectors is new Ada.Containers.Vectors (Positive, Port);
 
    --  A component that can be rewired, and its ports.
@@ -46,6 +47,7 @@ package Crom.Remote is
       Machine : Unbounded_String;   --  "machine:/node" names it on its machine
    end record;
 
+   --  A collection of components and their reported ports.
    package Component_Vectors is new Ada.Containers.Vectors (Positive, Component_Ports);
 
    --  What a rule did.
@@ -57,6 +59,7 @@ package Crom.Remote is
       Kind   : Unbounded_String;       --  what it is, as for a Port
    end record;
 
+   --  A collection of remapping results.
    package Remapped_Vectors is new Ada.Containers.Vectors (Positive, Remapped);
 
    --  The components of the domain (of ROS_DOMAIN_ID and CROM_SHM_DIR) that can be
@@ -69,8 +72,10 @@ package Crom.Remote is
       Topic : Unbounded_String;
    end record;
 
+   --  Remapping rules to apply in one operation.
    type Rule_Array is array (Positive range <>) of Rule;
 
+   --  Builds a rule that moves the declared Port to Topic.
    function To_Rule (Port : String; Topic : String) return Rule
      is ((To_Unbounded_String (Port), To_Unbounded_String (Topic)));
 

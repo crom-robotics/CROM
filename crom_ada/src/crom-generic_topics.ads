@@ -35,6 +35,7 @@ package Crom.Generic_Topics is
    --  What is installed, as JSON: {"version":1,"interfaces":[...],"types":[...]}, sorted.
    function Installed_Types return String;
 
+   --  An input that reads encoded bytes using a runtime ROS type name.
    type Generic_Input is new Ada.Finalization.Limited_Controlled with private;
 
    --  Reads Topic, of type Type_Name ("nav_msgs/msg/Odometry"). It does not need to exist yet.
@@ -48,12 +49,16 @@ package Crom.Generic_Topics is
    --  Sleeps until something new is there, at most Timeout: whether it is. Outside a step.
    function Wait (I : in out Generic_Input; Timeout : Duration) return Boolean;
 
+   --  Whether the topic has a live writer.
    function Has_Writer (I : Generic_Input) return Boolean;
 
+   --  Releases the input handle.
    procedure Close (I : in out Generic_Input);
 
+   --  An output that publishes encoded bytes using a runtime ROS type name.
    type Generic_Output is new Ada.Finalization.Limited_Controlled with private;
 
+   --  Connects the output to Topic for messages of Type_Name.
    procedure Connect
      (O : in out Generic_Output; C : in out Component'Class; Topic, Type_Name : String;
       Opt : Options := Default_Options);
@@ -65,6 +70,7 @@ package Crom.Generic_Topics is
    --  How many inputs read it right now (see Crom.Topics.Readers).
    function Readers (O : Generic_Output) return Natural;
 
+   --  Releases the output handle.
    procedure Close (O : in out Generic_Output);
 
 private

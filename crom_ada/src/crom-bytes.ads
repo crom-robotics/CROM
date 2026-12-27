@@ -22,23 +22,30 @@ with System;
 
 package Crom.Bytes is
 
+   --  An owned, resizable sequence of bytes.
    type Buffer is private;
 
+   --  Returns the number of bytes in B.
    function Length (B : Buffer) return Natural;
 
    --  Grows or shrinks; new bytes are zero and the ones kept do not change.
    procedure Set_Length (B : in out Buffer; Length : Natural);
 
+   --  Returns the byte at the given one-based index.
    function Element (B : Buffer; Index : Positive) return Interfaces.Unsigned_8;
+   --  Replaces the byte at the given one-based index.
    procedure Replace_Element (B : in out Buffer; Index : Positive; Value : Interfaces.Unsigned_8);
 
+   --  Replaces B with a copy of Data.
    procedure Assign (B : in out Buffer; Data : Ada.Streams.Stream_Element_Array);
+   --  Returns the buffer contents as a stream-element array.
    function To_Array (B : Buffer) return Ada.Streams.Stream_Element_Array;
 
    --  Where the bytes are, to copy them in one piece. Valid until the buffer changes;
    --  Null_Address when it is empty.
    function Address (B : Buffer) return System.Address;
 
+   --  Whether the buffers contain equal byte sequences.
    function "=" (Left, Right : Buffer) return Boolean;
 
 private

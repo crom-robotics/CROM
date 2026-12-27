@@ -77,43 +77,63 @@ __all__ = [
 class Options:
     """Settings of one connection."""
 
-    #: Largest message in bytes. Zero (the default): what its type says if it has a
-    #: largest size, and otherwise a small start that grows when a message does not fit.
-    #: Declared, it is where an elastic topic starts, and all there is in a fixed one.
     capacity: int = _DEFAULTS.capacity
-    #: How many readers a written topic admits at once.
+    """Largest message in bytes. Zero (the default): what its type says if it has a
+    largest size, and otherwise a small start that grows when a message does not fit.
+    Declared, it is where an elastic topic starts, and all there is in a fixed one.
+    """
+
     max_readers: int = _DEFAULTS.max_readers
-    #: History depth announced on the ROS graph.
+    """Maximum simultaneous readers per writer. Defaults to 64."""
+
     depth: int = _DEFAULTS.depth
-    #: Reliable (default) or best effort, as announced on the ROS graph.
+    """History depth announced on the ROS graph. Defaults to 10."""
+
     reliable: bool = _DEFAULTS.reliable
-    #: Transient local or volatile (default), as announced on the ROS graph.
+    """Reliable (default) or best effort, as announced on the ROS graph."""
+
     transient_local: bool = _DEFAULTS.transient_local
-    #: For an output: how many of its last messages are kept besides the latest one, so
-    #: that a reader that drains the topic misses none. Zero keeps only the latest value.
+    """Transient local or volatile (default), as announced on the ROS graph."""
+
     history: int = _DEFAULTS.history
-    #: Never leaves this machine: an output is not sent outside, an input is not fed from
-    #: outside, even when a node outside publishes the topic.
+    """For an output: how many of its last messages are kept besides the latest one, so
+    that a reader that drains the topic misses none. Zero, the default, keeps only the latest value.
+    """
+
     local: bool = _DEFAULTS.local
-    #: How many readers reading at once the writer never waits for. Zero (the default): a
-    #: few to start with, more if they are needed; in a fixed topic, eight.
+    """Never leaves this machine: an output is not sent outside, an input is not fed from
+    outside, even when a node outside publishes the topic. Defaults to False.
+    """
+
     wait_free_readers: int = _DEFAULTS.wait_free_readers
-    #: The memory of a written topic is reserved whole from the start and never made
-    #: again: what does not fit is an error. What real time needs.
+    """How many readers reading at once the writer never waits for. Zero (the default): a
+    few to start with, more if they are needed; in a fixed topic, eight.
+    """
+
     fixed: bool = _DEFAULTS.fixed
-    #: Its messages are checked: an output adds a check to each one, an input refuses what
-    #: does not match (damaged, of another topic, without a check) as if it had not come. Every
-    #: writer of the topic must add it: declare it where it is written too, or in the system.
+    """The memory of a written topic is reserved whole from the start and never made
+    again: what does not fit is an error. Defaults to False, allowing growth.
+    """
+
     integrity: bool = _DEFAULTS.integrity
-    #: For an output: how long each message is good for after it is published, in seconds.
-    #: Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that
-    #: reads it is held, as with a stale input. ``None`` (the default): for ever.
+    """Its messages are checked: an output adds a check to each one, an input refuses what
+    does not match (damaged, of another topic, without a check) as if it had not come. Every
+    writer of the topic must add it: declare it where it is written too, or in the system.
+    Defaults to False.
+    """
+
     valid_for: float | None = None
-    #: For an input of a real-time cycle: it reads only writers that help it, every read in a
-    #: counted number of steps. A writer that gives no help (an elastic one) is then refused
-    #: when the cycle starts. False (the default): such a writer is read in a bounded number
-    #: of tries, and a read overtaken at every try is busy (``busy``).
+    """For an output: how long each message is good for after it is published, in seconds.
+    Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that
+    reads it is held, as with a stale input. ``None`` (the default): for ever.
+    """
+
     wait_free: bool = _DEFAULTS.wait_free
+    """For an input of a real-time cycle: it reads only writers that help it, every read in a
+    counted number of steps. A writer that gives no help (an elastic one) is then refused
+    when the cycle starts. False (the default): such a writer is read in a bounded number
+    of tries, and a read overtaken at every try is busy (``busy``).
+    """
 
     def _to_c(self):
         for name, limit in (
@@ -140,15 +160,19 @@ class Options:
 class SampleInfo:
     """Where a value comes from."""
 
-    #: Sequence number given by its writer, starting at 1. Each writer counts on its own.
     seq: int
-    #: Source timestamp, on the clock of the domain: a :class:`Time`.
+    """Sequence number given by its writer, starting at 1. Each writer counts on its own."""
+
     stamp: 'Time'
-    #: Which writer of the topic it comes from, among those this input has seen.
+    """Source timestamp, on the clock of the domain: a :class:`Time`."""
+
     writer: int
-    #: How many messages of the same writer were lost just before this one: overwritten in
-    #: its history before this input read them (D-171). Only a drain says it.
+    """Which writer of the topic it comes from, among those this input has seen."""
+
     lost: int = 0
+    """How many messages of the same writer were lost just before this one: overwritten in
+    its history before this input read them (D-171). Only a drain says it.
+    """
 
 
 def _sample_info(c):
@@ -675,14 +699,17 @@ class Out(_Handle):
 class Action:
     """An action type: what ``package/action/Name`` describes. See :func:`action`."""
 
-    #: ROS type name, ``package/action/Name``.
     TYPE: str
-    #: The class of what is asked for.
+    """ROS type name, ``package/action/Name``."""
+
     Goal: type
-    #: The class of what comes at the end.
+    """The class of what is asked for."""
+
     Result: type
-    #: The class of the news while a goal is pursued.
+    """The class of what comes at the end."""
+
     Feedback: type
+    """The class of the news while a goal is pursued."""
 
 
 _actions = {}
@@ -729,10 +756,11 @@ _GOAL_STATUS = {
 class Outcome:
     """How a goal ended, and what it left."""
 
-    #: ``'succeeded'``, ``'canceled'`` or ``'aborted'``.
     status: str
-    #: The result.
+    """``'succeeded'``, ``'canceled'`` or ``'aborted'``."""
+
     result: object
+    """The result."""
 
 
 def _told(code, error, kept):
@@ -1338,10 +1366,11 @@ def _numbers(values, count, what):
 class Transform:
     """A rigid transform between two frames: a rotation, then a translation."""
 
-    #: x, y, z.
     translation: tuple = (0.0, 0.0, 0.0)
-    #: A unit quaternion: x, y, z, w.
+    """x, y, z."""
+
     rotation: tuple = (0.0, 0.0, 0.0, 1.0)
+    """A unit quaternion: x, y, z, w."""
 
     def __post_init__(self):
         object.__setattr__(self, 'translation', _numbers(self.translation, 3, 'a translation'))
@@ -1499,26 +1528,32 @@ _STAMPED = {
 class Velocity:
     """How fast a frame moves: see :meth:`Tf.lookup_velocity`."""
 
-    #: Linear velocity (x, y, z), m/s.
     linear: tuple
-    #: Angular velocity (x, y, z), rad/s.
+    """Linear velocity (x, y, z), m/s."""
+
     angular: tuple
-    #: The middle of the stretch it was measured over (a :class:`Time`).
+    """Angular velocity (x, y, z), rad/s."""
+
     stamp: 'Time'
+    """The middle of the stretch it was measured over (a :class:`Time`)."""
 
 
 @dataclasses.dataclass(frozen=True)
 class StampedTransform:
     """A transform between two frames at an instant."""
 
-    #: What takes data in the source frame to the target frame.
     transform: Transform
-    #: The instant it holds at (a :class:`Time`); zero between frames that never move with
-    #: respect to each other.
+    """What takes data in the source frame to the target frame."""
+
     stamp: 'Time'
-    #: Whether it is a guess ahead of the latest transform known, made by going on at the
-    #: speed the frames had.
+    """The instant it holds at (a :class:`Time`); zero between frames that never move with
+    respect to each other.
+    """
+
     extrapolated: bool
+    """Whether it is a guess ahead of the latest transform known, made by going on at the
+    speed the frames had.
+    """
 
 
 def _int64(value, what):
@@ -1562,6 +1597,11 @@ class Duration:
     def seconds(self):
         """Its seconds."""
         return self._ns / 1e9
+
+    @property
+    def milliseconds(self):
+        """Signed milliseconds, including the fractional part."""
+        return self._ns / 1e6
 
     def to_msg(self, cls=None):
         """As a ``builtin_interfaces/msg/Duration`` (or ``cls``, with sec and nanosec): the
@@ -1883,12 +1923,14 @@ class TfBroadcaster(_Handle):
 class Service:
     """A service type: what ``package/srv/Name`` describes. See :func:`service`."""
 
-    #: ROS type name, ``package/srv/Name``.
     TYPE: str
-    #: The class of what is asked.
+    """ROS type name, ``package/srv/Name``."""
+
     Request: type
-    #: The class of what is answered.
+    """The class of what is asked."""
+
     Response: type
+    """The class of what is answered."""
 
 
 _services = {}
@@ -1927,7 +1969,10 @@ class Ticket:
     """A request a server took and has not answered yet: it goes back with the answer."""
 
     client: int
+    """Identifier of the client that sent the request."""
+
     seq: int
+    """Sequence number of the request from that client."""
 
 
 def _view(data, size):
@@ -2369,11 +2414,28 @@ class Component(_Handle):
         return {code: name for name, code in _STATES.items()}[now.value]
 
     def connect_in(self, message_type, topic, options=None):
-        """Connect to a topic for reading. It does not need to exist yet."""
+        """Connect to a typed topic for reading.
+
+        `message_type` is a ROS type name such as `'std_msgs/msg/String'` or the class
+        returned by `message`. `topic` is resolved in the component's namespace and may
+        be remapped. `options` accepts an `Options` instance and defaults to `None`,
+        which selects the core's connection settings.
+
+        Returns an `In`. The topic can be opened before it has a writer.
+        Raises `Error` if the name is invalid or the existing topic type differs.
+        """
         return self._connect(_lib.lib.crom_connect_in, In, message_type, topic, options)
 
     def connect_out(self, message_type, topic, options=None):
-        """Connect to a topic for writing. A topic admits several writers."""
+        """Connect to a typed topic for writing and return an `Out`.
+
+        Pass a ROS type name or the class returned by `message` as `message_type`.
+        `topic` is resolved in the component's namespace and may be remapped. With
+        `options=None` the core chooses the connection defaults.
+
+        A topic admits several writers. Each writer has its own output handle.
+        Raises `Error` if the name is invalid or the existing topic type differs.
+        """
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
     def connect_in_generic(self, topic, type_name, options=None):
@@ -2882,48 +2944,64 @@ _MISSES = {'warn': 0, 'deactivate': 1, 'fault': 2, 'stop': 3}
 class Stop(enum.IntEnum):
     """Why a run ended."""
 
-    #: The step asked for it with ``cycle.stop()``.
     STEP = 0
-    #: SIGINT, SIGTERM or :func:`shutdown`.
+    """The step asked for it with ``cycle.stop()``."""
+
     SHUTDOWN = 1
-    #: The cycles given as ``max_cycles`` were done.
+    """SIGINT, SIGTERM or :func:`shutdown`."""
+
     MAX_CYCLES = 2
-    #: The component was shut down: its life cycle reached the final state.
+    """The cycles given as ``max_cycles`` were done."""
+
     FINALIZED = 3
-    #: The deadline was missed as often as ``on_miss`` allows, with ``'stop'``.
+    """The component was shut down: its life cycle reached the final state."""
+
     DEADLINE_MISSED = 4
-    #: An input was stale as long as ``on_stale`` allows, with ``'stop'``.
+    """The deadline was missed as often as ``on_miss`` allows, with ``'stop'``."""
+
     STALE = 5
-    #: Another activity of the same run ended, and the run ended with it.
+    """An input was stale as long as ``on_stale`` allows, with ``'stop'``."""
+
     TOGETHER = 6
-    #: The daemon of the domain was gone as long as ``on_daemon_lost`` allows, with ``'stop'``.
+    """Another activity of the same run ended, and the run ended with it."""
+
     DAEMON_LOST = 7
-    #: A real-time step allocated, with ``on_alloc`` ``'stop'`` (C, C++, Ada, Rust).
+    """The daemon of the domain was gone as long as ``on_daemon_lost`` allows, with ``'stop'``."""
+
     ALLOCATED = 8
+    """A real-time step allocated, with ``on_alloc`` ``'stop'`` (C, C++, Ada, Rust)."""
 
 
 @dataclasses.dataclass(frozen=True)
 class RunReport:
     """What happened during a run. Times are in seconds."""
 
-    #: Why it ended.
     stop: Stop
-    #: Cycles in which the step ran.
+    """Why it ended."""
+
     steps: int
-    #: Cycles in which it did not, because an input broke its freshness contract.
+    """Cycles in which the step ran."""
+
     held: int
-    #: Cycles that finished after their deadline.
+    """Cycles in which it did not, because an input broke its freshness contract."""
+
     deadline_misses: int
-    #: Scheduled cycles that never started because the previous ones took too long.
+    """Cycles that finished after their deadline."""
+
     skipped: int
-    #: Longest step.
+    """Scheduled cycles that never started because the previous ones took too long."""
+
     max_step: float
-    #: Longest delay between the scheduled start of a cycle and its real start.
+    """Longest step."""
+
     max_late: float
-    #: Steps that took longer than the budget (``budget=``).
+    """Longest delay between the scheduled start of a cycle and its real start."""
+
     budget_overruns: int = 0
-    #: Allocations inside real-time steps: Python is never real time, so always 0 here.
+    """Steps that took longer than the budget (``budget=``)."""
+
     allocations: int = 0
+    """Allocations inside real-time steps: Python is never real time, so always 0 here."""
 
 
 class Cycle:
@@ -3016,12 +3094,14 @@ _taken = False
 class Why:
     """What stopped the program (D-129): the first cause, kept."""
 
-    #: ``'signal'`` (SIGINT, Ctrl-C, or SIGTERM) or ``'requested'`` (:func:`shutdown`).
     kind: str
-    #: The number of the signal; 0 when the program asked.
+    """``'signal'`` (SIGINT, Ctrl-C, or SIGTERM) or ``'requested'`` (:func:`shutdown`)."""
+
     signal: int
-    #: What it says, ready to print: ``'SIGINT (Ctrl-C)'``, or the reason given.
+    """The number of the signal; 0 when the program asked."""
+
     text: str
+    """What it says, ready to print: ``'SIGINT (Ctrl-C)'``, or the reason given."""
 
     def __str__(self):
         return self.text if self.kind == 'signal' or not self.text else f'asked by the program: {self.text}'
@@ -4114,10 +4194,11 @@ class RunReports:
     """What a run did: one report per activity (those its components kept first, in the order
     they were made, then those given), and one per chain."""
 
-    #: One report per activity.
     activities: list
-    #: One per chain: its report as a whole and one per step, ``(whole, stages)``.
+    """One report per activity."""
+
     chains: list
+    """One per chain: its report as a whole and one per step, ``(whole, stages)``."""
 
 
 def run(*things):
@@ -4455,7 +4536,12 @@ class Rate:
     """Keeps a period without drift: sleep() waits until the next tick, not 'what is left'.
 
     If one or more ticks already passed it does not sleep, counts them as missed and goes on
-    from now. It is the library's (crom_rate_*): this only adapts it.
+    from now. Waiting ends early on process shutdown.
+
+    Pass exactly one of `hz` and `period`. `hz` is a positive, finite rate in cycles per
+    second. The keyword-only `period` is the positive interval between ticks, in seconds.
+    Both arguments default to `None` to indicate omission. An invalid rate, period, or
+    combination of arguments raises `Error` with `Status.ARGUMENT`.
     """
 
     def __init__(self, hz=None, *, period=None):
@@ -4482,7 +4568,7 @@ class Rate:
 
     @property
     def missed(self):
-        """Ticks that could not be kept."""
+        """Total ticks missed since creation, initially zero."""
         return _lib.lib.crom_rate_missed(self._handle)
 
     def sleep(self):

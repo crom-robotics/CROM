@@ -1,0 +1,24 @@
+name: Publish release API documentation
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  request-website-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Request the website build for this release
+        env:
+          GH_TOKEN: ${{ secrets.CROM_DOCS_DISPATCH_TOKEN }}
+          CROM_RELEASE: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo '::error::Set CROM_DOCS_DISPATCH_TOKEN to enable release API publishing.'
+            exit 1
+          fi
+          jq -n --arg version "$CROM_RELEASE" --arg commit "$GITHUB_SHA" \
+            '{event_type:"crom-release",client_payload:{version:$version,commit:$commit}}' |
+            gh api --method POST repos/crom-robotics/crom-robotics.github.io/dispatches --input -

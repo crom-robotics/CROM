@@ -99,6 +99,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_transform_rotate`, `crom_transform_quaternion`, `crom_transform_wrench`, `crom_transform_covariance`, `crom_transform_pose_with_covariance` (1.14) | the values of `geometry_msgs` moved as `tf2`'s `doTransform` does: a vector turned, an orientation, a wrench, a covariance (R C R'), a pose with its covariance; structs by value, no pointers |
 | `crom_now_ns` | the time of the domain: the system's, or what a simulator or a recording say |
 | `crom_ns_add`, `crom_ns_sub`, `crom_ns_scale`, `crom_ns_from_seconds`, `crom_ns_to_msg`, `crom_ns_from_msg` | the rules of time every language uses: saturated arithmetic, seconds and factors rounded to the nanosecond (NaN refused), and the seconds and non-negative nanoseconds of `builtin_interfaces` |
+| `crom_ns_to_milliseconds` | converts signed nanoseconds to fractional milliseconds as a `double`; defined inline in the public header |
 | `crom_log`, `crom_log_n` (a text with its length), `crom_log_set_level` | messages for people: console and `/rosout`; below `CROM_LOG_INFO` left out unless `crom_log_set_level` or `CROM_LOG_LEVEL` (`debug`...`fatal`) says otherwise. One rule for every language: a NUL shows as a space and what is not UTF-8 as U+FFFD; logging never fails because of what it says |
 | `crom_in_age` | the age of what an input took, by the clock of the domain (simulated or recorded time too) |
 | `crom_in_expired` | whether what an input holds is past what its writer said it is good for (`valid_for_ns`): then it is not handed out |

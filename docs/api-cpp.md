@@ -407,7 +407,8 @@ Starting, stopping and errors).
 
 `cycle.now()` is a `crom::Time`: an instant of the clock of the domain (the system's, a
 simulator's or a recording's). What is between two is a `crom::Duration`, with a sign, like
-`rclcpp::Duration`; it converts from `std::chrono` (`500ms`) and to it (`to_chrono()`). Their
+`rclcpp::Duration`; it converts from `std::chrono` (`500ms`) and to it (`to_chrono()`).
+`Duration::milliseconds()` returns signed fractional milliseconds as a `double`. Their
 arithmetic saturates instead of overflowing, and `to_msg<crom::builtin_interfaces::msg::Time>()` /
 `from_msg()` work with any message that has `sec` and `nanosec`:
 

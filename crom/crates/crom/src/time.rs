@@ -177,6 +177,11 @@ impl Duration {
         self.0 as f64 / 1e9
     }
 
+    /// Returns signed milliseconds, including the fractional part.
+    pub fn milliseconds(self) -> f64 {
+        self.0 as f64 / 1e6
+    }
+
     /// Whether it goes backwards.
     pub const fn is_negative(self) -> bool {
         self.0 < 0
@@ -371,6 +376,13 @@ mod tests {
         assert_eq!(Duration::from_millis(2).to_std(), Some(std::time::Duration::from_millis(2)));
         assert_eq!(Duration::from(std::time::Duration::from_secs(u64::MAX)), Duration::MAX);
         assert_eq!(Duration::from_seconds(0.5).unwrap().scaled(3.0), Some(Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn milliseconds_preserve_the_sign_and_fraction() {
+        assert_eq!(Duration::from_nanoseconds(2_500_000).milliseconds(), 2.5);
+        assert_eq!(Duration::from_nanoseconds(-750_000).milliseconds(), -0.75);
+        assert_eq!(Duration::ZERO.milliseconds(), 0.0);
     }
 
     #[test]

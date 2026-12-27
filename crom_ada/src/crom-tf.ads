@@ -27,6 +27,7 @@ private with System;
 
 package Crom.Tf is
 
+   --  Three coordinates of a point or vector in its current frame.
    type Vector3 is record
       X, Y, Z : Long_Float := 0.0;
    end record;
@@ -43,6 +44,7 @@ package Crom.Tf is
       Rotation    : Quaternion;
    end record;
 
+   --  The transform that leaves its operand unchanged.
    Identity : constant Transform;
 
    --  A transform between two frames at an instant: what takes data in the source frame to
@@ -53,6 +55,7 @@ package Crom.Tf is
       Extrapolated : Boolean := False;
    end record;
 
+   --  Creates a transform with the given translation and no rotation.
    function From_Translation (X, Y, Z : Long_Float) return Transform;
 
    --  A transform in the plane: a place and a heading, in radians.
@@ -97,10 +100,15 @@ package Crom.Tf is
    --  orientation, the rotation of T after it; T * X: a pose, a wrench or a pose with its
    --  covariance in the frame T goes to, as tf2's doTransform.
    function "*" (A, B : Transform) return Transform renames Then_Apply;
+   --  Applies the rotation and translation to a point.
    function "*" (T : Transform; Point : Vector3) return Vector3 renames Apply;
+   --  Applies the transform's rotation to an orientation.
    function "*" (T : Transform; Q : Quaternion) return Quaternion;
+   --  Moves a pose to the destination frame.
    function "*" (T : Transform; P : Pose) return Pose;
+   --  Rotates the force and torque into the destination frame.
    function "*" (T : Transform; W : Wrench) return Wrench;
+   --  Moves the pose and transforms its covariance into the destination frame.
    function "*" (T : Transform; P : Pose_With_Covariance) return Pose_With_Covariance;
 
    --  How fast a frame moves: see Lookup_Velocity.
@@ -113,10 +121,12 @@ package Crom.Tf is
    -- What a component knows --
    ----------------------------
 
+   --  The transforms received by a component, indexed by frame and time.
    type Buffer is new Ada.Finalization.Limited_Controlled with private;
 
    --  The frames, as C's cycles see them; Cycle_Name: those of that named cycle.
    procedure Create (B : in out Buffer; C : in out Component'Class);
+   --  Creates a buffer updated at the start of the named cycle of C.
    procedure Create_For (B : in out Buffer; C : in out Component'Class; Cycle_Name : String);
 
    --  Takes in what arrived: the cycles do it; this is for a program without them.
@@ -126,6 +136,7 @@ package Crom.Tf is
    --  waits: Known is False when it is not there, and Why says why.
    procedure Lookup
      (B : in out Buffer; Target, Source : String; At_Time : Time; Found : out Stamped_Transform; Known : out Boolean);
+   --  Returns the latest transform from Source to Target without waiting.
    procedure Latest
      (B : in out Buffer; Target, Source : String; Found : out Stamped_Transform; Known : out Boolean);
 
@@ -141,6 +152,7 @@ package Crom.Tf is
    generic
       type Value is private;
       with function "*" (T : Transform; V : Value) return Value is <>;
+   --  Moves V to Target using the stored transform at Stamp, or the latest when zero.
    procedure Move
      (B     : in out Buffer; V : Value; Frame_Id : String; Stamp : Time; Target : String; Moved : out Value;
       Used  : out Stamped_Transform; Known : out Boolean);
@@ -166,14 +178,17 @@ package Crom.Tf is
    procedure Set_Future_Extrapolation (B : in out Buffer; Ahead : Time_Span);
    --  The stretch of the past the speed of the frames is measured over (50 ms).
    procedure Set_Extrapolation_Window (B : in out Buffer; Window : Time_Span);
+   --  Sets how long the buffer retains dynamic transforms.
    procedure Set_Cache (B : in out Buffer; Kept : Time_Span);
 
+   --  Releases the transform buffer.
    procedure Close (B : in out Buffer);
 
    --------------------------
    -- What tells the frames --
    --------------------------
 
+   --  Publishes transforms that locate a child frame relative to its parent.
    type Broadcaster is new Ada.Finalization.Limited_Controlled with private;
 
    --  Its outputs take Opt: capacity, fixed, readers, local, integrity, valid_for; depth and
@@ -186,6 +201,7 @@ package Crom.Tf is
    --  Tells it for good: it holds at every instant, and whoever arrives later still gets it.
    procedure Send_Static (B : in out Broadcaster; Parent, Child : String; T : Transform);
 
+   --  Releases the broadcaster and its outputs.
    procedure Close (B : in out Broadcaster);
 
 private

@@ -53,6 +53,7 @@ package Crom.Manage is
       Lock_Max_Hold   : Duration := 0.0;
    end record;
 
+   --  A collection of cycle observations indexed by position.
    package Cycle_Vectors is new Ada.Containers.Vectors (Positive, Cycle_View);
 
    --  A component as its pages say it. Managed is False if it says nothing of its life.
@@ -85,6 +86,7 @@ package Crom.Manage is
    --  A topic looked at again and again without subscribing.
    type Topic_Watch is tagged limited private;
 
+   --  Begins observing Topic in the domain of C without subscribing to it.
    procedure Create (W : in out Topic_Watch; C : Component'Class; Topic : String);
 
    --  The topic now; its rate since the look before.
@@ -107,6 +109,7 @@ package Crom.Manage is
    --  `crom top --json` of the domain of C, look after look.
    type System_Watch is tagged limited private;
 
+   --  Takes the first observation of the domain of C.
    procedure Create (W : in out System_Watch; C : Component'Class);
    --  Of the domain of the environment, without being a component.
    procedure Create (W : in out System_Watch);
@@ -136,8 +139,10 @@ package Crom.Manage is
    --  Asks other components without waiting, each to answer within Timeout. Made before
    --  the component runs (a thread of its own).
    type Manager is tagged limited private;
+   --  A pending or completed asynchronous request to the domain.
    type Asked is tagged limited private;
 
+   --  Creates a manager for the domain of C with a timeout in seconds per request.
    procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0);
    --  Of the domain of the environment, without being a component (a tool, a console;
    --  D-149): what it changes is audited for its actor (CROM_ACTOR).

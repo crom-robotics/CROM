@@ -40,12 +40,21 @@ class Port:
     """A port of a component, as seen from outside."""
 
     output: bool
+    """Whether this port is a topic output."""
+
     declared: str
+    """Declared name, used to identify the port in a remapping rule."""
+
     current: str
+    """Name to which the port is currently bound."""
+
     ros_type: str
-    #: What it is: 'in', 'out' (a topic it reads or writes), 'server', 'client' (a service),
-    #: 'action_server' or 'action_client' (an action, moved with all its parts).
+    """ROS type name of the topic, service or action."""
+
     kind: str = 'in'
+    """What it is: 'in', 'out' (a topic it reads or writes), 'server', 'client' (a service),
+    'action_server' or 'action_client' (an action, moved with all its parts).
+    """
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,9 +62,16 @@ class Component:
     """A component that can be rewired, and its ports; `machine:/node` names it on its machine."""
 
     node: str
+    """Fully qualified component name."""
+
     pid: int
+    """Process ID of the component."""
+
     ports: tuple
+    """Remote ports exposed by the component, as `Port` instances."""
+
     machine: str
+    """Machine on which the component runs."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,11 +79,19 @@ class Remapped:
     """What a rule did: the port (by the name it was declared with), where it pointed and where it points now."""
 
     output: bool
+    """Whether the changed port is a topic output."""
+
     port: str
+    """Declared name of the remapped port."""
+
     before: str
+    """Name to which the port was bound before the change."""
+
     now: str
-    #: What it is, as :attr:`Port.kind` says.
+    """Name to which the port is bound after the change."""
+
     kind: str = 'in'
+    """What it is, as :attr:`Port.kind` says."""
 
 
 class _Port(ctypes.Structure):

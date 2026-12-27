@@ -62,21 +62,52 @@ class CycleView:
     """One cycle of a component: its page in ``crom ps``. Times in seconds."""
 
     name: str
+    """The component name or its component-and-activity name."""
+
     role: str
+    """Runtime role, or an empty string when the runtime reports none."""
+
     period: float
+    """Interval between consecutive cycles in seconds."""
+
     deadline: float
+    """Time allowed to finish a cycle, in seconds."""
+
     cycle: int
+    """Number of the most recently reported cycle."""
+
     steps: int
+    """Number of cycles in which the step actually ran."""
+
     held: int
+    """Number of cycles held by an input freshness violation."""
+
     deadline_misses: int
+    """Number of cycles that ended after their deadline."""
+
     skipped: int
+    """Number of cycles that never started."""
+
     last_step: float
+    """Duration of the most recent step in seconds."""
+
     max_step: float
+    """Longest observed step duration in seconds."""
+
     max_late: float
+    """Largest observed delay before a cycle started, in seconds."""
+
     rt_priority: int
+    """Real-time scheduling priority, or zero under ordinary scheduling."""
+
     lock_waits: int
+    """Number of times the cycle waited for guarded state."""
+
     lock_max_wait: float
+    """Longest observed wait for guarded state, in seconds."""
+
     lock_max_hold: float
+    """Longest observed hold of guarded state, in seconds."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,11 +117,22 @@ class ComponentView:
     and its cycles."""
 
     node: str
+    """Fully qualified component name."""
+
     state: object
+    """Lifecycle state name, or `None` if no state was reported."""
+
     cause: str
+    """Reason the component is out of work or stuck, or an empty string."""
+
     stuck: object
+    """Time spent in the stuck step, in seconds, or `None` when it is running normally."""
+
     pid: int
+    """Process ID of the observed component."""
+
     cycles: list
+    """Observed main and activity cycles, as `CycleView` instances."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,11 +142,22 @@ class TopicView:
     lag of its slowest reader (``None``)."""
 
     writers: int
+    """Number of live local writers."""
+
     hz: object
+    """Publications per second since the previous look, or `None` for the first look."""
+
     age: object
+    """Age of the latest message in seconds, or `None` when no message is available."""
+
     size: object
+    """Size of the latest message in bytes, or `None` when no message is available."""
+
     memory: int
+    """Bytes of shared memory occupied by the topic."""
+
     lag: object
+    """How far behind the slowest reader is, in messages, or `None` when there is no reader."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,9 +167,16 @@ class AskedOutcome:
     to be told (:meth:`Manager.system_view`)."""
 
     done: bool
+    """Whether the request completed successfully."""
+
     how: str = ''
+    """How an unsuccessful request ended, or an empty string on success."""
+
     why: str = ''
+    """Diagnostic returned by an unsuccessful request, or an empty string when absent."""
+
     told: object = None
+    """Decoded response from a successful request, or `None` when it returned no data."""
 
 
 def _text(value):

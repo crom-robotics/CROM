@@ -27,6 +27,7 @@ package Crom.Modes is
 
    use Ada.Strings.Unbounded;
 
+   --  An ordered collection of text values returned by the mode API.
    package Text_Vectors is new Ada.Containers.Indefinite_Vectors (Positive, String);
 
    --  Where a change stands, or how it ended.
@@ -51,6 +52,7 @@ package Crom.Modes is
       Detail             : Text_Vectors.Vector;
    end record;
 
+   --  An ordered collection of mode change events.
    package Event_Vectors is new Ada.Containers.Indefinite_Vectors (Positive, Event);
 
    --  How a change ended: Ended is False while it changes; then reached, or not, with
@@ -60,6 +62,7 @@ package Crom.Modes is
    --  did not finish in time (it is being made); or another change came.
    type Failure is (None, Failed, Withdrawn, In_Progress, Superseded);
 
+   --  The outcome of a mode change request.
    type Outcome is record
       Ended   : Boolean := False;
       Reached : Boolean := False;
@@ -68,7 +71,9 @@ package Crom.Modes is
       How     : Failure := None;
    end record;
 
+   --  A handle for inspecting and changing modes in a domain.
    type Modes is tagged limited private;
+   --  An asynchronous mode change request that can be inspected later.
    type Request is tagged limited private;
 
    --  The modes for Node: of Machine if not "", otherwise of this machine, or of the
