@@ -7401,6 +7401,51 @@ tests (D-173).
   reaches ROS 2, `spin_at` runs every callback inside its steps (`crom_in_step`), and the
   latency of the event loop against the old polling (no 10 ms quantum).
 
+### 13.23 A step never writes the console (D-186)
+
+**Status.** Proposed (2026-12-28), waiting for fmrico. Found by the late cycle of the EasyNav
+safety e2e (run `p2late`).
+
+**The problem.** A component's log line goes to the console in the thread that says it
+(`Teller::tell`: `stderr` locked and written), also inside a step, also a real-time one. A
+`write(2)` to a file or a pipe may block, and the step with it:
+- In `p2late`, `/system_node:chain.rt` took 10477 us against its 10 ms deadline once, the only
+  late cycle of the chain: its step `/sensors_node:rt` took 10.2 ms (max; 90 us mean). That step
+  had just logged `Required sensor [laser1] has no recent data` (stamped 10.4 ms before the
+  warning of the chain), with the console a file, while the launch of Gazebo loaded the disk.
+  The step says that line every second; only that one write blocked.
+- A step at 100 Hz that logs 1 KB per cycle, its console a pipe nobody reads, blocks for good
+  at the line that fills the pipe: its 300 cycles never end.
+- It was not the switch to the simulator's clock: `/clock` appeared 1.66 s later (its bridge at
+  1041.636, the warning at 1039.986), and `clock.rs`
+  `a_simulator_that_takes_over_makes_nobody_late` shows the switch, there and back, late for
+  nobody.
+
+This breaks the promise of 22 ("a component's logger does not block the step"), which 13.11
+lists as missing.
+
+**Decision.** One way to the console, in the core: every line a component says is composed in a
+fixed buffer (as now) and put in a bounded queue of the process, without locks or system calls;
+a thread of CROM (not real time, made with the first line, woken on demand, never polling)
+writes them to `stderr` in order. A full queue drops the line and counts it; the next line that
+gets in says how many were lost (`Rarely`), and `crom ps` shows the count of the process. The
+queue is drained when the process ends in order (`crom::shutdown`, the end of a run, exit), up to
+a bound, so a last line is not lost to a quick exit. `/rosout` and the black box do not change:
+they are shared memory already.
+
+**What it replaces.** The direct write in `Teller::tell`; the missing real-time-safe path of
+13.11 for the console (formatting stays where it is: the line is built in the step's thread, in
+a fixed buffer, with no allocation when it fits).
+
+**Tests.** A step that logs with its console a pipe nobody reads keeps its rate and ends its run
+(300 cycles at 100 Hz in about 3 s), with the lost lines counted and said; the system-call test
+(D-47) with a step that logs: no `write` in the step; the order of the lines of one thread kept;
+the lines said just before a quick exit reach the console; every language through `crom_log_n`.
+
+**Open questions.** The size of the queue (proposed: 256 lines of up to 1 KB per process); what a
+line longer than the buffer does in a step (proposed: cut, as `/rosout` does, instead of
+allocating).
+
 ## 14. Services, actions, parameters, TF and recording
 
 A topic that holds the latest value does not cover requests, long-running goals, configuration,
@@ -13697,7 +13742,8 @@ and `crom check` verifies the declaration before anything runs (D-105).
 (D-41). Trace points are always compiled in and cost nothing when nobody reads them.
 
 **Logging that is safe in real time.** A component's logger does not block the step; its
-output reaches the console in ROS 2 format and `/rosout`.
+output reaches the console in ROS 2 format and `/rosout`. Not met yet for the console: a
+line said in a step is written by the step, and a slow console blocks it (D-186, proposed).
 
 **Bounded time on the data path.** In steady state `get`, `set`, `updated` and the start of a
 cycle allocate no memory and make no system calls, which is checked in CI by counting
@@ -15411,3 +15457,4 @@ When you add a decision, add its row.
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
+| D-186 | 13.23 A step never writes the console (proposed) | 13.11, 22, D-47 |
