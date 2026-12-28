@@ -22,6 +22,7 @@ import shutil
 import sys
 import threading
 import time
+import weakref
 
 import crom
 import pytest
@@ -47,7 +48,8 @@ class Domain:
     def slots(self):
         if not os.path.isdir(self.dir):
             return 0
-        return sum(1 for name in os.listdir(self.dir) if name.endswith('.data'))
+        # Every component has its /rosout (D-179): what is counted is what the test made.
+        return sum(1 for name in os.listdir(self.dir) if name.endswith('.data') and not name.startswith('%2Frosout'))
 
 
 @pytest.fixture
@@ -3418,6 +3420,49 @@ def test_an_activity_runs_on_new_data_without_a_clock(domain):
     assert status_of(listener.activity, 'x', listen, on_new_data=['/scan161']) == crom.Status.ARGUMENT
 
 
+# D-179: what a schedule names is found when the run starts, whatever the order.
+def test_a_port_only_the_schedule_keeps_lives_for_the_run(domain):
+    class Listener(crom.Component):
+        def __init__(self):
+            super().__init__('local_ports', '/', domain_id=8, shm_dir=domain.dir)
+            # Not kept by the component: the schedule keeps it, so the run finds it.
+            local = self.connect_in(String, '/local179')
+            self.got = []
+            self.schedule(on_new_data=local, max_cycles=1)
+            self.alive = weakref.ref(local)
+
+        def step(self, cycle):
+            self.got.append(self.alive().get().data)
+
+    writer, listener = domain.component('writer179'), Listener()
+    thread, _out = _publish_later(writer, '/local179', 0.1)
+    reports = crom.run(listener)
+    thread.join()
+    assert listener.got == ['news'] and reports.activities[0].steps == 1
+
+
+def test_a_port_closed_before_the_run_is_said_never_a_crash(domain):
+    node = domain.component('closer')
+    scan = node.connect_in(String, '/closed179')
+    out = node.connect_out(String, '/closed179b')
+    node.activity('listen', lambda cycle: None, on_new_data=[scan], outputs=[out], max_cycles=1)
+    out.close()
+    with pytest.raises(crom.Error) as caught:
+        crom.run(node)
+    said = str(caught.value)
+    assert "activity 'listen' of component 'closer'" in said and 'port 1 of 2 (a Out)' in said, said
+    assert 'was closed before the run' in said, said
+    # A chain says the same.
+    other = domain.component('closer2')
+    gone = other.connect_in(String, '/closed179c')
+    chain = crom.Chain('rt', hz=100.0, max_cycles=1)
+    chain.add(other, lambda cycle: None, inputs=[gone])
+    gone.close()
+    with pytest.raises(crom.Error) as caught:
+        crom.run(chain)
+    assert "chain 'rt', step 1 (component 'closer2')" in str(caught.value), str(caught.value)
+
+
 def test_an_activity_wakes_on_inputs_it_does_not_own_and_on_topics(domain):
     # D-162, D-173: under a clock of a minute, woken by the data of an input another part of
     # the program reads, or of a topic by name; the input is read where the program keeps it.
@@ -3862,13 +3907,13 @@ def test_rates_and_clockless_activities_are_the_cores(domain):
     node = domain.component('node')
     scan = node.connect_in(String, '/s163')
     clockless = node.activity('listen', lambda cycle: None, on_new_data=[scan], at_most=50.0)
-    schedule = clockless._alive[1]
+    schedule = clockless._alive[0]
     assert schedule.period_ns == 0, 'no period of the binding: the core looks at its own pace'
     assert schedule.run_flags & crom._lib.RUN_WITHOUT_CLOCK
     assert schedule.at_most_ns == 20_000_000
     clocked = node.activity('tick', lambda cycle: None, hz=10.0, on_new_data=[scan])
-    assert clocked._alive[1].period_ns == 100_000_000
-    assert not clocked._alive[1].run_flags & crom._lib.RUN_WITHOUT_CLOCK
+    assert clocked._alive[0].period_ns == 100_000_000
+    assert not clocked._alive[0].run_flags & crom._lib.RUN_WITHOUT_CLOCK
     for bad in (0, -1.0, float('nan'), float('inf'), 1e12, True, '5'):
         assert status_of(node.activity, 'bad', lambda cycle: None, on_new_data=[scan], at_most=bad) == \
             crom.Status.ARGUMENT, bad
@@ -4104,6 +4149,107 @@ def test_a_schedule_and_activities_on_one_component_are_refused_by_the_run(domai
         crom.run(_Both(domain))
     assert caught.value.status == crom.Status.ARGUMENT
     assert 'make its step one more activity' in str(caught.value)
+
+
+# ---- What fmrico met writing programs by hand (D-179) ----
+
+def test_each_report_carries_the_name_of_what_ran(domain):
+    node = domain.component('reporter')
+    node.activity('main', lambda cycle: None, hz=200.0, max_cycles=2)
+    node.activity('aux', lambda cycle: None, hz=200.0, max_cycles=5)
+    reports = crom.run(node)
+    assert [r.name for r in reports.activities] == ['/reporter:main', '/reporter:aux']
+
+
+def test_a_cycle_kept_after_its_step_says_so(domain):
+    node = domain.component('keeper')
+    kept = []
+    node.activity('main', kept.append, hz=200.0, max_cycles=1)
+    crom.run(node)
+    assert kept[0].number == 1
+    with pytest.raises(crom.Error) as caught:
+        kept[0].stop()
+    assert 'valid during its step' in str(caught.value)
+    with pytest.raises(crom.Error):
+        kept[0].span('late')
+
+
+def test_a_run_takes_lists_mixed_with_chains(domain):
+    loggers = [domain.component(f'logger{i}') for i in range(3)]
+    for each in loggers:
+        each.activity('main', lambda cycle: None, hz=100.0, max_cycles=3)
+    sensor = domain.component('sensor179')
+    chain = crom.Chain('rt', hz=100.0, max_cycles=3)
+    chain.add(sensor, lambda cycle: None)
+    reports = crom.run(loggers, chain)
+    assert len(reports.activities) == 3 and len(reports.chains) == 1
+
+
+def test_an_offset_staggers_activities_of_one_rate(domain):
+    node = domain.component('stagger')
+    a, b = [], []
+    node.activity('a', lambda cycle: a.append(time.monotonic()), hz=20.0, max_cycles=5)
+    node.activity('b', lambda cycle: b.append(time.monotonic()), hz=20.0, offset=0.02)
+    crom.run(node)
+    near = sum(1 for x, y in zip(a, b) if 0.012 < y - x < 0.028)
+    assert near >= 3, (a, b)
+    assert status_of(node.activity, 'c', lambda cycle: None, hz=20.0, offset=0.05) == crom.Status.ARGUMENT
+
+
+def test_a_mailbox_wakes_an_activity_as_a_topic_does(domain):
+    Int32 = crom.message('std_msgs/msg/Int32')
+    mailbox = crom.Mailbox('numbers', Int32, 8)
+    sender, receiver = mailbox.sender(), mailbox.receiver()
+    node = domain.component('boxed')
+    got = []
+    node.activity('listen', lambda cycle: receiver.drain(lambda m: got.append(m.data)),
+                  on_new_data=[receiver], max_cycles=3)
+
+    def speak():
+        for i in range(1, 4):
+            time.sleep(0.03)
+            sender.send(Int32(data=i))
+
+    thread = threading.Thread(target=speak)
+    thread.start()
+    reports = crom.run(node)
+    thread.join()
+    assert got == [1, 2, 3] and reports.activities[0].steps == 3
+
+
+def test_times_of_messages_are_assigned_both_ways():
+    Header = crom.message('std_msgs/msg/Header')
+    header = Header()
+    now = crom.Time(1_700_000_000_123_456_789)
+    header.stamp = now
+    assert (header.stamp.sec, header.stamp.nanosec) == (1_700_000_000, 123_456_789)
+    assert crom.Time(header.stamp) == now
+    assert header.decode(header.encode()).stamp.nanosec == 123_456_789
+    Duration = crom.message('builtin_interfaces/msg/Duration')
+    assert crom.Duration(Duration(sec=-2, nanosec=500_000_000)) == crom.Duration(-1.5)
+    # A stamp is no duration.
+    with pytest.raises(crom.Error):
+        crom.Time(Duration(sec=1, nanosec=0))
+
+
+def test_an_activity_of_the_process_is_a_method_of_its_object(monkeypatch):
+    # The class of ROS 2 that keeps it: crom.activity('talker', self.publish, hz=...).
+    domain = _PROCESS_DOMAIN
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    monkeypatch.setenv('CROM_AUTOSTART', '0')
+
+    class Talker:
+        def __init__(self):
+            self.count = 0
+            self.activity = crom.activity('talker179', self.publish, hz=200.0, max_cycles=3)
+
+        def publish(self, cycle):
+            self.count += 1
+
+    talker = Talker()
+    crom.run(talker.activity)
+    assert talker.count == 3
 
 
 # D-162 "an activity too": woken by the data of inputs it does not own, generic ones too.

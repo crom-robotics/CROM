@@ -38,6 +38,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -469,6 +470,16 @@ struct ClientDeleter
 
 }  // namespace detail
 
+namespace detail
+{
+// Whether M is the message of ROS 2 `name` (`builtin_interfaces/msg/Time`), of CROM or of
+// ROS 2 with its conversion: what crom::Time and crom::Duration convert to and from (D-179).
+template<typename M, typename = void>
+struct IsTimeMsg;
+template<typename M, typename = void>
+struct IsDurationMsg;
+}  // namespace detail
+
 /// A span of time, with a sign (D-92): what is between two crom::Time, like
 /// rclcpp::Duration. Its arithmetic saturates instead of overflowing; the rules are the
 /// core's (crom_ns_*), the same in every language.
@@ -500,6 +511,16 @@ public:
   /// From a builtin_interfaces/msg/Duration (or anything with `sec` and `nanosec`).
   template<typename Msg>
   static Duration from_msg(const Msg & msg) {return from_nanoseconds(crom_ns_from_msg(msg.sec, msg.nanosec));}
+
+  /// From a builtin_interfaces/msg/Duration, by assignment (D-179):
+  /// `crom::Duration d = message.timeout;`.
+  template<typename Msg, typename = std::enable_if_t<detail::IsDurationMsg<Msg>::value>>
+  Duration(const Msg & msg)  // NOLINT(runtime/explicit): a message of time is a time
+  : ns_(crom_ns_from_msg(msg.sec, msg.nanosec)) {}
+
+  /// As a builtin_interfaces/msg/Duration, by assignment (D-179): `message.timeout = d;`.
+  template<typename Msg, typename = std::enable_if_t<detail::IsDurationMsg<Msg>::value>>
+  operator Msg() const {return to_msg<Msg>();}  // NOLINT(runtime/explicit)
 
   /// Returns the signed count of nanoseconds.
   constexpr std::int64_t nanoseconds() const {return ns_;}
@@ -578,6 +599,16 @@ public:
   /// From a builtin_interfaces/msg/Time (or anything with `sec` and `nanosec`).
   template<typename Msg>
   static Time from_msg(const Msg & msg) {return Time(crom_ns_from_msg(msg.sec, msg.nanosec));}
+
+  /// From a builtin_interfaces/msg/Time, by assignment (D-179):
+  /// `crom::Time t = message.header.stamp;`.
+  template<typename Msg, typename = std::enable_if_t<detail::IsTimeMsg<Msg>::value>>
+  Time(const Msg & msg)  // NOLINT(runtime/explicit): a stamp is a time
+  : ns_(crom_ns_from_msg(msg.sec, msg.nanosec)) {}
+
+  /// As a builtin_interfaces/msg/Time, by assignment (D-179): `message.header.stamp = now();`.
+  template<typename Msg, typename = std::enable_if_t<detail::IsTimeMsg<Msg>::value>>
+  operator Msg() const {return to_msg<Msg>();}  // NOLINT(runtime/explicit)
 
   /// Nanoseconds since the Unix epoch.
   constexpr std::int64_t nanoseconds() const {return ns_;}
@@ -660,6 +691,23 @@ struct Wire<T, std::enable_if_t<ros_detail::is_ros_message<T>::value>>
   static constexpr bool ros = true;
 };
 
+// Whether two texts are the same, at compile time.
+constexpr bool same_text(const char * a, const char * b)
+{
+  return *a == *b && (*a == '\0' || same_text(a + 1, b + 1));
+}
+
+template<typename M, typename>
+struct IsTimeMsg : std::false_type {};
+template<typename M>
+struct IsTimeMsg<M, std::void_t<decltype(Wire<M>::type::TYPE)>>
+  : std::bool_constant<same_text(Wire<M>::type::TYPE, "builtin_interfaces/msg/Time")> {};
+template<typename M, typename>
+struct IsDurationMsg : std::false_type {};
+template<typename M>
+struct IsDurationMsg<M, std::void_t<decltype(Wire<M>::type::TYPE)>>
+  : std::bool_constant<same_text(Wire<M>::type::TYPE, "builtin_interfaces/msg/Duration")> {};
+
 // Whether a port can carry T: a message of CROM, or of ROS 2 with its conversion.
 template<typename T, typename = void>
 struct Carried : std::false_type {};
@@ -668,9 +716,64 @@ struct Carried<T, std::void_t<decltype(Wire<T>::type::TYPE)>> : std::true_type {
 
 }  // namespace detail
 
+class Inputs;
+
+namespace detail
+{
+// Where a port object is now (D-179): a schedule, an activity or a chain names a port by
+// it, and finds its handle when the run starts, whatever was connected or moved meanwhile.
+template<typename D>
+class Anchored
+{
+public:
+  Anchored() = default;
+  // Moved, the port is found where it went.
+  Anchored(Anchored && other) noexcept
+  : at_(std::move(other.at_))
+  {
+    if (at_) {*at_ = static_cast<D *>(this);}
+  }
+  // Given another port, it is still this object that is named.
+  Anchored & operator=(Anchored &&) noexcept {return *this;}
+  Anchored(const Anchored &) = delete;
+  Anchored & operator=(const Anchored &) = delete;
+  // Gone: a run that names it says so instead of using it.
+  ~Anchored()
+  {
+    if (at_) {*at_ = nullptr;}
+  }
+
+private:
+  friend class crom::Inputs;
+  std::shared_ptr<D *> anchor() const
+  {
+    if (!at_) {
+      at_ = std::make_shared<D *>(const_cast<D *>(static_cast<const D *>(this)));
+    }
+    return at_;
+  }
+  mutable std::shared_ptr<D *> at_;
+};
+
+// A port a schedule, an activity or a chain names, resolved when the run starts (D-179).
+struct PortRef
+{
+  // Its port now: nothing if the object is gone, a null handle if it is not connected.
+  std::function<std::optional<crom_port_t>()> resolve;
+  // Read by the cycles (an input), besides being owned.
+  bool input{false};
+  // The object named, to tell one port named twice.
+  const void * identity{nullptr};
+  // What it is, for an error: "an input of std_msgs/msg/Int32".
+  std::string what;
+  // How it is connected, for an error: "connect_in()".
+  std::string how;
+};
+}  // namespace detail
+
 /// A topic open for reading.
 template<typename T>
-class In
+class In : public detail::Anchored<In<T>>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -976,7 +1079,9 @@ private:
   crom_in_t * live_() const
   {
     if (!handle_) {
-      throw Error(Status::Argument, "an input that is not connected: connect it with connect_in() before using it");
+      throw Error(
+              Status::Argument, std::string("an input of ") + detail::Wire<T>::type::TYPE +
+              " that is not connected: connect it with connect_in() before the run and before using it");
     }
     return handle_.get();
   }
@@ -985,7 +1090,7 @@ private:
 
 /// A topic open for writing.
 template<typename T>
-class Out
+class Out : public detail::Anchored<Out<T>>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -1073,7 +1178,9 @@ private:
   crom_out_t * live_() const
   {
     if (!handle_) {
-      throw Error(Status::Argument, "an output that is not connected: connect it with connect_out() before using it");
+      throw Error(
+              Status::Argument, std::string("an output of ") + detail::Wire<T>::type::TYPE +
+              " that is not connected: connect it with connect_out() before the run and before using it");
     }
     return handle_.get();
   }
@@ -1083,7 +1190,7 @@ private:
 /// A topic open for reading whose type is known only by its name (`"nav_msgs/msg/Odometry"`):
 /// its messages are handed out as they travel, CDR bytes with their 4-byte header. For
 /// programs that move messages without looking inside: bridges, recorders, relays.
-class GenericIn
+class GenericIn : public detail::Anchored<GenericIn>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -1181,7 +1288,7 @@ private:
   crom_in_t * live_() const
   {
     if (!handle_) {
-      throw Error(Status::Argument, "an input that is not connected: connect it with connect_in_generic() before using it");
+      throw Error(Status::Argument, "an input that is not connected: connect it with connect_in_generic() before the run and before using it");
     }
     return handle_.get();
   }
@@ -1190,7 +1297,7 @@ private:
 
 /// A topic open for writing whose type is known only by its name: it publishes CDR bytes as
 /// they are, with their 4-byte header (what rclcpp::SerializedMessage holds).
-class GenericOut
+class GenericOut : public detail::Anchored<GenericOut>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -1241,7 +1348,7 @@ private:
   crom_out_t * live_() const
   {
     if (!handle_) {
-      throw Error(Status::Argument, "an output that is not connected: connect it with connect_out_generic() before using it");
+      throw Error(Status::Argument, "an output that is not connected: connect it with connect_out_generic() before the run and before using it");
     }
     return handle_.get();
   }
@@ -1364,7 +1471,7 @@ struct Ticket
 ///     return response;
 ///   });
 template<typename S>
-class Server
+class Server : public detail::Anchored<Server<S>>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -1487,7 +1594,10 @@ private:
 public:
   /// As a port of an activity: one whose schedule says on_request() wakes when it is asked
   /// (D-161).
-  crom_port_t port_() const {return crom_port_t{CROM_PORT_SERVER, live_()};}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_SERVER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a server";
+  static constexpr const char * how_ = "serve()";
 
   std::vector<std::uint8_t> buffer_;
   // Its handle, or what to do when it is not connected (D-160).
@@ -1713,7 +1823,7 @@ enum class GoalStatus
 ///     }
 ///   }
 template<typename A>
-class ActionServer
+class ActionServer : public detail::Anchored<ActionServer<A>>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -1865,7 +1975,10 @@ private:
 public:
   /// As a port of an activity: one whose schedule says on_request() wakes when it is asked
   /// (D-161).
-  crom_port_t port_() const {return crom_port_t{CROM_PORT_ACTION_SERVER, live_()};}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_ACTION_SERVER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "an action server";
+  static constexpr const char * how_ = "its maker";
 
   std::vector<std::uint8_t> buffer_;
   std::optional<Goal> goal_;
@@ -1899,7 +2012,7 @@ using GoalId = std::array<std::uint8_t, 16>;
 ///   }
 ///   for (const auto & id : fibonacci.pursued()) { ... fibonacci.feedback(id, news) ... }
 template<typename A>
-class GoalsServer
+class GoalsServer : public detail::Anchored<GoalsServer<A>>
 {
 public:
   /// Not connected yet (D-160): a member declared empty and given its port later, by
@@ -2042,7 +2155,10 @@ private:
 public:
   /// As a port of an activity: one whose schedule says on_request() wakes when it is asked
   /// (D-161).
-  crom_port_t port_() const {return crom_port_t{CROM_PORT_GOALS_SERVER, live_()};}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_GOALS_SERVER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a goals server";
+  static constexpr const char * how_ = "its maker";
 
   std::vector<std::uint8_t> buffer_;
   // Its handle, or what to do when it is not connected (D-160).
@@ -2417,8 +2533,9 @@ struct RunParts;
 class EventLoop;
 Schedule no_clock();
 std::shared_ptr<ActivityState> make_activity(
-  crom_component_t * component, const std::string & name, const Schedule & schedule,
+  crom_component_t * component, const std::string & whose, const std::string & name, const Schedule & schedule,
   std::function<void(Cycle &)> step, bool declared);
+void bind(ActivityState & state);
 }  // namespace detail
 
 /// Sets the trigger, timing bounds and scheduling requirements of a cycle.
@@ -2529,7 +2646,7 @@ public:
 
   /// Runs the cycles under real-time scheduling: the step is not delayed by the ordinary
   /// programs of the machine, and the memory of the process stays in RAM. The priority
-  /// is not chosen by hand: it follows from the deadline, the shorter the higher. The
+  /// follows from the deadline, the shorter the higher, unless priority() gives one. The
   /// system has to allow it (`ulimit -r`, `ulimit -l`). A real-time step must not block.
   Schedule & realtime(Realtime realtime)
   {
@@ -2552,6 +2669,29 @@ public:
   {
     c_.pin_cpu = true;
     c_.cpu = cpu;
+    return *this;
+  }
+
+  /// The real-time priority of its thread, as given (D-179): from 1 to 90 (`SCHED_FIFO`),
+  /// with realtime(). Without it, the one its deadline gives. Its contract carries the one
+  /// used, and `crom check` analyses with it. Checked when the activity is made.
+  Schedule & priority(int priority)
+  {
+    c_.priority = priority;
+    return *this;
+  }
+
+  /// Where its cycles fall in their period (D-179): `offset` after the instants every
+  /// periodic activity of the run shares (the start of the run, and a period after each),
+  /// less than its period. Activities of the same rate without an offset run together; with
+  /// offsets, staggered: `crom::hz(5.0).offset(50ms)`. Where the system file orders the
+  /// activity (its `order` table), the table says its offset.
+  Schedule & offset(std::chrono::nanoseconds offset)
+  {
+    if (offset.count() < 0) {
+      throw Error(Status::Argument, "offset: it cannot be negative");
+    }
+    c_.offset_ns = offset.count();
     return *this;
   }
 
@@ -2643,7 +2783,8 @@ private:
   friend struct detail::RunParts;
   friend Schedule detail::no_clock();
   friend std::shared_ptr<detail::ActivityState> detail::make_activity(
-    crom_component_t *, const std::string &, const Schedule &, std::function<void(Cycle &)>, bool);
+    crom_component_t *, const std::string &, const std::string &, const Schedule &, std::function<void(Cycle &)>,
+    bool);
   Schedule() = default;
   // The core says whether the cycles can run like that; nothing changes if not.
   // A field whose zero means "not said": the library judges it (D-118).
@@ -2667,14 +2808,14 @@ private:
     }();
   // The ports of an activity it is the schedule of, and the triggers of its component it
   // raises and runs on, kept alive with it (D-161).
-  std::vector<crom_port_t> ports_;
+  std::vector<detail::PortRef> ports_;
   std::vector<crom_trigger_t *> raises_;
   std::vector<crom_trigger_t *> on_;
   std::vector<std::shared_ptr<const void>> kept_;
   // Of an activity: its rate, asked of its configuration (hz_from()).
   std::function<double()> rate_;
   // Of an activity: inputs it does not own and topics, whose data wakes it (D-162).
-  std::vector<crom_in_t *> data_of_;
+  std::vector<detail::PortRef> data_of_;
   std::vector<std::string> topics_;
 };
 
@@ -2737,29 +2878,38 @@ public:
   }
 
   /// Adds one more port, for a list made piece by piece (each part of a program adds its
-  /// own): `inputs.add(scan)`.
+  /// own): `inputs.add(scan)`. A port is named, not taken (D-179): what it is connected to
+  /// is found when the run starts, so it may be connected after it is named.
   template<typename T>
   void add(In<T> & input)
   {
-    handles_.push_back(input.live_());
-    ports_.push_back(crom_port_t{CROM_PORT_IN, input.live_()});
+    name(input, true, std::string("an input of ") + detail::Wire<T>::type::TYPE, "connect_in()",
+      [](const In<T> & p) {return crom_port_t{CROM_PORT_IN, p.handle_.get()};});
   }
-  /// Includes the input in the set sampled together at cycle start.
+  /// Includes the output among the ports of a chain or an activity.
   template<typename T>
-  void add(Out<T> & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.live_()});}
+  void add(Out<T> & output)
+  {
+    name(output, false, std::string("an output of ") + detail::Wire<T>::type::TYPE, "connect_out()",
+      [](const Out<T> & p) {return crom_port_t{CROM_PORT_OUT, p.handle_.get()};});
+  }
   /// Includes the input in the set sampled together at cycle start.
   void add(GenericIn & input)
   {
-    handles_.push_back(input.live_());
-    ports_.push_back(crom_port_t{CROM_PORT_IN, input.live_()});
+    name(input, true, "an input of a type known by its name", "connect_in_generic()",
+      [](const GenericIn & p) {return crom_port_t{CROM_PORT_IN, p.handle_.get()};});
   }
-  /// Includes the input in the set sampled together at cycle start.
-  void add(GenericOut & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.live_()});}
-  /// Includes the input in the set sampled together at cycle start.
+  /// Includes the output among the ports of a chain or an activity.
+  void add(GenericOut & output)
+  {
+    name(output, false, "an output of a type known by its name", "connect_out_generic()",
+      [](const GenericOut & p) {return crom_port_t{CROM_PORT_OUT, p.handle_.get()};});
+  }
+  /// Includes a server, or an end of a shared state or a mailbox.
   template<typename P>
   auto add(P & end) -> decltype(end.port_(), void())
   {
-    ports_.push_back(end.port_());
+    name(end, false, P::what_, P::how_, [](const P & p) {return p.port_();});
   }
 
 private:
@@ -2768,9 +2918,79 @@ private:
   friend class Activity;
   friend class Schedule;
   friend class TopicTrigger;
-  // The inputs, for a cycle run here; every port, for a chain or an activity of the core.
-  std::vector<crom_in_t *> handles_;
-  std::vector<crom_port_t> ports_;
+  friend struct detail::RunParts;
+  friend void detail::bind(detail::ActivityState &);
+
+  template<typename P, typename Get>
+  void name(const P & port, bool input, std::string what, std::string how, Get get)
+  {
+    auto at = port.anchor();
+    refs_.push_back(
+      detail::PortRef{
+        [at, get]() -> std::optional<crom_port_t> {
+          const P * now = *at;
+          if (now == nullptr) {
+            return std::nullopt;
+          }
+          return get(*now);
+        }, input, at.get(), std::move(what), std::move(how)});
+  }
+
+  // The port `ref` names now, `index` among `count`, for `whose` ("activity 'a' of
+  // component '/c'"): an error says which and how to mend it.
+  static crom_port_t resolve(
+    const detail::PortRef & ref, std::size_t index, std::size_t count, const std::string & whose)
+  {
+    const std::optional<crom_port_t> now = ref.resolve();
+    const std::string which =
+      whose + ": " + ref.what + " (port " + std::to_string(index + 1) + " of the " + std::to_string(count) +
+      " it names)";
+    if (!now) {
+      throw Error(
+              Status::Argument,
+              which + " was destroyed before the run: a port a run names lives while it runs (a member of the component)");
+    }
+    if (now->handle == nullptr) {
+      throw Error(Status::Argument, which + " is not connected: connect it with " + ref.how + " before the run");
+    }
+    return *now;
+  }
+
+  // Every port named, connected: for a chain or an activity of the core (D-179).
+  static std::vector<crom_port_t> ports(const std::vector<detail::PortRef> & refs, const std::string & whose)
+  {
+    std::vector<crom_port_t> out;
+    out.reserve(refs.size());
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+      out.push_back(resolve(refs[i], i, refs.size(), whose));
+    }
+    return out;
+  }
+  std::vector<crom_port_t> ports(const std::string & whose) const {return ports(refs_, whose);}
+
+  // The inputs named, connected: for a cycle run here.
+  static std::vector<crom_in_t *> inputs(const std::vector<detail::PortRef> & refs, const std::string & whose)
+  {
+    std::vector<crom_in_t *> out;
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+      if (refs[i].input) {
+        out.push_back(static_cast<crom_in_t *>(resolve(refs[i], i, refs.size(), whose).handle));
+      }
+    }
+    return out;
+  }
+  std::vector<crom_in_t *> inputs(const std::string & whose) const {return inputs(refs_, whose);}
+
+  // Adds to `refs` those of `other` it does not name yet.
+  static void merge(std::vector<detail::PortRef> & refs, const std::vector<detail::PortRef> & other)
+  {
+    for (const auto & ref : other) {
+      const auto same = [&ref](const detail::PortRef & r) {return r.identity == ref.identity;};
+      if (std::none_of(refs.begin(), refs.end(), same)) {refs.push_back(ref);}
+    }
+  }
+
+  std::vector<detail::PortRef> refs_;
 };
 
 /// The ports of a chain or an activity: the same as Inputs, by a name that says so.
@@ -2779,8 +2999,7 @@ using Ports = Inputs;
 template<typename ... P>
 Schedule & Schedule::inputs(P & ... ports)
 {
-  const Inputs given(ports ...);
-  ports_.insert(ports_.end(), given.ports_.begin(), given.ports_.end());
+  Inputs::merge(ports_, Inputs(ports ...).refs_);
   return *this;
 }
 
@@ -2803,10 +3022,12 @@ Schedule & Schedule::on_new_data_of(P & ... data)
 {
   static_assert(sizeof...(P) > 0, "on_new_data_of(): the inputs whose data wakes it");
   const Inputs given(data ...);
-  if (given.handles_.size() != sizeof...(P)) {
+  if (std::count_if(given.refs_.begin(), given.refs_.end(), [](const detail::PortRef & r) {return r.input;}) !=
+    static_cast<std::ptrdiff_t>(sizeof...(P)))
+  {
     throw Error(Status::Argument, "on_new_data_of(): it wakes on inputs (In, GenericIn) only");
   }
-  data_of_.insert(data_of_.end(), given.handles_.begin(), given.handles_.end());
+  Inputs::merge(data_of_, given.refs_);
   return *this;
 }
 
@@ -2952,6 +3173,12 @@ public:
     detail::check(step_ != nullptr ? crom_step_stop(step_) : crom_cycle_stop(stops_ != nullptr ? stops_ : handle_));
   }
 
+  /// A handle valid during its step (D-179): it cannot be copied, moved or kept. What a
+  /// step wants to keep of it is a value: number(), now(), late().
+  Cycle(const Cycle &) = delete;
+  /// Not copied: see above.
+  Cycle & operator=(const Cycle &) = delete;
+
 private:
   friend class Component;
   friend class Sequence;
@@ -2996,6 +3223,9 @@ enum class Stop
 /// What happened during a run.
 struct RunReport
 {
+  /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
+  /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
+  std::string name;
   /// Why it ended.
   Stop stop{Stop::Step};
   /// Cycles in which the step ran.
@@ -3039,6 +3269,9 @@ inline const char * to_string(Stop stop)
 inline std::ostream & operator<<(std::ostream & out, const RunReport & r)
 {
   const auto us = [](std::chrono::nanoseconds d) {return d.count() / 1000;};
+  if (!r.name.empty()) {
+    out << r.name << ": ";
+  }
   out << r.steps << " steps (" << to_string(r.stop) << "), " << r.held << " held, " << r.deadline_misses <<
     " late, " << r.skipped << " skipped, longest step " << us(r.max_step) << " us, latest start " <<
     us(r.max_late) << " us";
@@ -4397,26 +4630,16 @@ public:
     handle_.reset(handle);
   }
 
-  /// Takes ownership from the other object.
-  Component(Component &&) noexcept = default;
-
-  /// Replaces this component with the one owned by the other object.
-  Component & operator=(Component && other) noexcept
-  {
-    if (this != &other) {
-      // Out of its group first: its code for the transitions goes after.
-      handle_.reset();
-      activities_.clear();
-      on_transition_ = std::move(other.on_transition_);
-      transition_code_ = std::move(other.transition_code_);
-      start_ = other.start_;
-      transitions_ = std::move(other.transitions_);
-      handle_ = std::move(other.handle_);
-      activities_ = std::move(other.activities_);
-      declared_ = std::move(other.declared_);
-    }
-    return *this;
-  }
+  /// A component stays where it was made (D-179): its activities, its chains and its run
+  /// know it by its place, so it is never copied nor moved. Several of them, kept by the
+  /// program, go to crom::run() as references: `std::vector<crom::Runnable>`.
+  Component(const Component &) = delete;
+  /// Not moved: see above.
+  Component(Component &&) = delete;
+  /// Not assigned: see above.
+  Component & operator=(const Component &) = delete;
+  /// Not assigned: see above.
+  Component & operator=(Component &&) = delete;
 
   /// Releases the component. Existing inputs and outputs keep their handles.
   virtual ~Component()
@@ -4559,6 +4782,12 @@ public:
 
   /// Name of the component, as it is once its arguments are applied.
   std::string name() const {return crom_component_name(handle_.get());}
+
+private:
+  // What an error says of it (D-179).
+  static std::string whose(const std::string & name) {return "component '" + name + "'";}
+
+public:
 
   /// Namespace of the component.
   std::string node_namespace() const {return crom_component_namespace(handle_.get());}
@@ -4976,13 +5205,10 @@ public:
       // Woken by its inputs or its servers too: an activity of one step with the component's
       // name, run here (D-161, D-167), as in every language.
       Schedule with = schedule;
-      for (const auto & port : inputs.ports_) {
-        // A port the schedule already names (on_new_data(scan) and Inputs(scan)) is one.
-        const auto same = [&port](const crom_port_t & p) {return p.kind == port.kind && p.handle == port.handle;};
-        if (std::none_of(with.ports_.begin(), with.ports_.end(), same)) {with.ports_.push_back(port);}
-      }
+      // A port the schedule already names (on_new_data(scan) and Inputs(scan)) is one.
+      Inputs::merge(with.ports_, inputs.refs_);
       declared_ = detail::make_activity(
-        handle_.get(), name(), with, std::function<void(Cycle &)>(std::forward<Step>(step)), true);
+        handle_.get(), whose(name()), name(), with, std::function<void(Cycle &)>(std::forward<Step>(step)), true);
       activities_.push_back(declared_);
       return run_declared(false);
     }
@@ -5112,7 +5338,8 @@ private:
       crom_cycle_create_named(handle_.get(), named->c_str(), &schedule, &created) :
       crom_cycle_create(handle_.get(), &schedule, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
-    const auto & handles = inputs.handles_;
+    const auto handles =
+      inputs.inputs(named != nullptr ? "cycle '" + *named + "' of " + whose(name()) : whose(name()));
     std::exception_ptr thrown;
     for (;; ) {
       crom_tick_t tick = CROM_TICK_INIT;
@@ -5163,6 +5390,7 @@ private:
   static RunReport report_from(const crom_run_report_t & c)
   {
     RunReport report;
+    report.name.assign(c.name, ::strnlen(c.name, sizeof(c.name)));
     report.stop = static_cast<Stop>(c.stop);
     report.steps = c.steps;
     report.held = c.held;
@@ -5430,11 +5658,12 @@ public:
     }
     const std::lock_guard<std::mutex> held(state().inputs_lock);
     crom_trigger_t * live = state().live.load(std::memory_order_acquire);
+    const auto handles = inputs.inputs("trigger '" + state().name + "'");
     if (live != nullptr) {
-      std::vector<const crom_in_t *> given(inputs.handles_.begin(), inputs.handles_.end());
+      std::vector<const crom_in_t *> given(handles.begin(), handles.end());
       detail::check(crom_trigger_watch(live, given.data(), given.size()));
     }
-    state().inputs = inputs.handles_;
+    state().inputs = handles;
   }
 
   /// In the step of a stage that listens: whether one of its topics has data the stage has
@@ -5635,8 +5864,8 @@ private:
     std::function<double()> rate_;
     std::function<double()> at_most_rate_;
     crom_component_t * component_{nullptr};
-    std::vector<crom_in_t *> inputs_;
-    std::vector<crom_port_t> ports_;
+    // Named, found when the chain is made (D-179).
+    std::vector<detail::PortRef> ports_;
     std::function<void(Cycle &)> step_;
     // Null for a component whose transitions are simply made.
     std::function<bool(Transition)> on_transition_;
@@ -5655,8 +5884,7 @@ private:
   {
     Stage & stage = stages_.emplace_back();
     stage.component_ = component.handle_.get();
-    stage.inputs_ = inputs.handles_;
-    stage.ports_ = inputs.ports_;
+    stage.ports_ = inputs.refs_;
     stage.step_ = std::forward<Step>(step);
     return stage;
   }
@@ -5780,7 +6008,7 @@ private:
   /// None yet is allowed: TopicTrigger::watch() gives them later.
   TopicTrigger trigger_on_ports(const std::string & name, const Inputs & inputs)
   {
-    TopicTrigger made(name, inputs.handles_);
+    TopicTrigger made(name, inputs.inputs("trigger '" + name + "'"));
     triggers_.push_back(made);
     return made;
   }
@@ -5962,7 +6190,12 @@ inline crom_chain_t * Sequence::make_chain(
       }
       return handles;
     };
+  std::size_t number = 0;
   for (auto & stage : stages) {
+    ++number;
+    const auto ports = Inputs::ports(
+      stage.ports_, "chain '" + name + "', step " + std::to_string(number) + " (component '" +
+      crom_component_name(stage.component_) + "')");
     auto & code = codes.emplace_back();
     code.runner = &runner;
     code.step = stage.step_;
@@ -5975,8 +6208,8 @@ inline crom_chain_t * Sequence::make_chain(
     c.period_ns = stage.period_ ? stage.period_->count() : 0;
     c.deadline_ns = stage.deadline_ ? stage.deadline_->count() : 0;
     c.start_state = stage.start_ ? static_cast<std::int32_t>(*stage.start_) : 0;
-    c.ports = stage.ports_.data();
-    c.port_count = stage.ports_.size();
+    c.ports = ports.data();
+    c.port_count = ports.size();
     c.step = &detail::StageCode::step_fn;
     c.transition = stage.on_transition_ ? &detail::StageCode::transition_fn : nullptr;
     c.user = &code;
@@ -6030,6 +6263,15 @@ struct ActivityState
   bool ran{false};
   // The triggers its schedule names, alive while it is.
   std::vector<std::shared_ptr<const void>> kept;
+  // What it is for an error ("activity 'a' of component '/c'"), and what its schedule names,
+  // given to the core when a run takes it (D-179): its ports may be connected after.
+  std::string whose;
+  std::vector<PortRef> ports;
+  std::vector<PortRef> data_of;
+  std::vector<crom_trigger_t *> raises;
+  std::vector<crom_trigger_t *> on;
+  // Given its step: the core has it.
+  bool bound{false};
 };
 
 // A step given as a callable: with the cycle, or without it.
@@ -6046,9 +6288,9 @@ std::function<void(Cycle &)> as_step(Step && step)
 }
 
 // Makes an activity of `component` (nullptr: of the process) in the core, or its declared
-// schedule (D-174).
+// schedule (D-174): its ports and its step are given when a run takes it (bind()).
 inline std::shared_ptr<ActivityState> make_activity(
-  crom_component_t * component, const std::string & name, const Schedule & schedule,
+  crom_component_t * component, const std::string & whose, const std::string & name, const Schedule & schedule,
   std::function<void(Cycle &)> step, bool declared = false)
 {
   if (!step) {
@@ -6056,36 +6298,52 @@ inline std::shared_ptr<ActivityState> make_activity(
   }
   auto state = std::make_shared<ActivityState>();
   state->name = name;
+  state->whose = whose;
   state->component = component;
   state->code.step = std::move(step);
   state->code.rate = schedule.rate_;
   state->kept = schedule.kept_;
-  crom_stage_t c = CROM_STAGE_INIT;
-  c.rate = state->code.rate ? &StageCode::rate_fn : nullptr;
-  c.ports = schedule.ports_.data();
-  c.port_count = schedule.ports_.size();
-  c.step = &StageCode::step_fn;
-  c.user = &state->code;
-  c.raises = schedule.raises_.data();
-  c.raises_count = schedule.raises_.size();
-  c.on = schedule.on_.data();
-  c.on_count = schedule.on_.size();
+  state->ports = schedule.ports_;
+  state->data_of = schedule.data_of_;
+  state->raises = schedule.raises_;
+  state->on = schedule.on_;
   crom_activity_t * made = nullptr;
-  // Made first, told what else wakes it, then given its step (D-162).
   check(
     declared ? crom_component_schedule(component, &schedule.c_, nullptr, &made) :
     crom_activity_create(component, name.c_str(), &schedule.c_, nullptr, &made));
   state->handle.reset(made);
-  if (!schedule.data_of_.empty()) {
-    check(crom_activity_on_new_data_of(made, schedule.data_of_.data(), schedule.data_of_.size()));
-  }
   if (!schedule.topics_.empty()) {
     std::vector<const char *> topics;
     for (const auto & topic : schedule.topics_) {topics.push_back(topic.c_str());}
     check(crom_activity_on_topics(made, topics.data(), topics.size()));
   }
-  check(crom_activity_set_step(made, &c));
   return state;
+}
+
+// Gives the core what the schedule of `state` names, found now, and its step (D-179): told
+// what else wakes it, then given its step (D-162). Once.
+inline void bind(ActivityState & state)
+{
+  if (state.bound) {
+    return;
+  }
+  const auto ports = Inputs::ports(state.ports, state.whose);
+  const auto data_of = Inputs::inputs(state.data_of, state.whose);
+  crom_stage_t c = CROM_STAGE_INIT;
+  c.rate = state.code.rate ? &StageCode::rate_fn : nullptr;
+  c.ports = ports.data();
+  c.port_count = ports.size();
+  c.step = &StageCode::step_fn;
+  c.user = &state.code;
+  c.raises = state.raises.data();
+  c.raises_count = state.raises.size();
+  c.on = state.on.data();
+  c.on_count = state.on.size();
+  if (!data_of.empty()) {
+    check(crom_activity_on_new_data_of(state.handle.get(), data_of.data(), data_of.size()));
+  }
+  check(crom_activity_set_step(state.handle.get(), &c));
+  state.bound = true;
 }
 
 // What a chain is: its name, its schedule and its steps.
@@ -6116,7 +6374,24 @@ public:
   /// An activity of the process (D-124), with its step: run it with crom::run(activity).
   template<typename Step, typename = std::enable_if_t<!std::is_member_function_pointer_v<std::decay_t<Step>>>>
   Activity(const std::string & name, const Schedule & schedule, Step && step)
-  : one_(detail::make_activity(nullptr, name, schedule, detail::as_step(std::forward<Step>(step)))) {}
+  : one_(detail::make_activity(nullptr, "activity '" + name + "'", name, schedule, detail::as_step(std::forward<Step>(step)))) {}
+
+  /// An activity of the process whose step is a method of `object`, which must outlive
+  /// the run (D-179): `activity_ = crom::Activity("talker", crom::hz(1.0), &Talker::publish,
+  /// this);`, in a class of ROS 2 that keeps it as a member. The method takes the cycle
+  /// (`Cycle &`) or nothing.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Activity(const std::string & name, const Schedule & schedule, R (M::* method)(), O * object)
+  : Activity(name, schedule, bound(name, method, object, [method, object] {(object->*method)();})) {}
+  /// The same, with a const method.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Activity(const std::string & name, const Schedule & schedule, R (M::* method)() const, const O * object)
+  : Activity(name, schedule, bound(name, method, object, [method, object] {(object->*method)();})) {}
+  /// The same, with a method that takes the cycle.
+  template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
+  Activity(const std::string & name, const Schedule & schedule, R (M::* method)(Cycle &), O * object)
+  : Activity(
+      name, schedule, bound(name, method, object, [method, object](Cycle & cycle) {(object->*method)(cycle);})) {}
 
   /// A chain called `name`, with its schedule: steps of components are added in order with
   /// add(), and it runs in one thread.
@@ -6243,6 +6518,16 @@ private:
   explicit Activity(std::shared_ptr<detail::ActivityState> one)
   : one_(std::move(one)) {}
 
+  // The step of a method and its object, both there (D-179).
+  template<typename Method, typename Object, typename Step>
+  static Step bound(const std::string & name, Method method, Object * object, Step step)
+  {
+    if (method == nullptr || object == nullptr) {
+      throw Error(Status::Argument, "activity '" + name + "': a method step needs its method and its object");
+    }
+    return step;
+  }
+
   const std::shared_ptr<detail::ChainState> & chain() const
   {
     if (!chain_) {
@@ -6292,7 +6577,9 @@ inline std::ostream & operator<<(std::ostream & out, const RunReports & reports)
 template<typename Step, typename>
 Activity Component::activity(const std::string & name, const Schedule & schedule, Step && step)
 {
-  auto state = detail::make_activity(handle_.get(), name, schedule, detail::as_step(std::forward<Step>(step)));
+  auto state = detail::make_activity(
+    handle_.get(), "activity '" + name + "' of " + whose(this->name()), name, schedule,
+    detail::as_step(std::forward<Step>(step)));
   activities_.push_back(state);
   return Activity(state);
 }
@@ -6356,6 +6643,27 @@ inline void start_in(State state)
   detail::process_start() = static_cast<std::int32_t>(state);
 }
 
+/// One of what crom::run() takes, in a container that mixes them (D-179): a component, an
+/// activity or a chain, by reference, never a copy (a component is never copied nor
+/// moved). What it refers to must outlive the run:
+///
+///     std::vector<crom::Runnable> all{logger_1, logger_2, rt};
+///     crom::run(all);
+///     crom::run({logger_1, logger_2, rt});
+class Runnable
+{
+public:
+  /// A component (every activity it made).
+  template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
+  Runnable(C & component);  // NOLINT(runtime/explicit): what a list of them is made of
+  /// An activity or a chain.
+  Runnable(Activity & activity);  // NOLINT(runtime/explicit)
+
+private:
+  friend struct detail::RunParts;
+  std::function<void(detail::RunParts &)> take_;
+};
+
 namespace detail
 {
 // What a run is given: components, activities of the process and chains.
@@ -6386,6 +6694,15 @@ struct RunParts
       chains.push_back(activity.chain_);
     } else {
       throw Error(Status::Argument, "a run is given an activity that is nothing yet");
+    }
+  }
+
+  // Of a container (D-179).
+  void take(const Runnable & one) {one.take_(*this);}
+  void take(const std::vector<Runnable> & all)
+  {
+    for (const auto & one : all) {
+      take(one);
     }
   }
 
@@ -6441,6 +6758,13 @@ inline RunReports RunParts::run()
   for (auto & state : activities) {
     state->code.runner = &runner;
     given.push_back(state->handle.get());
+  }
+  // What their schedules name is found now, whatever the order it was made in (D-179).
+  for (ActivityState * state : kept) {
+    bind(*state);
+  }
+  for (auto & state : activities) {
+    bind(*state);
   }
   std::deque<StageCode> codes;
   std::vector<std::unique_ptr<crom_chain_t, ChainDeleter>> made_chains;
@@ -6504,7 +6828,8 @@ inline Activity Component::schedule(const Schedule & schedule)
   if (own.c_.lifecycle_services == CROM_LIFECYCLE_SERVICES_BY_RULE) {
     own.c_.lifecycle_services = CROM_LIFECYCLE_SERVICES_BY_START;
   }
-  auto state = detail::make_activity(handle_.get(), name(), own, [this](Cycle & cycle) {step(cycle);}, true);
+  auto state = detail::make_activity(
+    handle_.get(), whose(name()) + " (its schedule)", name(), own, [this](Cycle & cycle) {step(cycle);}, true);
   activities_.push_back(state);
   declared_ = state;
   return Activity(state);
@@ -6513,7 +6838,7 @@ inline Activity Component::schedule(const Schedule & schedule)
 inline RunReport Component::run(const Schedule & schedule, const Inputs & inputs)
 {
   Schedule with = schedule;
-  with.ports_.insert(with.ports_.end(), inputs.ports_.begin(), inputs.ports_.end());
+  Inputs::merge(with.ports_, inputs.refs_);
   this->schedule(with);
   return run();
 }
@@ -6558,6 +6883,24 @@ RunReports run(T & ... things)
   (parts.take(things), ...);
   return parts.run();
 }
+
+/// crom::run() of a list written in place, components, activities and chains mixed
+/// (D-179): `crom::run({logger_1, logger_2, rt})`.
+inline RunReports run(std::initializer_list<Runnable> things)
+{
+  detail::RunParts parts;
+  for (const auto & one : things) {
+    parts.take(one);
+  }
+  return parts.run();
+}
+
+template<typename C, typename>
+Runnable::Runnable(C & component)
+: take_([&component](detail::RunParts & parts) {parts.take(component);}) {}
+
+inline Runnable::Runnable(Activity & activity)
+: take_([&activity](detail::RunParts & parts) {parts.take(activity);}) {}
 
 namespace detail
 {
@@ -6744,7 +7087,7 @@ private:
 
 /// The writer of a Shared.
 template<typename T>
-class SharedWriter
+class SharedWriter : public detail::Anchored<SharedWriter<T>>
 {
 public:
   /// Makes `value` the latest; its number. Never waits; copies `value` over one published
@@ -6798,6 +7141,9 @@ private:
     crom_shared_writer_t * handle, std::shared_ptr<detail::SharedValues<T>> values, const T & prototype)
   : handle_(handle), values_(std::move(values)), value_(prototype) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_WRITER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a shared writer";
+  static constexpr const char * how_ = "Shared::writer()";
 
   std::unique_ptr<crom_shared_writer_t, detail::SharedWriterDeleter> handle_;
   std::shared_ptr<detail::SharedValues<T>> values_;
@@ -6806,7 +7152,7 @@ private:
 
 /// A reader of a Shared: the latest value, in place, held still for a whole step.
 template<typename T>
-class SharedReader
+class SharedReader : public detail::Anchored<SharedReader<T>>
 {
 public:
   /// The latest value, nullptr before the first; in a step, the one of the start of its
@@ -6843,6 +7189,9 @@ private:
   SharedReader(crom_shared_reader_t * handle, std::shared_ptr<detail::SharedValues<T>> values)
   : handle_(handle), values_(std::move(values)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_READER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a shared reader";
+  static constexpr const char * how_ = "Shared::reader()";
 
   std::unique_ptr<crom_shared_reader_t, detail::SharedReaderDeleter> handle_;
   std::shared_ptr<detail::SharedValues<T>> values_;
@@ -6883,7 +7232,8 @@ public:
     handle_ = std::shared_ptr<crom_mailbox_t>(made, detail::MailboxDeleter{});
   }
 
-  /// A sender: as many as wanted.
+  /// A sender: as many as wanted. Take it once, where the component is made, and keep it:
+  /// each call makes a new one.
   MailboxSender<T> sender()
   {
     crom_mailbox_sender_t * made = nullptr;
@@ -6891,7 +7241,9 @@ public:
     return MailboxSender<T>(made, cells_);
   }
 
-  /// Its receiver: there is one.
+  /// Its receiver: there is one, taken once (a second call throws). Take it where the
+  /// component is made and keep it; the step uses the receiver it kept. A step woken by
+  /// its messages: `crom::on_new_data(receiver)` (D-179).
   MailboxReceiver<T> receiver()
   {
     crom_mailbox_receiver_t * made = nullptr;
@@ -6915,9 +7267,18 @@ private:
 
 /// A sender to a Mailbox.
 template<typename T>
-class MailboxSender
+class MailboxSender : public detail::Anchored<MailboxSender<T>>
 {
 public:
+  /// Not given its mailbox yet (D-179): a member declared empty and assigned
+  /// `mailbox.sender()` later, as In and Out (D-160). Used before that, it throws.
+  MailboxSender() = default;
+
+  /// Whether it was given its mailbox.
+  bool connected() const {return handle_ != nullptr;}
+  /// Whether it was given its mailbox.
+  explicit operator bool() const {return connected();}
+
   /// Sends `message`: false if the mailbox is full (nothing was sent). Never waits. A
   /// sender may be used from several threads at once.
   bool send(T message)
@@ -6925,13 +7286,13 @@ public:
     std::uint64_t pos = 0;
     std::uint32_t cell = 0;
     bool claimed = false;
-    detail::check(crom_mailbox_claim(handle_.get(), &pos, &cell, &claimed));
+    detail::check(crom_mailbox_claim(live_(), &pos, &cell, &claimed));
     if (!claimed) {
       return false;
     }
     // The cell is this sender's until it commits: nobody else looks at it.
     cells_->at(cell).emplace(std::move(message));
-    detail::check(crom_mailbox_commit(handle_.get(), pos));
+    detail::check(crom_mailbox_commit(live_(), pos));
     return true;
   }
 
@@ -6941,6 +7302,19 @@ private:
   MailboxSender(crom_mailbox_sender_t * handle, std::shared_ptr<std::vector<std::optional<T>>> cells)
   : handle_(handle), cells_(std::move(cells)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_SENDER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a mailbox sender";
+  static constexpr const char * how_ = "Mailbox::sender()";
+
+  crom_mailbox_sender_t * live_() const
+  {
+    if (!handle_) {
+      throw Error(
+              Status::Argument,
+              "a mailbox sender that was not given its mailbox: assign it mailbox.sender() before the run");
+    }
+    return handle_.get();
+  }
 
   std::unique_ptr<crom_mailbox_sender_t, detail::MailboxSenderDeleter> handle_;
   std::shared_ptr<std::vector<std::optional<T>>> cells_;
@@ -6948,22 +7322,31 @@ private:
 
 /// The receiver of a Mailbox.
 template<typename T>
-class MailboxReceiver
+class MailboxReceiver : public detail::Anchored<MailboxReceiver<T>>
 {
 public:
+  /// Not given its mailbox yet (D-179): a member declared empty and assigned
+  /// `mailbox.receiver()` later, as In and Out (D-160). Used before that, it throws.
+  MailboxReceiver() = default;
+
+  /// Whether it was given its mailbox.
+  bool connected() const {return handle_ != nullptr;}
+  /// Whether it was given its mailbox.
+  explicit operator bool() const {return connected();}
+
   /// The next message, in the order they were sent; nothing when there is none.
   std::optional<T> take()
   {
     std::uint32_t cell = 0;
     bool available = false;
-    detail::check(crom_mailbox_peek(handle_.get(), &cell, &available));
+    detail::check(crom_mailbox_peek(live_(), &cell, &available));
     if (!available) {
       return std::nullopt;
     }
     // Sent and not released: no sender touches it.
     std::optional<T> message = std::move(cells_->at(cell));
     cells_->at(cell).reset();
-    detail::check(crom_mailbox_release(handle_.get(), nullptr));
+    detail::check(crom_mailbox_release(live_(), nullptr));
     return message;
   }
 
@@ -6985,6 +7368,19 @@ private:
   MailboxReceiver(crom_mailbox_receiver_t * handle, std::shared_ptr<std::vector<std::optional<T>>> cells)
   : handle_(handle), cells_(std::move(cells)) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_RECEIVER, handle_.get()};}
+  // What it is and how it is had, for an error of a run that names it (D-179).
+  static constexpr const char * what_ = "a mailbox receiver";
+  static constexpr const char * how_ = "Mailbox::receiver()";
+
+  crom_mailbox_receiver_t * live_() const
+  {
+    if (!handle_) {
+      throw Error(
+              Status::Argument,
+              "a mailbox receiver that was not given its mailbox: assign it mailbox.receiver() before the run");
+    }
+    return handle_.get();
+  }
 
   std::unique_ptr<crom_mailbox_receiver_t, detail::MailboxReceiverDeleter> handle_;
   std::shared_ptr<std::vector<std::optional<T>>> cells_;

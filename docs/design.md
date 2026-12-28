@@ -2621,10 +2621,10 @@ Measured values that support the design: with a 1 kHz cycle on a desktop kernel,
 
 **Why.** The same rule in every process gives a consistent deadline-monotonic assignment across the whole system **without any coordination** between processes, and without the user choosing numbers that only make sense relative to everyone else's. Refusing before the first cycle follows the general rule that a declared resource that cannot be had is never silently ignored.
 
-**Rejected.** User-chosen priorities as the normal path (they do not compose across packages written by different people). `SCHED_DEADLINE` as the default (see above and D-103).
+**Rejected.** User-chosen priorities as the normal path (they do not compose across packages written by different people). They exist as the exception a program says (`Schedule::priority`, D-179): the one given is the one used, and the analysis goes by it. `SCHED_DEADLINE` as the default (see above and D-103).
 
 **Rules.**
-- Priorities come only from `priority_for`; do not add a second rule, and do not let a binding compute one.
+- Priorities come only from `priority_for`, or from `Schedule::priority(n)` given by the program (D-179, 8.32), which the contract carries; do not add a third rule, and do not let a binding compute one.
 - A declared `realtime` or `cpu` that cannot be granted is an error before the first cycle, with a message that says what to change.
 - Any helper thread created by CROM must not inherit real-time scheduling, affinity or seccomp filters by accident: it resets itself with `crom_shm::rt::ordinary()` (lesson of D-104).
 - Python never gets real time.
@@ -2729,7 +2729,7 @@ How it is built:
 ### 8.8 `Shared` and `Mailbox`: cooperation between activities without locks (D-87)
 
 - **`crom::Shared<T>`: the latest state.** One activity writes (the one that creates it with a prototype value), the others read. `write()` gives the writer a buffer of its own holding a copy of the last published value; `publish()` makes it visible. `read()` gives a reader the last published value, **stable during its whole step** (taken when the cycle starts, the same idea as the input snapshot), never waiting and never making the writer wait. Memory is `readers + 2` copies reserved at creation (the buffer-and-hazard protocol of the store, in process memory); up to 16 readers at a time (a reader that is dropped gives its place back, with what it had pinned). A reader sees `None`/`nullptr` until the first publication.
-- **`crom::Mailbox<T, N>`: notifications.** Several producers (any activity), one consumer (the activity that creates it). `send()` never waits: it returns whether the message fitted, so the sender always knows; nothing is lost silently. `drain()` in the consumer's step delivers the messages in order, each once. Capacity is fixed and reserved at creation.
+- **`crom::Mailbox<T, N>`: notifications.** Several producers (any activity), one consumer (the activity that creates it). `send()` never waits: it returns whether the message fitted, so the sender always knows; nothing is lost silently. `drain()` in the consumer's step delivers the messages in order, each once. Capacity is fixed and reserved at creation. Every message rings a bell of the mailbox: an activity whose ports include the receiver and that runs on data (`crom::on_new_data(receiver)`) runs on every message, as on a topic (D-179). The receiver is one: taken once, where the component is made, and kept.
 - Between components in different processes the tool is a topic, as always.
 
 Their size is that of the largest message of their type: only a type without one (an unbounded string or sequence) asks for a size, with an error that says why (`crom::types::room`, C `crom_type_room`; D-136). The prototype only has to fit.
@@ -2844,6 +2844,13 @@ Measured effects: a chain bound went from 27 ms to 17 ms with the table and to 9
 - Python can be in an order but cannot be part of a bounded chain; `crom check` says so.
 
 **Status.** Implemented, with the `ordered` example in Rust, C++, Python and Ada. Not in 1.0: hyperperiods with non-harmonic (or harmonic) different rates in one order, EDF, orders across machines.
+
+
+**The same grid as offsets (D-179).** An order places each activity at an offset within its
+period on the monotonic clock of the machine; `Schedule::offset` places it within its period
+after the origin of its run. Both are `schedule::on_grid` (`origin + offset + k·period`):
+the table's origin is zero of the machine's clock, a run's is the instant its threads are let
+go. Where the table orders an activity, the table says its period and offset.
 
 ### 8.11 Scheduled loops in a ROS 2 program, without a component (D-124)
 
@@ -4206,6 +4213,89 @@ same everywhere.
   Python, `Component::run` in Rust, the generic `Run` in Ada, `run(options, step)` in
   TypeScript) stay the run of the component's own cycle in the calling thread (8.25, row 1): a
   component that is not a class, by its clock.
+
+### 8.32 What writing programs by hand taught (D-179)
+
+**Status.** Implemented (2026-12-28). Found by fmrico writing C++ programs by hand
+(`internal/manual_notes.md`, items 1-16); accepted as a whole.
+
+**The problem.** Small programs written without looking at the examples met: a segfault
+when a schedule named a port before it was connected (or the port was a local gone before
+the run); reports that did not say what ran; same-rate activities that did not fire
+together and no way to stagger them; no way to give a real-time priority; a mailbox that
+could not wake an activity nor be declared empty; a `Cycle` that could be copied into a
+vector; components that could be moved into a vector (their registered pointers then
+dangle); `crom::run` that took no container; stamps of messages that needed
+`to_msg`/`from_msg`; a component invisible to `ros2 node list` until it published.
+
+**Decision.**
+- **Ports are named, then found at the run.** A schedule, an activity or a chain names its
+  ports by reference (C++: `detail::PortRef` over an anchor that follows the port object when
+  it moves and says when it is gone); the core is given the handles when the run takes the
+  activity (`crom_activity_set_step` at the run, not at the declaration), so the order a
+  component is made in does not matter. A port not connected then, or destroyed, is an
+  error that names the activity, the component, the port (its kind and type, its place in
+  the list) and how to connect it: never a crash. Python and TypeScript keep the port objects
+  and resolve them at the run too (a port closed before it is said); Ada holds ports and
+  triggers by reference the same way. The checks the core made at the declaration of an
+  activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
+- **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
+  terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
+  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  chain.
+- **One origin per run, offsets from it.** The threads of a run are let go together
+  (D-168); that instant is the origin every periodic activity and chain of the run counts
+  its periods from, so activities of the same rate fire together and harmonic rates fall on
+  the same instants. `Schedule::offset(d)` (less than the period, only with a clock) places
+  one `d` after them. The order tables of the system file (8.10) are the same mechanism with
+  the origin at zero of the machine's monotonic clock: `schedule::on_grid` computes both. A
+  first cycle takes the instant of its grid reached less than half a period ago (its thread
+  comes a little after the origin); a cycle started again (activated) waits for the next.
+- **A priority given is the one used.** `Schedule::priority(n)`, 1 to 90, with real time
+  (refused without it); without it, `priority_for` as before (8.3). The contract carries the
+  priority used (`executor.priority`), so the description, the seal and `crom check` go by it.
+  Python and TypeScript have no real time and no priority.
+- **A mailbox wakes an activity.** Every message sent rings a bell of the mailbox; a stage on
+  data with a mailbox receiver among its ports listens to it as to a trigger of the component
+  (`Port::wakes_by`), so `crom::on_new_data(receiver)` runs on every message, as a topic does.
+  Mailbox ends can be declared empty and given later (C++ `MailboxSender()`,
+  `MailboxReceiver()`, as In/Out since D-160); a second `receiver()` says to take it once and
+  keep it.
+- **A cycle lives in its step; a component where it was made.** C++ `Cycle` is neither
+  copyable nor movable; Python and TypeScript cycles kept after the step refuse to be used;
+  Ada's was already limited. C++ `Component` is neither copyable nor movable: several go to a
+  run as references, `std::vector<crom::Runnable>` or `crom::run({a, b, chain})`; Python
+  `crom.run(list, chain)`, TypeScript `run(list, ...)`.
+- **Times of messages by assignment.** C++ `crom::Time` and `crom::Duration` convert to and
+  from `builtin_interfaces/msg/Time` and `Duration` (of CROM or ROS 2) by assignment, and
+  never one into the other; Python fields of those types take a `crom.Time`/`crom.Duration`,
+  and `crom.Time(stamp)` reads one.
+- **Every component in the ROS 2 graph.** A component opens its `/rosout` when it is made, as
+  a ROS 2 node does (13.11), unless hidden, describing itself, or given
+  `--disable-rosout-logs`: the gateway announces it with its publisher even without topics.
+- **An activity of the process from a method.** C++ `crom::Activity(name, schedule,
+  &Class::method, this)`, for a method with the cycle or without it, assigned to a member
+  declared empty.
+- **What a run takes is its from the start.** The activities and chains of a run are taken
+  by it before their threads are let go (`Owner::taken`), so a guarded state they use is
+  theirs also in the first transitions of their components, which the run drives as soon as
+  it lets them go (8.9): until then the rule depended on which thread came first.
+- **Activities woken by data run on each datum.** The 100 ms look of an activity without a
+  clock is internal: it never limits the runs for data (measured: 30-80 µs from `set` to the
+  step, at 5, 50 and 200 Hz, never two messages together); `at_most` does.
+
+**What it replaces.** Port handles taken at the declaration; `Schedule::ports_` of raw
+handles; `first_start`; the lazy `/rosout`; moving a component.
+
+**Tests.** C++ `Ports.*` (every order: schedule, activity, chain, run with inputs; never
+connected; gone; moved or connected again) and `Manual.*`; Rust `activities.rs` (names, shared
+origin, offsets, priority and offset checked, mailbox wake) and `schedule.rs` (`on_grid`);
+crom-sys (`a_schedule_takes_a_priority_and_an_offset_checked`, names cut at a character);
+Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance`.
+
+**Found and left open.** A step of a chain on requests (`on_request()` in a chain with a
+long clock) answers the second request of a client only at its next clock tick: present
+before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
 
 ## 9. The life cycle
 
@@ -6896,6 +6986,9 @@ A component logs with a level (debug, info, warn, error, fatal).
 | Ada | `Crom.Log_Info` and siblings |
 | C | `crom_log`, `crom_log_n` (text with a length) |
 
+A component opens its `/rosout` when it is made, as a ROS 2 node does (D-179): the gateway
+announces it, with that publisher, in the ROS 2 graph (`ros2 node list`) even if it has no
+topic; not a hidden one, nor one given `--disable-rosout-logs`.
 Every record goes to two places: the console, in the ROS 2 console format, and `/rosout` as
 `rcl_interfaces/msg/Log` with the node name, where `rqt_console` and `ros2 topic echo /rosout`
 see it. `/rosout` is an output with a history of 64 messages, so the gateway forwards every
@@ -9341,14 +9434,17 @@ forced by the API, not something the programmer wants.
    behaviour.** The C interface already refuses a null handle (`CROM_ERR_ARGUMENT`, `input is
    null`), and the functions that return text give an empty string for one. C++ checks
    first and throws `crom::Error` with `Status::Argument` and a message that says what to
-   do: `an input that is not connected: connect it with connect_in() before using it`. The
+   do: `an input of std_msgs/msg/String that is not connected: connect it with connect_in()
+   before the run and before using it` (D-179 names the type). The
    check is one comparison of a pointer, in C++, with no new code in the core: the state and
    its refusal are already the core's.
 3. **Asking.** `connected()` (and `explicit operator bool`) says whether it is connected,
    as `if (sub_)` does in ROS 2.
-4. **Before running.** `crom::Inputs(...)`, `Activity::step(ports, ...)` and the stages of a
-   sequence or loop refuse a port that is not connected when they are given it: the error
-   comes when the program is put together, not at the first step.
+4. **Before running.** A schedule, `crom::Inputs(...)`, an activity and the stages of a
+   chain name a port, not its handle (D-179, 8.32): it may be connected after it is named,
+   and is found when the run starts. One not connected then is refused by the run, before
+   any step, with the activity, the component, the port and how to connect it. Mailbox ends
+   are declared empty and given later too (D-179).
 5. **Other languages.** Nothing changes. In Python, Ada and TypeScript a member can start as
    `None`, `null` or a default record without anything from CROM. Rust keeps
    `Option<In<T>>`, which is the language's own way of saying "maybe not there", and costs
@@ -15526,4 +15622,5 @@ When you add a decision, add its row.
 | D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
+| D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |

@@ -45,6 +45,17 @@ if(BUILD_TESTING)
     endforeach()
   endif()
 
+  # fmrico's programs written by hand (D-179), adapted to the API they asked for: each one is
+  # checked for what it is for by test/test_manual.py.
+  set(manual simple rt_logger rt_multi_logger talker_listener talker_listener_mailbox
+    talker_listener_mailbox_chained)
+  foreach(program ${manual})
+    add_executable(manual_${program} manual/cpp/${program}.cpp)
+    target_link_libraries(manual_${program} crom::crom crom::std_msgs)
+  endforeach()
+  ament_add_pytest_test(manual test/test_manual.py TIMEOUT 300
+    ENV "ACCEPTANCE_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
+
   ament_add_pytest_test(acceptance test/test_acceptance.py TIMEOUT 900
     ENV "ACCEPTANCE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "ACCEPTANCE_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
     "ACCEPTANCE_ROS2=${ros2}" "ACCEPTANCE_SUMMARY=${CMAKE_CURRENT_BINARY_DIR}/acceptance.txt")

@@ -303,6 +303,10 @@ private package Crom.C is
       --  1.10 (D-161): when it runs besides its clock, and where; at most how often for that.
       Run_Flags            : Unsigned_32;
       At_Most_Ns           : Integer_64;
+      --  1.14 (D-179): its real-time priority as given (0: from the deadline), and where its
+      --  cycles fall in their period after the origin of the run.
+      Priority             : Integer_32;
+      Offset_Ns            : Integer_64;
    end record
      with Convention => C;
 
@@ -333,6 +337,9 @@ private package Crom.C is
    --  Its size in bytes, set when one is made (Aud-23).
    function Run_Report_Size return size_t;
 
+   --  The room for the name of a run report, its NUL included (CROM_RUN_REPORT_NAME_SIZE).
+   Run_Report_Name_Size : constant := 256;
+
    type Run_Report is record
       Size : size_t := Run_Report_Size;
       Stop            : Integer_32;
@@ -345,8 +352,16 @@ private package Crom.C is
       Realtime        : Integer_32;
       Budget_Overruns : Unsigned_64;
       Allocations     : Unsigned_64;
+      --  1.14 (D-179): what ran, NUL-terminated.
+      Name            : char_array (0 .. Run_Report_Name_Size - 1);
    end record
      with Convention => C;
+
+   --  A report for the core to fill.
+   function Empty_Run_Report return Run_Report is
+     (Size => Run_Report_Size, Stop => 0, Steps => 0, Held => 0, Deadline_Misses => 0, Skipped => 0,
+      Max_Step_Ns => 0, Max_Late_Ns => 0, Realtime => 0, Budget_Overruns => 0, Allocations => 0,
+      Name => (others => nul));
 
    function In_Set_Max_Age (Input : System.Address; Max_Age_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_in_set_max_age";

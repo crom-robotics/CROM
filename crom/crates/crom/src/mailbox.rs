@@ -43,6 +43,8 @@ struct Inner {
     stamps: Box<[AtomicU64]>,
     cells: Box<[Words]>,
     receiver: AtomicBool,
+    // Rung by every message sent: what wakes a step on the data of its receiver (D-179).
+    bell: crate::Trigger,
 }
 
 impl Inner {
@@ -75,6 +77,7 @@ impl Inner {
         // Claimed: no other sender has it, and the receiver waits for the commit.
         self.cells[cell].write(bytes);
         ring::commit(&self.stamps[cell], pos);
+        self.bell.ring();
         Ok(true)
     }
 
@@ -118,8 +121,15 @@ impl MailboxBytes {
         let stamps = try_boxed(capacity, |i| Some(AtomicU64::new(ring::initial(i as u64))));
         let cells = try_boxed(capacity, |_| Words::new(size));
         let (Some(stamps), Some(cells)) = (stamps, cells) else { return Err(refused("mailbox", name)) };
-        let inner =
-            Inner { name: name.into(), size, tail: AtomicU64::new(0), stamps, cells, receiver: AtomicBool::new(false) };
+        let inner = Inner {
+            name: name.into(),
+            size,
+            tail: AtomicU64::new(0),
+            stamps,
+            cells,
+            receiver: AtomicBool::new(false),
+            bell: crate::Trigger::shared(&format!("mailbox_{name}")),
+        };
         Ok(MailboxBytes { inner: Arc::new(inner) })
     }
 
@@ -153,7 +163,11 @@ impl MailboxBytes {
     /// Its receiver: there is one.
     pub fn receiver(&self) -> Result<MailboxBytesReceiver, Error> {
         if self.inner.receiver.swap(true, SeqCst) {
-            return Err(Error::Argument(format!("mailbox '{}' already has its receiver", self.inner.name)));
+            return Err(Error::Argument(format!(
+                "mailbox '{}' already has its receiver, and has only one: take it once (receiver()) where the \
+                 component is made and keep it; its step uses the receiver it kept",
+                self.inner.name
+            )));
         }
         let copy = Vec::with_capacity(self.inner.size.div_ceil(8) * 8);
         Ok(MailboxBytesReceiver { inner: self.inner.clone(), head: 0, copy, owner: None })
@@ -192,6 +206,7 @@ impl MailboxBytesSender {
     /// Sends the message put in the cell claimed for `pos`.
     pub fn commit(&self, pos: u64) {
         ring::commit(&self.inner.stamps[self.inner.cell(pos)], pos);
+        self.inner.bell.ring();
     }
 }
 
@@ -370,6 +385,10 @@ impl<T: Message> Port for MailboxReceiver<T> {
     fn adopt(&mut self, owner: &Arc<Owner>) -> Result<(), Error> {
         self.raw.adopt(owner)
     }
+
+    fn wakes_by(&self) -> Option<crate::Trigger> {
+        Some(self.raw.inner.bell.clone())
+    }
 }
 
 impl Port for MailboxBytesReceiver {
@@ -389,6 +408,10 @@ impl Port for MailboxBytesReceiver {
 
     fn adopt(&mut self, owner: &Arc<Owner>) -> Result<(), Error> {
         adopt(&mut self.owner, owner, &self.inner.name, "receiver")
+    }
+
+    fn wakes_by(&self) -> Option<crate::Trigger> {
+        Some(self.inner.bell.clone())
     }
 }
 

@@ -386,7 +386,8 @@ pub struct ExecutionContract {
 
 impl ExecutionContract {
     /// The contract of `schedule`, validated: its arrival from its clock and what wakes it,
-    /// its executor from its real time and processor, its priority from its deadline.
+    /// its executor from its real time and processor, its priority as given or from its
+    /// deadline.
     pub fn of(schedule: &Schedule) -> Result<Self, crate::Error> {
         // Its own checks, then those of the contract it gives (`Schedule::validate`).
         schedule.validate()?;
@@ -414,7 +415,10 @@ impl ExecutionContract {
             executor: Executor {
                 policy,
                 cpus: schedule.cpu_asked().into_iter().collect(),
-                priority: (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(paced))),
+                // The one given, or the one its deadline gives (D-179): the one used.
+                priority: schedule
+                    .priority_asked()
+                    .or_else(|| (policy != Policy::Off).then(|| crate::rt::priority_for(crom_shm::ns_of(paced)))),
             },
             arrival: Arrival::of(clock, wake.and_then(|w| w.at_most), sources),
             deadline,

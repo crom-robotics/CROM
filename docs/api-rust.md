@@ -803,6 +803,13 @@ declared of the family holds for each of it.
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 
+## Reports, origins, offsets and priorities (D-179)
+
+`RunReport::name` says what ran. Periodic activities of one run count their periods from one
+origin; `Schedule::offset(d)` places one `d` later, `Schedule::priority(n)` gives its real-time
+priority (with `realtime`), carried by its contract. A `MailboxReceiver` among the ports of an
+activity on data (`Schedule::on_data()`) wakes it on every message.
+
 ## Services
 
 ```rust

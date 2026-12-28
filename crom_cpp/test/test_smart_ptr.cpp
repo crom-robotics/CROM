@@ -65,7 +65,9 @@ public:
     std::size_t n = 0;
     if (std::filesystem::exists(dir_)) {
       for (const auto & entry : std::filesystem::directory_iterator(dir_)) {
-        n += entry.path().extension() == ".data";
+        // Every component has its /rosout (D-179): what is counted is what the test made.
+        const auto file = entry.path().filename().string();
+        n += entry.path().extension() == ".data" && file.rfind("%2Frosout", 0) != 0;
       }
     }
     return n;
@@ -264,8 +266,8 @@ static_assert(all_aliases<crom::Client<AddTwoInts>>());
 static_assert(all_aliases<crom::ActionServer<Fibonacci>>());
 static_assert(all_aliases<crom::ActionClient<Fibonacci>>());
 
-// What a component gives is made shared or unique from itself, moved.
-static_assert(makers_from_moved<crom::Component>());
+// What a component gives is made shared or unique from itself, moved; a component itself
+// stays where it was made (D-179).
 static_assert(makers_from_moved<crom::Tf>());
 static_assert(makers_from_moved<crom::TfBroadcaster>());
 static_assert(makers_from_moved<crom::In<String>>());
@@ -286,7 +288,9 @@ static_assert(can_make_shared<crom::Component, std::string>);
 static_assert(can_make_shared<crom::Component, const char *, const char *>);
 static_assert(can_make_shared<crom::Component, std::string, std::string, std::uint32_t, std::string>);
 static_assert(can_make_unique<crom::Component, std::string, std::string, std::vector<std::string>>);
-static_assert(can_make_shared<crom::Component, crom::Component &&>);
+// A component stays where it was made (D-179): not moved, so not made from another.
+static_assert(!can_make_shared<crom::Component, crom::Component &&>);
+static_assert(!std::is_move_constructible_v<crom::Component> && !std::is_move_assignable_v<crom::Component>);
 static_assert(!can_make_shared<crom::Component>);
 static_assert(!can_make_shared<crom::Component, int>);
 static_assert(!can_make_unique<crom::Component, std::string, std::string, std::string, std::string, std::string>);

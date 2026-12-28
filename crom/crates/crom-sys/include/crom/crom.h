@@ -842,6 +842,12 @@ typedef struct crom_schedule_t
   /** (1.10) With CROM_RUN_ON_NEW_DATA, CROM_RUN_ON_REQUEST or shared triggers, the least time
    * between two runs for them, in nanoseconds; zero: none said. */
   int64_t at_most_ns;
+  /** (1.14, D-179) The real-time priority of its thread, from 1 to 90, with real time; zero:
+   * the one its deadline gives. */
+  int32_t priority;
+  /** (1.14, D-179) Where its cycles fall in their period, after the origin of the run, in
+   * nanoseconds, less than the period; zero: on it. */
+  int64_t offset_ns;
 } crom_schedule_t;
 
 /** (1.10, D-161) When an activity runs besides its clock, and where. */
@@ -1003,6 +1009,9 @@ typedef struct crom_tick_t
 } crom_tick_t;
 
 /** What happened during the cycles so far. */
+/** The room for the name of a run report, its NUL included (1.14, D-179). */
+#define CROM_RUN_REPORT_NAME_SIZE 256
+
 typedef struct crom_run_report_t
 {
   /** Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
@@ -1028,6 +1037,10 @@ typedef struct crom_run_report_t
   uint64_t budget_overruns;
   /** Allocations inside real-time steps, if the process watches them (1.1). */
   uint64_t allocations;
+  /** What ran, NUL-terminated, cut at a character to fit (1.14, D-179): the activity,
+   *  `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
+   *  `/component:chain.name`. */
+  char name[CROM_RUN_REPORT_NAME_SIZE];
 } crom_run_report_t;
 
 /** The cycles of a component. */
