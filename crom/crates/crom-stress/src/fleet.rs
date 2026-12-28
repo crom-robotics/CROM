@@ -137,8 +137,27 @@ fn proc_sample(pid: u32, t: f64) -> Option<Sample> {
     if status.lines().any(|l| l.starts_with("State:") && l.contains('Z')) {
         return None;
     }
-    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u64;
     let mut names = std::collections::BTreeMap::new();
+    let mut fds = 0u64;
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+        fds += 1;
+        // What it is, without its number: `socket`, `anon_inode:[eventfd]`, a file's directory.
+        let target = std::fs::read_link(fd.path()).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+        let kind = match target.split_once(':') {
+            Some((kind, rest)) if !target.starts_with('/') => {
+                if kind == "anon_inode" {
+                    format!("fd {kind}:{rest}")
+                } else {
+                    format!("fd {kind}")
+                }
+            }
+            _ => format!(
+                "fd {}",
+                std::path::Path::new(&target).parent().map_or(String::new(), |p| p.display().to_string())
+            ),
+        };
+        *names.entry(kind).or_insert(0) += 1;
+    }
     for task in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
         let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
         // A pool numbers its threads (rx-0, rx-1): counted by the name of the pool.
@@ -146,6 +165,21 @@ fn proc_sample(pid: u32, t: f64) -> Option<Sample> {
         *names.entry(name).or_insert(0) += 1;
     }
     Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:"), names })
+}
+
+// What grew, by name (threads by pool, descriptors by kind), between the quietest sample of the
+// first half of `window` and that of the second: what stayed, not a passing peak.
+fn grew_by_name(window: &[&Sample], keep: impl Fn(&str) -> bool) -> String {
+    let (a, b) = window.split_at(window.len() / 2);
+    let quietest =
+        |w: &[&Sample]| w.iter().min_by_key(|x| x.threads + x.fds).map(|x| x.names.clone()).unwrap_or_default();
+    let (before, after) = (quietest(a), quietest(b));
+    after
+        .iter()
+        .filter(|(n, c)| keep(n) && **c > before.get(*n).copied().unwrap_or(0))
+        .map(|(n, c)| format!("{n} {}->{c}", before.get(n).copied().unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn describe(status: Option<ExitStatus>) -> String {
@@ -901,20 +935,10 @@ impl Scn {
             }
             let slack = 2 + self.fd_slack.get(name).copied().unwrap_or(0);
             if let Some(why) = crate::watch::grows(&halves(|x| x.fds), |_| slack, none) {
-                bad.push(format!("{name}: descriptors {why}"));
+                bad.push(format!("{name}: descriptors {why} ({})", grew_by_name(&window, |n| n.starts_with("fd "))));
             }
             if let Some(why) = crate::watch::grows(&halves(|x| x.threads), |_| 1, none) {
-                // Which threads: those of the busiest sample of each half, by name.
-                let (a, b) = window.split_at(window.len() / 2);
-                let busiest =
-                    |w: &[&Sample]| w.iter().max_by_key(|x| x.threads).map(|x| x.names.clone()).unwrap_or_default();
-                let (before, after) = (busiest(a), busiest(b));
-                let grew: Vec<String> = after
-                    .iter()
-                    .filter(|(n, c)| **c > before.get(*n).copied().unwrap_or(0))
-                    .map(|(n, c)| format!("{n} {}->{c}", before.get(n).copied().unwrap_or(0)))
-                    .collect();
-                bad.push(format!("{name}: threads {why} ({})", grew.join(", ")));
+                bad.push(format!("{name}: threads {why} ({})", grew_by_name(&window, |n| !n.starts_with("fd "))));
             }
         }
         self.metric("max_rss_kib", int(most_rss));
