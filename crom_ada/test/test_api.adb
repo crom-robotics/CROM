@@ -22,6 +22,7 @@ with Ada.Command_Line;
 with Ada.Directories;
 with Ada.Environment_Variables;
 with Ada.Exceptions;
+with Ada.Real_Time;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Ada.Task_Identification;
@@ -627,7 +628,10 @@ procedure Test_Api is
          Ada.Directories.Start_Search (Search, Dir, "*.data");
          while Ada.Directories.More_Entries (Search) loop
             Ada.Directories.Get_Next_Entry (Search, Item);
-            Count := Count + 1;
+            --  Every component opens its /rosout (D-179): not a slot of these ports.
+            if Ada.Strings.Fixed.Index (Ada.Directories.Simple_Name (Item), "%2Frosout") /= 1 then
+               Count := Count + 1;
+            end if;
          end loop;
          Ada.Directories.End_Search (Search);
          return Count;
@@ -5439,24 +5443,486 @@ procedure Test_Api is
       end;
    end What_Wakes_An_Activity_And_Its_Rate;
 
-   --  A server of one goal at a time is a port: an activity owns it.
+   --  A server of one goal at a time is a port: an activity owns it, and one closed before the
+   --  run is said by the run (D-179).
    procedure A_Single_Goal_Server_Is_A_Port is
-      Dir    : constant String := New_Domain;
-      Node   : Crom.Component;
-      Server : Fibonaccis.Server;
-      Ports  : Crom.Activities.Port_Set;
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Server  : Fibonaccis.Server;
+      Ports   : Crom.Activities.Port_Set;
+      Serving : Crom.Activities.Activity;
+      Steps   : aliased Counts;
+      Reports : Crom.Activities.Report_List (1 .. 1);
    begin
       Create (Node, Dir, "goals173");
       Fibonaccis.Serve (Server, Node, "/fib173");
       Crom.Activities.Own (Ports, Server);
+      Serving.Create (Node, "serve", Crom.On_Request, Ports, Steps'Access);
       Fibonaccis.Close (Server);
       begin
-         Crom.Activities.Own (Ports, Server);
+         Crom.Activities.Run (Node, Reports);
          Check (False, "a closed server was owned");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check
+              (Says (Error, "activity 'serve' of component 'goals173': port 1 of the 1"),
+               Ada.Exceptions.Exception_Message (Error));
+            Check (Says (Error, "is not connected, or was closed"), Ada.Exceptions.Exception_Message (Error));
+      end;
+   end A_Single_Goal_Server_Is_A_Port;
+
+   ------------------------------------------------------------------
+   --  D-179: hand-written programs.
+
+   --  Every run report says what ran.
+   procedure A_Report_Carries_The_Name_Of_What_Ran is
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Sensor  : Crom.Component;
+      Main    : Crom.Activities.Activity;
+      Aux     : Crom.Activities.Activity;
+      Rt      : aliased Crom.Activities.Sequence;
+      Steps   : aliased Counts;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 4);
+   begin
+      Create (Node, Dir, "reporter");
+      Create (Sensor, Dir, "sensor");
+      Main.Create (Node, "main", Every (0.005, 2), None, Steps'Access);
+      Aux.Create (Node, "aux", Every (0.005, 5), None, Steps'Access);
+      Rt.Create ("rt", Every (0.005, 5));
+      Rt.Add (Sensor, None, Steps'Access);
+      Crom.Activities.Run (Node, (1 => Rt'Unchecked_Access), Reports);
+      Check (To_String (Reports (1).Name) = "/reporter:main", "the first: " & To_String (Reports (1).Name));
+      Check (To_String (Reports (2).Name) = "/reporter:aux", "the second: " & To_String (Reports (2).Name));
+      Check (Index (Reports (3).Name, "rt") > 0, "the sequence: " & To_String (Reports (3).Name));
+      --  The cycles of a component run by Run: its name.
+      declare
+         procedure Step (C : in out Crom.Cycle) is null;
+         procedure Run is new Crom.Run_Alone (Step);
+         Report : Crom.Run_Report;
+      begin
+         Run (Sensor, Every (0.002, 2), Report);
+         Check (Index (Report.Name, "sensor") > 0, "a cycle of a component: " & To_String (Report.Name));
+      end;
+   end A_Report_Carries_The_Name_Of_What_Ran;
+
+   procedure T70 is new Test (A_Report_Carries_The_Name_Of_What_Ran);
+
+   --  A priority given is used as it is, and checked by the core; so is an offset.
+   procedure A_Priority_Given_Is_The_One_Used_And_Checked is
+      Node  : Crom.Component;
+      Steps : aliased Counts;
+      None  : Crom.Activities.Port_Set;
+      Made  : Crom.Activities.Activity;
+
+      function Refused (Name : String; S : Crom.Schedule) return Boolean is
+         A : Crom.Activities.Activity;
+      begin
+         A.Create (Node, Name, S, None, Steps'Access);
+         return False;
+      exception
+         when Crom.Argument_Error => return True;
+      end Refused;
+
+      S : Crom.Schedule := Crom.Hz (10.0);
+   begin
+      Create (Node, New_Domain, "prio");
+      S.Priority := 40;
+      Check (Refused ("a", S), "a priority without real time");
+      S.Realtime := Crom.If_Permitted;
+      S.Priority := 91;
+      Check (Refused ("b", S), "a priority above 90");
+      S := Crom.Hz (10.0);
+      S.Offset := 0.1;
+      Check (Refused ("c", S), "an offset of a whole period");
+      S.Offset := -0.001;
+      Check (Refused ("d", S), "a negative offset");
+      S := Crom.Hz (10.0);
+      S.Realtime := Crom.If_Permitted;
+      S.Priority := 42;
+      S.Offset := 0.05;
+      Made.Create (Node, "e", S, None, Steps'Access);
+      --  The cycles of a run by Run: checked as well.
+      declare
+         procedure Step (C : in out Crom.Cycle) is null;
+         procedure Run is new Crom.Run_Alone (Step);
+         Report : Crom.Run_Report;
+         Bad    : Crom.Schedule := Every (0.002, 1);
+      begin
+         Bad.Priority := 40;
+         Run (Node, Bad, Report);
+         Check (False, "Run took a priority without real time");
       exception
          when Crom.Argument_Error => null;
       end;
-   end A_Single_Goal_Server_Is_A_Port;
+   end A_Priority_Given_Is_The_One_Used_And_Checked;
+
+   procedure T71 is new Test (A_Priority_Given_Is_The_One_Used_And_Checked);
+
+   --  The periodic activities of a run share its origin: an offset staggers one.
+   type Stamps is array (1 .. 64) of Ada.Real_Time.Time;
+   type Stamps_Steps is new Crom.Activities.Step_Handler with record
+      At_Times : Stamps;
+      Count    : Natural := 0;
+   end record;
+   overriding procedure On_Step (H : in out Stamps_Steps; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Stamps_Steps; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      if H.Count < Stamps'Last then
+         H.Count := H.Count + 1;
+         H.At_Times (H.Count) := Ada.Real_Time.Clock;
+      end if;
+   end On_Step;
+
+   procedure Offsets_Stagger_Activities_Of_One_Rate is
+      use type Ada.Real_Time.Time;
+      Node    : Crom.Component;
+      A, B    : Crom.Activities.Activity;
+      Ran_A   : aliased Stamps_Steps;
+      Ran_B   : aliased Stamps_Steps;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+      Later   : Crom.Schedule := Crom.Hz (20.0);
+      Near    : Natural := 0;
+   begin
+      Create (Node, New_Domain, "stagger");
+      A.Create (Node, "a", Every (0.05, 5), None, Ran_A'Access);
+      Later.Offset := 0.02;
+      B.Create (Node, "b", Later, None, Ran_B'Access);
+      Crom.Activities.Run (Node, Reports);
+      Check (Ran_B.Count >= 3, "b ran:" & Natural'Image (Ran_B.Count));
+      for K in 1 .. Natural'Min (Ran_A.Count, Ran_B.Count) loop
+         declare
+            D : constant Duration := Ada.Real_Time.To_Duration (Ran_B.At_Times (K) - Ran_A.At_Times (K));
+         begin
+            if D > 0.015 and then D < 0.025 then
+               Near := Near + 1;
+            end if;
+         end;
+      end loop;
+      Check (Near >= 3, "b 20 ms after a, cycles:" & Natural'Image (Near));
+   end Offsets_Stagger_Activities_Of_One_Rate;
+
+   procedure T72 is new Test (Offsets_Stagger_Activities_Of_One_Rate);
+
+   --  A mailbox end is declared empty, given its mailbox later, and wakes an activity.
+   type Sender_Access is access all Strings.Mailbox_Sender;
+   task type Mail_Speaker is
+      entry Start (Sender : Sender_Access);
+   end Mail_Speaker;
+
+   task body Mail_Speaker is
+      To : Sender_Access;
+   begin
+      accept Start (Sender : Sender_Access) do
+         To := Sender;
+      end Start;
+      for I in 1 .. 3 loop
+         delay 0.03;
+         if not Strings.Send (To.all, Text (Ada.Strings.Fixed.Trim (Integer'Image (I), Ada.Strings.Left))) then
+            Ada.Text_IO.Put_Line ("the mailbox was full");
+         end if;
+      end loop;
+   end Mail_Speaker;
+
+   Mailed : Unbounded_String;
+   procedure Mailed_One (M : Std_Msgs.String_Msg.Message) is
+   begin
+      Append (Mailed, M.data);
+   end Mailed_One;
+   procedure Drain_Mailed is new Strings.Drain_Mailbox (Mailed_One);
+
+   type Mail_Reader is new Crom.Activities.Step_Handler with record
+      From : access Strings.Mailbox_Receiver;
+   end record;
+   overriding procedure On_Step (H : in out Mail_Reader; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Mail_Reader; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+      Count : Natural;
+   begin
+      Drain_Mailed (H.From.all, Count);
+   end On_Step;
+
+   procedure A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity is
+      Node     : Crom.Component;
+      Box      : Strings.Mailbox;
+      Sender   : aliased Strings.Mailbox_Sender;
+      Receiver : aliased Strings.Mailbox_Receiver;
+      Second   : Strings.Mailbox_Receiver;
+      Listen   : Crom.Activities.Activity;
+      Reading  : aliased Mail_Reader;
+      Ports    : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 1);
+      Count    : Natural;
+      S        : Crom.Schedule := Crom.On_New_Data;
+   begin
+      Create (Node, New_Domain, "boxed");
+      begin
+         Check (not Strings.Send (Sender, Text ("x")), "sent");
+         Check (False, "an empty sender sent");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "mailbox sender is not connected"), Ada.Exceptions.Exception_Message (Error));
+      end;
+      begin
+         Drain_Mailed (Receiver, Count);
+         Check (False, "an empty receiver was drained");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "mailbox receiver is not connected"), Ada.Exceptions.Exception_Message (Error));
+      end;
+      --  Named before it is given its mailbox: found when the run starts.
+      Crom.Activities.Own (Ports, Receiver);
+      Reading.From := Receiver'Unchecked_Access;
+      S.Max_Cycles := 3;
+      Listen.Create (Node, "listen", S, Ports, Reading'Access);
+      Strings.Create (Box, "numbers", Capacity => 8, Size => 64);
+      Strings.Sender (Box, Sender);
+      Strings.Receiver (Box, Receiver);
+      --  A second receiver: the core says why not.
+      begin
+         Strings.Receiver (Box, Second);
+         Check (False, "a second receiver");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "take it once"), Ada.Exceptions.Exception_Message (Error));
+      end;
+      Mailed := Null_Unbounded_String;
+      declare
+         Speaker : Mail_Speaker;
+      begin
+         Speaker.Start (Sender'Unchecked_Access);
+         Crom.Activities.Run (Node, Reports);
+      end;
+      Check (Reports (1).Steps = 3, "a step per notice:" & Interfaces.Unsigned_64'Image (Reports (1).Steps));
+      Check (To_String (Mailed) = "123", "the notices in order: " & To_String (Mailed));
+   end A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity;
+
+   procedure T73 is new Test (A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity);
+
+   --  Item 15: what an activity, a schedule or a sequence names is found when the run starts,
+   --  whatever the order; a port not connected, or gone, is an error that names it, never a crash.
+   type Writes is new Crom.Activities.Step_Handler with record
+      To    : access Strings.Output;
+      Steps : Natural := 0;
+   end record;
+   overriding procedure On_Step (H : in out Writes; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Writes; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      Strings.Set (H.To.all, Text ("v"));
+      H.Steps := H.Steps + 1;
+   end On_Step;
+
+   procedure Ports_Are_Found_When_The_Run_Starts is
+      Dir   : constant String := New_Domain;
+      Node  : Crom.Component;
+      Steps : aliased Counts;
+
+      --  The message of the Argument_Error of Run (N), "" if it ran.
+      function Error_Of (N : in out Crom.Component) return String is
+         Reports : Crom.Activities.Report_List (1 .. 2);
+      begin
+         Crom.Activities.Run (N, Reports);
+         return "";
+      exception
+         when Error : Crom.Argument_Error => return Ada.Exceptions.Exception_Message (Error);
+      end Error_Of;
+   begin
+      Create (Node, Dir, "late");
+      --  Named, then connected: the run uses it.
+      declare
+         Out_1   : aliased Strings.Output;
+         Ports   : Crom.Activities.Port_Set;
+         Talk    : Crom.Activities.Activity;
+         Writing : aliased Writes;
+         Reports : Crom.Activities.Report_List (1 .. 1);
+      begin
+         Crom.Activities.Own (Ports, Out_1);
+         Writing.To := Out_1'Unchecked_Access;
+         Talk.Create (Node, "talk", Every (0.002, 3), Ports, Writing'Access);
+         Strings.Connect (Out_1, Node, "/late_chatter");
+         Crom.Activities.Run (Node, Reports);
+         Check (Writing.Steps = 3 and then Reports (1).Steps = 3, "it ran with the port connected later");
+      end;
+      --  Never connected: said with its activity and component.
+      declare
+         Never   : Crom.Component;
+         Out_1   : Strings.Output;
+         Ports   : Crom.Activities.Port_Set;
+         Main    : Crom.Activities.Activity;
+      begin
+         Create (Never, Dir, "never");
+         Crom.Activities.Own (Ports, Out_1);
+         Main.Create (Never, "main", Every (0.002, 1), Ports, Steps'Access);
+         declare
+            Said : constant String := Error_Of (Never);
+         begin
+            Check (Ada.Strings.Fixed.Index (Said, "activity 'main' of component 'never': port 1 of the 1") > 0,
+                   "who: " & Said);
+            Check (Ada.Strings.Fixed.Index (Said, "OUTPUT") > 0, "what: " & Said);
+            Check (Ada.Strings.Fixed.Index (Said, "is not connected, or was closed: connect it before the run") > 0,
+                   "how: " & Said);
+         end;
+      end;
+      --  Finalized before the run: an error, never a crash (the core kept no handle of it).
+      declare
+         Gone    : Crom.Component;
+         Ports   : Crom.Activities.Port_Set;
+         Main    : Crom.Activities.Activity;
+      begin
+         Create (Gone, Dir, "gone");
+         declare
+            Out_1 : Strings.Output;
+         begin
+            Strings.Connect (Out_1, Gone, "/gone");
+            Crom.Activities.Own (Ports, Out_1);
+            Main.Create (Gone, "main", Every (0.002, 1), Ports, Steps'Access);
+         end;
+         declare
+            Said : constant String := Error_Of (Gone);
+         begin
+            Check (Ada.Strings.Fixed.Index (Said, "activity 'main' of component 'gone'") > 0, "who: " & Said);
+            Check (Ada.Strings.Fixed.Index (Said, "was finalized before the run") > 0, "why: " & Said);
+         end;
+      end;
+      --  The schedule of a component, an input whose data wakes it, a trigger: the same.
+      declare
+         Own_S   : Crom.Component;
+         In_1    : Strings.Input;
+         Ports   : Crom.Activities.Port_Set;
+         Declared : Crom.Activities.Activity;
+      begin
+         Create (Own_S, Dir, "never2");
+         Crom.Activities.Own (Ports, In_1);
+         Declared.Set_Schedule (Own_S, Crom.On_New_Data, Ports, Steps'Access);
+         declare
+            Said : constant String := Error_Of (Own_S);
+         begin
+            Check (Ada.Strings.Fixed.Index (Said, "component 'never2' (its schedule): port 1") > 0, "who: " & Said);
+         end;
+      end;
+      declare
+         Woken   : Crom.Component;
+         None    : Crom.Activities.Port_Set;
+         Main    : Crom.Activities.Activity;
+         Inputs  : aliased Crom.Input_Set;
+      begin
+         Create (Woken, Dir, "woken");
+         declare
+            In_1 : Strings.Input;
+         begin
+            Strings.Connect (In_1, Woken, "/woken");
+            Crom.Watch (Inputs, In_1);
+            Main.Create (Woken, "main", Every (0.002, 1), None, Steps'Access, Data_Of => Inputs'Access);
+         end;
+         declare
+            Said : constant String := Error_Of (Woken);
+         begin
+            Check (Ada.Strings.Fixed.Index (Said, "input whose data wakes it 1 of the 1") > 0, "which: " & Said);
+            Check (Ada.Strings.Fixed.Index (Said, "was finalized before the run") > 0, "why: " & Said);
+         end;
+      end;
+      declare
+         Ringing : Crom.Component;
+         None    : Crom.Activities.Port_Set;
+         Main    : Crom.Activities.Activity;
+      begin
+         Create (Ringing, Dir, "ringing");
+         declare
+            Bell : aliased Crom.Activities.Trigger;
+         begin
+            Bell.Create (Ringing, "bell");
+            Main.Create (Ringing, "main", Every (0.002, 1), None, Steps'Access, On => (1 => Bell'Unchecked_Access));
+         end;
+         declare
+            Said : constant String := Error_Of (Ringing);
+         begin
+            Check (Ada.Strings.Fixed.Index (Said, "activity 'main' of component 'ringing': a trigger") > 0,
+                   "which: " & Said);
+         end;
+      end;
+      --  A sequence: named before connected, and gone before the run.
+      declare
+         Sensor  : Crom.Component;
+         Out_1   : aliased Strings.Output;
+         Ports   : Crom.Activities.Port_Set;
+         Q       : Crom.Activities.Sequence;
+         Writing : aliased Writes;
+         Whole   : Crom.Run_Report;
+         Stages  : Crom.Activities.Report_List (1 .. 1);
+      begin
+         Create (Sensor, Dir, "late_sensor");
+         Crom.Activities.Own (Ports, Out_1);
+         Writing.To := Out_1'Unchecked_Access;
+         Q.Create ("rt", Every (0.002, 3));
+         Q.Add (Sensor, Ports, Writing'Access);
+         Strings.Connect (Out_1, Sensor, "/late_chain");
+         Q.Run (Whole, Stages);
+         Check (Writing.Steps = 3, "the sequence ran with the port connected later");
+      end;
+      declare
+         Sensor : Crom.Component;
+         Ports  : Crom.Activities.Port_Set;
+         Q      : Crom.Activities.Sequence;
+         Whole  : Crom.Run_Report;
+         Stages : Crom.Activities.Report_List (1 .. 1);
+      begin
+         Create (Sensor, Dir, "gone_sensor");
+         Q.Create ("rt", Every (0.002, 3));
+         declare
+            Out_1 : Strings.Output;
+         begin
+            Strings.Connect (Out_1, Sensor, "/gone_chain");
+            Crom.Activities.Own (Ports, Out_1);
+            Q.Add (Sensor, Ports, Steps'Access);
+         end;
+         Q.Run (Whole, Stages);
+         Check (False, "a sequence ran with a port gone");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Says (Error, "sequence 'rt', step 1 (component 'gone_sensor'): port 1 of the 1"),
+                   Ada.Exceptions.Exception_Message (Error));
+            Check (Says (Error, "was finalized before the run"), Ada.Exceptions.Exception_Message (Error));
+      end;
+   end Ports_Are_Found_When_The_Run_Starts;
+
+   procedure T74 is new Test (Ports_Are_Found_When_The_Run_Starts);
+
+   --  One run of several components and sequences; activities of the process run apart: the
+   --  core refuses them in a run of components.
+   procedure A_Run_Mixes_Components_And_Sequences is
+      Dir     : constant String := New_Domain;
+      A, B    : aliased Crom.Component;
+      Sensor  : Crom.Component;
+      Of_A    : Crom.Activities.Activity;
+      Of_B    : Crom.Activities.Activity;
+      Rt      : aliased Crom.Activities.Sequence;
+      Steps   : aliased Counts;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 4);
+   begin
+      Create (A, Dir, "mixed_a");
+      Create (B, Dir, "mixed_b");
+      Create (Sensor, Dir, "mixed_sensor");
+      Of_A.Create (A, "main", Every (0.005, 3), None, Steps'Access);
+      Of_B.Create (B, "main", Every (0.005, 30), None, Steps'Access);
+      Rt.Create ("rt", Every (0.005, 30));
+      Rt.Add (Sensor, None, Steps'Access);
+      Crom.Activities.Run
+        (Crom.Activities.Component_List'(A'Unchecked_Access, B'Unchecked_Access),
+         Crom.Activities.Sequence_List'(1 => Rt'Unchecked_Access), Reports);
+      Check (To_String (Reports (1).Name) = "/mixed_a:main", "first the activities of the components: "
+             & To_String (Reports (1).Name));
+      Check (To_String (Reports (2).Name) = "/mixed_b:main", "in order: " & To_String (Reports (2).Name));
+      Check (Index (Reports (3).Name, "rt") > 0, "then the sequences: " & To_String (Reports (3).Name));
+      Check (Reports (1).Reason = Crom.By_Max_Cycles and then Reports (2).Reason = Crom.By_Together,
+             "all ran, until one ended");
+   end A_Run_Mixes_Components_And_Sequences;
+
+   procedure T75 is new Test (A_Run_Mixes_Components_And_Sequences);
 
    procedure T67 is new Test (What_Wakes_An_Activity_And_Its_Rate);
    procedure T68 is new Test (A_Single_Goal_Server_Is_A_Port);
@@ -5539,6 +6005,12 @@ begin
    T67 ("what wakes an activity, its rate, a chain step on requests, Run on its inputs");
    T68 ("a single-goal server is a port");
    T69 ("a real-time input reads a writer that grows bounded, unless it asks for wait-free reads");
+   T70 ("a report carries the name of what ran");
+   T71 ("a priority given is the one used, and checked with the offset");
+   T72 ("offsets stagger activities of one rate");
+   T73 ("a mailbox end is declared empty, given later, and wakes an activity");
+   T74 ("ports, inputs and triggers are found when the run starts, whatever the order");
+   T75 ("a run mixes components and sequences");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

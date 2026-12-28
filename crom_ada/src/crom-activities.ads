@@ -36,16 +36,19 @@
 --  sequences must outlive the run. The steps run in tasks the core makes.
 
 with Ada.Strings.Unbounded;
+private with Ada.Containers.Vectors;
 private with Ada.Exceptions;
 private with Ada.Finalization;
-private with Crom.C;
 
 package Crom.Activities is
 
    --  The ports of an activity or of a component of a sequence: at most 32.
    type Port_Set is limited private;
 
-   --  Gives P to the set. P must outlive it.
+   --  Gives P to the set. P is named, not taken (D-179): the activity or the sequence made
+   --  with the set finds what P is connected to when the run starts, so P may be connected
+   --  after it is named. One that is not connected then, or was finalized, is Argument_Error
+   --  from the run, naming the port and the activity. P must outlive the run.
    procedure Own (Set : in out Port_Set; P : in out Any_Port'Class);
 
    --  The code of a step. An exception ends the run, and leaves Run once everything stopped.
@@ -279,9 +282,28 @@ private
    Max_Ports  : constant := 32;
    Max_Stages : constant := 32;
 
+   type Port_Access is access all Any_Port'Class;
+
+   --  A port named by an activity or a stage, found when the run starts (D-179).
+   type Port_Ref is record
+      Port : Port_Access;
+      Life : Anchor_Ref;
+      --  What it is, for an error.
+      What : Ada.Strings.Unbounded.Unbounded_String;
+   end record;
+
+   package Port_Refs is new Ada.Containers.Vectors (Positive, Port_Ref);
+
+   --  A trigger named by an activity or a stage, found when the run starts.
+   type Trigger_Ref is record
+      Trigger : Trigger_Access;
+      Life    : Anchor_Ref;
+   end record;
+
+   package Trigger_Refs is new Ada.Containers.Vectors (Positive, Trigger_Ref);
+
    type Port_Set is limited record
-      Count : Natural := 0;
-      Items : Crom.C.Port_Array (1 .. Max_Ports) := (others => (0, System.Null_Address));
+      Items : Port_Refs.Vector;
    end record;
 
    type Step_Access is access all Step_Handler'Class;
@@ -303,16 +325,46 @@ private
    type Code_Array is array (1 .. Max_Stages) of aliased Code;
 
    type Activity is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-      Code   : aliased Activities.Code;
+      Handle    : System.Address := System.Null_Address;
+      Code      : aliased Activities.Code;
+      --  Its component (Null_Address: of the process), and what an error calls it.
+      Component : System.Address := System.Null_Address;
+      Whose     : Ada.Strings.Unbounded.Unbounded_String;
+      --  What it names, given to the core with its step when the run starts (D-179).
+      Ports     : Port_Refs.Vector;
+      Data_Of   : Port_Refs.Vector;
+      Raises    : Trigger_Refs.Vector;
+      On        : Trigger_Refs.Vector;
+      Bound     : Boolean := False;
    end record;
 
    overriding procedure Finalize (A : in out Activity);
 
+   --  A component of a sequence as Add was told it, added to the core when the run starts.
+   type Stage_Plan is record
+      Component   : System.Address := System.Null_Address;
+      Whose       : Ada.Strings.Unbounded.Unbounded_String;
+      Cycle_Name  : Ada.Strings.Unbounded.Unbounded_String;
+      Period      : Duration := 0.0;
+      Deadline    : Duration := 0.0;
+      At_Most     : Duration := 0.0;
+      On_New_Data : Boolean := False;
+      On_Request  : Boolean := False;
+      Ports       : Port_Refs.Vector;
+      Raises      : Trigger_Refs.Vector;
+      On          : Trigger_Refs.Vector;
+   end record;
+
+   type Plan_Array is array (1 .. Max_Stages) of Stage_Plan;
+
    type Sequence is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
+      Name   : Ada.Strings.Unbounded.Unbounded_String;
       Count  : Natural := 0;
+      --  How many of its components the core has.
+      Added  : Natural := 0;
       Codes  : Code_Array;
+      Plans  : Plan_Array;
    end record;
 
    overriding procedure Finalize (Q : in out Sequence);
@@ -320,6 +372,7 @@ private
    --  Its topics, and which have news, are the core's (crom_trigger_has_new_topic, D-163).
    type Trigger is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
+      Life   : Anchor;
    end record;
 
    overriding procedure Finalize (T : in out Trigger);

@@ -83,6 +83,10 @@ const Schedule = koffi.struct('crom_schedule_t', {
   lifecycle_services: 'int32_t',
   run_flags: 'uint32_t',
   at_most_ns: 'int64_t',
+  // Its real-time priority (1.14, D-179): Node is never real time, so always 0 here.
+  priority: 'int32_t',
+  // Where its cycles fall in their period, after the origin of the run (1.14, D-179).
+  offset_ns: 'int64_t',
 });
 const Tick = koffi.struct('crom_tick_t', {
   size: 'size_t',
@@ -108,6 +112,8 @@ const Report = koffi.struct('crom_run_report_t', {
   realtime_priority: 'int32_t',
   budget_overruns: 'uint64_t',
   allocations: 'uint64_t',
+  // What ran, NUL-terminated (1.14, D-179).
+  name: koffi.array('char', 256, 'String'),
 });
 const SampleInfo = koffi.struct('crom_sample_info_t', {
   size: 'size_t',
@@ -306,6 +312,9 @@ const ASKED = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [TRANSITIONS[n], n])
 
 /** What a run did. */
 export interface RunReport {
+  /** What ran: an activity, `/namespace/component:activity`; the schedule of a component,
+   * its name; a run of options and a step, its cycle. */
+  name: string;
   /** The reason the run ended. */
   stop: string;
   /** Number of cycles in which the step ran. */
@@ -375,8 +384,26 @@ export class Cycle {
     this.skipped = Number(tick.skipped);
   }
 
-  /** Makes this cycle the last one. */
+  // Whether its step still runs: a cycle kept after it is refused (D-179).
+  private live = true;
+
+  /** @internal Its step returned: from now on it says so. */
+  end(): void {
+    this.live = false;
+    this.record = null;
+  }
+
+  // Refuses a cycle kept after its step, saying what to keep instead.
+  private during(what: string): void {
+    if (!this.live) {
+      const keep = 'a cycle is valid during its step: keep its number, nowNs or late instead';
+      throw new CromError(Status.Argument, `cycle ${this.number}: ${what} only inside a step; ${keep}`);
+    }
+  }
+
+  /** Makes this cycle the last one. Only inside its step. */
   stop(): void {
+    this.during('stop()');
     this.stopped = true;
   }
 
@@ -387,6 +414,7 @@ export class Cycle {
     const named = text(name, 'the name of a span');
     if (named === '') throw new CromError(Status.Argument, 'the name of a span cannot be empty');
     if (typeof work !== 'function') throw new CromError(Status.Argument, 'the work of a span is not a function');
+    this.during(`span '${named}'`);
     if (!this.record) throw new CromError(Status.Argument, `span '${named}': only inside a step`);
     const start = monotonicNs() as bigint | number;
     const record = (): void => {
@@ -1051,6 +1079,12 @@ export interface ActivityOptions extends Limits {
   hz?: number;
   /** Or seconds between two runs by its clock. */
   period?: number;
+  /** Seconds after the instants its run shares (its origin, then every period) at which its
+   * clock runs it, less than its period (D-179). Activities of one rate without it run
+   * together; `offset` staggers one.
+   * @defaultValue `0`, on those instants.
+   */
+  offset?: number;
   /** Inputs whose picture each step takes: `get()` gives what they held when it began. */
   inputs?: In[];
   /** Outputs written only by this activity, in its steps. */
@@ -1073,7 +1107,7 @@ export interface ActivityOptions extends Limits {
 }
 
 const ACTIVITY_KEYS = new Set([
-  'hz', 'period', 'inputs', 'outputs', 'onNewData', 'onRequest', 'onNewDataOf', 'onTopics', 'on', 'raises',
+  'hz', 'period', 'offset', 'inputs', 'outputs', 'onNewData', 'onRequest', 'onNewDataOf', 'onTopics', 'on', 'raises',
   'atMost', 'maxCycles', 'deadline', 'budget', 'onMiss', 'onStale', 'onStuck', 'onDaemonLost',
 ]);
 
@@ -1142,10 +1176,15 @@ export class Activity {
   /** @internal */ readonly ports: [number, Ported][];
   /** @internal */ readonly on: Trigger[];
   /** @internal */ readonly raises: Trigger[];
+  /** @internal The inputs it is woken by without owning them (onNewDataOf). */
+  readonly dataOf: In[];
 
   /** @internal */
-  constructor(handle: unknown, name: string, step: Step, ports: [number, Ported][], on: Trigger[], raises: Trigger[]) {
+  constructor(
+    handle: unknown, name: string, step: Step, ports: [number, Ported][], on: Trigger[], raises: Trigger[], dataOf: In[] = [],
+  ) {
     this.handle = handle;
+    this.dataOf = dataOf;
     this.name = name;
     this.step = step;
     this.ports = ports;
@@ -1154,18 +1193,24 @@ export class Activity {
     this.raises = raises;
   }
 
-  /** @internal What it uses is still open and free, before a run gives it to the core. */
-  ready(): void {
-    if (!this.handle) throw new CromError(Status.Closed, `activity ${this.name} is closed`);
+  /** @internal What it uses is still open and free, before a run of `component` gives it to
+   * the core: its ports are found now, whatever the order they were made in (D-179). */
+  ready(component: string): void {
+    const whose =
+      this.name === component ? `component ${component} (its schedule)` : `activity ${this.name} of component ${component}`;
+    if (!this.handle) throw new CromError(Status.Closed, `${whose} is closed`);
+    const closed = (what: string): CromError =>
+      new CromError(Status.Closed, `${whose}: ${what} was closed before the run: what a run names stays open while it runs`);
     for (const [, port] of this.ports) {
       const name = port instanceof In || port instanceof Out ? port.topic : port.name;
-      if (!port.handle) throw new CromError(Status.Closed, `${name} is closed`);
+      if (!port.handle) throw closed(`its port ${name}`);
       if ((port instanceof In || port instanceof Server) && port.inWait()) {
-        throw new CromError(Status.WouldBlock, `${name}: it waits, and activity ${this.name} takes it`);
+        throw new CromError(Status.WouldBlock, `${name}: it waits, and ${whose} takes it`);
       }
     }
+    for (const i of this.dataOf) if (!i.handle) throw closed(`the input ${i.topic} it is woken by`);
     for (const t of [...this.on, ...this.raises]) {
-      if (!t.handle) throw new CromError(Status.Closed, `trigger ${t.name} is closed`);
+      if (!t.handle) throw closed(`its trigger ${t.name}`);
     }
   }
 
@@ -1229,6 +1274,8 @@ function activitySchedule(options: ActivityOptions, woken: boolean, flags: numbe
     schedule['period_ns'] = 0;
   }
   limits(schedule, options);
+  // Judged by the core: zero or more, less than the period, only with a clock.
+  if (options.offset !== undefined) schedule['offset_ns'] = scheduleNanos(options.offset, 'offset');
   schedule['run_flags'] = flags | (clockless ? RUN_WITHOUT_CLOCK : 0);
   if (options.atMost !== undefined) {
     const most = options.atMost as unknown;
@@ -1256,6 +1303,7 @@ export interface RunComponentsOptions {
 // What a run report of the library says, in seconds.
 function reportOf(report: Record<string, unknown>): RunReport {
   return {
+    name: String(report['name'] ?? ''),
     stop: STOPS[Number(report['stop'] ?? 0)] ?? 'unknown',
     steps: Number(report['steps']),
     held: Number(report['held']),
@@ -1288,7 +1336,7 @@ function nextOf(turns: unknown): Promise<[number, Turn]> {
 // Each step answers its own turn when it ends: an async one holds only its activity.
 async function runTurns(components: Component[], options: RunComponentsOptions): Promise<ActivityReport[]> {
   const acts = components.flatMap((c) => c.pending().map((a): [Component, Activity] => [c, a]));
-  for (const [, a] of acts) a.ready();
+  for (const [c, a] of acts) a.ready(c.name);
   const codes = components.map((c) => c.transitionCode());
   const made: unknown[] = [null];
   check(turnsCreate(made));
@@ -1362,12 +1410,12 @@ async function runTurns(components: Component[], options: RunComponentsOptions):
     const cycle = new Cycle(tick, (name, start, end) => check(turnsTrace(turns, id, name, start, end)));
     for (const i of a.inputs) i.stepping++;
     const end = (ok: boolean): void => {
-      cycle.record = null;
+      cycle.end();
       for (const i of a.inputs) i.stepping--;
       answer(id, ok, cycle.stopped);
     };
     const threw = (e: unknown): void => {
-      cycle.record = null;
+      cycle.end();
       for (const i of a.inputs) i.stepping--;
       failTurn(id, e);
     };
@@ -1526,15 +1574,15 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
       for (const i of given) i.stepping++;
       try {
         await step(cycle);
-        cycle.record = null;
+        cycle.end();
         check(bridgeDone(bridge, true, false));
         if (cycle.stopped) check(bridgeStop(bridge));
       } catch (e) {
         thrown = e;
-        cycle.record = null;
+        cycle.end();
         check(bridgeDone(bridge, false, false));
       } finally {
-        cycle.record = null;
+        cycle.end();
         for (const i of given) i.stepping--;
       }
     }
@@ -1984,7 +2032,7 @@ export class Component {
       activityDestroy(out[0]);
       throw e;
     }
-    const made = this.keep(new Activity(out[0], named ?? this.name, step, ports, on, raises));
+    const made = this.keep(new Activity(out[0], named ?? this.name, step, ports, on, raises, dataOf));
     this.activities.push(made);
     return made;
   }
@@ -2131,15 +2179,17 @@ export function run(options: RunOptions, step: Step): Promise<RunReport>;
  * SIGTERM. It drives the life cycle of each component, from `startIn` and with its code for
  * the transitions. Resolves to one report per activity, in the order they were made, the
  * components in the order given. What a step throws ends the run and rejects, once
- * everything stopped. The run uses the activities up. Options may come last.
+ * everything stopped. The run uses the activities up. Options may come last. Arrays of
+ * components may be given among them (D-179).
  *
  *     await run(node);
  *     await run(sensors, controller, { handleSignals: false });
+ *     await run(loggers, controller);   // an array of components, and one more
  */
-export function run(...components: Component[]): Promise<ActivityReport[]>;
-export function run(...args: [...Component[], RunComponentsOptions]): Promise<ActivityReport[]>;
+export function run(...components: (Component | Component[])[]): Promise<ActivityReport[]>;
+export function run(...args: [...(Component | Component[])[], RunComponentsOptions]): Promise<ActivityReport[]>;
 export function run(...args: unknown[]): Promise<RunReport | ActivityReport[]> {
-  if (args[0] instanceof Component) return runComponents(args);
+  if (args[0] instanceof Component || Array.isArray(args[0])) return runComponents(args);
   if (args.length !== 2 || typeof args[1] !== 'function') {
     return Promise.reject(new CromError(Status.Argument, 'run() takes components (and options last), or options and a step'));
   }
@@ -2150,10 +2200,11 @@ const RUN_COMPONENTS_KEYS = new Set(['handleSignals']);
 
 // The arguments of run(...components), checked.
 async function runComponents(args: unknown[]): Promise<ActivityReport[]> {
-  const given = [...args];
+  // Arrays of components among them, mixed, as one list (D-179).
+  const given = args.flatMap((each) => (Array.isArray(each) ? (each as unknown[]) : [each]));
   let options: RunComponentsOptions = {};
   const last = given[given.length - 1];
-  if (!(last instanceof Component)) {
+  if (!(last instanceof Component) && !Array.isArray(args[args.length - 1])) {
     if (typeof last !== 'object' || last === null) throw new CromError(Status.Argument, 'run() takes components, and options last');
     for (const key of Object.keys(last)) {
       if (!RUN_COMPONENTS_KEYS.has(key)) throw new CromError(Status.Argument, `run: unknown option '${key}'`);
@@ -2164,8 +2215,9 @@ async function runComponents(args: unknown[]): Promise<ActivityReport[]> {
     }
   }
   for (const c of given) {
-    if (!(c instanceof Component)) throw new CromError(Status.Argument, 'run() takes components, and options last');
+    if (!(c instanceof Component)) throw new CromError(Status.Argument, 'run() takes components or arrays of them, and options last');
   }
+  if (given.length === 0) throw new CromError(Status.Argument, 'run() takes components: none was given');
   const components = given as Component[];
   if (new Set(components).size !== components.length) throw new CromError(Status.Argument, 'a component is given twice to one run');
   return runTurns(components, options);

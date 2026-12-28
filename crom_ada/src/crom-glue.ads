@@ -38,6 +38,12 @@ private package Crom.Glue is
    --  A text the library gave, freed here; "" for none.
    function Taken (P : Interfaces.C.Strings.chars_ptr) return String;
 
+   --  Nanoseconds of the library as a Duration, saturated at Duration'Last.
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration;
+
+   --  A report of the core as the binding gives it, its name included (D-179).
+   function To_Report (R : Crom.C.Run_Report) return Run_Report;
+
    --  Handle, or Argument_Error if it was never made or was closed.
    function Checked (Handle : System.Address; What : String) return System.Address;
 
