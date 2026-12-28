@@ -121,7 +121,8 @@ typedef enum crom_status_t
   /** A transform between two frames is not known, or not at the instant asked for. */
   CROM_ERR_TRANSFORM = 13,
   /** The system is sealed (crom seal) and this is not in what was sealed: a component, a
-   * port or a remapping. Nothing was made or changed. */
+   * port or a remapping. Nothing was made or changed. Also: the run it was for is over
+   * (turns, crom_component_in_quiet). */
   CROM_ERR_CLOSED = 14,
   /** A port used outside the activity it belongs to: written from another thread while
    * its activity runs, or given to a second activity. Nothing was written. */
@@ -294,14 +295,16 @@ crom_status_t crom_component_follow_with(
  * goes on from where they left it, whatever its start state says), for programs without
  * cycles, and for tests. `made` says whether it was made: not if it does not start from the
  * state the group is in, nor if it is refused going up. CROM_ERR_ARGUMENT if `component`
- * follows another, or while a run drives its group (but inside crom_component_when_quiet).
+ * follows another, or while a run drives its group (but inside crom_component_when_quiet
+ * and crom_component_in_quiet).
  * The component is not held while the code runs: it may use it. */
 crom_status_t crom_component_transition(
   crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
   void * context, bool * made);
 
-/** Work to do with no step in progress. A status other than CROM_OK ends the run, which says
- * why with the text given to crom_transition_fail() before returning, if any. */
+/** Work to do with no step in progress. Left with crom_component_when_quiet(), a status other
+ * than CROM_OK ends the run, which says why with the text given to crom_transition_fail()
+ * before returning, if any; waited for with crom_component_in_quiet(), it is returned. */
 typedef crom_status_t (*crom_quiet_fn)(void * context);
 /** Releases the caller-owned context attached to a callback. */
 typedef void (*crom_drop_fn)(void * context);
@@ -315,6 +318,20 @@ typedef void (*crom_drop_fn)(void * context);
  * the work is over or the run ends without doing it; not if this gives an error. */
 crom_status_t crom_component_when_quiet(
   crom_component_t * component, crom_quiet_fn work, crom_drop_fn free_context, void * context);
+
+/** (1.14) Does `work` as crom_component_when_quiet() does and waits for it (D-180): its
+ * status, CROM_OK if it gave CROM_OK. The work is code of the transitions of `component`: it
+ * uses every guarded state its cycles use, in every state of the run. While no run drives
+ * the group it runs at once in this thread. CROM_ERR_CLOSED if the run ends before it ran;
+ * CROM_ERR_UNANSWERED if it did not start within `timeout_ns` (positive), and then it never
+ * runs (begun, it is waited for to its end). In code for the transitions of the group, which
+ * holds it, it runs at once. CROM_ERR_ACTIVITY from a step of the group, CROM_ERR_WOULD_BLOCK
+ * from another step or from the thread that does the work of the group, busy elsewhere (it
+ * could never start). `work` is never
+ * called after this returns, so `context` may be on the caller's stack; the component is
+ * not held meanwhile, and the work may use it. */
+crom_status_t crom_component_in_quiet(
+  crom_component_t * component, crom_quiet_fn work, void * context, int64_t timeout_ns);
 
 /** Where a component is in its life: a crom_state_t. What its main cycles last made of it
  * (or those of the component it follows); unconfigured before they start. */
@@ -842,6 +859,12 @@ typedef struct crom_schedule_t
   /** (1.10) With CROM_RUN_ON_NEW_DATA, CROM_RUN_ON_REQUEST or shared triggers, the least time
    * between two runs for them, in nanoseconds; zero: none said. */
   int64_t at_most_ns;
+  /** (1.14, D-179) The real-time priority of its thread, from 1 to 90, with real time; zero:
+   * the one its deadline gives. */
+  int32_t priority;
+  /** (1.14, D-179) Where its cycles fall in their period, after the origin of the run, in
+   * nanoseconds, less than the period; zero: on it. */
+  int64_t offset_ns;
 } crom_schedule_t;
 
 /** (1.10, D-161) When an activity runs besides its clock, and where. */
@@ -1003,6 +1026,9 @@ typedef struct crom_tick_t
 } crom_tick_t;
 
 /** What happened during the cycles so far. */
+/** The room for the name of a run report, its NUL included (1.14, D-179). */
+#define CROM_RUN_REPORT_NAME_SIZE 256
+
 typedef struct crom_run_report_t
 {
   /** Its size in bytes (Aud-23): set by its CROM_..._INIT where the caller gives it; where
@@ -1028,6 +1054,10 @@ typedef struct crom_run_report_t
   uint64_t budget_overruns;
   /** Allocations inside real-time steps, if the process watches them (1.1). */
   uint64_t allocations;
+  /** What ran, NUL-terminated, cut at a character to fit (1.14, D-179): the activity,
+   *  `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
+   *  `/component:chain.name`. */
+  char name[CROM_RUN_REPORT_NAME_SIZE];
 } crom_run_report_t;
 
 /** The cycles of a component. */

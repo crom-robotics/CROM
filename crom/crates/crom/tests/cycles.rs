@@ -488,13 +488,13 @@ fn the_deadline_of_a_stage_is_the_one_of_its_sequence_unless_it_has_one() {
     let mut sequence = Sequence::new();
     sequence.add(&a, (), slow).unwrap().every(Duration::from_millis(60));
     let report = sequence.run(every(20).max_cycles(6)).unwrap();
-    let stage = report.stages[0].1;
+    let stage = report.stages[0].1.clone();
     assert!(stage.steps >= 1 && stage.deadline_misses == stage.steps, "{report:?}");
     // Unless it says how long it may take.
     let mut sequence = Sequence::new();
     sequence.add(&b, (), slow).unwrap().every(Duration::from_millis(60)).deadline(Duration::from_secs(5));
     let report = sequence.run(every(20).max_cycles(6)).unwrap();
-    let stage = report.stages[0].1;
+    let stage = report.stages[0].1.clone();
     assert!(stage.steps >= 1 && stage.deadline_misses == 0, "{report:?}");
 }
 
@@ -523,7 +523,7 @@ fn a_stage_that_falls_behind_does_not_catch_up() {
     let started = Instant::now();
     let report = sequence.run(every(5).max_cycles(20)).unwrap();
     let elapsed = started.elapsed();
-    let stage = report.stages[1].1;
+    let stage = report.stages[1].1.clone();
     // What went by is counted and not replayed: about one run per 10 ms of the run, no more.
     assert!(stage.skipped >= 3, "{report:?}");
     let most = u64::try_from(elapsed.as_millis() / 10).unwrap() + 2;

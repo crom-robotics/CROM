@@ -124,6 +124,12 @@ pub trait Port {
         0
     }
 
+    /// What wakes a step on the data of this port when it is not a topic: the bell of a
+    /// mailbox its receiver reads (D-179). `None` by default.
+    fn wakes_by(&self) -> Option<crate::Trigger> {
+        None
+    }
+
     /// Bookkeeping done while the cycle waits for the next one, once per wait, never inside a
     /// step (D-47): taking what the discoverer prepared (D-170); without the daemon, a look at
     /// `/proc` for whether writers live. Nothing by default.
@@ -216,6 +222,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
         (**self).adopt(owner)
+    }
+
+    fn wakes_by(&self) -> Option<crate::Trigger> {
+        (**self).wakes_by()
     }
 }
 
@@ -437,6 +447,10 @@ pub struct Schedule {
     // It runs in the thread that calls the run, which makes the transitions between its
     // steps (D-161).
     in_calling_thread: bool,
+    // The real-time priority given; none: the one its deadline gives (D-179).
+    priority: Option<i32>,
+    // How far after the origin of the run its cycles fall in their period (D-179).
+    offset: Duration,
 }
 
 /// What wakes a step besides its clock (D-161): data on its inputs, requests to its servers,
@@ -580,6 +594,16 @@ impl Schedule {
         if self.deadline.is_some_and(|d| d.is_zero()) {
             return Err(wrong("deadline: zero makes no sense: more than zero".into()));
         }
+        if !self.offset.is_zero() && !self.clock {
+            return Err(wrong("offset: it places the cycles of a clock, and it has none".into()));
+        }
+        if self.clock && self.wrong_rate.is_none() && self.offset >= self.period {
+            return Err(wrong(format!(
+                "offset: {} is not within its period ({}): from zero to less than the period",
+                DurationText(self.offset),
+                DurationText(self.period)
+            )));
+        }
         Ok(())
     }
 
@@ -611,6 +635,8 @@ impl Schedule {
             clock: true,
             on_request: false,
             in_calling_thread: false,
+            priority: None,
+            offset: Duration::ZERO,
         }
     }
 
@@ -801,14 +827,43 @@ impl Schedule {
     /// Runs the cycles under real-time scheduling: the step is not delayed by the
     /// ordinary programs of the machine, and the memory of the process stays in RAM.
     ///
-    /// The priority is not chosen by hand: it follows from the deadline, the shorter
-    /// the higher (see `crom_shm::rt::priority_for`), so that components are ordered
-    /// the same way in every process. The system has to allow it (`ulimit -r`, or the
+    /// The priority follows from the deadline, the shorter the higher (see
+    /// `crom_shm::rt::priority_for`), so that components are ordered the same way in every
+    /// process, unless [`Schedule::priority`] gives one. The system has to allow it (`ulimit -r`, or the
     /// `CAP_SYS_NICE` capability). A real-time step must not block or run without end:
     /// it would keep its processor from everything below it.
     pub fn realtime(mut self, realtime: Realtime) -> Self {
         self.realtime = realtime;
         self
+    }
+
+    /// The real-time priority of its thread, as given (D-179): from 1 to
+    /// [`crom_shm::rt::MAX_PRIORITY`] (`SCHED_FIFO`), with [`Schedule::realtime`]. Without it,
+    /// the one its deadline gives. Its contract carries the one used, and `crom check`
+    /// analyses with it.
+    pub fn priority(mut self, priority: i32) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// The real-time priority given ([`Schedule::priority`]), if any.
+    pub fn priority_asked(&self) -> Option<i32> {
+        self.priority
+    }
+
+    /// Where its cycles fall in their period (D-179): `offset` after the instants every
+    /// periodic activity of the run shares (the origin of the run, `k` periods after it), less
+    /// than its period. Activities of the same rate without an offset run together; with
+    /// offsets, staggered. Where the system file orders the activity (its `order` table), the
+    /// table says its offset on the clock of the machine.
+    pub fn offset(mut self, offset: Duration) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Its offset ([`Schedule::offset`]).
+    pub fn offset_asked(&self) -> Duration {
+        self.offset
     }
 
     /// Ties the cycles to one processor, by its number, with or without
@@ -944,6 +999,9 @@ impl Schedule {
             on_new_data: false,
             on_request: false,
             at_most: None,
+            // The thread and the instants are of the chain.
+            priority: None,
+            offset: Duration::ZERO,
             ..*self
         })
     }
@@ -1100,8 +1158,11 @@ pub enum Miss {
 /// What happened during a run. Of an activity woken by data, requests or triggers, which a
 /// thread runs as a chain of one step, the fields are of its step but `stop`, `skipped` and
 /// `realtime`, which are of the thread that runs it (D-167).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
+    /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
+    /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
+    pub name: String,
     /// Why it ended (the thread).
     pub stop: Stop,
     /// Cycles in which the step ran.
@@ -1136,7 +1197,7 @@ impl RunReport {
             stop: if whole.stop == Stop::Step { step.stop } else { whole.stop },
             skipped: whole.skipped,
             realtime: whole.realtime,
-            ..*step
+            ..step.clone()
         }
     }
 }
@@ -1252,6 +1313,8 @@ pub struct Cycle {
     audit: Option<crom_core::domain::Domain>,
     asked: Option<Transition>,
     origin: (Instant, u64),
+    // The instant every periodic activity of its run counts its periods from (D-179).
+    run_origin: Option<Instant>,
     // Its cycles start when another cycle says: see `begin_within`.
     driven: bool,
     // The life cycle: where it is, the transitions still to make to reach the starting
@@ -1275,6 +1338,8 @@ pub struct Cycle {
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
+    // The step of a group this thread ran before this one entered (D-180).
+    outer_step: usize,
     // This cycle holds the steps of the group out while a transition is made (D-87).
     holding: bool,
     // Ends these cycles when another activity of the same run ends (D-87).
@@ -1416,7 +1481,7 @@ impl Drop for Cycle {
                 life.driver_ended();
             }
             if !self.follows {
-                life.drop_work();
+                life.drop_work(&self.label);
             }
         }
         if let Some((names, name)) = self.held_name.take() {
@@ -1503,6 +1568,7 @@ impl Cycle {
             described: crate::describe::requested().then(|| crate::describe::cycle(&contract)),
             contract,
             report: RunReport {
+                name: String::new(),
                 stop: Stop::Step,
                 steps: 0,
                 held: 0,
@@ -1526,6 +1592,7 @@ impl Cycle {
             pinned: None,
             trace: None,
             origin: (Instant::now(), crom_shm::monotonic_now_ns()),
+            run_origin: None,
             driven: false,
             state: State::Unconfigured,
             startup: match schedule.start {
@@ -1547,6 +1614,7 @@ impl Cycle {
             life: None,
             follows: false,
             entered: false,
+            outer_step: 0,
             holding: false,
             together: None,
             rollback: None,
@@ -1972,17 +2040,42 @@ impl Cycle {
         }
     }
 
-    // When a schedule starts afresh: now, or in an order at its place in the next period
-    // of the machine (its monotonic clock, shared by its processes: D-49 (2)).
-    fn fresh_start(&self) -> Instant {
-        match &self.planned {
-            // A stage begins with the cycle that drives it, which keeps the place (`take_place`).
-            Some(crate::schedule::Entry::Order { period, offset, .. }) if !self.driven => {
-                let wait = crate::schedule::first_start(crom_shm::monotonic_now_ns(), *period, *offset);
-                Instant::now() + Duration::from_nanos(wait)
-            }
-            _ => Instant::now(),
+    // When a schedule starts afresh: at the next instant of its grid (D-179), that of the run
+    // with its offset, or in an order its place in the period of the machine (its monotonic
+    // clock, shared by its processes: D-49 (2)). Before its first cycle, an instant of its
+    // grid reached less than half a period ago is taken: the thread of an activity comes a
+    // little after the origin of its run; one later starts at the next instant.
+    fn grid_start(&self) -> Instant {
+        // A stage begins with the cycle that drives it, which keeps the grid and the place.
+        if self.driven {
+            return Instant::now();
         }
+        let (origin, offset) = match (&self.planned, self.run_origin) {
+            (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),
+            (_, Some(origin)) => (self.mono_ns(origin), self.schedule.offset),
+            (_, None) => return Instant::now() + self.schedule.offset,
+        };
+        let period = match &self.planned {
+            Some(crate::schedule::Entry::Order { period, .. }) => *period,
+            _ => self.schedule.period,
+        };
+        let now = Instant::now();
+        let (next, since) = crate::schedule::on_grid(self.mono_ns(now), origin, period, offset);
+        let first = self.number == 0 && self.run_origin.is_some();
+        match since.filter(|since| first && *since < crom_shm::ns_of(period) / 2) {
+            Some(since) => now.checked_sub(Duration::from_nanos(since)).unwrap_or(now),
+            None => now + Duration::from_nanos(next),
+        }
+    }
+
+    fn fresh_start(&self) -> Instant {
+        self.grid_start()
+    }
+
+    /// The instant the periodic activities of its run count their periods from (D-179):
+    /// set by the run before its first cycle.
+    pub(crate) fn share_origin(&mut self, origin: Instant) {
+        self.run_origin = Some(origin);
     }
 
     // The number of the period of the cycle in progress or next, in an order.
@@ -2099,8 +2192,8 @@ impl Cycle {
             if let (None, None, Some(cpu)) = (&self.rt, &self.pinned, executor.cpus.first().copied()) {
                 self.pinned = Some(rt::Kept::pinned(rt::Pinned::enter(cpu).map_err(Error::Io)?));
             }
-            // The first cycle starts when it is asked for, not when the object was made; in
-            // an order, at its place in the period of the machine.
+            // The first cycle starts when it is asked for, not when the object was made: on
+            // the grid of its run, or in an order at its place in the period of the machine.
             self.scheduled = self.fresh_start();
         }
         // A transition that was handed out and never answered counts as refused.
@@ -2138,7 +2231,11 @@ impl Cycle {
                 if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.take()) {
                     self.answer(Asker::Mailbox(seq), TRANSITION_INVALID);
                 }
-            } else if let Some(transition) = self.next_transition() {
+            } else if let Some(transition) = {
+                // This thread makes its transitions and does its quiet work (D-180).
+                self.works_here();
+                self.next_transition()
+            } {
                 return Ok(Begin::Transition(transition));
             } else {
                 self.quiet_work();
@@ -2454,6 +2551,14 @@ impl Cycle {
         }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
+    }
+
+    /// The thread that calls this one makes the transitions of its group and does its quiet
+    /// work (D-180), if these cycles lead its life cycle.
+    pub(crate) fn works_here(&self) {
+        if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
+            life.works_here();
+        }
     }
 
     // Does what was left for a moment with no step of the group in progress (D-147), and
@@ -2833,6 +2938,9 @@ impl Cycle {
         }
         let entry = life.enter_step();
         self.entered = entry == Entry::Entered;
+        if self.entered {
+            self.outer_step = crate::group::step_began(life);
+        }
         entry
     }
 
@@ -2893,6 +3001,7 @@ impl Cycle {
         if std::mem::take(&mut self.entered) {
             if let Some(life) = &self.life {
                 life.leave_step();
+                crate::group::step_ended(self.outer_step);
             }
         }
     }
@@ -3369,9 +3478,9 @@ impl Cycle {
         }
     }
 
-    /// What happened so far.
+    /// What happened so far, under its name.
     pub fn report(&self) -> RunReport {
-        self.report
+        RunReport { name: self.label.clone(), ..self.report.clone() }
     }
 
     /// Time between two cycles.
@@ -3680,6 +3789,10 @@ impl Port for OutsideTheStep<'_> {
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.0.prepare_realtime()
     }
+
+    fn wakes_by(&self) -> Option<crate::Trigger> {
+        self.0.wakes_by()
+    }
 }
 
 impl Ports for StagePorts<'_, '_> {
@@ -3935,6 +4048,8 @@ pub(crate) type MakeSendStage<'a> =
 pub struct Sequence<'a> {
     stages: Vec<(String, StageSetup, MakeStage<'a>)>,
     triggers: Vec<crate::Trigger>,
+    // The origin of the run it is a chain of (D-179).
+    origin: Option<Instant>,
 }
 
 impl std::fmt::Debug for Sequence<'_> {
@@ -4008,7 +4123,7 @@ where
 impl<'a> Sequence<'a> {
     /// A sequence with nothing in it yet.
     pub fn new() -> Self {
-        Sequence { stages: Vec::new(), triggers: Vec::new() }
+        Sequence { stages: Vec::new(), triggers: Vec::new(), origin: None }
     }
 
     /// A trigger of this sequence, called `name` in what is said about it: a stage raises
@@ -4115,7 +4230,13 @@ impl<'a> Sequence<'a> {
     // A sequence of what a chain made in the thread that owns it.
     // A sequence of the stages given, as they are (the chain of the calling thread, D-161).
     pub(crate) fn of_stages(stages: Vec<(String, StageSetup, MakeStage<'a>)>, triggers: Vec<crate::Trigger>) -> Self {
-        Sequence { stages, triggers }
+        Sequence { stages, triggers, origin: None }
+    }
+
+    // Its periods counted from the origin of its run (D-179).
+    pub(crate) fn counted_from(mut self, origin: Instant) -> Self {
+        self.origin = Some(origin);
+        self
     }
 
     pub(crate) fn from_chain(
@@ -4130,7 +4251,7 @@ impl<'a> Sequence<'a> {
                 (name, setup, make)
             })
             .collect();
-        Sequence { stages, triggers }
+        Sequence { stages, triggers, origin: None }
     }
 
     /// How many components it has.
@@ -4210,10 +4331,21 @@ impl<'a> Sequence<'a> {
                     reason: "on_request, but the stage was given no server".to_string(),
                 });
             }
+            // Its mailboxes wake it as its topics do: by their bells (D-179).
+            let mut bells = Vec::new();
+            if inputs {
+                stage.each_port(&mut |port| bells.extend(port.wakes_by()));
+            }
+            for bell in &bells {
+                stage.cycle_mut().listen(bell);
+            }
+            if topics.is_empty() && !bells.is_empty() {
+                continue;
+            }
             if topics.is_empty() {
                 return Err(Error::Cycle {
                     name: name.clone(),
-                    reason: "on_new_data, but the stage was given no input".to_string(),
+                    reason: "on_new_data, but the stage was given no input or mailbox receiver".to_string(),
                 });
             }
             let named: Vec<&str> = topics.iter().map(String::as_str).collect();
@@ -4279,6 +4411,9 @@ impl<'a> Sequence<'a> {
             None
         };
         let mut whole = Cycle::keeping_time(Schedule { start: State::Active, managed: false, ..schedule })?;
+        if let Some(origin) = self.origin {
+            whole.share_origin(origin);
+        }
         if let Some(together) = together {
             whole.end_with(together);
         }
@@ -4485,7 +4620,10 @@ impl<S: Source> Component<S> {
                 None,
                 Some(&label),
             )?;
-            return Ok(done.stages.first().map_or(done.whole, |(_, step)| RunReport::of_step(step, &done.whole)));
+            return Ok(match done.stages.first() {
+                Some((_, step)) => RunReport::of_step(step, &done.whole),
+                None => done.whole,
+            });
         }
         loop {
             match cycle.begin(&mut ports)? {

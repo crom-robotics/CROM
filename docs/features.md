@@ -193,6 +193,58 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - **TF**: the transforms a component tells are seen by `tf2_echo`, RViz and every ROS 2
   node, and a component asks for transforms that ROS 2 nodes tell.
 
+### When the link between machines is cut
+
+Between machines, data goes router to router (an `rmw_zenohd` on each machine). When the link
+between them is cut:
+
+- **A short cut loses nothing.** Topics with history (`Options::history`) are sent by `cromd`
+  waiting for the link instead of dropping (Zenoh's congestion control `Block`; latest-only
+  topics send their newest value): what is held back while the link is down arrives once it
+  heals. "Short" is shorter than the routers' `wait_before_close` (below).
+- **A long cut closes the link, and it is made again by itself.** A router that cannot hand
+  the link a message that must not be dropped (queries, replies, declarations, topics with
+  history) within `wait_before_close` closes it (its log: "Unable to push non droppable network
+  message ... Closing transport!"). Once the network is back, the router that connects (the one
+  with `connect/endpoints`) makes it again within its retry period (1 s doubling to 4 s in
+  `rmw_zenohd`), both routers declare again what their side has, and everything resumes:
+  nothing in CROM has to be started again. Past the routers' lease (60 s) the link closes
+  whatever the traffic, and is made again the same way.
+- **What a long cut lost is counted where it is read, with its cause.** A drain says it before
+  the next message of that writer (`lost`), the input counts it (`lost()`), `crom ps` shows it
+  (`LOST`), and the log says that it never reached this machine (lost on the link between
+  machines), not that it was overwritten here. A request whose answer was lost on the way is
+  told to its client (`Error::Lost`) instead of waiting for its timeout.
+
+**The routers' `wait_before_close`.** How long a router waits for a link that takes nothing
+before it closes it: `transport/link/tx/queue/congestion_control/block/wait_before_close` in
+the router's configuration, in microseconds, 5 s in `rmw_zenohd`. The trade-off:
+
+- Longer: a cut up to that long loses nothing of the topics with history and keeps the calls in
+  flight. Meanwhile the router waits on that link: whatever else it sends to the other machine
+  waits too (ROS 2 nodes that publish reliably to it included), and the senders' histories in
+  shared memory are what keeps the messages, so a cut longer than a history at its rate loses
+  what was overwritten (counted). Memory is not the cost: the router's queues are fixed.
+- Shorter: the link is closed and made again sooner after a cut, and each cut loses more
+  (counted).
+
+Recommended: `rmw_zenohd`'s 5 s unless the robot's network has longer cuts it should ride
+through; then the length of those cuts, always under the lease (60 s), the same on both routers,
+and only together with histories that hold that long at the topics' rates (rate × seconds:
+200 Hz for 10 s is a history of 2000), since what a sender's history overwrote while the link
+waited is lost all the same (counted):
+
+```sh
+export ZENOH_CONFIG_OVERRIDE='transport/link/tx/queue/congestion_control/block/wait_before_close=15000000'
+ros2 run rmw_zenoh_cpp rmw_zenohd
+```
+
+Measured by the stress bench (`two_machines`, `crom-stress`, 200 Hz, histories of 256, 20 cuts
+under netem): with 5 s, cuts of up to 3.8 s lost nothing, every longer one closed the link and
+every channel was back within 9.3 s of each heal; with 15 s, the link closed 6 times instead
+of 10 and came back as fast, but cuts of 12 to 13 s still lost some 2300 messages each: the
+histories of 256 (1.3 s at 200 Hz) did not hold them.
+
 ## Changing connections at run time
 
 An input or an output can be pointed to another topic of the same type while the component
@@ -782,6 +834,11 @@ comes up, while its activities, chains and threads stay as they were. A rate tha
 configuration is given as a function and asked again each time the component becomes active.
 What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Python and Ada
 (the example `run_reconfigure`).
+
+That work is code of the transitions of the component: it reaches the guarded states its
+activities use, active or inactive. A test, a supervisor or a tool reads a consistent large
+state of a running system with `in_quiet`, which does such work and waits for it, giving back
+what it returns; before and after the run it simply runs. In Rust, C, C++, Python and Ada.
 
 A step knows how its cycles went so far: how many ended late and how many never started. A
 program lowers its own load before the schedule has to stop it.

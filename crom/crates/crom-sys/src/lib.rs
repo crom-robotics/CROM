@@ -97,7 +97,7 @@ pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 /// A transform between two frames is not known, or not at the instant asked for.
 pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
-/// The system is sealed and this is not in what was sealed.
+/// The system is sealed and this is not in what was sealed, or the run it was for is over.
 pub const CROM_ERR_CLOSED: crom_status_t = 14;
 /// A port used outside the activity it belongs to.
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
@@ -1008,7 +1008,8 @@ pub extern "C" fn crom_transition_name(transition: i32) -> *const c_char {
     })
 }
 
-/// Work to do with no step in progress: a status other than `CROM_OK` ends the run.
+/// Work to do with no step in progress: a status other than `CROM_OK` ends the run if it was
+/// left (`crom_component_when_quiet`), and is returned if it was waited for (`_in_quiet`).
 pub type crom_quiet_fn = unsafe extern "C" fn(context: *mut c_void) -> crom_status_t;
 /// Frees what a work was given.
 pub type crom_drop_fn = unsafe extern "C" fn(context: *mut c_void);
@@ -1025,9 +1026,14 @@ struct Work {
 unsafe impl Send for Work {}
 
 impl Work {
-    fn run(self) -> Result<(), crom::Error> {
+    // Calls the caller's code: its status.
+    fn status(self) -> crom_status_t {
         // SAFETY: the caller's code, given what it asked for, once.
-        let status = unsafe { (self.code)(self.context) };
+        unsafe { (self.code)(self.context) }
+    }
+
+    fn run(self) -> Result<(), crom::Error> {
+        let status = self.status();
         if status == CROM_OK {
             Ok(())
         } else {
@@ -1060,6 +1066,33 @@ pub unsafe extern "C" fn crom_component_when_quiet(
         let work = Work { code, free, context };
         component.locked().when_quiet(move || work.run());
         Ok(())
+    })
+}
+
+/// Does `work` as `crom_component_when_quiet` does and waits for it (ABI 1.14, D-180): its
+/// status. The component is not held meanwhile: the work may use it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_in_quiet(
+    component: *mut crom_component_t,
+    work: Option<crom_quiet_fn>,
+    context: *mut c_void,
+    timeout_ns: i64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let component = unsafe { shared(component, "component")? };
+        let code = work.ok_or_else(|| argument("work is null"))?;
+        let timeout = u64::try_from(timeout_ns)
+            .ok()
+            .filter(|ns| *ns > 0)
+            .ok_or_else(|| argument("timeout_ns must be positive"))?;
+        let transitions = component.locked().transitions()?;
+        // Never run once this returns: the caller's context needs to live no longer.
+        let work = Work { code, free: None, context };
+        match transitions.in_quiet(move || Ok(work.status()), std::time::Duration::from_nanos(timeout))? {
+            CROM_OK => Ok(()),
+            status => Err(Fail(status, format!("its work in quiet gave status {status}"))),
+        }
     })
 }
 
@@ -2123,6 +2156,12 @@ pub struct crom_schedule_t {
     /// With `CROM_RUN_ON_NEW_DATA`, `CROM_RUN_ON_REQUEST` or shared triggers, the least time
     /// between two runs for them, in nanoseconds (ABI 1.10); zero: none said.
     pub at_most_ns: i64,
+    /// The real-time priority of its thread, from 1 to 90, with real time (1.14, D-179);
+    /// zero: the one its deadline gives.
+    pub priority: i32,
+    /// Where its cycles fall in their period, after the origin of the run, in nanoseconds,
+    /// less than the period (1.14, D-179); zero: on it.
+    pub offset_ns: i64,
 }
 
 /// It also runs as soon as one of its own inputs has new data (D-161).
@@ -2262,7 +2301,7 @@ pub struct crom_tick_t {
 
 /// What happened during the cycles so far.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct crom_run_report_t {
     /// Its size in bytes (Aud-23): what the library wrote of it, or, where the caller
     /// gives the memory, how much of it the caller knows (its `CROM_..._INIT` sets it).
@@ -2287,6 +2326,45 @@ pub struct crom_run_report_t {
     pub budget_overruns: u64,
     /// Allocations inside real-time steps, when the process watches them (ABI 1.1).
     pub allocations: u64,
+    /// What ran, NUL-terminated, cut at a character to fit (1.14, D-179): the activity,
+    /// `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
+    /// `/component:chain.name`.
+    pub name: [c_char; CROM_RUN_REPORT_NAME_SIZE],
+}
+
+/// The room for the name of a run report, its NUL included (1.14, D-179).
+pub const CROM_RUN_REPORT_NAME_SIZE: usize = 256;
+
+impl Default for crom_run_report_t {
+    fn default() -> Self {
+        crom_run_report_t {
+            size: 0,
+            stop: 0,
+            steps: 0,
+            held: 0,
+            deadline_misses: 0,
+            skipped: 0,
+            max_step_ns: 0,
+            max_late_ns: 0,
+            realtime_priority: 0,
+            budget_overruns: 0,
+            allocations: 0,
+            name: [0; CROM_RUN_REPORT_NAME_SIZE],
+        }
+    }
+}
+
+// `text` in a buffer of C, NUL-terminated, cut at a character to fit.
+fn c_name<const N: usize>(text: &str) -> [c_char; N] {
+    let mut out = [0 as c_char; N];
+    let mut end = text.len().min(N.saturating_sub(1));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    for (to, from) in out.iter_mut().zip(&text.as_bytes()[..end]) {
+        *to = *from as c_char;
+    }
+    out
 }
 
 /// The cycles of a component.
@@ -2532,6 +2610,15 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         0 => {}
         ns if ns < 0 => return Err(argument("schedule: at_most_ns cannot be negative")),
         ns => built = built.at_most_every(Duration::from_nanos(ns.unsigned_abs())),
+    }
+    // Zero: the one its deadline gives; anything else is the one used, checked as it is.
+    if c.priority != 0 {
+        built = built.priority(c.priority);
+    }
+    match c.offset_ns {
+        0 => {}
+        ns if ns < 0 => return Err(argument("schedule: offset_ns cannot be negative")),
+        ns => built = built.offset(Duration::from_nanos(ns.unsigned_abs())),
     }
     built.validate()?;
     Ok(built)
@@ -2918,22 +3005,7 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
         // SAFETY: the header's contract: a handle made by this library and a writable `report`.
         let (mut report, cycle) =
             unsafe { (sized::Out::new(report).ok_or_else(|| argument("report is null"))?, handle(cycle, "cycle")?) };
-        let r = cycle.inner.report();
-        report
-            .put(&crom_run_report_t {
-                size: std::mem::size_of::<crom_run_report_t>(),
-                stop: stop_code(r.stop),
-                steps: r.steps,
-                held: r.held,
-                deadline_misses: r.deadline_misses,
-                skipped: r.skipped,
-                max_step_ns: nanos(r.max_step),
-                max_late_ns: nanos(r.max_late),
-                realtime_priority: r.realtime.unwrap_or(0),
-                budget_overruns: r.budget_overruns,
-                allocations: r.allocations,
-            })
-            .map_err(|e| argument(&format!("report: {e}")))?;
+        report.put(&activities::report_c(&cycle.inner.report())).map_err(|e| argument(&format!("report: {e}")))?;
         Ok(())
     })
 }
@@ -5404,6 +5476,8 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         lifecycle_services: CROM_LIFECYCLE_SERVICES_BY_RULE,
         run_flags: 0,
         at_most_ns: 0,
+        priority: 0,
+        offset_ns: 0,
     }
 }
 
@@ -5472,6 +5546,22 @@ mod tests {
 
     fn said() -> String {
         LAST_ERROR.with(|slot| slot.borrow().to_string_lossy().into_owned())
+    }
+
+    // The name of a report fits its room, NUL-terminated, cut at a character (D-179).
+    #[test]
+    fn a_name_is_cut_at_a_character_to_fit() {
+        let text = |n: &[c_char]| {
+            let bytes: Vec<u8> = n.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(text(&c_name::<8>("/a:b")), "/a:b");
+        assert_eq!(text(&c_name::<8>("/abcdefgh")), "/abcdef");
+        // Six bytes of room: the third ñ (two bytes) would be cut in half, so it goes.
+        assert_eq!(text(&c_name::<7>("/ññññ")), "/ññ");
+        assert_eq!(text(&c_name::<8>("/ññññ")), "/ñññ");
+        assert_eq!(text(&c_name::<1>("/x")), "");
+        assert_eq!(text(&c_name::<CROM_RUN_REPORT_NAME_SIZE>(&"x".repeat(400))).len(), CROM_RUN_REPORT_NAME_SIZE - 1);
     }
 
     // A panic of the library never unwinds into whoever called: it is an internal error that

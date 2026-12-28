@@ -185,28 +185,46 @@ struct Event {
 // Refusals counted in a drain, said once it ends: how many, and why the last one.
 type Refusals = Option<(u64, Refusal)>;
 
+// Messages lost in a drain, and of them those that never reached their writer (D-175).
+#[derive(Debug, Default, Clone, Copy)]
+struct Lost {
+    total: u64,
+    upstream: u64,
+}
+
+impl Lost {
+    fn add(&mut self, total: u64, upstream: u64) {
+        self.total += total;
+        self.upstream += upstream.min(total);
+    }
+
+    fn merge(&mut self, other: Lost) {
+        self.add(other.total, other.upstream);
+    }
+}
+
 impl Source {
     // Moves the head of its history to the next message a drain hands out, past what was
     // handed out or refused, up to where its writer was when the drain began. Nothing is
-    // copied: the history holds its bytes. Returns how many were lost meanwhile.
-    fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
+    // copied: the history holds its bytes. Returns how many were lost meanwhile, and of
+    // them how many never reached its writer (D-175).
+    fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> Lost {
         self.head = None;
         let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, handed, .. } = self
         else {
-            return 0;
+            return Lost::default();
         };
         let latest = *handed;
-        let mut lost_here = 0;
+        let mut lost_here = Lost::default();
         while let Some(past) = history.next_before(*end) {
             // What it lost just before this one, but for the one handed out as the latest value.
             let gap = past.lost - u64::from(latest != 0 && latest < past.seq && latest >= past.seq - past.lost);
+            lost_here.add(gap, past.lost_upstream);
             if past.seq <= *taken || past.seq == *declined {
                 // Said with the next message of its writer that comes out.
-                lost_here += gap;
                 *lost += gap;
                 continue;
             }
-            lost_here += gap;
             // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
             let why = if reader.header_intact(past.seq, past.written.mono, past.written.meta) {
                 match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
@@ -231,7 +249,7 @@ impl Source {
             break;
         }
         // Counted where the tools see it (D-171).
-        reader.note_lost(lost_here);
+        reader.note_lost(lost_here.total);
         lost_here
     }
 
@@ -266,6 +284,8 @@ struct Joined {
     // slot it moved from, in a reshape), and whether a later one moved on from it.
     carried: Option<(u64, u64, u64, u64, u64)>,
     superseded: bool,
+    // Set by the input as it takes it: the writer left before the input ever attached to it.
+    unseen: bool,
 }
 
 /// What the discoverer hands an input when the writers of its topic change (D-170): the new
@@ -452,6 +472,7 @@ impl Giving {
                         at: Instant::now(),
                         carried: None,
                         superseded: false,
+                        unseen: false,
                     });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -692,6 +713,17 @@ impl Sources {
                     (*next_key - 1, 0, 0, 0, 0)
                 }));
             }
+            // A reader attaches to a writer when it looks (5.6): a writer that left before this
+            // look, none of whose slots it took at a look before nor is alive, is never seen,
+            // whether the discoverer connected it while it lived or came after it left.
+            for i in 0..delta.joins.len() {
+                let (writer, gone) = (&delta.joins[i].writer, delta.joins[i].reader.writer_known_gone());
+                let same = |w: &str| lineage(w) == lineage(writer);
+                let unseen = gone
+                    && !list.iter().any(|s| same(&s.writer))
+                    && !delta.joins.iter().any(|j| same(&j.writer) && !j.reader.writer_known_gone());
+                delta.joins[i].unseen = unseen;
+            }
             let (old_current, old_withheld) = (current.take(), withheld.take());
             let mut next = std::mem::take(&mut delta.list);
             // Who stays: a writer still there, or one that left but still holds what the
@@ -716,9 +748,9 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at, carried, superseded } = joined;
+                let Joined { writer, reader, history, at, carried, superseded, unseen } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
-                next.push(Source {
+                let source = Source {
                     writer,
                     key,
                     reader,
@@ -734,7 +766,12 @@ impl Sources {
                     head: None,
                     end: 0,
                     handed: 0,
-                });
+                };
+                if unseen {
+                    delta.dropped.push(source);
+                    continue;
+                }
+                next.push(source);
                 *changes += 1;
             }
             // The old list goes back with the place left, with what was dropped.
@@ -791,7 +828,9 @@ impl Sources {
     // changed.
     fn catch_up(&mut self) {
         let now = self.domain.epoch().value();
-        if self.domain.caught_up(now) || self.gave_up == Some(now) {
+        // Caught up, and what that round gave already taken: the discoverer gives before it
+        // says it caught up, so a round that ended since the take above left it waiting.
+        if (self.domain.caught_up(now) && !self.taker.waiting()) || self.gave_up == Some(now) {
             return;
         }
         let start = Instant::now();
@@ -933,10 +972,10 @@ impl Sources {
         // The latest values are taken too, so that they do not count as news afterwards.
         self.collect(true)?;
         let check = self.check;
-        let (mut refusals, mut lost_now) = (None, 0u64);
+        let (mut refusals, mut lost_now) = (None, Lost::default());
         for source in &mut self.list {
             source.end = source.history.as_ref().map_or(0, HistoryReader::end);
-            lost_now += source.advance(check, &mut refusals);
+            lost_now.merge(source.advance(check, &mut refusals));
         }
         // Each writer in sequence order (its write times never go back), writers merged by
         // when they wrote: a total order, whatever the stamps say (D-166). A merge of the
@@ -970,7 +1009,7 @@ impl Sources {
                 f(bytes, info, expires)
             });
             if event.from_history {
-                lost_now += self.list[index].advance(check, &mut refusals);
+                lost_now.merge(self.list[index].advance(check, &mut refusals));
             } else if self.list[index].history.is_some() {
                 self.list[index].handed = event.seq;
             }
@@ -1000,7 +1039,7 @@ impl Sources {
                 self.refused.note(why);
             }
         }
-        self.refused.note_lost(lost_now);
+        self.refused.note_lost(lost_now.total, lost_now.upstream);
         match first_error {
             Some(e) => Err(e),
             None => Ok(accepted),
@@ -1868,7 +1907,8 @@ impl RawOut {
                 past.read(|p| {
                     // Only what the old slot kept intact, sealed again by the new one (D-166).
                     if before.header_check(p.seq, p.written.mono) == p.written.meta {
-                        let written = Written { mono: p.written.mono, meta: after.header_check(p.seq, p.written.mono) };
+                        let meta = after.header_check(p.seq, p.written.mono);
+                        let written = Written { meta, ..p.written };
                         drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
                     }
                 });
@@ -1957,7 +1997,7 @@ impl RawOut {
         if let Some(history) = &self.history {
             // It fits: the topic just took it; with when it did, and its header check (D-166).
             let mono = self.writer.written_at();
-            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let written = Written { mono, meta: self.writer.header_check(seq, mono), skipped: self.writer.skipped() };
             let _ = history.push_checked(bytes, seq, stamp, check, written);
         }
         Ok(seq)
@@ -2014,7 +2054,7 @@ impl RawOut {
             // After the topic took it: when it did, and its header check (D-166). A drain that
             // came in between found it as the latest value and does not take it twice.
             let mono = self.writer.written_at();
-            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let written = Written { mono, meta: self.writer.header_check(seq, mono), skipped: self.writer.skipped() };
             let _ = history.push_checked(self.writer.published(), seq, stamp, check, written);
         }
         debug_assert_eq!(seq, loan_seq);
@@ -3215,6 +3255,23 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
+
+    // A look outside real time reads a writer that joined before it (D-170): also when the
+    // discoverer's round for it ends between the look's take and its check of the round.
+    #[test]
+    fn a_writer_given_by_a_round_that_ended_after_the_take_is_read_by_the_same_look() {
+        let t = TestDomain::new();
+        let mut c = Component::builder("late").domain(t.domain()).build().unwrap();
+        let mut input = c.connect_in_bytes("/joined", TYPE, Options::default()).unwrap();
+        assert_eq!(input.raw.sources.list.len(), 0);
+        let mut out = c.connect_out_bytes("/joined", TYPE, Options::with_capacity(64)).unwrap();
+        out.set(&[0, 1, 0, 0, 3, 0, 0, 0]).unwrap();
+        // The round ends, it gave the writer and says it caught up: as if after the take.
+        crom_shm::discoverer::settle(t.domain().shm_dir(), Duration::from_secs(2));
+        input.raw.sources.catch_up();
+        assert_eq!(input.raw.sources.list.len(), 1, "the writer that joined before the look");
+        assert!(input.take().unwrap().is_some());
+    }
 
     // A writer without help that comes after a real-time input that asks for wait-free reads
     // was readied is not read; one with help is (D-177, MEM-01).

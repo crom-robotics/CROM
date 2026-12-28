@@ -1166,6 +1166,96 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
     }
 }
 
+// What a work waited for from C saw: the thread it ran in, and the transitions it made.
+struct Waited {
+    component: *mut crom_component_t,
+    answer: crom_status_t,
+    thread: Mutex<Option<std::thread::ThreadId>>,
+    down_and_up: bool,
+}
+
+unsafe extern "C" fn waited_work(context: *mut c_void) -> crom_status_t {
+    let waited = unsafe { &*(context as *const Waited) };
+    *waited.thread.lock().unwrap() = Some(std::thread::current().id());
+    if waited.down_and_up {
+        for transition in [CROM_TRANSITION_DEACTIVATE, CROM_TRANSITION_ACTIVATE] {
+            let mut made = false;
+            let status =
+                unsafe { crom_component_transition(waited.component, transition, None, null_mut(), &mut made) };
+            assert_eq!((status, made), (CROM_OK, true), "{}", last_error());
+        }
+    }
+    waited.answer
+}
+
+// D-180: crom_component_in_quiet waits for the work and gives its status; at once in the
+// caller's thread with no run, in the thread of the run while one drives the component (and
+// the component is not held: the work makes transitions of it); its context on the stack.
+#[test]
+fn work_waited_for_from_c_runs_in_quiet_and_gives_its_status() {
+    let dir = TestDir::new();
+    let component = dir.component("waiter");
+    let second = 1_000_000_000;
+    let ask = |answer, down_and_up| {
+        let waited = Waited { component, answer, thread: Mutex::new(None), down_and_up };
+        let status = unsafe {
+            crom_component_in_quiet(component, Some(waited_work), &waited as *const Waited as *mut c_void, second * 20)
+        };
+        (status, waited.thread.into_inner().unwrap())
+    };
+    let here = std::thread::current().id();
+    // Refused before anything runs.
+    let context = null_mut();
+    unsafe {
+        assert_eq!(crom_component_in_quiet(component, None, context, second), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(null_mut(), Some(waited_work), context, second), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(component, Some(waited_work), context, 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(component, Some(waited_work), context, -1), CROM_ERR_ARGUMENT);
+    }
+    assert!(last_error().contains("timeout_ns must be positive"), "{}", last_error());
+    // No run: at once, here; its status is given back.
+    assert_eq!(ask(CROM_OK, false), (CROM_OK, Some(here)));
+    assert_eq!(ask(CROM_ERR_INTERNAL, false), (CROM_ERR_INTERNAL, Some(here)));
+    assert!(last_error().contains("its work in quiet gave status"), "{}", last_error());
+    let book = Book::default();
+    let (name, mut chained) = (c("rt"), null_mut());
+    let mut schedule = every_ms(2);
+    schedule.max_cycles = 100_000;
+    let mut stage = stage(&book, &[]);
+    let cycle = c("rt");
+    (stage.component, stage.cycle) = (component, cycle.as_ptr());
+    unsafe {
+        assert_eq!(crom_chain_create(name.as_ptr(), &schedule, &mut chained), CROM_OK);
+        assert_eq!(crom_chain_add(chained, &stage), CROM_OK, "{}", last_error());
+    }
+    let (component_at, chained_at) = (component as usize, chained as usize);
+    std::thread::scope(|s| {
+        let run = s.spawn(move || {
+            let chained = chained_at as *mut crom_chain_t;
+            let component = component_at as *mut crom_component_t;
+            unsafe { crom_run(component, CROM_STATE_ACTIVE, None, null_mut(), null(), 0, &chained, 1, null_mut(), 0) }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while book.steps.load(Ordering::SeqCst) < 3 {
+            assert!(std::time::Instant::now() < deadline, "no steps");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // In the thread of the run, transitions inside, and its status.
+        let (status, thread) = ask(CROM_OK, true);
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        assert!(thread.is_some_and(|t| t != here), "{thread:?}");
+        assert_eq!(ask(CROM_ERR_IO, false).0, CROM_ERR_IO);
+        book.stop_after.store(book.steps.load(Ordering::SeqCst) + 20, Ordering::SeqCst);
+        assert_eq!(run.join().unwrap(), CROM_OK, "{}", last_error());
+    });
+    // After the run, at once again.
+    assert_eq!(ask(CROM_OK, false), (CROM_OK, Some(here)));
+    unsafe {
+        crom_chain_destroy(chained);
+        crom_component_destroy(component);
+    }
+}
+
 // D-156: what the step of a stage on data was told in each of its runs.
 struct OnData {
     trigger: *mut crom_trigger_t,

@@ -878,6 +878,19 @@ robot.when_quiet([&] {
 
 `run_reconfigure.cpp` in `crom_examples` is a complete program.
 
+The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. `component.in_quiet(work, timeout)` asks for it as `when_quiet` does and waits
+for it, from outside the run: it returns what `work` returns and rethrows what it throws. While
+no run drives the group it runs at once in the calling thread. A `crom::Error`:
+`Status::Closed` if the run ends before it ran, `Status::Unanswered` if it did not start within
+`timeout` (then it never runs; begun, it is waited for to its end), `Status::Activity` from a
+step of the group, `Status::WouldBlock` from another step or from the thread that does the work
+of the group while it is busy elsewhere (it could never start). In code for the transitions of
+the group, which holds it, it runs at once.
+
+```cpp
+auto cmd = robot.in_quiet([&] {return state.with([](auto & s) {return s.cmd_vel;});}, 1s);
+```
+
 ### Between activities, without locks
 
 ```cpp
@@ -947,6 +960,46 @@ state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
 One of a family is used by the users of its family (made with none of its own), so what is
 declared of the family holds for each of it. A `crom::Guarded<T>` declared empty (D-160) is given its state later by assignment; used before, it throws saying so. `with` and `recover` take any callable, a named one (an lvalue) as well as a lambda written in place.
+
+## What holds whatever the order (D-179)
+
+- **Ports are named, then found at the run.** A schedule, an activity or a chain may name a
+  port before it is connected; what it is connected to is found when the run starts:
+
+  ```cpp
+  Talker() : crom::Component("talker")
+  {
+    schedule(crom::hz(1.0).outputs(chatter_));   // named here
+    chatter_ = connect_out<String>("/chatter");  // connected after: fine
+  }
+  ```
+
+  A port still not connected at the run, or destroyed before it, is a `crom::Error` that
+  names the activity, the component, the port and how to connect it.
+- **Each report says what ran:** `RunReport::name` (`/ns/component:activity`
+  (`/talker:talker` for the schedule of a component), `/component:chain.name` for a chain); `operator<<` prints it first.
+- **One origin per run.** Periodic activities of one run count their periods from the same
+  instant, so those of the same rate fire together; `crom::hz(5.0).offset(50ms)` places one
+  50 ms later (less than its period).
+- **A priority given:** `crom::hz(100.0).realtime(crom::Realtime::Required).priority(80)`, 1
+  to 90, only with real time; without it, the one the deadline gives. `crom check` analyses
+  with the one used.
+- **Mailboxes:** `crom::MailboxSender<T>` and `MailboxReceiver<T>` can be members declared
+  empty and assigned `mailbox.sender()` / `mailbox.receiver()` later; take the receiver once
+  and keep it. `crom::on_new_data(receiver_)` runs on every message.
+- **A cycle lives in its step:** `crom::Cycle` cannot be copied or kept; keep `number()`,
+  `now()` or `late()`. Allocations inside a real-time step are counted in
+  `RunReport::allocations` and refused with `on_alloc(crom::Miss::Fault)` (or `Stop`).
+- **A component stays where it was made:** it cannot be copied or moved. Several go to a run
+  as references:
+
+  ```cpp
+  std::vector<crom::Runnable> all{logger_1, logger_2, rt};
+  crom::run(all);
+  crom::run({logger_1, logger_2, rt});
+  ```
+- **An activity of the process from a method:** `activity_ = crom::Activity("talker",
+  crom::hz(1.0), &Talker::publish, this);` (the method takes `crom::Cycle &` or nothing).
 
 ## Actions
 
@@ -1020,6 +1073,10 @@ component.
 When the time of the domain starts again (another source, or a jump back: a simulator that
 restarts, a recording played from its start), `cycle.time_reset()` is true in the next
 step: what the step keeps with stamps of the time before is of another time.
+
+Times of messages convert by assignment, both ways (D-179): `message.header.stamp = now();`,
+`crom::Time t = message.header.stamp;`, `msg.timeout = crom::Duration(500ms);`, for
+`builtin_interfaces` messages of CROM and of ROS 2; a stamp never becomes a duration.
 
 ## Transforms: TF
 

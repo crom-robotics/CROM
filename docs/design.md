@@ -1488,6 +1488,30 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
+- **What a look outside real time promises** (2026-12-28): a writer that joined before the
+  look, in this process or another, is read by that look: the look waits (at most `CATCH_UP`,
+  a second, on the discoverer's rounds, never a sleep) until the discoverer ran a round on what
+  the counter of the domain said when the look began, and takes what that round gave. Found by
+  the flaky `integrity.rs::a_writer_that_does_not_sign_is_not_read` (and line 344 of
+  `a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code`), some 1 run in 150
+  of the whole file under load: a round that ended between the look's take and its check of
+  the round left what it gave waiting, and the look, finding the round caught up, did not take
+  it; it now goes on to take it while anything is waiting (the discoverer gives before it says
+  it caught up). `io::tests::a_writer_given_by_a_round_that_ended_after_the_take_is_read_by_the_same_look`
+  puts the look in that state (`discoverer::settle`, then the check alone) and failed every
+  time before; `discoverer::settle` itself is unchanged. The same runs found the file's helper
+  that damages shared memory rewriting whole files (truncated first) instead of the bytes it
+  changes: a SIGBUS for the discoverer reading the counter of that domain, 4 times in some
+  690 runs; it now changes the bytes in place, as a faulty process would.
+- **A reader attaches to a writer when it looks (5.6), whenever the discoverer connected it.**
+  A writer that came and left between two looks of an input is never seen: at the look, a
+  writer the discoverer connected that is already gone (closed or found dead, no system call),
+  none of whose slots the input took at an earlier look and none alive (a writer that grew
+  keeps its earlier slots' place), is handed back to the discoverer unread. Found by the flaky
+  `api.rs::a_value_published_before_its_writer_left_is_still_read` (1 failure in 3 alone): the
+  discoverer connected the passing writer when its round came while it lived, so whether it was
+  seen depended on that round's timing; `a_writer_the_discoverer_connected_that_left_before_the_reader_looked_is_never_seen`
+  makes that timing certain (`discoverer::settle` while it lives) and failed every time before.
 - A component that goes settles first (`discoverer::settle`, at most a second): what its ports
   leave is done before it is gone. Only while the process still has a job alive in that domain:
   with none, no round runs for it, and a slot another process made meanwhile (the daemon, as a
@@ -2593,10 +2617,10 @@ Measured values that support the design: with a 1 kHz cycle on a desktop kernel,
 
 **Why.** The same rule in every process gives a consistent deadline-monotonic assignment across the whole system **without any coordination** between processes, and without the user choosing numbers that only make sense relative to everyone else's. Refusing before the first cycle follows the general rule that a declared resource that cannot be had is never silently ignored.
 
-**Rejected.** User-chosen priorities as the normal path (they do not compose across packages written by different people). `SCHED_DEADLINE` as the default (see above and D-103).
+**Rejected.** User-chosen priorities as the normal path (they do not compose across packages written by different people). They exist as the exception a program says (`Schedule::priority`, D-179): the one given is the one used, and the analysis goes by it. `SCHED_DEADLINE` as the default (see above and D-103).
 
 **Rules.**
-- Priorities come only from `priority_for`; do not add a second rule, and do not let a binding compute one.
+- Priorities come only from `priority_for`, or from `Schedule::priority(n)` given by the program (D-179, 8.32), which the contract carries; do not add a third rule, and do not let a binding compute one.
 - A declared `realtime` or `cpu` that cannot be granted is an error before the first cycle, with a message that says what to change.
 - Any helper thread created by CROM must not inherit real-time scheduling, affinity or seccomp filters by accident: it resets itself with `crom_shm::rt::ordinary()` (lesson of D-104).
 - Python never gets real time.
@@ -2701,7 +2725,7 @@ How it is built:
 ### 8.8 `Shared` and `Mailbox`: cooperation between activities without locks (D-87)
 
 - **`crom::Shared<T>`: the latest state.** One activity writes (the one that creates it with a prototype value), the others read. `write()` gives the writer a buffer of its own holding a copy of the last published value; `publish()` makes it visible. `read()` gives a reader the last published value, **stable during its whole step** (taken when the cycle starts, the same idea as the input snapshot), never waiting and never making the writer wait. Memory is `readers + 2` copies reserved at creation (the buffer-and-hazard protocol of the store, in process memory); up to 16 readers at a time (a reader that is dropped gives its place back, with what it had pinned). A reader sees `None`/`nullptr` until the first publication.
-- **`crom::Mailbox<T, N>`: notifications.** Several producers (any activity), one consumer (the activity that creates it). `send()` never waits: it returns whether the message fitted, so the sender always knows; nothing is lost silently. `drain()` in the consumer's step delivers the messages in order, each once. Capacity is fixed and reserved at creation.
+- **`crom::Mailbox<T, N>`: notifications.** Several producers (any activity), one consumer (the activity that creates it). `send()` never waits: it returns whether the message fitted, so the sender always knows; nothing is lost silently. `drain()` in the consumer's step delivers the messages in order, each once. Capacity is fixed and reserved at creation. Every message rings a bell of the mailbox: an activity whose ports include the receiver and that runs on data (`crom::on_new_data(receiver)`) runs on every message, as on a topic (D-179). The receiver is one: taken once, where the component is made, and kept.
 - Between components in different processes the tool is a topic, as always.
 
 Their size is that of the largest message of their type: only a type without one (an unbounded string or sequence) asks for a size, with an error that says why (`crom::types::room`, C `crom_type_room`; D-136). The prototype only has to fit.
@@ -2733,7 +2757,7 @@ is only for messages so far.
 
 1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
-3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11).
+3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11). Work in quiet (`when_quiet`, `in_quiet`, 9.12) runs in that thread under the same barrier and is code of the transitions of the component that asked for it: the same states are allowed to it, and no others.
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
 5. **Measured and visible.** A hold is measured on the monotonic clock in a real-time step (no system call there), and elsewhere on the processor clock of its thread (`CLOCK_THREAD_CPUTIME_ID`, a system call): a holder of no real time preempted by the real-time chain held for what it ran, not for the time it was preempted (EasyNav saw 1.6 ms "holds" of 267 us on one processor). Linux has no processor clock of a thread without a system call, and a real-time holder is preempted only by threads of more priority, whose interference the analysis counts apart. What the processor clock leaves out: a holder that sleeps or waits for I/O inside a `with` holds for that time and it is not counted (keep that work outside, as the usage guide says). Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
 6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
@@ -2816,6 +2840,13 @@ Measured effects: a chain bound went from 27 ms to 17 ms with the table and to 9
 - Python can be in an order but cannot be part of a bounded chain; `crom check` says so.
 
 **Status.** Implemented, with the `system_ordered` example in Rust, C++, Python, Ada and TypeScript. Not in 1.0: hyperperiods with non-harmonic (or harmonic) different rates in one order, EDF, orders across machines.
+
+
+**The same grid as offsets (D-179).** An order places each activity at an offset within its
+period on the monotonic clock of the machine; `Schedule::offset` places it within its period
+after the origin of its run. Both are `schedule::on_grid` (`origin + offset + k·period`):
+the table's origin is zero of the machine's clock, a run's is the instant its threads are let
+go. Where the table orders an activity, the table says its period and offset.
 
 ### 8.11 Scheduled loops in a ROS 2 program, without a component (D-124)
 
@@ -4200,6 +4231,89 @@ same everywhere.
   TypeScript) stay the run of the component's own cycle in the calling thread (8.25, row 1): a
   component that is not a class, by its clock.
 
+### 8.32 What writing programs by hand taught (D-179)
+
+**Status.** Implemented (2026-12-28). Found by fmrico writing C++ programs by hand
+(`internal/manual_notes.md`, items 1-16); accepted as a whole.
+
+**The problem.** Small programs written without looking at the examples met: a segfault
+when a schedule named a port before it was connected (or the port was a local gone before
+the run); reports that did not say what ran; same-rate activities that did not fire
+together and no way to stagger them; no way to give a real-time priority; a mailbox that
+could not wake an activity nor be declared empty; a `Cycle` that could be copied into a
+vector; components that could be moved into a vector (their registered pointers then
+dangle); `crom::run` that took no container; stamps of messages that needed
+`to_msg`/`from_msg`; a component invisible to `ros2 node list` until it published.
+
+**Decision.**
+- **Ports are named, then found at the run.** A schedule, an activity or a chain names its
+  ports by reference (C++: `detail::PortRef` over an anchor that follows the port object when
+  it moves and says when it is gone); the core is given the handles when the run takes the
+  activity (`crom_activity_set_step` at the run, not at the declaration), so the order a
+  component is made in does not matter. A port not connected then, or destroyed, is an
+  error that names the activity, the component, the port (its kind and type, its place in
+  the list) and how to connect it: never a crash. Python and TypeScript keep the port objects
+  and resolve them at the run too (a port closed before it is said); Ada holds ports and
+  triggers by reference the same way. The checks the core made at the declaration of an
+  activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
+- **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
+  terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
+  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  chain.
+- **One origin per run, offsets from it.** The threads of a run are let go together
+  (D-168); that instant is the origin every periodic activity and chain of the run counts
+  its periods from, so activities of the same rate fire together and harmonic rates fall on
+  the same instants. `Schedule::offset(d)` (less than the period, only with a clock) places
+  one `d` after them. The order tables of the system file (8.10) are the same mechanism with
+  the origin at zero of the machine's monotonic clock: `schedule::on_grid` computes both. A
+  first cycle takes the instant of its grid reached less than half a period ago (its thread
+  comes a little after the origin); a cycle started again (activated) waits for the next.
+- **A priority given is the one used.** `Schedule::priority(n)`, 1 to 90, with real time
+  (refused without it); without it, `priority_for` as before (8.3). The contract carries the
+  priority used (`executor.priority`), so the description, the seal and `crom check` go by it.
+  Python and TypeScript have no real time and no priority.
+- **A mailbox wakes an activity.** Every message sent rings a bell of the mailbox; a stage on
+  data with a mailbox receiver among its ports listens to it as to a trigger of the component
+  (`Port::wakes_by`), so `crom::on_new_data(receiver)` runs on every message, as a topic does.
+  Mailbox ends can be declared empty and given later (C++ `MailboxSender()`,
+  `MailboxReceiver()`, as In/Out since D-160); a second `receiver()` says to take it once and
+  keep it.
+- **A cycle lives in its step; a component where it was made.** C++ `Cycle` is neither
+  copyable nor movable; Python and TypeScript cycles kept after the step refuse to be used;
+  Ada's was already limited. C++ `Component` is neither copyable nor movable: several go to a
+  run as references, `std::vector<crom::Runnable>` or `crom::run({a, b, chain})`; Python
+  `crom.run(list, chain)`, TypeScript `run(list, ...)`.
+- **Times of messages by assignment.** C++ `crom::Time` and `crom::Duration` convert to and
+  from `builtin_interfaces/msg/Time` and `Duration` (of CROM or ROS 2) by assignment, and
+  never one into the other; Python fields of those types take a `crom.Time`/`crom.Duration`,
+  and `crom.Time(stamp)` reads one.
+- **Every component in the ROS 2 graph.** A component opens its `/rosout` when it is made, as
+  a ROS 2 node does (13.11), unless hidden, describing itself, or given
+  `--disable-rosout-logs`: the gateway announces it with its publisher even without topics.
+- **An activity of the process from a method.** C++ `crom::Activity(name, schedule,
+  &Class::method, this)`, for a method with the cycle or without it, assigned to a member
+  declared empty.
+- **What a run takes is its from the start.** The activities and chains of a run are taken
+  by it before their threads are let go (`Owner::taken`), so a guarded state they use is
+  theirs also in the first transitions of their components, which the run drives as soon as
+  it lets them go (8.9): until then the rule depended on which thread came first.
+- **Activities woken by data run on each datum.** The 100 ms look of an activity without a
+  clock is internal: it never limits the runs for data (measured: 30-80 µs from `set` to the
+  step, at 5, 50 and 200 Hz, never two messages together); `at_most` does.
+
+**What it replaces.** Port handles taken at the declaration; `Schedule::ports_` of raw
+handles; `first_start`; the lazy `/rosout`; moving a component.
+
+**Tests.** C++ `Ports.*` (every order: schedule, activity, chain, run with inputs; never
+connected; gone; moved or connected again) and `Manual.*`; Rust `activities.rs` (names, shared
+origin, offsets, priority and offset checked, mailbox wake) and `schedule.rs` (`on_grid`);
+crom-sys (`a_schedule_takes_a_priority_and_an_offset_checked`, names cut at a character);
+Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance`.
+
+**Found and left open.** A step of a chain on requests (`on_request()` in a chain with a
+long clock) answers the second request of a client only at its next clock tick: present
+before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -4384,7 +4498,8 @@ Two pieces, for a program that changes its own configuration while it runs:
   thread that leads the life cycle does it between cycles, with every step of the group
   held (the same barrier as a transition). Inside, the program may take the group down, set
   parameters and take it up again. A transition asked from outside meanwhile waits in the
-  mailbox, and none is lost.
+  mailbox, and none is lost. The work is code of the transitions of the component that asked
+  for it (9.12), and `in_quiet` asks for it and waits for it from outside the run.
 
 A step also sees what its loop has counted so far: `deadline_misses` and `skipped` of the
 tick, in every language (TypeScript included), also when the caller or a bridge drives the
@@ -4455,6 +4570,94 @@ was taken by hand. `crom-sys/tests/cycle.rs`: without code, the component's own;
 the core. In each language a class (a handler in Ada) taken to work by hand before its run.
 
 **Status.** Implemented in every language.
+
+### 9.12 Work in quiet is the code of the transitions, and may be waited for (D-180)
+
+**Status.** Implemented.
+
+**Found by** the EasyNav port: its system tests read and write the navigation state (a
+`Guarded` family, D-167) of a system that runs, also inactive inside the same run
+(`DeactivationStopsTheRobot` reads `cmd_vel` after Deactivate). Since D-167 and 8.9 rule 3 a
+thread that is not a user is refused while the users' threads live, which is right; but no
+thread a test can reach is a user in every state. A probe activity steps only while Active.
+`when_quiet` (9.9) runs in the thread that makes the transitions, with the group held, in
+every state but Finalized: the right place, but its work does not count as the code of the
+transitions (`quiet_work` does not enter `InTransitions` as `Driver::transition` and
+`Life::call` do), so it is refused the states the transitions may use.
+
+**Decision.**
+1. **Work in quiet is code of the transitions of the component that asked for it.** It runs
+   in the same thread, under the same barrier (no step in progress), so 8.9 rule 3 applies to
+   it unchanged: it may use every guarded state the component's cycles use, and the analysis
+   already counts that thread as one holder (`/component`, `transitions:` in the description,
+   11.11). Nothing else is allowed: a component none of whose cycles use a state is refused it
+   in quiet, as in its transitions.
+2. **It may be waited for, from outside the run.** `component.in_quiet(work, timeout) -> R`
+   (Rust; C `crom_component_in_quiet`, C++ `in_quiet`, Ada `In_Quiet`; Python
+   `component.in_quiet(fn, timeout)`): asks the work as `when_quiet` does and waits for it,
+   returning what it returns or raising what it raised. While no run drives the group it runs
+   at once in the caller's thread (before or after a run there is no restriction, 8.9 rule 3).
+   If the run ends before the work is done it is not dropped in silence: `in_quiet` returns
+   `Error::Closed` (the work did not run); `when_quiet` work left at the end is counted and
+   said once in the log. Called from a step of the same group it is `Error::Activity` (it
+   would wait for its own barrier); a step keeps using `when_quiet`.
+3. One mechanism: `in_quiet` is `when_quiet` plus one wait in the core; the bindings adapt.
+
+**Why.** A test, a supervisor or a tool that must read a consistent large state of a running
+system has one sanctioned way, under the barrier, without becoming a user of every activity and
+without each program building its own wait. The rule of 8.9 stays as it is.
+
+**Rejected.** A probe activity per test (steps only while Active, shifts the reports); letting
+any thread in while the component is Inactive (an inactive component's transitions thread and
+quiet work may still hold it; the analysis would lose a holder); a "test mode" that lifts the
+rule (two behaviours).
+
+**Tests.** Guarded from `when_quiet` and `in_quiet` allowed with the component Active and
+Inactive; still refused from any other thread and for a state the component does not use;
+`in_quiet` before and after a run runs at once; a run that ends with work pending gives
+`Closed`; `in_quiet` from a step of the group is `Error::Activity`; one test per language.
+
+**As implemented.** Quiet work (`group::QuietWork`) carries the full name of the component that
+asked for it; `Life::do_work` runs it inside `InTransitions` for that name, as
+`Driver::transition` and `Life::call` do, so `Guarded::allowed` needs no change. `in_quiet`
+(`Life::in_quiet`, behind `Component::in_quiet` and `Transitions::in_quiet`, which the C
+interface uses so that the component is not held while it waits) queues a ticket and waits on
+a condition variable, no polling:
+- it runs at once, in the caller's thread, while no run drives the group (looked at under the
+  lock of the queue, which the end of a run takes after its last driver ended: no work is left
+  behind), and also when the caller already holds the steps of the group out: its own quiet
+  work, a change of parameters, or code for the transitions of the group (the `Life` notes
+  the thread that holds it, `holder`), simpler for the program than an error;
+- what can be proven never to start fails at once, never after its timeout: the `Life` notes
+  the thread that makes its transitions and does its quiet work while a run drives it
+  (`worker`, noted before the first transition of any group the thread drives); called from
+  that thread outside that work (the code of another group the same thread drives) it is
+  `Error::WouldBlock`;
+- `Error::Activity` from a step of the group (the thread notes the group whose step it runs);
+  `Error::WouldBlock` from a step of another group; a timeout of zero is `Error::Argument`;
+  code for a transition of a group driven by another thread may wait for it;
+- the error of the work is the caller's and does not end the run; its panic is caught in the
+  thread of the run and resumed in the caller;
+- `Error::Closed` when the run ends with the ticket in the queue; `Error::Unanswered` (what the
+  core says of anything that did not come in time) when it did not start within the timeout:
+  the ticket is then emptied and the run that comes to it does nothing; begun, it is waited for
+  to its end;
+- `Error::Closed` now prints its reason alone; the seal writes `sealed system:` in its own.
+- `when_quiet` work left at the end of a run is counted and said once (a warning, `Lifecycle`).
+
+C `crom_component_in_quiet(component, work, context, timeout_ns)` (ABI 1.14, additive): the
+work's status is returned; it is never called after the return, so its context may live on the
+caller's stack. C++ `in_quiet(work, timeout)` returns what the callable returns and rethrows
+what it throws; Python `component.in_quiet(fn, timeout)`; Ada `In_Quiet (C, Work, Timeout)`
+with a `Quiet_Work`, whose `Do_Work` leaves the answer in it. Not in TypeScript, as
+`when_quiet`. Tests: `crom/src/group.rs` (`in_quiet_tests`: closed at the end of a run,
+timeout never run, begun waited for, errors and panics to the caller, at once without a run
+and inside its own quiet work, plain work counted apart, refused at once from the thread that
+would do it, at once while it holds the group), `crom/tests/quiet.rs`
+(`work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive`,
+`plain_work_left_at_the_end_of_a_run_is_said_once`), `crom-sys/tests/activities.rs`
+(`work_waited_for_from_c_runs_in_quiet_and_gives_its_status`), and one in the `test_api` of
+C++, Python and Ada.
 
 ## 10. Time
 
@@ -6844,6 +7047,9 @@ A component logs with a level (debug, info, warn, error, fatal).
 | Ada | `Crom.Log_Info` and siblings |
 | C | `crom_log`, `crom_log_n` (text with a length) |
 
+A component opens its `/rosout` when it is made, as a ROS 2 node does (D-179): the gateway
+announces it, with that publisher, in the ROS 2 graph (`ros2 node list`) even if it has no
+topic; not a hidden one, nor one given `--disable-rosout-logs`.
 Every record goes to two places: the console, in the ROS 2 console format, and `/rosout` as
 `rcl_interfaces/msg/Log` with the node name, where `rqt_console` and `ros2 topic echo /rosout`
 see it. `/rosout` is an output with a history of 64 messages, so the gateway forwards every
@@ -7249,6 +7455,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   overwrote, so it reaches `SampleInfo::lost`, `lost()`, the reader's place in the slot (`crom
   ps`, `crom topic info`) and the status page with no code of its own. A message that came and
   could not be written (too large, a short read) is told the same way.
+- **Said by its cause** (2026-12-28). Each message of a history carries how many numbers its
+  writer had left unused by then (`Written::skipped`, `Writer::skipped`; history 4, store
+  format 13), so a reader tells, of each gap, what never reached the writer (`Past::lost_upstream`:
+  the difference of that count between two messages it read) from what the history overwrote
+  before it read it; before its first message, all of a gap is the writer's unless the reader
+  was overrun, when it is said as overwritten. The core says each in its own words
+  (`integrity::lost_words`): "never reached this machine: lost on the link between machines"
+  or "overwritten in their writer's history before they were read (read more often, or a
+  deeper history)", instead of the second for both; the counts (`lost()`, `SampleInfo::lost`,
+  the place in the slot) stay one sum.
 - **The inbound slot keeps the count its readers asked for when it grows.** Found with this
   decision: grown for a larger message, a slot of the gateway kept the bytes of its history, not
   the count (`Shape::for_message`, right for a component's writer), so ten messages of 4 KiB
@@ -7259,6 +7475,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
   counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
   `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
+- **Requests the gateway missed are told to their client** (2026-12-28). The gateway asking a
+  service outside for local clients reads each client's requests from its history; what that
+  history overwrote before the gateway read it was counted (`missed`) and never told, so the
+  client waited for answers that would never come. It now tells the client as a local server
+  does (D-171): an answer marked lost (`crom_core::endpoint::lost_requests`, the one encoding
+  for both) with the first request lost and how many, so the client's `take` gives
+  `Error::Lost { requests: true }`; counted as `requests_lost`. Found writing its test: a
+  gateway reader that attached before its writer wrote anything counted nothing lost before
+  its first message (it took a start of 0 for "unknown"); it now knows that all its writer
+  writes is its own, for the forwarders of topics as well.
 - **Not covered.** What is lost on the way out to a ROS 2 node, or inside it, is not seen by
   CROM (a relay numbers what it got). A reader that comes after a writer outside started counts
   from the first message it gets.
@@ -7268,7 +7494,9 @@ recovers (it falls behind and counts, it never blocks a writer).
   `a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for`); `tests/gateway.rs`
   (`the_numbers_of_a_writer_say_what_it_published_and_was_not_sent`,
   `what_never_came_of_a_writer_outside_is_lost_to_the_readers_here`); `tests/services.rs`
-  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`); `crom-zenoh`
+  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`,
+  `requests_the_gateway_missed_are_told_lost_to_their_client`); `services.rs`
+  (`a_reader_that_came_before_the_first_message_counts_what_it_missed_from_the_first`); `crom-zenoh`
   (`a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does`);
   `crom-shm` (`numbers_a_writer_skips_are_a_gap_before_its_next_message`).
 - **Measured** (`two_machines`, topics with history across machines, lost / counted): before,
@@ -7289,9 +7517,46 @@ recovers (it falls behind and counts, it never blocks a writer).
   loses none), and past 5 s the link is made again and what it held is lost and counted. In two
   of four full runs (one of them before this decision) communication between the machines did
   not come back within 60 s of the last cut: the bench's checks of resuming and of the last
-  messages fail. Open, for fmrico: the routers' `wait_before_close` and the reconnection after
-  it are Zenoh's; whether CROM documents a router configuration for links that are cut, or the
-  bench keeps cuts under it.
+  messages fail.
+- **Resolved (2026-12-28): Zenoh makes the link again, CROM has nothing to redo, and the
+  failure was the bench's.** A full run with the routers' logs at debug (seed 1) showed, after
+  each cut that closed the link, router a trying again (`connect/timeout_ms` -1 for a router,
+  retried every 1 s doubling to 4 s) and the link made again 0.1 to 3.5 s after the cut healed;
+  the routers then declare again what each side has (the gateway's publishers, subscribers,
+  queryables and tokens stay declared to its own router, whose link to it is on the machine and
+  never closed: `cromd` logged no loss of its router), and every channel came back. What failed
+  was the end of the run: the cut of 70 s pushed the later ones back (the plan placed each after
+  the one before), the last cut healed 0.3 s before the end, which stops the askers at once and
+  waits 5 s for the last messages, while the link, closed during that cut, was made again 3.5 s
+  after it healed. The checks then saw "nothing after a cut" (the askers in this run, the topics
+  in the earlier ones, depending on those seconds). The bench now runs after its last cut for as
+  long as a channel may take to come back, cuts in turn shorter and longer than
+  `wait_before_close` (the quick level too: one of 6 to 8 s), waits for each to come back before
+  the next, judges that a shorter cut loses nothing, and counts the links made again
+  (`router_links_remade`). No router or session configuration of CROM changes: the link comes
+  back with `rmw_zenohd`'s own. Measured: quick seeds 1 to 5 pass, every cut back within 4.7 s,
+  1 link made again in 3 of the 5 (the long cut), 0 to 1763 messages lost near it, all counted;
+  full seed 1, 20 cuts (10 of 0.7 to 3.8 s, 9 of 6.8 to 14.8 s, one of 70 s): every channel
+  back within 9.3 s of each heal, the link made again 10 times (each longer cut), nothing lost
+  near a shorter cut, 87 786 messages of topics with history lost near the longer ones, all
+  counted. Found in the same runs and left open: a message read whole but wrong (its checksum,
+  or its inner length) in 3 of 6 full runs, twice on the big topic lent to Zenoh (one of them
+  before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
+  on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
+  not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **A router configuration for links that are cut** is documented (`docs/features.md`, "When
+  the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
+  one rides through longer cuts with nothing lost while the router holds whatever else goes to
+  that machine; the senders' histories must hold that long at their rate), and the values
+  recommended (`rmw_zenohd`'s 5 s; longer only for a network whose longer cuts the robot should
+  ride through, always under the lease of 60 s, the same on both routers, and with histories
+  that hold that long at their rates). Measured with 15 s (full seed 1,
+  `CROM_STRESS_WAIT_BEFORE_CLOSE_MS`): the link closed 6 times instead of 10, every channel
+  back within 11.2 s, but cuts of 12 to 13 s lost some 2300 messages each of a history of 256
+  at 200 Hz (counted): the senders' histories, not the routers, bound what a long wait keeps.
+  In that run the goal client also took an `Error::Lost` of a result (said as "overwritten",
+  open: the text of a client's `Error::Lost` does not tell a loss on the link from an overwrite,
+  as the log now does; it would take a field in the public `Error::Lost`).
 
 ### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
 
@@ -8185,8 +8450,9 @@ from the text above:
   tell.
 - **Gateway** (13.8): as a client of local servers it has its own reply topic, and a query
   waits until a server opened it; as the server of local clients it opens one per client
-  once it reads that client's requests, and answers each query on the topic of the client
-  that asked.
+  once it reads that client's requests, answers each query on the topic of the client
+  that asked, and tells a client the requests its history overwrote before the gateway read
+  them, as a server does (13.20).
 - **Measured** (`memory_per_client_is_one_small_reply_topic`, release, 17 clients against 1):
   shared memory written per client 12 KiB before, 16 KiB after (its reply topic in the
   server). Fifty rounds of every client asking once and taking once: 790 µs before, 480 µs
@@ -8211,7 +8477,8 @@ from the text above:
   next one of its writer that is. A latest value (`get`, `take`) loses nothing by its nature.
 - **The port counts it**, with its refusals: `lost()` on `In`, `DynIn`, `BytesIn` (C
   `crom_in_lost`; Python `lost`, C++ `lost()`, Ada `Crom.Lost (I)`, TypeScript `lost()`), and
-  says it in the log and the black box at most every 10 s (Kind `Late`).
+  says it in the log and the black box at most every 10 s (Kind `Late`), by its cause:
+  overwritten here, or lost on the link between machines before the gateway got it (13.20).
 - **The tools see it.** Each reader adds it in its place in the slot of the writer
   (`HazHeader.lost`: the place is 72 bytes, slot format 10, store format 12), as it counts
   refusals: `crom ps` sums it per component in a column `LOST` (topics, the requests of servers
@@ -8357,7 +8624,7 @@ The contract that holds for every function:
   `CROM_ERR_TOO_LARGE`, `CROM_ERR_MESSAGE`, `CROM_ERR_SHM`, `CROM_ERR_IO`,
   `CROM_ERR_INTERNAL` (a defect inside CROM was contained; destroy the handle),
   `CROM_ERR_UNANSWERED`, `CROM_ERR_WOULD_BLOCK` (a call that waits was made inside a step),
-  `CROM_ERR_TRANSFORM`, `CROM_ERR_CLOSED` (the system is sealed and this is not in the seal)
+  `CROM_ERR_TRANSFORM`, `CROM_ERR_CLOSED` (the system is sealed and this is not in the seal, or the run it was for is over)
   and `CROM_ERR_MODE`. Each binding maps one failure class to one exception or error value.
 - A bad argument is an error and never a crash.
 - A Rust panic never crosses the boundary: it is caught and reported as
@@ -9236,14 +9503,17 @@ forced by the API, not something the programmer wants.
    behaviour.** The C interface already refuses a null handle (`CROM_ERR_ARGUMENT`, `input is
    null`), and the functions that return text give an empty string for one. C++ checks
    first and throws `crom::Error` with `Status::Argument` and a message that says what to
-   do: `an input that is not connected: connect it with connect_in() before using it`. The
+   do: `an input of std_msgs/msg/String that is not connected: connect it with connect_in()
+   before the run and before using it` (D-179 names the type). The
    check is one comparison of a pointer, in C++, with no new code in the core: the state and
    its refusal are already the core's.
 3. **Asking.** `connected()` (and `explicit operator bool`) says whether it is connected,
    as `if (sub_)` does in ROS 2.
-4. **Before running.** `crom::Inputs(...)`, `Activity::step(ports, ...)` and the stages of a
-   sequence or loop refuse a port that is not connected when they are given it: the error
-   comes when the program is put together, not at the first step.
+4. **Before running.** A schedule, `crom::Inputs(...)`, an activity and the stages of a
+   chain name a port, not its handle (D-179, 8.32): it may be connected after it is named,
+   and is found when the run starts. One not connected then is refused by the run, before
+   any step, with the activity, the component, the port and how to connect it. Mailbox ends
+   are declared empty and given later too (D-179).
 5. **Other languages.** Nothing changes. In Python, Ada and TypeScript a member can start as
    `None`, `null` or a default record without anything from CROM. Rust keeps
    `Option<In<T>>`, which is the language's own way of saying "maybe not there", and costs
@@ -15408,3 +15678,5 @@ When you add a decision, add its row.
 | D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
+| D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
+| D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |

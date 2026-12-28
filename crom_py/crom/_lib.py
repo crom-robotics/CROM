@@ -174,6 +174,8 @@ class CSchedule(Sized):
         ('lifecycle_services', ctypes.c_int32),
         ('run_flags', ctypes.c_uint32),
         ('at_most_ns', ctypes.c_int64),
+        ('priority', ctypes.c_int32),
+        ('offset_ns', ctypes.c_int64),
     ]
 
 
@@ -205,6 +207,7 @@ class CRunReport(Sized):
         ('realtime_priority', ctypes.c_int32),
         ('budget_overruns', ctypes.c_uint64),
         ('allocations', ctypes.c_uint64),
+        ('name', ctypes.c_char * 256),
     ]
 
 
@@ -673,6 +676,7 @@ def _declare(lib):
         'crom_component_guarded': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_step_stop': (c.c_int, [void_p]),
         'crom_component_when_quiet': (c.c_int, [void_p, QUIET_FN, DROP_FN, void_p]),
+        'crom_component_in_quiet': (c.c_int, [void_p, QUIET_FN, void_p, c.c_int64]),
         'crom_transition_fail': (c.c_int, [char_p]),
         'crom_ns_add': (c.c_int64, [c.c_int64, c.c_int64]),
         'crom_ns_sub': (c.c_int64, [c.c_int64, c.c_int64]),

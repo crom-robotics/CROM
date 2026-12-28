@@ -68,6 +68,38 @@ package body Crom.Glue is
       return Ns;
    end Lasting;
 
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration is
+   begin
+      return Duration (Long_Float (Ns) / 1.0E9);
+   exception
+      when Constraint_Error => return Duration'Last;
+   end To_Duration;
+
+   function To_Report (R : Crom.C.Run_Report) return Run_Report is
+      use type Interfaces.C.char;
+      Last : Natural := 0;
+   begin
+      --  Up to its NUL, which the core always writes.
+      for Index in R.Name'Range loop
+         exit when R.Name (Index) = Interfaces.C.nul;
+         Last := Last + 1;
+      end loop;
+      return
+        (Name              =>
+           Ada.Strings.Unbounded.To_Unbounded_String
+             (if Last = 0 then "" else Interfaces.C.To_Ada (R.Name (0 .. Interfaces.C.size_t (Last - 1)), False)),
+         Reason            => Stop_Reason'Val (Integer (R.Stop)),
+         Steps             => R.Steps,
+         Held              => R.Held,
+         Deadline_Misses   => R.Deadline_Misses,
+         Skipped           => R.Skipped,
+         Max_Step          => To_Duration (R.Max_Step_Ns),
+         Max_Late          => To_Duration (R.Max_Late_Ns),
+         Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
+         Budget_Overruns   => R.Budget_Overruns,
+         Allocations       => R.Allocations);
+   end To_Report;
+
    function Checked (Handle : System.Address; What : String) return System.Address is
    begin
       if Handle = System.Null_Address then

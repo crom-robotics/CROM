@@ -183,7 +183,7 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
     say("ready");
     let mut sent: HashMap<GoalId, Sent> = HashMap::new();
     let (mut goals, mut succeeded, mut rejected, mut wrong, mut twice, mut unexpected) = (0u64, 0, 0, 0, 0, 0u64);
-    let (mut timed_out, mut late, mut lost, mut errors) = (0u64, 0u64, 0u64, 0u64);
+    let (mut timed_out, mut late, mut lost, mut told_lost, mut errors) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut first_error = String::new();
     let mut timeouts: Vec<Value> = Vec::new();
     let mut ends = Timeline::default();
@@ -286,6 +286,8 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
                     }
                 }
                 Ok(None) => break,
+                // Told, not silent (D-171): answers of the goals' services lost on the way.
+                Err(crom::Error::Lost { count, .. }) => told_lost += count,
                 Err(e) => {
                     errors += 1;
                     if first_error.is_empty() {
@@ -320,6 +322,7 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
                     ("timed_out", int(timed_out)),
                     ("late", int(late)),
                     ("lost", int(lost)),
+                    ("told_lost", int(told_lost)),
                     ("open", int(still as u64)),
                     ("news", int(news)),
                     ("timeouts", Value::List(timeouts.clone())),
@@ -404,9 +407,15 @@ fn two_machines_up(scn: &mut Scn, daemons: bool) -> Result<Net, String> {
         if m == 0 {
             config.push_str(&format!(";connect/endpoints=[\"tcp/{}:{ROUTER_PORT}\"]", ADDRESS[1]));
         }
-        let argv = [zenohd.to_string_lossy().into_owned()];
-        // Its log says when the link between routers closes and opens again.
-        let env = [("ZENOH_CONFIG_OVERRIDE", config), ("RUST_LOG", "warn,zenoh::net::runtime=info".to_string())];
+        if wait_before_close_ns() != WAIT_BEFORE_CLOSE_NS {
+            config.push_str(&format!("{WAIT_BEFORE_CLOSE_KEY}={}", wait_before_close_ns() / 1000));
+        }
+        // Its log (on its stdout) kept in `router_<name>.out`: it says when the link between
+        // routers closes (wait_before_close) and is made again.
+        let out = scn.dir.join(format!("router_{name}.out")).to_string_lossy().into_owned();
+        let argv = ["sh", "-c", "exec \"$0\" >\"$1\"", &zenohd.to_string_lossy(), &out].map(String::from);
+        let log = std::env::var("CROM_STRESS_ROUTER_LOG").unwrap_or_else(|_| ROUTER_LOG.into());
+        let env = [("ZENOH_CONFIG_OVERRIDE", config), ("RUST_LOG", log)];
         routers.push(scn.program_on(m, &format!("router_{name}"), &argv, &env)?);
         lab.wait_listen(m, ROUTER_PORT, secs(15.0))?;
     }
@@ -448,6 +457,30 @@ struct Cut {
 /// The lease of the links between routers (`rmw_zenohd`'s configuration): a cut shorter than
 /// it keeps the link, a longer one closes it.
 const LEASE_NS: u64 = 60_000_000_000;
+
+/// How long a router waits to push what may not be dropped (queries, replies, declarations,
+/// and what the gateway publishes with `Block`) on a link that takes nothing, before it closes
+/// the link (`rmw_zenohd`'s `block.wait_before_close`). A cut shorter than it loses nothing.
+const WAIT_BEFORE_CLOSE_NS: u64 = 5_000_000_000;
+const WAIT_BEFORE_CLOSE_KEY: &str = ";transport/link/tx/queue/congestion_control/block/wait_before_close";
+
+/// The routers' `wait_before_close` in this run: `CROM_STRESS_WAIT_BEFORE_CLOSE_MS`, or
+/// `rmw_zenohd`'s.
+fn wait_before_close_ns() -> u64 {
+    std::env::var("CROM_STRESS_WAIT_BEFORE_CLOSE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(WAIT_BEFORE_CLOSE_NS, |ms| ms * 1_000_000)
+}
+
+/// What the routers log: warnings, and each time the link between them is made.
+const ROUTER_LOG: &str = "warn,zenoh::net::runtime=info,zenoh::net::runtime::orchestrator=debug";
+
+/// How many times router `a` made the link to `b` again after the first, from its log.
+fn links_remade(scn: &Scn) -> u64 {
+    let log = std::fs::read_to_string(scn.dir.join("router_a.out")).unwrap_or_default();
+    (log.matches("Successfully connected to configured peer").count() as u64).saturating_sub(1)
+}
 
 /// How long after a cut heals fresh communication must be back. Within the lease the link
 /// stays and TCP resends what is pending: its wait doubles while the link is down, so its next
@@ -499,7 +532,7 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let b = net.b;
     let full = scn.full();
     // A clean link first, then netem (profiles changed now and then at the full level) and cuts.
-    let (rate, clean_secs, run_secs, ncuts) = if full { (200.0, 60.0, 600.0, 20usize) } else { (100.0, 6.0, 22.0, 2) };
+    let (rate, clean_secs, run_secs, ncuts) = if full { (200.0, 60.0, 600.0, 20usize) } else { (100.0, 6.0, 46.0, 3) };
     let net_port = |topic: &str, tid: u64, more: Vec<(&str, Value)>| {
         let mut m = vec![("network", Value::Bool(true))];
         m.extend(more);
@@ -599,21 +632,32 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     set_netem(&net, &profiles[0])?;
     let start = Instant::now();
     let total = secs(run_secs - clean_secs);
-    // Cuts at seeded moments, apart enough to see each heal; at the full level one of them
-    // past the lease, which closes the link between the routers.
+    // Cuts at seeded moments, apart enough to see each heal. Short ones and long ones in
+    // turn: a short cut (under the routers' wait_before_close) keeps the link and loses
+    // nothing; a long one closes it (what was held back is lost and counted) and the routers
+    // make it again. At the full level one of them past the lease.
     let slot = (run_secs - clean_secs) / (ncuts as f64 + 1.0);
-    let long = scn.rng.below(ncuts as u64) as usize;
+    let past_lease = scn.rng.below(ncuts as u64) as usize;
+    let wait = wait_before_close_ns() as f64 / 1e9;
     let mut plan = Vec::new();
     let mut at = 0.0;
     for k in 0..ncuts {
-        let longest = if full { (slot * 0.6).min(20.0) } else { 3.0 };
-        let mut length = 0.5 + (scn.rng.below(1000) as f64 / 1000.0) * (longest - 0.5);
-        if full && k == long {
+        let (shortest, longest) = if k % 2 == 0 {
+            (0.5, (wait - 1.0).max(0.6))
+        } else if full {
+            (wait + 1.0, (slot * 0.6).min(20.0).max(wait + 2.0))
+        } else {
+            (wait + 1.0, wait + 3.0)
+        };
+        let mut length = shortest + (scn.rng.below(1000) as f64 / 1000.0) * (longest - shortest);
+        if full && k == past_lease {
             length = 70.0;
         }
         at = f64::max(at, slot * (k as f64 + 0.6) + (scn.rng.below(1000) as f64 / 1000.0) * slot * 0.2);
         plan.push((at, length));
-        at += length + slot * 0.5;
+        // The next one once this one is over: a link made again takes some 10 s.
+        let after = if length > wait { 12.0 } else { 5.0 };
+        at += length + f64::max(slot * 0.5, after);
     }
     // Cuts, and changes of profile as cuts that last nothing: what may disturb the link.
     let mut cuts = Vec::new();
@@ -635,7 +679,9 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
         net.lab.set_link(0, DEV[0], true)?;
         cuts.push(Cut { down, up: now_ns() });
     }
-    scn.run_for(total.saturating_sub(start.elapsed()), &watched)?;
+    // Time to come back after the last cut, whatever the plan left: the end stops asking.
+    let last = cuts.last().map_or(0, resume_bound_ns);
+    scn.run_for(total.saturating_sub(start.elapsed()).max(Duration::from_nanos(last + SECOND)), &watched)?;
     scn.steady_until_now();
     // The end: the last of everything must arrive, every request be told.
     scn.send(ta, &format!("finish {}", pairs(&[(11, 2), (12, 2)]).line().trim_end()));
@@ -661,6 +707,8 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     scn.metric("netem", Value::List(profiles.into_iter().map(text).collect()));
     scn.metric("cuts_ms", Value::List(cuts.iter().map(|c| int((c.up - c.down) / 1_000_000)).collect()));
     scn.metric("cuts_at_ns", Value::List(cuts.iter().map(|c| Value::List(vec![int(c.down), int(c.up)])).collect()));
+    scn.metric("wait_before_close_ms", int(wait_before_close_ns() / 1_000_000));
+    scn.metric("router_links_remade", int(links_remade(scn)));
     drop(net);
     Ok(())
 }
@@ -762,13 +810,25 @@ fn judge_two_machines(
             (c.down.saturating_sub(SECOND), c.up + back + SECOND)
         })
         .collect();
+    // What a cut under the routers' wait_before_close disturbs, apart from the long ones and
+    // the changes of netem: it must lose nothing.
+    let long_or_change: Vec<(u64, u64)> = windows
+        .iter()
+        .zip(cuts)
+        .filter(|(_, c)| c.up - c.down >= wait_before_close_ns())
+        .map(|(w, _)| *w)
+        .chain(changes.iter().map(|c| (c.down.saturating_sub(SECOND), c.up + SECOND)))
+        .collect();
+    let short: Vec<(u64, u64)> =
+        windows.iter().zip(cuts).filter(|(_, c)| c.up - c.down < wait_before_close_ns()).map(|(w, _)| *w).collect();
+    let overlaps = |set: &[(u64, u64)], from: u64, to: u64| set.iter().any(|(a, b)| from <= *b && to >= *a);
     windows.extend(changes.iter().map(|c| (c.down.saturating_sub(SECOND), c.up + SECOND)));
     let near = |from: u64, to: u64| windows.iter().any(|(a, b)| from <= *b && to >= *a);
     // Topics with history lose nothing over the clean link nor away from a cut or a change of
     // netem: the gateway waits for the link instead of letting Zenoh drop them (D-175). Near
     // one what is lost is counted, every message (below).
     let (mut clean_lost, mut around, mut elsewhere, mut latest_skipped) = (Vec::new(), 0u64, 0u64, 0u64);
-    let mut lost_away = Vec::new();
+    let (mut lost_away, mut lost_short) = (Vec::new(), Vec::new());
     let mut latency_p99 = Vec::new();
     for &i in nodes {
         let name = scn.procs[i].name.clone();
@@ -784,6 +844,9 @@ fn judge_two_machines(
                         clean_lost.push(format!("{name} topic {tid}: {lost} after number {}", as_u64(a)));
                     } else if near(sa, sb) {
                         around += lost;
+                        if overlaps(&short, sa, sb) && !overlaps(&long_or_change, sa, sb) {
+                            lost_short.push(format!("{name} topic {tid}: {lost} after number {}", as_u64(a)));
+                        }
                     } else {
                         elsewhere += lost;
                         lost_away.push(format!("{name} topic {tid}: {lost} after number {}", as_u64(a)));
@@ -804,6 +867,11 @@ fn judge_two_machines(
         "under netem away from cuts and changes topics with history lose nothing",
         lost_away.is_empty(),
         lost_away.iter().take(6).cloned().collect::<Vec<_>>().join("; "),
+    );
+    scn.check(
+        "cuts shorter than the routers' wait_before_close lose nothing of topics with history",
+        lost_short.is_empty(),
+        lost_short.iter().take(6).cloned().collect::<Vec<_>>().join("; "),
     );
     // Every one lost is counted where it is read, and said by its drain (D-175, D-171).
     judge_history_losses(scn, &r, &[1, 3, 11]);
@@ -875,6 +943,7 @@ fn judge_two_machines(
         ),
     );
     scn.metric("goal_news", int(u64_of(&g, "news")));
+    scn.metric("goal_answers_told_lost", int(u64_of(&g, "told_lost")));
 }
 
 // ---------- the bridge to ROS 2 ----------

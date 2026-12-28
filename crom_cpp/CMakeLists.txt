@@ -97,7 +97,8 @@ if(BUILD_TESTING)
   crom_cpp_generate_for_tests(test_api
     std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance
     rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty std_msgs/msg/ColorRGBA
-    example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
+    example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci
+    std_msgs/msg/Header builtin_interfaces/msg/Duration std_msgs/msg/Int32)
 
   # Without sanitizers: it replaces operator new to count what reading allocates.
   ament_add_gtest(test_no_alloc test/test_no_alloc.cpp TIMEOUT 300)

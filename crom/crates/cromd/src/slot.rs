@@ -145,7 +145,8 @@ impl GatewaySlot {
                     if let Some(history) = &self.history {
                         // After the topic took it: when it did, and its header check (D-166).
                         let mono = self.writer.written_at();
-                        let written = crom_shm::Written { mono, meta: self.writer.header_check(seq, mono) };
+                        let (meta, skipped) = (self.writer.header_check(seq, mono), self.writer.skipped());
+                        let written = crom_shm::Written { mono, meta, skipped };
                         let _ = history.push_checked(self.writer.published(), seq, stamp, check, written);
                     }
                     return Ok(Some(seq));
