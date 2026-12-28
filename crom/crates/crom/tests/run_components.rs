@@ -229,6 +229,21 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
     std::thread::scope(|s| {
         let (holder, other) = (&holder, &other);
         let run = s.spawn(move || crom::run(&[holder, other], vec![], vec![]));
+        // A failed check ends the run instead of leaving the scope waiting for it.
+        struct ShutsDown<'a>(&'a TestDomain);
+        impl Drop for ShutsDown<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    let _ = crom_shm::request(&self.0.status_of("/other"), Transition::Shutdown as u64, LONG);
+                }
+            }
+        }
+        let _ends = ShutsDown(&t);
+        // The run takes each to where it starts (active) on its own pace: asked before, a
+        // transition would find it unconfigured.
+        for name in ["/holder", "/other"] {
+            wait_for(name, || t.state_of(name) == Some(State::Active));
+        }
         // Alive: its services answer.
         assert_eq!(t.ask("/holder", Transition::Deactivate), TRANSITION_OK);
         assert_eq!(t.state_of("/holder"), Some(State::Inactive));
