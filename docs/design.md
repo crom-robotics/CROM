@@ -7152,6 +7152,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
   counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
   `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
+- **Requests the gateway missed are told to their client** (2026-12-28). The gateway asking a
+  service outside for local clients reads each client's requests from its history; what that
+  history overwrote before the gateway read it was counted (`missed`) and never told, so the
+  client waited for answers that would never come. It now tells the client as a local server
+  does (D-171): an answer marked lost (`crom_core::endpoint::lost_requests`, the one encoding
+  for both) with the first request lost and how many, so the client's `take` gives
+  `Error::Lost { requests: true }`; counted as `requests_lost`. Found writing its test: a
+  gateway reader that attached before its writer wrote anything counted nothing lost before
+  its first message (it took a start of 0 for "unknown"); it now knows that all its writer
+  writes is its own, for the forwarders of topics as well.
 - **Not covered.** What is lost on the way out to a ROS 2 node, or inside it, is not seen by
   CROM (a relay numbers what it got). A reader that comes after a writer outside started counts
   from the first message it gets.
@@ -7161,7 +7171,9 @@ recovers (it falls behind and counts, it never blocks a writer).
   `a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for`); `tests/gateway.rs`
   (`the_numbers_of_a_writer_say_what_it_published_and_was_not_sent`,
   `what_never_came_of_a_writer_outside_is_lost_to_the_readers_here`); `tests/services.rs`
-  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`); `crom-zenoh`
+  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`,
+  `requests_the_gateway_missed_are_told_lost_to_their_client`); `services.rs`
+  (`a_reader_that_came_before_the_first_message_counts_what_it_missed_from_the_first`); `crom-zenoh`
   (`a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does`);
   `crom-shm` (`numbers_a_writer_skips_are_a_gap_before_its_next_message`).
 - **Measured** (`two_machines`, topics with history across machines, lost / counted): before,
@@ -8074,8 +8086,9 @@ from the text above:
   tell.
 - **Gateway** (13.8): as a client of local servers it has its own reply topic, and a query
   waits until a server opened it; as the server of local clients it opens one per client
-  once it reads that client's requests, and answers each query on the topic of the client
-  that asked.
+  once it reads that client's requests, answers each query on the topic of the client
+  that asked, and tells a client the requests its history overwrote before the gateway read
+  them, as a server does (13.20).
 - **Measured** (`memory_per_client_is_one_small_reply_topic`, release, 17 clients against 1):
   shared memory written per client 12 KiB before, 16 KiB after (its reply topic in the
   server). Fifty rounds of every client asking once and taking once: 790 µs before, 480 µs
