@@ -788,3 +788,142 @@ fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
     let told = told.lock().unwrap();
     assert!(told.starts_with(&[Transition::Configure, Transition::Activate, Transition::Deactivate]), "{told:?}");
 }
+
+// ---- What fmrico met writing programs by hand (D-179) ----
+
+#[test]
+fn each_report_carries_the_name_of_what_ran() {
+    let t = TestDomain::new();
+    let c = t.component("named");
+    let mut a = c.activity("fast", every(2)).unwrap();
+    a.step((), |_, _| Ok(())).unwrap();
+    let mut b = c.activity("slow", every(5)).unwrap();
+    b.step((), |ctx, _| {
+        if ctx.number() == 2 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&c], vec![a, b], vec![]).unwrap();
+    let names: Vec<&str> = reports.activities.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["/named:fast", "/named:slow"]);
+}
+
+// When each step of `activities` (period, offset) started, after the origin of their run.
+fn starts(activities: &[(u64, u64)], cycles: u64) -> Vec<Vec<Instant>> {
+    let t = TestDomain::new();
+    let c = t.component("grid");
+    let seen = Arc::new(Mutex::new(vec![Vec::new(); activities.len()]));
+    let mut made = Vec::new();
+    for (i, (period, offset)) in activities.iter().enumerate() {
+        let schedule = every(*period).offset(Duration::from_millis(*offset));
+        let mut a = c.activity(&format!("a{i}"), schedule).unwrap();
+        let seen = seen.clone();
+        a.step((), move |ctx, _| {
+            seen.lock().unwrap()[i].push(Instant::now());
+            if i == 0 && ctx.number() == cycles {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+        made.push(a);
+    }
+    crom::run(&[&c], made, vec![]).unwrap();
+    let seen = seen.lock().unwrap().clone();
+    seen
+}
+
+#[test]
+fn the_periodic_activities_of_a_run_share_its_origin() {
+    // Five of the same rate fire together: the median spread of a cycle is well under a
+    // millisecond (each made at its own time before the run).
+    let seen = starts(&[(50, 0), (50, 0), (50, 0), (50, 0), (50, 0)], 6);
+    let mut spreads: Vec<Duration> = (0..5)
+        .map(|k| {
+            let at: Vec<Instant> = seen.iter().filter_map(|s| s.get(k).copied()).collect();
+            *at.iter().max().unwrap() - *at.iter().min().unwrap()
+        })
+        .collect();
+    spreads.sort();
+    // Loaded machines delay a wake-up now and then: the best cycle and the median.
+    assert!(spreads[0] < Duration::from_millis(2) && spreads[2] < Duration::from_millis(5), "{spreads:?}");
+    // A faster one of a multiple rate falls on the same instants too.
+    let seen = starts(&[(40, 0), (20, 0)], 5);
+    let gap = |a: Instant, b: Instant| if a > b { a - b } else { b - a };
+    let close = seen[0].iter().filter(|a| seen[1].iter().any(|b| gap(**a, *b) < Duration::from_millis(3))).count();
+    assert!(close >= 4, "{seen:?}");
+}
+
+#[test]
+fn an_offset_shifts_an_activity_from_the_origin_of_its_run() {
+    let seen = starts(&[(60, 0), (60, 20), (60, 40)], 6);
+    for k in 1..5 {
+        let (a, b, c) = (seen[0][k], seen[1][k], seen[2][k]);
+        let (ab, bc) = (b.saturating_duration_since(a), c.saturating_duration_since(b));
+        let near = |d: Duration| d > Duration::from_millis(16) && d < Duration::from_millis(24);
+        assert!(near(ab) && near(bc), "cycle {k}: {ab:?} {bc:?} {seen:?}");
+    }
+}
+
+#[test]
+fn an_offset_and_a_priority_are_checked_and_carried_by_the_contract() {
+    use crom::contract::ExecutionContract;
+    use crom::Realtime;
+    let wrong = |s: Schedule| s.validate().unwrap_err().to_string();
+    assert!(wrong(every(10).offset(Duration::from_millis(10))).contains("not within its period"));
+    assert!(wrong(Schedule::on_data().offset(Duration::from_millis(1))).contains("it has none"));
+    assert!(wrong(every(10).priority(40)).contains("without real time"));
+    assert!(wrong(every(10).realtime(Realtime::IfPermitted).priority(0)).contains("not a real-time priority"));
+    assert!(wrong(every(10).realtime(Realtime::IfPermitted).priority(91)).contains("not a real-time priority"));
+    // The one given is the one used; without one, the one its deadline gives.
+    let given = ExecutionContract::of(&every(10).realtime(Realtime::IfPermitted).priority(42)).unwrap();
+    assert_eq!(given.executor.priority, Some(42));
+    let computed = ExecutionContract::of(&every(10).realtime(Realtime::IfPermitted)).unwrap();
+    assert_eq!(computed.executor.priority, Some(crom::rt::priority_for(10_000_000)));
+    assert!(given.canonical().contains("priority: 42"), "{}", given.canonical());
+}
+
+#[test]
+fn a_mailbox_wakes_an_activity_as_a_topic_does() {
+    let t = TestDomain::new();
+    let c = t.component("boxed");
+    let mailbox = crom::MailboxBytes::new("numbers", 8, 16).unwrap();
+    let receiver = mailbox.receiver().unwrap();
+    let sender = mailbox.sender();
+    let woke = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let mut a = c.activity("listen", Schedule::on_data().max_cycles(3).handle_signals(false)).unwrap();
+    {
+        let woke = woke.clone();
+        a.step(receiver, move |_, receiver: &mut crom::MailboxBytesReceiver| {
+            let mut n = 0;
+            while receiver.take()?.is_some() {
+                n += 1;
+            }
+            woke.lock().unwrap().push((Instant::now(), n));
+            Ok(())
+        })
+        .unwrap();
+    }
+    let speaking = {
+        let sent = sent.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(40));
+                sent.lock().unwrap().push(Instant::now());
+                assert!(sender.send(b"x").unwrap());
+            }
+        })
+    };
+    let reports = crom::run(&[&c], vec![a], vec![]).unwrap();
+    speaking.join().unwrap();
+    assert_eq!(reports.activities[0].steps, 3);
+    let (woke, sent) = (woke.lock().unwrap().clone(), sent.lock().unwrap().clone());
+    // Each message woke it at once, alone: no look of its own between them.
+    for ((at, n), when) in woke.iter().zip(&sent) {
+        assert_eq!(*n, 1, "{woke:?}");
+        assert!(at.saturating_duration_since(*when) < Duration::from_millis(15), "{woke:?} {sent:?}");
+    }
+}

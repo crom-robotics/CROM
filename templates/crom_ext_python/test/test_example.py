@@ -44,7 +44,8 @@ def test_it_counts_what_the_domain_has():
     with testing.Domain() as domain:
         assert says(domain) == '0 components, 0 topics\n'
         domain.run(sys.executable, '-c', COMPONENT)
-        testing.wait_until(lambda: says(domain) == '1 components, 1 topics\n', 'the component to be counted')
+        # Its /news and its /rosout, as any node of ROS 2 has (D-179).
+        testing.wait_until(lambda: says(domain) == '1 components, 2 topics\n', 'the component to be counted')
 
 
 def test_it_says_what_it_is():

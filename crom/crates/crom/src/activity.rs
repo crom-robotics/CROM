@@ -27,7 +27,7 @@ use crom_idl::Source;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     // The activity this thread runs, 0 for none.
@@ -869,11 +869,17 @@ impl Work<'_, '_> {
 
     // Runs it in this thread until the run ends; `of` is the domain and the name of the
     // component that drives the run, under which a chain is traced as a whole.
-    fn run(self, together: &Arc<AtomicBool>, of: Option<(&crom_core::domain::Domain, &str)>) -> Result<Done, Error> {
+    fn run(
+        self,
+        together: &Arc<AtomicBool>,
+        origin: Instant,
+        of: Option<(&crom_core::domain::Domain, &str)>,
+    ) -> Result<Done, Error> {
         match self {
             Work::Activity(activity) => {
                 let (owner, mut cycle, mut steps) = *activity;
                 cycle.end_with(together);
+                cycle.share_origin(origin);
                 let _running = Running::enter(&owner);
                 steps(&mut cycle).map(Done::Activity)
             }
@@ -884,16 +890,19 @@ impl Work<'_, '_> {
                 let whole = stage.cycle().pace_alone(false);
                 let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
                 let done = Sequence::from_chain(vec![(label.clone(), StageSetup::default(), make)], Vec::new())
+                    .from_origin(origin)
                     .run_whole(whole, Some(together), None, Some(&label))?;
-                Ok(Done::Activity(
-                    done.stages.first().map_or(done.whole, |(_, step)| RunReport::of_step(step, &done.whole)),
-                ))
+                Ok(Done::Activity(match done.stages.first() {
+                    Some((_, step)) => RunReport::of_step(step, &done.whole),
+                    None => done.whole,
+                }))
             }
             Work::Steps(chained) => {
                 let Chain { owner, schedule, stages, triggers } = *chained;
                 let _running = Running::enter(&owner);
                 // The signals are for the thread that drives the run.
                 Sequence::from_chain(stages, triggers)
+                    .from_origin(origin)
                     .run_until(
                         schedule.handle_signals(false),
                         Some(together),
@@ -1296,10 +1305,10 @@ fn drive_all(
             let body = move || {
                 // However it ends, a panic included, the others are told (D-118).
                 let _together = Together(together.clone());
-                if !gate.arrive() {
+                let Some(origin) = gate.arrive() else {
                     return Ok(None);
-                }
-                work.run(&together, run_domain.map(|domain| (domain, run_owner))).map(Some)
+                };
+                work.run(&together, origin, run_domain.map(|domain| (domain, run_owner))).map(Some)
             };
             match make_thread(threads, made, &name, body) {
                 Ok(handle) => handles.push((a, l, handle)),
@@ -1345,7 +1354,8 @@ fn drive_all(
         let mut here_done = None;
         let driven = match (here, whole.as_mut()) {
             (Some(here), _) => {
-                match drive_here(here, &mut drivers, &together, run_domain.map(|domain| (domain, run_owner))) {
+                let origin = gate.origin().unwrap_or_else(Instant::now);
+                match drive_here(here, &mut drivers, &together, origin, run_domain.map(|domain| (domain, run_owner))) {
                     Ok(done) => {
                         here_done = Some(done);
                         Ok(())
@@ -1405,18 +1415,19 @@ const THREADS_READY_WITHIN: Duration = Duration::from_secs(5);
 // only: nothing can be seen half done after a panic.
 #[derive(Default)]
 struct Gate {
-    state: Mutex<(usize, Option<bool>)>,
+    state: Mutex<(usize, Option<bool>, Option<Instant>)>,
     moved: std::sync::Condvar,
 }
 
 impl Gate {
-    // A thread is there: it waits until it is let go, and says whether it is to go.
-    fn arrive(&self) -> bool {
+    // A thread is there: it waits until it is let go, and says whether it is to go, with
+    // the origin of the run (D-179).
+    fn arrive(&self) -> Option<Instant> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.0 += 1;
         self.moved.notify_all();
         let state = self.moved.wait_while(state, |s| s.1.is_none()).unwrap_or_else(PoisonError::into_inner);
-        state.1 == Some(true)
+        state.2.filter(|_| state.1 == Some(true))
     }
 
     // Whether `count` threads are there within `within`.
@@ -1427,8 +1438,17 @@ impl Gate {
         state.0 >= count
     }
 
+    // The origin of the run, once they were let go.
+    fn origin(&self) -> Option<Instant> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).2
+    }
+
+    // Lets them go, or not; those that go share this instant as the origin of their periods.
     fn release(&self, go: bool) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(go);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.1 = Some(go);
+        state.2 = Some(Instant::now());
+        drop(state);
         self.moved.notify_all();
     }
 }
@@ -1496,6 +1516,7 @@ fn drive_here(
     here: Here<'_, '_>,
     drivers: &mut [Driver<'_>],
     together: &Arc<AtomicBool>,
+    origin: Instant,
     of: Option<(&crom_core::domain::Domain, &str)>,
 ) -> Result<Done, Error> {
     let first = drivers.len();
@@ -1532,8 +1553,12 @@ fn drive_here(
     };
     let _running = Running::enter(&owner);
     let chained = chain_name.as_deref().map(|name| crate::run::InChain { name, of });
-    let done =
-        Sequence::of_stages(stages, triggers).run_whole(whole, Some(together), chained.as_ref(), alone.as_deref())?;
+    let done = Sequence::of_stages(stages, triggers).from_origin(origin).run_whole(
+        whole,
+        Some(together),
+        chained.as_ref(),
+        alone.as_deref(),
+    )?;
     // Ended by a component shut down: said so, as a run of one cycle says it (D-174).
     let mut whole = done.whole;
     if whole.stop == crate::Stop::Step && drivers.iter().any(|d| d.ended == Some(crate::Stop::Finalized)) {
@@ -1542,7 +1567,10 @@ fn drive_here(
     let mut steps = done.stages.into_iter().skip(first);
     Ok(match chain_name {
         Some(_) => Done::Steps(ChainReport { whole, stages: steps.collect() }),
-        None => Done::Activity(steps.next().map_or(whole, |(_, step)| RunReport::of_step(&step, &whole))),
+        None => Done::Activity(match steps.next() {
+            Some((_, step)) => RunReport::of_step(&step, &whole),
+            None => whole,
+        }),
     })
 }
 

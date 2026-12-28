@@ -528,7 +528,7 @@ fn cycler(a: &Value, log: &mut Log) -> Result<(), String> {
     let ran = crom::run(&components, vec![], vec![chain]);
     flags.over.store(true, Ordering::SeqCst);
     let reports = ran.map_err(|e| e.to_string())?;
-    let whole = reports.chains.first().map(|c| c.whole).ok_or("the run gave no report of its chain")?;
+    let whole = reports.chains.first().map(|c| c.whole.clone()).ok_or("the run gave no report of its chain")?;
     let s = state.lock().unwrap_or_else(PoisonError::into_inner);
     let expect: Vec<(u32, u32)> = {
         let e = flags.expect.lock().unwrap_or_else(PoisonError::into_inner).clone();
