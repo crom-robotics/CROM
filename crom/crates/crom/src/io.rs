@@ -1673,6 +1673,12 @@ impl RawIn {
         self.sources.refused.lost()
     }
 
+    /// Of [`RawIn::lost`], how many never reached their writer: lost on the link between
+    /// machines before the gateway got them (D-175).
+    pub(crate) fn lost_upstream(&self) -> u64 {
+        self.sources.refused.lost_upstream()
+    }
+
     /// How many of its real-time reads were overtaken by a writer at every try (D-177).
     pub(crate) fn busy(&self) -> u64 {
         self.sources.busy

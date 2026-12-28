@@ -841,7 +841,8 @@ before it started. An answer is not lost because the server that gave it has lef
 A loss is never silent (D-171): a client that asks more than its server keeps for it without
 looking, or that calls faster than its server takes (its requests overwritten in its own
 history, `Options::history` of the client), gets `Error::Lost` from `take` once for each
-loss (`requests` says which), then the answers kept; `Server::lost()` and `Client::lost()`
+loss (`cause`, a `crom::Loss`: `Overwritten` answers, requests lost `ByServer`, or answers lost
+`OnLink` between machines; its message says which in every language), then the answers kept; `Server::lost()` and `Client::lost()`
 count them, and `crom ps` shows them (`LOST`). `Client::wait` sleeps until an answer may have
 arrived (not in a step). `Options::capacity` is the
 largest request and the largest response. A server with no rate of its own waits for its

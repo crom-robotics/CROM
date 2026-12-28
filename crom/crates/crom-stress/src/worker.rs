@@ -98,6 +98,10 @@ pub fn main(role: &str, args: &str) -> i32 {
             return 2;
         }
     };
+    // A message read wrong is kept next to the logs, whole, to tell where it changed.
+    if let Some(dir) = std::path::Path::new(str_of(&args, "log")).parent() {
+        crate::wire::keep_bad_in(dir, str_of(&args, "name"));
+    }
     let log = match Log::create(std::path::Path::new(str_of(&args, "log"))) {
         Ok(l) => l,
         Err(e) => {
@@ -1103,9 +1107,9 @@ fn client(w: &mut Worker) -> Result<(), String> {
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        if let crom::Error::Lost { count, requests, .. } = &e {
+                        if let crom::Error::Lost { count, cause, .. } = &e {
                             k.told += count;
-                            k.told_requests += if *requests { *count } else { 0 };
+                            k.told_requests += if *cause == crom::Loss::ByServer { *count } else { 0 };
                         }
                         errors += 1;
                         if first_error.is_empty() {

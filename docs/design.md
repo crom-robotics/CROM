@@ -7322,7 +7322,7 @@ recovers (it falls behind and counts, it never blocks a writer).
   client waited for answers that would never come. It now tells the client as a local server
   does (D-171): an answer marked lost (`crom_core::endpoint::lost_requests`, the one encoding
   for both) with the first request lost and how many, so the client's `take` gives
-  `Error::Lost { requests: true }`; counted as `requests_lost`. Found writing its test: a
+  `Error::Lost { cause: Loss::ByServer }`; counted as `requests_lost`. Found writing its test: a
   gateway reader that attached before its writer wrote anything counted nothing lost before
   its first message (it took a start of 0 for "unknown"); it now knows that all its writer
   writes is its own, for the forwarders of topics as well.
@@ -8275,6 +8275,14 @@ from the text above:
   `Status::Lost`, TypeScript `Status.Lost`, Ada `Lost_Error`) once, then the answers kept.
   `ask`, `call_wait` and `answer` look for the newest answer, never the one overwritten, and
   do not stumble on an older loss. An action client says it through its `take` too.
+- **The cause of a loss** (2026-12-28): `Error::Lost { cause }`, a `crom::Loss`: `Overwritten`
+  (its answers, before it took them), `ByServer` (its requests, by a server or by the gateway
+  asking a server of another machine), `OnLink` (its answers, lost on the link between
+  machines: what never reached the writer of its reply topic, `Past::lost_upstream`, which the
+  client tells from what was overwritten by the count of its reply input, `RawIn::lost_upstream`,
+  before and after it reads). It replaces the `requests` flag. Every binding shows the text of
+  the core (`crom_last_error`), so the cause reaches each language's message with no change of
+  the C interface; the status stays `CROM_ERR_LOST`.
 - **Every request answered once, in any order.** A client keeps which of its last 4096
   requests still wait for their answer (a bit each, fixed, nothing allocated as it asks). An
   answer to one of them is handed out once, whenever it comes; a second one (two servers), one
@@ -8337,8 +8345,8 @@ from the text above:
   requests lost are the `lost` numbers just before the first that came after them; the server
   answers them with one message on the reply topic of that client whose number has the top bit
   set (`LOST_MARK | first`) and whose 8 bytes of body say how many (service format 3). The
-  `take` of the client gives `Error::Lost { count, requests: true }` once for them
-  (`requests: false` for its own answers overwritten), before the answers kept, and `lost()`
+  `take` of the client gives `Error::Lost { count, cause: Loss::ByServer }` once for them
+  (`Loss::Overwritten` for its own answers overwritten, `Loss::OnLink` for answers lost on the link between machines), before the answers kept, and `lost()`
   counts every call it was told lost (C `crom_client_lost`). A second server that tells the same
   loss does not tell it twice. `ask`, `call_wait` and `answer` wait for the newest request,
   which only a newer one could overwrite: they never meet it.

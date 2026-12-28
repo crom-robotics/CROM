@@ -74,17 +74,16 @@ pub enum Error {
         /// What happened.
         reason: String,
     },
-    /// Calls of a client that will never be answered (D-171): its answers were overwritten
-    /// before it took them (it asked more than its server keeps for it without looking), or
-    /// its server lost its requests (it called faster than the server took them). The
-    /// answers left are still handed out.
+    /// Calls of a client that will never be answered (D-171), and why ([`Loss`]): its answers
+    /// were overwritten before it took them, its server lost its requests, or the answers were
+    /// lost on the link between machines. The answers left are still handed out.
     Lost {
         /// Service or action involved.
         name: String,
         /// How many calls were lost.
         count: u64,
-        /// Whether its server lost the requests; otherwise, the answers were lost.
-        requests: bool,
+        /// Why they were lost.
+        cause: Loss,
     },
     /// A call that waits was made inside a step, which must not wait: it would break the
     /// pace of the component. Nothing was sent.
@@ -150,6 +149,20 @@ pub enum Error {
     Io(std::io::Error),
 }
 
+/// Why calls of a client were lost ([`Error::Lost`], D-171).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loss {
+    /// Its answers were overwritten in its reply topic before it took them: it asked more than
+    /// its server keeps for it without looking.
+    Overwritten,
+    /// Its server lost its requests, overwritten before it took them: it called faster than
+    /// the server serves (also the gateway asking a server on another machine for it).
+    ByServer,
+    /// Its answers were lost on the link between machines: asked of a server on another
+    /// machine, no answer came back (D-175).
+    OnLink,
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -166,15 +179,20 @@ impl fmt::Display for Error {
             }
             Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
             Error::Unanswered { name, reason } => write!(f, "{name}: {reason}"),
-            Error::Lost { name, count, requests: false } => write!(
+            Error::Lost { name, count, cause: Loss::Overwritten } => write!(
                 f,
                 "{name}: {count} answer(s) overwritten before they were taken: it asked more than its server \
                  keeps for it without looking (history in the options the service is served with)"
             ),
-            Error::Lost { name, count, requests: true } => write!(
+            Error::Lost { name, count, cause: Loss::ByServer } => write!(
                 f,
                 "{name}: {count} request(s) lost by the server, overwritten before it took them: the client \
                  called faster than the server serves (history in the options the client is made with)"
+            ),
+            Error::Lost { name, count, cause: Loss::OnLink } => write!(
+                f,
+                "{name}: {count} answer(s) lost on the link between machines: asked of a server on another \
+                 machine, no answer came back (a link cut or congested; counted by the gateway)"
             ),
             Error::WouldBlock { name, what } => {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
