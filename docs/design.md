@@ -7683,7 +7683,7 @@ tests (D-173).
 
 ### 13.22 What crosses machines is checked end to end (D-185)
 
-**Status.** Proposed (2026-12-28), for fmrico. Not implemented.
+**Status.** Accepted (fmrico 2026-12-28), with two conditions: measure the cost per message before closing it, and keep trying to reproduce the corruption with the instrumentation to confirm the cause.
 
 **The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
 message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
