@@ -1722,7 +1722,6 @@ impl RawIn {
         self.sources.refused.note_lost(n, upstream);
     }
 
-
     /// How many of its real-time reads were overtaken by a writer at every try (D-177).
     pub(crate) fn busy(&self) -> u64 {
         self.sources.busy
