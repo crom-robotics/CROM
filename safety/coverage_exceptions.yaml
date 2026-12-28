@@ -589,12 +589,6 @@ CE-101:
   never: "true"
   kind: system
   reason: "Writing how the components are fails only on an error of the file system."
-CE-102:
-  file: "crom/crates/crom/src/run.rs"
-  condition: "Some(crate::schedule::Entry::Order { period, offset, .. }) if !self.driven => {"
-  never: "false"
-  kind: defensive
-  reason: "A stage takes its time from its sequence (begin_within): the order of the machine places the sequence, not its stages."
 CE-103:
   file: "crom/crates/crom/src/run.rs"
   condition: "if shutdown::requested() && !self.driven {"
@@ -818,3 +812,54 @@ CE-138:
   never: "false"
   kind: defensive
   reason: "A whole that runs one step alone is always given that step (a run of one activity, the steps of a chain are refused empty before)."
+CE-139:
+  file: "crom/crates/crom-shm/src/map.rs"
+  condition: "if done.is_err() && file.metadata().is_ok_and(|m| m.len() != before) {"
+  never: "true"
+  kind: system
+  reason: "The length set after the memory was reserved fails, or posix_fallocate grows the file and then fails: an error of the file system a test cannot cause (a full /dev/shm fails before the length moves)."
+CE-140:
+  file: "crom/crates/crom-shm/src/reader.rs"
+  condition: "if futex::wait(self.registry.acked(), rung, left).is_err() {"
+  never: "true"
+  kind: system
+  reason: "A futex wait fails only on an error of the system."
+CE-141:
+  file: "crom/crates/crom-shm/src/registry.rs"
+  condition: "&& std::fs::remove_file(base.join(name)).is_ok()"
+  never: "false"
+  kind: interleaving
+  reason: "Another process (the daemon, a writer that closes) removes the same lost segment between the listing and the removal."
+  shown_by: ["crom/crates/crom-shm/src/tests.rs::a_reader_that_dies_after_its_slot_closed_leaves_nothing_behind"]
+CE-142:
+  file: "crom/crates/crom-shm/src/rt.rs"
+  condition: "if let Ok(set) = crate::sys::affinity_of(main) {"
+  never: "false"
+  kind: system
+  reason: "sched_getaffinity of the process's own main thread fails only on an error of the system."
+CE-143:
+  file: "crom/crates/crom-shm/src/writer.rs"
+  condition: "if self.registry.entry(index).word.load(SeqCst) == word {"
+  never: "false"
+  kind: interleaving
+  reason: "The reader whose segment could not be mapped left between the scan and the look after the failure."
+  shown_by: ["crom/crates/crom-shm/tests/stress.rs::readers_come_and_go_while_the_writer_publishes"]
+CE-144:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "} else if waited > 0 && waited >= away / 2 {"
+  never: "true"
+  kind: system
+  reason: "A cycle kept from its processor by a thread of more priority: only where real time is permitted (the CI), as reactions.rs::a_real_time_cycle_kept_from_its_processor_says_it_waited_for_it checks."
+CE-160:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if required || !self.warned.contains(writer) {"
+  never: "false"
+  kind: defensive
+  reason: "A writer said without help is known to the input from then on; it is forgotten only once it leaves the listing, which takes it out of the said ones too, and a writer id never comes back."
+CE-161:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if wait_free && crate::describe::requested() {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]

@@ -268,6 +268,29 @@ fn add_named(chained: *mut crom_chain_t, component: *mut crom_component_t, book:
 }
 
 #[test]
+fn a_stage_on_requests_without_a_server_is_refused_when_its_chain_runs() {
+    let t = TestDir::new();
+    let component = t.component("asked");
+    let book = (Book::default(), "a");
+    let (name, mut once) = (c("asked"), every_ms(2));
+    once.max_cycles = 1;
+    let mut chained = null_mut();
+    assert_eq!(unsafe { crom_chain_create(name.as_ptr(), &once, &mut chained) }, CROM_OK);
+    let mut s = stage(&book.0, &[]);
+    s.component = component;
+    s.step = Some(named_step);
+    s.user = &book as *const (Book, &str) as *mut c_void;
+    assert_eq!(unsafe { crom_chain_add_on_request(chained, &s) }, CROM_OK, "{}", last_error());
+    assert_ne!(unsafe { crom_chain_run(chained, null_mut(), null_mut(), 0) }, CROM_OK);
+    assert!(last_error().contains("no server"), "{}", last_error());
+    assert!(book.0.order.lock().unwrap().is_empty(), "it never ran");
+    unsafe {
+        crom_chain_destroy(chained);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
 fn loops_run_components_in_order_alone_or_in_a_run() {
     let t = TestDir::new();
     let (first, second) = (t.component("first"), t.component("second"));

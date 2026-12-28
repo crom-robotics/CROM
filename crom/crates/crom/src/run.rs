@@ -599,7 +599,8 @@ impl Schedule {
         if !self.offset.is_zero() && !self.clock {
             return Err(wrong("offset: it places the cycles of a clock, and it has none".into()));
         }
-        if self.clock && self.wrong_rate.is_none() && self.offset >= self.period {
+        // A wrong rate was refused above: the period is the one asked for.
+        if self.clock && self.offset >= self.period {
             return Err(wrong(format!(
                 "offset: {} is not within its period ({}): from zero to less than the period",
                 DurationText(self.offset),
@@ -2086,11 +2087,8 @@ impl Cycle {
     // clock, shared by its processes: D-49 (2)). Before its first cycle, an instant of its
     // grid reached less than half a period ago is taken: the thread of an activity comes a
     // little after the origin of its run; one later starts at the next instant.
+    // Never for a stage: it begins with the cycle that drives it, which keeps the grid.
     fn grid_start(&self) -> Instant {
-        // A stage begins with the cycle that drives it, which keeps the grid and the place.
-        if self.driven {
-            return Instant::now();
-        }
         let (origin, offset) = match (&self.planned, self.run_origin) {
             (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),
             (_, Some(origin)) => (self.mono_ns(origin), self.schedule.offset),

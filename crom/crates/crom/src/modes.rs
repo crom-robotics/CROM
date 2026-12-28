@@ -1054,10 +1054,9 @@ impl Drop for ModeRequest {
     fn drop(&mut self) {
         let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
         let sending = work.to_send.iter().any(|(k, ..)| *k == self.key);
+        // Still to send: kept, with it, until it is sent.
         if sending {
-            if let Some(s) = work.sent.get_mut(&self.key) {
-                s.followed = false;
-            }
+            work.sent.entry(self.key).and_modify(|s| s.followed = false);
         } else {
             work.sent.remove(&self.key);
         }

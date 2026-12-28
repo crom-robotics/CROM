@@ -353,3 +353,44 @@ fn a_remap_keeps_how_a_real_time_input_reads() {
     assert_eq!(strict.topic(), "/fixed");
     assert_eq!(strict.get().unwrap(), Some(&Text("kept".into())));
 }
+
+// Readied twice, a real-time input says a writer without help once; a writer that left but
+// whose value it still holds is not said at all; a lifeline it cannot read is left as it is.
+#[test]
+fn a_real_time_input_says_a_writer_without_help_once_and_never_one_that_left() {
+    let t = TestDomain::new();
+    let mut w = t.component("elastic");
+    let mut out = w.connect_out::<Text>("/once").unwrap();
+    out.set(&Text("a".into())).unwrap();
+    let mut c = t.component("reader");
+    let mut input = c.connect_in::<Text>("/once").unwrap();
+    assert_eq!(input.get().unwrap(), Some(&Text("a".into())));
+    // Not a lifeline: the name of one, too short for one.
+    let junk = t.dir.join(crom_shm::names::LIFELINES).join("4000000-1");
+    std::fs::write(&junk, [0u8; 4]).unwrap();
+    input.prepare_realtime().unwrap();
+    input.prepare_realtime().unwrap();
+    // Looked for dead writers a few times meanwhile (every 100 ms, without the daemon).
+    std::thread::sleep(Duration::from_millis(350));
+    assert!(junk.exists());
+    assert_eq!(input.get().unwrap(), Some(&Text("a".into())));
+
+    let mut gone = t.component("gone");
+    let mut left = gone.connect_out::<Text>("/left").unwrap();
+    left.set(&Text("b".into())).unwrap();
+    let mut held = c.connect_in::<Text>("/left").unwrap();
+    assert_eq!(held.get().unwrap(), Some(&Text("b".into())));
+    drop(left);
+    drop(gone);
+    let start = Instant::now();
+    while held.has_writer() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never seen gone");
+        assert_eq!(held.get().unwrap(), Some(&Text("b".into())), "what it read stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Read once the discoverer saw it leave: it stays as left, for what it holds.
+    assert!(crom_shm::discoverer::settle(&t.dir, Duration::from_secs(5)));
+    assert_eq!(held.get().unwrap(), Some(&Text("b".into())));
+    held.prepare_realtime().unwrap();
+    assert_eq!(held.get().unwrap(), Some(&Text("b".into())));
+}
