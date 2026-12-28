@@ -3186,16 +3186,14 @@ impl Cycle {
     #[doc(hidden)]
     pub fn on_new_data(&mut self) {
         self.schedule.on_new_data = true;
-        self.contract.wake_on(crate::contract::Source::Data);
-        self.tell_contract();
+        self.wake_on(crate::contract::Source::Data);
     }
 
     /// It also runs as soon as a server among its ports is asked. See [`StageSetup::on_request`].
     #[doc(hidden)]
     pub fn on_request(&mut self) {
         self.schedule.on_request = true;
-        self.contract.wake_on(crate::contract::Source::Requests);
-        self.tell_contract();
+        self.wake_on(crate::contract::Source::Requests);
     }
 
     /// A trigger that makes this stage run. See [`StageSetup::on`].
@@ -3210,9 +3208,16 @@ impl Cycle {
             } else {
                 crate::contract::Source::ChainTrigger(trigger.name().to_string())
             };
-            self.contract.wake_on(source);
-            self.tell_contract();
+            self.wake_on(source);
         }
+    }
+
+    // Something more wakes it: its contract says it, with the least gap it was given, also when
+    // that was given first (a contract by its clock alone has no gap to keep).
+    fn wake_on(&mut self, source: crate::contract::Source) {
+        self.contract.wake_on(source);
+        self.contract.set_min_gap(self.schedule.at_most);
+        self.tell_contract();
     }
 
     // Listens to `trigger`; whether it was new. The trigger of its own inputs and requests
@@ -3993,7 +3998,9 @@ impl StageSetup {
 
     /// The component also runs as soon as a server among its own ports (a service or an
     /// action) is asked, also between the cycles of its sequence (D-161): as
-    /// [`StageSetup::on_new_data`], on the topics its requests arrive on.
+    /// [`StageSetup::on_new_data`], on the topics its requests arrive on. Without
+    /// [`StageSetup::at_most`], on each request as it comes, not at the rate of its sequence
+    /// (D-181): `crom check` cannot bound it until it says one.
     pub fn on_request(&mut self) -> &mut Self {
         self.on_request = true;
         self
@@ -4356,6 +4363,8 @@ impl<'a> Sequence<'a> {
         }
         check_triggers(&triggers, &stages, schedule.period)?;
         // On data without at_most: at most as many runs for data as the sequence has cycles.
+        // Woken by requests without at_most: each request as it comes (D-181), and `crom
+        // check` cannot bound it until a least gap is declared.
         for (_, stage) in &mut stages {
             let cycle = stage.cycle_mut();
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
@@ -4364,6 +4373,7 @@ impl<'a> Sequence<'a> {
                 && cycle.schedule.at_most.is_none()
                 && !most_asked
                 && cycle.schedule.clock
+                && !cycle.schedule.on_request
             {
                 cycle.at_most_every(schedule.period);
             }

@@ -249,6 +249,20 @@ fn run_program(which: &str) {
             sequence.add(&late, (), never).unwrap().hz_from(|| 0.0);
             sequence.run(hz(100.0)).unwrap();
         }
+        "on_requests" => {
+            // Steps woken by requests (D-181): without at_most no least gap is said; with it, its
+            // gap, also when at_most is said before on_request; one on data keeps the period of
+            // its chain as its gap.
+            let (mut s, mut l, mut d) = (component("served"), component("limited"), component("data"));
+            let served = s.serve_bytes("/add", "t/srv/Add", Options::default()).unwrap();
+            let limited = l.serve_bytes("/sum", "t/srv/Add", Options::default()).unwrap();
+            let input = text_in(&mut d, "/chatter");
+            let mut chain = crom::Chain::new("serve", hz(10.0));
+            chain.add(&s, served, never).unwrap().on_request();
+            chain.add(&l, limited, never).unwrap().on_request().at_most(20.0);
+            chain.add(&d, input, never).unwrap().on_new_data();
+            chain.run_alone().unwrap();
+        }
         "slow_start" => {
             let mut c = component("slow");
             let mut out = text_out(&mut c, "/slow");
@@ -530,6 +544,22 @@ fn a_rate_that_is_asked_is_said_as_it_would_be_now() {
     assert_eq!((of("/b", "period"), of("/b", "min_gap")), ("50ms".into(), "25ms".into()), "{text}");
     // One it cannot give yet: that of its sequence.
     assert_eq!(of("/late", "period"), "10ms", "{text}");
+    nothing_left(&d.real);
+}
+
+#[test]
+fn a_step_on_requests_without_at_most_says_no_least_gap() {
+    let d = describe("on_requests", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    let gap = |node: &str| {
+        get(&y, &[node, "crom", "cycle", "min_gap"])
+            .map(|_| scalar(&y, &[node, "crom", "cycle", "min_gap"]).to_string())
+    };
+    assert_eq!(gap("/served"), None, "{text}");
+    assert_eq!(gap("/limited").as_deref(), Some("50ms"), "{text}");
+    assert_eq!(gap("/data").as_deref(), Some("100ms"), "{text}");
     nothing_left(&d.real);
 }
 

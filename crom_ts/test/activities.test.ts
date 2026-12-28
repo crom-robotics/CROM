@@ -311,6 +311,41 @@ test('onRequest wakes an activity when its server is asked', async () => {
   asker.close();
 });
 
+// D-181: with a clock of 30 s and no atMost, each request as it comes (the old rule answered the
+// second at the next tick); with atMost, from the first request to the last answer at least one
+// gap (the first may be served by the first tick of the clock, the next two are runs for
+// requests a gap apart), which holds on any load (16.18).
+async function serveThreeWithASlowClock(name: string, atMost?: number): Promise<number> {
+  const server = new Component(`ts_${name}_server`);
+  const asker = new Component(`ts_${name}_client`);
+  const add = server.serve(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
+  const client = asker.client(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
+  let served = 0;
+  const options = atMost === undefined ? { period: 30, onRequest: [add] } : { period: 30, onRequest: [add], atMost };
+  server.activity('answer', options, (cycle) => {
+    served += add.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) }));
+    if (served >= 3) cycle.stop();
+  });
+  const running = run(server, { handleSignals: false });
+  const first = performance.now();
+  for (const n of [1n, 2n, 3n]) assert.equal((await client.ask({ a: n, b: 10n }, 10))['sum'], n + 10n);
+  const span = (performance.now() - first) / 1000;
+  await running;
+  server.close();
+  asker.close();
+  return span;
+}
+
+test('onRequest with a clock of 30 s serves each request as it comes', async () => {
+  const span = await serveThreeWithASlowClock('slow');
+  assert(span < 10, `${span} s`);
+});
+
+test('onRequest with atMost waits for its gap, never for its clock', async () => {
+  const span = await serveThreeWithASlowClock('limited', 5);
+  assert(span >= 0.2 && span < 10, `${span} s`);
+});
+
 test('several components in one run, each with its life cycle', async () => {
   const a = new Component('ts_many_a');
   const b = new Component('ts_many_b');

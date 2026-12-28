@@ -306,7 +306,8 @@ Generic inputs and outputs (`connectInGeneric`, `connectOutGeneric`: `AnyIn`, `A
 ports as any other in `inputs`, `outputs`, `onNewData` and `onNewDataOf`.
 - **`on: [triggers]`**: as soon as another activity raises one of them.
 - **`atMost`**: for data, requests and triggers, at most this many runs per second (checked
-  by the core, as `hz`).
+  by the core, as `hz`); without it, each request is served as it comes (D-181), and
+  `crom check` cannot bound the activity (unknown).
 
 With none of `hz` and `period` it has no clock and runs only for what wakes it (the core
 looks between wake-ups at a pace of its own); with neither

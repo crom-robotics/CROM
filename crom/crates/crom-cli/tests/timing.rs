@@ -1089,6 +1089,27 @@ fn a_trigger_of_the_chain_is_no_arrival_of_the_chain() {
     assert!(v == Verdict::Unknown && text.contains("/b:rt: no least gap"), "{text}");
 }
 
+// A step of a chain woken by requests without at_most serves each request as it comes
+// (D-181): no least gap, so neither it nor its chain is proven until it says one.
+#[test]
+fn a_step_on_requests_without_at_most_is_not_proven() {
+    use crom::contract::Source as S;
+    let mut s = chain_of(
+        "rt",
+        10,
+        &[Step("/a:rt", Some(10), None, vec![], 1000, &[]), Step("/b:rt", Some(10), None, vec![], 2000, &[])],
+    );
+    cycle_of(&mut s, "/b:rt").contract.arrival =
+        crom::contract::Arrival::Mixed { period: ms(10), min_gap: None, sources: vec![S::Requests] };
+    let (v, text) = verdict(&s, "chain rt of p");
+    assert!(v == Verdict::Unknown && text.contains("/b:rt: no least gap"), "{text}");
+    // With at_most, analysed: the clock and the requests at their gap, 2 x 3 ms every 10 ms.
+    cycle_of(&mut s, "/b:rt").contract.arrival =
+        crom::contract::Arrival::Mixed { period: ms(10), min_gap: Some(ms(10)), sources: vec![S::Requests] };
+    assert_eq!(chain_task(&s, "chain rt of p").streams, Ok(vec![ms(10), ms(10)]));
+    assert_eq!(verdict(&s, "chain rt of p").0, Verdict::Pass);
+}
+
 // A chain is one thread: its steps never block each other, whatever they hold. Each other
 // thread that holds a state of less priority blocks once: an activity, or a chain however many
 // of its steps hold it (EasyNav: three activities and the slow chain, 4 x 1 ms).

@@ -978,6 +978,12 @@ fn a_reply_topic_lives_as_long_as_its_client() {
 // A client in a thread of its own that asks `n` times, `gap` apart, and says how long each
 // answer took to come back.
 fn ask_in_turn(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle<Vec<Duration>> {
+    let spanning = ask_in_turn_spanning(t, n, gap);
+    std::thread::spawn(move || spanning.join().unwrap().0)
+}
+
+// The same, and the time from the first request to the last answer.
+fn ask_in_turn_spanning(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle<(Vec<Duration>, Duration)> {
     let mut asking = t.component("asking");
     std::thread::spawn(move || {
         let mut client = asking.client::<Add>("/add").unwrap();
@@ -988,6 +994,7 @@ fn ask_in_turn(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle
         }
         std::thread::sleep(Duration::from_millis(100));
         let mut took = Vec::new();
+        let first = Instant::now();
         for a in 0..n {
             std::thread::sleep(gap);
             let asked = Instant::now();
@@ -1002,7 +1009,7 @@ fn ask_in_turn(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle
             }
             took.push(asked.elapsed());
         }
-        took
+        (took, first.elapsed())
     })
 }
 
@@ -1247,10 +1254,28 @@ fn a_server_of_one_of_several_activities_answers_every_client() {
 }
 
 // The same with the component's own cycle as the step, a chain run alone and a slow clock:
-// the step wakes on each request, at most as often as it says, also when asked again before
-// its gap ends: the chain wakes for it then (D-173).
+// without at_most the step runs on each request as it comes, not once per cycle of its chain
+// (D-181): three requests in turn, answered long before the clock (with the old rule the
+// second waited for it, 30 s; not a latency, 16.18).
 #[test]
 fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
+    let span = serve_three_in_a_slow_chain(None);
+    assert!(span < Duration::from_secs(10), "{span:?}");
+}
+
+// With at_most it waits for its gap, never for the clock: the chain wakes for it when the gap
+// ends (D-173, D-181).
+#[test]
+fn with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock() {
+    let span = serve_three_in_a_slow_chain(Some(5.0));
+    // On any load (16.18): the first may be served by the first tick of the clock, but the
+    // runs for the next two come after they are asked, a whole gap apart.
+    assert!(span >= Duration::from_millis(200) && span < Duration::from_secs(10), "{span:?}");
+}
+
+// A chain of 30 s run alone whose step serves /add on requests, at most `hz` if given: from the
+// first of three requests asked in turn to the last answer.
+fn serve_three_in_a_slow_chain(hz: Option<f64>) -> Duration {
     let t = TestDomain::new();
     let mut side = t.component("server");
     let server = side.serve::<Add>("/add").unwrap();
@@ -1258,7 +1283,7 @@ fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
     let served = Arc::new(AtomicU32::new(0));
     let s = served.clone();
     let mut chain = crom::Chain::new("serve", Schedule::every(Duration::from_secs(30)).handle_signals(false));
-    chain
+    let step = chain
         .add(&side, server, move |ctx, server| {
             let n = u32::try_from(server.serve(add)?).unwrap_or(0);
             if s.fetch_add(n, Ordering::SeqCst) + n >= 3 {
@@ -1266,14 +1291,16 @@ fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
             }
             Ok(())
         })
-        .unwrap()
-        .on_request()
-        .at_most(100.0);
-    let asking = ask_in_turn(&t, 3, Duration::ZERO);
+        .unwrap();
+    step.on_request();
+    if let Some(hz) = hz {
+        step.at_most(hz);
+    }
+    let asking = ask_in_turn_spanning(&t, 3, Duration::ZERO);
     chain.run_alone().unwrap();
-    let took = asking.join().unwrap();
+    let (_, span) = asking.join().unwrap();
     assert_eq!(served.load(Ordering::SeqCst), 3);
-    assert!(took.iter().all(|d| *d < Duration::from_millis(200)), "{took:?}");
+    span
 }
 
 // D-171: what a client is told lost and what it takes add up to what it asked, exactly, also

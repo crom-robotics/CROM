@@ -5877,7 +5877,9 @@ public:
     }
 
     /// The component also runs as soon as a server among its ports (a service, an action) is
-    /// asked (D-161), also between the cycles of the sequence, which wakes up for it.
+    /// asked (D-161), also between the cycles of the sequence, which wakes up for it. Without
+    /// at_most(), on each request as it comes (D-181): crom check cannot bound it until it
+    /// says one.
     Stage & on_request()
     {
       on_request_ = true;

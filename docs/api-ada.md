@@ -552,7 +552,9 @@ chain, which wakes up for it: a trigger the core raises when a sample arrives on
 topics, or the data of the stage's own inputs. A cycle woken by data runs only the stages
 that listen; the others wait for the clock, whose instants stay where they were. For data,
 `At_Most` bounds the runs for data, besides those of the clock (so it may be more often than
-the chain); without it, as many runs for data as the chain has cycles. In the step,
+the chain); without it, as many runs for data as the chain has cycles. A step woken by requests
+without `At_Most` serves each request as it comes (D-181), not once per cycle of the chain;
+`crom check` cannot bound it (unknown) until it says `At_Most`. In the step,
 `Fired` and `Has_New` say whether, and on which topic, there is data the stage has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
 table of readers, which the writer wakes and nobody counts as a reader. `chain_on_data` in

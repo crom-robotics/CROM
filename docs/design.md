@@ -3228,7 +3228,8 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
    its gap ends, a data cycle, not at its next instant by the clock (a server on requests
    with a clock of 30 s asked twice in a row answered the second after 30 s: fixed with
    `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked`). So `at_most`
-   may be more often than the loop, which 8.21 refuses for other triggers.
+   may be more often than the loop, which 8.21 refuses for other triggers. For requests, D-181
+   (8.33): without `at_most`, each request as it comes.
 6. **What `crom check` counts.** A stage on data at its own rate plus its `at_most`. The
    cycles of the loop by the clock may wait for a data cycle in progress: the longest data
    cycle is added to their response time, and to the deadline check of the loop.
@@ -4313,6 +4314,55 @@ Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance
 **Found and left open.** A step of a chain on requests (`on_request()` in a chain with a
 long clock) answers the second request of a client only at its next clock tick: present
 before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
+Closed by D-181 (8.33).
+
+### 8.33 Requests are served as they come (D-181)
+
+**What.** Rule 5 of 8.23 changes for requests. A step woken by the requests to its servers
+(`on_request`) and **without `at_most`** runs on each request as it comes, also between the
+cycles of its chain: it is no longer held to one run for requests per cycle of the chain.
+**With `at_most`** it is limited as before (rule 3 of 8.21: what comes sooner waits, several
+are one, and the chain wakes for it when its gap ends, not at its next tick) and `crom check`
+analyses it with that gap. A step woken only by data keeps rule 5 of 8.23: without `at_most`,
+at most as many runs for data as its chain has cycles. A step woken by both, without
+`at_most`, runs on each of them: one rule per step, the one of its requests.
+
+**Why.** A server of a chain with a slow clock (30 s) answered the second request of a client
+30 s later: a client waits for its answer, and a rate it never asked for is no answer. Data
+carries the latest value, so missing one between two cycles loses nothing a cycle will not
+see; a request is one call, waited for by someone. Serving it as it comes is what a ROS 2
+programmer expects of a service (simple by default, 18.0).
+
+**What `crom check` says.** Such a step is a sporadic task without a least separation:
+its contract carries no `min_gap` (the core no longer puts the period of its chain there), so
+`crom check` says UNKNOWN for its response and that of its chain ("no least gap between its
+activations (at_most)") until a least separation is declared, as for any sporadic contract
+without one. Whoever needs it proven says `at_most`.
+
+**How.** One line in the core where a sequence gives the steps on data their default
+`at_most` (the period of the sequence): a step on requests gets none. Nothing else changes:
+a run for requests is a data cycle (8.23, rule 4), and the wake after a deferred `at_most`
+(8.23, rule 5) is the mechanism of the limited case. Every binding builds its schedule in the
+core, so none changes.
+
+**Found on the way.** A stage given `at_most` before `on_request` or `on_new_data` (the order
+in which a chain builds the stages it was given) lost its gap in its contract: a contract of a
+clock alone has no place for one, and adding the source kept none. `crom check` said UNKNOWN for
+a gap that was declared. Every source a cycle adds now carries the gap of its schedule
+(`Cycle::wake_on`), in whatever order they were said.
+
+**Rejected.** A default `at_most` for requests (the period, or a fixed rate): either the
+latency of the clock again, or a number nobody chose that `crom check` would take as declared.
+
+**Tests.** Rust `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked` (no `at_most`, three
+requests in turn with a clock of 30 s, all answered long before it: a bound of seconds, not a
+latency, 16.18), 
+`with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock` (from the first request
+to the last answer at least one gap, which holds on any load), and the contract without
+`min_gap` (`a_step_on_requests_without_at_most_says_no_least_gap`, which also covers the gap
+said before `on_request`); C++, Python and Ada the same (Ada T67 without `At_Most`, T79 with it); TypeScript
+an activity of a 30 s clock on requests; `crom check` UNKNOWN for a step on requests without
+a least gap (`a_step_on_requests_without_at_most_is_not_proven`).
 
 ## 9. The life cycle
 
@@ -15680,3 +15730,4 @@ When you add a decision, add its row.
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
+| D-181 | 8.33 Requests are served as they come | 8.21, 8.23, D-161, D-167 |

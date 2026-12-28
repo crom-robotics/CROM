@@ -3693,7 +3693,8 @@ class Sequence:
         soon as a server among them is asked: in all, also between the cycles of the sequence,
         which wakes up for it (D-156, D-161). For data, ``at_most`` is
         the most runs for data, besides those of its own rate; without it, as many as the
-        sequence has cycles.
+        sequence has cycles. With ``on_request`` and no ``at_most``, it runs on each request
+        as it comes (D-181), and ``crom check`` cannot bound it until it says one.
 
         ``hz`` and ``at_most`` can also be functions that give the rate: they are called
         each time the component becomes active, with no transition in progress and before
