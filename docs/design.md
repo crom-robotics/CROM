@@ -7219,9 +7219,46 @@ recovers (it falls behind and counts, it never blocks a writer).
   loses none), and past 5 s the link is made again and what it held is lost and counted. In two
   of four full runs (one of them before this decision) communication between the machines did
   not come back within 60 s of the last cut: the bench's checks of resuming and of the last
-  messages fail. Open, for fmrico: the routers' `wait_before_close` and the reconnection after
-  it are Zenoh's; whether CROM documents a router configuration for links that are cut, or the
-  bench keeps cuts under it.
+  messages fail.
+- **Resolved (2026-12-28): Zenoh makes the link again, CROM has nothing to redo, and the
+  failure was the bench's.** A full run with the routers' logs at debug (seed 1) showed, after
+  each cut that closed the link, router a trying again (`connect/timeout_ms` -1 for a router,
+  retried every 1 s doubling to 4 s) and the link made again 0.1 to 3.5 s after the cut healed;
+  the routers then declare again what each side has (the gateway's publishers, subscribers,
+  queryables and tokens stay declared to its own router, whose link to it is on the machine and
+  never closed: `cromd` logged no loss of its router), and every channel came back. What failed
+  was the end of the run: the cut of 70 s pushed the later ones back (the plan placed each after
+  the one before), the last cut healed 0.3 s before the end, which stops the askers at once and
+  waits 5 s for the last messages, while the link, closed during that cut, was made again 3.5 s
+  after it healed. The checks then saw "nothing after a cut" (the askers in this run, the topics
+  in the earlier ones, depending on those seconds). The bench now runs after its last cut for as
+  long as a channel may take to come back, cuts in turn shorter and longer than
+  `wait_before_close` (the quick level too: one of 6 to 8 s), waits for each to come back before
+  the next, judges that a shorter cut loses nothing, and counts the links made again
+  (`router_links_remade`). No router or session configuration of CROM changes: the link comes
+  back with `rmw_zenohd`'s own. Measured: quick seeds 1 to 5 pass, every cut back within 4.7 s,
+  1 link made again in 3 of the 5 (the long cut), 0 to 1763 messages lost near it, all counted;
+  full seed 1, 20 cuts (10 of 0.7 to 3.8 s, 9 of 6.8 to 14.8 s, one of 70 s): every channel
+  back within 9.3 s of each heal, the link made again 10 times (each longer cut), nothing lost
+  near a shorter cut, 87 786 messages of topics with history lost near the longer ones, all
+  counted. Found in the same runs and left open: a message read whole but wrong (its checksum,
+  or its inner length) in 3 of 6 full runs, twice on the big topic lent to Zenoh (one of them
+  before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
+  on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
+  not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **A router configuration for links that are cut** is documented (`docs/features.md`, "When
+  the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
+  one rides through longer cuts with nothing lost while the router holds whatever else goes to
+  that machine; the senders' histories must hold that long at their rate), and the values
+  recommended (`rmw_zenohd`'s 5 s; longer only for a network whose longer cuts the robot should
+  ride through, always under the lease of 60 s, the same on both routers, and with histories
+  that hold that long at their rates). Measured with 15 s (full seed 1,
+  `CROM_STRESS_WAIT_BEFORE_CLOSE_MS`): the link closed 6 times instead of 10, every channel
+  back within 11.2 s, but cuts of 12 to 13 s lost some 2300 messages each of a history of 256
+  at 200 Hz (counted): the senders' histories, not the routers, bound what a long wait keeps.
+  In that run the goal client also took an `Error::Lost` of a result (said as "overwritten",
+  open: the text of a client's `Error::Lost` does not tell a loss on the link from an overwrite,
+  as the log now does; it would take a field in the public `Error::Lost`).
 
 ### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
 
