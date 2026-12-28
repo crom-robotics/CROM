@@ -56,7 +56,6 @@ struct Console {
     // The thread that writes, as it says itself once running, and its worker.
     writer: OnceLock<std::thread::Thread>,
     worker: OnceLock<crom_shm::Worker>,
-    file: Option<std::fs::File>,
     progress: (Mutex<()>, Condvar),
 }
 
@@ -78,7 +77,6 @@ fn console() -> &'static Console {
 
 impl Console {
     fn new() -> Console {
-        use std::os::fd::AsFd;
         let slots = (0..LINES)
             .map(|i| Slot {
                 turn: AtomicUsize::new(i),
@@ -86,8 +84,6 @@ impl Console {
                 words: std::array::from_fn(|_| AtomicU64::new(0)),
             })
             .collect();
-        // Its standard error, as a file of its own: one write per line, under no lock.
-        let file = std::io::stderr().as_fd().try_clone_to_owned().ok().map(std::fs::File::from);
         Console {
             slots,
             head: AtomicUsize::new(0),
@@ -100,7 +96,6 @@ impl Console {
             stuck: AtomicBool::new(false),
             writer: OnceLock::new(),
             worker: OnceLock::new(),
-            file,
             progress: (Mutex::new(()), Condvar::new()),
         }
     }
@@ -192,16 +187,12 @@ impl Console {
         self.progressed();
     }
 
+    // One line on the standard error of the process as it is now: file descriptor 2, which
+    // the program may have redirected meanwhile (a test that captures it), never a copy kept
+    // from before. The lock of `std::io::stderr()` is taken only here, by this thread: no
+    // cycle waits for it. A console that is gone is no reason to fail.
     fn write(&self, bytes: &[u8]) {
-        // A console that is gone is no reason to fail.
-        match &self.file {
-            Some(file) => {
-                let _ = std::io::Write::write_all(&mut &*file, bytes);
-            }
-            None => {
-                let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), bytes);
-            }
-        }
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), bytes);
     }
 
     fn progressed(&self) {

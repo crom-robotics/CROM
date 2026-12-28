@@ -7967,6 +7967,11 @@ the lines said just before a quick exit reach the console; every language throug
   (`crom_shm::of_crom`) or one that runs cycles goes on at once; any other thread, the
   program's own, waits at most a second for its line to be written, as it did when it wrote
   it itself: what it says next comes after it, and an exit does not lose it.
+- The thread writes each line on file descriptor 2 as it is then (`std::io::stderr()`, whose
+  lock only this thread takes): a program that redirects its standard error after the first
+  line (a test that captures it, as EasyNav's do) gets the next ones there, never a copy of
+  the descriptor kept from before (`log.rs`
+  `a_redirected_standard_error_gets_the_lines_said_after`).
 - A full queue: the line is lost and counted; the thread says `N console line(s) lost: the
   console was slower than the program (D-186)` once it can. The count is
   `crom::console::lost()` and the word `console_lost` of every status page of the process:
