@@ -569,7 +569,7 @@ Nobody writes a thread, a lock or a barrier.
 
 The ports of an activity are known before it runs. `inputs(...)` names the inputs (and shared
 readers and mailbox receivers) whose picture each cycle takes when it begins, and `outputs(...)` the outputs, shared writers and
-mailbox senders its step writes; both become the activity's own. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes.
+mailbox senders its step writes; both become the activity's own. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it.
 
 ```cpp
 activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);

@@ -415,7 +415,7 @@ thread, a lock or a barrier.
 The ports of an activity are known before it runs. `inputs=[...]` are those whose picture
 each cycle takes when it begins (topics, `Shared` readers, `Mailbox` receivers), and
 `outputs=[...]` those its step writes (outputs, `Shared` writers, `Mailbox` senders); both
-become the activity's own. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes. While it runs, its outputs are written from its step only
+become the activity's own. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it. While it runs, its outputs are written from its step only
 (`crom.Status.ACTIVITY` otherwise), and its inputs show, during each step, what their topics
 held when its cycle began.
 

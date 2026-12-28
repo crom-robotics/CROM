@@ -3444,7 +3444,8 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 
    A component with a single activity names nothing: every port of the component is that
    activity's, as today, and its description says so (`owns` lists every input and output of
-   the component, written once in the core for every language, 11.3). With several, writing an output that no activity named is
+   the component, written once in the core for every language, 11.3). A mailbox or a shared
+   value belongs to the process, not to a component: the activity that uses it names it. With several, writing an output that no activity named is
    `Error::Activity`, and the error says which activity should name it.
 2. **One writer, one thread; no `std::thread`; one life cycle per component with its
    barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of

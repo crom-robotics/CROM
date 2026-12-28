@@ -317,7 +317,7 @@ a clock nor something that wakes it, it is refused. **`inputs`** are inputs whos
 each step takes (`get()` gives what they held when the step began); while the run lasts they
 are used only in the steps of their activity. **`outputs`** are outputs written only by this
 activity's steps: no thread of CROM writes them while the run lasts, and in its
-description they are its own. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes. Between activities of the same program the core cannot tell
+description they are its own. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it. Between activities of the same program the core cannot tell
 them apart (all their steps run in the one thread of Node, never two at once), so that
 part is the program's to keep. `maxCycles` (more than zero, as the core says in every
 language: leave it out for no limit), `deadline`,
