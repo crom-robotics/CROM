@@ -901,7 +901,8 @@ impl Scn {
             }
             if thr.1 > thr.0 + 1 {
                 // Which threads: those of the busiest sample of each half, by name.
-                let busiest = |w: &[&Sample]| w.iter().max_by_key(|x| x.threads).map(|x| x.names.clone()).unwrap_or_default();
+                let busiest =
+                    |w: &[&Sample]| w.iter().max_by_key(|x| x.threads).map(|x| x.names.clone()).unwrap_or_default();
                 let (before, after) = (busiest(a), busiest(b));
                 let grew: Vec<String> = after
                     .iter()
