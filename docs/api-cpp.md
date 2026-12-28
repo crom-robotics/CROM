@@ -873,6 +873,17 @@ robot.when_quiet([&] {
 
 `reconfigure.cpp` in `crom_examples` is a complete program.
 
+The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. `component.in_quiet(work, timeout)` asks for it as `when_quiet` does and waits
+for it, from outside the run: it returns what `work` returns and rethrows what it throws. While
+no run drives the group it runs at once in the calling thread. A `crom::Error`:
+`Status::Closed` if the run ends before it ran, `Status::Unanswered` if it did not start within
+`timeout` (then it never runs; begun, it is waited for to its end), `Status::Activity` from a
+step of the group or inside code for a transition, `Status::WouldBlock` from another step.
+
+```cpp
+auto cmd = robot.in_quiet([&] {return state.with([](auto & s) {return s.cmd_vel;});}, 1s);
+```
+
 ### Between activities, without locks
 
 ```cpp

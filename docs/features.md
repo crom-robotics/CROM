@@ -780,6 +780,11 @@ configuration is given as a function and asked again each time the component bec
 What is asked from outside meanwhile waits, and is not lost. In Rust, C, C++, Python and Ada
 (the example `run_reconfigure`).
 
+That work is code of the transitions of the component: it reaches the guarded states its
+activities use, active or inactive. A test, a supervisor or a tool reads a consistent large
+state of a running system with `in_quiet`, which does such work and waits for it, giving back
+what it returns; before and after the run it simply runs. In Rust, C, C++, Python and Ada.
+
 A step knows how its cycles went so far: how many ended late and how many never started. A
 program lowers its own load before the schedule has to stop it.
 
