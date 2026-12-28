@@ -683,8 +683,10 @@ from outside the run (D-180): it returns what `work()` returns and raises what i
 code of the transitions of the component, in whatever state it is. While no run drives the
 group it runs at once in the calling thread. A `crom.Error`: `Status.CLOSED` if the run ends
 before it ran, `Status.UNANSWERED` if it did not start within `timeout` seconds (then it never
-runs; begun, it is waited for to its end), `Status.ACTIVITY` from a step of the group or inside
-code for a transition, `Status.WOULD_BLOCK` from another step.
+runs; begun, it is waited for to its end), `Status.ACTIVITY` from a step of the group,
+`Status.WOULD_BLOCK` from another step or from the thread that does the work of the group while
+it is busy elsewhere (it could never start). In code for the transitions of the group, which
+holds it, it runs at once.
 
 ```python
 state = robot.in_quiet(lambda: robot.state, 1.0)

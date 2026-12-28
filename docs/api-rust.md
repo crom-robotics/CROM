@@ -712,9 +712,11 @@ for it, from outside the run (a test, a supervisor, a tool): it returns what the
 its error is the caller's (the run goes on), and its panic goes on in the caller. While no run
 drives the group it runs at once in the calling thread. `Error::Closed` if the run ends before
 it ran; `Error::Unanswered` if it did not start within `timeout`, and then it never runs (begun,
-it is waited for to its end). From a step of the group it is `Error::Activity` (it would wait
-for itself), from another step `Error::WouldBlock`, and inside code for a transition
-`Error::Activity`: there `when_quiet`. Work left with `when_quiet` that the end of a run leaves
+it is waited for to its end). In code for the transitions of the group, which holds it, it runs
+at once. From a step of the group it is `Error::Activity` (it would wait for itself);
+`Error::WouldBlock` from another step, and from the thread that does the work of the group while
+it is busy elsewhere (code of another group it drives), where it could never start: there
+`when_quiet`. Work left with `when_quiet` that the end of a run leaves
 undone is said once in the log.
 
 ```rust

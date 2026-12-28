@@ -324,8 +324,10 @@ crom_status_t crom_component_when_quiet(
  * uses every guarded state its cycles use, in every state of the run. While no run drives
  * the group it runs at once in this thread. CROM_ERR_CLOSED if the run ends before it ran;
  * CROM_ERR_UNANSWERED if it did not start within `timeout_ns` (positive), and then it never
- * runs (begun, it is waited for to its end). CROM_ERR_ACTIVITY from a step of the group or
- * inside code for a transition, CROM_ERR_WOULD_BLOCK from another step. `work` is never
+ * runs (begun, it is waited for to its end). In code for the transitions of the group, which
+ * holds it, it runs at once. CROM_ERR_ACTIVITY from a step of the group, CROM_ERR_WOULD_BLOCK
+ * from another step or from the thread that does the work of the group, busy elsewhere (it
+ * could never start). `work` is never
  * called after this returns, so `context` may be on the caller's stack; the component is
  * not held meanwhile, and the work may use it. */
 crom_status_t crom_component_in_quiet(

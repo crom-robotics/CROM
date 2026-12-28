@@ -286,10 +286,12 @@ package Crom is
    --  Does Work as When_Quiet does and waits for it (D-180): what Do_Work leaves in Work is
    --  the answer, and what it raises is raised here. It is code of the transitions of C: it
    --  uses every guarded state the activities of C use, active or inactive. While no run
-   --  drives the group it runs at once in this task. Closed_Error if the run ends before it
-   --  ran; Unanswered_Error if it did not start within Timeout (then it never runs; begun, it
-   --  is waited for to its end); Activity_Error from a step of the group or inside code for a
-   --  transition, Would_Block_Error from another step (there use When_Quiet).
+   --  drives the group it runs at once in this task, and so it does in code for the
+   --  transitions of the group, which holds it. Closed_Error if the run ends before it ran;
+   --  Unanswered_Error if it did not start within Timeout (then it never runs; begun, it is
+   --  waited for to its end); Activity_Error from a step of the group; Would_Block_Error from
+   --  another step or from the task that does the work of the group, busy elsewhere (it could
+   --  never start): there use When_Quiet.
    procedure In_Quiet (C : in out Component; Work : in out Quiet_Work'Class; Timeout : Duration);
 
    ------------

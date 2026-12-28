@@ -17,7 +17,7 @@
 
 use crate::run::{State, Transition};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,10 @@ pub(crate) struct Life {
     // Work to do with no step of the group in progress (D-147), and whether there is any.
     work: Mutex<std::collections::VecDeque<QuietWork>>,
     has_work: std::sync::atomic::AtomicBool,
+    // The thread that does that work while a run drives the group, and the one that holds
+    // its steps out for a transition now (`this_thread`, 0 for none, D-180).
+    worker: AtomicUsize,
+    holder: AtomicUsize,
     next_id: AtomicU64,
     teller: crate::report::Teller,
     // A reaction of a cycle that follows (an activity), for the cycle that drives the life
@@ -106,6 +110,13 @@ thread_local! {
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // The group whose step this thread runs now, 0 for none.
     static STEP_OF: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Its address tells this thread from the others that live.
+    static THREAD: u8 = const { 0 };
+}
+
+// What tells this thread from the others that live (never 0).
+fn this_thread() -> usize {
+    THREAD.with(|t| t as *const u8 as usize)
 }
 
 // Marks this thread as holding the steps of a group out, until it is dropped.
@@ -353,6 +364,8 @@ impl Life {
             activations: AtomicU64::new(0),
             work: Mutex::new(std::collections::VecDeque::new()),
             has_work: std::sync::atomic::AtomicBool::new(false),
+            worker: AtomicUsize::new(0),
+            holder: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             reaction: Mutex::new(None),
         }
@@ -478,16 +491,20 @@ impl Life {
         if STEP_OF.with(std::cell::Cell::get) == self.mark() {
             return Err(refused("in_quiet from a step of its own group would wait for itself: use when_quiet"));
         }
-        // Its steps already held out by this thread (its own quiet work): done now.
-        let held = HELD.with(std::cell::Cell::get) == self.mark();
-        if !held && in_hook() {
-            return Err(refused("in_quiet inside code for a transition would wait for the transition: use when_quiet"));
+        // Its steps already held out by this thread (its own quiet work, code for its
+        // transitions, a change of parameters): done now.
+        let me = this_thread();
+        let held = HELD.with(std::cell::Cell::get) == self.mark() || self.holder.load(Ordering::SeqCst) == me;
+        let would_block = |what: &str| crate::Error::WouldBlock { name: who.to_string(), what: what.to_string() };
+        if !held && self.has_drivers() && self.worker.load(Ordering::SeqCst) == me {
+            // The thread that would do it is this one, busy here: it could never start.
+            return Err(would_block(
+                "in_quiet from the thread that does the work of its group, outside it (code of another group): it \
+                 would never start; use when_quiet",
+            ));
         }
         if !held && crate::run::in_step() {
-            return Err(crate::Error::WouldBlock {
-                name: who.to_string(),
-                what: "in_quiet waits: use when_quiet".into(),
-            });
+            return Err(would_block("in_quiet waits: use when_quiet"));
         }
         let asked = Arc::new(Asked { turn: Mutex::new(Turn::Waiting(Box::new(code))), done: Default::default() });
         let ticket = Ticket(asked.clone());
@@ -566,6 +583,7 @@ impl Life {
     pub(crate) fn drop_work(&self, who: &str) {
         let left = std::mem::take(&mut *self.work.lock().unwrap_or_else(|e| e.into_inner()));
         self.has_work.store(false, Ordering::SeqCst);
+        self.worker.store(0, Ordering::SeqCst);
         let untold = left.iter().filter(|work| !work.waited).count();
         // Dropped without the lock: it is code of the program.
         drop(left);
@@ -714,10 +732,20 @@ impl Life {
     pub(crate) fn hold(&self, who: &str) {
         self.barrier.fetch_add(1, Ordering::SeqCst);
         self.wait_steps(who);
+        self.holder.store(this_thread(), Ordering::SeqCst);
     }
 
     pub(crate) fn release(&self) {
+        self.holder.store(0, Ordering::SeqCst);
         self.barrier.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// This thread does the quiet work of the group while its run drives it (D-180).
+    pub(crate) fn works_here(&self) {
+        let me = this_thread();
+        if self.worker.load(Ordering::Relaxed) != me {
+            self.worker.store(me, Ordering::SeqCst);
+        }
     }
 
     fn wait_steps(&self, who: &str) {
@@ -1002,6 +1030,41 @@ mod in_quiet_tests {
         let work = life.take_work().unwrap();
         assert_eq!(life.do_work(work).0, Ok(()));
         life.driver_ended();
+    }
+
+    // From the thread that does the work of the group, outside it: it could never start, so
+    // it is refused at once. Holding the steps out for a transition: done at once, here.
+    #[test]
+    fn what_could_never_start_is_refused_at_once_and_a_held_group_is_done_here() {
+        let life = Life::new(Default::default());
+        life.driver_started();
+        life.works_here();
+        let asked = Instant::now();
+        let refused = life.in_quiet("/c", || Ok(()), LONG).unwrap_err();
+        assert!(
+            matches!(refused, crate::Error::WouldBlock { ref what, .. } if what.contains("never start")),
+            "{refused:?}"
+        );
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        // Another thread waits for it, and this one does it between its cycles.
+        let life = Arc::new(life);
+        let waiter = {
+            let life = life.clone();
+            std::thread::spawn(move || life.in_quiet("/c", || Ok(3), LONG))
+        };
+        queued(&life);
+        let work = life.take_work().unwrap();
+        assert_eq!(life.do_work(work).0, Ok(()));
+        assert_eq!(waiter.join().unwrap().unwrap(), 3);
+        // Code for a transition of the group, with its steps held out: at once.
+        life.hold("/c");
+        let here = std::thread::current().id();
+        assert!(life.in_quiet("/c", move || Ok(std::thread::current().id() == here), LONG).unwrap());
+        life.release();
+        life.driver_ended();
+        life.drop_work("/c");
+        // The run over, nobody does its work: at once again.
+        assert_eq!(life.in_quiet("/c", || Ok(5), LONG).unwrap(), 5);
     }
 
     // Plain work left at the end is counted; work waited for is told to its waiter instead.

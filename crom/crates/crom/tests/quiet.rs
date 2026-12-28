@@ -587,8 +587,9 @@ fn refused_as_activity(found: Result<u64, Error>) -> bool {
 // Work in quiet is code of the transitions of the component that asked for it (D-180): from
 // when_quiet and in_quiet it uses the guarded states its activities use, active and inactive
 // inside one run; another thread, and a state only another component uses, are refused it.
-// in_quiet from a step of its own group is Error::Activity, from another's WouldBlock, and
-// inside code for a transition Error::Activity; before and after the run it runs at once.
+// in_quiet from a step of its own group is Error::Activity, from another's WouldBlock; in the
+// code of its transitions it runs at once, in that of another group driven by the same thread
+// it is WouldBlock at once; before and after the run it runs at once.
 #[test]
 fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() {
     let t = TestDomain::new();
@@ -630,12 +631,28 @@ fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() 
         })
         .unwrap();
     }
-    // In its own code for a transition: refused, it would wait for that transition.
+    // In its own code for a transition the group is held: at once, in that thread, with the
+    // states its cycles use.
     let in_hook = Arc::new(Mutex::new(Vec::new()));
     {
-        let (from, seen) = (robot.clone(), in_hook.clone());
+        let (from, seen, plan) = (robot.clone(), in_hook.clone(), plan.clone());
         robot.on_transition(move |_| {
-            seen.lock().unwrap().push(from.in_quiet(|| Ok(()), LONG).map_err(reason));
+            let hook = std::thread::current().id();
+            let plan = plan.clone();
+            let found = from.in_quiet(move || Ok((std::thread::current().id() == hook, plan.with(|v| *v)?)), LONG);
+            seen.lock().unwrap().push(found.map_err(reason));
+            Ok(())
+        });
+    }
+    // In the code of another group, driven by the same thread: it could never start, so it
+    // is refused at once, not after its timeout.
+    let in_other = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (from, seen) = (robot.clone(), in_other.clone());
+        other.on_transition(move |_| {
+            let asked = Instant::now();
+            let found = from.in_quiet(|| Ok(()), LONG);
+            seen.lock().unwrap().push((matches!(found, Err(Error::WouldBlock { .. })), asked.elapsed()));
             Ok(())
         });
     }
@@ -694,10 +711,12 @@ fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() 
         }
     }
     let in_hook = in_hook.lock().unwrap();
+    // Configure and activate, and the four asked from outside.
+    assert!(in_hook.len() >= 6 && in_hook.iter().all(|r| matches!(r, Ok((true, _)))), "in the hook: {in_hook:?}");
+    let in_other = in_other.lock().unwrap();
     assert!(
-        !in_hook.is_empty()
-            && in_hook.iter().all(|r| r.as_ref().is_err_and(|why| why.contains("inside code for a transition"))),
-        "in the hook: {in_hook:?}"
+        in_other.len() >= 2 && in_other.iter().all(|(refused, took)| *refused && *took < Duration::from_secs(1)),
+        "in another group's code: {in_other:?}"
     );
 }
 

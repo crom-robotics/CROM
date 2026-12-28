@@ -2398,11 +2398,13 @@ class Component(_Handle):
         """Do ``work()`` as :meth:`when_quiet` does and wait for it: what it returns or raises.
 
         It is code of the transitions of this component (D-180), active or inactive. While
-        no run drives the group it runs at once in this thread. An :class:`Error`:
-        ``Status.CLOSED`` if the run ends before it ran, ``Status.UNANSWERED`` if it did
-        not start within ``timeout`` seconds (then it never runs; begun, it is waited for to
-        its end), ``Status.ACTIVITY`` from a step of the group or inside code for a
-        transition, ``Status.WOULD_BLOCK`` from another step: there use :meth:`when_quiet`.
+        no run drives the group it runs at once in this thread, and so it does in code for
+        the transitions of the group, which holds it. An :class:`Error`: ``Status.CLOSED``
+        if the run ends before it ran, ``Status.UNANSWERED`` if it did not start within
+        ``timeout`` seconds (then it never runs; begun, it is waited for to its end),
+        ``Status.ACTIVITY`` from a step of the group, ``Status.WOULD_BLOCK`` from another
+        step or from the thread that does the work of the group, busy elsewhere (it could
+        never start): there use :meth:`when_quiet`.
         """
         if not callable(work):
             raise Error(Status.ARGUMENT, 'work must be callable')

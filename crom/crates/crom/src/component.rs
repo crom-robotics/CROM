@@ -753,11 +753,13 @@ impl<S: Source> Component<S> {
     /// Does `work` as [`Component::when_quiet`] does and waits for it (D-180): what it
     /// returns, its error, or its panic. An error of `work` is the caller's: the run goes on.
     ///
-    /// While no run drives the group it runs at once in this thread. `Error::Closed` if the
-    /// run ends before it ran; `Error::Unanswered` if it did not start within `timeout`, and
-    /// then it never runs (begun, it is waited for to its end). From a step of the group it
-    /// is `Error::Activity` (it would wait for itself), from another step `Error::WouldBlock`,
-    /// and inside code for a transition `Error::Activity`: there use `when_quiet`.
+    /// While no run drives the group it runs at once in this thread, and so it does in code
+    /// for the transitions of the group, which holds it. `Error::Closed` if the run ends
+    /// before it ran; `Error::Unanswered` if it did not start within `timeout`, and then it
+    /// never runs (begun, it is waited for to its end). From a step of the group it is
+    /// `Error::Activity` (it would wait for itself); `Error::WouldBlock` from another step, and
+    /// from the thread that does the work of the group while it is busy elsewhere (code of
+    /// another group it drives): that could never start. There use `when_quiet`.
     ///
     /// ```ignore
     /// let pose = node.in_quiet({ let state = state.clone(); move || state.with(|s| s.pose) }, Duration::from_secs(1))?;

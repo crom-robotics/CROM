@@ -4561,10 +4561,12 @@ public:
   /// Does `work` as when_quiet() does and waits for it (D-180): what it returns, or what it
   /// throws. It is code of the transitions of this component: it uses every guarded state its
   /// activities use, active or inactive. While no run drives the group it runs at once in
-  /// this thread. A crom::Error: Status::Closed if the run ends before it ran,
-  /// Status::Unanswered if it did not start within `timeout` (then it never runs; begun, it
-  /// is waited for to its end), Status::Activity from a step of the group or inside code for
-  /// a transition, Status::WouldBlock from another step (there use when_quiet()).
+  /// this thread, and so it does in code for the transitions of the group, which holds it. A
+  /// crom::Error: Status::Closed if the run ends before it ran, Status::Unanswered if it did
+  /// not start within `timeout` (then it never runs; begun, it is waited for to its end),
+  /// Status::Activity from a step of the group, Status::WouldBlock from another step or from
+  /// the thread that does the work of the group, busy elsewhere (it could never start):
+  /// there use when_quiet().
   ///
   ///     auto pose = robot.in_quiet([&] {return state.with([](auto & s) {return s.pose;});}, 1s);
   template<typename Work>

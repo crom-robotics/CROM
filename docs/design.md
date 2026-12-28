@@ -4476,11 +4476,17 @@ interface uses so that the component is not held while it waits) queues a ticket
 a condition variable, no polling:
 - it runs at once, in the caller's thread, while no run drives the group (looked at under the
   lock of the queue, which the end of a run takes after its last driver ended: no work is left
-  behind), and also when the caller already holds the steps of the group out (its own quiet
-  work, a change of parameters);
-- `Error::Activity` from a step of the group (the thread notes the group whose step it runs)
-  and inside code for a transition; `Error::WouldBlock` from a step of another group; a
-  timeout of zero is `Error::Argument`;
+  behind), and also when the caller already holds the steps of the group out: its own quiet
+  work, a change of parameters, or code for the transitions of the group (the `Life` notes
+  the thread that holds it, `holder`), simpler for the program than an error;
+- what can be proven never to start fails at once, never after its timeout: the `Life` notes
+  the thread that makes its transitions and does its quiet work while a run drives it
+  (`worker`, noted before the first transition of any group the thread drives); called from
+  that thread outside that work (the code of another group the same thread drives) it is
+  `Error::WouldBlock`;
+- `Error::Activity` from a step of the group (the thread notes the group whose step it runs);
+  `Error::WouldBlock` from a step of another group; a timeout of zero is `Error::Argument`;
+  code for a transition of a group driven by another thread may wait for it;
 - the error of the work is the caller's and does not end the run; its panic is caught in the
   thread of the run and resumed in the caller;
 - `Error::Closed` when the run ends with the ticket in the queue; `Error::Unanswered` (what the
@@ -4497,7 +4503,8 @@ what it throws; Python `component.in_quiet(fn, timeout)`; Ada `In_Quiet (C, Work
 with a `Quiet_Work`, whose `Do_Work` leaves the answer in it. Not in TypeScript, as
 `when_quiet`. Tests: `crom/src/group.rs` (`in_quiet_tests`: closed at the end of a run,
 timeout never run, begun waited for, errors and panics to the caller, at once without a run
-and inside its own quiet work, plain work counted apart), `crom/tests/quiet.rs`
+and inside its own quiet work, plain work counted apart, refused at once from the thread that
+would do it, at once while it holds the group), `crom/tests/quiet.rs`
 (`work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive`,
 `plain_work_left_at_the_end_of_a_run_is_said_once`), `crom-sys/tests/activities.rs`
 (`work_waited_for_from_c_runs_in_quiet_and_gives_its_status`), and one in the `test_api` of

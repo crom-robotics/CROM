@@ -878,7 +878,9 @@ for it, from outside the run: it returns what `work` returns and rethrows what i
 no run drives the group it runs at once in the calling thread. A `crom::Error`:
 `Status::Closed` if the run ends before it ran, `Status::Unanswered` if it did not start within
 `timeout` (then it never runs; begun, it is waited for to its end), `Status::Activity` from a
-step of the group or inside code for a transition, `Status::WouldBlock` from another step.
+step of the group, `Status::WouldBlock` from another step or from the thread that does the work
+of the group while it is busy elsewhere (it could never start). In code for the transitions of
+the group, which holds it, it runs at once.
 
 ```cpp
 auto cmd = robot.in_quiet([&] {return state.with([](auto & s) {return s.cmd_vel;});}, 1s);

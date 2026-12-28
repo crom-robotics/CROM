@@ -2104,7 +2104,11 @@ impl Cycle {
                 if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.take()) {
                     self.answer(Asker::Mailbox(seq), TRANSITION_INVALID);
                 }
-            } else if let Some(transition) = self.next_transition() {
+            } else if let Some(transition) = {
+                // This thread makes its transitions and does its quiet work (D-180).
+                self.works_here();
+                self.next_transition()
+            } {
                 return Ok(Begin::Transition(transition));
             } else {
                 self.quiet_work();
@@ -2409,6 +2413,14 @@ impl Cycle {
         }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
+    }
+
+    /// The thread that calls this one makes the transitions of its group and does its quiet
+    /// work (D-180), if these cycles lead its life cycle.
+    pub(crate) fn works_here(&self) {
+        if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
+            life.works_here();
+        }
     }
 
     // Does what was left for a moment with no step of the group in progress (D-147), and

@@ -602,8 +602,9 @@ from outside the run (D-180): what `Do_Work` leaves in `Work` is the answer, and
 is raised there. The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. While no run drives the group it runs at once in the
 calling task. `Closed_Error` if the run ends before it ran; `Unanswered_Error` if it did not
 start within `Timeout` (then it never runs; begun, it is waited for to its end);
-`Activity_Error` from a step of the group or inside code for a transition, `Would_Block_Error`
-from another step.
+`Activity_Error` from a step of the group, `Would_Block_Error` from another step or from the
+task that does the work of the group while it is busy elsewhere (it could never start). In code
+for the transitions of the group, which holds it, it runs at once.
 
 `At_Most` is a duration; `Crom.At_Most_Hz (Crom.On_New_Data, 200.0)` gives it from a rate,
 checked by the core. A schedule without a clock (`On_New_Data`, `On_Request`, `On_Trigger`)

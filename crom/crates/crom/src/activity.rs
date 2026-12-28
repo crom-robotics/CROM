@@ -1328,6 +1328,8 @@ fn drive_all(
     for driver in &mut drivers {
         driver.cycle.end_with(&together);
         driver.cycle.set_role("drives the life cycle");
+        // This thread drives them all: known before the first transition of any (D-180).
+        driver.cycle.works_here();
     }
     // Several components: one cycle of this thread drives each of them in turn.
     let mut whole = if drivers.len() > 1 {
