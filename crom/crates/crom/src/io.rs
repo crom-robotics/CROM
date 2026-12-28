@@ -192,7 +192,17 @@ impl Source {
     fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
         self.head = None;
         let Source {
-            history: Some(history), reader, taken, refused, declined, lost, end, head, handed, superseded, ..
+            history: Some(history),
+            reader,
+            taken,
+            refused,
+            declined,
+            lost,
+            end,
+            head,
+            handed,
+            superseded,
+            ..
         } = self
         else {
             return 0;
