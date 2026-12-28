@@ -183,6 +183,9 @@ pub struct Machines {
     pub budgets: BTreeMap<String, Duration>,
     /// `sections:` of the file: the most each guarded state is held, by its name.
     pub sections: BTreeMap<String, Duration>,
+    /// `sections:` of the file per holder: the most each holder holds a state, by the state and
+    /// the holder (an activity, a component, a chain by its name).
+    pub sections_by: BTreeMap<String, BTreeMap<String, Duration>>,
     /// `timing:` of each machine; the empty name, of the file for all (and this computer).
     pub timing: BTreeMap<String, Timing>,
 }
@@ -190,6 +193,22 @@ pub struct Machines {
 impl Machines {
     fn timing_of(&self, machine: &str) -> Option<Timing> {
         self.timing.get(machine).or_else(|| self.timing.get("")).copied()
+    }
+
+    /// The guarded states `locks` with what the file says `holder` holds each: the file wins
+    /// over the code, per holder before for every holder; a section of the state or of a family
+    /// it is of (D-150), the longest when several say it.
+    pub fn sections_of(&self, locks: &[Lock], holder: &str) -> Vec<Lock> {
+        let mut out = locks.to_vec();
+        for lock in &mut out {
+            let names = |name: &String| *name == lock.name || crom::describe::in_family(&lock.name, name);
+            let own = self.sections_by.iter().filter(|(n, _)| names(n)).filter_map(|(_, by)| by.get(holder)).max();
+            let all = self.sections.iter().filter(|(n, _)| names(n)).map(|(_, d)| d).max();
+            if let Some(said) = own.or(all) {
+                lock.max_hold = Some(*said);
+            }
+        }
+        out
     }
 }
 
@@ -287,20 +306,7 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnDat
                 None => (k.arrival.streams(), k.deadline),
             };
             let timing = machines.timing_of(&machine).unwrap_or_default();
-            let mut locks = k.locks.clone();
-            // The file wins over the code: the section of the state, or of a family it is
-            // of (D-150); the longest when several say it.
-            for lock in &mut locks {
-                let said = machines
-                    .sections
-                    .iter()
-                    .filter(|(name, _)| **name == lock.name || crom::describe::in_family(&lock.name, name))
-                    .map(|(_, d)| *d)
-                    .max();
-                if said.is_some() {
-                    lock.max_hold = said;
-                }
-            }
+            let locks = machines.sections_of(&k.locks, &name);
             let task = Task {
                 name,
                 machine: machine.clone(),
@@ -329,6 +335,8 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnDat
                     locks: Vec::new(),
                     ..task.clone()
                 });
+                // A chain is one holder: what the file says of it by its name.
+                let of_chain = machines.sections_of(&k.locks, l);
                 // Its steps one after the other in each of its cycles, at the pace of the most
                 // frequent clock, by the deadline of the strictest, at the priority of its thread,
                 // with the gaps of every step woken besides: a bound, whatever their order.
@@ -369,9 +377,41 @@ fn tasks_with(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnDat
                 };
                 whole.jitter = whole.jitter.max(task.jitter);
                 whole.rigor |= task.rigor;
-                merge(&mut whole.locks, &task.locks);
+                merge(&mut whole.locks, &of_chain);
             }
         }
+    }
+    // The thread that only drives the life cycle of a component: a holder of no real time,
+    // named as the component, of what its transitions use (8.9); the same thread as its cycle,
+    // if it has one.
+    for c in cs.iter().filter(|c| !c.transitions.is_empty()) {
+        let (machine, process) = (c.machine.clone().unwrap_or_default(), c.process.clone().unwrap_or_default());
+        let locks = machines.sections_of(&c.transitions, &c.fqn);
+        if let Some(own) = out.iter_mut().find(|t| t.name == c.fqn && t.machine == machine && t.process == process) {
+            merge(&mut own.locks, &locks);
+            continue;
+        }
+        let cpus = machines
+            .processes
+            .get(&(machine.clone(), process.clone()))
+            .map(|(cpus, _)| cpus.iter().filter_map(|n| usize::try_from(*n).ok()).collect::<Vec<_>>())
+            .filter(|cpus| !cpus.is_empty());
+        out.push(Task {
+            name: c.fqn.clone(),
+            machine,
+            process,
+            realtime: false,
+            streams: Err("it makes transitions, when they are asked".into()),
+            deadline: None,
+            priority: 0,
+            cpus,
+            cost: None,
+            locks,
+            jitter: Duration::ZERO,
+            switch: Duration::ZERO,
+            blocking: Ok(Duration::ZERO),
+            rigor: false,
+        });
     }
     for mut whole in chains.into_values() {
         if let Some((clock, gaps)) = streams_of.remove(&whole.name) {
@@ -653,6 +693,27 @@ pub fn check(cs: &[Component], machines: &Machines, on: &BTreeMap<String, OnData
         .filter(|p| p.verdict != Verdict::Pass)
         .filter_map(Property::finding)
         .collect();
+    // A section per holder of a holder the system does not have: a name mistaken.
+    if !cs.is_empty() {
+        let mut known: BTreeSet<String> = BTreeSet::new();
+        for c in cs {
+            if !c.transitions.is_empty() {
+                known.insert(c.fqn.clone());
+            }
+            for y in &c.cycles {
+                known.insert(y.contract.identity.name());
+                known.extend(y.contract.chains.iter().cloned());
+            }
+        }
+        for (state, by) in &machines.sections_by {
+            for holder in by.keys().filter(|h| !known.contains(*h)) {
+                out.push(warning(format!(
+                    "sections.{state}.{holder}: no activity, chain or thread of a component of the system is called \
+                     {holder} (named as crom ps names them)"
+                )));
+            }
+        }
+    }
     let rt: Vec<&Task> = tasks.iter().filter(|t| t.realtime).collect();
     let mut by_machine: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
     for t in &rt {

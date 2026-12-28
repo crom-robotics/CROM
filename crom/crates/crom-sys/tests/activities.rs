@@ -860,6 +860,49 @@ fn the_most_a_guarded_state_is_held_is_declared_from_c_and_every_longer_hold_cou
     }
 }
 
+// The most each holder holds it, from C (D-139): named as crom ps names it, of its users,
+// zero for one that never holds it; a hold is watched against its own holder's most.
+// Verifies SR-45.
+#[test]
+fn the_most_each_holder_holds_a_guarded_state_is_declared_from_c() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let side = sharing(10);
+    let s = sharing_stage(&side);
+    let map = activity(component, "map", 1, &s);
+    let name = c("grid");
+    let mut guarded = null_mut();
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), &mut guarded) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_guarded_share(guarded, [map].as_ptr(), 1, null(), 0) }, CROM_OK);
+    side.guarded.store(guarded as u64, Ordering::SeqCst);
+    let (holder, stranger, bad) = (c("/robot:map"), c("/robot:other"), c("two words"));
+    unsafe {
+        assert_eq!(crom_guarded_set_max_hold_of(null(), holder.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, null(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), -1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("cannot be negative"), "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, bad.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("names no holder"), "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, stranger.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("not one of its users"), "{}", last_error());
+        // The state's most is one nanosecond; that of map, all the type holds (zero first: never).
+        assert_eq!(crom_guarded_set_max_hold(guarded, 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), 0), CROM_OK, "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), i64::MAX), CROM_OK, "{}", last_error());
+    }
+    let status = unsafe { crom_run(component, 0, None, null_mut(), [map].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(*side.statuses.lock().unwrap(), vec![CROM_OK; 10]);
+    let mut stats = crom_guarded_stats_t { size: std::mem::size_of::<crom_guarded_stats_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
+    assert_eq!((stats.uses, stats.hold_overruns), (10, 0), "{stats:?}");
+    unsafe {
+        crom_guarded_destroy(guarded);
+        crom_activity_destroy(map);
+        crom_component_destroy(component);
+    }
+}
+
 unsafe extern "C" fn trace_unnamed(_: *mut c_void, step: *mut crom_step_t, _: *const crom_tick_t) -> crom_status_t {
     let empty = c("");
     // A span without a name is refused, and the step goes on.

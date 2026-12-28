@@ -111,7 +111,12 @@ unsafe extern "C" fn fill(buffer: *mut u8, capacity: usize, _user: *mut c_void) 
     message.len() as i64
 }
 
-unsafe extern "C" fn accept(_data: *const u8, _len: usize, _info: *const crom_sample_info_t, user: *mut c_void) -> crom_status_t {
+unsafe extern "C" fn accept(
+    _data: *const u8,
+    _len: usize,
+    _info: *const crom_sample_info_t,
+    user: *mut c_void,
+) -> crom_status_t {
     // SAFETY: `user` is the count of the test.
     unsafe { *(user as *mut usize) += 1 };
     CROM_OK

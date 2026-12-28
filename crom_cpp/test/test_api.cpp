@@ -4086,6 +4086,73 @@ TEST(Activities, a_guarded_state_used_by_several_components_is_shared_by_all_of_
   EXPECT_GE(state.with([](auto & v) {return v;}), 30u);
 }
 
+// The code of the transitions of a component uses what its activities use (8.9, 9): reached
+// from it while they run, every time; the transitions of another component that does not use
+// it are refused it, every time.
+TEST(Activities, the_transitions_of_a_component_use_the_guarded_states_its_activities_use)
+{
+  Domain domain;
+  auto robot = domain.component("robot");
+  auto other = domain.component("other");
+  crom::Guarded<std::uint64_t> map("map", 0);
+  robot.uses(map);
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> steps{0}, reached{0}, refused{0}, wrong{0};
+  for (const char * name : {"a", "b"}) {
+    robot.activity(
+      name, every(1ms), [&](crom::Cycle & cycle) {
+        map.with([](auto & v) {++v;});
+        ++steps;
+        if (stop) {
+          cycle.stop();
+        }
+      });
+  }
+  other.activity("idle", every(5ms), [] {});
+  robot.set_on_transition(
+    [&](crom::Transition) {
+      if (status_of([&] {map.with([](auto & v) {++v;});}) == static_cast<crom::Status>(0)) {
+        ++reached;
+      } else {
+        ++wrong;
+      }
+      return true;
+    });
+  other.set_on_transition(
+    [&](crom::Transition) {
+      if (status_of([&] {map.with([](auto &) {});}) == crom::Status::Activity) {
+        ++refused;
+      } else {
+        ++wrong;
+      }
+      return true;
+    });
+  std::thread runner([&] {crom::run(robot, other);});
+  auto me = domain.component("manager");
+  auto manager = me.manager(3s);
+  const auto until = [&](auto done) {
+      for (auto deadline = std::chrono::steady_clock::now() + 10s; !done(); ) {
+        ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+        std::this_thread::sleep_for(1ms);
+      }
+    };
+  until([&] {return steps.load() > 20;});
+  for (int i = 0; i < 10; ++i) {
+    EXPECT_TRUE(manager.transition("/robot", crom::Transition::Deactivate).wait(5s).done);
+    EXPECT_TRUE(manager.transition("/robot", crom::Transition::Activate).wait(5s).done);
+    EXPECT_TRUE(manager.transition("/other", crom::Transition::Deactivate).wait(5s).done);
+    EXPECT_TRUE(manager.transition("/other", crom::Transition::Activate).wait(5s).done);
+    const auto now = steps.load();
+    until([&] {return steps.load() > now;});
+  }
+  stop = true;
+  runner.join();
+  EXPECT_EQ(wrong.load(), 0u);
+  // Configure and activate, and twenty more, while the activities ran.
+  EXPECT_EQ(reached.load(), 22u);
+  EXPECT_GE(refused.load(), 20u);
+}
+
 TEST(Time, instants_and_spans_with_the_rules_of_the_core)
 {
   using namespace std::chrono_literals;

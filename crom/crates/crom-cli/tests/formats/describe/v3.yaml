@@ -1,0 +1,24 @@
+# What this program declares (crom --crom-describe).
+crom__describe:
+  version: 3
+  crom: 0.0.1
+  program: "system"
+/system_node:
+  crom:
+    cycles:
+      goals:
+        period: 100ms
+        deadline: 100ms
+        locks:
+          "nav_state*": 100us
+      safety:
+        period: 5ms
+        deadline: 5ms
+        realtime: required
+        priority: 80
+        cpus: [2]
+        locks:
+          "nav_state*": 0ns
+    transitions:
+      locks:
+        "nav_state*": 200us

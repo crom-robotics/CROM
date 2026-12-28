@@ -2279,6 +2279,12 @@ crom_status_t crom_guarded_stats(const crom_guarded_t * guarded, crom_guarded_st
  * run: what `crom check` counts as blocking; a longer hold is counted (`hold_overruns`) and
  * said by the cycle of the step. */
 crom_status_t crom_guarded_set_max_hold(const crom_guarded_t * guarded, int64_t most_ns);
+/** The most `holder` holds it (1.14, D-139), `most_ns` >= 0 (0: it never holds it), over
+ * `crom_guarded_set_max_hold` for that holder, before its users run: an activity
+ * (`/component:activity`), a chain by its name, or a component (`/component`) for its own
+ * thread (its cycle, or the one that makes its transitions). `CROM_ERR_ARGUMENT` for a holder
+ * that is not one of its users, when they are known. */
+crom_status_t crom_guarded_set_max_hold_of(const crom_guarded_t * guarded, const char * holder, int64_t most_ns);
 /** Releases the guarded state handle. */
 void crom_guarded_destroy(crom_guarded_t * guarded);
 

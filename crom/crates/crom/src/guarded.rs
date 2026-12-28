@@ -149,6 +149,9 @@ struct Inner<T> {
     measures: Measures,
     // The most it may be held, declared (0: not declared): what `crom check` counts on.
     limit_ns: AtomicU64,
+    // The most each holder holds it, declared by its name (D-139), over `limit_ns`; zero: that
+    // holder never holds it. Written only while none of its users runs.
+    holds: RwLock<Vec<(Arc<str>, u64)>>,
     // A `with` that did not finish left the value half updated: refused until recovered.
     poisoned: AtomicBool,
 }
@@ -228,7 +231,8 @@ struct Holding<'a> {
     holder: &'a AtomicU64,
     since: Since,
     measures: &'a Measures,
-    limit_ns: u64,
+    // The most this holder may hold it, if declared.
+    limit_ns: Option<u64>,
     name: &'a Arc<str>,
 }
 
@@ -236,7 +240,7 @@ impl Drop for Holding<'_> {
     fn drop(&mut self) {
         let held = crom_shm::ns_of(self.since.held());
         self.measures.max_hold_ns.fetch_max(held, Ordering::Relaxed);
-        let over = self.limit_ns != 0 && held > self.limit_ns;
+        let over = self.limit_ns.is_some_and(|limit| held > limit);
         if over {
             self.measures.hold_overruns.fetch_add(1, Ordering::Relaxed);
         }
@@ -246,7 +250,8 @@ impl Drop for Holding<'_> {
             if over {
                 // Counted, and said by the cycle once its step ends: nothing allocated here
                 // but the name, shared.
-                let (held, limit) = (Duration::from_nanos(held), Duration::from_nanos(self.limit_ns));
+                let limit = Duration::from_nanos(self.limit_ns.unwrap_or_default());
+                let held = Duration::from_nanos(held);
                 let this = Over { count: 1, name: self.name.clone(), held, limit };
                 h.over = Some(match h.over.take() {
                     None => this,
@@ -323,6 +328,7 @@ impl<T> Guarded<T> {
                 users,
                 measures: Measures::default(),
                 limit_ns: AtomicU64::new(0),
+                holds: RwLock::new(Vec::new()),
                 poisoned: AtomicBool::new(false),
             }),
         })
@@ -449,12 +455,19 @@ impl<T> Guarded<T> {
         Ok(())
     }
 
-    // Who may use it here, as `with` says.
+    // Who may use it here, as `with` says: its users; the code of the transitions of a
+    // component one of them is of (its transitions use what its cycles use, 8.9); any other
+    // thread while none of them runs.
     fn allowed(&self, here: u64) -> Result<(), Error> {
         let inner = &*self.inner;
         let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
         let allowed = users.is_empty()
-            || if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
+            || if here != 0 {
+                users.iter().any(|u| u.id() == here)
+            } else {
+                activity::in_transitions_of(|c| users.iter().any(|u| u.is_of(c)).then_some(())).is_some()
+                    || !users.iter().any(|u| u.runs())
+            };
         if allowed {
             return Ok(());
         }
@@ -472,11 +485,30 @@ impl<T> Guarded<T> {
         Holding {
             lock: &inner.lock,
             holder: &inner.holder,
-            since: Since::now(),
+            limit_ns: self.limit_here(here),
             measures: &inner.measures,
-            limit_ns: inner.limit_ns.load(Ordering::Relaxed),
             name: &inner.name,
+            since: Since::now(),
         }
+    }
+
+    // The most this thread may hold it: what its holder declared, or what the state did.
+    // Names compared, nothing allocated.
+    fn limit_here(&self, here: u64) -> Option<u64> {
+        let inner = &*self.inner;
+        let of_state = Some(inner.limit_ns.load(Ordering::Relaxed)).filter(|l| *l != 0);
+        let holds = inner.holds.read().unwrap_or_else(PoisonError::into_inner);
+        if holds.is_empty() {
+            return of_state;
+        }
+        let find = |key: &str| holds.iter().find(|(h, _)| **h == *key).map(|(_, l)| *l);
+        let declared = if here != 0 {
+            let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
+            users.iter().find(|u| u.id() == here).and_then(|u| find(u.key()))
+        } else {
+            activity::in_transitions_of(find)
+        };
+        declared.or(of_state)
     }
 
     /// What it measured: how many times it was used, waited for, and the longest wait and
@@ -515,6 +547,44 @@ impl<T> Guarded<T> {
         Ok(())
     }
 
+    /// Declares the most `holder` holds it, over [`Guarded::max_hold`] for that holder: what
+    /// `crom check` counts for it (each holder's own section, D-139), and watched as
+    /// `max_hold` is. `holder` is named as `crom ps` and the system file name it: an activity
+    /// (`/component:activity`), a chain by its name, or a component (`/component`) for its own
+    /// thread, its cycle or the one that makes its transitions. Zero: it never holds it. Before
+    /// its users run; a holder that is not one of its users is refused when they are known.
+    pub fn max_hold_of(&self, holder: &str, most: Duration) -> Result<(), Error> {
+        let name = &self.inner.name;
+        holder_name(holder).map_err(|e| Error::Argument(format!("{name}: {e}")))?;
+        let users = self.inner.users.read().unwrap_or_else(PoisonError::into_inner);
+        if users.iter().any(|u| u.runs()) {
+            return Err(Error::Activity {
+                port: name.to_string(),
+                what: format!("the most {holder} holds it declared while {} run", names(&users)),
+            });
+        }
+        if !users.is_empty() {
+            holders_known(name, &users, [holder])?;
+        }
+        drop(users);
+        let mut holds = self.inner.holds.write().unwrap_or_else(PoisonError::into_inner);
+        let ns = crom_shm::ns_of(most);
+        match holds.iter_mut().find(|(h, _)| **h == *holder) {
+            Some(found) => found.1 = ns,
+            None => holds.push((Arc::from(holder), ns)),
+        }
+        if crate::describe::requested() {
+            crate::describe::guarded_hold_of(name, holder, most);
+        }
+        Ok(())
+    }
+
+    /// The most `holder` holds it, if declared for it ([`Guarded::max_hold_of`]).
+    pub fn declared_hold_of(&self, holder: &str) -> Option<Duration> {
+        let holds = self.inner.holds.read().unwrap_or_else(PoisonError::into_inner);
+        holds.iter().find(|(h, _)| **h == *holder).map(|(_, ns)| Duration::from_nanos(*ns))
+    }
+
     /// The most it is held, if declared.
     pub fn declared_hold(&self) -> Option<Duration> {
         match self.inner.limit_ns.load(Ordering::Relaxed) {
@@ -551,7 +621,12 @@ impl<T> Guarded<T> {
                     what: format!("shared again while {} run", names(&now)),
                 });
             }
-            *now = users.iter().map(|u| (*u).clone()).collect();
+            let given: Vec<Arc<Owner>> = users.iter().map(|u| (*u).clone()).collect();
+            let holds = self.inner.holds.read().unwrap_or_else(PoisonError::into_inner);
+            if !given.is_empty() {
+                holders_known(name, &given, holds.iter().map(|(h, _)| &**h))?;
+            }
+            *now = given;
         }
         described(name, users.iter().copied());
         // A family: each of it made before is used by its users from now on.
@@ -602,6 +677,32 @@ fn names(users: &[Arc<Owner>]) -> String {
         return "no activity".to_string();
     }
     users.iter().map(|u| u.name()).collect::<Vec<_>>().join(", ")
+}
+
+// Whether `holder` names a holder of a guarded state: an activity or a component
+// (`/component:activity`, `/component`), or a chain (letters, digits and `_`).
+fn holder_name(holder: &str) -> Result<(), String> {
+    if crom_core::names::Activity::parse(holder).is_ok() || crom_core::names::validate_token(holder).is_ok() {
+        return Ok(());
+    }
+    Err(format!("'{holder}' names no holder (an activity /component:activity, a component /component, or a chain)"))
+}
+
+// Every holder named is one of `users`, or a component one of them is of (its own thread).
+fn holders_known<'a>(
+    name: &str,
+    users: &[Arc<Owner>],
+    holders: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Error> {
+    for holder in holders {
+        if !users.iter().any(|u| u.key() == holder || u.is_of(holder)) {
+            return Err(Error::Argument(format!(
+                "{name}: the most {holder} holds it is declared, and {holder} is not one of its users ({})",
+                names(users)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What a late cycle says of its wait, written without allocating: "; it waited 1.8 ms for

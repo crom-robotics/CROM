@@ -900,7 +900,13 @@ another one throws too: guarded states never lock each other. Its lock inherits 
 and free it costs one atomic operation. `max_hold(d)`, before its users run, declares the
 most any `with` holds it: the blocking `crom check` counts for the activities of more
 priority; a longer hold is counted (`hold_overruns` in `stats()`) and said by the
-cycle of the step. `stats()` gives what it measured; `crom ps` shows the same for each
+cycle of the step. `max_hold_of(holder, d)` declares it for one holder, named as `crom ps`
+names it (`"/component:activity"`, a chain by its name, or `"/component"` for its own thread),
+zero for one that never holds it: `crom check` counts each holder's own. The code of the
+transitions of a component (`set_on_transition`, `on_transition()`) uses what its activities
+use, also while they run, and `crom check` counts the thread that makes them as one more
+holder, of no real time. A hold outside a real-time step is measured by what its thread ran.
+`stats()` gives what it measured; `crom ps` shows the same for each
 activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
 A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,

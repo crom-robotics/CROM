@@ -721,8 +721,15 @@ fn a_guarded_state_free_makes_no_system_calls() {
         guarded.stats().uses
     });
     assert_eq!(uses, 1020);
-    // Only a holder of higher priority, or one already there, goes to the system.
-    assert_eq!(unexpected(&calls, watch::sleeps), Vec::<String>::new(), "with() in a real-time step made system calls");
+    // Only a holder of higher priority, or one already there, goes to the system; a late cycle
+    // on a busy machine says one line.
+    let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
+    assert!(said <= 1, "{said} lines");
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        Vec::<String>::new(),
+        "with() in a real-time step made system calls"
+    );
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

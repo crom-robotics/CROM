@@ -57,3 +57,15 @@ fn a_description_of_version_2_is_read() {
     assert_eq!(listen.locks[0].max_hold, Some(Duration::from_micros(300)));
     assert!(listen.locks[1].open && listen.locks[1].max_hold.is_none());
 }
+
+#[test]
+fn a_description_of_version_3_is_read() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/formats/describe/v3.yaml");
+    let text = std::fs::read_to_string(&path).expect("a kept format is never removed");
+    let cs = crom_cli::check::read(&text, "v3.yaml").unwrap();
+    let system = &cs[0];
+    let holds: Vec<Option<Duration>> = system.cycles.iter().map(|y| y.contract.locks[0].max_hold).collect();
+    assert_eq!(holds, [Some(Duration::from_micros(100)), Some(Duration::ZERO)]);
+    assert_eq!(system.transitions.len(), 1);
+    assert_eq!(system.transitions[0].max_hold, Some(Duration::from_micros(200)));
+}

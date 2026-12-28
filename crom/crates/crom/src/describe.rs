@@ -39,8 +39,10 @@ pub const VARIABLE: &str = "CROM_DESCRIBE";
 /// The same, on the command line.
 pub const FLAG: &str = "--crom-describe";
 /// Version of what is written, under `crom__describe`. Version 2 writes each cycle as its
-/// execution contract (D-167); version 1 is still read.
-pub const VERSION: u32 = 2;
+/// execution contract (D-167); version 3 adds what the transitions of a component hold in
+/// the thread that drives its life cycle (`transitions:`, 8.9); versions 1 and 2 are still
+/// read.
+pub const VERSION: u32 = 3;
 /// How long nothing has to be declared, once a cycle started, before writing.
 const QUIET: Duration = Duration::from_millis(500);
 /// The same while no cycle started: a program that makes its cycles after a long start,
@@ -116,6 +118,8 @@ struct Registry {
     guarded: BTreeMap<String, Vec<crate::activity::Described>>,
     // The most each guarded state is held, where declared (D-139).
     holds: BTreeMap<String, Duration>,
+    // The most each holder holds a state, where declared for it: by state and holder.
+    holds_of: BTreeMap<(String, String), Duration>,
     changed: Option<Instant>,
     // A cycle started; the thread that writes the description is there.
     started: bool,
@@ -272,6 +276,13 @@ pub fn guarded_name(name: &str) -> Result<(), String> {
 pub(crate) fn guarded_hold(name: &str, most: Duration) {
     let mut r = registry();
     r.holds.insert(name.to_string(), most);
+    touch(&mut r);
+}
+
+/// The most `holder` holds the guarded state `name`, declared for it.
+pub(crate) fn guarded_hold_of(name: &str, holder: &str, most: Duration) {
+    let mut r = registry();
+    r.holds_of.insert((name.to_string(), holder.to_string()), most);
     touch(&mut r);
 }
 
@@ -435,11 +446,43 @@ fn locks(r: &Registry, index: usize, contract: &ExecutionContract) -> Vec<Lock> 
         })
         .map(|(name, users)| Lock {
             name: name.clone(),
-            max_hold: r.holds.get(name).copied(),
+            max_hold: hold_of(r, name, &holders_of(contract)),
             per_step: None,
             open: users.is_empty(),
         })
         .collect()
+}
+
+// How the holders of guarded states name the thread of a contract: its chains, or itself.
+fn holders_of(contract: &ExecutionContract) -> Vec<String> {
+    if contract.chains.is_empty() {
+        vec![contract.identity.name()]
+    } else {
+        contract.chains.clone()
+    }
+}
+
+// The most one of `holders` holds `name`: what was declared for it (the longest, if for
+// several), or for the state.
+fn hold_of(r: &Registry, name: &str, holders: &[String]) -> Option<Duration> {
+    let own = holders.iter().filter_map(|h| r.holds_of.get(&(name.to_string(), h.clone()))).max().copied();
+    own.or_else(|| r.holds.get(name).copied())
+}
+
+// What the code of the transitions of `fqn` may hold, in the thread that only drives its life
+// cycle (8.9, 9): every state its cycles may hold, with what was declared for `fqn`.
+fn transition_locks(r: &Registry, fqn: &str, cycles: &[(usize, &CycleEntry)]) -> Vec<Lock> {
+    let mut all: Vec<Lock> = Vec::new();
+    for (index, c) in cycles {
+        for lock in locks(r, *index, &c.contract) {
+            if !all.iter().any(|l| l.name == lock.name) {
+                let max_hold = hold_of(r, &lock.name, &[fqn.to_string()]);
+                all.push(Lock { max_hold, ..lock });
+            }
+        }
+    }
+    all.sort();
+    all
 }
 
 struct Port {
@@ -494,6 +537,13 @@ fn text(r: &Registry) -> String {
                 let _ = writeln!(out, "      {}:", c.contract.identity.activity.as_deref().unwrap_or_default());
                 contract_text(&mut out, (index, c), "        ");
             }
+        }
+        // A thread that only drives its life cycle holds what its transitions use.
+        let drives = r.cycles.iter().any(|c| c.driver && c.contract.identity.component == fqn);
+        let held = if drives { transition_locks(r, fqn, &cycles) } else { Vec::new() };
+        if !held.is_empty() {
+            out.push_str("    transitions:\n");
+            crate::contract::write_locks(&mut out, &held, "      ");
         }
         // What it connects, by kind.
         let mut kinds: BTreeMap<&str, BTreeMap<String, Port>> = BTreeMap::new();

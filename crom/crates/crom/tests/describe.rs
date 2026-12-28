@@ -215,6 +215,11 @@ fn run_program(which: &str) {
             sensor.uses(&grid);
             let board = crom::Guarded::new("board*", 0u8, &[]).unwrap();
             board.max_hold(Duration::from_micros(80)).unwrap();
+            // Per holder (D-139): the activity never holds it, the chain holds it longer, and
+            // the transitions of base (its own thread) shorter.
+            board.max_hold_of("/base:control", Duration::ZERO).unwrap();
+            board.max_hold_of("rt", Duration::from_micros(120)).unwrap();
+            board.max_hold_of("/base", Duration::from_micros(30)).unwrap();
             base.uses(&board);
             sensor.uses(&board);
             crom::run(&[&base, &sensor, &lone], vec![control, idle], vec![rt]).unwrap();
@@ -371,7 +376,7 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert!(d.output.status.success(), "{how:?}: {}", String::from_utf8_lossy(&d.output.stderr));
         assert!(d.took < Duration::from_secs(5), "{:?}", d.took);
         let y = description(&d.stdout());
-        assert_eq!(scalar(&y, &["crom__describe", "version"]), "2");
+        assert_eq!(scalar(&y, &["crom__describe", "version"]), "3");
         // What runs it: this test binary.
         let exe = std::env::current_exe().unwrap();
         let exe = exe.file_name().unwrap().to_string_lossy();
@@ -475,12 +480,20 @@ fn a_state_used_by_several_components_is_held_by_their_cycles_only() {
     assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
     let text = d.stdout();
     let y = description(&text);
-    for (node, cycle) in [("/base", "control"), ("/sensor", "rt")] {
+    for (node, cycle, board) in [("/base", "control", "0ns"), ("/sensor", "rt", "120us")] {
         assert_eq!(keys(&y, &[node, "crom", "cycles", cycle, "locks"]), ["board*", "grid"], "{text}");
-        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board*"]), "80us", "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "board*"]), board, "{text}");
         assert_eq!(scalar(&y, &[node, "crom", "cycles", cycle, "locks", "grid"]), "unknown", "{text}");
     }
     assert!(get(&y, &["/lone", "crom", "cycles", "idle", "locks"]).is_none(), "{text}");
+    // The thread that drives the life cycles holds what the transitions of each use (8.9):
+    // what was declared for the component, or for the state.
+    for (node, board) in [("/base", "30us"), ("/sensor", "80us")] {
+        assert_eq!(keys(&y, &[node, "crom", "transitions", "locks"]), ["board*", "grid"], "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "transitions", "locks", "board*"]), board, "{text}");
+        assert_eq!(scalar(&y, &[node, "crom", "transitions", "locks", "grid"]), "unknown", "{text}");
+    }
+    assert!(get(&y, &["/lone", "crom", "transitions"]).is_none(), "{text}");
     nothing_left(&d.real);
 }
 
