@@ -4421,6 +4421,52 @@ the core. In each language a class (a handler in Ada) taken to work by hand befo
 
 **Status.** Implemented in every language.
 
+### 9.12 Work in quiet is the code of the transitions, and may be waited for (D-180)
+
+**Status.** Proposed (2026-12-28), for fmrico.
+
+**Found by** the EasyNav port: its system tests read and write the navigation state (a
+`Guarded` family, D-167) of a system that runs, also inactive inside the same run
+(`DeactivationStopsTheRobot` reads `cmd_vel` after Deactivate). Since D-167 and 8.9 rule 3 a
+thread that is not a user is refused while the users' threads live, which is right; but no
+thread a test can reach is a user in every state. A probe activity steps only while Active.
+`when_quiet` (9.9) runs in the thread that makes the transitions, with the group held, in
+every state but Finalized: the right place, but its work does not count as the code of the
+transitions (`quiet_work` does not enter `InTransitions` as `Driver::transition` and
+`Life::call` do), so it is refused the states the transitions may use.
+
+**Decision.**
+1. **Work in quiet is code of the transitions of the component that asked for it.** It runs
+   in the same thread, under the same barrier (no step in progress), so 8.9 rule 3 applies to
+   it unchanged: it may use every guarded state the component's cycles use, and the analysis
+   already counts that thread as one holder (`/component`, `transitions:` in the description,
+   11.11). Nothing else is allowed: a component none of whose cycles use a state is refused it
+   in quiet, as in its transitions.
+2. **It may be waited for, from outside the run.** `component.in_quiet(work, timeout) -> R`
+   (Rust; C `crom_component_in_quiet`, C++ `in_quiet`, Ada `In_Quiet`; Python
+   `component.in_quiet(fn, timeout)`): asks the work as `when_quiet` does and waits for it,
+   returning what it returns or raising what it raised. While no run drives the group it runs
+   at once in the caller's thread (before or after a run there is no restriction, 8.9 rule 3).
+   If the run ends before the work is done it is not dropped in silence: `in_quiet` returns
+   `Error::Closed` (the work did not run); `when_quiet` work left at the end is counted and
+   said once in the log. Called from a step of the same group it is `Error::Activity` (it
+   would wait for its own barrier); a step keeps using `when_quiet`.
+3. One mechanism: `in_quiet` is `when_quiet` plus one wait in the core; the bindings adapt.
+
+**Why.** A test, a supervisor or a tool that must read a consistent large state of a running
+system has one sanctioned way, under the barrier, without becoming a user of every activity and
+without each program building its own wait. The rule of 8.9 stays as it is.
+
+**Rejected.** A probe activity per test (steps only while Active, shifts the reports); letting
+any thread in while the component is Inactive (an inactive component's transitions thread and
+quiet work may still hold it; the analysis would lose a holder); a "test mode" that lifts the
+rule (two behaviours).
+
+**Tests.** Guarded from `when_quiet` and `in_quiet` allowed with the component Active and
+Inactive; still refused from any other thread and for a state the component does not use;
+`in_quiet` before and after a run runs at once; a run that ends with work pending gives
+`Closed`; `in_quiet` from a step of the group is `Error::Activity`; one test per language.
+
 ## 10. Time
 
 ### 10.1 Two clocks with separate roles (D-25)
@@ -15364,3 +15410,4 @@ When you add a decision, add its row.
 | D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
+| D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
