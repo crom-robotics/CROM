@@ -2497,6 +2497,9 @@ public:
     }
   }
 
+  // What the code threw first, taken: whoever made the transition throws it.
+  std::exception_ptr take() noexcept {return std::exchange(thrown_, nullptr);}
+
 private:
   std::function<bool(Transition)> code_;
   std::exception_ptr thrown_;
@@ -4597,6 +4600,7 @@ public:
     crom_component_t * handle = nullptr;
     detail::check(crom_component_create(name.c_str(), node_namespace.c_str(), &handle));
     handle_.reset(handle);
+    give_own_code();
   }
 
   /// A component in domain `domain_id`, with its shared memory in `shm_dir` (empty for the
@@ -4612,6 +4616,7 @@ public:
         name.c_str(), node_namespace.c_str(), domain_id, shm_dir.empty() ? nullptr : shm_dir.c_str(),
         &handle));
     handle_.reset(handle);
+    give_own_code();
   }
 
   /// A component that takes its remappings and its parameters from `arguments` (the first
@@ -4628,6 +4633,7 @@ public:
     detail::check(
       crom_component_create_with(name.c_str(), node_namespace.c_str(), pointers.data(), pointers.size(), &handle));
     handle_.reset(handle);
+    give_own_code();
   }
 
   /// A component stays where it was made (D-179): its activities, its chains and its run
@@ -4724,21 +4730,17 @@ public:
   }
 
   /// transition() with the code of the component: what set_on_transition() gave, or the
-  /// on_transition() of its class (the core uses the component's own code when none is
-  /// given; without any, it is simply made).
+  /// on_transition() of its class, which the core holds and calls also during a run (inside
+  /// when_quiet()); without any, it is simply made.
   bool transition(Transition transition)
   {
-    // Given to the core as the component's own code: the core chooses it.
-    own_code_ = std::make_unique<detail::TransitionCode>(
-      [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
-    detail::check(crom_component_on_transition(handle_.get(), &detail::TransitionCode::call, own_code_.get()));
     bool made = false;
     const crom_status_t status = crom_component_transition(
       handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made);
-    // Only for this call: the core keeps no pointer to this object once it returns.
-    crom_component_on_transition(handle_.get(), nullptr, nullptr);
-    // What the code threw leaves as it was thrown; then what the core says.
-    own_code_->rethrow();
+    // What its code threw leaves as it was thrown; then what the core says.
+    if (auto thrown = own_code_->take()) {
+      std::rethrow_exception(thrown);
+    }
     detail::check(status);
     return made;
   }
@@ -5509,9 +5511,13 @@ private:
     own.start_state = start_;
     return own;
   }
-  std::shared_ptr<detail::StageCode> transitions_;
-  // Its own code for transitions by hand, as the core holds it.
-  std::unique_ptr<detail::TransitionCode> own_code_;
+  // Its own code for the transitions, given to the core once: whoever makes one calls it.
+  std::unique_ptr<detail::TransitionCode> own_code_ = std::make_unique<detail::TransitionCode>(
+    [this](Transition t) {return transition_code_ ? transition_code_(t) : on_transition(t);});
+  void give_own_code()
+  {
+    detail::check(crom_component_on_transition(handle_.get(), &detail::TransitionCode::call, own_code_.get()));
+  }
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
   // The activities it made (D-161): each kept by the core in the component until a run
   // takes it, and no longer kept once it goes.
@@ -6775,6 +6781,18 @@ inline RunReports RunParts::run()
     }
   }
   Runner runner;
+  // After the run, however it ends, each component holds its own code again in the core.
+  struct OwnCodeBack
+  {
+    const std::vector<Component *> & components;
+    ~OwnCodeBack()
+    {
+      for (Component * component : components) {
+        crom_component_on_transition(
+          component->handle_.get(), &TransitionCode::call, component->own_code_.get());
+      }
+    }
+  } own_code_back{components};
   // The activities the components keep run first, in the order they were made; then the
   // activities given.
   std::vector<ActivityState *> kept;
@@ -6786,23 +6804,12 @@ inline RunReports RunParts::run()
         kept.push_back(state.get());
       }
     }
-    // Its code for the transitions, if it has some: what it was given, or the on_transition()
-    // of its class. Without code they are simply made, and it offers the services of a
-    // managed node only if it does not start active (D-136, D-157).
+    // Without code of its own (none given, on_transition() not overridden) its transitions
+    // are simply made, and it offers the services of a managed node only if it does not
+    // start active (D-136, D-157): the core holds no code of it during the run.
     if (!component->transition_code_ && !overrides[i]) {
-      component->transitions_.reset();
       check(crom_component_on_transition(component->handle_.get(), nullptr, nullptr));
-      continue;
     }
-    component->transitions_ = std::make_shared<StageCode>();
-    component->transitions_->runner = &runner;
-    component->transitions_->on_transition = [component](Transition transition) {
-        return component->transition_code_ ? component->transition_code_(transition) :
-               component->on_transition(transition);
-      };
-    check(
-      crom_component_on_transition(
-        component->handle_.get(), &StageCode::transition_fn, component->transitions_.get()));
   }
   std::vector<crom_activity_t *> given;
   for (auto & state : activities) {
@@ -6851,6 +6858,12 @@ inline RunReports RunParts::run()
   }
   for (auto & state : activities) {
     state->ran = true;
+  }
+  // What the code of a component threw in a transition the run made leaves run().
+  for (Component * component : components) {
+    if (auto thrown = component->own_code_->take()) {
+      runner.keep(thrown);
+    }
   }
   runner.finish(status);
   RunReports out;

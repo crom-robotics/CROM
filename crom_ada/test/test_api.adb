@@ -3207,6 +3207,36 @@ procedure Test_Api is
 
    procedure T43 is new Test (Work_That_Fails_Ends_The_Run);
 
+   --  Make_Transition inside When_Quiet runs the component's own code during the run: a
+   --  deactivate's brake is never skipped because a run drives the component.
+   procedure Transitions_In_Quiet_Run_The_Code_Of_The_Component is
+      use type Crom.Lifecycle_State;
+      Node    : aliased Crom.Component;
+      Said    : aliased Recorder;
+      Down    : aliased Goes_Down_And_Up;
+      Asker   : aliased Asks_For_Quiet;
+      Rt      : aliased Crom.Activities.Sequence;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Node, New_Domain, "braking");
+      Crom.Set_On_Transition (Node, Said'Access);
+      Down.Node := Node'Unchecked_Access;
+      Asker.Node := Node'Unchecked_Access;
+      Asker.First := Down'Unchecked_Access;
+      Asker.Second := null;
+      Asker.Last := 20;
+      Rt.Create ("rt", Every (0.002, 2000));
+      Rt.Add (Node, None, Asker'Access, Cycle_Name => "rt");
+      Crom.Activities.Run (Node, (1 => Rt'Unchecked_Access), Reports);
+      Check (Down.Done, "the transitions by hand were made");
+      Check (Ada.Strings.Unbounded.Index (Said.Said, "DEACTIVATE ACTIVATE ") > 0,
+             "its code ran for them: " & To_String (Said.Said));
+      Check (Crom.State (Node) = Crom.Active, "left active");
+   end Transitions_In_Quiet_Run_The_Code_Of_The_Component;
+
+   procedure T78 is new Test (Transitions_In_Quiet_Run_The_Code_Of_The_Component);
+
    --  D-180: In_Quiet does the work in the task of the run, as code of the transitions of the
    --  component, active and inactive, and waits for it; at once before and after the run.
    Quiet_Stop  : Boolean := False with Atomic;
@@ -6262,6 +6292,7 @@ begin
    T75 ("a mailbox end is declared empty, given later, and wakes an activity");
    T76 ("ports, inputs and triggers are found when the run starts, whatever the order");
    T77 ("a run mixes components and sequences");
+   T78 ("transitions by hand in quiet run the code of the component");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

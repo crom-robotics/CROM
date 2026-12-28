@@ -4506,17 +4506,12 @@ impl<S: Source> Component<S> {
     ) -> Result<RunReport, Error> {
         // Its state to start in and its code for the transitions are the component's
         // (D-161): `start_in` and `on_transition`, as in a run of its activities.
-        let (start, mut code) = self.take_run_life();
-        let managed = code.is_some();
-        let done = self.run_events(schedule.start_in(start).managed(managed), ports, |event, ports| match event {
+        let (start, code) = self.run_life();
+        let managed = code.some();
+        self.run_events(schedule.start_in(start).managed(managed), ports, |event, ports| match event {
             Event::Step(ctx) => step(ctx, ports),
-            Event::Transition(transition) => match code.as_mut() {
-                Some(code) => code(transition),
-                None => Ok(()),
-            },
-        });
-        self.give_back_transition_code(code);
-        done
+            Event::Transition(transition) => code.call(transition).unwrap_or(Ok(())),
+        })
     }
 
     // The cycles of `schedule`, each step and each transition given to `on_event`.

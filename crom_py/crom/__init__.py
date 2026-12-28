@@ -42,6 +42,7 @@ import os
 import signal
 import sys
 import threading
+import weakref
 
 from . import _lib
 from ._lib import Error, Status
@@ -2310,6 +2311,10 @@ class Component(_Handle):
             _lib.check(_lib.lib.crom_component_create_in(
                 name, namespace, domain_id, directory, ctypes.byref(pointer)))
         super().__init__(pointer)
+        # Its own code for the transitions, given to the core once: whoever makes one calls it.
+        self._own_thrown = []
+        self._own_code = _own_transition_code(weakref.ref(self), self._own_thrown)
+        _lib.check(_lib.lib.crom_component_on_transition(pointer, self._own_code, None))
 
     def follow(self, leader):
         """Make the life cycle of ``leader`` the life cycle of this component too.
@@ -2359,28 +2364,14 @@ class Component(_Handle):
         codes = {transition: code for code, transition in _TRANSITIONS.items()}
         if name not in codes:
             raise Error(Status.ARGUMENT, f'{name!r} is not a transition')
-        thrown = []
-        own = None
-        if on_transition is None:
-            # The component's own code, given to the core, which uses it when none is given.
-            mine = getattr(self, 'on_transition', None)
-            if callable(mine):
-                own = self._transition_code(mine, thrown)
-                _lib.check(_lib.lib.crom_component_on_transition(self._get(), own, None))
-            code = _lib.TRANSITION_FN()
-        else:
-            code = self._transition_code(on_transition, thrown)
+        # Without code, the component's own, which the core holds (during a run too).
+        thrown = self._own_thrown if on_transition is None else []
+        code = _lib.TRANSITION_FN() if on_transition is None else self._transition_code(on_transition, thrown)
         made = ctypes.c_bool(False)
-        try:
-            status = _lib.lib.crom_component_transition(
-                self._get(), codes[name], code, None, ctypes.byref(made))
-        finally:
-            if own is not None:
-                # Only for this call: the core keeps nothing of it once it returns.
-                _lib.lib.crom_component_on_transition(self._get(), _lib.TRANSITION_FN(), None)
+        status = _lib.lib.crom_component_transition(self._get(), codes[name], code, None, ctypes.byref(made))
         # What the code raised leaves as it was raised; then what the library says.
         if thrown:
-            raise thrown[0]
+            raise thrown.pop()
         _lib.check(status)
         return made.value
 
@@ -3811,6 +3802,24 @@ class Sequence:
         return _report_from(whole), [_report_from(each[i]) for i in range(len(self._stages))]
 
 
+def _own_transition_code(component, thrown):
+    # The code of a component for its transitions, as the core calls it: its on_transition (a
+    # method of its class, or what was given to it), found when called; the first exception
+    # kept in `thrown` for whoever made the transition. `component` is a weak reference.
+    def call(_context, code):
+        mine = getattr(component(), 'on_transition', None)
+        if not callable(mine):
+            return True
+        try:
+            return mine(_TRANSITIONS.get(code, 'unknown')) is not False
+        except BaseException as error:  # noqa: B902 - it must not cross the library
+            if not thrown:
+                thrown.append(error)
+            _lib.fail_transition(error)
+            return False
+    return _lib.TRANSITION_FN(call)
+
+
 class _Runner:
     """What the core calls back during a run, kept alive, and the first exception raised.
 
@@ -4404,9 +4413,11 @@ def _run_things(things):
         previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
         for component in components:
-            code = getattr(component, 'on_transition', None)
-            component._transitions = runner.transition(code)
-            _lib.check(_lib.lib.crom_component_on_transition(component._get(), component._transitions, None))
+            # Without code of its own its transitions are simply made, and it offers the
+            # services of a managed node only if it does not start active (D-157): the core
+            # holds no code of it during the run.
+            if not callable(getattr(component, 'on_transition', None)):
+                _lib.check(_lib.lib.crom_component_on_transition(component._get(), _lib.TRANSITION_FN(), None))
         for chain in chains:
             made_chains.append(chain._stages._chain(chain._name, chain._schedule, runner))
         room = len(kept) + len(given) + sum(1 + len(chain) for chain in chains)
@@ -4422,6 +4433,12 @@ def _run_things(things):
                 None, _process_start, runner.transition(_process_transitions), None, acts, len(given), chain_handles, len(made_chains),
                 reports, room)
     finally:
+        for component in components:
+            # Its own code again, and what it raised in a transition the run made leaves the run.
+            if component._pointer is not None:
+                _lib.lib.crom_component_on_transition(component._pointer, component._own_code, None)
+            if component._own_thrown:
+                runner._keep(component._own_thrown.pop())
         for each in (*kept, *given):
             each._ran = True
         for pointer in made_chains:

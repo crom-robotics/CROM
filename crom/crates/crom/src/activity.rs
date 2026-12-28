@@ -1058,16 +1058,13 @@ pub fn run<S: Source>(
     activities: Vec<Activity<'_>>,
     chains: Vec<Chain<'_>>,
 ) -> Result<Reports, Error> {
-    let planned = plan_run(components, activities, chains)?;
-    let (result, codes) = planned.run();
-    codes.give_back(components);
-    result
+    plan_run(components, activities, chains)?.run()
 }
 
 /// A run of components made ready (D-161): what the components had to give (their kept
-/// activities, their start states and code for the transitions, the sharing of their
-/// guarded states) was taken, and the run no longer needs them until their code is given
-/// back. For the bindings, which hold their components behind a lock: see
+/// activities, their start states, the sharing of their guarded states) was taken, and the
+/// run no longer needs them; their code for the transitions stays theirs, called when each
+/// transition is made. For the bindings, which hold their components behind a lock: see
 /// [`run`].
 #[doc(hidden)]
 pub struct Planned<'a, 'l> {
@@ -1076,7 +1073,6 @@ pub struct Planned<'a, 'l> {
     activities: Vec<Activity<'a>>,
     chains: Vec<Chain<'l>>,
     loops: Vec<crate::EventLoop>,
-    codes: CodesBack,
 }
 
 impl std::fmt::Debug for Planned<'_, '_> {
@@ -1085,35 +1081,11 @@ impl std::fmt::Debug for Planned<'_, '_> {
     }
 }
 
-/// The code for the transitions a run took from its components, to give back to them, in
-/// the order they were given to the run, when it ends.
-#[doc(hidden)]
-#[derive(Default)]
-pub struct CodesBack(Vec<Option<(HeldCode, bool)>>);
-
-impl std::fmt::Debug for CodesBack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CodesBack").field("components", &self.0.len()).finish()
-    }
-}
-
-impl CodesBack {
-    /// Gives each component its code back: `components` as they were given to the run.
-    pub fn give_back<S: Source>(self, components: &[&Component<S>]) {
-        for (component, taken) in components.iter().zip(self.0) {
-            if let Some((code, true)) = taken {
-                let code = code.lock().unwrap_or_else(PoisonError::into_inner).take();
-                component.give_back_transition_code(code);
-            }
-        }
-    }
-}
-
 impl Planned<'_, '_> {
-    /// Runs it: see [`run`]. What it ends with, and the code to give back.
-    pub fn run(self) -> (Result<Reports, Error>, CodesBack) {
-        let Planned { drivers, names, activities, chains, loops, codes } = self;
-        (drive_all(drivers, names, activities, chains, loops), codes)
+    /// Runs it: see [`run`].
+    pub fn run(self) -> Result<Reports, Error> {
+        let Planned { drivers, names, activities, chains, loops } = self;
+        drive_all(drivers, names, activities, chains, loops)
     }
 }
 
@@ -1204,32 +1176,18 @@ pub fn plan_run<'a, 'l, S: Source>(
         .max();
     let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
     let mut drivers = Vec::with_capacity(components.len());
-    let mut codes = CodesBack(Vec::with_capacity(components.len()));
     for (component, declared) in components.iter().zip(declared) {
         if component.follows() {
-            codes.0.push(None);
             continue;
         }
-        let (start, code) = component.take_run_life();
-        let had = code.is_some();
-        let code: HeldCode = Arc::new(Mutex::new(code));
-        codes.0.push(Some((code.clone(), had)));
-        let cycle = match driver_every(component, start, pace, had, declared) {
-            Ok(cycle) => cycle,
-            Err(e) => {
-                codes.give_back(components);
-                return Err(e);
-            }
-        };
+        let (start, code) = component.run_life();
+        let cycle = driver_every(component, start, pace, code.some(), declared)?;
         drivers.push(Driver {
             cycle,
             on_transition: Box::new(move |transition| {
-                let mut held = code.lock().unwrap_or_else(PoisonError::into_inner);
-                // A panic is caught while the code is held: the lock is never left poisoned,
-                // and the life cycle takes the component to its error processing (9.6).
-                let Some(code) = held.as_mut() else { return Ok(()) };
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code(transition))) {
-                    Ok(said) => said,
+                // A panic is caught: the life cycle takes the component to its error processing (9.6).
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code.call(transition))) {
+                    Ok(said) => said.unwrap_or(Ok(())),
                     Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
                 }
             }),
@@ -1271,18 +1229,12 @@ pub fn plan_run<'a, 'l, S: Source>(
         }
     }
     for (state, users) in &states {
-        if let Err(e) = state.share_among(users) {
-            codes.give_back(components);
-            return Err(e);
-        }
+        state.share_among(users)?;
     }
     // Their event loops (D-178), in the order they were made.
     let loops = components.iter().flat_map(|c| c.take_event_loops()).collect();
-    Ok(Planned { drivers, names, activities: all, chains, loops, codes })
+    Ok(Planned { drivers, names, activities: all, chains, loops })
 }
-
-// The code of a component for its transitions while a run holds it.
-pub(crate) type HeldCode = Arc<Mutex<Option<crate::component::TransitionCode>>>;
 
 // Runs activities and chains while `drivers` look after the life cycles in this thread;
 // `names` are the components of the run, whose activities may be in it.

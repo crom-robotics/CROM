@@ -2394,6 +2394,65 @@ def test_work_that_raises_ends_the_run_and_what_is_left_is_let_go(domain):
     assert not crom._work_left
 
 
+class _Braking(crom.Component):
+    # Its deactivate brakes: its code must run however the transition is made.
+    def __init__(self, domain):
+        super().__init__('braking', domain_id=8, shm_dir=domain.dir)
+        self.seen, self.refuse, self.stuck = [], False, False
+
+    def on_transition(self, name):
+        self.seen.append(name)
+        if name == 'cleanup' and self.stuck:
+            raise RuntimeError('the brake is stuck')
+        return not (name == 'activate' and self.refuse)
+
+
+def test_transitions_by_hand_in_a_run_run_the_code_of_the_component(domain):
+    # transition() inside when_quiet runs the component's own code during the run; its
+    # refusal and what it raises are its own; after the run too.
+    braking = _Braking(domain)
+    made = []
+
+    def down_and_up():
+        made.append((braking.transition('deactivate'), braking.state))
+        braking.refuse = True
+        made.append((braking.transition('activate'), braking.state))
+        braking.refuse = False
+        made.append((braking.transition('activate'), braking.state))
+
+    def step(cycle):
+        if cycle.number == 3:
+            braking.when_quiet(down_and_up)
+        if cycle.number == 10:
+            cycle.stop()
+
+    rt = crom.Chain('rt', period=0.002)
+    rt.add(braking, step, cycle='rt')
+    crom.run(braking, rt)
+    assert made == [(True, 'inactive'), (False, 'inactive'), (True, 'active')], made
+    at = braking.seen.index('deactivate')
+    assert braking.seen[at:at + 3] == ['deactivate', 'activate', 'activate'], braking.seen
+    braking.stuck = True
+    assert braking.transition('deactivate')
+    with pytest.raises(RuntimeError, match='the brake is stuck'):
+        braking.transition('cleanup')
+    # And with code given to a plain component.
+    plain, told = domain.component('plain'), []
+    plain.on_transition = lambda name: told.append(name) is None
+
+    def other(cycle):
+        if cycle.number == 3:
+            plain.when_quiet(lambda: (plain.transition('deactivate'), plain.transition('activate')))
+        if cycle.number == 10:
+            cycle.stop()
+
+    rt = crom.Chain('rt', period=0.002)
+    rt.add(plain, other, cycle='rt')
+    crom.run(plain, rt)
+    at = told.index('deactivate')
+    assert told[at:at + 2] == ['deactivate', 'activate'], told
+
+
 def test_in_quiet_waits_for_work_of_a_running_component_active_and_inactive(domain):
     # D-180: done in the thread of the run, as code of the transitions of the component,
     # active and inactive; refused from a step of its own group; at once before and after.

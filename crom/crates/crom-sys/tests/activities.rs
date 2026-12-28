@@ -1168,6 +1168,40 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
     }
 }
 
+// A transition made with no code inside work between cycles runs the component's own code
+// (crom_component_on_transition), as one asked from outside: never skipped because a run
+// drives the component; and a refusal going up is that code's answer.
+#[test]
+fn transitions_made_from_c_in_quiet_run_the_code_of_the_component() {
+    let dir = TestDir::new();
+    let component = dir.component("braking");
+    let (code, book) = (Book::default(), Book::default());
+    book.stop_after.store(30, Ordering::SeqCst);
+    let user = &code as *const Book as *mut c_void;
+    assert_eq!(unsafe { crom_component_on_transition(component, Some(record_transition), user) }, CROM_OK);
+    let given = Given { component, answer: CROM_OK, done: AtomicU32::new(0), freed: AtomicU32::new(0) };
+    let context = &given as *const Given as *mut c_void;
+    assert_eq!(unsafe { crom_component_when_quiet(component, Some(down_and_up), None, context) }, CROM_OK);
+    let a = activity(component, "brake", 2, &stage(&book, &[]));
+    let status = unsafe { crom_run_components([component].as_ptr(), 1, null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!((status, given.done.load(Ordering::SeqCst)), (CROM_OK, 1), "{}", last_error());
+    let seen = code.transitions.lock().unwrap().clone();
+    assert!(seen.ends_with(&[CROM_TRANSITION_DEACTIVATE, CROM_TRANSITION_ACTIVATE]), "{seen:?}");
+    // After the run too, and refused by it: not made.
+    code.refuse.store(CROM_TRANSITION_ACTIVATE, Ordering::SeqCst);
+    let mut made = false;
+    let down = unsafe { crom_component_transition(component, CROM_TRANSITION_DEACTIVATE, None, null_mut(), &mut made) };
+    assert_eq!((down, made), (CROM_OK, true), "{}", last_error());
+    let up = unsafe { crom_component_transition(component, CROM_TRANSITION_ACTIVATE, None, null_mut(), &mut made) };
+    assert_eq!((up, made), (CROM_OK, false), "{}", last_error());
+    let mut state = 0;
+    assert_eq!((unsafe { crom_component_state(component, &mut state) }, state), (CROM_OK, CROM_STATE_INACTIVE));
+    unsafe {
+        crom_activity_destroy(a);
+        crom_component_destroy(component);
+    }
+}
+
 // What a work waited for from C saw: the thread it ran in, and the transitions it made.
 struct Waited {
     component: *mut crom_component_t,

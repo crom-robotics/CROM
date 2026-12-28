@@ -769,3 +769,132 @@ fn plain_work_left_at_the_end_of_a_run_is_said_once() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].text.contains("2 work(s)") && said[0].level == crom::Level::Warn, "{:?}", said[0]);
 }
+
+// Its code, as the component has it: what it saw, in order.
+fn recorded(c: &Node) -> Arc<Mutex<Vec<Transition>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = seen.clone();
+    c.on_transition(move |t| {
+        into.lock().unwrap().push(t);
+        Ok(())
+    });
+    seen
+}
+
+// A transition made by hand inside a run runs the component's own code: a brake in its
+// deactivate is never skipped because a run drives it.
+#[test]
+fn transitions_made_by_hand_inside_a_run_run_the_code_of_the_component() {
+    use Transition::{Activate, Deactivate};
+    let t = TestDomain::new();
+    let c = Arc::new(t.component("c"));
+    let seen = recorded(&c);
+    let mut rt = Chain::new("rt", every(2));
+    let (from, made) = (c.clone(), Arc::new(Mutex::new(Vec::new())));
+    let said = made.clone();
+    rt.add(&c, (), move |ctx, ()| {
+        if ctx.number() == 3 {
+            let (c, said) = (from.clone(), said.clone());
+            from.when_quiet(move || {
+                said.lock().unwrap().push((c.transition(Deactivate)?, c.state()));
+                said.lock().unwrap().push((c.transition(Activate)?, c.state()));
+                Ok(())
+            });
+        }
+        if ctx.number() == 10 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap()
+    .cycle("rt");
+    crom::run(&[&*c], vec![], vec![rt]).unwrap();
+    assert_eq!(*made.lock().unwrap(), [(true, State::Inactive), (true, State::Active)]);
+    {
+        let seen = seen.lock().unwrap();
+        let at = seen.iter().position(|t| *t == Deactivate).expect("its deactivate never ran");
+        assert_eq!(seen[at..at + 2], [Deactivate, Activate], "{seen:?}");
+    }
+    // After the run it is still its code.
+    assert!(c.transition(Deactivate).unwrap());
+    assert_eq!(seen.lock().unwrap().last(), Some(&Deactivate));
+}
+
+// Also in the run of one component in this thread; and a refusal going up is its code's.
+#[test]
+fn a_component_that_runs_alone_runs_its_code_for_transitions_made_in_quiet() {
+    use Transition::{Activate, Deactivate};
+    let t = TestDomain::new();
+    let mut c = t.component("c");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = seen.clone();
+    c.on_transition(move |t| {
+        let mut seen = into.lock().unwrap();
+        seen.push(t);
+        // The first activate by hand is refused: still cooling down.
+        if t == Activate && seen.iter().filter(|s| **s == Activate).count() == 2 {
+            return Err(crom::refuse("still cooling down"));
+        }
+        Ok(())
+    });
+    let by_hand = c.transitions().unwrap();
+    let made = Arc::new(Mutex::new(Vec::new()));
+    let said = made.clone();
+    c.when_quiet(move || {
+        let mut said = said.lock().unwrap();
+        said.push(by_hand.make_own(Deactivate)?);
+        said.push(by_hand.make_own(Activate)?);
+        said.push(by_hand.make_own(Activate)?);
+        Ok(())
+    });
+    let report = c.run(every(1).max_cycles(5), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.steps, 5);
+    assert_eq!(*made.lock().unwrap(), [true, false, true], "the refusal of its code was not its answer");
+    let seen = seen.lock().unwrap();
+    assert!(seen.ends_with(&[Deactivate, Activate, Activate]), "{seen:?}");
+}
+
+// Code given during a run is the code of the next transition, and code may give the
+// component other code from inside (it is not held while it runs).
+#[test]
+fn code_given_during_a_run_is_the_one_its_next_transition_runs() {
+    use Transition::{Activate, Deactivate};
+    let t = TestDomain::new();
+    let c = Arc::new(t.component("c"));
+    let first = recorded(&c);
+    let second = Arc::new(Mutex::new(Vec::new()));
+    let mut rt = Chain::new("rt", every(2));
+    let (from, into) = (c.clone(), second.clone());
+    rt.add(&c, (), move |ctx, ()| {
+        if ctx.number() == 3 {
+            let (c, into) = (from.clone(), into.clone());
+            from.when_quiet(move || {
+                c.transition(Deactivate)?;
+                let (inner, into) = (c.clone(), into.clone());
+                // Its activate gives the component the code of the transitions after it.
+                c.on_transition(move |t| {
+                    let into = into.clone();
+                    inner.on_transition(move |t| {
+                        into.lock().unwrap().push(t);
+                        Ok(())
+                    });
+                    assert_eq!(t, Activate);
+                    Ok(())
+                });
+                c.transition(Activate)?;
+                c.transition(Deactivate)?;
+                c.transition(Activate)?;
+                Ok(())
+            });
+        }
+        if ctx.number() == 10 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap()
+    .cycle("rt");
+    crom::run(&[&*c], vec![], vec![rt]).unwrap();
+    assert!(first.lock().unwrap().ends_with(&[Deactivate]), "{:?}", first.lock().unwrap());
+    assert_eq!(*second.lock().unwrap(), [Deactivate, Activate]);
+}
