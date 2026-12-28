@@ -2210,7 +2210,11 @@ impl Cycle {
         };
         let now = Instant::now();
         let (next, since) = crate::schedule::on_grid(self.mono_ns(now), origin, period, offset);
-        let first = self.number == 0 && self.run_origin.is_some();
+        // The first cycle of a run at the origin of that run counts from it, even if it came a
+        // little late; in an order the grid is the machine's, and a process that comes after
+        // its place waits for its place in the next period instead of running late (16.18).
+        let ordered = matches!(&self.planned, Some(crate::schedule::Entry::Order { .. }));
+        let first = self.number == 0 && self.run_origin.is_some() && !ordered;
         match since.filter(|since| first && *since < crom_shm::ns_of(period) / 2) {
             Some(since) => now.checked_sub(Duration::from_nanos(since)).unwrap_or(now),
             None => now + Duration::from_nanos(next),

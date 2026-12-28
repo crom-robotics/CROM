@@ -4290,7 +4290,11 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   one `d` after them. The order tables of the system file (8.10) are the same mechanism with
   the origin at zero of the machine's monotonic clock: `schedule::on_grid` computes both. A
   first cycle takes the instant of its grid reached less than half a period ago (its thread
-  comes a little after the origin); a cycle started again (activated) waits for the next.
+  comes a little after the origin); a cycle started again (activated) waits for the next. In
+  an order the origin is the machine's, not the run's: a process that comes after its place
+  waits for its place in the next period, never runs late in this one (found with
+  system_ordered under load: a camera that came up 28 ms after its place ran at once, and the
+  pilot saw a reading 12 ms old; test `a_late_comer_to_an_order_waits_for_its_place_in_the_next_period`).
 - **A priority given is the one used.** `Schedule::priority(n)`, 1 to 90, with real time
   (refused without it); without it, `priority_for` as before (8.3). The contract carries the
   priority used (`executor.priority`), so the description, the seal and `crom check` go by it.

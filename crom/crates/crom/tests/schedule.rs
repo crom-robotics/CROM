@@ -674,3 +674,41 @@ fn declared_schedules_of_one_process_relay_alone_or_in_one_run() {
         assert!(median < ms(1).as_nanos() as u64, "alone {alone}: median gap {median} ns: {gaps:?}");
     }
 }
+
+// A process that joins an order after its place in the period (a camera whose program came up
+// late) waits for its place in the next period: run with crom::run, whose first cycle counts
+// from the run's origin, it ran at once, in the period it came late to (16.18).
+#[test]
+fn a_late_comer_to_an_order_waits_for_its_place_in_the_next_period() {
+    let t = TestDomain::new();
+    let period = ms(100);
+    Table {
+        entries: vec![Entry::Order { name: "o".into(), place: 0, activity: "/camera".into(), period, offset: ms(0) }],
+    }
+    .write(&t.domain())
+    .unwrap();
+    let p = period.as_nanos() as u64;
+    for late in [ms(10), ms(30)] {
+        // Wait until the place passed `late` ago (more if the machine is busy: still past it).
+        while past(now(), period, ms(0)) < late.as_nanos() as u64
+            || past(now(), period, ms(0)) > (late + ms(20)).as_nanos() as u64
+        {
+            std::thread::sleep(ms(1));
+        }
+        let camera = t.component("camera");
+        let mut take = camera.schedule(every(100).max_cycles(1)).unwrap();
+        let start = Arc::new(Mutex::new(0u64));
+        let started = start.clone();
+        take.step((), move |_, _| {
+            *started.lock().unwrap() = now();
+            Ok(())
+        })
+        .unwrap();
+        let came = now();
+        crom::run(&[&camera], vec![take], vec![]).unwrap();
+        // Never in the period it came after its place: at the next place or later.
+        let next_place = came - past(came, period, ms(0)) + p;
+        let at = *start.lock().unwrap();
+        assert!(at >= next_place, "late {late:?}: ran {} ms before its next place", (next_place - at) / 1_000_000);
+    }
+}
