@@ -22,17 +22,13 @@ use crom::DomainTable as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-// The component and the cycle an activity names: `/c` its main one, `/c:a` the one named a.
+// The component and the cycle an activity names: `/c` its main one (its declared schedule,
+// D-174), `/c:a` the one named a. One name for each: the one the cycle runs with.
 fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a Cycle), String> {
     let crom::names::Activity { component: fqn, cycle: name } = crom::names::Activity::parse(activity)
         .map_err(|_| format!("'{activity}' is not an activity (as /c or /c:rt)"))?;
     let c = cs.iter().find(|c| c.fqn == fqn).ok_or_else(|| format!("{fqn} is not a component here"))?;
-    let cycle = match name {
-        Some(name) => c.cycles.iter().find(|y| y.name() == Some(name)),
-        None => {
-            c.cycles.iter().find(|y| y.name().is_none()).or_else(|| c.cycles.first().filter(|_| c.cycles.len() == 1))
-        }
-    };
+    let cycle = c.cycles.iter().find(|y| y.name() == name);
     cycle.map(|y| (c, y)).ok_or_else(|| {
         let mut names: Vec<String> = c.cycles.iter().map(|y| crom::names::Activity::name(fqn, y.name())).collect();
         names.sort();

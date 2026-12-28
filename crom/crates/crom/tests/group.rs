@@ -641,6 +641,8 @@ fn a_group_whose_undoing_fails_ends_the_run_and_whose_leader_fails_going_down_is
     let g = Group::new(&t, &["a"]);
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let leader = &g.leader;
         let main = scope.spawn(move || {
             let mut sequence = Sequence::new();
@@ -766,6 +768,8 @@ fn asked_from_outside_a_refusal_undoes_the_leader_too() {
     g.refuse("b:activate");
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let main = scope.spawn(|| lead(&g, State::Inactive, None, &stop));
         wait_for("the group to be configured", || g.log.lock().unwrap().len() >= 3);
         assert_eq!(g.said(), ["system:configure", "a:configure", "b:configure"]);
@@ -828,6 +832,8 @@ fn no_code_for_a_transition_runs_while_a_step_of_the_group_does() {
         Ok(())
     };
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let threads = [
             scope.spawn(|| {
                 slow.run(every(1), (), |ctx, ()| step(ctx, 7)).unwrap();
@@ -933,6 +939,8 @@ fn a_leader_without_code_is_undone_when_a_follower_refuses() {
     g.refuse("b:activate");
     let stop = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (quit, leader) = (stop.clone(), &g.leader);
         let main = scope.spawn(move || {
             let mut sequence = Sequence::new();
@@ -968,6 +976,8 @@ fn a_leader_alone_makes_its_transitions() {
     let g = Group::new(&t, &[]);
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let main = scope.spawn(|| lead(&g, State::Inactive, None, &stop));
         wait_for("the leader to be configured", || !g.log.lock().unwrap().is_empty());
         g.said();
@@ -988,6 +998,8 @@ fn a_leader_whose_followers_all_went_makes_its_transitions_alone() {
     drop(g.followers.remove(0));
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let main = scope.spawn(|| lead(&g, State::Inactive, None, &stop));
         wait_for("the leader to be configured", || !g.log.lock().unwrap().is_empty());
         g.said();

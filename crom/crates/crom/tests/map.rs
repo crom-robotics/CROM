@@ -82,10 +82,13 @@ impl System {
         let t = TestDomain::new();
         let stop = Arc::new(AtomicBool::new(false));
         let mut c = t.component("talker");
-        let mut out = c.connect_out::<StdString>("/chatter").unwrap();
+        let mut out = c.connect_out_with::<StdString>("/chatter", crom::Options::with_capacity(64)).unwrap();
         let stopping = stop.clone();
+        // In real time where permitted: its rate and its health are then what it says
+        // (a loaded machine makes a talker of no real time late, and the map says so: 16.18).
         let talker = std::thread::spawn(move || {
-            let _ = c.run(Schedule::hz(100.0).handle_signals(false), &mut out, |ctx, out| {
+            let schedule = Schedule::hz(100.0).handle_signals(false).realtime(crom::Realtime::IfPermitted);
+            let _ = c.run(schedule, &mut out, |ctx, out| {
                 out.set(&StdString::new(format!("hello {}", ctx.number())))?;
                 if stopping.load(Ordering::SeqCst) {
                     ctx.stop();
@@ -97,8 +100,13 @@ impl System {
         let chatter = listener.connect_in::<StdString>("/chatter").unwrap();
         let orphan = listener.connect_in::<StdString>("/orphan").unwrap();
         let domain = t.domain();
+        // Its readers taken by their writers (the discoverer, of no real time, does it).
+        assert!(crom_shm::discoverer::settle(domain.shm_dir(), Duration::from_secs(30)));
+        // Running, not only there: a cycle is listed from before its first transitions.
         eventually("the talker's cycle", || {
-            View::take_all(&domain).ok().filter(|v| v.cycles.iter().any(|c| c.name.starts_with("/talker")))
+            View::take_all(&domain)
+                .ok()
+                .filter(|v| v.cycles.iter().any(|c| c.name.starts_with("/talker") && c.status.steps > 0))
         });
         System { t, stop, talker: Some(talker), _listener: listener, _inputs: (chatter, orphan) }
     }
@@ -139,7 +147,7 @@ fn the_map_says_boxes_and_links_with_their_health_and_no_rate_from_one_look() {
     let boxes = v.get("boxes").unwrap();
     let talker = find(boxes, "id", "/talker");
     assert_eq!(text(talker, "kind"), "component");
-    assert_eq!(text(talker, "health"), "ok");
+    assert_eq!(text(talker, "health"), "ok", "{}", talker.line());
     let lines = talker.get("lines").unwrap().as_list().unwrap();
     assert_eq!(lines[0].as_str(), Some("/talker"));
     assert!(lines[1].as_str().unwrap().starts_with("running 100 Hz"), "{}", talker.line());
@@ -185,7 +193,11 @@ fn the_map_is_the_one_the_terminal_draws() {
     let now = View::take_all(&domain).unwrap();
     let map = model(Some(&before), &now, false);
     let talker = map.boxes.iter().find(|b| b.id == "/talker").unwrap();
-    assert_eq!((talker.kind, talker.health), (BoxKind::Component, Health::Ok));
+    // A cycle of no real time may be late on a busy machine (16.18): then, and only then, a
+    // warning that says so.
+    let late = talker.detail.iter().any(|l| l.contains("(just now:"));
+    assert_eq!(talker.kind, BoxKind::Component);
+    assert_eq!(talker.health, if late { Health::Warn } else { Health::Ok }, "{:?}", talker.detail);
     let chatter = map.links.iter().find(|l| l.name == "/chatter").unwrap();
     assert_eq!((chatter.kind, chatter.health), (LinkKind::Topic, Health::Ok));
     assert!(chatter.rate > 0.0);

@@ -165,6 +165,7 @@ what happened so far.
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
 | `(stuck in its step for 3s)` | after the state: a step has been running for longer than it may take (ten times the deadline, at least one second, or `on_stuck`); it goes away when the step ends |
 | `steps`, `held`, `withheld` | cycles that ran their step, cycles a broken contract held, and cycles given to the life cycle |
+| `late_cause`, `late_cause_s` | why the worst late real-time cycle last said was late: `preempted` (it waited for its processor: a thread of more priority, or real-time throttling), `own work`, or `woken late` (the kernel), and for how long; null when none was said (D-184) |
 | `late` | cycles that finished after their deadline |
 | `skipped` | scheduled cycles that never started because the previous ones took too long |
 | `step` | how long the last step took, and the longest one |
@@ -859,7 +860,7 @@ ros2 run ros_gz_bridge parameter_bridge /world/default/control@ros_gz_interfaces
 ```
 
 The playgrounds of EasyNav bridge it already (`world_name:=` names the world). The example
-`lockstep` of [crom_examples](https://github.com/crom-robotics/crom_examples) shows the
+`system_lockstep` of [crom_examples](https://github.com/crom-robotics/crom_examples) shows the
 difference with an empty world.
 
 While the world cannot be driven (it is not there, or does not answer in 10 s, or a cycle

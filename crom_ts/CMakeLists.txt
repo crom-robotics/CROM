@@ -70,12 +70,21 @@ add_custom_command(
   DEPENDS ${TYPES_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/types/tsconfig.json ${CMAKE_CURRENT_SOURCE_DIR}/types/package.json
   COMMENT "@crom/types"
   VERBATIM)
+# The declarations a program reads need nothing of Node: checked without any of its types.
+set(bare ${CMAKE_CURRENT_BINARY_DIR}/declarations_tsconfig.json)
+file(WRITE ${bare} "{
+  \"compilerOptions\": { \"noEmit\": true, \"strict\": true, \"target\": \"ES2023\", \"lib\": [\"ES2024\"],
+    \"module\": \"commonjs\", \"moduleResolution\": \"node10\", \"types\": [], \"baseUrl\": \"${OUT}\" },
+  \"files\": [\"${OUT}/@crom/node/dist/index.d.ts\"]
+}
+")
 add_custom_command(
   OUTPUT ${OUT}/@crom/node/dist/index.js
   COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/node/package.json ${OUT}/@crom/node/package.json
   COMMAND ${CMAKE_COMMAND} -E create_symlink ${KOFFI} ${OUT}/koffi
   COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/node/tsconfig.json --outDir ${OUT}/@crom/node/dist
     --baseUrl ${OUT}
+  COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${bare}
   DEPENDS ${NODE_SOURCES} ${OUT}/@crom/types/dist/index.js ${KOFFI}/built.stamp
     ${CMAKE_CURRENT_SOURCE_DIR}/node/tsconfig.json ${CMAKE_CURRENT_SOURCE_DIR}/node/package.json
   COMMENT "@crom/node"

@@ -302,6 +302,7 @@ enum Engine<'a> {
 
 // An activity with its step, waiting for the run to say how it runs.
 struct Ready<'a> {
+    cycle: Box<Cycle>,
     build: Build<'a>,
     schedule: Schedule,
     // On data, requests or triggers: it runs as a chain of one step, wherever it runs.
@@ -309,10 +310,16 @@ struct Ready<'a> {
     // The triggers it raises and runs on, for what the run checks first.
     raises: Vec<crate::Trigger>,
     on: Vec<crate::Trigger>,
+    // The code for the transitions of its component, when its cycle drives them (D-174).
+    code: Option<OnTransition>,
 }
 
-// Builds an activity as a cycle of its own (`false`) or as a step of a chain (`true`).
-type Build<'a> = Box<dyn FnOnce(bool) -> Built<'a> + Send + 'a>;
+// The code of a component for its transitions, as the cycle that drives them calls it.
+pub(crate) type OnTransition = Box<dyn FnMut(Transition) -> Result<(), Error> + Send>;
+
+// Builds an activity of its cycle as a cycle of its own (`false`) or as a step of a chain
+// (`true`), with the code for the transitions it drives, if it drives them.
+type Build<'a> = Box<dyn FnOnce(Box<Cycle>, bool, Option<OnTransition>) -> Built<'a> + Send + 'a>;
 
 // What an activity is built as.
 enum Built<'a> {
@@ -331,6 +338,17 @@ impl<'a> Activity<'a> {
     /// Its name, as `crom ps` shows it after the component (`/component:name`).
     pub fn name(&self) -> &str {
         &self.owner.name
+    }
+
+    /// Its line in `crom ps`: `/component:name`, or `/component` for the schedule the
+    /// component declares (D-174).
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    // Whether it is of the component called `fqn`.
+    fn is_of(&self, fqn: &str) -> bool {
+        crom_core::names::Activity::component_of(&self.label) == fqn
     }
 
     /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
@@ -385,33 +403,37 @@ impl<'a> Activity<'a> {
             }
             wake => wake,
         };
-        let build: Build<'a> = Box::new(move |as_stage: bool| {
-            if !as_stage {
-                return Built::Direct(cycle, Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step)));
-            }
-            if let Some(wake) = wake {
-                if wake.inputs {
-                    cycle.on_new_data();
+        let build: Build<'a> =
+            Box::new(move |mut cycle: Box<Cycle>, as_stage: bool, mut code: Option<OnTransition>| {
+                if !as_stage {
+                    return Built::Direct(
+                        cycle,
+                        Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step, code.as_mut())),
+                    );
                 }
-                if wake.requests {
-                    cycle.on_request();
+                if let Some(wake) = wake {
+                    if wake.inputs {
+                        cycle.on_new_data();
+                    }
+                    if wake.requests {
+                        cycle.on_request();
+                    }
+                    if let Some(gap) = wake.at_most {
+                        cycle.at_most_every(gap);
+                    }
                 }
-                if let Some(gap) = wake.at_most {
-                    cycle.at_most_every(gap);
-                }
-            }
-            // Its cycles are counted on it (max_cycles): its whole only keeps time
-            // (`Cycle::pace_alone`).
-            Built::Stage(Box::new(crate::run::StageOf::new(
-                *cycle,
-                ports,
-                move |event: Event<'_, '_>, ports: &mut P| match event {
-                    Event::Step(ctx) => step(ctx, ports),
-                    Event::Transition(_) => Ok(()),
-                },
-            )))
-        });
-        self.engine = Engine::Ready(Ready { build, schedule, woken: wake.is_some(), raises, on });
+                // Its cycles are counted on it (max_cycles): its whole only keeps time
+                // (`Cycle::pace_alone`).
+                Built::Stage(Box::new(crate::run::StageOf::new(
+                    *cycle,
+                    ports,
+                    move |event: Event<'_, '_>, ports: &mut P| match event {
+                        Event::Step(ctx) => step(ctx, ports),
+                        Event::Transition(transition) => code.as_mut().map_or(Ok(()), |code| code(transition)),
+                    },
+                )))
+            });
+        self.engine = Engine::Ready(Ready { cycle, build, schedule, woken: wake.is_some(), raises, on, code: None });
         Ok(self)
     }
 }
@@ -423,8 +445,9 @@ impl Activity<'static> {
         let engine = match self.engine {
             Engine::Waiting(cycle, schedule) => Engine::Waiting(cycle, schedule),
             Engine::Moving => Engine::Moving,
-            Engine::Ready(Ready { build, schedule, woken, raises, on }) => Engine::Ready(Ready {
-                build: Box::new(move |as_stage| match build(as_stage) {
+            Engine::Ready(Ready { cycle, build, schedule, woken, raises, on, code }) => Engine::Ready(Ready {
+                cycle,
+                build: Box::new(move |cycle, as_stage, code| match build(cycle, as_stage, code) {
                     Built::Direct(cycle, steps) => Built::Direct(cycle, steps),
                     Built::Stage(stage) => Built::Stage(stage),
                 }),
@@ -432,6 +455,7 @@ impl Activity<'static> {
                 woken,
                 raises,
                 on,
+                code,
             }),
         };
         Activity { owner: self.owner, label: self.label, engine, declared: self.declared }
@@ -615,7 +639,7 @@ impl<S: Source> Component<S> {
     #[doc(hidden)]
     pub fn keep_made(&self, activity: Activity<'static>) -> Result<crate::component::KeptActivity, Error> {
         let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
-        if !activity.label.starts_with(&format!("{fqn}:")) {
+        if !activity.is_of(&fqn) {
             return Err(Error::Argument(format!(
                 "activity {} is not of {fqn}: a component keeps only its own activities",
                 activity.label
@@ -629,7 +653,7 @@ impl<S: Source> Component<S> {
     #[doc(hidden)]
     pub fn keep_shared(&self, activity: Activity<'static>) -> Result<crate::component::KeptActivity, Error> {
         let fqn = crom_core::names::node_fqn(self.namespace(), self.name())?;
-        if !activity.label.starts_with(&format!("{fqn}:")) {
+        if !activity.is_of(&fqn) {
             return Err(Error::Argument(format!(
                 "activity {} is not of {fqn}: a component keeps only its own activities",
                 activity.label
@@ -652,13 +676,14 @@ impl<S: Source> Component<S> {
         Ok(Activity::waiting(name, cycle, schedule))
     }
 
-    /// How this component runs, when it runs in one way (D-174): exactly
-    /// `activity(<its name>, schedule)`, an activity with the component's name, which
-    /// `crom ps`, `crom check`, the reports and the trace see as any other. Given its step,
-    /// [`run`] runs it, in the calling thread when it is the only one. A component that
-    /// declares its schedule and also has activities is refused by the run: its step is
-    /// then one more activity. Its schedule's `lifecycle_services` says whether the component
-    /// offers the services of a managed node; the run takes the signals, as any run.
+    /// How this component runs, when it runs in one way (D-174): an [`Activity`], given its
+    /// step as any other, that is the component's one cycle (`/component`): in a run it drives
+    /// the life cycle of the component itself, between its steps, with its code
+    /// ([`Component::on_transition`]); `crom ps`, `crom check`, an order of the system file and
+    /// the trace see one cycle. [`run`] runs it, in the calling thread when it is the only one.
+    /// A component that declares its schedule and also has activities is refused by the run:
+    /// its step is then one more activity. Its schedule's `lifecycle_services` says whether the
+    /// component offers the services of a managed node; the run takes the signals, as any run.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), crom::Error> {
@@ -672,14 +697,15 @@ impl<S: Source> Component<S> {
     /// # Ok(()) }
     /// ```
     pub fn schedule<'a>(&self, schedule: Schedule) -> Result<Activity<'a>, Error> {
-        if self.cycles().lock().unwrap_or_else(PoisonError::into_inner).contains(self.name()) {
+        if self.cycles().lock().unwrap_or_else(PoisonError::into_inner).contains("") {
             return Err(Error::Cycle {
                 name: crom_core::names::node_fqn(self.namespace(), self.name())?,
-                reason: "it already has a schedule (or an activity with its name): a component says once how it runs"
-                    .into(),
+                reason: "it already has a schedule (or a main cycle): a component says once how it runs".into(),
             });
         }
-        let mut made = self.activity(self.name(), schedule)?;
+        // Its main cycle, `/component`: it drives the life cycle of the component in a run.
+        let cycle = Cycle::declared_for(self, schedule.handle_signals(false))?;
+        let mut made = Activity::waiting(self.name(), cycle, schedule);
         made.declared = true;
         Ok(made)
     }
@@ -867,24 +893,26 @@ const DRIVE_PERIOD: Duration = Duration::from_millis(10);
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    driver_every(component, start, DRIVE_PERIOD, true, None)
+    driver_every(component, start, DRIVE_PERIOD, true)
 }
 
 // The same, at the pace of what runs in the calling thread (D-161); `managed` when the
 // component has code for its transitions: only then is it told of them, and only then (or
 // when it does not start active) it offers the services of a managed node of ROS 2 (D-136).
-// A schedule the component declared says it otherwise (D-174).
 fn driver_every<S: Source>(
     component: &Component<S>,
     start: State,
     period: Duration,
     managed: bool,
-    declared: Option<Schedule>,
 ) -> Result<Cycle, Error> {
-    let mut schedule = Schedule::every(period).managed(managed).start_in(start);
-    if let Some(declared) = declared {
-        schedule = schedule.life_of(&declared);
+    if component.cycles().lock().unwrap_or_else(PoisonError::into_inner).contains("") {
+        return Err(Error::Cycle {
+            name: crom_core::names::node_fqn(component.namespace(), component.name())?,
+            reason: "it declares its schedule, which drives its life cycle: run it with the component (crom::run)"
+                .into(),
+        });
     }
+    let schedule = Schedule::every(period).managed(managed).start_in(start);
     let mut cycle = Cycle::for_component(component, schedule)?;
     cycle.drives_only();
     Ok(cycle)
@@ -1141,14 +1169,9 @@ pub fn plan_run<'a, 'l, S: Source>(
     // One way to say how a component runs (D-174): its schedule, or activities.
     let mut declared = Vec::with_capacity(components.len());
     for (component, name) in components.iter().zip(&names) {
-        let prefix = format!("{name}:");
-        let mine: Vec<&Activity<'_>> = all.iter().filter(|a| a.label.starts_with(&prefix)).collect();
-        // Declared twice cannot be: its cycle has the component's name (Component::schedule).
-        let own = mine.iter().find(|a| a.declared).and_then(|a| match &a.engine {
-            Engine::Ready(r) => Some(r.schedule),
-            Engine::Waiting(_, schedule) => Some(*schedule),
-            Engine::Moving => None,
-        });
+        let mine: Vec<usize> = (0..all.len()).filter(|i| all[*i].is_of(name)).collect();
+        // Declared twice cannot be: it is the main cycle of the component (Component::schedule).
+        let own = mine.iter().copied().find(|i| all[*i].declared);
         if own.is_some() && mine.len() > 1 {
             return Err(Error::Argument(format!(
                 "component {name} declares its schedule and also has activities: make its step one more \
@@ -1176,28 +1199,31 @@ pub fn plan_run<'a, 'l, S: Source>(
         .max();
     let pace = here.map_or(DRIVE_PERIOD, |period| period.max(DRIVE_PERIOD));
     let mut drivers = Vec::with_capacity(components.len());
-    for (component, declared) in components.iter().zip(declared) {
+    for (component, own) in components.iter().zip(declared) {
         if component.follows() {
             continue;
         }
         let (start, code) = component.run_life();
-        let cycle = driver_every(component, start, pace, code.some(), declared)?;
-        drivers.push(Driver {
-            cycle,
-            on_transition: Box::new(move |transition| {
-                // A panic is caught: the life cycle takes the component to its error processing (9.6).
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code.call(transition))) {
-                    Ok(said) => said.unwrap_or(Ok(())),
-                    Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
-                }
-            }),
-            ended: None,
-        });
+        // Where this run takes it first: what a chain of the run waits for (D-183).
+        component.life().set_start(start);
+        let had = code.some();
+        // Its declared schedule drives its life cycle itself: one cycle, `/component` (D-174).
+        match own.map(|i| &mut all[i].engine) {
+            Some(Engine::Ready(ready)) => {
+                ready.cycle.take_life(component, start, had)?;
+                ready.code = Some(transition_code(code));
+            }
+            // Without its step: the run says so.
+            Some(_) => {}
+            None => {
+                let cycle = driver_every(component, start, pace, had)?;
+                drivers.push(Driver { cycle, on_transition: transition_code(code), ended: None });
+            }
+        }
     }
     // A component with several activities: an output none of them owns is written by none.
     for name in &names {
-        let prefix = format!("{name}:");
-        let mine: Vec<&Activity<'_>> = all.iter().filter(|a| a.label.starts_with(&prefix)).collect();
+        let mine: Vec<&Activity<'_>> = all.iter().filter(|a| a.is_of(name)).collect();
         for activity in &mine {
             activity.owner.several.store(mine.len() > 1, Ordering::Release);
         }
@@ -1207,9 +1233,7 @@ pub fn plan_run<'a, 'l, S: Source>(
     type Shared<'o> = (Box<dyn crate::guarded::Sharing>, Vec<&'o Arc<Owner>>);
     let mut states: Vec<Shared<'_>> = Vec::new();
     for (component, name) in components.iter().zip(&names) {
-        let prefix = format!("{name}:");
-        let mut users: Vec<&Arc<Owner>> =
-            all.iter().filter(|a| a.label.starts_with(&prefix)).map(|a| &a.owner).collect();
+        let mut users: Vec<&Arc<Owner>> = all.iter().filter(|a| a.is_of(name)).map(|a| &a.owner).collect();
         // A stage is named by its component, or by its cycle (`/c:rt`, as the C interface adds it).
         let of_it = |stage: &String| crom_core::names::Activity::component_of(stage) == name.as_str();
         users.extend(chains.iter().filter(|l| l.stages.iter().any(|(stage, _, _)| of_it(stage))).map(|l| &l.owner));
@@ -1236,6 +1260,18 @@ pub fn plan_run<'a, 'l, S: Source>(
     Ok(Planned { drivers, names, activities: all, chains, loops })
 }
 
+// The code of a component for its transitions as the cycle that drives its life cycle calls
+// it: the one it has when each transition is made.
+fn transition_code(code: crate::component::OwnCode) -> OnTransition {
+    Box::new(move |transition| {
+        // A panic is caught: the life cycle takes the component to its error processing (9.6).
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code.call(transition))) {
+            Ok(said) => said.unwrap_or(Ok(())),
+            Err(panic) => Err(Error::Argument(crate::group::panic_text(panic.as_ref()))),
+        }
+    })
+}
+
 // Runs activities and chains while `drivers` look after the life cycles in this thread;
 // `names` are the components of the run, whose activities may be in it.
 fn drive_all(
@@ -1245,13 +1281,20 @@ fn drive_all(
     chains: Vec<Chain<'_>>,
     loops: Vec<crate::EventLoop>,
 ) -> Result<Reports, Error> {
+    // Each chain is traced as a whole under the first component of the run.
+    let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned()).or_else(|| {
+        activities.iter().find_map(|a| match &a.engine {
+            Engine::Ready(r) => r.cycle.domain().cloned(),
+            _ => None,
+        })
+    });
     // Each with its step: one without is an error, and the rest go on with theirs.
     let mut ready = Vec::with_capacity(activities.len());
     for Activity { owner, label, engine, .. } in activities {
         match engine {
-            Engine::Ready(Ready { build, schedule, woken, raises, on }) => {
+            Engine::Ready(Ready { cycle, build, schedule, woken, raises, on, code }) => {
                 let here = schedule.calls_in_thread();
-                let work = match build(woken || here) {
+                let work = match build(cycle, woken || here, code) {
                     Built::Direct(cycle, steps) => Work::Activity(Box::new((owner, *cycle, steps))),
                     Built::Stage(stage) => Work::Chain(Box::new(OneStep { owner, label: label.clone(), stage, here })),
                 };
@@ -1268,7 +1311,8 @@ fn drive_all(
     // An activity runs with the component it was made of: another one would drive a life
     // cycle that is not its own (the component of the process included, D-124).
     let owner = names.first().cloned().unwrap_or_default();
-    let of_the_run = |label: &str| names.iter().any(|name| label.starts_with(&format!("{name}:")));
+    let of_the_run =
+        |label: &str| names.iter().any(|name| crom_core::names::Activity::component_of(label) == name.as_str());
     if let Some((stranger, ..)) = ready.iter().find(|(label, ..)| !of_the_run(label)) {
         let whose =
             if names.len() == 1 { owner.clone() } else { format!("the components of the run ({})", names.join(", ")) };
@@ -1312,8 +1356,6 @@ fn drive_all(
     } else {
         None
     };
-    // Each chain is traced as a whole under the first component of the run.
-    let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned());
     let run_domain = run_domain.as_ref();
     let run_owner = owner.as_str();
     let activity_count = ready.len();
@@ -1411,6 +1453,7 @@ fn drive_all(
         // This thread drives the life cycles: nothing else, so a transition never waits for
         // a step of its own; or, with the activity or chain that runs here, between its steps.
         let mut here_done = None;
+        let here_ran = here.is_some();
         let driven = match (here, whole.as_mut()) {
             (Some(here), _) => {
                 let origin = gate.origin().unwrap_or_else(Instant::now);
@@ -1423,10 +1466,14 @@ fn drive_all(
                 }
             }
             // One component: its main cycle drives it.
-            (None, None) => drive_one(&mut drivers[0]),
+            (None, None) => drivers.first_mut().map_or(Ok(()), drive_one),
             (None, Some(whole)) => drive_several(whole, &mut drivers),
         };
-        together.store(true, Ordering::SeqCst);
+        // With nothing in this thread, each declared schedule drives its own component in its
+        // thread (D-174): the run ends when one of them ends, as each thread says as it ends.
+        if !drivers.is_empty() || here_ran {
+            together.store(true, Ordering::SeqCst);
+        }
         let mut first = driven.err();
         let mut activities: Vec<Option<RunReport>> = vec![None; activity_count];
         let mut chained: Vec<Option<ChainReport>> = vec![None; chain_count];

@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 24;
+const WORDS: usize = 26;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -153,7 +153,22 @@ pub struct CycleStatus {
     /// Cycles given to the life cycle: a transition, a change of parameters or work in quiet
     /// (D-182); 0 on a page of before (room left at zero).
     pub withheld: u64,
+    /// Why the worst late real-time cycle last said was late (D-184): one of `LATE_*`; 0 when
+    /// none was said, or on a page of before (room left at zero).
+    pub late_cause: u64,
+    /// For how long that cause kept it (ns).
+    pub late_cause_ns: u64,
 }
+
+/// No late real-time cycle was said, or its cause could not be known (D-184).
+pub const LATE_UNKNOWN: u64 = 0;
+/// It waited for its processor without running: a thread of more priority, or real-time
+/// throttling.
+pub const LATE_PREEMPTED: u64 = 1;
+/// Its own work: its step took longer than its deadline.
+pub const LATE_OWN_WORK: u64 = 2;
+/// It was woken late: the kernel.
+pub const LATE_WOKEN_LATE: u64 = 3;
 
 impl CycleStatus {
     fn words(&self) -> [u64; WORDS] {
@@ -182,6 +197,8 @@ impl CycleStatus {
             self.lost,
             self.busy,
             self.withheld,
+            self.late_cause,
+            self.late_cause_ns,
         ]
     }
 
@@ -211,6 +228,8 @@ impl CycleStatus {
             lost: w[21],
             busy: w[22],
             withheld: w[23],
+            late_cause: w[24],
+            late_cause_ns: w[25],
         }
     }
 }

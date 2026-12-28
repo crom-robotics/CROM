@@ -191,6 +191,8 @@ fn readers_follow_a_fast_writer_without_ever_seeing_half_a_message() {
     let (done, written) = (AtomicBool::new(false), AtomicU64::new(0));
     let (done, written, path) = (&done, &written, &path);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::Relaxed));
         let readers: Vec<_> = (0..3)
             .map(|_| {
                 scope.spawn(move || {
@@ -250,6 +252,8 @@ fn a_reader_that_finds_a_slot_finds_its_history() {
     let (next, stop) = (AtomicU64::new(0), AtomicBool::new(false));
     const ROUNDS: u64 = 400;
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let looker = scope.spawn(|| {
             let mut found = 0;
             while !stop.load(Ordering::SeqCst) {

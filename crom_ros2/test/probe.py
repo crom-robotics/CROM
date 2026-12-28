@@ -55,10 +55,22 @@ class Ticking:
         self.last_ns = time.monotonic_ns()
 
 
+class Stamped(SingleThreadedExecutor):
+    # An executor that keeps when its spin last returned: when it stopped.
+
+    stopped_ns = 0
+
+    def spin_until_future_complete(self, *args, **kwargs):
+        try:
+            super().spin_until_future_complete(*args, **kwargs)
+        finally:
+            self.stopped_ns = time.monotonic_ns()
+
+
 def order():
     loose = Ticking('loose', 0.005)
     owned = Ticking('owned', 0.01)
-    executor = SingleThreadedExecutor()
+    executor = Stamped()
     executor.add_node(owned.node)
     state = {'last_step': 0, 'told': False}
 
@@ -75,7 +87,8 @@ def order():
     say(f'loose={loose_end} owned={owned_end}')
     say(f'after={(loose.calls - loose_end) + (owned.calls - owned_end)}')
     say(f'in_step={loose.in_step + owned.in_step}')
-    say(f"ros_after_crom={1 if loose.last_ns >= state['last_step'] else 0}")
+    # The executors stop after the activities: the spin returned after the last step.
+    say(f"ros_after_crom={1 if executor.stopped_ns >= state['last_step'] else 0}")
     say(f'ros_ok={1 if rclpy.ok() else 0}')
     why = crom.why()
     say(f"why={'signal' if why is not None and why.kind == 'signal' else 'other'}")

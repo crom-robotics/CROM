@@ -137,6 +137,10 @@ fn what_a_component_tells_another_one_can_ask() {
     let mut noise = robot.connect_out_bytes("/tf", "tf2_msgs/msg/TFMessage", crom::Options::default()).unwrap();
     noise.set(&[0, 1, 0, 0, 9, 9]).unwrap();
     told.send("odom", "base", Time::from_nanoseconds(3_000 * MS), Transform::IDENTITY).unwrap();
+    // A read waits a second at most for the discoverer to take a writer that came (5.19); one
+    // of no real time on an overloaded machine may take longer: it is waited for here.
+    let shm = crom::Domain::with_dir(7, &t.dir).unwrap().shm_dir().to_path_buf();
+    assert!(crom_shm::discoverer::settle(&shm, std::time::Duration::from_secs(30)), "the discoverer never took it");
     assert!(matches!(tf.update(), Err(crom::Error::Message { .. })));
     assert_eq!(tf.latest("odom", "base").unwrap().stamp.nanoseconds(), 3_000 * MS);
 }

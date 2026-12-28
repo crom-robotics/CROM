@@ -914,14 +914,6 @@ impl Schedule {
         self
     }
 
-    // Its life-cycle services as `declared` says them (D-174): the schedule a component
-    // declared says them for the run that drives it.
-    pub(crate) fn life_of(mut self, declared: &Schedule) -> Self {
-        self.lifecycle_services = declared.lifecycle_services;
-        self.services_by_start = declared.services_by_start;
-        self
-    }
-
     fn offers_lifecycle_services(&self) -> bool {
         let by_rule = if self.services_by_start { false } else { self.managed };
         self.lifecycle_services.unwrap_or(by_rule || self.start != State::Active)
@@ -1305,6 +1297,13 @@ pub struct Cycle {
     // The cycles this one keeps time for: the stages of a sequence. It speaks for them
     // to a source of time in lockstep.
     led: Vec<Arc<StatusWriter>>,
+    // The page of the activity whose place in an order this cycle keeps (`take_place`).
+    place_page: Option<Arc<StatusWriter>>,
+    // When a stage of this sequence that data or a trigger asked for, sooner than its
+    // `at_most`, may run (monotonic ns): this cycle wakes then for it, not at its next instant.
+    wake_for_waited: Option<i64>,
+    // Of a stage: when the run it was asked for and that waits for its `at_most` may come.
+    waited_until: Option<i64>,
     last_step: Duration,
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for, and a
@@ -1427,6 +1426,12 @@ pub struct Cycle {
     // The schedule started afresh: it starts again once the ports did their bookkeeping.
     restarted: bool,
     warned: (Option<Instant>, u64, Duration),
+    // Of the worst late cycle since the last warning: how long its step took (D-184).
+    warned_step: Duration,
+    // A real-time cycle's thread figures (run, waited for a processor), as of its start or its
+    // last warning; and the cause the last warning gave (`crom_shm::LATE_*`, ns).
+    sched: Option<(crom_shm::rt::ThreadSched, (u64, u64))>,
+    late_cause: (u64, u64),
     // The longest wait for a guarded state of the last step, and of the worst late cycle
     // since the last warning (D-98).
     step_wait: Option<crate::guarded::Wait>,
@@ -1619,6 +1624,9 @@ impl Cycle {
             clock: None,
             logical: None,
             led: Vec::new(),
+            place_page: None,
+            wake_for_waited: None,
+            waited_until: None,
             life: None,
             begins_with: Vec::new(),
             follows: false,
@@ -1663,6 +1671,9 @@ impl Cycle {
             idled: false,
             restarted: false,
             warned: (None, 0, Duration::ZERO),
+            warned_step: Duration::ZERO,
+            sched: None,
+            late_cause: (crom_shm::LATE_UNKNOWN, 0),
             step_wait: None,
             warned_wait: None,
             locks: (0, 0, 0),
@@ -1692,7 +1703,13 @@ impl Cycle {
     /// from outside while they run (`crom ps`), and they are the ones that take the
     /// component through its life cycle. A component has one main cycle at a time.
     pub fn for_component<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
-        Self::of(component, None, schedule)
+        Self::of(component, None, schedule, true)
+    }
+
+    // The main cycle of `component` for the schedule it declares (D-174): it takes the life
+    // cycle when a run gives it to it (`Cycle::take_life`); until then it only follows.
+    pub(crate) fn declared_for<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
+        Self::of(component, None, schedule, false)
     }
 
     /// Like [`Cycle::for_component`], for cycles of `component` besides its main ones,
@@ -1708,10 +1725,16 @@ impl Cycle {
         name: &str,
         schedule: Schedule,
     ) -> Result<Self, Error> {
-        Self::of(component, Some(name), schedule)
+        Self::of(component, Some(name), schedule, true)
     }
 
-    fn of<S: Source>(component: &Component<S>, cycle_name: Option<&str>, schedule: Schedule) -> Result<Self, Error> {
+    // `leads`: a main cycle of a component that follows nobody drives its life cycle now.
+    fn of<S: Source>(
+        component: &Component<S>,
+        cycle_name: Option<&str>,
+        schedule: Schedule,
+        leads: bool,
+    ) -> Result<Self, Error> {
         let mut name = crom_core::names::node_fqn(component.namespace(), component.name())?;
         let wrong = |reason: String| Error::Cycle { name: name.clone(), reason };
         if let Some(cycle_name) = cycle_name {
@@ -1783,29 +1806,11 @@ impl Cycle {
         if let Some(why) = component.life().broken() {
             return Err(Error::Cycle { name, reason: format!("finalized, {why}: make the component anew") });
         }
-        if cycle_name.is_some() || component.follows() {
-            cycle.follows = true;
-            cycle.startup = [None, None];
-            cycle.state = component.state();
-        } else {
-            if schedule.offers_lifecycle_services() {
-                // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
-                cycle.lifecycle = LifecycleServices::create(component);
-            }
-            component.life().driver_started();
-            cycle.drives = true;
-            // It goes on from where the component is (a finalized one starts over); moved by
-            // hand before the run, up to the state it says to start in, never down (9.11).
-            let moved = component.life().take_moved();
-            let mut now = component.state();
-            let finalized = now == State::Finalized;
-            if finalized {
-                now = State::Unconfigured;
-                component.life().store(now);
-            }
-            cycle.state = now;
-            let past = (now as u64) >= (schedule.start as u64);
-            cycle.startup = if moved && !finalized && past { [None, None] } else { path(now, schedule.start) };
+        cycle.follows = true;
+        cycle.startup = [None, None];
+        cycle.state = component.state();
+        if leads && cycle_name.is_none() && !component.follows() {
+            cycle.lead_life(component);
         }
         // Seen from outside only once it says where the component is: made here, and the
         // state written at once.
@@ -1828,17 +1833,63 @@ impl Cycle {
         Ok(cycle)
     }
 
+    // It drives the life cycle of `component`, as its schedule says: from where the component
+    // is (a finalized one starts over); moved by hand before the run, up to the state it says
+    // to start in, never down (9.11).
+    fn lead_life<S: Source>(&mut self, component: &Component<S>) {
+        if self.schedule.offers_lifecycle_services() {
+            // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
+            self.lifecycle = LifecycleServices::create(component);
+        }
+        component.life().driver_started();
+        self.follows = false;
+        self.drives = true;
+        let moved = component.life().take_moved();
+        let mut now = component.state();
+        let finalized = now == State::Finalized;
+        if finalized {
+            now = State::Unconfigured;
+            component.life().store(now);
+        }
+        self.state = now;
+        let past = (now as u64) >= (self.schedule.start as u64);
+        self.startup = if moved && !finalized && past { [None, None] } else { path(now, self.schedule.start) };
+    }
+
+    // The main cycle of a declared schedule (`declared_for`) takes the life cycle of
+    // `component`, which follows nobody, for a run (D-174): from `start`, telling its code of
+    // the transitions when `managed`, with the services of a managed node as its schedule
+    // says, and the signals, as any run takes them.
+    pub(crate) fn take_life<S: Source>(
+        &mut self,
+        component: &Component<S>,
+        start: State,
+        managed: bool,
+    ) -> Result<(), Error> {
+        shutdown::install()?;
+        self.schedule = self.schedule.start_in(start).managed(managed);
+        self.lead_life(component);
+        self.publish(CYCLE_RUNNING);
+        Ok(())
+    }
+
     // The whole of a chain of a run begins its cycles when the first of its components reaches
     // its starting state (D-183): before, it waits as an inactive cycle waits. Only for life
     // cycles another thread drives: a stage that makes the transitions of its component takes
     // it there in these very cycles, which then begin at once.
     pub(crate) fn begin_with_components(&mut self, stages: &[&Cycle]) {
-        if stages.iter().any(|stage| stage.life.is_some() && !stage.follows) {
+        if stages.iter().any(|stage| !stage.follows) {
             self.begins_with.clear();
             return;
         }
-        self.begins_with =
-            stages.iter().filter_map(|stage| stage.life.clone().map(|life| (life, stage.schedule.start))).collect();
+        self.begins_with = stages
+            .iter()
+            .filter_map(|stage| stage.life.clone())
+            .map(|life| {
+                let start = life.start();
+                (life, start)
+            })
+            .collect();
     }
 
     /// Makes this cycle keep time for `stage`, a cycle that starts with
@@ -1955,6 +2006,8 @@ impl Cycle {
             lost: self.lost,
             busy: self.busy,
             withheld: self.report.withheld,
+            late_cause: self.late_cause.0,
+            late_cause_ns: self.late_cause.1,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -2034,6 +2087,10 @@ impl Cycle {
     // grid reached less than half a period ago is taken: the thread of an activity comes a
     // little after the origin of its run; one later starts at the next instant.
     fn grid_start(&self) -> Instant {
+        // A stage begins with the cycle that drives it, which keeps the grid and the place.
+        if self.driven {
+            return Instant::now();
+        }
         let (origin, offset) = match (&self.planned, self.run_origin) {
             (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),
             (_, Some(origin)) => (self.mono_ns(origin), self.schedule.offset),
@@ -2165,6 +2222,8 @@ impl Cycle {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
                         self.rt = Some(rt::Kept::realtime(entered));
+                        // What a late cycle says of its cause is measured from here (D-184).
+                        self.sched = crom_shm::rt::ThreadSched::open().and_then(|s| s.read().map(|base| (s, base)));
                     }
                     Err(e) if executor.policy == crate::contract::Policy::Required => return Err(Error::Io(e)),
                     // Allowed to go on without it: the report says so.
@@ -2334,7 +2393,8 @@ impl Cycle {
             // period, at the period anyway, and the input is stale as always.
             // With a least gap (`at_most`), data that comes sooner waits for it: a start already
             // set for the data that came is waited for by the clock.
-            let gap_kept = self.on_data_pending;
+            // A stage leaves it to the cycle that keeps its place (`take_place`).
+            let gap_kept = self.on_data_pending || self.driven;
             if let Some(crate::schedule::Entry::On { topic, at_most, .. }) = self.planned.as_ref().filter(|_| !gap_kept)
             {
                 let mut came = None;
@@ -2382,8 +2442,18 @@ impl Cycle {
                         self.moves_seen = moves;
                         return Ok(Begin::Rest);
                     }
-                    let until = Instant::now() + left.min(SLEEP_SLICE);
-                    if data.lock().unwrap_or_else(|e| e.into_inner()).wait(until) {
+                    let mut until = Instant::now() + left.min(SLEEP_SLICE);
+                    // A stage that waits for its `at_most` is due before: woken for it then.
+                    let waited = self.wake_for_waited.map(|at| {
+                        let ahead = at.saturating_sub(i64::try_from(crom_shm::monotonic_now_ns()).unwrap_or(i64::MAX));
+                        Instant::now() + Duration::from_nanos(u64::try_from(ahead).unwrap_or(0))
+                    });
+                    if let Some(at) = waited {
+                        until = until.min(at);
+                    }
+                    let came = data.lock().unwrap_or_else(|e| e.into_inner()).wait(until);
+                    if came || waited.is_some_and(|at| Instant::now() >= at) {
+                        self.wake_for_waited = None;
                         self.by_data = true;
                         self.data_started = Instant::now();
                         match self.enter_step() {
@@ -2738,9 +2808,17 @@ impl Cycle {
     /// Says what these cycles are in their process, for `crom ps`: `chain rt`, `drives the
     /// life cycle`.
     pub(crate) fn set_role(&self, role: &str) {
-        if let Some(status) = &self.status {
+        if let Some(status) = self.status.as_ref().or(self.place_page.as_ref()) {
             status.set_role(role);
         }
+    }
+
+    // It keeps the place of `stage`, the activity it runs alone, in an order of the schedule of
+    // the system (D-49 (2)): its cycles start there and relay, and the stage follows them.
+    fn take_place(&mut self, stage: &mut Cycle) {
+        self.planned.clone_from(&stage.planned);
+        self.relays = stage.relays.take();
+        self.place_page.clone_from(&stage.status);
     }
 
     // Keeps the first failure of code for a transition: the next `begin` gives it.
@@ -3006,7 +3084,8 @@ impl Cycle {
         self.driven = true;
         // A cycle woken by data begins when it woke, not at the next instant of the clock.
         self.by_data = whole.by_data;
-        self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled };
+        // A whole relayed in an order begins before its instant (D-49 (2)): its stages with it.
+        self.scheduled = if whole.by_data { whole.data_started } else { whole.scheduled.min(Instant::now()) };
         // Its lateness, in a cycle woken by data, counts from when the whole woke: not from
         // an instant of its own that nothing moves.
         if whole.by_data {
@@ -3099,6 +3178,7 @@ impl Cycle {
         if let (Some(gap), Some(last)) = (self.schedule.at_most, last) {
             if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
+                self.waited_until = Some(last.saturating_add(crom_shm::signed_ns_of(gap)));
                 if !waited {
                     self.mark_trigger(false);
                 }
@@ -3154,16 +3234,14 @@ impl Cycle {
     #[doc(hidden)]
     pub fn on_new_data(&mut self) {
         self.schedule.on_new_data = true;
-        self.contract.wake_on(crate::contract::Source::Data);
-        self.tell_contract();
+        self.wake_on(crate::contract::Source::Data);
     }
 
     /// It also runs as soon as a server among its ports is asked. See [`StageSetup::on_request`].
     #[doc(hidden)]
     pub fn on_request(&mut self) {
         self.schedule.on_request = true;
-        self.contract.wake_on(crate::contract::Source::Requests);
-        self.tell_contract();
+        self.wake_on(crate::contract::Source::Requests);
     }
 
     /// A trigger that makes this stage run. See [`StageSetup::on`].
@@ -3178,9 +3256,16 @@ impl Cycle {
             } else {
                 crate::contract::Source::ChainTrigger(trigger.name().to_string())
             };
-            self.contract.wake_on(source);
-            self.tell_contract();
+            self.wake_on(source);
         }
+    }
+
+    // Something more wakes it: its contract says it, with the least gap it was given, also when
+    // that was given first (a contract by its clock alone has no gap to keep).
+    fn wake_on(&mut self, source: crate::contract::Source) {
+        self.contract.wake_on(source);
+        self.contract.set_min_gap(self.schedule.at_most);
+        self.tell_contract();
     }
 
     // Listens to `trigger`; whether it was new. The trigger of its own inputs and requests
@@ -3476,6 +3561,7 @@ impl Cycle {
             self.warned.1 += 1;
             if took >= self.warned.2 {
                 self.warned.2 = took;
+                self.warned_step = self.last_step;
                 self.warned_wait = self.step_wait.clone();
             }
         }
@@ -3483,15 +3569,22 @@ impl Cycle {
         let due = self.warned.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
         if self.warned.1 > 0 && due {
             let (n, worst) = (self.warned.1, self.warned.2);
+            // A real-time cycle says why, when its thread's figures can say it (D-184).
+            if let Some(cause) = self.late_cause_of(worst) {
+                self.late_cause = cause;
+            }
+            let cause = self.sched.as_ref().map(|_| self.late_cause);
             let text = line(format_args!(
-                "{n} cycle(s) over their deadline of {} (the worst took {}{}; said at most every {} s)",
+                "{n} cycle(s) over their deadline of {} (the worst took {}{}{}; said at most every {} s)",
                 DurationText(self.watched_deadline()),
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WaitText(self.warned_wait.as_ref()),
+                LateCauseText(cause),
                 WARN_EVERY.as_secs()
             ));
             self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.warned = (Some(now), 0, Duration::ZERO);
+            self.warned_step = Duration::ZERO;
             self.warned_wait = None;
         }
         if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
@@ -3502,6 +3595,27 @@ impl Cycle {
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
         }
+    }
+
+    // Why the worst late cycle since the last warning was late, from its thread's figures:
+    // its own work (its step took its deadline), a processor it waited for (a thread of more
+    // priority, or real-time throttling), or a wake-up that came late (the kernel). One read,
+    // only when it already warns; `None` without the figures (D-184).
+    fn late_cause_of(&mut self, worst: Duration) -> Option<(u64, u64)> {
+        let (sched, base) = self.sched.as_mut()?;
+        let now = sched.read()?;
+        let waited = now.1.saturating_sub(base.1);
+        *base = now;
+        let ns = crom_shm::ns_of;
+        let (step, deadline) = (ns(self.warned_step), ns(self.watched_deadline()));
+        let away = ns(worst).saturating_sub(step);
+        Some(if step >= deadline {
+            (crom_shm::LATE_OWN_WORK, step)
+        } else if waited > 0 && waited >= away / 2 {
+            (crom_shm::LATE_PREEMPTED, waited)
+        } else {
+            (crom_shm::LATE_WOKEN_LATE, away)
+        })
     }
 
     // What its steps are watched against: its deadline, or how often it looks when it has none.
@@ -3961,7 +4075,9 @@ impl StageSetup {
 
     /// The component also runs as soon as a server among its own ports (a service or an
     /// action) is asked, also between the cycles of its sequence (D-161): as
-    /// [`StageSetup::on_new_data`], on the topics its requests arrive on.
+    /// [`StageSetup::on_new_data`], on the topics its requests arrive on. Without
+    /// [`StageSetup::at_most`], on each request as it comes, not at the rate of its sequence
+    /// (D-181): `crom check` cannot bound it until it says one.
     pub fn on_request(&mut self) -> &mut Self {
         self.on_request = true;
         self
@@ -4324,6 +4440,8 @@ impl<'a> Sequence<'a> {
         }
         check_triggers(&triggers, &stages, schedule.period)?;
         // On data without at_most: at most as many runs for data as the sequence has cycles.
+        // Woken by requests without at_most: each request as it comes (D-181), and `crom
+        // check` cannot bound it until a least gap is declared.
         for (_, stage) in &mut stages {
             let cycle = stage.cycle_mut();
             let most_asked = cycle.rates.as_ref().is_some_and(|rates| rates.most.is_some());
@@ -4332,6 +4450,7 @@ impl<'a> Sequence<'a> {
                 && cycle.schedule.at_most.is_none()
                 && !most_asked
                 && cycle.schedule.clock
+                && !cycle.schedule.on_request
             {
                 cycle.at_most_every(schedule.period);
             }
@@ -4402,9 +4521,14 @@ impl<'a> Sequence<'a> {
             );
             whole.trace = Some(trace.map_err(Error::Shm)?);
         }
-        // An activity alone keeps its name: what the thread says is said of it (D-167).
+        // An activity alone keeps its name: what the thread says is said of it (D-167); and
+        // its place in the schedule of the system, which its whole keeps.
         if let Some(label) = alone {
             whole.label = label.to_string();
+            // The step it runs alone is the last, after the drivers of the run.
+            if let Some((_, stage)) = stages.last_mut() {
+                whole.take_place(stage.cycle_mut());
+            }
         }
         // Of a run: its cycles begin when its components are at work (D-183), as the driver of
         // the run takes them there in another thread.
@@ -4460,7 +4584,18 @@ impl<'a> Sequence<'a> {
                     }
                     drop(watch);
                     whole.end(&mut ());
-                    if stop {
+                    // What a stage was asked for and waits for its `at_most` wakes the sequence.
+                    whole.wake_for_waited = stages
+                        .iter()
+                        .filter_map(|(_, stage)| stage.cycle().pending.then_some(stage.cycle().waited_until).flatten())
+                        .min();
+                    // An activity alone that drives the life of its component (a declared
+                    // schedule, D-174) ends with it, as a cycle alone does.
+                    let finalized = alone.is_some()
+                        && stages.iter().any(|(_, s)| s.cycle().drives && s.cycle().state == State::Finalized);
+                    if finalized {
+                        whole.finish(Stop::Finalized);
+                    } else if stop {
                         whole.stop();
                     }
                 }
@@ -4604,12 +4739,13 @@ impl<S: Source> Component<S> {
 }
 
 impl Cycle {
-    // The cycles of a step that follows the life cycle of its component, until they end:
-    // what an activity does.
+    // The cycles of a step until they end: what an activity does. It follows the life cycle of
+    // its component, or drives it with `on_transition` (a declared schedule, D-174).
     pub(crate) fn run_steps<P: Ports + ?Sized>(
         &mut self,
         ports: &mut P,
         step: &mut dyn FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
+        mut on_transition: Option<&mut crate::activity::OnTransition>,
     ) -> Result<RunReport, Error> {
         let period = self.schedule.period;
         loop {
@@ -4627,7 +4763,15 @@ impl Cycle {
                         self.stop();
                     }
                 }
-                Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
+                Begin::Transition(transition) => {
+                    // `crom::refuse` refuses it; any other error is a failure (9.6).
+                    let accepted = crate::group::run_code(|| match on_transition.as_mut() {
+                        Some(code) => code(transition),
+                        None => Ok(()),
+                    });
+                    self.transition_done(accepted);
+                }
+                Begin::Held(_) | Begin::Rest => {}
                 Begin::Stop(_) => return Ok(self.report()),
             }
         }
@@ -4765,13 +4909,32 @@ pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
 }
 
-// Whether a life cycle reached `start` once: active now or before for one that starts active
-// (one never taken through its transitions is active from the start, activated never);
+// What a late real-time cycle says of its cause (D-184), written without allocating: "; it
+// waited 12 ms for its processor (a thread of more priority, or real-time throttling)", or
+// nothing.
+struct LateCauseText(Option<(u64, u64)>);
+
+impl std::fmt::Display for LateCauseText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some((cause, ns)) = self.0 else { return Ok(()) };
+        let d = DurationText(Duration::from_micros(ns / 1000));
+        match cause {
+            crom_shm::LATE_PREEMPTED => {
+                write!(f, "; it waited {d} for its processor (a thread of more priority, or real-time throttling)")
+            }
+            crom_shm::LATE_OWN_WORK => write!(f, "; its own work took {d}"),
+            crom_shm::LATE_WOKEN_LATE => write!(f, "; it was woken {d} late (the kernel)"),
+            _ => Ok(()),
+        }
+    }
+}
+
+// Whether a life cycle reached `start` once: activated once for one that starts active;
 // inactive or beyond for one that starts inactive; any other state is reached at once.
 fn reached(life: &crate::group::Life, start: State) -> bool {
     match start {
-        State::Active => life.activations() > 0 || life.state() == State::Active,
-        State::Inactive => life.activations() > 0 || matches!(life.state(), State::Inactive | State::Active),
+        State::Active => life.activations() > 0,
+        State::Inactive => life.state() != State::Unconfigured,
         _ => true,
     }
 }

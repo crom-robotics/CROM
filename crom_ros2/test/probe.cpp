@@ -81,12 +81,23 @@ struct Ticking
   }
 };
 
+// An executor that keeps when its spin last returned: when it stopped.
+struct Stamped : rclcpp::executors::SingleThreadedExecutor
+{
+  std::atomic<std::int64_t> stopped_ns{0};
+  void spin() override
+  {
+    rclcpp::executors::SingleThreadedExecutor::spin();
+    stopped_ns = steady_ns();
+  }
+};
+
 // Activities, a loose node and an executor of the program, until SIGINT.
 int order()
 {
   Ticking loose("loose", 5ms);
   Ticking owned("owned", 10ms);
-  rclcpp::executors::SingleThreadedExecutor executor;
+  Stamped executor;
   executor.add_node(owned.node);
   std::atomic<std::uint64_t> steps{0};
   std::atomic<std::int64_t> last_step{0};
@@ -107,8 +118,8 @@ int order()
   say("loose=" + std::to_string(loose_end) + " owned=" + std::to_string(owned_end));
   say("after=" + std::to_string((loose.calls - loose_end) + (owned.calls - owned_end)));
   say("in_step=" + std::to_string(loose.in_step + owned.in_step));
-  // The executors stop after the activities: a callback ran after the last step.
-  say(std::string("ros_after_crom=") + (loose.last_ns.load() >= last_step.load() ? "1" : "0"));
+  // The executors stop after the activities: the spin returned after the last step.
+  say(std::string("ros_after_crom=") + (executor.stopped_ns.load() >= last_step.load() ? "1" : "0"));
   say(std::string("ros_ok=") + (rclcpp::ok() ? "1" : "0"));
   const auto why = crom::why();
   say(std::string("why=") + (why && why->kind == crom::Why::Kind::Signal ? "signal" : "other"));

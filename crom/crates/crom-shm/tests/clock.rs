@@ -290,6 +290,8 @@ fn readers_never_see_half_a_change() {
     let source = ClockWriter::claim(&dir.0, ClockSource::Simulation, 0, 0.0).unwrap().unwrap();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::Relaxed));
         let readers: Vec<_> = (0..3)
             .map(|_| {
                 scope.spawn(|| {

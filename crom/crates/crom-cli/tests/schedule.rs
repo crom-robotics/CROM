@@ -189,6 +189,13 @@ fn an_order_that_does_not_fit_is_said_with_its_figures() {
                 .contains("/localizer:fast is not an activity of /localizer (it has: /localizer:rt, /localizer:slow)")),
         "{x:#?}"
     );
+    // One name for each cycle (D-174): `/c` is the component's own (its declared schedule),
+    // never the only activity it has; the table is of the names the cycles run with.
+    let x = e(one(order("c", &["/sensor", "/controller"], None)));
+    assert!(
+        x.iter().any(|t| t.contains("/controller is not an activity of /controller (it has: /controller:rt)")),
+        "{x:#?}"
+    );
     let x = e(one(order("c", &["/ghost", "/controller:rt"], None)));
     assert!(x.iter().any(|t| t.contains("/ghost is not a component here")), "{x:#?}");
     // Between machines: not an order.

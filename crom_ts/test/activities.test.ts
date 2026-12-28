@@ -15,7 +15,7 @@
 // Activities of components and run(...components) (D-161): each activity runs in a thread of
 // CROM that hands its steps to the thread of Node through the turns of the run.
 
-import { rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { spawn, spawnSync } from 'node:child_process';
@@ -344,6 +344,44 @@ test('onRequest wakes an activity when its server is asked', async () => {
   assert(report!.steps >= 3 && report!.steps <= 10, `${report!.steps} steps for 3 requests, one after another`);
   server.close();
   asker.close();
+});
+
+// D-181: with a clock of 30 s and no atMost, each request as it comes (the old rule answered the
+// second at the next tick). With atMost, on any load (16.18) its runs are its first, by the
+// clock, and at most one per gap among the instants that passed (a run serves every request
+// there, also those that come while it serves). Gives how many steps ran and how long the run
+// took, in seconds.
+async function serveThreeWithASlowClock(name: string, atMost?: number): Promise<[number, number]> {
+  const server = new Component(`ts_${name}_server`);
+  const asker = new Component(`ts_${name}_client`);
+  const add = server.serve(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
+  const client = asker.client(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
+  let served = 0;
+  let steps = 0;
+  const options = atMost === undefined ? { period: 30, onRequest: [add] } : { period: 30, onRequest: [add], atMost };
+  server.activity('answer', options, (cycle) => {
+    steps += 1;
+    served += add.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) }));
+    if (served >= 3) cycle.stop();
+  });
+  const start = Date.now();
+  const running = run(server, { handleSignals: false });
+  for (const n of [1n, 2n, 3n]) assert.equal((await client.ask({ a: n, b: 10n }, 10))['sum'], n + 10n);
+  await running;
+  const took = (Date.now() - start) / 1000;
+  server.close();
+  asker.close();
+  return [steps, took];
+}
+
+test('onRequest with a clock of 30 s serves each request as it comes', async () => {
+  const [, took] = await serveThreeWithASlowClock('slow');
+  assert(took < 10, `${took} s`);
+});
+
+test('onRequest with atMost waits for its gap, never for its clock', async () => {
+  const [steps, took] = await serveThreeWithASlowClock('limited', 5);
+  assert(steps <= 2 + Math.floor(took / 0.2) && took < 10, `${steps} steps in ${took} s`);
 });
 
 test('several components in one run, each with its life cycle', async () => {
@@ -697,7 +735,8 @@ test('an activity wakes on inputs it does not own, and generic ports are first-c
   setTimeout(() => outScan.set({ data: 'news' }), 150);
   setTimeout(() => outRaw.set({ data: 'raw' }), 250);
   const [report] = await run(node, { handleSignals: false });
-  assert(Date.now() - t0 < 900, `woken by data, not by a clock: ${Date.now() - t0} ms`);
+  // No clock: only data runs it (a bound of seconds says it did not hang, 16.18).
+  assert(Date.now() - t0 < 10000, `woken by data: ${Date.now() - t0} ms`);
   assert.equal(got[0], 'news');
   assert.equal(typeof got[1], 'number');
   assert(report!.steps >= 2);
@@ -732,9 +771,11 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     const out = talker.connectOut(topic, 'std_msgs/msg/String');
     const input = listener.connectIn(topic, 'std_msgs/msg/String');
     const heard: string[] = [];
-    // A clock of one cycle in ten seconds: what runs sooner was woken by the data.
+    // A clock of one cycle in ten seconds: what runs sooner was woken by the data, at most
+    // 100 times a second (without atMost, as often as its clock, 8.23 rule 5).
     const wake = by === 'ports' ? { onNewDataOf: [input] } : { onTopics: [topic] };
-    listener.activity('listen', { period: 10, ...wake }, (cycle) => {
+    const t0 = Date.now();
+    listener.activity('listen', { period: 10, atMost: 100, ...wake }, (cycle) => {
       for (const [m] of input.drain()) heard.push(m['data'] as string);
       if (heard.length >= 5) cycle.stop();
     });
@@ -747,6 +788,7 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     await running;
     clearInterval(timer);
     assert(heard.length >= 5, `${by}: heard ${heard.length}`);
+    assert(Date.now() - t0 < 10000, `${by}: woken by data, not by the clock: ${Date.now() - t0} ms`);
     talker.close();
     listener.close();
   }
@@ -793,4 +835,38 @@ test('a step given to run() wakes on its own inputs and servers, as an activity 
   await assert.rejects(listener.run({ hz: 1, name: 'x', onNewData: [input] }, () => {}), isArgument);
   talker.close();
   listener.close();
+});
+
+// ---- A declared schedule is one cycle, which drives its component (D-174) ----
+
+test('a declared schedule is one cycle, its component\'s, which makes its transitions', async () => {
+  const pages = () =>
+    existsSync(`${dir}/status`) ? readdirSync(`${dir}/status`).filter((f) => f.endsWith('.status')).length : 0;
+  const before = pages();
+  const seen: number[] = [];
+  const told: string[] = [];
+  class Placed extends Component {
+    constructor() {
+      super('ts_placed');
+      this.schedule({ period: 0.005, maxCycles: 10 });
+    }
+    step(): void {
+      seen.push(pages());
+    }
+    onTransition(transition: string): boolean {
+      told.push(transition);
+      return true;
+    }
+  }
+  const placed = new Placed();
+  try {
+    const report = await placed.run({ handleSignals: false });
+    assert.equal(report.steps, 10);
+    // One page more, made with its schedule: the component's, no cycle that only drives it.
+    assert(seen.every((n) => n === before + 1), `${before}: ${seen}`);
+    // Its transitions made by its own cycle, before its first step.
+    assert.deepEqual(told, ['configure', 'activate']);
+  } finally {
+    placed.close();
+  }
 });

@@ -144,7 +144,7 @@ independent supervisor, tests with the hardware in the loop, measured stopping t
   its `valid_for`) and *intact*, and goes to its safe output when there is none. It measures
   time on its own time base, not on a time that the nominal control gives it. It is best a
   process of its own, on a processor without other real-time work, or a drive or
-  microcontroller outside the computer. The example `safe_actuator` of `crom_examples` (to
+  microcontroller outside the computer. The example `rt_safe_actuator` of `crom_examples` (to
   come, in every language) is an actuator driver that does this as a CROM component, and
   shows where an external watchdog plugs in.
 - **An independent supervisor.** It does not share the causes of failure of the nominal

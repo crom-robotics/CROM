@@ -88,3 +88,49 @@ fn signals_and_requests_stop_a_run_in_order() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Only as a child of the test below: a declared schedule at 1 Hz in a process of its own
+// (D-174), which takes the signals as any run.
+#[test]
+fn child_declared_until_a_signal() {
+    let Ok(dir) = std::env::var("CROM_TEST_DECLARED_DIR") else { return };
+    crom::init();
+    let c = component(&dir);
+    let mut own = c.schedule(Schedule::hz(1.0)).unwrap();
+    own.step((), |_, _| {
+        println!("STEP");
+        // The signal comes while the step works: the cycle in progress finishes first.
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&c], vec![own], vec![]).unwrap();
+    assert_eq!((reports.activities[0].stop, reports.activities[0].steps), (Stop::Shutdown, 1), "{reports:?}");
+}
+
+// The signal comes in the middle of a step: the step ends, the run ends, the process ends.
+#[test]
+fn a_process_with_a_declared_schedule_ends_soon_after_a_signal() {
+    let dir = format!("/dev/shm/crom-shutdown-declared-child-{}", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_declared_until_a_signal", "--test-threads=1", "--nocapture", "-q"])
+        .env("CROM_TEST_DECLARED_DIR", &dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("STEP") {
+        line.clear();
+        assert!(std::io::BufRead::read_line(&mut out, &mut line).unwrap() > 0, "no step");
+    }
+    let start = Instant::now();
+    let pid = child.id().to_string();
+    assert!(std::process::Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    assert!(start.elapsed() < Duration::from_millis(500), "it took {:?} to end", start.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
+}

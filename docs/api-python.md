@@ -151,7 +151,7 @@ makes an input refuse what does not match (damaged, of another topic, without a 
 had not come; every writer of the topic must add it
 ([features](features.md#checked-messages)). `crom.Options(valid_for=0.3)` makes each message
 of an output good for 0.3 s after it is published: older, every reader of CROM takes it as
-none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
+none (`rt_deadman` in the examples) ([features](features.md#messages-that-expire)).
 An input of a real-time cycle reads a writer that gives it no help (an elastic one, the gateway's included) in at most 16 tries: a read overtaken at every try is *busy*, counted, and the input keeps what it held (D-177). `crom.Options(wait_free=True)` asks such an input for wait-free reads only: an elastic
 writer is then refused when its cycle starts, and `crom check` says it as an error.
 
@@ -264,7 +264,7 @@ report = component.run(step, hz=20.0, inputs=[scan])
   that died are kept by `cromd`; without it a cycle goes on, and says it once, when the
   daemon has been gone for 3 s (after it was seen: a program without a daemon from the
   start, while developing, says nothing), and once more when it is back. `on_daemon_lost=('stop', 2.0)` reacts as the others, and stops with
-  `Stop.DAEMON_LOST` (`watchdog_py daemon` in the examples).
+  `Stop.DAEMON_LOST` (`lifecycle_watchdog_py daemon` in the examples).
 - **A budget.** `budget=0.005` says the step takes at most that: `crom check` counts on it,
   and a step that takes longer is counted (`report.budget_overruns`) and said. Python is
   never real time, so here it is a note for the check, not a guarantee.
@@ -290,7 +290,7 @@ overflowing, and `to_msg()` / `from_msg()` convert to and from `builtin_interfac
 The `Duration.milliseconds` property gives signed fractional milliseconds as a `float`.
 `crom.shutdown('reason')` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
-(`metronome_py` in `crom_examples` measures it).
+(`rt_metronome_py` in `crom_examples` measures it).
 
 ### A life cycle
 
@@ -351,15 +351,16 @@ Motor().run(hz=10)                     # short form: schedule(hz=10) + run()
 `schedule` takes what `activity` takes (`hz`, `period`, `inputs`, `outputs`, `on_new_data`,
 `on_request`, `on`, `raises`, `at_most`, `deadline`, `max_cycles`, `budget`, the reactions;
 a single port or trigger needs no list) and `lifecycle_services`; `run` takes the same. It is
-exactly `activity('<its name>', self.step, ...)`: `crom ps`, `crom check`, the reports and the
-trace see an activity. Declared twice is refused at once, and a component with its schedule
+the component's one cycle, named as it (`/listener`): it runs `step` and drives the life cycle
+itself, between its steps (`on_transition` is called there); `crom ps` and `crom lifecycle list`
+show one line, and `crom check`, an order of the system file and the trace name it `/listener`. Declared twice is refused at once, and a component with its schedule
 and activities is refused by the run, saying to make the step one more activity. `run()` with
 nothing declared says so. `run(step, hz=...)` with a step of its own runs it by its clock, for
 a component that is not a class; `handle_signals` is for that form only.
 
 A class always takes part in its transitions, and offers the services of a ROS 2 managed
 node only with `lifecycle_services=True` or a `start` other than `'active'`, as in C++. One
-without `step` is told so. `run_timer_py`, `inheritance_lifecycle_py` and
+without `step` is told so. `run_timer_py`, `lifecycle_heater_py` and
 `run_activities_py` in `crom_examples` are complete programs.
 
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
@@ -382,7 +383,7 @@ hand while no run drives the group: `system.transition('configure', on_transitio
 `transition('configure')` with the component's own `on_transition` (a method of its class, or
 what was given to it). Made before a run, the run goes on from where they left it, up to its
 start state and never back down (design 9.11).
-`group_py` in `crom_examples` is a complete program.
+`lifecycle_group_py` in `crom_examples` is a complete program.
 
 ### Activities and `crom.run`
 
@@ -568,7 +569,8 @@ counters (`stages`, in order) and its line in `crom ps` and `crom trace`. `crom.
 so calls can follow one another. What a chain is given becomes its own. `run_alone()` runs it
 in the calling thread, with nothing else; in `crom.run` it runs in a thread of its own next
 to the activities, with the same life cycles and the same end. `chain_pipeline.py` (a chain run
-alone) and `run_reconfigure.py` (a chain at 100 Hz with a step at a rate of its own) in
+alone), `chain_on_ports.py` (a chain and a component that declares its schedule, in one run)
+and `run_reconfigure.py` (a chain at 100 Hz with a step at a rate of its own) in
 `crom_examples` are complete programs.
 
 `add` says more about a step with keywords (`on_request=True`: it also runs as soon as a
@@ -634,7 +636,9 @@ chain, which wakes up for it: a trigger the core raises when a sample arrives on
 topics, or the data of the step's own inputs. A cycle woken by data runs only the steps
 that listen; the others wait for the clock, whose instants stay where they were. For data,
 `at_most` bounds the runs for data, besides those of the clock (so it may be more often than
-the chain); without it, as many runs for data as the chain has cycles. In the step,
+the chain); without it, as many runs for data as the chain has cycles. A step woken by requests
+without `at_most` serves each request as it comes (D-181), not once per cycle of the chain;
+`crom check` cannot bound it (unknown) until it says `at_most`. In the step,
 `fired` and `has_new` say whether, and on which topic, there is data the step has not had
 since its last run. The topics are watched without reading them: a watcher in the slot's
 table of readers, which the writer wakes and nobody counts as a reader. `chain_on_data` in
@@ -652,6 +656,9 @@ sensor_data = rt.trigger_on_ports('sensor_data', [])   # none yet
 sensor_data.watch([scan, imu])                          # when the inputs are made (configure)
 sensor_data.watch([])                                   # before they go (cleanup)
 ```
+
+`chain_on_ports.py` in `crom_examples` is a complete program: a step woken by inputs it does
+not own, which keeps waking for one the step moves to another topic.
 
 ### Configuring again without ending the run
 
@@ -860,7 +867,8 @@ included; it gives what `tf2` documents (the velocity of the point, in `referenc
 A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
 holds still during the step; so does an activity, for the component's buffer (`tf()`) and its
 own (`tf('name')`): with two activities, each sees what its cycle took when it began, whatever
-the other takes in meanwhile. A program with a loop of its own calls `tf.update()`. A
+the other takes in meanwhile (`tf_activities_py` in `crom_examples`). A program with a loop of
+its own calls `tf.update()`. A
 little ahead of the latest transform a lookup is answered by going on at the speed the
 frames had (`found.extrapolated` tells): 50 ms, or one and a half times the usual interval
 between the transforms of the slowest frame on the way if that is further (75 ms for a
@@ -988,7 +996,7 @@ a service or an action moves as one),
 `crom.remote.reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom.Error` that says why.
 `crom.remote.check(node, {port: topic})` says what a remap would do, without doing it: the
 same checks, where the component runs (`it would not be done: ...` if one fails); a remap
-checks again. Example: `switchboard_py`, which checks its whole plan before it changes
+checks again. Example: `system_switchboard_py`, which checks its whole plan before it changes
 anything.
 
 ## The clock of the domain from outside: `crom.clock`
@@ -1000,7 +1008,7 @@ crom.clock.unpin()
 before, after = crom.clock.restart()  # crom fault clock reset: the epochs
 ```
 
-A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_py`.
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `system_clock_pin_py`.
 
 ## Modes of the system: `component.modes()`
 
@@ -1013,7 +1021,7 @@ while the change is made and then an `Outcome` (`reached`, or `now`, `why` and `
 still being made, or `'superseded'`); `wait(seconds)` outside a step. A step reads
 `cycle.mode_changed`, true in its first step after the system reached another mode;
 `component.mode_epoch()` outside. Failures are `crom.Error`
-with `crom.Status.MODE`. Example: `mode_manager_py`.
+with `crom.Status.MODE`. Example: `system_mode_manager_py`.
 
 ## Topics by the name of their type: CDR bytes
 
@@ -1027,7 +1035,7 @@ for data, info in scan.drain():      # bytes, header included
 For a bridge or a recorder: any type installed, without a class for it. `set` refuses bytes that
 do not start with a little-endian CDR header (`crom.Status.ARGUMENT`, said by the core, as in
 every language) and publishes nothing. `wait(timeout)` sleeps until something new is
-there, outside a step. `raw_relay_py` in `crom_examples` is a complete program.
+there, outside a step. `ros2_raw_relay_py` in `crom_examples` is a complete program.
 
 ```python
 text = crom.type_definition('sensor_msgs/msg/LaserScan')   # as ROS 2 bags keep it
@@ -1036,7 +1044,7 @@ installed = crom.installed_types()   # {'version': 1, 'interfaces': [...], 'type
 
 The types installed and the text of one, with the types it contains (what MCAP keeps):
 what a recorder needs. A type not installed is `crom.Status.TYPE`; a part of a service or
-action has no text of its own (`crom.Status.ARGUMENT`). Example: `type_info_py`.
+action has no text of its own (`crom.Status.ARGUMENT`). Example: `system_type_info_py`.
 
 ## The system as `crom` sees it
 
@@ -1051,7 +1059,7 @@ costs = component.system_watch()                     # a watch for usage
 used = costs.usage()                                 # `crom usage --json`, with rates
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `usage_watch` in `crom_examples` is a complete program.
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `system_look_around` in `crom_examples` is a complete program. What each machine, process and cycle costs comes the same way, look after look (`crom usage --json`, D-154): rates from the second look, `null` on the first; `system_usage_watch` in `crom_examples` is a complete program.
 
 A tool that looks without being a component uses the functions of the module: `crom.system_view('topic list')` and `crom.system_watch()`, of the domain of the environment; one that also changes things, `crom.system_manager()` (transitions, parameters, `system_view('param describe', node)`) and `crom.system_modes()`, audited for its actor (`CROM_ACTOR`) (see [Extending crom](extending.md)).
 

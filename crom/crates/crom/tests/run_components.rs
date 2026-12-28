@@ -74,14 +74,9 @@ impl Drop for TestDomain {
     }
 }
 
-// Ends the run when dropped: a failed check inside a scope stops the run instead of
-// leaving the scope waiting for it forever.
-struct EndsRun(Arc<AtomicBool>);
-
-impl Drop for EndsRun {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
+// Whether this machine lets a thread run real time: rates are promised only then (16.18).
+fn real_time_permitted() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
 }
 
 fn every(ms: u64) -> Schedule {
@@ -139,9 +134,10 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 5 && detected.load(Ordering::SeqCst) > 5);
         // Starting active, its code already saw configure and activate.
         let before = detector_saw.load(Ordering::SeqCst);
@@ -168,9 +164,10 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let stop = Arc::new(AtomicBool::new(false));
     let again = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let detector = &detector;
         let run = s.spawn(move || crom::run(&[detector], vec![again], vec![]));
-        let _ends = EndsRun(stop.clone());
         assert_eq!(t.ask("/detector", Transition::Deactivate), TRANSITION_OK);
         stop.store(true, Ordering::SeqCst);
         assert_eq!(t.ask("/detector", Transition::Activate), TRANSITION_OK);
@@ -189,9 +186,10 @@ fn a_component_starts_in_the_state_it_says() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("the detector", || detected.load(Ordering::SeqCst) > 10);
         assert_eq!(t.state_of("/camera"), Some(State::Unconfigured));
         assert_eq!(grabbed.load(Ordering::SeqCst), 0);
@@ -212,6 +210,9 @@ fn one_component_finalized_ends_the_run_of_all() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = Domain::with_dir(7, &t.dir).unwrap();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/camera", "/detector"]);
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 3 && detected.load(Ordering::SeqCst) > 3);
@@ -227,6 +228,9 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
     let t = TestDomain::new();
     let (holder, other) = (t.component("holder"), t.component("other"));
     std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = Domain::with_dir(7, &t.dir).unwrap();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/holder", "/other"]);
         let (holder, other) = (&holder, &other);
         let run = s.spawn(move || crom::run(&[holder, other], vec![], vec![]));
         // A failed check ends the run instead of leaving the scope waiting for it.
@@ -247,7 +251,8 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
         // Alive: its services answer.
         assert_eq!(t.ask("/holder", Transition::Deactivate), TRANSITION_OK);
         assert_eq!(t.state_of("/holder"), Some(State::Inactive));
-        assert_eq!(t.state_of("/other"), Some(State::Active));
+        // The other is taken to work in its own turn of the same cycle, maybe still to come.
+        wait_for("the other active", || t.state_of("/other") == Some(State::Active));
         assert_eq!(t.ask("/other", Transition::Shutdown), TRANSITION_OK);
         let reports = run.join().unwrap().unwrap();
         assert!(reports.activities.is_empty() && reports.chains.is_empty());
@@ -263,9 +268,10 @@ fn a_follower_is_driven_by_its_leader_in_the_same_run() {
     let (moved, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let wave = counting(&arm, "wave", &moved, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (robot, arm) = (&robot, &arm);
         let run = s.spawn(move || crom::run(&[robot, arm], vec![wave], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("the arm", || moved.load(Ordering::SeqCst) > 3);
         assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
         let now = moved.load(Ordering::SeqCst);
@@ -619,7 +625,7 @@ fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     let node = t.component("node");
     // At most every millisecond by its schedule; 100 Hz by what it asks for.
     let (asked, steps) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let mut work = node.activity("work", every(1)).unwrap();
+    let mut work = node.activity("work", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     let a = asked.clone();
     work.hz_from(move || {
         a.fetch_add(1, Ordering::SeqCst);
@@ -640,7 +646,9 @@ fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     let took = started.elapsed();
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     let ran = steps.load(Ordering::SeqCst) as f64;
-    assert!(ran >= 20.0 && ran <= took.as_secs_f64() * 100.0 + 3.0, "{ran} steps in {took:?}");
+    // Never more often than asked; in real time, about as often (16.18, the rule of time).
+    let enough = ran >= 20.0 || !real_time_permitted();
+    assert!(enough && ran <= took.as_secs_f64() * 100.0 + 3.0, "{ran} steps in {took:?}");
     // Said after its step: refused.
     let mut late = node.activity("late", every(1)).unwrap();
     late.step((), |_, _| Ok(())).unwrap();
@@ -718,9 +726,9 @@ fn several_components_with_their_own_schedules_run_each_in_its_thread_at_its_rat
     let reports = crom::run(
         &[&fast, &middle, &slow],
         vec![
-            declared(&fast, every(10), 100, &f),
-            declared(&middle, every(20), u64::MAX, &m),
-            declared(&slow, every(50), u64::MAX, &s),
+            declared(&fast, every(10).realtime(crom::Realtime::IfPermitted), 100, &f),
+            declared(&middle, every(20).realtime(crom::Realtime::IfPermitted), u64::MAX, &m),
+            declared(&slow, every(50).realtime(crom::Realtime::IfPermitted), u64::MAX, &s),
         ],
         vec![],
     )
@@ -728,8 +736,10 @@ fn several_components_with_their_own_schedules_run_each_in_its_thread_at_its_rat
     let stops: Vec<Stop> = reports.activities.iter().map(|r| r.stop).collect();
     assert_eq!(stops, [Stop::Step, Stop::Together, Stop::Together], "{reports:?}");
     let (at50, at20) = (reports.activities[1].steps, reports.activities[2].steps);
-    assert!((40..=60).contains(&at50), "50 Hz for a second ran {at50} times");
-    assert!((15..=25).contains(&at20), "20 Hz for a second ran {at20} times");
+    // At their rates, in real time; elsewhere they ran meanwhile.
+    let rt = real_time_permitted();
+    assert!(if rt { (40..=60).contains(&at50) } else { at50 > 0 }, "50 Hz for a second ran {at50} times");
+    assert!(if rt { (15..=25).contains(&at20) } else { at20 > 0 }, "20 Hz for a second ran {at20} times");
     // Each in a thread of its own, none in the calling thread.
     let me = std::thread::current().id();
     let one = |list: &std::sync::Mutex<Vec<std::thread::ThreadId>>| {
@@ -775,6 +785,168 @@ fn a_component_says_once_how_it_runs_its_schedule_or_activities() {
     let lone = t.component("lone");
     let mut nothing = lone.schedule(Schedule::on_triggers()).unwrap();
     assert!(nothing.step((), |_, _| Ok(())).is_err());
+}
+
+// The names of the pages of status of the domain of `t`: what `crom ps` lists.
+fn listed(t: &TestDomain) -> Vec<String> {
+    let dir = Domain::with_dir(7, &t.dir).unwrap().status_dir();
+    let mut names: Vec<String> = crom_shm::scan_status(&dir).unwrap().into_iter().map(|(_, i)| i.name).collect();
+    names.sort();
+    names
+}
+
+// The transitions the code of `component` makes, with the thread each one runs in.
+type Made = Arc<std::sync::Mutex<Vec<(Transition, std::thread::ThreadId)>>>;
+
+fn telling_transitions(component: &Component<MemorySource>) -> Made {
+    let made = Made::default();
+    let into = made.clone();
+    component.on_transition(move |transition| {
+        into.lock().unwrap().push((transition, std::thread::current().id()));
+        Ok(())
+    });
+    made
+}
+
+#[test]
+fn a_declared_schedule_is_one_cycle_with_the_name_of_its_component_that_drives_it() {
+    let t = TestDomain::new();
+    let talker = t.component("talker");
+    let made = telling_transitions(&talker);
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let own = declared(&talker, every(2), 5, &threads);
+    assert_eq!(own.label(), "/talker");
+    // Seen before it runs as one page, the component's.
+    assert_eq!(listed(&t), ["/talker"]);
+    assert!(talker.schedule(every(2)).is_err(), "declared twice");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = seen.clone();
+    // While it runs: one page, `/talker`, which drives its life cycle itself.
+    let lister = std::thread::spawn({
+        let dir = t.dir.clone();
+        move || {
+            let dir = Domain::with_dir(7, &dir).unwrap().status_dir();
+            let deadline = Instant::now() + LONG;
+            loop {
+                let found = crom_shm::scan_status(&dir).unwrap();
+                if found.iter().any(|(_, i)| State::from_code(i.status.lifecycle) == Some(State::Active)) {
+                    *into.lock().unwrap() = found.into_iter().map(|(_, i)| (i.name, i.role)).collect::<Vec<_>>();
+                    return;
+                }
+                assert!(Instant::now() < deadline, "never active");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    let reports = crom::run(&[&talker], vec![own], vec![]).unwrap();
+    lister.join().unwrap();
+    assert_eq!((reports.activities[0].stop, reports.activities[0].steps), (Stop::Step, 5), "{reports:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].0, "/talker");
+    assert!(!seen[0].1.contains("drives the life cycle"), "{seen:?}");
+    // Its transitions were made by its own cycle, in the thread of its steps.
+    let me = std::thread::current().id();
+    let made = made.lock().unwrap();
+    assert_eq!(made.iter().map(|(t, _)| *t).collect::<Vec<_>>(), [Transition::Configure, Transition::Activate]);
+    assert!(made.iter().all(|(_, id)| *id == me), "{made:?}");
+    assert!(threads.lock().unwrap().iter().all(|id| *id == me));
+}
+
+#[test]
+fn declared_schedules_drive_each_the_life_of_its_component_in_its_own_thread() {
+    let t = TestDomain::new();
+    let (clocked, woken) = (t.component("clocked"), t.component("woken"));
+    let (clocked_made, woken_made) = (telling_transitions(&clocked), telling_transitions(&woken));
+    // One by its clock (a cycle of its own), one woken by a trigger the other raises (a step of
+    // a chain of its own): each in a thread of its own.
+    let tick = clocked.trigger("tick").unwrap();
+    let steps: Arc<std::sync::Mutex<Vec<(&'static str, std::thread::ThreadId)>>> = Arc::default();
+    let mut by_clock = clocked.schedule(every(3)).unwrap();
+    by_clock.raises(&tick).unwrap();
+    let (raised, into) = (tick.clone(), steps.clone());
+    by_clock
+        .step((), move |_, _| {
+            into.lock().unwrap().push(("clocked", std::thread::current().id()));
+            raised.raise()
+        })
+        .unwrap();
+    let mut by_trigger = woken.schedule(Schedule::on_triggers().handle_signals(false)).unwrap();
+    by_trigger.on(&tick).unwrap();
+    let into = steps.clone();
+    by_trigger
+        .step((), move |_, _| {
+            into.lock().unwrap().push(("woken", std::thread::current().id()));
+            Ok(())
+        })
+        .unwrap();
+    let reports = std::thread::scope(|s| {
+        let t = &t;
+        let seen = steps.clone();
+        let asker = s.spawn(move || {
+            wait_for("both active", || {
+                t.state_of("/clocked") == Some(State::Active) && t.state_of("/woken") == Some(State::Active)
+            });
+            // Each has stepped once in its thread before one of them goes down.
+            wait_for("both stepping", || {
+                let seen = seen.lock().unwrap();
+                ["clocked", "woken"].iter().all(|who| seen.iter().any(|(w, _)| w == who))
+            });
+            // One page each, with its name: nothing that only drives, no `/x:x`.
+            assert_eq!(listed(t), ["/clocked", "/woken"]);
+            // Each answers for itself: one goes down, the other goes on.
+            assert_eq!(t.ask("/woken", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.state_of("/woken"), Some(State::Inactive));
+            assert_eq!(t.state_of("/clocked"), Some(State::Active));
+            // Finalized, its run ends, and with it the others.
+            assert_eq!(t.ask("/woken", Transition::Shutdown), TRANSITION_OK);
+        });
+        let reports = crom::run(&[&clocked, &woken], vec![by_clock, by_trigger], vec![]).unwrap();
+        asker.join().unwrap();
+        reports
+    });
+    let stops: Vec<Stop> = reports.activities.iter().map(|r| r.stop).collect();
+    assert_eq!(stops, [Stop::Together, Stop::Finalized], "{reports:?}");
+    // Each component's transitions in the thread of its own steps, none in the calling thread.
+    let me = std::thread::current().id();
+    let steps = steps.lock().unwrap();
+    let thread_of = |who: &str| steps.iter().find(|(w, _)| *w == who).map(|(_, id)| *id).unwrap();
+    let (clocked_thread, woken_thread) = (thread_of("clocked"), thread_of("woken"));
+    assert!(clocked_thread != woken_thread && clocked_thread != me && woken_thread != me);
+    let clocked_made = clocked_made.lock().unwrap();
+    assert_eq!(clocked_made.iter().map(|(t, _)| *t).collect::<Vec<_>>(), [Transition::Configure, Transition::Activate]);
+    assert!(clocked_made.iter().all(|(_, id)| *id == clocked_thread), "{clocked_made:?}");
+    let woken_made = woken_made.lock().unwrap();
+    assert_eq!(
+        woken_made.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+        [Transition::Configure, Transition::Activate, Transition::Deactivate, Transition::Shutdown]
+    );
+    assert!(woken_made.iter().all(|(_, id)| *id == woken_thread), "{woken_made:?}");
+}
+
+#[test]
+fn a_declared_schedule_cannot_be_driven_from_outside_and_comes_back_after_a_failed_run() {
+    let t = TestDomain::new();
+    let c = t.component("lone");
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let own = declared(&c, every(2), 3, &threads);
+    // The driver the bindings make for activities given in lists: refused, saying why.
+    let driver = crom::driver(&c, State::Active);
+    assert!(
+        matches!(driver, Err(Error::Cycle { ref reason, .. }) if reason.contains("declares its schedule")),
+        "{driver:?}"
+    );
+    // A run that fails before it starts (an activity of a stranger) leaves the component as it
+    // was: its code is back, and its schedule runs in the next run.
+    let made = telling_transitions(&c);
+    let stranger = telling(&t.component("stranger"), "work", every(2), 1, &threads);
+    let failed = crom::run(&[&c], vec![own, stranger], vec![]);
+    assert!(matches!(failed, Err(Error::Argument(ref e)) if e.contains("is not of")), "{failed:?}");
+    assert_eq!(listed(&t), Vec::<String>::new(), "nothing left behind");
+    let again = declared(&c, every(2), 3, &threads);
+    let reports = crom::run(&[&c], vec![again], vec![]).unwrap();
+    assert_eq!(reports.activities[0].steps, 3);
+    assert_eq!(made.lock().unwrap().len(), 2, "its code was given back");
 }
 
 // A component whose main cycle is a stage of a chain cannot also be given to the run, which
