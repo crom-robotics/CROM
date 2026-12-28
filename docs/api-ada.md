@@ -662,6 +662,15 @@ other guarded state of the process whose name starts the same (`nav_state*`:
 once, with one `Set_Max_Hold` for any of them. One of a family is used by the users of its
 family, and `Create` refuses one of a live family with users of its own.
 
+## Reports, origins, offsets and priorities (D-179)
+
+`Run_Report.Name` says what ran. `Schedule.Priority` (1 to 90, with real time) and
+`Schedule.Offset` (within the period, after the origin every periodic activity of the run
+shares). Ports and triggers named by an activity or a sequence are found when the run
+starts: they may be connected after, and one not connected or finalized then is an
+`Argument_Error` that names it. A mailbox receiver among the ports of an activity on data
+wakes it on every message.
+
 ## Messages for people, and events
 
 ```ada

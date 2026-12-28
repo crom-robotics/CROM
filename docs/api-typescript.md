@@ -400,6 +400,13 @@ start): what the step keeps with stamps of the time before is of another time.
 `cycle.deadlineMisses` and `cycle.skipped` are the cycles of the run that ended late, and
 those that never started, before this one.
 
+## Reports and offsets (D-179)
+
+`RunReport.name` says what ran; `offset` (seconds) places an activity after the origin every
+periodic activity of the run shares; `run(list, ...)` takes arrays of components; a port
+closed before the run is an error that names it; a `Cycle` kept after its step refuses
+`stop()` and `span()`. TypeScript has no real time, so no priority.
+
 ## Services
 
 ```ts
