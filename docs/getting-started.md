@@ -171,7 +171,6 @@ ament_package()
 
 ```cpp
 #include <cstdint>
-#include <iostream>
 #include <string>
 
 #include "crom/crom.hpp"
@@ -192,7 +191,7 @@ public:
   void step(crom::Cycle &) override
   {
     message_.data = "Hello from C++: " + std::to_string(++count_);
-    std::cout << "Publishing: " << message_.data << std::endl;
+    info("Publishing: %s", message_.data.c_str());
     chatter_.set(message_);
   }
 
@@ -213,8 +212,6 @@ int main(int argc, char ** argv)
 **`src/my_robot/src/listener.cpp`**
 
 ```cpp
-#include <iostream>
-
 #include "crom/crom.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
@@ -233,8 +230,8 @@ public:
   void step(crom::Cycle &) override
   {
     chatter_.drain(
-      [](const String & message, const crom::SampleInfo &) {
-        std::cout << "I heard: " << message.data << std::endl;
+      [this](const String & message, const crom::SampleInfo &) {
+        info("I heard: %s", message.data.c_str());
       });
   }
 
@@ -288,7 +285,7 @@ class Talker(crom.Component):
     def step(self, cycle):
         self.count += 1
         message = String(data=f'Hello from Python: {self.count}')
-        print(f'Publishing: {message.data}', flush=True)
+        self.info(f'Publishing: {message.data}')
         self.chatter.set(message)
 
 
@@ -313,7 +310,7 @@ class Listener(crom.Component):
 
     def step(self, cycle):
         for message, _info in self.chatter.drain():
-            print(f'I heard: {message.data}', flush=True)
+            self.info(f'I heard: {message.data}')
 
 
 crom.init()
@@ -583,7 +580,7 @@ COMPONENT  PID      STATE
 /heater: inactive -> active
 ```
 
-The heater then prints a temperature twice per second. Its step only runs while it is
+The heater then logs a temperature twice per second. Its step only runs while it is
 active:
 
 ```bash
@@ -694,7 +691,7 @@ crom bag play moon.mcap --lockstep --rate 1000
 ```
 
 plays the recording as fast as the listener can follow it (a fraction of a second), the
-listener still runs every one of its cycles, and played again it prints the same again,
+listener still runs every one of its cycles, and played again it logs the same again,
 digit by digit. It is how a failure seen once in a recording is seen again every time.
 
 The file is MCAP, the format `ros2 bag` uses: with the router of section 2, any of these

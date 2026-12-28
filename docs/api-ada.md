@@ -871,7 +871,7 @@ three parts in `TYPES` (`example_interfaces/action/Fibonacci_Goal`, `_Result`,
 Crom.Tf.Create (Frames, Component);              --  the TF of ROS 2, /tf and /tf_static
 ...   --  in the step:
 Crom.Tf.Lookup (Frames, "world", "moon", Crom.Now (Cycle), Found, Known);
-if not Known then Put_Line (Crom.Tf.Why (Frames)); end if;
+if not Known then Crom.Log_Info (Component, Crom.Tf.Why (Frames)); end if;
 
 Crom.Tf.Create (Teller, Component);               --  a broadcaster
 Crom.Tf.Send_Static (Teller, "planet", "moon", Crom.Tf.From_Translation (0.5, 0.0, 0.0));

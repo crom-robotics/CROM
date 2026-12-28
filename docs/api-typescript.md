@@ -30,7 +30,7 @@ const component = new Component('listener');
 const chatter = component.connectIn('/chatter', 'example_interfaces/msg/String');
 await component.run({ hz: 100 }, () => {
   const message = chatter.take();
-  if (message) console.log(`I heard: [${message['data']}]`);
+  if (message) component.info(`I heard: [${message['data']}]`);
 });
 ```
 
@@ -521,7 +521,7 @@ asks for a result; `poll()` only looks.
 const maxSpeed = component.param('max_speed', 1.0, { description: 'm/s', range: [0, 2] });
 const wheels = component.param('wheels', 4n, { readOnly: true });
 await component.run({ hz: 2 }, () => {
-  if (maxSpeed.updated()) console.log(`max_speed is now ${maxSpeed.get()}`);
+  if (maxSpeed.updated()) component.info(`max_speed is now ${maxSpeed.get()}`);
 });
 ```
 
@@ -569,8 +569,8 @@ does not sleep, counts them in `missed` and goes on from now. `period` is in sec
 const tf = component.tf();
 await component.run({ hz: 2 }, (cycle) => {
   const found = tf.at('world', 'moon', cycle.nowNs);
-  if (!found) console.log(`not known yet: ${tf.why}`);
-  else console.log(found.transform.translation, found.transform.yaw, found.extrapolated);
+  if (!found) component.info(`not known yet: ${tf.why}`);
+  else component.info(`${JSON.stringify(found.transform.translation)} ${found.transform.yaw} ${found.extrapolated}`);
 });
 ```
 
@@ -656,7 +656,7 @@ const modes = component.modes();          // before it runs
 const asked = modes.set('nominal', 'three cycles in safe_stop');
 // In a later step:
 const outcome = asked.outcome();          // undefined while it is made
-if (outcome && !outcome.reached) console.log(outcome.now, outcome.why, outcome.how);
+if (outcome && !outcome.reached) component.info(`${outcome.now} ${outcome.why} ${outcome.how}`);
 ```
 
 `modes.set(mode, reason)` asks for a mode and never waits, also in a step; the request's
