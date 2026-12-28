@@ -569,7 +569,7 @@ Nobody writes a thread, a lock or a barrier.
 
 The ports of an activity are known before it runs. `inputs(...)` names the inputs (and shared
 readers and mailbox receivers) whose picture each cycle takes when it begins, and `outputs(...)` the outputs, shared writers and
-mailbox senders its step writes; both become the activity's own.
+mailbox senders its step writes; both become the activity's own. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes.
 
 ```cpp
 activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);
@@ -970,10 +970,11 @@ declared of the family holds for each of it. A `crom::Guarded<T>` declared empty
   port before it is connected; what it is connected to is found when the run starts:
 
   ```cpp
-  Talker() : crom::Component("talker")
+  Robot() : crom::Component("robot")
   {
-    schedule(crom::hz(1.0).outputs(chatter_));   // named here
-    chatter_ = connect_out<String>("/chatter");  // connected after: fine
+    activity("teleop", crom::hz(10.0).outputs(cmd_), &Robot::teleop);  // named here
+    activity("report", crom::hz(1.0), &Robot::report);
+    cmd_ = connect_out<Twist>("/cmd_vel");                              // connected after: fine
   }
   ```
 
