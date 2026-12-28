@@ -252,8 +252,8 @@ report = component.run(step, hz=20.0, inputs=[scan])
   the next ones at fixed instants, without drift. Cycles that a long step ran over are
   skipped, not replayed.
 - **Monitors.** `deadline=` says how long a cycle may take (by default, the period). The
-  `RunReport` has `stop`, `steps`, `held`, `deadline_misses`, `skipped`, `max_step` and
-  `max_late`.
+  `RunReport` has `stop`, `steps`, `held`, `withheld`, `deadline_misses`, `skipped`,
+  `max_step` and `max_late`; a broken contract (`held`) is told apart from a cycle given to the life cycle: a transition, a change of parameters or work in quiet (`withheld`, D-182).
 - **Reactions.** A missed deadline is said, at most every ten seconds.
   `on_miss=('stop', 3, 5)` stops after 3 misses in the last 5 cycles (at most 64);
   `'deactivate'` takes the component to inactive, and `'fault'` runs the error processing

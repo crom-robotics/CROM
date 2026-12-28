@@ -106,12 +106,14 @@ struct Machine {
     cromd: Option<Child>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Sample {
     t: f64,
     rss_kb: u64,
     fds: u64,
     threads: u64,
+    // Its threads by name: which ones grew, if they do.
+    names: std::collections::BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default)]
@@ -135,8 +137,49 @@ fn proc_sample(pid: u32, t: f64) -> Option<Sample> {
     if status.lines().any(|l| l.starts_with("State:") && l.contains('Z')) {
         return None;
     }
-    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u64;
-    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:") })
+    let mut names = std::collections::BTreeMap::new();
+    let mut fds = 0u64;
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+        fds += 1;
+        // What it is, without its number: `socket`, `anon_inode:[eventfd]`, a file's directory.
+        let target = std::fs::read_link(fd.path()).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+        let kind = match target.split_once(':') {
+            Some((kind, rest)) if !target.starts_with('/') => {
+                if kind == "anon_inode" {
+                    format!("fd {kind}:{rest}")
+                } else {
+                    format!("fd {kind}")
+                }
+            }
+            _ => format!(
+                "fd {}",
+                std::path::Path::new(&target).parent().map_or(String::new(), |p| p.display().to_string())
+            ),
+        };
+        *names.entry(kind).or_insert(0) += 1;
+    }
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+        let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        // A pool numbers its threads (rx-0, rx-1): counted by the name of the pool.
+        let name = comm.trim().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-').to_string();
+        *names.entry(name).or_insert(0) += 1;
+    }
+    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:"), names })
+}
+
+// What grew, by name (threads by pool, descriptors by kind), between the quietest sample of the
+// first half of `window` and that of the second: what stayed, not a passing peak.
+fn grew_by_name(window: &[&Sample], keep: impl Fn(&str) -> bool) -> String {
+    let (a, b) = window.split_at(window.len() / 2);
+    let quietest =
+        |w: &[&Sample]| w.iter().min_by_key(|x| x.threads + x.fds).map(|x| x.names.clone()).unwrap_or_default();
+    let (before, after) = (quietest(a), quietest(b));
+    after
+        .iter()
+        .filter(|(n, c)| keep(n) && **c > before.get(*n).copied().unwrap_or(0))
+        .map(|(n, c)| format!("{n} {}->{c}", before.get(n).copied().unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn describe(status: Option<ExitStatus>) -> String {
@@ -180,6 +223,9 @@ pub struct Scn {
     deadline: Instant,
     watched: Arc<Mutex<Watched>>,
     steady: (Option<f64>, Option<f64>),
+    // Within the steady window, spans where what a process holds may rightly dip (a cut link
+    // takes the bridges of the other side away until it is back), left out of the judgement.
+    unsettled: Vec<(f64, f64)>,
     cromd_runs: u32,
     // Descriptors a process may hold more after warm-up, by name: one per live process
     // where it watches them (the daemon holds a pidfd per process).
@@ -257,6 +303,7 @@ impl Scn {
             deadline,
             watched,
             steady: (None, None),
+            unsettled: Vec::new(),
             cromd_runs: 0,
             fd_slack: HashMap::new(),
         })
@@ -668,6 +715,13 @@ impl Scn {
         self.steady.1 = Some(self.start.elapsed().as_secs_f64());
     }
 
+    /// From `from` to `to` ago (durations before now), what processes hold may rightly come
+    /// and go: left out of the resource check.
+    pub fn unsettled(&mut self, from_ago: Duration, to_ago: Duration) {
+        let now = self.start.elapsed().as_secs_f64();
+        self.unsettled.push((now - from_ago.as_secs_f64(), now - to_ago.as_secs_f64()));
+    }
+
     /// Starts cromd for its domain, and waits until it holds it.
     pub fn start_cromd(&mut self) -> Result<(), String> {
         self.start_cromd_on(0)
@@ -877,7 +931,8 @@ impl Scn {
             // daemon, started with the storm) warms as long.
             let Some(first) = s.first() else { continue };
             let from = from.max(first.t + from);
-            let window: Vec<&Sample> = s.iter().filter(|x| x.t >= from && x.t <= until).collect();
+            let settled = |t: f64| !self.unsettled.iter().any(|(a, b)| t >= *a && t <= *b);
+            let window: Vec<&Sample> = s.iter().filter(|x| x.t >= from && x.t <= until && settled(x.t)).collect();
             if window.len() < 6 {
                 continue;
             }
@@ -892,10 +947,10 @@ impl Scn {
             }
             let slack = 2 + self.fd_slack.get(name).copied().unwrap_or(0);
             if let Some(why) = crate::watch::grows(&halves(|x| x.fds), |_| slack, none) {
-                bad.push(format!("{name}: descriptors {why}"));
+                bad.push(format!("{name}: descriptors {why} ({})", grew_by_name(&window, |n| n.starts_with("fd "))));
             }
             if let Some(why) = crate::watch::grows(&halves(|x| x.threads), |_| 1, none) {
-                bad.push(format!("{name}: threads {why}"));
+                bad.push(format!("{name}: threads {why} ({})", grew_by_name(&window, |n| !n.starts_with("fd "))));
             }
         }
         self.metric("max_rss_kib", int(most_rss));

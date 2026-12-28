@@ -71,7 +71,8 @@ package body Crom.Manage is
                 Deadline_Misses => K.Deadline_Misses, Skipped => K.Skipped, Last_Step => Span (K.Last_Step_Ns),
                 Max_Step => Span (K.Max_Step_Ns), Max_Late => Span (K.Max_Late_Ns),
                 Rt_Priority => Natural (Interfaces.Integer_32'Max (K.Rt_Priority, 0)), Lock_Waits => K.Lock_Waits,
-                Lock_Max_Wait => Span (K.Lock_Max_Wait_Ns), Lock_Max_Hold => Span (K.Lock_Max_Hold_Ns)));
+                Lock_Max_Wait => Span (K.Lock_Max_Wait_Ns), Lock_Max_Hold => Span (K.Lock_Max_Hold_Ns),
+                Withheld => K.Withheld));
          end loop;
          Crom.C.Observed_Free (Answer);
          return Result;

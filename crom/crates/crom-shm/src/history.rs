@@ -233,6 +233,20 @@ impl HistoryWriter {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Takes in what the history `old` of writer `before` kept, for writer `after` that takes
+    /// over from it (it grew to a new slot): a reader that never saw the old slot (it lived
+    /// between two of its looks) still gets all of it. Only what `old` kept intact goes, sealed
+    /// again by `after` (D-166).
+    pub fn carry(&self, old: &HistoryWriter, before: &crate::Writer, after: &crate::Writer) {
+        let Ok(Some(mut past)) = HistoryReader::open(&old.path, true) else { return };
+        past.read(|p| {
+            if before.header_check(p.seq, p.written.mono) == p.written.meta {
+                let written = Written { meta: after.header_check(p.seq, p.written.mono), ..p.written };
+                drop(self.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
+            }
+        });
+    }
 }
 
 impl Drop for HistoryWriter {
@@ -375,6 +389,13 @@ impl HistoryReader {
     /// knows where it starts (it found a message when it opened, or it read one).
     pub fn expect_after(&mut self, seq: u64) {
         self.last_seq.get_or_insert(seq);
+    }
+
+    /// Its writer took over from one this reader read up to message `seq` (a writer that grew
+    /// to a new slot): the numbers up to it are not lost, wherever the reader started here.
+    pub fn continue_after(&mut self, seq: u64) {
+        self.last_seq = Some(seq);
+        self.last_skipped = None;
     }
 
     /// Process that writes it.

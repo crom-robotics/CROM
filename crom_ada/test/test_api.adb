@@ -902,6 +902,7 @@ procedure Test_Api is
       --  Nothing was ever written: every cycle is held.
       Run (Node, Every (0.002, 5), Inputs, Report);
       Check (Ran = 0 and then Report.Steps = 0 and then Report.Held = 5, "held while there is nothing");
+      Check (Report.Withheld = 0, "a broken contract is not a cycle given to the life cycle");
       Strings.Set (Out_1, Text ("reading"));
       Published := Ada.Calendar.Clock;
       Run (Node, Every (0.005, 20), Inputs, Report);
@@ -3311,6 +3312,67 @@ procedure Test_Api is
    end Work_Waited_For_In_Quiet;
 
    procedure T43b is new Test (Work_Waited_For_In_Quiet);
+
+   --  D-182: the cycles due during work in quiet are withheld, never held: no contract broke.
+   Withheld_Stop  : Boolean := False with Atomic;
+   Withheld_Steps : Natural := 0 with Atomic;
+
+   type Counts_Steps is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Counts_Steps; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Counts_Steps; C : in out Crom.Cycle) is
+      pragma Unreferenced (H);
+   begin
+      Withheld_Steps := Withheld_Steps + 1;
+      if Withheld_Stop then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   --  Long enough for several cycles of the activities to be due meanwhile.
+   type Waits_A_Bit is new Crom.Quiet_Work with null record;
+   overriding procedure Do_Work (W : in out Waits_A_Bit);
+   overriding procedure Do_Work (W : in out Waits_A_Bit) is
+      pragma Unreferenced (W);
+   begin
+      delay 0.005;
+   end Do_Work;
+
+   procedure Reads_In_Quiet_Withhold_Cycles is
+      Node    : aliased Crom.Component;
+      A, B    : aliased Crom.Activities.Activity;
+      Steps   : aliased Counts_Steps;
+      None    : Crom.Activities.Port_Set;
+      Work    : Waits_A_Bit;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Node, New_Domain, "withheld");
+      --  Two activities: whichever does not drive the life cycle has cycles due during the work.
+      A.Create (Node, "a", Every (0.001), None, Steps'Access);
+      B.Create (Node, "b", Every (0.001), None, Steps'Access);
+      Withheld_Stop := False;
+      Withheld_Steps := 0;
+      declare
+         task Runner;
+         task body Runner is
+         begin
+            Crom.Activities.Run (Node, Reports);
+         end Runner;
+      begin
+         for Attempt in 1 .. 5000 loop
+            exit when Withheld_Steps > 5;
+            delay 0.002;
+         end loop;
+         Check (Withheld_Steps > 5, "it runs");
+         for Read in 1 .. 3 loop
+            Crom.In_Quiet (Node, Work, 10.0);
+         end loop;
+         Withheld_Stop := True;
+      end;
+      Check (Reports (1).Held = 0 and then Reports (2).Held = 0, "no contract broke");
+      Check (Reports (1).Withheld + Reports (2).Withheld > 0, "the cycles due during the work were withheld");
+   end Reads_In_Quiet_Withhold_Cycles;
+
+   procedure T43c is new Test (Reads_In_Quiet_Withhold_Cycles);
 
    type Trigger_Pointer is access all Crom.Activities.Trigger;
 
@@ -6386,6 +6448,7 @@ begin
    T42 ("a program configures itself again in one run");
    T43 ("work that fails ends the run");
    T43b ("work waited for in quiet");
+   T43c ("reads in quiet withhold cycles and hold none");
    T44 ("rates are asked and triggers raised");
    T45 ("triggers that cannot work are refused");
    T45b ("a stage on a trigger by data runs as soon as data comes");

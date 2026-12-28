@@ -64,7 +64,7 @@ fn ms_range(v: &Value, name: &str, lo: u64, hi: u64) -> (u64, u64) {
     }
 }
 
-fn first_of(slot: &mut String, e: impl std::fmt::Display) {
+pub(crate) fn first_of(slot: &mut String, e: impl std::fmt::Display) {
     if slot.is_empty() {
         *slot = e.to_string();
     }

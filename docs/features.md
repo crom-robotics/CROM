@@ -210,6 +210,18 @@ between them is cut:
   `rmw_zenohd`), both routers declare again what their side has, and everything resumes:
   nothing in CROM has to be started again. Past the routers' lease (60 s) the link closes
   whatever the traffic, and is made again the same way.
+- **A known limitation of the router.** With `rmw_zenohd` of Zenoh 1.10.1, a link that was closed
+  is sometimes made again twice at once, and the router at the other end then drops what comes
+  ("Unknown source ZID" in its log) until the link is closed and made again by the next cut. CROM
+  cannot mend it from its side; the stress bench detects it (`two_machines`, full level).
+- **What crosses is checked end to end** (D-185). Every message one CROM daemon sends to another
+  (a sample, a request, a reply) carries a check of its bytes, its number and its stamp, made as
+  it is read from shared memory; the receiving daemon verifies it before anything is written or
+  answered. A message that changed on its way (a frame cut when a link closes, a fault of the
+  network) is never handed to a reader: it is counted, said in the daemon's log, and told lost
+  before the next message of its writer (a client is told `Error::Lost` with `OnLink`). What
+  comes from a ROS 2 node carries no check and is taken as it comes, unless its topic is
+  declared with `integrity`. It costs about 1 us per KiB of message between the two daemons.
 - **What a long cut lost is counted where it is read, with its cause.** A drain says it before
   the next message of that writer (`lost`), the input counts it (`lost()`), `crom ps` shows it
   (`LOST`), and the log says that it never reached this machine (lost on the link between
@@ -892,7 +904,7 @@ of its cycles takes from the first stage to the last, and how late it starts.
 `crom trace` turns that into figures, a picture along time and histograms, and records it
 in the format of YAETS or for Perfetto.
 
-What the cycles of every component are doing (rate, steps, held, late and skipped cycles,
+What the cycles of every component are doing (rate, steps, held, withheld, late and skipped cycles,
 step times, or a step that does not return) is visible from outside while they run, with
 `crom ps`. A program sees the same, in any language: another component's life cycle and
 cycles, a topic's writers, rate and age without subscribing to it, and it asks another

@@ -329,6 +329,23 @@ pub(crate) struct Context<'a> {
     pub(crate) domain_id: u32,
     pub(crate) gid: [u8; 16],
     pub(crate) counters: &'a Arc<Counters>,
+    // The CROM daemons heard of, whose queries and replies carry their check (D-185).
+    pub(crate) origins: &'a crate::wire_check::Origins,
+}
+
+// What a service's requests and replies are in the checks that cross machines, and the CROM
+// daemons heard of (D-185).
+struct Checks {
+    request: u32,
+    reply: u32,
+    origins: crate::wire_check::Origins,
+}
+
+impl Checks {
+    fn of(key: &str, origins: &crate::wire_check::Origins) -> Self {
+        let id = |way| crate::wire_check::service_id(key, way);
+        Checks { request: id("request"), reply: id("reply"), origins: origins.clone() }
+    }
 }
 
 // A query of outside that waits for the reply of a local server.
@@ -358,6 +375,9 @@ struct ServedInner {
 
 struct ServedShared {
     key: String,
+    // What its requests and replies are in the checks that cross machines, and who must send
+    // one (D-185).
+    checks: Checks,
     base: PathBuf,
     // The gateway as a client of the local servers: the topic they answer it on (D-171).
     reply_topic: String,
@@ -373,6 +393,13 @@ impl ServedShared {
             self.counters.errors.fetch_add(1, Ordering::SeqCst);
             return;
         };
+        // What changed on the way is not asked: the query ends with no answer, which its asker
+        // is told as lost (D-185).
+        let verdict = crate::wire_check::verify(self.checks.request, &attachment, payload, false, &self.checks.origins);
+        if verdict != crom_shm::integrity::Verdict::Good {
+            self.counters.refused_in.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
         let waiting = Waiting { query, sequence: attachment.sequence, gid: attachment.gid };
         let mut inner = locked(&self.inner);
         if !self.server_alive(&inner) {
@@ -443,8 +470,9 @@ impl ServedShared {
         let Some((number, body)) = split(message) else { return };
         // The first reply wins; a second server answers nobody.
         let Some(waiting) = locked(&self.inner).pending.remove(&number) else { return };
-        let attachment =
-            Attachment { sequence: waiting.sequence, timestamp_ns: now_ns(), gid: waiting.gid, check: None };
+        let stamp = now_ns();
+        let check = crate::wire_check::seal(self.checks.reply, waiting.sequence, stamp, body);
+        let attachment = Attachment { sequence: waiting.sequence, timestamp_ns: stamp, gid: waiting.gid, check };
         if waiting.query.reply(&self.key, body, Some(&attachment.encode())).is_ok() {
             self.counters.replies_out.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -521,6 +549,8 @@ fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, sto
 
 struct CalledShared {
     key: String,
+    // What its requests and replies are in the checks that cross machines (D-185).
+    checks: Checks,
     gid: [u8; 16],
     // The reply topic of each local client, by the writer it asks with (D-171); `None` once
     // the bridge is going away: the answers still on their way are let go.
@@ -661,12 +691,26 @@ fn read_requests(
                     shared.tell_lost(client, number.saturating_sub(m.lost), m.lost);
                 }
                 sequence += 1;
-                let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid, check: None };
+                let stamp = now_ns();
+                let check = crate::wire_check::seal(shared.checks.request, sequence, stamp, body);
+                let attachment = Attachment { sequence, timestamp_ns: stamp, gid: shared.gid, check };
                 let asked =
                     Asked { shared: shared.clone(), client: client.to_string(), answered: AtomicBool::new(false) };
                 let sent = session.get(&shared.key, body, Some(&attachment.encode()), timeout, move |reply| {
                     // An error answer (no server, a timeout) is no answer: told lost when it ends.
                     if !reply.ok {
+                        return;
+                    }
+                    // What changed on the way is not an answer: told lost when the query ends (D-185).
+                    let checks = &asked.shared.checks;
+                    let good = reply
+                        .attachment
+                        .and_then(|a| Attachment::decode(a).ok())
+                        .map_or(crom_shm::integrity::Verdict::Good, |a| {
+                            crate::wire_check::verify(checks.reply, &a, reply.payload, false, &checks.origins)
+                        });
+                    if good != crom_shm::integrity::Verdict::Good {
+                        asked.shared.counters.refused_in.fetch_add(1, Ordering::SeqCst);
                         return;
                     }
                     asked.answered.store(true, Ordering::SeqCst);
@@ -921,6 +965,7 @@ fn serve(context: &Context<'_>, name: &str, shape: Shape) -> Result<Served, (Str
         Channel::create(context, &topic, &shape, Class::Requests).ok_or_else(|| problem("no slot for its requests"))?;
     let shared = Arc::new(ServedShared {
         key: shape.key.clone(),
+        checks: Checks::of(&shape.key, context.origins),
         base: context.base.to_path_buf(),
         // The servers answer the gateway on a topic of its own, named by its writer (D-171):
         // a query waits for a server that opened it, and its replies are read from then.
@@ -953,6 +998,7 @@ fn call(
     let wanted = Arc::new(Mutex::new(request_slots));
     let shared = Arc::new(CalledShared {
         key: shape.key.clone(),
+        checks: Checks::of(&shape.key, context.origins),
         gid: context.gid,
         replies: Mutex::new(None),
         counters: context.counters.clone(),

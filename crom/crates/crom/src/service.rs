@@ -24,7 +24,7 @@
 //! answers; nobody reads the answers of another client.
 
 use crate::control::{ControlPort, Taken};
-use crate::error::{Error, MessageError};
+use crate::error::{Error, Loss, MessageError};
 use crate::io::{Message, RawIn, RawOut, SampleInfo};
 use crate::run::{Port, PortState};
 use crate::shape::Shape;
@@ -657,6 +657,8 @@ pub struct BytesClient {
     unsaid: u64,
     // Numbers that notices it received took before themselves, not yet seen as lost.
     owed: u64,
+    // Of `unsaid`, how many were lost on the link between machines.
+    unsaid_on_link: u64,
     lost: u64,
     // Answers dropped: a second one to a request, or one to nothing it waits for.
     stray: u64,
@@ -716,7 +718,7 @@ fn notice_numbers(seq: u64, body: &[u8]) -> u64 {
 // calls lost: requests its server lost, or answers of its own.
 enum Got {
     Answer(u64, usize, usize),
-    Lost { requests: bool, count: u64 },
+    Lost { cause: Loss, count: u64 },
 }
 
 impl BytesClient {
@@ -733,6 +735,7 @@ impl BytesClient {
             answer: Vec::new(),
             unsaid: 0,
             owed: 0,
+            unsaid_on_link: 0,
             lost: 0,
             stray: 0,
             told: 0,
@@ -780,6 +783,7 @@ impl BytesClient {
         self.waiting = Waiting::default();
         self.unsaid = 0;
         self.owed = 0;
+        self.unsaid_on_link = 0;
         Ok(())
     }
 
@@ -825,13 +829,14 @@ impl BytesClient {
     /// The next answer that arrived, with the number of the request it answers. `None`
     /// when there is none yet. [`Error::Lost`] once for each loss, before the answers that
     /// are left: answers overwritten before they were taken (it asked more than its server
-    /// keeps for it without looking), or requests its server lost (it called faster than the
-    /// server took them, D-171).
+    /// keeps for it without looking), requests its server lost (it called faster than the
+    /// server took them, D-171), or answers lost on the link between machines (D-175); its
+    /// `cause` says which.
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
         match self.next_got()? {
             None => Ok(None),
             Some(Got::Answer(seq, start, end)) => Ok(Some((seq, &self.inbox.bytes[start..end]))),
-            Some(Got::Lost { requests, count }) => Err(self.lost_error(requests, count)),
+            Some(Got::Lost { cause, count }) => Err(self.lost_error(cause, count)),
         }
     }
 
@@ -843,7 +848,9 @@ impl BytesClient {
                 // Every number of its topic is a call of its own (D-171): what its drains lost is
                 // calls lost, but for the numbers a notice took before itself, which its writer
                 // left unused. Those are lost in the drain of the notice, or in a later one when
-                // the notice was handed out as the latest value before its history had it.
+                // the notice was handed out as the latest value before its history had it. Of
+                // the rest, what its writer left unused was lost on the link (the gateway asked
+                // for it outside and got no answer, D-175).
                 let owed = &mut self.owed;
                 self.inbox.refill(&mut self.replies, |_, message| {
                     *owed += message.map_or(0, |(seq, body)| notice_numbers(seq, body));
@@ -851,15 +858,22 @@ impl BytesClient {
                 let (lost, unused) = self.replies.take_drained_lost();
                 let paid = unused.min(self.owed);
                 self.owed -= paid;
+                let on_link = unused - paid;
                 self.unsaid += lost - paid;
-                // Said as the core says losses, by their cause: overwritten, or never answered
-                // by the gateway (D-175).
-                self.replies.say_lost(lost - paid, unused - paid);
+                self.unsaid_on_link = (self.unsaid_on_link + on_link).min(self.unsaid);
+                // Said as the core says losses, by their cause.
+                self.replies.say_lost(lost - paid, on_link);
+            }
+            if self.unsaid_on_link > 0 {
+                let count = std::mem::take(&mut self.unsaid_on_link);
+                self.unsaid -= count;
+                self.lost += count;
+                return Ok(Some(Got::Lost { cause: Loss::OnLink, count }));
             }
             if self.unsaid > 0 {
                 let count = std::mem::take(&mut self.unsaid);
                 self.lost += count;
-                return Ok(Some(Got::Lost { requests: false, count }));
+                return Ok(Some(Got::Lost { cause: Loss::Overwritten, count }));
             }
             let Some((_, seq, start, end)) = self.inbox.items.pop_front() else { return Ok(None) };
             if seq & LOST_MARK != 0 {
@@ -871,7 +885,7 @@ impl BytesClient {
                 if end > first {
                     self.told = end - 1;
                     self.lost += end - first;
-                    return Ok(Some(Got::Lost { requests: true, count: end - first }));
+                    return Ok(Some(Got::Lost { cause: Loss::ByServer, count: end - first }));
                 }
                 continue;
             }
@@ -891,8 +905,8 @@ impl BytesClient {
         self.stray
     }
 
-    fn lost_error(&self, requests: bool, count: u64) -> Error {
-        Error::Lost { name: self.movable.name().to_string(), count, requests }
+    fn lost_error(&self, cause: Loss, count: u64) -> Error {
+        Error::Lost { name: self.movable.name().to_string(), count, cause }
     }
 
     /// How many of its calls it was told were lost (D-171, rule 2): answers overwritten in its

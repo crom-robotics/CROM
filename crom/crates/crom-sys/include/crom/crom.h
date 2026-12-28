@@ -1038,7 +1038,8 @@ typedef struct crom_run_report_t
   int32_t stop;
   /** Cycles in which the step ran. */
   uint64_t steps;
-  /** Cycles held because an input broke its freshness contract. */
+  /** Cycles in which the step did not run because a contract broke: an input's freshness, a
+   * mandatory input missing (D-182). */
   uint64_t held;
   /** Cycles that finished after their deadline. */
   uint64_t deadline_misses;
@@ -1058,6 +1059,9 @@ typedef struct crom_run_report_t
    *  `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
    *  `/component:chain.name`. */
   char name[CROM_RUN_REPORT_NAME_SIZE];
+  /** Cycles in which the step did not run because they were given to the life cycle: a
+   * transition, a change of parameters or work in quiet under way (1.14, D-182). */
+  uint64_t withheld;
 } crom_run_report_t;
 
 /** The cycles of a component. */
@@ -1708,7 +1712,7 @@ typedef struct crom_cycle_view_t
   uint64_t cycle;
   /** Cycles in which the step ran. */
   uint64_t steps;
-  /** Cycles held by an input that broke its freshness contract. */
+  /** Cycles held by a contract that broke: an input's freshness, a mandatory input (D-182). */
   uint64_t held;
   /** Cycles that ended after their deadline. */
   uint64_t deadline_misses;
@@ -1726,6 +1730,9 @@ typedef struct crom_cycle_view_t
   int64_t lock_max_wait_ns;
   /** The longest a step held a guarded state. */
   int64_t lock_max_hold_ns;
+  /** Cycles given to the life cycle: a transition, a change of parameters, work in quiet
+   * (1.14, D-182). */
+  uint64_t withheld;
 } crom_cycle_view_t;
 
 /** A component as its pages say it. */

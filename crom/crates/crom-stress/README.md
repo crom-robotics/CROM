@@ -349,7 +349,7 @@ and so are the clients (`asker` and `goal_client`: when each request given up wa
 given up, and when answers were told lost).
 
 - **`two_machines`**: two CROM machines, each with its cromd and router. a writes a topic with
-  history (256), one latest-only and a big elastic one (16 to 48 KiB, history 64, 5 Hz: lent
+  history (256), one latest-only and a big elastic one (16 to 48 KiB, history 64, 2 Hz: lent
   to Zenoh) to b; b writes one with history and one latest-only to a; a reader on a reads a's
   topic with history through shared memory; a server on each machine is asked from the other
   (50 Hz, 32 in flight, a request given up after 2 s, as an application would); an action

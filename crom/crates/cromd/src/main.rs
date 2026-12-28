@@ -377,7 +377,7 @@ fn main() {
             }
         }
         if stats_period.is_some_and(|p| last_stats.elapsed() >= p) {
-            eprintln!("cromd: {:?}", gateway.stats());
+            eprintln!("cromd: at {} ns: {:?}", crom_shm::system_now_ns(), gateway.stats());
             last_stats = Instant::now();
         }
         if autostarted {

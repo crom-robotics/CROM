@@ -187,6 +187,41 @@ test('a component as a class: it starts unconfigured, and its onTransition takes
   node.close();
 });
 
+// D-182: the cycles due while code for a transition runs are withheld, never held: no
+// contract broke.
+test('a transition withholds the cycles due meanwhile and holds none', async () => {
+  const node = new Component('ts_withheld');
+  const boss = new Component('ts_withheld_boss');
+  const manager = boss.manager(2);
+  let steps = 0;
+  let stop = false;
+  // Two activities: whichever does not drive the life cycle has cycles due during its code.
+  for (const name of ['a', 'b']) {
+    node.activity(name, { hz: 1000 }, (cycle) => {
+      steps++;
+      if (stop) cycle.stop();
+    });
+  }
+  // Long enough for several cycles of the activities to be due meanwhile.
+  node.setOnTransition(async () => {
+    await sleep(20);
+    return true;
+  });
+  const running = run(node, { handleSignals: false });
+  await until(() => steps > 5, 'the steps');
+  assert.deepEqual(await manager.transition('/ts_withheld', 'deactivate').wait(5), { done: true });
+  assert.deepEqual(await manager.transition('/ts_withheld', 'activate').wait(5), { done: true });
+  const now = steps;
+  await until(() => steps > now, 'steps after activating');
+  stop = true;
+  const reports = await running;
+  assert(reports.every((r) => r.held === 0), JSON.stringify(reports));
+  assert(reports.reduce((sum, r) => sum + r.withheld, 0) > 0, JSON.stringify(reports));
+  manager.close();
+  boss.close();
+  node.close();
+});
+
 test('code given for the transitions is called in order, and the code of a run is not kept', async () => {
   const node = new Component('ts_given_code');
   const seen: string[] = [];

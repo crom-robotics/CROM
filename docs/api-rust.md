@@ -304,8 +304,9 @@ would round to zero is `Error::Argument` naming `what`.
   without drift. A cycle that takes longer than its period makes the ones it ran over be
   skipped, not replayed in a burst, and the schedule keeps its phase.
 - **Monitors.** `Schedule::deadline(d)` says how long a cycle may take (by default, the
-  period). The `RunReport` that `run` returns counts steps, held cycles, deadline misses and
-  skipped cycles, and gives the longest step and the longest late start.
+  period). The `RunReport` that `run` returns counts steps, held cycles, withheld cycles,
+  deadline misses and skipped cycles, and gives the longest step and the longest late start;
+  a broken contract (`held`) is told apart from a cycle given to the life cycle: a transition, a change of parameters or work in quiet (`withheld`, D-182).
 - **Reactions.** A missed deadline is said, at most every ten seconds.
   `Schedule::on_miss(Miss::Stop, 3, 5)` stops after 3 misses in the last 5 cycles (at most
   64); `Miss::Deactivate` takes the component to inactive, and `Miss::Fault` runs the error
@@ -871,7 +872,8 @@ before it started. An answer is not lost because the server that gave it has lef
 A loss is never silent (D-171): a client that asks more than its server keeps for it without
 looking, or that calls faster than its server takes (its requests overwritten in its own
 history, `Options::history` of the client), gets `Error::Lost` from `take` once for each
-loss (`requests` says which), then the answers kept; `Server::lost()` and `Client::lost()`
+loss (`cause`, a `crom::Loss`: `Overwritten` answers, requests lost `ByServer`, or answers lost
+`OnLink` between machines; its message says which in every language), then the answers kept; `Server::lost()` and `Client::lost()`
 count them, and `crom ps` shows them (`LOST`). `Client::wait` sleeps until an answer may have
 arrived (not in a step). `Options::capacity` is the
 largest request and the largest response. A server with no rate of its own waits for its
