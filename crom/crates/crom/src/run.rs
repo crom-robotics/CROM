@@ -2152,10 +2152,6 @@ impl Cycle {
     // grid reached less than half a period ago is taken: the thread of an activity comes a
     // little after the origin of its run; one later starts at the next instant.
     fn grid_start(&self) -> Instant {
-        // A stage begins with the cycle that drives it, which keeps the grid and the place.
-        if self.driven {
-            return Instant::now();
-        }
         let (origin, offset) = match (&self.planned, self.run_origin) {
             (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),
             (_, Some(origin)) => (self.mono_ns(origin), self.schedule.offset),
