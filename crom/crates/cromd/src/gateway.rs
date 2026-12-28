@@ -257,6 +257,10 @@ counters! {
     /// Requests of local clients overwritten in their histories before the gateway read them
     /// to ask outside: told to their clients as requests lost (D-171).
     requests_lost,
+    /// Puts that waited for the link 50 ms or more (congestion control `Block`, D-175).
+    puts_waited,
+    /// The longest wait of a put for the link, in milliseconds.
+    put_wait_max_ms,
 }
 
 /// A running gateway. Stops when dropped.
@@ -1879,6 +1883,9 @@ pub(crate) fn now_ns() -> i64 {
 /// lending it.
 const LEND_FROM: usize = 16 * 1024;
 
+/// A put that took this long waited for the link: counted (`puts_waited`).
+const PUT_WAITED: Duration = Duration::from_millis(50);
+
 /// How often the gateway says that it keeps refusing messages of a topic, at most.
 const REFUSALS_SAID_EVERY: Duration = Duration::from_secs(10);
 
@@ -2032,6 +2039,7 @@ impl Forwarder {
                 // copied: cheaper than lending it. With a history the put waits while the link
                 // is congested: this thread waits, never the writer.
                 let lent = m.slot.filter(|_| message.len() >= LEND_FROM).and_then(crom_shm::Reader::hold);
+                let began = Instant::now();
                 let put = match lent {
                     Some(held) => {
                         self.counters.lent_out.fetch_add(1, Ordering::Relaxed);
@@ -2039,6 +2047,12 @@ impl Forwarder {
                     }
                     None => self.publisher.put(message, Some(&attachment.encode())),
                 };
+                let waited = began.elapsed();
+                if waited >= PUT_WAITED {
+                    self.counters.puts_waited.fetch_add(1, Ordering::Relaxed);
+                    let ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+                    self.counters.put_wait_max_ms.fetch_max(ms, Ordering::Relaxed);
+                }
                 if put.is_ok() {
                     self.counters.forwarded_out.fetch_add(1, Ordering::Relaxed);
                 } else {
