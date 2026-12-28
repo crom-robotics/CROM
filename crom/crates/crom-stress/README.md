@@ -365,13 +365,21 @@ given up, and when answers were told lost).
   the answers of each client, the ends of goals) within twice the cut plus 5 s, 10 s past the
   lease of the router link (60 s), which then closes and is made again (`resume_bound_ns`
   says why); no process crashes; resources bounded (routers included); both domains clean at
-  the end. Counted and reported, not judged: what topics with history lose under netem, near a
-  cut or a change of profile or elsewhere (the gateway publishes as ROS 2 does: Zenoh drops
-  what waits on a stalled link for more than 1 ms, 50 ms for a fragmented message), what
+  the end; topics with history lose nothing away from a cut or a change of profile (the
+  gateway publishes them with congestion control `Block`: it waits for the link, its writers
+  never do, D-175), and what they lose near one is all counted where it is read: what each
+  drain skipped is what the core counted lost and the drain said. Counted and reported, not
+  judged: what topics with history lose near a cut or a change of profile, what
   latest-only topics skip, requests given up, late or told lost, the slowest channel to come
   back after each cut. Measured on a laptop (2026-12-25): fresh communication back 0.4 to
   7.5 s after cuts of 0.5 to 3 s (quick, 8 seeds; 14 of 16 cuts under 3.3 s), at worst 8.2 s
   after a cut of 2.8 s (full, 20 cuts of 1.2 to 12.6 s), 4.0 s after the cut of 70 s.
+  Topics with history across machines (D-175), lost / counted: before, quick seeds 1 to 5
+  lost 47 and counted none, full seed 1 lost 97 166 and counted none; after, quick seeds 1 to 5
+  lose none, full seed 1 lost 100 776 to 107 198 in three runs, every one counted. A cut longer
+  than 5 s closes the link between the routers (`rmw_zenohd`'s `block.wait_before_close`, with
+  or without D-175), and in two of four full runs communication did not come back within 60 s
+  of the last cut (open, design 13.20).
   What it found is fixed, each a deterministic test in `tests/found.rs`: results of goals that
   end in another order than they were asked for never reached their client, on one machine as
   well (a client kept only the highest request number answered); and the gateway never sent
@@ -385,7 +393,8 @@ given up, and when answers were told lost).
   given up after 3 s); beside them, the reference, a ROS 2 client on a asking the ROS 2 server
   across the same link. First over a clean link, then under netem. Invariants: `ros2 node
   list` shows the CROM components; no torn message, numbers never back, the last messages
-  back; over the clean link every request answered once and right, both ways; under netem a
+  back; what is counted lost coming from ROS 2 (a jump in the numbers of a relay, D-175)
+  did not come back; over the clean link every request answered once and right, both ways; under netem a
   request crossing the bridge is lost no more often than between two ROS 2 nodes (the
   reference) beyond chance (three standard deviations of the difference of the two shares and
   half a percent), none answered wrong; resources bounded; nothing left. Measured: round trip

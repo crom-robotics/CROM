@@ -226,6 +226,7 @@ package body Crom.Activities is
       Set.Items (Set.Count) := (Kind => P.Kind, Handle => P.Handle);
    end Own;
 
+
    ----------------
    -- Activities --
    ----------------

@@ -502,7 +502,8 @@ self.activity('answer', self.answer, on_request=[self.service])           # no c
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
 - **On data it does not own** (D-162): `on_new_data_of=[scan]` wakes it on inputs another
   part of the program reads (it follows them when they move), and `on_topics=['/scan']` on
-  topics by name, without reading them.
+  topics by name, without reading them. A `GenericIn` (and a `GenericOut` among the
+  `outputs`) is a port as any other in a schedule.
 
 `hz_from=f` is its rate, asked of `f` each time the component becomes active (D-147): its
 `hz` is then the most often it runs. A step given to `run()` wakes on its own inputs and
@@ -804,7 +805,8 @@ def step(cycle):
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return `None` when the transform is not
-known, which is not an error, and `tf.why` says what is missing. An instant of zero asks for
+known, which is not an error, and `tf.why` says what is missing: what the last lookup of
+this thread was told, as in C++, so two activities never overwrite it. An instant of zero asks for
 the latest, as in `tf2`. `crom.Transform` has `translation` and `rotation` (x, y, z, w),
 `then`, `inverse`, `apply` (a point), `rotate` (a vector: turned, not moved), `yaw`,
 `from_translation` and `from_xy_yaw`.

@@ -444,8 +444,13 @@ it is not zero:
 - `B`, blocking: the longest section of each guarded state that an activity of less
   priority in its process shares with it (or with one above it, raised by inheritance), at
   most once per state and once per activity below. The most a state is held is declared in
-  its code (`max_hold`) or in the system file (`sections:`, which wins); without either, the
-  response is `UNKNOWN`, and a hold longer than declared is counted and said as it runs.
+  its code (`max_hold`, or `max_hold_of` for one holder) or in the system file (`sections:`,
+  which wins: `costmap: 300us` for any holder, `nav_state*: {/system_node:goals: 100us, slow:
+  550us}` for each holder named, `0` for one that never holds it); without either, the
+  response is `UNKNOWN`, and a hold longer than declared is counted and said as it runs. The
+  thread that only makes the transitions of a component is a holder too, of no real time,
+  named as the component: its transitions use what its cycles use. A holder named in
+  `sections:` that the system does not have is a warning.
 - `J`, jitter: how late a real-time thread may be woken on that machine (`timing: jitter`),
   and, for an activity woken by data, the deadline of its writer.
 - The cost of a switch (`timing: switch`): each step pays one to it and one away from it.

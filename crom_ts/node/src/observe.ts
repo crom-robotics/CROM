@@ -41,7 +41,7 @@ import {
   type TraceSpansAnswer,
   type TraceStatsAnswer,
 } from '@crom/types';
-import { check, decodeList, koffi, lib, sized, stateWord, taken, text, toldError, transitionWord, waitNs } from './lib.ts';
+import { check, decodeList, koffi, lib, sized, stateWord, taken, text, toldError, transitionWord, WAIT, waitNs, waitOff } from './lib.ts';
 import { ask } from './pool.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
@@ -111,9 +111,6 @@ const managerSetParameters = lib.func(
 );
 const managerSystemView = lib.func('int crom_manager_system_view(void *, const char *, const char *, _Out_ void **)');
 const askedOutcome = lib.func('int crom_asked_outcome(void *, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **)');
-const askedWait = lib.func(
-  'int crom_asked_wait(void *, int64_t, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **, _Out_ void **)',
-);
 const askedDestroy = lib.func('void crom_asked_destroy(void *)');
 
 const PENDING = 0;
@@ -323,22 +320,11 @@ export class AskedRequest<T = undefined> {
       return Promise.reject(e);
     }
     this.waiting = true;
-    return new Promise((resolve, reject) => {
-      const phase = [0];
-      const how = [0];
-      const why: unknown[] = [null];
-      const said: unknown[] = [null];
-      askedWait.async(handle, ns, phase, how, why, said, (error: unknown, code: number) => {
+    return waitOff(WAIT.asked, handle, ns)
+      .then((end): AskedOutcome<T> => outcomeOf<T>(end.code, end.how, end.why) ?? { done: false, how: 'in_progress' })
+      .finally(() => {
         this.waiting = false;
-        if (error) return reject(error);
-        if (code !== Status.Ok) return reject(toldError(code, said[0]));
-        try {
-          resolve(outcomeOf<T>(phase[0] as number, how[0] as number, why[0]) ?? { done: false, how: 'in_progress' });
-        } catch (e) {
-          reject(e);
-        }
       });
-    });
   }
 
   /** Lets go of it; the request goes on. Refused while a wait is in flight. */

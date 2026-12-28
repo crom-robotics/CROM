@@ -123,6 +123,20 @@ package body Crom.Activities.Guarded_States is
                 else Interfaces.Integer_64 (Long_Float (Most) * 1.0E9)))));
    end Set_Max_Hold;
 
+   procedure Set_Max_Hold_Of (G : Guarded; Holder : String; Most : Duration) is
+   begin
+      if G.Handle = System.Null_Address then
+         raise Argument_Error with "this guarded state was not created";
+      end if;
+      Check
+        (Integer
+           (Crom.C.Guarded_Set_Max_Hold_Of
+              (G.Handle, Interfaces.C.To_C (Holder),
+               (if Most >= 9.0E9 then Interfaces.Integer_64'Last
+                elsif Most < 0.0 then Interfaces.Integer_64'First
+                else Interfaces.Integer_64 (Long_Float (Most) * 1.0E9)))));
+   end Set_Max_Hold_Of;
+
    procedure Free is new Ada.Unchecked_Deallocation (State, State_Access);
 
    overriding procedure Finalize (G : in out Guarded) is

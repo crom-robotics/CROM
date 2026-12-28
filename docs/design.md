@@ -2733,11 +2733,11 @@ is only for messages so far.
 
 1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
-3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known.
+3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11).
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
-5. **Measured and visible.** Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
+5. **Measured and visible.** A hold is measured on the monotonic clock in a real-time step (no system call there), and elsewhere on the processor clock of its thread (`CLOCK_THREAD_CPUTIME_ID`, a system call): a holder of no real time preempted by the real-time chain held for what it ran, not for the time it was preempted (EasyNav saw 1.6 ms "holds" of 267 us on one processor). Linux has no processor clock of a thread without a system call, and a real-time holder is preempted only by threads of more priority, whose interference the analysis counts apart. What the processor clock leaves out: a holder that sleeps or waits for I/O inside a `with` holds for that time and it is not counted (keep that work outside, as the usage guide says). Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
 6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
-7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does; a family is named as in the code, `nav_state*: 1ms`, and its section holds for each of it). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
+7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does; a family is named as in the code, `nav_state*: 1ms`, and its section holds for each of it). Each holder may declare its own (11.11 says each contract declares each state it may hold with its longest hold): `max_hold_of(holder, d)` (C `crom_guarded_set_max_hold_of`, C++ `max_hold_of`, Ada `Set_Max_Hold_Of`), and in the file `nav_state*: {/sensors_node:sense: 0, /system_node:goals: 100us, slow: 550us}`; a holder is named as `crom ps` names it, an activity `/component:activity`, a chain by its name, a component `/component` for its own thread (its cycle, or the one that makes its transitions), and zero says it never holds it. Per holder wins over the figure for every holder; the file wins over the code. A holder that is not one of its users is refused (when they are known, and when a run shares it). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
 
 Implementation: `crom_shm::PiLock` is a word holding the owner's thread id (compare-and-swap 0→tid uncontended; the PI futex otherwise). `crom::Guarded<T>` itself has no `unsafe`: the `PiLock` stands in front of a `std::Mutex` that is never contended and only hands over the value. In C: `crom_guarded_create`, `crom_guarded_share`, `crom_guarded_with`, `crom_guarded_stats`, `crom_guarded_destroy`. `share` is a separate call because in C++ an activity is a description whose C handle is born inside `crom::run()`, while the `Guarded` is made before (the steps capture it).
 
@@ -2749,15 +2749,16 @@ Usage guide: `Shared` for the latest small or medium value; `Mailbox` for notice
 
 **Rules.**
 - No raw lock/unlock API and no reference escaping `with`.
-- Uncontended `with`: no allocation and no system call (guarded by tests).
+- Uncontended `with`: no allocation; no system call in a real-time step, and outside one only the processor clock of its thread, twice (guarded by tests).
 - Users are declared; nesting is an error.
 - Not offered in Python (its interpreter lock already serialises everything; it uses `Shared` and `Mailbox`) nor in TypeScript.
 
-**Status.** Implemented in Rust, C, C++ and Ada (example `shared_costmap`, which declares `max_hold` of 1 ms). `crom check --live` does not report hold times.
+**Status.** Implemented in Rust, C, C++ and Ada (example `shared_costmap`, which declares `max_hold` of 1 ms). Transitions as users, holds per holder and holds by processor time: implemented (fixes found by EasyNav's safety mode, 2026-12-28). `crom check --live` does not report hold times. A state of a family is not watched against the most of its family at run time (its own most only): open.
 
 **Families (D-150).** A name that ends in `*` (`nav_state*`) declares a family: that state and
 every other of the process whose name begins the same, made or still to be made. The
-description says the family once, with one `max_hold` for all. As the number of its members
+description says the family once, with one `max_hold` for all (or one per holder,
+`max_hold_of`). As the number of its members
 is not known, the analysis bounds their blocking by the lower-priority tasks (each can hold
 one, since they do not nest), not by the states. One of a family is used by the users of its
 family, whether it is made before or after the family is shared (the core keeps the states of
@@ -2901,13 +2902,13 @@ Deadlines are checked when the step finishes, so a stuck step (an infinite loop,
 - **When.** The step is stuck when it has lasted more than `on_stuck(after, ...)` if declared, otherwise `max(10 × deadline, 1 s)`.
 - **Reaction** `Schedule::on_stuck(after, Stuck)`:
   - `Stuck::Warn` (the default): reported once per stuck step, as an error, with elapsed time and deadline; the cause goes to the status page (`crom ps` shows `stuck 3.2 s`). If the step eventually finishes, that is reported too.
-  - `Stuck::Exit`: reports and **ends the process with exit code 70** (`STUCK_EXIT`, as `EX_SOFTWARE`), the only thing that recovers a stuck thread. Under `crom deploy`, systemd starts it again; readers of its outputs hold by freshness meanwhile.
+  - `Stuck::Exit`: reports and **ends the process with exit code 70** (`STUCK_EXIT`, as `EX_SOFTWARE`), the only thing that recovers a stuck thread. Under `crom deploy`, systemd starts it again; readers of its outputs hold by freshness meanwhile. It ends it at once (`exit_now`, 2026-12-25), without the exit code of the program or of its host: that code may wait for the very thread that is stuck (Node joins the threads of its pool), and the process would never end. One rule for every form of run in every language.
 - There is deliberately **no `Deactivate` or `Fault`** for a stuck step: they cannot be performed, and promising them would be false.
 - A stuck step counts as `lost` for the mode rules (D-105) and is not something supervised restart can repair (D-112).
 
 The watcher is born with the component (`Component::new`, normally the main thread, before any real time), once per process. With no steps to watch it sleeps without a timeout; with cycles it waits on a condition until the next step in progress is due (on the monotonic clock), looks at cycles outside a step again after their threshold (never more often than every 50 ms), and a new set of cycles wakes it at once (D-168). Its start is a handshake: a component whose watcher cannot start is not made. At birth it puts itself under ordinary scheduling and on all processors allowed to the process (`crom_shm::rt::ordinary()`). It was first created inside the cycle's thread, where it inherited the real-time priority, the pinned processor and a seccomp filter; hence the general rule in section 8.3. What it cannot undo (a seccomp filter of the creating thread) is documented: create the component outside threads with filters.
 
-Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`.
+Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`; TypeScript `onStuck: [2, 'exit']`, in a schedule as in `run(options, step)`.
 
 **Status.** Implemented (example `lifecycle_watchdog stuck`). Not done: `crom check --live` reporting a stuck cycle as an error.
 
@@ -3553,8 +3554,9 @@ things are new:
     its ports and triggers as `crom_activity_set_step`), `crom_component_take_turns` (its
     transitions). The steps are Rust closures inside crom-sys: no code of the caller is
     called by a thread of CROM.
-  - One turns object per run, not per activity: Node keeps one `crom_turns_next` in the pool
-    of libuv, besides `crom_run`, however many activities there are (the pool has 4 threads).
+  - One turns object per run, not per activity. Node takes them as the core rings (see "No
+    run in the pool of libuv" below): no thread of the pool of libuv, however many
+    activities there are.
     A slow, asynchronous step keeps only its own activity waiting: the other activities'
     turns are taken and answered meanwhile.
   - What D-161 gives the other languages comes with it: one life cycle per component,
@@ -3580,6 +3582,42 @@ things are new:
     thread, never two steps at once); that part is the program's. TypeScript API:
     `component.activity`, `component.trigger`, `startIn`, `setOnTransition`,
     `run(...components)` (crom_ts/node/src/component.ts, test/activities.test.ts).
+  - **No run in the pool of libuv** (2026-12-25, found while bringing crom_examples up to
+    date). A run used to hold two threads of the pool (4 by default): `crom_turns_run`
+    for the whole run and `crom_turns_next` between turns. Waits of the program
+    (`input.wait`, `client.ask`, `rate.sleep`) take threads of the same pool, so four of
+    them held the steps of a run up until they ended (test "waits that fill the pool of
+    libuv never hold a run up"), and a run with no step yet when a step got stuck kept
+    `onStuck: 'exit'` from ending the process: `exit` waits for the threads of the pool,
+    and the one in `crom_turns_run` waited for the stuck step. Now the core rings a byte on
+    a socket (`crom::notify::Notifier`, a `UnixStream` pair, made only when someone
+    watches) each time a turn is handed over and when the turns end; Node watches it with
+    its event loop (`net.Socket`) and takes the turns with a timeout of 0. The run starts in
+    a thread of CROM with `crom_turns_start` and is joined at once with `crom_turns_join`
+    once the end is rung (`crom_turns_run` is the two in one call, for C). The bridge of a
+    run with a step (`run(options, step)`) is rung the same way (`crom_bridge_watch`). An
+    answer that comes after the run is over says `CROM_ERR_CLOSED`, not an error of the
+    run. ABI 1.14, additive. Rejected: a larger pool (`UV_THREADPOOL_SIZE`, still a
+    limit and set before the pool is first used), a thread of the pool per activity (D-161
+    already rejected it).
+  - **No wait of the program in the pool of libuv either** (2026-12-25). `input.wait`,
+    `server.wait`, `client.wait` and `ask`, an action client's `wait` and `ask` (with its
+    news), `rate.sleep` and the waits of a mode request and of a request to another component
+    went through `.async` of koffi: a fifth one queued behind four that went on, and one with
+    no limit (`Infinity`) might never start. One mechanism now: `crom::waits::Waits` runs each
+    wait in a thread of CROM of its own (none waits for another): one of up to eight kept
+    free by earlier waits, or a new one, so a run of short waits does not make a thread each;
+    a free thread holds the waits only weakly and ends with them. It keeps
+    what it says (news while it goes on, then its end) and rings the `Notifier` of the program;
+    C `crom_waits_create` (with the socket), `crom_wait_start(kind, handle, timeout, data)`
+    for any of them (`CROM_WAIT_*`), `crom_wait_take` (never waits), `crom_waits_running`,
+    `crom_waits_destroy`; ABI 1.14, additive. Each wait keeps its own deadline, or ends by its
+    event or when the process is asked to stop, as the waits of the core do (D-168). TypeScript
+    (`waitOff`, one `Waiter` per process, whose socket keeps Node alive only while a wait is in
+    flight) has no call of CROM left in the pool. Test: fifty waits at once each end at their
+    own deadline, and one with no limit ends by its data. Rejected: a start/notify variant per
+    wait (ten functions), a readiness registry per kind of handle (each kind would need a
+    watcher of its own in the core).
 
 **Rejected.**
 - `Loop` as the name of the concept: fmrico's model calls everything an activity, and a
@@ -3670,7 +3708,8 @@ let sensor_data = rt.trigger_on_ports("sensor_data", &[&scan, &cloud])?;
   `Activity::on_topics` (on topics by name, D-161 use case 3), C `crom_activity_on_new_data_of`
   and `crom_activity_on_topics` on an activity made with a NULL stage before its step, C++
   `Schedule::on_new_data_of` and `on_topics`, Python `on_new_data_of=` and `on_topics=`, Ada
-  `Data_Of` and `Topics`, TypeScript `onNewDataOf` and `onTopics`.
+  `Data_Of` and `Topics`, TypeScript `onNewDataOf` and `onTopics`. C++ also has `crom::on_new_data_of(inputs...)`, with no clock. A generic input is an
+  input as any other here and everywhere in a schedule.
 
 **How.**
 - A port keeps the topic it reads now in a small shared cell (an `Arc` with a lock that is
@@ -3796,7 +3835,9 @@ that dies after its slot closed (8.2); a client kept only the highest request nu
 answered, so answers given in another order than asked were lost in silence, as the results
 of actions that end in another order (14.15), and the gateway never sent the first message of
 a slot, of a writer that comes while a subscriber outside listens or of an elastic output that
-grows (13.6) (`two_machines`); a component of a domain first used while `/dev/shm` is full died
+grows (13.6) (`two_machines`); topics with history lost messages between machines in silence,
+dropped by Zenoh and, from outside, by an inbound slot that lost its history when it grew
+(D-175, 13.20; `two_machines`); a component of a domain first used while `/dev/shm` is full died
 of SIGBUS (a file given its length before its memory, kept when the memory was refused), and
 each output refused for want of memory left its registry file (5.7; `shm_full`; the four in
 `crom-stress/tests/found.rs`); a reader that takes the latest value got nothing more from a
@@ -4178,6 +4219,7 @@ Every component that hands its loop to CROM has the life cycle of a ROS 2 manage
 - "The step only runs in `Active`" is enforced in the core, never in a binding.
 - Requests to a component from outside go through the one mailbox mechanism; reuse it instead of adding a channel. Looking at it stays free of system calls.
 - Transition code never runs inside a step, and never concurrently with a step of its component or group (D-87, D-71).
+- The transitions of a component use what its cycles use: every guarded state shared by its activities and chains is reached from its transition code, also while they run (8.9).
 
 **Status.** Implemented, in every language. The life cycle is exactly the one of ROS 2: the own states of the original design were discarded (section 9.8).
 
@@ -5301,9 +5343,13 @@ equation adds to C and to the interference:
   task i, over the states that i or a task of higher or equal priority uses (push-through
   blocking) and the holders j of lower priority in the same process (other threads: the steps
   of a chain are one thread and never block each other), `B_i = min(Σ_k max_j
-  h_jk, Σ_j max_k h_jk)`, where h is the declared most held (`max_hold`, or `sections:` in the
-  file). The holders are all the contracts that declare the state, with real time or not.
-  A family of states (D-150) counts once per lower-priority holder. `UNKNOWN` when a holder's
+  h_jk, Σ_j max_k h_jk)`, where h_jk is the most holder j holds state k: declared for that
+  holder (`max_hold_of`, or `sections:` per holder in the file), else for the state
+  (`max_hold`, or `sections:` for any holder); zero for a holder that never holds it. The
+  holders are all the contracts that declare the state, with real time or not, and the thread
+  that only drives the life cycle of a component (its transitions use what its cycles use,
+  8.9), a holder of no real time named as the component. A family of states (D-150) counts
+  once per lower-priority holder, each with its own figure. `UNKNOWN` when a holder's
   section is not declared (CK-73), when the state has no declared users (any thread may hold
   it), or when its users are not all on the one processor of the task (blocking across
   processors is outside the model, CK-76).
@@ -5364,7 +5410,11 @@ presented as a guarantee.
 **Limits (not in 1.0).** Exact global multi-processor analysis; cache and memory
 interference; EDF; guarantees for work that is not real time; statistical worst-case costs
 (pWCET). Budgets are monitored, not enforced: enforcement by the kernel (`SCHED_DEADLINE`)
-is the design of D-103, kept for after 1.0.
+is the design of D-103, kept for after 1.0. Each activation pays only the steps it runs
+(fmrico, 2026-12-28, after 1.0): today a mixed arrival pays the whole cost of the task once
+per stream (its clock and its data each bring a step of every step of a chain); a chain
+whose cycles of data run only the steps woken by data would pay, per stream, the steps each
+runs, a tighter bound that needs the cost of each step per stream in the model.
 
 **Rules.**
 - The analysis uses the runtime's own rules (`priority_for`, the schedule table, the loop
@@ -5717,8 +5767,14 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   ones too), with no second counter: a step whose cycles are over (its `max_cycles`, a
   reaction that stops) ends its chain, and the report says why (`Stop::MaxCycles`...).
 - The thread that only drives the life cycle of a component of a run (`driver`) runs no step:
-  it has no contract to say or to seal, and is not described. A component that declares its
-  schedule has none: that schedule's cycle is described as the component's own (8.31).
+  it has no contract to say or to seal. What the transitions it makes may hold is described
+  (version 3, `transitions: {locks: ...}` under the component): every state the cycles of
+  the component may hold, with what was declared for the component (`/component`) or for the
+  state; `crom check` reads it (`check::Component::transitions`) as a holder of no real time
+  named as the component, on the processors of its process, the same thread as the cycle of
+  the component if it has one. In a run of one activity, or of several components, the
+  driver shares its thread with others: counted apart, a bound. A component that declares its schedule has no driver: that schedule's cycle is
+  described as the component's own (8.31), and makes the transitions in its thread.
 - The description (`crom__describe` version 2) writes the contract: `period`, `min_gap`,
   `sources` (`data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or
   `required`), `priority`, `cpus`, `budget`, `start`, `chains`, `raises`, `owns`, `locks`
@@ -5740,6 +5796,32 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   clock (`ClockState::until`, I15).
 - Holds per step are carried (`Lock::per_step`) but nothing declares them yet: no API gives
   them, so they read as unknown and the blocking formula does not use them.
+- **Holds per holder (EasyNav's safety mode).** Each holder declares the most it holds each
+  state: `Guarded::max_hold_of(holder, d)` and `declared_hold_of` (C
+  `crom_guarded_set_max_hold_of`, additive in 1.14; C++ `max_hold_of`; Ada
+  `Set_Max_Hold_Of`), and `sections:` per holder in the system file (`deploy::system::Holds`,
+  `timing::Machines::sections_by`). The description writes each cycle's hold from what its
+  holder declared (`describe::guarded_hold_of`; a step of a chain is held by its chain), so a
+  `Lock` of a contract is that holder's; zero (`0ns`) is a holder that never holds it, read
+  and written as any other hold. `timing::Machines::sections_of` applies the file, per holder
+  before for any holder, to each activity, to each chain by its name and to each thread of
+  transitions; B is as before, each holder of less priority once with its own figure. A
+  holder named in the file that the system does not have is a warning. At run time each hold
+  is watched against its holder's own most (`hold_overruns`). Tests:
+  `the_blocking_takes_the_section_of_each_holder` (EasyNav: 0 + 100 + 50 + 550 + 200 us =
+  900 us instead of 5 x 550 us), `the_file_says_the_section_of_each_holder`,
+  `the_blocking_per_holder_is_never_below_what_a_simulator_sees` (priority inheritance tick
+  by tick, holders preempting each other inside their sections),
+  `a_description_says_what_the_transitions_of_a_component_hold`,
+  `a_description_of_version_3_is_read`,
+  `the_most_each_holder_holds_it_is_declared_and_watched_per_holder` (and from C,
+  `the_most_each_holder_holds_a_guarded_state_is_declared_from_c`),
+  `a_state_used_by_several_components_is_held_by_their_cycles_only` (the description, per
+  holder and of the transitions), and
+  `the_transitions_of_a_component_use_the_guarded_states_its_activities_use` (Rust and C++).
+- **After 1.0: each activation pays only the steps it runs.** A mixed arrival (a clock and
+  data) pays today the whole cost of the task for each stream; paying, per stream, only the
+  steps that stream runs is a tighter bound kept for after 1.0 (fmrico, 2026-12-28; 11.6).
 - **A chain is one thread (fixes found by the EasyNav port).** A trigger of a chain or
   sequence is described as `chain trigger <name>` (`contract::Source::ChainTrigger`), one of a
   component as `trigger <name>`; only what wakes the thread from outside is an arrival
@@ -6466,7 +6548,7 @@ moves data between the store and Zenoh.
 | What | Outwards (CROM to ROS 2 and other machines) | Inwards |
 |---|---|---|
 | Graph | A node token per component, publisher/subscriber/server/client tokens per port. Withdrawn when the process ends or dies. | Outside nodes and their endpoints are kept by `cromd` and written to the domain's `.graph` file, where `crom graph`, `crom node list` and the others read them. |
-| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
+| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. A writer with history is published with congestion control `Block` (the forwarder waits for the link, the writer never does), a latest value with `Drop`; each message travels with a number per writer that only jumps where a message was lost (D-175). | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. A jump in the numbers of a writer outside is a loss told to the local readers as a gap of `#gw` (D-175). |
 | Latched data | A late ROS 2 subscriber of a `transient_local` topic receives what the writer keeps. | A local reader that asks for `transient_local` receives what was published outside before it arrived: `cromd` makes the query `<key>/@adv/**?_max=N` of Zenoh's advanced subscribers, once per outside publisher with memory, without duplicating samples. This is how a `/tf_static` published once by `robot_state_publisher` reaches a component that starts later. |
 | Services and actions | A queryable per locally served service; each query becomes a local request (13.8). | A local client with no local server and a server outside is bridged to it (13.8). |
 | Time | `/clock` is published when a recording is replayed with `--clock`. | While somebody outside publishes `/clock`, `cromd` makes the domain clock follow it (see D-72). |
@@ -6576,8 +6658,10 @@ bench, not in the CI (the noise of a shared machine).
 
 **What a history lost is counted.** A large message lent to Zenoh is waited for before the
 slot is read again, so a writer with a history can go further ahead than its history keeps.
-The forwarder counts the gaps of sequence of a writer with history (`missed_out`) and says it
-in the log of `cromd`; nothing is lost silently.
+The forwarder counts the gaps of sequence of a writer with history (`missed_out`), says it
+in the log of `cromd`, adds it to the place of its reader in the writer's slot (where `crom topic
+info` reads losses), and its numbers on Zenoh jump by as many, so that the receiving gateway
+counts them too (D-175); nothing is lost silently.
 
 **Rejected.**
 - Components publishing directly on Zenoh (13.4, 5.18).
@@ -6628,6 +6712,11 @@ to the client that asked. The client is announced with an `SC` token.
    ROS 2. It is released when the bridge closes. At most 1024 queries are pending.
 5. **A bridge lingers 2 s** (`LINGER`) after its last local server (served bridge) or its last
    local client (requested bridge).
+6. **A request asked outside that gets no answer is told lost (D-175).** When the query of a
+   local client's request ends with no answer (lost by Zenoh, by a cut link, or by a server
+   that never answers), `cromd` counts it (`queries_lost`) and its numbers on that client's reply
+   topic skip one: the client's core counts an answer lost before its next answer (`take` gives
+   `Error::Lost`, `lost()` and `crom ps` count it, D-171).
 
 **D-100: a requested bridge must not vanish between two clients.** The requested bridge used
 to be removed at once with its last client. A client asks when it sees the writer of its reply
@@ -7094,8 +7183,8 @@ D-140 (21.11).
 
 ### 13.20 What crosses machines is lost only where it is counted (D-175)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench's network
-dimension (D-164, `two_machines`).
+**Status.** Implemented. Found by the stress bench's network dimension (D-164,
+`two_machines`); accepted by fmrico (2026-12-25).
 
 **The problem.** The gateway publishes on Zenoh with Zenoh's default congestion control, which
 drops a message when the link is congested (`crom-zenoh/shim/crom_zenoh_shim.c`, the
@@ -7104,7 +7193,7 @@ CROM counts them: under netem (20 ± 5 ms, 0.3 % loss, link cuts) a full run los
 messages of topics with history around the cuts, none of them said anywhere. This breaks
 D-171's rule 2, "a loss is never silent", for exactly the case where a loss is most likely.
 
-**Decision (proposed).**
+**Decision.**
 1. **Topics with history are published with congestion control `Block` by the gateway**;
    latest-only topics keep `Drop` (an older value is worth nothing once a newer one exists).
    This goes further than `rmw_zenoh`, which blocks only for `RELIABLE` + `KEEP_ALL` and drops
@@ -7130,6 +7219,76 @@ topics would queue values nobody needs.
 **Open.** Whether a topic declared `local` or with `integrity` changes anything here (it does
 not cross, or it crosses with its check); the bound of a blocked gateway on a link that never
 recovers (it falls behind and counts, it never blocks a writer).
+
+**As implemented** (`cromd/src/numbering.rs`, `gateway.rs`, `services.rs`, `slot.rs`;
+`crom-zenoh` `Session::declare_publisher_with`, `Congestion`; `crom-shm` `Writer::skip`):
+- **Block or Drop, per publisher.** The shim declares a publisher with its congestion control
+  (`crom_z_declare_publisher(.., block)`); `declare_publisher` keeps Zenoh's `Drop`. The
+  gateway takes `Block` for a writer whose slot has a history (its file, or the link to its
+  sealed memory), which is what it knows of the topic's options: the record does not carry
+  `history`. The put blocks the forwarder's thread only; a forwarder stopped while the link
+  holds it back hands nothing more on.
+- **One numbering per writer** (`Numbering`), kept by the gateway while the writer lives,
+  whichever forwarder sends it and whatever slot it grows to, with the publisher id of its
+  first record. A message travels with the writer's own number less what is no loss: what was
+  left out on purpose (expired, refused by its check here) and, for a latest value, what was
+  skipped between two looks. So the numbers of a writer with history jump exactly where its
+  messages did not leave: gone from its history before the forwarder read them (counted also
+  as `missed_out` and in the place of the forwarder's reader in the slot), published while no
+  forwarder ran (a cut long enough for the subscriber outside to vanish), or put while the
+  forwarder was stopped. Those of a latest value go one by one.
+- **The receiving gateway counts the jumps** (`Gaps`) per writer outside, of what is published
+  live (not of the past asked for): the first message of a writer counts nothing, one not after
+  the last counts nothing (twice, or older), at most 1024 writers per topic are followed (the
+  one heard from longest ago is forgotten). A jump is counted (`lost_in`) and told as a gap in
+  the numbers of the gateway's writer before the next message it writes (`GatewaySlot::lose`,
+  over `Writer::skip`): every reader of its history counts it as it counts what a history
+  overwrote, so it reaches `SampleInfo::lost`, `lost()`, the reader's place in the slot (`crom
+  ps`, `crom topic info`) and the status page with no code of its own. A message that came and
+  could not be written (too large, a short read) is told the same way.
+- **The inbound slot keeps the count its readers asked for when it grows.** Found with this
+  decision: grown for a larger message, a slot of the gateway kept the bytes of its history, not
+  the count (`Shape::for_message`, right for a component's writer), so ten messages of 4 KiB
+  became none of 64 KiB and a drain of a big topic from outside took only the latest value,
+  losing in silence what came between two reads. It now keeps as many as its readers asked
+  for, while they fit in its 8 MiB.
+- **A query that ends with no answer** (`Asked`, dropped when Zenoh says no more answers come)
+  is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
+  counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
+  `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
+- **Not covered.** What is lost on the way out to a ROS 2 node, or inside it, is not seen by
+  CROM (a relay numbers what it got). A reader that comes after a writer outside started counts
+  from the first message it gets.
+- **Tests.** `numbering.rs` (numbers with and without history, starting again, left out, gaps
+  per writer, twice and older, the limit of writers followed); `slot.rs`
+  (`what_is_lost_before_a_message_is_counted_by_the_readers_of_its_history`,
+  `a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for`); `tests/gateway.rs`
+  (`the_numbers_of_a_writer_say_what_it_published_and_was_not_sent`,
+  `what_never_came_of_a_writer_outside_is_lost_to_the_readers_here`); `tests/services.rs`
+  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`); `crom-zenoh`
+  (`a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does`);
+  `crom-shm` (`numbers_a_writer_skips_are_a_gap_before_its_next_message`).
+- **Measured** (`two_machines`, topics with history across machines, lost / counted): before,
+  quick seeds 1 to 5: 2, 0, 9, 0, 36 lost, none counted; full seed 1: 97 166 lost, none counted.
+  After, quick seeds 1 to 5: nothing lost (the cuts, under 3 s, are within the lease: the
+  forwarder waits and delivers when the link heals); full seed 1, three runs: 107 198, 101 420
+  and 100 776 lost, every one counted and said by its drain, none away from a cut. The bench
+  now judges it: nothing lost away from a cut or a change of profile, and what each drain
+  skipped is what the core counted. `ros2_bridge_load` quick seeds 1 and 2 pass, nothing
+  counted that did not come back.
+- **Found measuring it, before and after alike** (router logs of `rmw_zenohd`, kept by a
+  diagnostic run): a cut longer than 5 s closes the link between the routers, whatever CROM
+  publishes, because some of what crosses never may be dropped (queries, replies, declarations)
+  and `rmw_zenohd`'s configuration closes a transport that cannot take such a message within
+  `block.wait_before_close` (5 s): "Unable to push non droppable network message ... Closing
+  transport!", 19 to 28 times in a full run, with Drop as with Block. So `Block` keeps what a
+  cut of a few seconds holds back (the quick level, which lost 47 messages in five seeds before,
+  loses none), and past 5 s the link is made again and what it held is lost and counted. In two
+  of four full runs (one of them before this decision) communication between the machines did
+  not come back within 60 s of the last cut: the bench's checks of resuming and of the last
+  messages fail. Open, for fmrico: the routers' `wait_before_close` and the reconnection after
+  it are Zenoh's; whether CROM documents a router configuration for links that are cut, or the
+  bench keeps cuts under it.
 
 ### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
 
@@ -7523,7 +7682,9 @@ same way.
 
 **External changes are applied between cycles** by the cycle, every 10 ms while the component
 works. Inside a step a parameter is a single value. A component with its own loop calls
-`serve_parameters()`.
+`serve_parameters()`. The count of changes a read looks at moves before the
+answer to the change is given (2026-12-25): whoever was told "done" reads the new value at
+once, from any thread (before, a read right after the answer could keep the old value).
 
 **Several cycles.** Parameters are served by the main cycle, between its steps. A step of
 another activity of the same component may see a parameter change between two reads; if it
@@ -8085,9 +8246,9 @@ from the text above:
     and notices alike, each told as one call lost: told, but a notice lost counts its requests
     as one (`greedy_client` takes as it calls, and every call is answered or told lost).
   - **Not covered.** The gateway as the server of local clients reads their requests with its
-    own reader and does not tell them (a request lost there ends by the timeout of the query,
-    D-175 point 3); an action client is told through its `take` as an error, not as
-    `Lost(goal)`.
+    own reader and does not tell them which were overwritten there; a request whose query
+    outside got no answer is told lost to its client as an answer lost (D-175, 13.20); an action
+    client is told through its `take` as an error, not as `Lost(goal)`.
 - **Stress.** `many_services` checks that what the core counted is what the clients were told,
   and that the servers lost what their clients were told of their requests; `churn` that the
   long-lived client was told what its core counted; every scenario that reads (`kill_readers`,
@@ -8522,8 +8683,9 @@ The design, point by point:
 2. **No CROM thread ever calls JavaScript.** A callback invoked from another thread would
    stay blocked until Node's event loop attends it, which is exactly what a core thread
    must never do. So TypeScript has no C callbacks: cycles are driven from JavaScript, and
-   whatever waits (the next cycle, data, a reply) is an asynchronous koffi call in the
-   libuv pool that returns a Promise. The step runs on the event loop; a slow step only
+   whatever waits (data, a reply, the turns of a run) runs in a thread of CROM and is rung
+   on a socket the event loop watches (item 6, 8.25), and a Promise resolves when it ends:
+   nothing of CROM holds a thread of the pool of libuv. The step runs on the event loop; a slow step only
    misses its own deadline, which is reported as everywhere, and never stops a core thread
    or another component. Consequence: no real time and no `Guarded` in TypeScript, as in
    Python (one interpreter thread); `crom check` warns by language when such a component is
@@ -8545,10 +8707,11 @@ The design, point by point:
    serves transitions and parameters, does the between-cycles work of the ports, and waits
    for lockstep, hand-overs and the data of an input. A separate "wait for the next cycle"
    call would duplicate that or get it wrong. So a core thread does `begin` and `end` like
-   any cycle, untouched, and when a step is due it waits for JavaScript:
-   `crom_bridge_next(bridge, &tick, &error)` blocks in the libuv pool (it waits on a
-   condition and touches none of CROM's per-thread state) and returns the tick: step,
-   transition or stop. JavaScript runs the step on the Node thread and answers with
+   any cycle, untouched, and when a step is due it waits for JavaScript, which is told by a
+   byte on a socket (`crom_bridge_watch`, 1.14) that the event loop watches and takes the
+   tick with `crom_bridge_next(bridge, 0, &tick, &error)`, which does not wait: step,
+   transition or stop. (Until 2026-12-25 `crom_bridge_next` waited in the libuv pool; see
+   "No run in the pool of libuv" in 8.25.) JavaScript runs the step on the Node thread and answers with
    `crom_bridge_done(bridge, status)`, which does not wait (for a transition, the status
    says whether it is accepted). The cycle thread then does `end` or `transition_done`.
    The functions are `crom_bridge_start`, `crom_bridge_next`, `crom_bridge_done`,

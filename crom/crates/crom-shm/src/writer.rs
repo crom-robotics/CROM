@@ -569,6 +569,13 @@ impl Writer {
         }
     }
 
+    /// Leaves `n` numbers unused before its next message: its readers count them lost, as
+    /// they count what its history overwrote. For a writer that relays another one and
+    /// knows what never reached it (the gateway, D-175).
+    pub fn skip(&mut self, n: u64) {
+        self.seq = self.seq.saturating_add(n).min(MAX_SEQ);
+    }
+
     /// Test hook: jumps the sequence counter (only without readers).
     #[cfg(test)]
     pub(crate) fn force_seq(&mut self, seq: u64) {

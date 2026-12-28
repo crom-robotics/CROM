@@ -135,6 +135,13 @@ pub fn monotonic_now() -> std::time::Duration {
     crate::sys::monotonic()
 }
 
+/// The processor time the calling thread used: what it ran, not what passed while others ran.
+/// A system call (`CLOCK_THREAD_CPUTIME_ID` is not in the vDSO): not for real-time steps.
+#[must_use]
+pub fn thread_cpu_now() -> std::time::Duration {
+    crate::sys::thread_cpu()
+}
+
 /// Sleeps until `deadline` of [`monotonic_now`], an absolute time: a thread preempted
 /// between working out its next wake-up and sleeping does not wake later for it (D-46). It
 /// may return early (a signal): the caller looks at the time again.

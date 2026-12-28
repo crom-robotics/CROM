@@ -16,7 +16,7 @@
 // a client asks and gets a Promise of the answer, waited for away from the thread of Node.
 
 import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
-import { check, copied, koffi, lib, lastError, toldError, waitNs } from './lib.ts';
+import { check, copied, koffi, lib, lastError, toldError, WAIT, waitNs, waitOff } from './lib.ts';
 
 const Ticket = koffi.struct('crom_ticket_t', { client: 'uint64_t', seq: 'uint64_t' });
 export const SERVICE_LAYOUT: Record<string, unknown> = { crom_ticket_t: Ticket };
@@ -25,7 +25,6 @@ const serve = lib.func('int crom_serve(void *, const char *, const char *, void 
 const serverDestroy = lib.func('void crom_server_destroy(void *)');
 const serverTake = lib.func('int crom_server_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_ticket_t *, _Out_ bool *)');
 const serverReply = lib.func('int crom_server_reply(void *, const crom_ticket_t *, const uint8_t *, size_t)');
-const serverWait = lib.func('int crom_server_wait(void *, int64_t, _Out_ bool *)');
 const serverLost = lib.func('uint64_t crom_server_lost(void *)');
 const clientLost = lib.func('uint64_t crom_client_lost(void *)');
 const AnswerFn = koffi.proto('int crom_answer_fn(void *user, const uint8_t *request, size_t len, void *reply)');
@@ -35,10 +34,8 @@ const clientDestroy = lib.func('void crom_client_destroy(void *)');
 const clientReady = lib.func('int crom_client_ready(void *, _Out_ bool *)');
 const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_t, _Out_ uint64_t *)');
 const clientTake = lib.func('int crom_client_take(void *, _Out_ void **, _Out_ size_t *, _Out_ uint64_t *, _Out_ bool *)');
-const clientWait = lib.func('int crom_client_wait(void *, int64_t, _Out_ bool *)');
 const clientAnswer = lib.func('int crom_client_answer(void *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
 const serviceTimeoutNs = lib.func('int64_t crom_service_timeout()');
-const clientAsk = lib.func('int crom_client_ask(void *, const uint8_t *, size_t, int64_t, _Out_ void **, _Out_ size_t *, _Out_ void **)');
 
 
 /** Seconds a call to a service waits when no time is given, in every language (5). */
@@ -144,19 +141,11 @@ export class Server<Req = Message, Res = Message> {
     const ns = waitNanos(seconds);
     const handle = this.open();
     this.waiting++;
-    return new Promise((resolve, reject) => {
-      const pending = [false];
-      serverWait.async(handle, ns, pending, (error: unknown, code: number) => {
+    return waitOff(WAIT.server, handle, ns)
+      .then((end) => end.code === 1)
+      .finally(() => {
         this.waiting--;
-        if (error) return reject(error);
-        try {
-          check(code);
-          resolve(pending[0] === true);
-        } catch (e) {
-          reject(e);
-        }
       });
-    });
   }
 
   /** @internal Whether a wait uses its handle now. */
@@ -249,20 +238,12 @@ export class Client<Req = Message, Res = Message> {
     const ns = waitNs(seconds, 'wait');
     const handle = this.free('wait');
     this.asking++;
-    const waited = new Promise<boolean>((resolve, reject) => {
-      const arrived = [false];
-      clientWait.async(handle, ns, arrived, (error: unknown, code: number) => {
+    const waited = waitOff(WAIT.client, handle, ns)
+      .then((end) => end.code === 1)
+      .finally(() => {
         this.asking--;
         if (this.closing && this.asking === 0) this.destroy();
-        if (error) return reject(error);
-        try {
-          check(code);
-          resolve(arrived[0] === true);
-        } catch (e) {
-          reject(e);
-        }
       });
-    });
     // An ask made meanwhile waits in line behind it: one call on the handle at a time.
     this.line = waited.catch(() => undefined);
     return waited;
@@ -308,21 +289,7 @@ export class Client<Req = Message, Res = Message> {
   }
 
   private once(bytes: Uint8Array, ns: bigint): Promise<Res> {
-    return new Promise((resolve, reject) => {
-      const answer: unknown[] = [null];
-      const len = [0];
-      const said: unknown[] = [null];
-      clientAsk.async(this.handle, bytes, bytes.length, ns, answer, len, said, (error: unknown, status: number) => {
-        if (error) return reject(error);
-        if (status !== Status.Ok) return reject(toldError(status, said[0]));
-        try {
-          // Copied at once: the library's buffer is only valid until the next call.
-          resolve(this.response.decode(copied(answer[0], len[0] as number)));
-        } catch (e) {
-          reject(e);
-        }
-      });
-    });
+    return waitOff(WAIT.clientAsk, this.handle, ns, bytes).then((end) => this.response.decode(end.data));
   }
 
   private open(): void {

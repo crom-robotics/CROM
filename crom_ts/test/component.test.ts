@@ -636,3 +636,30 @@ test('a cycle with a freshness contract does not run on what cannot be decoded (
   assert.deepEqual(seen, ['good']);
   node.close();
 });
+
+// The waits of the program run each in a thread of CROM of its own, rung on a socket the event
+// loop watches (D-168): fifty at once each end at their own deadline (none queued behind four
+// in the pool of libuv), and one with no limit ends by its event.
+test('fifty waits at once each end at their own deadline, and one with no limit by its event', async () => {
+  const node = new Component('ts_fifty_waits');
+  const inputs = Array.from({ length: 50 }, (_, i) => node.connectIn(`/ts_fifty_${i}`, 'std_msgs/msg/String'));
+  const t0 = Date.now();
+  const ended = await Promise.all(
+    inputs.map(async (input, i) => {
+      const deadline = 0.3 + 0.02 * (i % 5);
+      const got = await input.wait(deadline);
+      return [got, Date.now() - t0, deadline * 1000] as const;
+    }),
+  );
+  for (const [got, at, deadline] of ended) {
+    assert.equal(got, false);
+    assert(at >= deadline - 5 && at < deadline + 1500, `ended at ${at} ms, its deadline ${deadline} ms`);
+  }
+  assert(Date.now() - t0 < 2500, `together: ${Date.now() - t0} ms`);
+  const news = node.connectIn('/ts_fifty_news', 'std_msgs/msg/String');
+  const out = node.connectOut('/ts_fifty_news', 'std_msgs/msg/String');
+  const forever = news.wait(Infinity);
+  setTimeout(() => out.set({ data: 'now' }), 200);
+  assert.equal(await forever, true, 'ended by its data');
+  node.close();
+});

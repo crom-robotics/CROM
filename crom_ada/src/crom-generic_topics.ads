@@ -20,11 +20,9 @@
 --     ...
 --     Crom.Generic_Topics.Take (Scan, Bytes, Available);
 
-with Ada.Finalization;
 with Ada.Streams;
 with Interfaces;
 with Crom.Bytes;
-private with System;
 
 package Crom.Generic_Topics is
 
@@ -35,8 +33,9 @@ package Crom.Generic_Topics is
    --  What is installed, as JSON: {"version":1,"interfaces":[...],"types":[...]}, sorted.
    function Installed_Types return String;
 
-   --  An input that reads encoded bytes using a runtime ROS type name.
-   type Generic_Input is new Ada.Finalization.Limited_Controlled with private;
+   --  An input of CROM as any other (Crom.Any_Input): a port of a schedule, owned with Own,
+   --  woken on with On_New_Data, watched in an Input_Set (Watch: Data_Of of an activity).
+   type Generic_Input is new Crom.Any_Input with private;
 
    --  Reads Topic, of type Type_Name ("nav_msgs/msg/Odometry"). It does not need to exist yet.
    procedure Connect
@@ -55,8 +54,8 @@ package Crom.Generic_Topics is
    --  Releases the input handle.
    procedure Close (I : in out Generic_Input);
 
-   --  An output that publishes encoded bytes using a runtime ROS type name.
-   type Generic_Output is new Ada.Finalization.Limited_Controlled with private;
+   --  An output of CROM as any other (Crom.Any_Port): an activity owns it with Own.
+   type Generic_Output is new Crom.Any_Port with private;
 
    --  Connects the output to Topic for messages of Type_Name.
    procedure Connect
@@ -75,15 +74,11 @@ package Crom.Generic_Topics is
 
 private
 
-   type Generic_Input is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Generic_Input is new Crom.Any_Input with null record;
 
    overriding procedure Finalize (I : in out Generic_Input);
 
-   type Generic_Output is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Generic_Output is new Crom.Any_Port with null record;
 
    overriding procedure Finalize (O : in out Generic_Output);
 

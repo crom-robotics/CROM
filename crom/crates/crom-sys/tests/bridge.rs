@@ -140,3 +140,55 @@ fn a_managed_bridge_answers_its_transitions_and_ends_when_destroyed_running() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A caller that must never wait inside a call (Node) is rung on a socket for each turn and
+// takes it with a timeout of 0; the socket is given once.
+#[test]
+fn the_turns_of_a_bridge_are_rung_on_a_socket() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = format!("/dev/shm/crom-sys-bridge-rung-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let (name, d) = (c("rung"), c(&dir));
+    let mut component = null_mut();
+    assert_eq!(unsafe { crom_component_create_in(name.as_ptr(), null(), 5, d.as_ptr(), &mut component) }, CROM_OK);
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_schedule_every(5_000_000, &mut schedule) }, CROM_OK);
+    schedule.handle_signals = 0;
+    let (mut cycle, mut bridge, mut fd, mut again) = (null_mut(), null_mut(), -1, -1);
+    assert_eq!(unsafe { crom_cycle_create(component, &schedule, &mut cycle) }, CROM_OK);
+    assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
+    assert_eq!(unsafe { crom_bridge_watch(bridge, &mut fd) }, CROM_OK);
+    assert_eq!(unsafe { crom_bridge_watch(bridge, &mut again) }, CROM_ERR_ARGUMENT, "given once");
+    assert_eq!(unsafe { crom_bridge_watch(null(), &mut again) }, CROM_ERR_ARGUMENT);
+    // SAFETY: the socket was given to this test, which owns it from now on.
+    let mut heard = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    heard.set_nonblocking(false).unwrap();
+    heard.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
+    let (mut steps, mut buf) = (0, [0u8; 64]);
+    while steps < 5 {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+        assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick, null_mut()) }, CROM_OK);
+        if tick.kind == CROM_TICK_STEP {
+            steps += 1;
+            assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
+        }
+    }
+    assert_eq!(unsafe { crom_bridge_stop(bridge) }, CROM_OK);
+    // The end is rung too.
+    loop {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung for the end");
+        assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_STOP => break,
+            CROM_TICK_STEP => assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK),
+            _ => {}
+        }
+    }
+    unsafe {
+        crom_bridge_destroy(bridge, null_mut());
+        crom_component_destroy(component);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

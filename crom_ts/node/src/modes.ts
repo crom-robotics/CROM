@@ -16,7 +16,7 @@
 // also in a step; how it went, looked at in later steps or waited for away from Node.
 
 import { CromError, Status } from '@crom/types';
-import { check, decodeList, koffi, lib, taken, text, toldError, waitNs } from './lib.ts';
+import { check, decodeList, koffi, lib, taken, text, toldError, WAIT, waitNs, waitOff } from './lib.ts';
 
 const CStatus = koffi.struct('crom_mode_status_t', {
   size: 'size_t',
@@ -51,9 +51,6 @@ const modesHistory = lib.func('int crom_modes_history(void *, size_t, _Out_ void
 const answerFree = lib.func('void crom_modes_answer_free(void *)');
 const modesSet = lib.func('int crom_modes_set(void *, const char *, const char *, _Out_ void **)');
 const requestOutcome = lib.func('int crom_mode_request_outcome(void *, _Out_ int32_t *, _Out_ void **, _Out_ void **, _Out_ int32_t *)');
-const requestWait = lib.func(
-  'int crom_mode_request_wait(void *, int64_t, _Out_ int32_t *, _Out_ void **, _Out_ void **, _Out_ int32_t *, _Out_ void **)',
-);
 const requestDestroy = lib.func('void crom_mode_request_destroy(void *)');
 
 const CHANGING = 0;
@@ -165,19 +162,11 @@ export class ModeRequest {
       return Promise.reject(e);
     }
     this.waiting = true;
-    return new Promise((resolve, reject) => {
-      const phase = [0];
-      const now: unknown[] = [null];
-      const why: unknown[] = [null];
-      const how = [0];
-      const said: unknown[] = [null];
-      requestWait.async(handle, ns, phase, now, why, how, said, (error: unknown, code: number) => {
+    return waitOff(WAIT.modeRequest, handle, ns)
+      .then((end) => outcomeOf(end.code, end.now, end.why, end.how) ?? { reached: false, why: 'still changing' })
+      .finally(() => {
         this.waiting = false;
-        if (error) return reject(error);
-        if (code !== Status.Ok) return reject(toldError(code, said[0]));
-        resolve(outcomeOf(phase[0] as number, now[0], why[0], how[0] as number) ?? { reached: false, why: 'still changing' });
       });
-    });
   }
 
   /** Lets go of it; the change goes on. */

@@ -35,6 +35,30 @@ thread_local! {
     // While it runs an activity of a component that runs several (D-161): that component and
     // the activity, for an output of the component that no activity named.
     static AMONG_SEVERAL: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+    // While it runs the code for the transitions of a component: that component (8.9, 9).
+    static TRANSITIONS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `f` says of the component whose transitions this thread makes now; `None` when it
+/// makes none.
+pub(crate) fn in_transitions_of<R>(f: impl FnOnce(&str) -> Option<R>) -> Option<R> {
+    TRANSITIONS.with(|t| t.borrow().as_deref().and_then(f))
+}
+
+// While it lives, this thread makes the transitions of `component`.
+pub(crate) struct InTransitions(Option<String>);
+
+impl InTransitions {
+    pub(crate) fn enter(component: &str) -> Self {
+        InTransitions(TRANSITIONS.with(|t| t.replace(Some(component.to_string()))))
+    }
+}
+
+impl Drop for InTransitions {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        TRANSITIONS.with(|t| *t.borrow_mut() = before);
+    }
 }
 
 /// Who a port belongs to: an activity, by its number, and whether it runs now. What
@@ -52,6 +76,8 @@ pub struct Owner {
     // and its line in `crom ps`, for an activity of one.
     several: AtomicBool,
     of: Option<(String, String)>,
+    // The components of the steps of a chain (an activity is of `of`).
+    components: Mutex<Vec<String>>,
     // Its step was handed over to code outside the threads of CROM (`crate::turns`), whose
     // thread writes its outputs while the one of the activity waits for the answer.
     lent: AtomicBool,
@@ -77,8 +103,31 @@ impl Owner {
             described,
             several: AtomicBool::new(false),
             of: None,
+            components: Mutex::new(Vec::new()),
             lent: AtomicBool::new(false),
         })
+    }
+
+    /// How the holders of guarded states name it (`crom ps`, the system file): an activity by
+    /// `/component:name`, a chain by its name.
+    pub(crate) fn key(&self) -> &str {
+        self.of.as_ref().map_or(self.name.as_str(), |(_, label)| label.as_str())
+    }
+
+    /// Whether it is of `component`: an activity made of it, a chain with a step of it.
+    pub(crate) fn is_of(&self, component: &str) -> bool {
+        match &self.of {
+            Some((of, _)) => of == component,
+            None => self.components.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|c| c == component),
+        }
+    }
+
+    // A step of `component` joins it (a chain).
+    fn has_step_of(&self, component: &str) {
+        let mut all = self.components.lock().unwrap_or_else(PoisonError::into_inner);
+        if !all.iter().any(|c| c == component) {
+            all.push(component.to_string());
+        }
     }
 
     /// The thread that runs it now, as a lock it holds says; 0 while none does.
@@ -777,6 +826,7 @@ impl<'a> Chain<'a> {
         F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + Send + 'a,
     {
         self.adopt(&mut ports)?;
+        self.owner.has_step_of(crom_core::names::Activity::component_of(name));
         let stage = crate::run::StageOf::new(cycle, ports, on_event);
         let make: MakeSendStage<'a> =
             Box::new(move |_: Schedule, _: &mut StageSetup| Ok(Box::new(stage) as Box<dyn Stage + Send + 'a>));
@@ -808,6 +858,7 @@ impl<'a> Chain<'a> {
     {
         self.adopt(&mut ports)?;
         let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        self.owner.has_step_of(&name);
         let make = stage_maker(component, name.clone(), ports, managed, on_event);
         let make: MakeSendStage<'a> =
             Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + Send + 'a>));
@@ -977,6 +1028,15 @@ enum Drove {
 }
 
 impl Driver<'_> {
+    // Makes `transition` with the code of its component: a user of what its cycles use.
+    fn transition(&mut self, transition: Transition) {
+        let accepted = {
+            let _in = InTransitions::enter(self.cycle.label());
+            crate::group::run_code(|| (self.on_transition)(transition))
+        };
+        self.cycle.transition_done(accepted);
+    }
+
     // One cycle of the life cycle of its component within `whole` (several components):
     // its transitions are made, and a component finalized ends the run.
     fn once_within(&mut self, whole: &Cycle) -> Result<Drove, Error> {
@@ -986,10 +1046,7 @@ impl Driver<'_> {
                     self.cycle.end(&mut ());
                     return Ok(Drove::On);
                 }
-                Begin::Transition(transition) => {
-                    let accepted = crate::group::run_code(|| (self.on_transition)(transition));
-                    self.cycle.transition_done(accepted);
-                }
+                Begin::Transition(transition) => self.transition(transition),
                 Begin::Held(_) | Begin::Rest => return Ok(Drove::On),
                 Begin::Stop(stop) => {
                     self.ended = Some(stop);
@@ -1095,6 +1152,24 @@ pub fn plan_run<'a, 'l, S: Source>(
             return Err(Error::Argument(format!(
                 "component {name} follows a component that is not in the run: run its leader with it"
             )));
+        }
+    }
+    // The main cycle of a component given to the run is its driver: a step of a chain cannot
+    // be it too.
+    for component in components.iter().filter(|c| !c.follows()) {
+        let fqn = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let unnamed =
+            chains.iter().find(|c| c.stages.iter().any(|(name, setup, _)| *name == fqn && setup.cycle.is_none()));
+        if let Some(chain) = unnamed {
+            return Err(Error::Cycle {
+                name: fqn,
+                reason: format!(
+                    "it is a step of chain '{}' and is also given to the run, which drives its life cycle with a main \
+                     cycle of its own: name its cycle in the chain (`.cycle(\"name\")`), or give the run the chain only, \
+                     without the component",
+                    chain.owner.name
+                ),
+            });
         }
     }
     // What the components keep runs first, in the order they were kept; then what was given.
@@ -1590,10 +1665,7 @@ fn drive_one(driver: &mut Driver<'_>) -> Result<(), Error> {
     loop {
         match driver.cycle.begin(&mut ())? {
             Begin::Step(_) => driver.cycle.end(&mut ()),
-            Begin::Transition(transition) => {
-                let accepted = crate::group::run_code(|| (driver.on_transition)(transition));
-                driver.cycle.transition_done(accepted);
-            }
+            Begin::Transition(transition) => driver.transition(transition),
             Begin::Held(_) | Begin::Rest => {}
             Begin::Stop(_) => return Ok(()),
         }

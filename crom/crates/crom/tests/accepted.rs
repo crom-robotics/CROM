@@ -352,9 +352,9 @@ fn a_drain_refuses_what_cannot_be_decoded_and_keeps_the_last_good_one() {
     let mut seen = vec![];
     let accepted = bytes.drain_decoding(|b, i| {
         seen.push(i.seq);
-        Text::decode(b).map(drop).map_err(|e| Error::Message { topic: "/h".into(), reason: e.0 })
+        Text::decode(b).map(drop)
     });
-    assert!(accepted.is_err());
+    assert!(matches!(&accepted, Err(Error::Message { topic, .. }) if topic == "/h"), "{accepted:?}");
     assert_eq!(bytes.info().unwrap().seq, 1);
     assert!(bytes.refused() >= 1);
 }

@@ -99,4 +99,15 @@ private package Crom.Glue is
    --  crom_in_drain_each with Code: how many it accepted; the first exception of Code raised.
    function Drain_Each (Input : System.Address; Code : in out Decode_Code'Class) return Natural;
 
+   --  News of a goal asked with Ask (crom_action_client_ask): Heard is called with each, in the
+   --  task that asks, while it waits; the first exception stops the news and is kept.
+   type News_Code is abstract new Callback_Code with null record;
+   procedure Heard (Code : in out News_Code; Data : System.Address; Len : Interfaces.C.size_t) is abstract;
+
+   --  crom_action_client_ask with Code for the news.
+   function Ask_With_News
+     (Client : System.Address; Goal : System.Address; Len : Interfaces.C.size_t; Timeout_Ns : Interfaces.Integer_64;
+      Code   : in out News_Code'Class; Status : access Interfaces.Integer_32; Result : access System.Address;
+      Result_Len : access Interfaces.C.size_t) return Interfaces.C.int;
+
 end Crom.Glue;

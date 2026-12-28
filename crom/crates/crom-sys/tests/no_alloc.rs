@@ -14,7 +14,7 @@
 
 //! A real-time cycle through the C interface (what the C++, Ada and TypeScript bindings call)
 //! does not allocate in steady state: the transforms it takes in when it begins, lookups,
-//! outputs set every cycle and drains of histories that lose messages.
+//! outputs set every cycle and drains of histories that lose messages, also by a decoder.
 
 use crom_c::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -111,6 +111,17 @@ unsafe extern "C" fn fill(buffer: *mut u8, capacity: usize, _user: *mut c_void) 
     message.len() as i64
 }
 
+unsafe extern "C" fn accept(
+    _data: *const u8,
+    _len: usize,
+    _info: *const crom_sample_info_t,
+    user: *mut c_void,
+) -> crom_status_t {
+    // SAFETY: `user` is the count of the test.
+    unsafe { *(user as *mut usize) += 1 };
+    CROM_OK
+}
+
 unsafe extern "C" fn received(_data: *const u8, _len: usize, info: *const crom_sample_info_t, user: *mut c_void) {
     // SAFETY: `user` is the (count, lost) pair of the test, `info` valid for the call.
     let (count, lost) = unsafe { &mut *(user as *mut (usize, u64)) };
@@ -120,7 +131,7 @@ unsafe extern "C" fn received(_data: *const u8, _len: usize, info: *const crom_s
 
 // Two writers of transforms, a buffer the cycles take them into, an output set as a copy
 // and one set in place every cycle, and a drain of two histories, one of which loses four
-// messages a cycle.
+// messages a cycle; and a second input of the same topic drained by a decoder.
 // Verifies SR-30.
 #[test]
 fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
@@ -146,8 +157,8 @@ fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
     // SAFETY: plain numbers; crom_options_default fills them in.
     let mut opts = crom_options_t { size: std::mem::size_of::<crom_options_t>(), ..unsafe { std::mem::zeroed() } };
     assert_eq!(unsafe { crom_options_default(&mut opts) }, CROM_OK);
-    let (mut cmd, mut raw, mut losing, mut keeping, mut input) =
-        (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
+    let (mut cmd, mut raw, mut losing, mut keeping, mut input, mut decoded) =
+        (null_mut(), null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
     unsafe {
         assert_eq!(
             crom_connect_out(nav, cmd_topic.as_ptr(), ty.as_ptr(), null(), &mut cmd),
@@ -178,6 +189,12 @@ fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
             "{}",
             last_error()
         );
+        assert_eq!(
+            crom_connect_in(nav, data_topic.as_ptr(), ty.as_ptr(), null(), &mut decoded),
+            CROM_OK,
+            "{}",
+            last_error()
+        );
     }
     let schedule = crom_schedule_t {
         size: std::mem::size_of::<crom_schedule_t>(),
@@ -189,7 +206,7 @@ fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
     assert_eq!(unsafe { crom_cycle_create(nav, &schedule, &mut cycle) }, CROM_OK, "{}", last_error());
     let (map, odom_frame, base, laser) = (c("map"), c("odom"), c("base_link"), c("laser"));
     unsafe { crom_tf_send_static(localizer_tf, base.as_ptr(), laser.as_ptr(), &planar(0.2)) };
-    let (mut message, mut drained) = (Vec::with_capacity(64), (0usize, 0u64));
+    let (mut message, mut drained, mut accepted) = (Vec::with_capacity(64), (0usize, 0u64), 0usize);
     let mut round = |n: i64| {
         for k in 0..10 {
             let at = T0 + (n * 10 + k) * MS;
@@ -221,6 +238,9 @@ fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
                 assert_eq!(crom_out_set_with(raw, Some(fill), null_mut(), null_mut()), CROM_OK, "{}", last_error());
                 let user = std::ptr::addr_of_mut!(drained).cast();
                 assert_eq!(crom_in_drain(input, Some(received), user, null_mut()), CROM_OK, "{}", last_error());
+                let (user, mut n) = (std::ptr::addr_of_mut!(accepted).cast(), 0usize);
+                assert_eq!(crom_in_drain_each(decoded, Some(accept), user, &mut n), CROM_OK, "{}", last_error());
+                assert!(n >= 11, "{n}");
                 assert_eq!(crom_cycle_end(cycle, null(), 0), CROM_OK, "{}", last_error());
             }
         })
@@ -229,12 +249,14 @@ fn a_real_time_cycle_through_the_c_interface_does_not_allocate() {
     let counted: usize = (100..300).map(&mut round).sum();
     assert_eq!(counted, 0, "a real-time cycle through the C interface allocated (warm-up: {warm})");
     assert!(drained.0 >= 300 * 11 && drained.1 >= 200 * 4, "{drained:?}");
+    assert!(accepted >= 300 * 11, "{accepted}");
     unsafe {
         crom_cycle_destroy(cycle);
         for output in [cmd, raw, losing, keeping] {
             crom_out_destroy(output);
         }
         crom_in_destroy(input);
+        crom_in_destroy(decoded);
         crom_tf_destroy(tf);
         crom_tf_broadcaster_destroy(odom_tf);
         crom_tf_broadcaster_destroy(localizer_tf);

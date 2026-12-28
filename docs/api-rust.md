@@ -789,7 +789,14 @@ hold; `crom ps` says the same for each activity, the trace marks each wait (`wai
 and a late cycle says what it waited for and who held it. `max_hold(d)`, before its users
 run, declares the most a `with` holds it: what `crom check` counts as the blocking of the
 activities of more priority; a longer hold is counted (`hold_overruns` in `stats()`)
-and said by the cycle of the step. Keep inside only what needs it:
+and said by the cycle of the step. `max_hold_of(holder, d)` declares it for one holder,
+named as `crom ps` names it (`/component:activity`, a chain by its name, or `/component` for
+its own thread), zero for one that never holds it: `crom check` counts each holder's own
+(`declared_hold_of` reads it). The code of the transitions of a component uses what its
+activities use, also while they run; `crom check` counts the thread that makes them as one
+more holder, of no real time. A hold is measured on the monotonic clock in a real-time step,
+and elsewhere by what its thread ran (a holder preempted by the real-time ones is not holding
+then). Keep inside only what needs it:
 copy out, or write in, the least. `shared_costmap` in `crom_examples` is a complete program.
 A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
@@ -996,8 +1003,16 @@ asks for the latest, as in `tf2`. `Transform` has `then`, `inverse`, `apply` (a 
 let robot = tf.latest("world", "robot")?;
 let goal_in_world = robot.transform * Pose { position, orientation };
 let (seen, used) = tf.view().transform(&Point(p), "laser", stamp, "map")?;   // by a header
-let v = tf.view().lookup_velocity("base_link", "odom", ctx.now(), Duration::from_millis(100))?;
+let goal = tf.transform(&pose_stamped, "map")?;   // a stamped message of geometry_msgs, as tf2
+let v = tf.lookup_velocity("base_link", "odom", ctx.now(), Duration::from_millis(100))?;
 ```
+
+`tf.transform(&msg, target)` moves a stamped message of `geometry_msgs` (PointStamped,
+Vector3Stamped, QuaternionStamped, PoseStamped, TransformStamped, WrenchStamped,
+PoseWithCovarianceStamped) of any generated type, as `tf2`'s `Buffer::transform`: by the
+transform at the instant of its header, a copy that says `target` and the instant used
+(`TfError::Message` for any other type). It and `lookup_velocity` are on the component's
+`Tf` and on a `SharedTf` (by what the caller sees) as on a `TfView`.
 
 `lookup_velocity` (and `lookup_velocity_full`, with the reference frame, the point and its
 frame) is `tf2`'s `lookupVelocity` with its window, giving what `tf2` documents (design 14.9).

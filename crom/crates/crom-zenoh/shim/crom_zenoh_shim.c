@@ -161,7 +161,7 @@ int crom_z_routers(const crom_z_session *s) {
   return count;
 }
 
-crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key) {
+crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key, int block) {
   z_view_keyexpr_t ke;
   if (z_view_keyexpr_from_str(&ke, key) < 0) {
     return NULL;
@@ -170,7 +170,10 @@ crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key) {
   if (p == NULL) {
     return NULL;
   }
-  if (z_declare_publisher(z_loan(s->session), &p->publisher, z_loan(ke), NULL) < 0) {
+  z_publisher_options_t options;
+  z_publisher_options_default(&options);
+  options.congestion_control = block ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
+  if (z_declare_publisher(z_loan(s->session), &p->publisher, z_loan(ke), &options) < 0) {
     free(p);
     return NULL;
   }

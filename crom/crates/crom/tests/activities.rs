@@ -797,3 +797,137 @@ fn reaction_through_the_code(declared: bool) {
     let told = told.lock().unwrap();
     assert!(told.starts_with(&[Transition::Configure, Transition::Activate, Transition::Deactivate]), "{told:?}");
 }
+
+// The code of the transitions of a component uses what its cycles use (8.9, 9): a guarded
+// state shared by its activities, declared with Component::uses or by its users, is reached
+// from that code while they run, every time; the transitions of another component of the run,
+// which does not use it, are refused it every time.
+#[test]
+fn the_transitions_of_a_component_use_the_guarded_states_its_activities_use() {
+    let t = TestDomain::new();
+    let robot = t.component("robot");
+    let other = t.component("other");
+    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut b = robot.activity("b", every(2)).unwrap();
+    let mut idle = other.activity("idle", every(5)).unwrap();
+    let map = crom::Guarded::new("map", 0u64, &[]).unwrap();
+    robot.uses(&map);
+    let plan = crom::Guarded::new("plan", 0u64, &[a.owner(), b.owner()]).unwrap();
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    for activity in [&mut a, &mut b] {
+        let (map, plan, steps, stop) = (map.clone(), plan.clone(), steps.clone(), stop.clone());
+        activity
+            .step((), move |ctx, _| {
+                map.with(|v| *v += 1)?;
+                plan.with(|v| *v += 1)?;
+                steps.fetch_add(1, Ordering::SeqCst);
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    idle.step((), |_, _| Ok(())).unwrap();
+    // What each transition found: its own (robot) and another component's (other).
+    let (reached, refused) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())));
+    {
+        let (map, plan, reached, refused) = (map.clone(), plan.clone(), reached.clone(), refused.clone());
+        robot.on_transition(move |_| {
+            match (map.with(|v| *v), plan.with(|v| *v)) {
+                (Ok(_), Ok(_)) => reached.fetch_add(1, Ordering::SeqCst),
+                other => {
+                    refused.lock().unwrap().push(format!("robot: {other:?}"));
+                    0
+                }
+            };
+            Ok(())
+        });
+    }
+    let others = Arc::new(AtomicU64::new(0));
+    {
+        let (map, others, refused) = (map.clone(), others.clone(), refused.clone());
+        other.on_transition(move |_| {
+            match map.with(|_| ()) {
+                Err(Error::Activity { what, .. }) if what.contains("a, b") => others.fetch_add(1, Ordering::SeqCst),
+                found => {
+                    refused.lock().unwrap().push(format!("other: {found:?}"));
+                    0
+                }
+            };
+            Ok(())
+        });
+    }
+    std::thread::scope(|s| {
+        let run = s.spawn(|| crom::run(&[&robot, &other], vec![a, b, idle], vec![]).map(|r| r.activities));
+        wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
+        for _ in 0..20 {
+            assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.ask("/robot", Transition::Activate), TRANSITION_OK);
+            assert_eq!(t.ask("/other", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.ask("/other", Transition::Activate), TRANSITION_OK);
+            let now = steps.load(Ordering::SeqCst);
+            wait_for("steps after activating", || steps.load(Ordering::SeqCst) > now);
+        }
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+    });
+    assert_eq!(*refused.lock().unwrap(), Vec::<String>::new());
+    // Configure and activate, and forty more, while the activities ran.
+    assert_eq!(reached.load(Ordering::SeqCst), 42);
+    assert!(others.load(Ordering::SeqCst) >= 40, "{}", others.load(Ordering::SeqCst));
+}
+
+// A follower's code for the transitions of its group uses what its own activities use (8.9),
+// while they run; not what only the leader's use.
+#[test]
+fn the_code_of_a_follower_uses_the_guarded_states_of_its_own_activities() {
+    let t = TestDomain::new();
+    let robot = t.component("robot");
+    let mut arm = t.component("arm");
+    let wheels = crom::Guarded::new("wheels", 0u64, &[]).unwrap();
+    let joints = crom::Guarded::new("joints", 0u64, &[]).unwrap();
+    let found = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (wheels, joints, found) = (wheels.clone(), joints.clone(), found.clone());
+        arm.follow_with(&robot, move |_| {
+            let own = joints.with(|_| ()).is_ok();
+            let leaders = matches!(wheels.with(|_| ()), Err(Error::Activity { .. }));
+            found.lock().unwrap().push((own, leaders));
+            Ok(())
+        })
+        .unwrap();
+    }
+    robot.uses(&wheels);
+    arm.uses(&joints);
+    let mut drive = robot.activity("drive", every(1)).unwrap();
+    let mut reach = arm.activity("reach", every(1)).unwrap();
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    for (activity, state) in [(&mut drive, wheels.clone()), (&mut reach, joints.clone())] {
+        let (steps, stop) = (steps.clone(), stop.clone());
+        activity
+            .step((), move |ctx, _| {
+                state.with(|v| *v += 1)?;
+                steps.fetch_add(1, Ordering::SeqCst);
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    std::thread::scope(|s| {
+        let run = s.spawn(|| crom::run(&[&robot, &arm], vec![drive, reach], vec![]).map(|r| r.activities));
+        wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
+        for _ in 0..5 {
+            assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.ask("/robot", Transition::Activate), TRANSITION_OK);
+        }
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+    });
+    let found = found.lock().unwrap();
+    // Configure and activate, and ten more, while the activities ran.
+    assert_eq!(found.len(), 12, "{found:?}");
+    assert!(found.iter().all(|f| *f == (true, true)), "{found:?}");
+}

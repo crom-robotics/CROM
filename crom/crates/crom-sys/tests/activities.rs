@@ -860,6 +860,49 @@ fn the_most_a_guarded_state_is_held_is_declared_from_c_and_every_longer_hold_cou
     }
 }
 
+// The most each holder holds it, from C (D-139): named as crom ps names it, of its users,
+// zero for one that never holds it; a hold is watched against its own holder's most.
+// Verifies SR-45.
+#[test]
+fn the_most_each_holder_holds_a_guarded_state_is_declared_from_c() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let side = sharing(10);
+    let s = sharing_stage(&side);
+    let map = activity(component, "map", 1, &s);
+    let name = c("grid");
+    let mut guarded = null_mut();
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), &mut guarded) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_guarded_share(guarded, [map].as_ptr(), 1, null(), 0) }, CROM_OK);
+    side.guarded.store(guarded as u64, Ordering::SeqCst);
+    let (holder, stranger, bad) = (c("/robot:map"), c("/robot:other"), c("two words"));
+    unsafe {
+        assert_eq!(crom_guarded_set_max_hold_of(null(), holder.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, null(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), -1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("cannot be negative"), "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, bad.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("names no holder"), "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, stranger.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("not one of its users"), "{}", last_error());
+        // The state's most is one nanosecond; that of map, all the type holds (zero first: never).
+        assert_eq!(crom_guarded_set_max_hold(guarded, 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), 0), CROM_OK, "{}", last_error());
+        assert_eq!(crom_guarded_set_max_hold_of(guarded, holder.as_ptr(), i64::MAX), CROM_OK, "{}", last_error());
+    }
+    let status = unsafe { crom_run(component, 0, None, null_mut(), [map].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(*side.statuses.lock().unwrap(), vec![CROM_OK; 10]);
+    let mut stats = crom_guarded_stats_t { size: std::mem::size_of::<crom_guarded_stats_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
+    assert_eq!((stats.uses, stats.hold_overruns), (10, 0), "{stats:?}");
+    unsafe {
+        crom_guarded_destroy(guarded);
+        crom_activity_destroy(map);
+        crom_component_destroy(component);
+    }
+}
+
 unsafe extern "C" fn trace_unnamed(_: *mut c_void, step: *mut crom_step_t, _: *const crom_tick_t) -> crom_status_t {
     let empty = c("");
     // A span without a name is refused, and the step goes on.
@@ -2275,5 +2318,290 @@ fn a_declared_schedule_from_c_is_one_cycle_that_keeps_its_place_in_an_order() {
     unsafe {
         crom_activity_destroy(own);
         crom_component_destroy(component);
+    }
+}
+
+// A caller that must never wait inside a call (Node): the run started with crom_turns_start,
+// its turns rung on the socket of crom_turns_watch and taken with a timeout of 0, its end
+// joined at once; an answer after the end says CROM_ERR_CLOSED; the socket is given once.
+#[test]
+fn turns_are_rung_on_a_socket_and_taken_without_waiting() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let t = TestDir::new();
+    let component = t.component("rung");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(2));
+    let (mut act, book) = (null_mut(), Book::default());
+    let mut fd = -1;
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        assert_eq!(crom_turns_watch(turns, &mut fd), CROM_OK);
+        let mut again = -1;
+        assert_eq!(crom_turns_watch(turns, &mut again), CROM_ERR_ARGUMENT, "given once");
+        assert_eq!(crom_turns_join(turns, null_mut()), CROM_ERR_ARGUMENT, "nothing started");
+    }
+    // SAFETY: the socket was given to this test, which owns it from now on.
+    let mut heard = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    heard.set_nonblocking(false).unwrap();
+    heard.set_read_timeout(Some(TURNS_WITHIN)).unwrap();
+    let components = [component];
+    unsafe {
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT, "one run");
+    }
+    let (mut steps, mut buf) = (0, [0u8; 64]);
+    let mut last = None;
+    'run: loop {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+        loop {
+            let (mut id, mut tick) =
+                (0, crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() });
+            let t0 = std::time::Instant::now();
+            assert_eq!(unsafe { crom_turns_next(turns, 0, &mut id, &mut tick, null_mut()) }, CROM_OK);
+            assert!(t0.elapsed() < std::time::Duration::from_millis(500), "a timeout of 0 never waits");
+            match tick.kind {
+                CROM_TICK_STEP => {
+                    steps += 1;
+                    last = Some(id);
+                    assert_eq!(unsafe { crom_turns_done(turns, id, true, steps == 5) }, CROM_OK);
+                }
+                CROM_TICK_STOP => break 'run,
+                CROM_TICK_REST => break,
+                other => panic!("turn {other}"),
+            }
+        }
+    }
+    let mut error = null_mut();
+    assert_eq!(unsafe { crom_turns_join(turns, &mut error) }, CROM_OK, "{}", told_text(error));
+    assert_eq!(steps, 5);
+    unsafe {
+        assert_eq!(crom_turns_done(turns, last.unwrap(), true, false), CROM_ERR_CLOSED, "the run is over");
+        crom_turns_destroy(turns);
+        crom_activity_destroy(act);
+        crom_component_destroy(component);
+    }
+}
+
+// D-162 "an activity too": an activity with no clock wakes on the data of an input it does
+// not own (crom_activity_on_new_data_of), which stays the program's to read; refused once the
+// activity has its step, and for a null handle.
+#[test]
+fn an_activity_wakes_on_the_data_of_an_input_it_does_not_own() {
+    let t = TestDir::new();
+    let (writer, listener) = (t.component("writer"), t.component("watcher"));
+    let (ty, news) = (c(TYPE), c("/news"));
+    let (mut out, mut input) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_connect_out(writer, news.as_ptr(), ty.as_ptr(), null(), &mut out), CROM_OK);
+        assert_eq!(crom_connect_in(listener, news.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_OK);
+    }
+    let book = Book::default();
+    book.stop_after.store(3, Ordering::SeqCst);
+    let mut schedule = every_ms(1000);
+    schedule.run_flags = CROM_RUN_WITHOUT_CLOCK;
+    let (name, mut made) = (c("sense"), null_mut());
+    let watched = [input as *const crom_in_t];
+    unsafe {
+        assert_eq!(crom_activity_create(listener, name.as_ptr(), &schedule, null(), &mut made), CROM_OK);
+        assert_eq!(crom_activity_on_new_data_of(made, watched.as_ptr(), 1), CROM_OK, "{}", last_error());
+        assert_eq!(crom_activity_on_new_data_of(null_mut(), watched.as_ptr(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_activity_set_step(made, &stage(&book, &[])), CROM_OK, "{}", last_error());
+        assert_ne!(crom_activity_on_new_data_of(made, watched.as_ptr(), 1), CROM_OK, "after its step");
+    }
+    let o = out as usize;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = done.clone();
+    let publisher = std::thread::spawn(move || {
+        let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+        while !over.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(unsafe { crom_out_set(o as *mut crom_out_t, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+        }
+    });
+    let started = std::time::Instant::now();
+    let status = unsafe { crom_run(listener, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    done.store(true, Ordering::SeqCst);
+    publisher.join().unwrap();
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(book.steps.load(Ordering::SeqCst), 3);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "woken by data: {:?}", started.elapsed());
+    // Not its own: the program reads it as before.
+    let mut updated = false;
+    assert_eq!(unsafe { crom_in_updated(input, &mut updated) }, CROM_OK);
+    unsafe {
+        crom_out_destroy(out);
+        crom_activity_destroy(made);
+        crom_in_destroy(input);
+        crom_component_destroy(listener);
+        crom_component_destroy(writer);
+    }
+}
+
+// Turns that ended refuse a run; turns destroyed with a run started and not joined end it and
+// wait for it; an answer to an id with no turn, while the run goes on, is an argument error.
+#[test]
+fn turns_refuse_a_late_run_and_destroying_them_ends_the_one_they_have() {
+    let t = TestDir::new();
+    let component = t.component("ended");
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let components = [component];
+    unsafe {
+        assert_eq!(crom_turns_end(turns), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_start(null(), components.as_ptr(), 1, null_mut(), 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_join(null(), null_mut()), CROM_ERR_ARGUMENT);
+        let mut fd = 0;
+        assert_eq!(crom_turns_watch(null(), &mut fd), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_watch(turns, null_mut()), CROM_ERR_ARGUMENT);
+        crom_turns_destroy(turns);
+    }
+    let mut turns = null_mut();
+    assert_eq!(unsafe { crom_turns_create(&mut turns) }, CROM_OK);
+    let (name, schedule) = (c("work"), every_ms(2));
+    let (mut act, book) = (null_mut(), Book::default());
+    unsafe {
+        assert_eq!(crom_activity_create(component, name.as_ptr(), &schedule, null(), &mut act), CROM_OK);
+        let mut given = stage(&book, &[]);
+        given.step = None;
+        assert_eq!(crom_activity_take_turns(act, &given, turns, 1), CROM_OK);
+        assert_eq!(crom_turns_start(turns, components.as_ptr(), 1, null_mut(), 0), CROM_OK);
+        // No turn taken by 7: while the run goes on, that is an error of the caller.
+        assert_eq!(crom_turns_done(turns, 7, true, false), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_turns_fail(turns, 7, c("x").as_ptr()), CROM_ERR_ARGUMENT);
+        // Nobody takes its turns: destroying them ends the run, which is waited for.
+        let t0 = std::time::Instant::now();
+        crom_turns_destroy(turns);
+        assert!(t0.elapsed() < TURNS_WITHIN, "the run ended with its turns");
+        crom_activity_destroy(act);
+        crom_component_destroy(component);
+    }
+}
+
+// Waits off the caller's threads (1.14): fifty waits on inputs at once each end at their own
+// deadline (none queued behind another), one with no deadline ends when data comes, and each
+// end is rung on the socket and taken without waiting; what cannot be a wait is refused.
+#[test]
+fn waits_run_each_in_a_thread_of_their_own_and_are_rung_when_they_end() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let t = TestDir::new();
+    let (writer, reader) = (t.component("w_writer"), t.component("w_reader"));
+    let ty = c(TYPE);
+    let (mut waits, mut fd) = (null_mut(), -1);
+    assert_eq!(unsafe { crom_waits_create(&mut waits, &mut fd) }, CROM_OK);
+    // SAFETY: the socket was given to this test.
+    let mut heard = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    heard.set_nonblocking(false).unwrap();
+    heard.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut inputs = Vec::new();
+    let mut deadlines = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    for i in 0..50 {
+        let topic = c(&format!("/silent{i}"));
+        let mut input = null_mut();
+        assert_eq!(unsafe { crom_connect_in(reader, topic.as_ptr(), ty.as_ptr(), null(), &mut input) }, CROM_OK);
+        let ms = 300 + 20 * (i % 5);
+        let mut token = 0;
+        let started =
+            unsafe { crom_wait_start(waits, CROM_WAIT_IN, input.cast(), ms * 1_000_000, null(), 0, &mut token) };
+        assert_eq!(started, CROM_OK, "{}", last_error());
+        deadlines.insert(token, ms);
+        inputs.push(input);
+    }
+    // One with no deadline, on a topic that gets data later.
+    let news = c("/news_w");
+    let (mut input, mut out) = (null_mut(), null_mut());
+    let mut forever = 0;
+    unsafe {
+        assert_eq!(crom_connect_in(reader, news.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_OK);
+        assert_eq!(crom_connect_out(writer, news.as_ptr(), ty.as_ptr(), null(), &mut out), CROM_OK);
+        assert_eq!(
+            crom_wait_start(waits, CROM_WAIT_IN, input.cast(), CROM_WAIT_FOREVER, null(), 0, &mut forever),
+            CROM_OK
+        );
+        let mut refused = 0;
+        assert_eq!(crom_wait_start(waits, 42, input.cast(), 0, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, null_mut(), 0, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, input.cast(), -5, null(), 0, &mut refused), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_wait_start(waits, CROM_WAIT_IN, input.cast(), 0, null(), 3, &mut refused), CROM_ERR_ARGUMENT);
+    }
+    let (mut ended, mut buf, mut forever_ended) = (0, [0u8; 128], false);
+    while ended < 50 {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung");
+        loop {
+            let (mut token, mut last, mut status, mut code, mut taken) = (0u64, false, -1, -1, false);
+            let mut error = null_mut();
+            let r = unsafe {
+                crom_wait_take(
+                    waits,
+                    &mut token,
+                    &mut last,
+                    &mut status,
+                    &mut code,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut error,
+                    &mut taken,
+                )
+            };
+            assert_eq!(r, CROM_OK);
+            if !taken {
+                break;
+            }
+            assert!(last && status == CROM_OK && code == 0 && error.is_null(), "{token}: nothing came, in time");
+            let ms = deadlines.remove(&token).expect("one of the fifty, once");
+            let took = t0.elapsed().as_millis() as i64;
+            assert!(took >= ms && took < ms + 1500, "{token}: ended at {took} ms, its deadline {ms} ms");
+            ended += 1;
+        }
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "together: {:?}", t0.elapsed());
+    let mut running = 99;
+    assert_eq!(unsafe { crom_waits_running(waits, &mut running) }, CROM_OK);
+    assert_eq!(running, 1, "the one with no deadline still waits");
+    let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+    assert_eq!(unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) }, CROM_OK);
+    while !forever_ended {
+        assert!(heard.read(&mut buf).unwrap() > 0, "rung for the data");
+        let (mut token, mut code, mut taken) = (0u64, 0, false);
+        unsafe {
+            crom_wait_take(
+                waits,
+                &mut token,
+                null_mut(),
+                null_mut(),
+                &mut code,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut taken,
+            )
+        };
+        if taken {
+            assert_eq!((token, code), (forever, 1), "ended by its event");
+            forever_ended = true;
+        }
+    }
+    unsafe {
+        crom_waits_destroy(waits);
+        for i in inputs {
+            crom_in_destroy(i);
+        }
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(reader);
+        crom_component_destroy(writer);
     }
 }

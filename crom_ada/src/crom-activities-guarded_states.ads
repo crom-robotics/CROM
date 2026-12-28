@@ -68,6 +68,11 @@ package Crom.Activities.Guarded_States is
    --  blocking crom check counts on (D-139). A longer hold is counted and said.
    procedure Set_Max_Hold (G : Guarded; Most : Duration);
 
+   --  Declares the most Holder holds it (0.0: it never holds it), over Set_Max_Hold for that
+   --  holder, before its users run: an activity "/component:activity", a sequence by its name,
+   --  or a component "/component" for its own thread (D-139). What crom check counts for it.
+   procedure Set_Max_Hold_Of (G : Guarded; Holder : String; Most : Duration);
+
    --  Counts of lock use and contention and the longest observed wait and hold.
    type Stats is record
       Uses          : Interfaces.Unsigned_64 := 0;

@@ -462,6 +462,34 @@ package body Crom.Actions is
       Result_Of (Data, Len, R);
    end Ask;
 
+   procedure Ask_With_News
+     (Cl : in out Client; G : Goal; Timeout : Duration; Status : out Goal_Status; R : out Result)
+   is
+      type Told is new Crom.Glue.News_Code with null record;
+      overriding procedure Heard (Code : in out Told; Data : System.Address; Len : Interfaces.C.size_t);
+      overriding procedure Heard (Code : in out Told; Data : System.Address; Len : Interfaces.C.size_t) is
+         pragma Unreferenced (Code);
+         F : Feedback;
+      begin
+         Feedback_Of (Data, Len, F);
+         News (F);
+      end Heard;
+      Bytes : aliased constant Ada.Streams.Stream_Element_Array := Goal_Bytes (G);
+      Code  : aliased Interfaces.Integer_32 := 0;
+      Data  : aliased System.Address := System.Null_Address;
+      Len   : aliased Interfaces.C.size_t := 0;
+      Heard_All : Told;
+      Asked : constant Interfaces.C.int :=
+        Crom.Glue.Ask_With_News
+          (Checked (Cl.Handle, "action client"), Bytes'Address, Interfaces.C.size_t (Bytes'Length),
+           Crom.C.To_Ns (Timeout), Heard_All, Code'Access, Data'Access, Len'Access);
+   begin
+      Crom.Glue.Reraise (Heard_All);
+      Check (Integer (Asked));
+      Status := Status_Of (Code);
+      Result_Of (Data, Len, R);
+   end Ask_With_News;
+
    procedure Close (Cl : in out Client) is
       Handle : constant System.Address := Cl.Handle;
    begin

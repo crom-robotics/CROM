@@ -917,3 +917,16 @@ fn a_declared_schedule_cannot_be_driven_from_outside_and_comes_back_after_a_fail
     assert_eq!(reports.activities[0].steps, 3);
     assert_eq!(made.lock().unwrap().len(), 2, "its code was given back");
 }
+
+// A component whose main cycle is a stage of a chain cannot also be given to the run, which
+// drives its life cycle with a main cycle of its own: the run says what is wrong and what to do.
+#[test]
+fn the_component_of_a_chain_given_to_the_run_is_said_clearly() {
+    let t = TestDomain::new();
+    let sensor = t.component("sensor_of_chain");
+    let mut chain = Chain::new("rt", every(5).max_cycles(3));
+    chain.add(&sensor, (), |_, _| Ok(())).unwrap();
+    let refused = crom::run(&[&sensor], vec![], vec![chain]).unwrap_err().to_string();
+    assert!(!refused.contains("give the others a name"), "{refused}");
+    assert!(refused.contains("chain 'rt'") && refused.contains(".cycle("), "{refused}");
+}
