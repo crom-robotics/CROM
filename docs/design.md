@@ -3443,7 +3443,8 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
    - the outputs it writes, with `outputs()`.
 
    A component with a single activity names nothing: every port of the component is that
-   activity's, as today. With several, writing an output that no activity named is
+   activity's, as today, and its description says so (`owns` lists every input and output of
+   the component, written once in the core for every language, 11.3). With several, writing an output that no activity named is
    `Error::Activity`, and the error says which activity should name it.
 2. **One writer, one thread; no `std::thread`; one life cycle per component with its
    barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of
@@ -5491,7 +5492,9 @@ Per component, under `crom:`:
   `deadline`, `realtime` (`try` or `required`) with its
   `priority`, `cpus`, `budget` (D-99), `start`, the reactions that are not the default
   (`on_miss: deactivate 3/10`...). An activity or a step of a chain also says what is its own
-  and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` and
+  and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` (the only
+  cycle of a component owns every input and output of it besides what its step was given,
+  8.25 rule 1) and
   `chains: ["rt"]` (D-87), and the guarded states it may hold with their most held:
   `locks: {costmap: 300us}` (`unknown` when not declared, `open` when nobody was declared for
   it, D-98). A thread that only drives the life cycle of a component is not said: it runs no
