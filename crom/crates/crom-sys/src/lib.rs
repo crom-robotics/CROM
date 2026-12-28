@@ -43,9 +43,11 @@ use crom::{
     ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, Ticket, Transform, WhenBusy,
 };
 mod activities;
+mod event_loops;
 mod modes;
 mod observe;
 pub use activities::*;
+pub use event_loops::*;
 pub use modes::*;
 pub use observe::*;
 

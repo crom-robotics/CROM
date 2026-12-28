@@ -75,6 +75,7 @@ pub mod contract;
 mod control;
 mod directory;
 mod error;
+mod event_loop;
 mod group;
 mod guarded;
 mod io;
@@ -161,6 +162,7 @@ pub use crom_core::names;
 pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
+pub use event_loop::{EventLoop, KeptEventLoop};
 /// How many tries a real-time input makes to read a writer that gives it no help (an elastic
 /// one) before the read is busy (D-177): see [`In::busy`] and [`Options::wait_free`].
 pub const BOUNDED_READ_ATTEMPTS: u64 = crom_shm::protocol::BOUNDED_ATTEMPTS;

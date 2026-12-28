@@ -2406,6 +2406,7 @@ struct StageCode;
 struct Runner;
 struct ActivityState;
 struct RunParts;
+class EventLoop;
 Schedule no_clock();
 std::shared_ptr<ActivityState> make_activity(
   crom_component_t * component, const std::string & name, const Schedule & schedule,
@@ -5131,6 +5132,7 @@ private:
 
   friend class Sequence;
   friend struct detail::RunParts;
+  friend class detail::EventLoop;
 
   static RunReport report_of(crom_cycle_t * cycle)
   {
@@ -6537,6 +6539,69 @@ RunReports run(T & ... things)
   (parts.take(things), ...);
   return parts.run();
 }
+
+namespace detail
+{
+// An event loop of the next run (D-178): `serve` waits for events from outside CROM (an
+// executor of ROS 2) in a thread of CROM until `stop` makes it return; `stop` is called when
+// the run ends, and again every 20 ms until `serve` returned. It follows no life cycle.
+// What crom_ros2 builds on; it lives until the run ends.
+class EventLoop
+{
+public:
+  EventLoop(
+    Component * component, const std::string & name, const std::string & role, std::function<void()> serve,
+    std::function<void()> stop)
+  : serve_(std::move(serve)), stop_(std::move(stop))
+  {
+    crom_event_loop_t * made = nullptr;
+    check(
+      crom_event_loop_create(
+        component ? component->handle_.get() : nullptr, name.c_str(), role.c_str(), &EventLoop::serve_fn,
+        &EventLoop::stop_fn, this, &made));
+    handle_.reset(made);
+  }
+  EventLoop(const EventLoop &) = delete;
+  EventLoop & operator=(const EventLoop &) = delete;
+
+  // What its code threw, thrown again here; nothing if it threw nothing.
+  void rethrow() const
+  {
+    if (error_) {
+      std::rethrow_exception(error_);
+    }
+  }
+
+private:
+  struct Deleter
+  {
+    void operator()(crom_event_loop_t * h) const noexcept {crom_event_loop_destroy(h);}
+  };
+  static bool serve_fn(void * user)
+  {
+    auto * self = static_cast<EventLoop *>(user);
+    try {
+      self->serve_();
+      return true;
+    } catch (...) {
+      self->error_ = std::current_exception();
+      return false;
+    }
+  }
+  static void stop_fn(void * user)
+  {
+    try {
+      static_cast<EventLoop *>(user)->stop_();
+    } catch (...) {
+    }
+  }
+
+  std::function<void()> serve_;
+  std::function<void()> stop_;
+  std::exception_ptr error_;
+  std::unique_ptr<crom_event_loop_t, Deleter> handle_;
+};
+}  // namespace detail
 
 /// What time it is by the clock of the domain (the system's, a simulator's or a
 /// recording's), for a program without a component (D-124). Inside a step, cycle.now().

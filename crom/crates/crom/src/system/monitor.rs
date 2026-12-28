@@ -21,7 +21,7 @@
 //! the daemon keeps there, with less detail: names and types, not figures.
 
 use crate::names::node_fqn;
-use crate::picture::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
+use crate::picture::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_SERVING, CYCLE_STOPPED};
 use crate::system::json::Value;
 use crate::Domain;
 use crom_core::endpoint::{Direction, EndpointRecord};
@@ -350,7 +350,8 @@ impl CycleRow {
         let working = matches!(crate::State::from_code(status.lifecycle), Some(crate::State::Active) | None);
         CycleRow {
             status,
-            stalled: working && status.state != CYCLE_STOPPED && quiet > patience,
+            // A thread that serves events from outside CROM has no cycles to be late in.
+            stalled: working && !matches!(status.state, CYCLE_STOPPED | CYCLE_SERVING) && quiet > patience,
             cause: String::new(),
             role: String::new(),
         }
@@ -373,7 +374,8 @@ impl CycleRow {
         crate::State::from_code(self.status.lifecycle)
     }
 
-    /// `running`, `held` (waiting for fresh data), `stopped` or `stalled`; or, for a
+    /// `running`, `held` (waiting for fresh data), `stopped`, `serving` (events from outside
+    /// CROM, D-178) or `stalled`; or, for a
     /// component that is not active, the state of its life cycle.
     pub fn state(&self) -> &'static str {
         match self.lifecycle() {
@@ -384,6 +386,7 @@ impl CycleRow {
             _ if self.stalled => "stalled",
             CYCLE_HELD => "held",
             CYCLE_STOPPED => "stopped",
+            CYCLE_SERVING => "serving",
             _ => "running",
         }
     }
@@ -397,6 +400,10 @@ impl CycleRow {
         let rt = if s.rt_priority > 0 { format!(" rt{}", s.rt_priority) } else { String::new() };
         // Taken out of work by a reaction: why, first.
         let cause = if self.cause.is_empty() { String::new() } else { format!(" ({})", self.cause) };
+        // No cycles to count: what it is says enough.
+        if s.state == CYCLE_SERVING && self.lifecycle().is_none() {
+            return format!("serving: events, no schedule [{}]", self.role);
+        }
         format!(
             "{}{cause}{rt}: {rate}, {} steps, {} held, {} late, {} skipped, step {} (max {})",
             self.state(),

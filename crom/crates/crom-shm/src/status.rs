@@ -90,6 +90,9 @@ pub const CYCLE_RUNNING: u64 = 0;
 pub const CYCLE_HELD: u64 = 1;
 /// The cycles are over.
 pub const CYCLE_STOPPED: u64 = 2;
+/// No cycles: a thread of the process that serves events from outside CROM (an executor of
+/// ROS 2, D-178), with no schedule and no life cycle; never stalled.
+pub const CYCLE_SERVING: u64 = 3;
 
 /// The cycles of a component at one instant. Times in nanoseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
