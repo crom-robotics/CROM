@@ -572,6 +572,17 @@ impl Writer {
         }
     }
 
+    /// Takes over from `before`, the writer of the slot it grew from: numbers its messages
+    /// after `before`'s and counts as its own the numbers `before` left unused, so that its
+    /// readers see no jump back and tell what never reached it as before. Only before the
+    /// first message; ignored after.
+    pub fn take_over(&mut self, before: &Writer) {
+        if self.seq == 0 {
+            self.skipped = before.skipped;
+            self.continue_from(before.seq);
+        }
+    }
+
     /// Leaves `n` numbers unused before its next message: its readers count them lost, as
     /// they count what its history overwrote. For a writer that relays another one and
     /// knows what never reached it (the gateway, D-175).

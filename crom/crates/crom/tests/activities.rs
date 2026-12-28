@@ -395,8 +395,91 @@ fn no_step_of_any_activity_runs_during_a_transition() {
     let made = made.lock().unwrap();
     assert_eq!(made.len(), 102, "configure, activate and a hundred more");
     assert_eq!(&made[..2], &[Transition::Configure, Transition::Activate]);
-    // Steps that would have started meanwhile were held, not made to wait.
-    assert!(reports.iter().map(|r| r.held).sum::<u64>() > 0, "{reports:?}");
+    // Steps that would have started meanwhile were withheld, not made to wait, and never
+    // counted as held: no contract broke (D-182).
+    assert!(reports.iter().map(|r| r.withheld).sum::<u64>() > 0, "{reports:?}");
+    assert!(reports.iter().all(|r| r.held == 0), "{reports:?}");
+}
+
+// Stops a writer and shuts a component down if the test fails while they run, so that both end.
+struct ShutsDown<'a>(&'a TestDomain, &'a str, &'a AtomicBool);
+
+impl Drop for ShutsDown<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.2.store(false, Ordering::SeqCst);
+            let _ = crom_shm::request(&self.0.status_of(self.1), Transition::Shutdown as u64, LONG);
+        }
+    }
+}
+
+// D-182: a cycle given to a transition is withheld, one whose input broke its freshness
+// contract is held; one run with both counts each in its own counter.
+#[test]
+fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
+    let t = TestDomain::new();
+    let mut robot = t.component("robot");
+    let mut cmd = robot.connect_in::<Text>("/cmd").unwrap();
+    cmd.set_max_age(Some(Duration::from_millis(50)));
+    let mut commander = t.component("commander");
+    let mut out = commander.connect_out::<Text>("/cmd").unwrap();
+    let steps = Arc::new(AtomicU64::new(0));
+    // Two activities: whichever does not drive the life cycle has cycles due during its code.
+    let mut a = robot.activity("a", every(1)).unwrap();
+    {
+        let steps = steps.clone();
+        a.step(cmd, move |_, cmd| {
+            cmd.get()?;
+            steps.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    }
+    let mut b = robot.activity("b", every(1)).unwrap();
+    b.step((), |_, ()| Ok(())).unwrap();
+    // Long enough for several cycles of the activities to be due meanwhile.
+    robot.on_transition(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        Ok(())
+    });
+    let page = |t: &TestDomain, name: &str| crom_shm::read_status(&t.status_of(name)).unwrap().unwrap().status;
+    let both = |t: &TestDomain| {
+        let (a, b) = (page(t, "/robot:a"), page(t, "/robot:b"));
+        (a.held, b.held, a.withheld + b.withheld)
+    };
+    let writing = AtomicBool::new(true);
+    let report = std::thread::scope(|s| {
+        let (t, writing, steps) = (&t, &writing, &steps);
+        s.spawn(move || {
+            while writing.load(Ordering::SeqCst) {
+                out.set(&Text("go".into())).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let run = s.spawn(|| crom::run(&[&robot], vec![a, b], vec![]));
+        let _ends = ShutsDown(t, "/robot", writing);
+        wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
+        // Transitions with fresh data: withheld cycles, none held.
+        for _ in 0..5 {
+            assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.ask("/robot", Transition::Activate), TRANSITION_OK);
+            let now = steps.load(Ordering::SeqCst);
+            wait_for("steps after activating", || steps.load(Ordering::SeqCst) > now);
+        }
+        let (a_held, b_held, given) = both(t);
+        assert!(given > 0 && a_held == 0 && b_held == 0, "{:?}", both(t));
+        // The input goes stale with no transition: held cycles of its activity, none withheld.
+        writing.store(false, Ordering::SeqCst);
+        wait_for("held cycles", || both(t).0 > 5);
+        assert_eq!((both(t).1, both(t).2), (0, given));
+        assert_eq!(t.ask("/robot", Transition::Shutdown), TRANSITION_OK);
+        run.join().unwrap()
+    })
+    .unwrap();
+    let reports = &report.activities;
+    assert!(reports.iter().all(|r| r.stop == Stop::Finalized), "{reports:?}");
+    let [a, b] = [&reports[0], &reports[1]];
+    assert!(a.held > 5 && b.held == 0 && a.withheld + b.withheld > 0 && a.steps > 20, "{reports:?}");
 }
 
 #[test]
@@ -540,7 +623,7 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     // A transition that begins between the two holds a (it would start during it) and not b
     // (it starts after): then b runs on what a published before, as when a contract holds a.
     let order = order.lock().unwrap();
-    let a_held = reports.chains[0].stages[0].1.held;
+    let a_held = reports.chains[0].stages[0].1.withheld;
     let mut after_a_held = 0;
     for (i, entry) in order.iter().enumerate() {
         if let Some(rest) = entry.strip_prefix('b') {
@@ -554,7 +637,8 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
             assert_eq!(order[i - 1], format!("a{seen}"), "b right after a, seeing what a just published");
         }
     }
-    assert!(after_a_held <= a_held, "b ran alone {after_a_held} times, but a was held only {a_held}");
+    assert!(after_a_held <= a_held, "b ran alone {after_a_held} times, but a was withheld only {a_held}");
+    assert!(reports.chains[0].stages.iter().all(|(_, r)| r.held == 0), "{reports:?}");
     // One thread for the whole loop, not this one.
     let threads = threads.lock().unwrap();
     assert!(threads.iter().all(|id| *id == threads[0]) && threads[0] != std::thread::current().id());

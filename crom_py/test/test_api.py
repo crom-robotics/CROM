@@ -508,6 +508,8 @@ def test_a_step_never_sees_an_input_that_breaks_its_contract(domain):
     report = component.run(
         ran.append, period=0.002, inputs=[reader], max_cycles=5, handle_signals=False)
     assert (ran, report.steps, report.held) == ([], 0, 5)
+    # A broken contract is never a cycle given to the life cycle (D-182).
+    assert report.withheld == 0
 
     out.set(String(data='reading'))
     published = time.monotonic()
@@ -2502,6 +2504,37 @@ def test_in_quiet_waits_for_work_of_a_running_component_active_and_inactive(doma
     assert status_of(pilot.in_quiet, lambda: None, 0.0) == crom.Status.ARGUMENT
     assert status_of(pilot.in_quiet, 7, 1.0) == crom.Status.ARGUMENT
     assert not crom._work_waited
+
+
+def test_reads_in_quiet_withhold_cycles_and_leave_held_at_zero(domain):
+    # D-182: the cycles due during work in quiet are withheld, never held: no contract broke.
+    robot = domain.component('robot')
+    steps, stop, reports = [], [], []
+
+    def step(cycle):
+        steps.append(cycle.number)
+        if stop:
+            cycle.stop()
+
+    # Two activities: whichever does not drive the life cycle has cycles due during the work.
+    robot.activity('a', step, period=0.001)
+    robot.activity('b', step, period=0.001)
+    runner = threading.Thread(target=lambda: reports.append(crom.run(robot)))
+    runner.start()
+    try:
+        deadline = time.monotonic() + 10.0
+        while len(steps) < 5:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        for _ in range(3):
+            # Long enough for several cycles of the activities to be due meanwhile.
+            assert robot.in_quiet(lambda: time.sleep(0.005) or True, 10.0)
+    finally:
+        stop.append(True)
+        runner.join()
+    activities = reports[0].activities
+    assert all(r.held == 0 for r in activities), activities
+    assert sum(r.withheld for r in activities) > 0, activities
 
 
 def test_a_step_sees_what_its_chain_counts_so_far(domain):

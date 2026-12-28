@@ -51,6 +51,9 @@ package Crom.Manage is
       Lock_Waits      : Interfaces.Unsigned_64 := 0;
       Lock_Max_Wait   : Duration := 0.0;
       Lock_Max_Hold   : Duration := 0.0;
+      --  Cycles given to the life cycle: a transition, a change of parameters, work in quiet
+      --  (D-182).
+      Withheld        : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  A collection of cycle observations indexed by position.

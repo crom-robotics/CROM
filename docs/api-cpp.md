@@ -341,8 +341,8 @@ const auto report = component.run(
   starts at once and the next ones at fixed instants, without drift. Cycles that a long
   step ran over are skipped, not replayed, and the schedule keeps its phase.
 - **Monitors.** `.deadline(d)` says how long a cycle may take (by default, the period). The
-  `RunReport` counts `steps`, `held`, `deadline_misses` and `skipped`, and gives `max_step`
-  and `max_late`.
+  `RunReport` counts `steps`, `held`, `withheld`, `deadline_misses` and `skipped`, and gives
+  `max_step` and `max_late`; a broken contract (`held`) is told apart from a cycle given to the life cycle: a transition, a change of parameters or work in quiet (`withheld`, D-182).
 - **Reactions.** A missed deadline is said, at most every ten seconds.
   `.on_miss(crom::Miss::Stop, 3, 5)` stops after 3 misses in the last 5 cycles (at most
   64); `Miss::Deactivate` takes the component to inactive, and `Miss::Fault` runs the error

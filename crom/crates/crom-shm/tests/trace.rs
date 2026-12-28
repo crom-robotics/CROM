@@ -21,7 +21,7 @@ mod common;
 use common::TestDir;
 use crom_shm::{
     scan_traces, TraceReader, TraceWriter, MAX_SPAN_NAME, MAX_SPAN_NAMES, MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER,
-    SPAN_STEP,
+    SPAN_STEP, SPAN_WITHHELD,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -46,6 +46,8 @@ fn what_is_written_is_what_is_read() {
     assert!(plan > SPAN_OTHER);
     assert_eq!(writer.name_id("plan"), plan, "a name has one number");
     assert_eq!((writer.name_id("step"), writer.name_id("held")), (SPAN_STEP, SPAN_HELD));
+    // A cycle given to the life cycle has a name of its own (D-182).
+    assert_eq!(writer.name_id("withheld"), SPAN_WITHHELD);
     writer.record(SPAN_STEP, 100, 250, 90);
     writer.record(plan, 120, 200, 0);
     writer.record(SPAN_HELD, 300, 300, 0);
@@ -125,7 +127,8 @@ fn names_and_sizes_have_limits() {
     for n in 0..MAX_SPAN_NAMES + 20 {
         ids.insert(writer.name_id(&format!("span {n}")));
     }
-    assert_eq!(ids.len(), MAX_SPAN_NAMES - 4 + 1, "the rest share one number");
+    // Four reserved names and the long one are there already.
+    assert_eq!(ids.len(), MAX_SPAN_NAMES - 5 + 1, "the rest share one number");
     assert!(ids.contains(&SPAN_OTHER));
     assert_eq!(writer.name_id(&long), id);
     writer.record(writer.name_id("one too many"), 5, 6, 0);

@@ -736,6 +736,63 @@ fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() 
     );
 }
 
+// D-182: reads through in_quiet withhold the cycles due meanwhile: counted as withheld, never
+// as held, since no contract broke.
+#[test]
+fn reads_in_quiet_withhold_cycles_and_leave_held_at_zero() {
+    let t = TestDomain::new();
+    let robot = t.component("robot");
+    // Two activities: whichever does not drive the life cycle has cycles due during the work.
+    let (mut a, mut b) = (robot.activity("a", every(1)).unwrap(), robot.activity("b", every(1)).unwrap());
+    let state = crom::Guarded::new("state", 0u64, &[a.owner(), b.owner()]).unwrap();
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    {
+        let (state, steps, stop) = (state.clone(), steps.clone(), stop.clone());
+        a.step((), move |ctx, _| {
+            state.with(|v| *v += 1)?;
+            steps.fetch_add(1, SeqCst);
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let (state, stop) = (state.clone(), stop.clone());
+        b.step((), move |ctx, _| {
+            state.with(|v| *v += 1)?;
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    let domain = t.domain();
+    let reports = std::thread::scope(|s| {
+        let run = s.spawn(|| crom::run(&[&robot], vec![a, b], vec![]).map(|r| r.activities));
+        let _ends = Ends(&domain, &["/robot"]);
+        wait_for("the steps", || steps.load(SeqCst) > 5);
+        for _ in 0..3 {
+            let state = state.clone();
+            // Long enough for several cycles of the activity to be due meanwhile.
+            let read = robot.in_quiet(
+                move || {
+                    std::thread::sleep(Duration::from_millis(5));
+                    state.with(|v| *v)
+                },
+                LONG,
+            );
+            assert!(read.unwrap() > 0);
+        }
+        stop.store(true, SeqCst);
+        run.join().unwrap().unwrap()
+    });
+    assert!(reports.iter().map(|r| r.withheld).sum::<u64>() > 0, "{reports:?}");
+    assert!(reports.iter().all(|r| r.held == 0), "{reports:?}");
+}
+
 // Work left with when_quiet that the end of the run leaves undone is said once (D-180).
 #[test]
 fn plain_work_left_at_the_end_of_a_run_is_said_once() {

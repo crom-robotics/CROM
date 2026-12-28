@@ -911,7 +911,7 @@ fn a_client_that_calls_faster_than_its_server_takes_is_told_which_requests_were_
     assert_eq!(served + lost, 40);
     let told = client.take().unwrap_err();
     let said = told.to_string();
-    assert!(matches!(told, Error::Lost { count, requests: true, .. } if count == lost), "{told:?}");
+    assert!(matches!(told, Error::Lost { count, cause: crom::Loss::ByServer, .. } if count == lost), "{told:?}");
     assert!(said.starts_with("/add: ") && said.contains("lost by the server"), "{said}");
     let mut kept = Vec::new();
     while let Some((number, answer)) = client.take().unwrap() {
@@ -977,9 +977,17 @@ fn a_reply_topic_lives_as_long_as_its_client() {
 
 // A client in a thread of its own that asks `n` times, `gap` apart, and says how long each
 // answer took to come back.
+// Whether this machine lets a thread run real time: how soon an answer comes is promised only
+// between real-time threads (16.18, the rule of time).
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
 fn ask_in_turn(t: &TestDomain, n: i64, gap: Duration) -> std::thread::JoinHandle<Vec<Duration>> {
     let mut asking = t.component("asking");
     std::thread::spawn(move || {
+        // Real time where permitted: it asks when it says, and sees the answer when it comes.
+        let _rt = crom_shm::rt::RealTime::enter(20, None).ok();
         let mut client = asking.client::<Add>("/add").unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !client.server_ready() {
@@ -1012,7 +1020,12 @@ fn an_activity_on_requests_runs_when_it_is_asked_and_never_by_a_clock() {
     let t = TestDomain::new();
     let mut side = t.component("server");
     let server = side.serve::<Add>("/add").unwrap();
-    let mut answer = side.activity("answer", Schedule::on_requests().handle_signals(false).max_cycles(4)).unwrap();
+    let mut answer = side
+        .activity(
+            "answer",
+            Schedule::on_requests().handle_signals(false).max_cycles(4).realtime(crom::Realtime::IfPermitted),
+        )
+        .unwrap();
     answer
         .step(server, |_, server| {
             assert_eq!(server.serve(add)?, 1, "each run has one request to answer");
@@ -1023,7 +1036,7 @@ fn an_activity_on_requests_runs_when_it_is_asked_and_never_by_a_clock() {
     let reports = crom::run(&[&side], vec![answer], vec![]).map(|r| r.activities).unwrap();
     let took = asking.join().unwrap();
     assert_eq!(reports[0].steps, 4, "{reports:?}");
-    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+    assert!(!realtime() || took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }
 
 // A step of a chain woken by the requests to its server (D-161): answered as they come,
@@ -1037,7 +1050,10 @@ fn a_step_of_a_chain_on_requests_runs_when_it_is_asked() {
     let side = side;
     let served = Arc::new(AtomicU32::new(0));
     let s = served.clone();
-    let mut chain = crom::Chain::new("serve", Schedule::every(Duration::from_secs(1)).handle_signals(false));
+    let mut chain = crom::Chain::new(
+        "serve",
+        Schedule::every(Duration::from_secs(1)).handle_signals(false).realtime(crom::Realtime::IfPermitted),
+    );
     chain
         .add(&side, server, move |ctx, server| {
             let n = u32::try_from(server.serve(add)?).unwrap_or(0);
@@ -1054,7 +1070,7 @@ fn a_step_of_a_chain_on_requests_runs_when_it_is_asked() {
     crom::run(&[&side], vec![], vec![chain]).unwrap();
     let took = asking.join().unwrap();
     assert_eq!(served.load(Ordering::SeqCst), 3);
-    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+    assert!(!realtime() || took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }
 
 #[test]
@@ -1066,7 +1082,11 @@ fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
     let s = served.clone();
     let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
     // A clock of a second, and its requests answered as they come.
-    let schedule = Schedule::every(Duration::from_secs(1)).handle_signals(false).on_request().at_most(100.0);
+    let schedule = Schedule::every(Duration::from_secs(1))
+        .handle_signals(false)
+        .on_request()
+        .at_most(100.0)
+        .realtime(crom::Realtime::IfPermitted);
     side.run(schedule, server, move |ctx, server| {
         let n = server.serve(add)?;
         if s.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::SeqCst) + u32::try_from(n).unwrap_or(0) >= 3 {
@@ -1077,7 +1097,7 @@ fn a_run_on_requests_with_a_clock_runs_by_both_and_needs_a_server() {
     .unwrap();
     let took = asking.join().unwrap();
     assert_eq!(served.load(Ordering::SeqCst), 3);
-    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+    assert!(!realtime() || took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
     // On requests with no server among its ports: said before anything runs.
     let lone = t.component("lone");
     let mut nothing = lone.activity("nothing", Schedule::on_requests().handle_signals(false)).unwrap();
@@ -1147,7 +1167,9 @@ fn a_component_that_declares_its_schedule_on_requests_answers_when_it_is_asked()
     let t = TestDomain::new();
     let mut side = t.component("server");
     let server = side.serve::<Add>("/add").unwrap();
-    let mut own = side.schedule(Schedule::on_requests().handle_signals(false).max_cycles(3)).unwrap();
+    let mut own = side
+        .schedule(Schedule::on_requests().handle_signals(false).max_cycles(3).realtime(crom::Realtime::IfPermitted))
+        .unwrap();
     own.step(server, |_, server| {
         assert_eq!(server.serve(add)?, 1, "each run has one request to answer");
         Ok(())
@@ -1157,7 +1179,7 @@ fn a_component_that_declares_its_schedule_on_requests_answers_when_it_is_asked()
     let reports = crom::run(&[&side], vec![own], vec![]).map(|r| r.activities).unwrap();
     let took = asking.join().unwrap();
     assert_eq!(reports[0].steps, 3, "{reports:?}");
-    assert!(took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
+    assert!(!realtime() || took.iter().all(|d| *d < Duration::from_millis(60)), "{took:?}");
 }
 
 // A client that comes after the server's step went to sleep on its requests, with a clock of
@@ -1170,7 +1192,11 @@ fn a_server_asleep_on_its_requests_attends_a_client_that_comes_later() {
     let mut side = t.component("server");
     let server = side.serve::<Add>("/add").unwrap();
     // At most 100 runs a second for the requests, besides its clock.
-    let schedule = Schedule::every(Duration::from_secs(30)).handle_signals(false).on_request().at_most(100.0);
+    let schedule = Schedule::every(Duration::from_secs(30))
+        .handle_signals(false)
+        .on_request()
+        .at_most(100.0)
+        .realtime(crom::Realtime::IfPermitted);
     let mut answer = side.activity("answer", schedule).unwrap();
     let served = Arc::new(AtomicU32::new(0));
     let gave_up = Arc::new(AtomicBool::new(false));

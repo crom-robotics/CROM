@@ -176,6 +176,7 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
         budget_overruns: u64::MAX,
         allocations: 0,
         name: [b'?' as std::ffi::c_char; CROM_RUN_REPORT_NAME_SIZE],
+        withheld: u64::MAX,
     };
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut r) }, CROM_OK, "{}", last_error());
     // Its name, NUL-terminated (D-179): the component the cycles are of; none for cycles of
@@ -323,6 +324,13 @@ fn a_step_does_not_run_on_inputs_that_break_their_contract() {
     assert!(steps >= 5 && held >= 10, "steps {steps}, held {held}");
     let r = report(cycle);
     assert_eq!((r.steps, r.held), (steps, held + 3));
+    // A broken contract is never a cycle given to the life cycle (D-182).
+    assert_eq!(r.withheld, 0);
+    // A caller of before D-182 gets no `withheld`, and its report is still written.
+    let mut old = crom_run_report_t { size: offset!(crom_run_report_t, withheld), ..report(cycle) };
+    (old.withheld, old.held) = (77, 0);
+    assert_eq!(unsafe { crom_cycle_report(cycle, &mut old) }, CROM_OK, "{}", last_error());
+    assert_eq!((old.held, old.withheld), (held + 3, 77));
     // Without a contract an old sample is as good as any.
     assert_eq!(unsafe { crom_in_set_max_age(input, -1) }, CROM_OK);
     assert_eq!(begin(cycle, &inputs).kind, CROM_TICK_STEP);

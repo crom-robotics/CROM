@@ -304,6 +304,40 @@ fn a_thread_that_waits_is_counted_with_how_long_it_waited() {
     assert!(stats.max_hold >= Duration::from_millis(60), "{stats:?}");
 }
 
+// The first transitions of a run come while its activities start: a user of the state is
+// taken by its run from before them (D-179), so its most held cannot be declared there,
+// whichever thread comes first (it depended on that: a user ran only once its thread did).
+// Verifies SR-45.
+#[test]
+fn the_most_it_is_held_is_refused_in_the_first_transitions_of_its_run() {
+    let t = TestDomain::new();
+    let c = t.component("early");
+    let mut user = c.activity("user", every(2)).unwrap();
+    let g = Guarded::new("plan", 0u64, &[user.owner()]).unwrap();
+    let found = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (g, found) = (g.clone(), found.clone());
+        c.on_transition(move |transition| {
+            let refused = |r: Result<(), Error>| matches!(r, Err(Error::Activity { .. }));
+            let most = refused(g.max_hold(Duration::from_millis(1)));
+            let of = refused(g.max_hold_of("/early:user", Duration::from_millis(1)));
+            found.lock().unwrap().push((transition, most, of));
+            Ok(())
+        });
+    }
+    user.step((), |ctx, _| {
+        if ctx.number() >= 3 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    crom::run(&[&c], vec![user], vec![]).map(|r| r.activities).unwrap();
+    let found = found.lock().unwrap();
+    assert!(!found.is_empty() && found.iter().all(|(_, most, of)| *most && *of), "{found:?}");
+    assert_eq!((g.declared_hold(), g.declared_hold_of("/early:user")), (None, None));
+}
+
 // The most it is held, declared (D-139): more than zero, before its users run, and every
 // longer hold counted; a shorter one is not.
 // Verifies SR-45.

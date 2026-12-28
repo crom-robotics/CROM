@@ -43,7 +43,7 @@ pub struct crom_cycle_view_t {
     pub cycle: u64,
     /// Cycles in which the step ran.
     pub steps: u64,
-    /// Cycles held by an input that broke its freshness contract.
+    /// Cycles held by a contract that broke: an input's freshness, a mandatory input (D-182).
     pub held: u64,
     /// Cycles that ended after their deadline.
     pub deadline_misses: u64,
@@ -63,6 +63,9 @@ pub struct crom_cycle_view_t {
     pub lock_max_wait_ns: i64,
     /// The longest a step held a guarded state.
     pub lock_max_hold_ns: i64,
+    /// Cycles given to the life cycle: a transition, a change of parameters, work in quiet
+    /// (1.14, D-182).
+    pub withheld: u64,
 }
 
 /// A component as its pages say it.
@@ -188,6 +191,7 @@ pub unsafe extern "C" fn crom_observe_component(
                 lock_waits: s.lock_waits,
                 lock_max_wait_ns: ns(s.lock_max_wait_ns),
                 lock_max_hold_ns: ns(s.lock_max_hold_ns),
+                withheld: s.withheld,
             };
             built.cycles.push(cycle);
         }

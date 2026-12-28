@@ -1553,6 +1553,7 @@ pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
         budget_overruns: r.budget_overruns,
         allocations: r.allocations,
         name: crate::c_name(&r.name),
+        withheld: r.withheld,
     }
 }
 

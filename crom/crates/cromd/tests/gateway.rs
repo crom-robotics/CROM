@@ -387,6 +387,125 @@ fn what_never_came_of_a_writer_outside_is_lost_to_the_readers_here() {
     assert_eq!(f.stats().errors, 0);
 }
 
+// What crosses machines is checked end to end (D-185): every message the gateway sends carries
+// the check of what it read, and what comes with a check that does not match is never read,
+// is counted and is told lost before the next message of its writer.
+#[test]
+fn a_message_changed_on_its_way_between_machines_is_refused_and_told_lost() {
+    use crom_shm::integrity::{topic_id, Check};
+    let f = Fixture::new();
+    let id = topic_id("/checked_way", &hash_of(TEXT).0);
+    // Sent: what a reader outside gets carries the check of its bytes, number and stamp.
+    let mut c = f.component("/", "talker");
+    let mut out = c.connect_out::<Text>("/checked_way").unwrap();
+    let (_token, _sub, rx) = f.external_subscriber("/checked_way", TEXT);
+    f.wait_stats("the forwarder", |s| s.outbound == 1);
+    let (payload, attachment) = eventually("a sample sent", || {
+        out.set(&Text("sent".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok()
+    });
+    let a = Attachment::decode(&attachment.unwrap()).unwrap();
+    // Checked for the way (its writer declared no integrity: not its writer's check).
+    assert!(a.check.is_some());
+    assert_ne!(a.check, Check::of(id, a.sequence as u64, a.timestamp_ns, &payload).value());
+
+    // Received: a writer of another CROM machine, as its gateway sends.
+    let mut l = f.component("/", "listener");
+    let options = Options { depth: 16, ..Options::with_capacity(64) };
+    let mut input = l.connect_in_with::<Text>("/checked_in", options).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let id = topic_id("/checked_in", &hash_of(TEXT).0);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/checked_in", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let put = |sequence: i64, text: &str, changed: bool| {
+        let mut bytes = encode_text(text);
+        let crc = Check::of(id, sequence as u64, 1, &bytes).value();
+        if changed {
+            let last = bytes.len() - 2;
+            bytes[last] ^= 0x20;
+        }
+        let a = Attachment { sequence, timestamp_ns: 1, gid: [5; 16], check: crc };
+        publisher.put(&bytes, Some(&a.encode())).unwrap();
+    };
+    eventually("the first sample", || {
+        put(1, "one", false);
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    f.settle();
+    input.drain(|_, _| {}).unwrap();
+    let refused = f.stats().refused_in;
+    put(2, "two", true);
+    put(3, "three", false);
+    let mut got = Vec::new();
+    eventually("the third", || {
+        input.drain(|t, info| got.push((t.0.clone(), info.lost))).unwrap();
+        (got.last().map(|g| g.0.as_str()) == Some("three")).then_some(())
+    });
+    // The changed one was never read; it is the loss said before the next.
+    assert_eq!(got, [("three".to_string(), 1)]);
+    assert_eq!(f.stats().refused_in, refused + 1);
+    assert_eq!(input.lost(), 1);
+    // From outside CROM (a ROS 2 node): no check, taken as it comes.
+    let plain = Attachment { sequence: 9, timestamp_ns: 1, gid: [6; 16], check: None };
+    publisher.put(&encode_text("ros"), Some(&plain.encode())).unwrap();
+    eventually("the plain one", || {
+        input.drain(|t, _| got.push((t.0.clone(), 0))).unwrap();
+        (got.last().map(|g| g.0.as_str()) == Some("ros")).then_some(())
+    });
+}
+
+// Found by the stress bench (`two_machines`): a slot of the gateway that grew for a larger
+// message from outside made its readers count lost the messages they had read in the slot
+// before, a loss that never was.
+#[test]
+fn a_slot_of_the_gateway_that_grows_loses_nothing_to_its_readers() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let options = Options { depth: 32, ..Options::with_capacity(64) };
+    let mut input = c.connect_in_with::<Text>("/growing", options).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/growing", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let put = |sequence: i64, text: &str| {
+        let a = Attachment { sequence, timestamp_ns: 1, gid: [9; 16], check: None };
+        publisher.put(&encode_text(text), Some(&a.encode())).unwrap();
+    };
+    eventually("an external sample", || {
+        put(1, "small");
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    f.settle();
+    let mut got = Vec::new();
+    input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+    for (n, len) in [(2, 5), (3, 5), (4, 300), (5, 5), (6, 3000), (7, 5)] {
+        put(n, &"x".repeat(len));
+        // Read between them: the slot grows under a reader that is up to date.
+        eventually("the sample", || {
+            let before = got.len();
+            input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+            (got.len() > before).then_some(())
+        });
+    }
+    assert_eq!(got.iter().map(|g| g.1).sum::<u64>(), 0, "{got:?}");
+    // Not read before it grows: what the slot before kept goes on in the new one.
+    got.clear();
+    let written = f.stats().forwarded_in;
+    put(8, "a");
+    put(9, "b");
+    put(10, &"y".repeat(30_000));
+    f.wait_stats("the three written", |s| s.forwarded_in >= written + 3);
+    // The reader found the new slot before it looks: it never read the one before.
+    crom_shm::discoverer::settle(&f.dir, Duration::from_secs(2));
+    eventually("the three", || {
+        input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+        (got.len() >= 3).then_some(())
+    });
+    assert_eq!(got, [(1, 0), (1, 0), (30_000, 0)]);
+    assert_eq!(input.lost(), 0);
+}
+
 #[test]
 fn a_subscriber_of_another_type_does_not_start_forwarding() {
     let f = Fixture::new();
@@ -2865,12 +2984,16 @@ fn a_signed_topic_goes_out_signed_and_what_does_not_match_stays_here() {
     let id = crom::integrity::topic_id("/cmd", &hash_of(TEXT).0);
     let check = crom::integrity::Check::from_crc(a.check);
     assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, &payload), crom::integrity::Verdict::Good);
-    // What carries no check travels as rmw_zenoh sends it.
+    // What its writer does not check is checked for the way only (D-185): a topic that
+    // requires its writers' check does not take it for one.
     unchecked.set(&Text("plain".into())).unwrap();
-    let (_, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
-    let attachment = attachment.unwrap();
-    assert_eq!(attachment.len(), crom_zenoh::protocol::ATTACHMENT_LEN);
-    assert_eq!(Attachment::decode(&attachment).unwrap().check, None);
+    let (plain, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
+    let attachment = Attachment::decode(&attachment.unwrap()).unwrap();
+    let plain_id = crom::integrity::topic_id("/plain", &hash_of(TEXT).0);
+    let check = crom::integrity::Check::from_crc(attachment.check);
+    let verdict = check.verify(plain_id, attachment.sequence as u64, attachment.timestamp_ns, &plain);
+    assert_eq!(verdict, crom::integrity::Verdict::Wrong, "not its writer's check");
+    assert!(attachment.check.is_some());
     // Damaged here, it is not sent: it would be refused there.
     let now = crom_shm::monotonic_now_ns();
     let fault = crom::faults::Fault {
@@ -2934,12 +3057,27 @@ fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
 
 // A component that runs at 100 Hz with a deadline of 5 ms, and falls (a fault) on a missed
 // one: each unit of `falls` makes one step take 20 ms.
+// Whether this machine lets a thread run real time; with CROM_REQUIRE_RT set (the CI), one
+// that does not is a failure, not a skip.
+fn real_time_permitted() -> bool {
+    let entered = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).map(drop)).join().unwrap();
+    assert!(
+        entered.is_ok() || std::env::var_os("CROM_REQUIRE_RT").is_none(),
+        "CROM_REQUIRE_RT: this machine does not allow real time: {entered:?}"
+    );
+    entered.is_ok()
+}
+
+// A component that falls when told, by a step past its deadline: in real time, so that it
+// falls only then (a loaded machine makes a cycle of no real time late too, and that is a fall
+// as real: 16.18). Its tests need real time, and say so without it.
 fn faller(f: &Fixture, name: &str, falls: Arc<std::sync::atomic::AtomicU32>) -> std::thread::JoinHandle<()> {
     let mut c = Component::builder(name).domain(Domain::with_dir(DOMAIN, &f.dir).unwrap()).build().unwrap();
     std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(100.0)
             .deadline(Duration::from_millis(5))
             .on_miss(crom::Miss::Fault, 1, 1)
+            .realtime(crom::Realtime::Required)
             .handle_signals(false);
         let _ = c.run(schedule, (), |_, _| {
             if falls.load(Ordering::SeqCst) > 0 {
@@ -2966,6 +3104,10 @@ fn said(domain: &Domain, component: &str) -> Option<crom::supervise::Said> {
 // Verifies SR-37.
 #[test]
 fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
+    if !real_time_permitted() {
+        eprintln!("no real-time scheduling allowed here: a component cannot be made to fall only when told");
+        return;
+    }
     use crom::State::{Active, Inactive, Unconfigured};
     let f = Fixture::new();
     let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
@@ -3020,6 +3162,10 @@ fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
 // Verifies SR-36, SR-37.
 #[test]
 fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does() {
+    if !real_time_permitted() {
+        eprintln!("no real-time scheduling allowed here: a component cannot be made to fall only when told");
+        return;
+    }
     use crom::State::Active;
     let f = Fixture::new();
     let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();

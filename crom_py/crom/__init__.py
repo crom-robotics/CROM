@@ -2165,7 +2165,8 @@ class Client(_Handle):
         """Return the next answer that arrived, as ``(number, response)``, or ``None``.
 
         Raises ``Status.LOST`` once for each loss, before the answers left: answers
-        overwritten before they were taken, or requests its server lost (D-171)."""
+        overwritten before they were taken, requests its server lost, or answers lost on the link
+        between machines; its message says which (D-171)."""
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         seq, available = ctypes.c_uint64(), ctypes.c_bool()
         _lib.check(_lib.lib.crom_client_take(
@@ -3039,7 +3040,8 @@ class RunReport:
     """Cycles in which the step ran."""
 
     held: int
-    """Cycles in which it did not, because an input broke its freshness contract."""
+    """Cycles in which it did not because a contract broke: an input's freshness, a mandatory
+    input missing (D-182). A fault, never a cycle given to the life cycle."""
 
     deadline_misses: int
     """Cycles that finished after their deadline."""
@@ -3058,6 +3060,10 @@ class RunReport:
 
     allocations: int = 0
     """Allocations inside real-time steps: Python is never real time, so always 0 here."""
+
+    withheld: int = 0
+    """Cycles in which it did not because they were given to the life cycle: a transition, a
+    change of parameters or work in quiet under way (D-182). Normal operation, not ``held``."""
 
 
 class Cycle:
@@ -3894,7 +3900,7 @@ class _Runner:
 def _report_from(c):
     return RunReport(
         c.name.decode('utf-8', 'replace'), Stop(c.stop), c.steps, c.held, c.deadline_misses, c.skipped,
-        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations)
+        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations, c.withheld)
 
 
 def _trigger_list(triggers):

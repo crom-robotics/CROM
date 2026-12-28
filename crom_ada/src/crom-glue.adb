@@ -97,7 +97,8 @@ package body Crom.Glue is
          Max_Late          => To_Duration (R.Max_Late_Ns),
          Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
          Budget_Overruns   => R.Budget_Overruns,
-         Allocations       => R.Allocations);
+         Allocations       => R.Allocations,
+         Withheld          => R.Withheld);
    end To_Report;
 
    function Checked (Handle : System.Address; What : String) return System.Address is

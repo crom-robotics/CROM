@@ -1224,6 +1224,52 @@ unsafe extern "C" fn waited_work(context: *mut c_void) -> crom_status_t {
     waited.answer
 }
 
+// Work in quiet long enough for several cycles of 1 ms to be due meanwhile.
+unsafe extern "C" fn slow_work(_: *mut c_void) -> crom_status_t {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    CROM_OK
+}
+
+// D-182: the cycles due during work in quiet are withheld, never held: the report of each
+// activity says them apart (crom_run_report_t.withheld).
+#[test]
+fn work_in_quiet_from_c_withholds_cycles_and_holds_none() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (a_book, b_book) = (Book::default(), Book::default());
+    let a = activity(component, "a", 1, &stage(&a_book, &[]));
+    let b = activity(component, "b", 1, &stage(&b_book, &[]));
+    let empty = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
+    let mut reports = [crom_run_report_t { held: u64::MAX, withheld: u64::MAX, ..empty }; 2];
+    let (component_at, list) = (component as usize, [a as usize, b as usize]);
+    std::thread::scope(|s| {
+        let reports = &mut reports;
+        let run = s.spawn(move || {
+            let list = list.map(|p| p as *mut crom_activity_t);
+            let component = component_at as *mut crom_component_t;
+            unsafe { crom_run(component, 0, None, null_mut(), list.as_ptr(), 2, null(), 0, reports.as_mut_ptr(), 2) }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while a_book.steps.load(Ordering::SeqCst) < 5 {
+            assert!(std::time::Instant::now() < deadline, "no steps");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..3 {
+            let status = unsafe { crom_component_in_quiet(component, Some(slow_work), null_mut(), 20_000_000_000) };
+            assert_eq!(status, CROM_OK, "{}", last_error());
+        }
+        b_book.stop_after.store(b_book.steps.load(Ordering::SeqCst) + 5, Ordering::SeqCst);
+        assert_eq!(run.join().unwrap(), CROM_OK, "{}", last_error());
+    });
+    assert!(reports.iter().all(|r| r.held == 0), "{reports:?}");
+    assert!(reports.iter().map(|r| r.withheld).sum::<u64>() > 0, "{reports:?}");
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}
+
 // D-180: crom_component_in_quiet waits for the work and gives its status; at once in the
 // caller's thread with no run, in the thread of the run while one drives the component (and
 // the component is not held: the work makes transitions of it); its context on the stack.

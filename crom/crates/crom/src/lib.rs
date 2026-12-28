@@ -177,7 +177,7 @@ pub use lifetime::{init, init_with, ok, shutdown, why, Why};
 pub mod signals {
     pub use crom_shm::shutdown::{ask, group_gone, kill_group};
 }
-pub use error::{Error, MessageError};
+pub use error::{Error, Loss, MessageError};
 pub use group::{fail_transition, refuse};
 pub use guarded::{Guarded, GuardedStats};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};

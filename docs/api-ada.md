@@ -301,8 +301,8 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   `Crom.Schedule` aggregate with `Period`, `Deadline`, `Max_Cycles` and `Handle_Signals`. The first cycle starts at once and the
   next ones at fixed instants, without drift. Cycles that a long step ran over are
   skipped, not replayed.
-- **Monitors.** The `Run_Report` has `Reason`, `Steps`, `Held`, `Deadline_Misses`,
-  `Skipped`, `Max_Step` and `Max_Late`.
+- **Monitors.** The `Run_Report` has `Reason`, `Steps`, `Held`, `Withheld`, `Deadline_Misses`,
+  `Skipped`, `Max_Step` and `Max_Late`; a broken contract (`Held`) is told apart from a cycle given to the life cycle: a transition, a change of parameters or work in quiet (`Withheld`, D-182).
 - **Reactions.** A missed deadline is said, at most every ten seconds. With
   `On_Miss => Crom.Stop, Miss_After => 3, Miss_Within => 5` the run stops after 3 misses
   in the last 5 cycles (at most 64); `Crom.Deactivate` takes the component to inactive,
