@@ -4432,6 +4432,19 @@ once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
 
+**The state an earlier run left** (found with crom_py
+`test_the_process_starts_where_it_says` under load: the process left active by a run before,
+started inactive by the next, ran one step that nobody activated). The threads of a run go
+before its driver makes its first transition, and a component keeps between runs the state the
+last one left: a step that came first entered on that state, and `reached` counted the
+activations of earlier runs. The driver of a run now says, when it takes the component
+(`lead_life`, before the threads go), that it is still taking it to its starting state
+(`Life::set_starting`, only when it has transitions to make); until it got there, gave up (a
+transition refused or failed) or ended, no step of the component enters (`Life::enter_step`)
+and no chain of the run begins (`reached`), whatever its state says. Test:
+`run_components.rs::no_step_enters_until_the_driver_of_the_run_took_its_component_to_its_starting_state`
+(the driver made and never driving: the order certain; failed every time before).
+
 ### 8.35 Requests are served as they come (D-181)
 
 **What.** Rule 5 of 8.23 changes for requests. A step woken by the requests to its servers

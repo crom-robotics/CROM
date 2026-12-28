@@ -3829,7 +3829,9 @@ def test_the_process_starts_where_it_says(monkeypatch):
             crom.shutdown()
         running.join(10)
         crom.clear_shutdown()
-        assert done and steps == [1]
+        # One step once activated; a cycle that met the activation is counted withheld (D-182),
+        # so its number may be past 1.
+        assert done and len(steps) == 1, steps
     finally:
         crom.start_in('active')
     assert status_of(crom.start_in, 'finalized') == crom.Status.ARGUMENT
