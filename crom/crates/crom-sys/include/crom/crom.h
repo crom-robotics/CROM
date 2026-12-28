@@ -2078,10 +2078,12 @@ crom_status_t crom_activity_on_new_data_of(
 /** (1.14, D-161, D-173) The same for `topics` (`count` names, at most 64, each once), by name,
  * without reading them. */
 crom_status_t crom_activity_on_topics(crom_activity_t * activity, const char * const * topics, size_t count);
-/** (1.14, D-174) How `component` runs when it runs in one way: exactly crom_activity_create
- * with the component's name (an activity, as crom ps, crom check and the trace see it), kept
- * as its declared schedule. A run refuses a component that declares its schedule and also
- * has activities (its step is then one more activity); a second one is refused at once. Its
+/** (1.14, D-174) How `component` runs when it runs in one way: an activity, kept by the
+ * component, that is its one cycle (`/component` in crom ps, crom check and the trace) and in
+ * a run drives its life cycle itself, between its steps, with the code of
+ * crom_component_on_transition; crom_run with lists refuses such a component. A run refuses
+ * a component that declares its schedule and also has activities (its step is then one more
+ * activity); a second one is refused at once. Its
  * schedule's `lifecycle_services` says whether the component offers the services of a managed
  * node; `handle_signals` is not used (the run takes the signals, as any run). */
 crom_status_t crom_component_schedule(

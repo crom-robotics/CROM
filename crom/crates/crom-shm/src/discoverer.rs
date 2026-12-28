@@ -471,4 +471,22 @@ mod tests {
         assert!(settle(&dir, Duration::from_secs(5)), "nothing left to wait for");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // With a job alive it still waits for its round, which comes at once and does what changed.
+    #[test]
+    fn settling_a_domain_with_a_job_alive_waits_for_its_round() {
+        let dir = std::env::temp_dir().join(format!("crom-discoverer-alive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let job =
+            Arc::new(Counting { runs: AtomicUsize::new(0), slots: AtomicUsize::new(0), readers: AtomicUsize::new(0) });
+        let dynamic: Arc<dyn Job> = job.clone();
+        let domain = join(&dir, &dynamic).unwrap();
+        until(|| job.runs.load(SeqCst) >= 1 && domain.caught_up(domain.epoch().value()));
+        let before = job.slots.load(SeqCst);
+        domain.epoch().bump();
+        assert!(settle(&dir, Duration::from_secs(5)), "caught up");
+        assert!(domain.caught_up(domain.epoch().value()) && job.slots.load(SeqCst) > before);
+        drop((dynamic, job));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

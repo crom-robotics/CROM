@@ -63,8 +63,9 @@ const tfVelocity = lib.func(
 const viewOf = lib.func('void crom_tf_view_of(void *)');
 
 /** @internal The activity whose step runs now (D-161: steps are made in the thread of
- * Node), so that a lookup sees what that activity's cycle took when it began (8.25). */
-export const stepOf = new AsyncLocalStorage<unknown>();
+ * Node), so that a lookup sees what that activity's cycle took when it began (8.25). Typed
+ * here, so that the declarations of the package need nothing of Node. */
+export const stepOf: { run<R>(step: unknown, f: () => R): R; getStore(): unknown } = new AsyncLocalStorage<unknown>();
 
 
 type Three = [number, number, number];

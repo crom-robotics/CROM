@@ -620,6 +620,9 @@ fn an_activity_that_sleeps_until_data_comes_takes_a_remap_and_hears_its_new_topi
     let mut writer = t.component("writer");
     let mut busy = writer.connect_out::<Text>("/busy").unwrap();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/sleeper"]);
         let listener = &listener;
         let run = s.spawn(move || crom::run(&[listener], vec![listen], vec![]));
         // Remapped while it sleeps: it answers without any data on /quiet.
@@ -637,6 +640,8 @@ fn an_activity_that_sleeps_until_data_comes_takes_a_remap_and_hears_its_new_topi
                 break;
             }
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     let heard = heard.lock().unwrap();
@@ -669,6 +674,9 @@ fn a_chain_follows_the_topics_of_the_step_whose_input_moved_and_keeps_the_others
     let mut writer = t.component("writer");
     let mut moved = writer.connect_out::<Text>("/moved").unwrap();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/pair"]);
         let pair = &pair;
         let run = s.spawn(move || crom::run(&[pair], vec![], vec![chain]));
         let deadline = Instant::now() + WAIT;
@@ -685,6 +693,8 @@ fn a_chain_follows_the_topics_of_the_step_whose_input_moved_and_keeps_the_others
                 break;
             }
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     let heard = heard.lock().unwrap();
@@ -727,6 +737,9 @@ fn a_trigger_on_ports_follows_an_input_the_program_moves_and_never_owns_it() {
     let mut moved = writer.connect_out::<Text>("/moved").unwrap();
     let started = Instant::now();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/reader"]);
         let reader = &reader;
         let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
         for n in 0..1000 {
@@ -740,6 +753,8 @@ fn a_trigger_on_ports_follows_an_input_the_program_moves_and_never_owns_it() {
             moved.set(&text(&format!("moved {n}"))).unwrap();
             std::thread::sleep(Duration::from_millis(10));
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     assert!(started.elapsed() < Duration::from_secs(4), "woken by the clock, not by data: {:?}", started.elapsed());
@@ -777,6 +792,9 @@ fn a_trigger_on_ports_follows_a_remap_from_outside_and_says_which_input_has_news
     let mut writer = t.component("writer");
     let mut moved = writer.connect_out::<Text>("/moved").unwrap();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/pair"]);
         let reader = &reader;
         let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
         let deadline = Instant::now() + WAIT;
@@ -793,6 +811,8 @@ fn a_trigger_on_ports_follows_a_remap_from_outside_and_says_which_input_has_news
             moved.set(&text(&format!("moved {n}"))).unwrap();
             std::thread::sleep(Duration::from_millis(10));
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     assert!(news.load(Ordering::SeqCst) >= 3);
@@ -851,6 +871,9 @@ fn a_trigger_on_ports_made_empty_watches_what_it_is_given_later_and_then_nothing
     let mut out = writer.connect_out::<Text>("/late").unwrap();
     let started = Instant::now();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/late"]);
         let reader = &reader;
         let run = s.spawn(move || crom::run(&[reader], vec![], vec![chain]));
         std::thread::sleep(Duration::from_millis(100));
@@ -864,6 +887,8 @@ fn a_trigger_on_ports_made_empty_watches_what_it_is_given_later_and_then_nothing
             out.set(&text(&format!("late {n}"))).unwrap();
             std::thread::sleep(Duration::from_millis(10));
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     assert!(started.elapsed() < Duration::from_secs(4), "woken by the clock, not by data: {:?}", started.elapsed());
@@ -911,6 +936,9 @@ fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
     let mut moved = writer.connect_out::<Text>("/moved").unwrap();
     let started = Instant::now();
     std::thread::scope(|s| {
+        // On a failed assertion its run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/watcher"]);
         let reader = &reader;
         let run = s.spawn(move || crom::run(&[reader], vec![], vec![]));
         for n in 0..1000 {
@@ -923,6 +951,8 @@ fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
             moved.set(&text(&format!("moved {n}"))).unwrap();
             std::thread::sleep(Duration::from_millis(10));
         }
+        // It ends by itself once it heard: else a failure, not a scope that waits for ever.
+        crom::testing::wait_until(|| run.is_finished(), "the run to end by itself", Duration::from_secs(10));
         run.join().unwrap().unwrap();
     });
     assert!(started.elapsed() < Duration::from_secs(5), "woken by data: {:?}", started.elapsed());

@@ -133,8 +133,12 @@ struct Inbox {
 
 impl Inbox {
     // Takes what arrived, once all before was handed out; `note` sees every message, with
-    // the number its header gives, if it has one.
-    fn refill(&mut self, input: &mut RawIn, mut note: impl FnMut(SampleInfo, Option<u64>)) -> Result<(), Error> {
+    // the number its header gives and its body, if it has one.
+    fn refill(
+        &mut self,
+        input: &mut RawIn,
+        mut note: impl FnMut(SampleInfo, Option<(u64, &[u8])>),
+    ) -> Result<(), Error> {
         if !self.items.is_empty() {
             return Ok(());
         }
@@ -143,7 +147,7 @@ impl Inbox {
         input.take_each(
             &mut (bytes, items, largest),
             |(bytes, items, largest), message, info: SampleInfo| {
-                note(info, split(message).map(|(seq, _)| seq));
+                note(info, split(message));
                 // What is too short to say which request it is, is not one: it is left out.
                 if let Some((seq, body)) = split(message) {
                     **largest = (**largest).max(body.len());
@@ -311,6 +315,16 @@ impl Answers {
     // 0 (nobody) if it has no reply topic.
     fn number(&self, key: u64) -> u64 {
         self.numbers.get(&key).copied().unwrap_or(0)
+    }
+
+    // Tells `client`, if it is still there, that `count` of its requests were lost, with the
+    // notice `bytes`: it takes `count` numbers of its reply topic, one per call, so that the
+    // client counts them all also if the notice is overwritten (D-171).
+    fn tell(&mut self, client: u64, count: u64, bytes: &[u8]) -> Result<(), Error> {
+        if let Some(output) = self.outputs.get_mut(&client) {
+            output.skip(count.saturating_sub(1));
+        }
+        self.send(client, bytes)
     }
 
     // Answers `client`, if it is still there.
@@ -547,8 +561,8 @@ impl BytesServer {
     // just before the first that came after them.
     fn refill(&mut self) -> Result<(), Error> {
         let lost = &mut self.lost;
-        let taken = self.inbox.refill(&mut self.requests, |info, number| {
-            if let (true, Some(number)) = (info.lost > 0, number) {
+        let taken = self.inbox.refill(&mut self.requests, |info, message| {
+            if let (true, Some((number, _))) = (info.lost > 0, message) {
                 lost.push((info.writer, number.saturating_sub(info.lost), info.lost));
             }
         });
@@ -560,7 +574,7 @@ impl BytesServer {
             self.buffer.extend_from_slice(&header.to_le_bytes());
             self.buffer.extend_from_slice(&body);
             // A client gone has nobody to tell; one that cannot be told counts it anyway.
-            let _ = self.answers.send(self.answers.number(writer), &self.buffer);
+            let _ = self.answers.tell(self.answers.number(writer), count, &self.buffer);
         }
         self.lost.clear();
         taken
@@ -641,6 +655,8 @@ pub struct BytesClient {
     // by `take`; every call it was told was lost; and the last request it was told its
     // server lost (a second server tells it again).
     unsaid: u64,
+    // Numbers that notices it received took before themselves, not yet seen as lost.
+    owed: u64,
     // Of `unsaid`, how many were lost on the link between machines.
     unsaid_on_link: u64,
     lost: u64,
@@ -689,6 +705,15 @@ impl Waiting {
     }
 }
 
+// The numbers a message of a reply topic took before itself: for a notice of `k` lost
+// requests, `k - 1` (D-171); none for an answer.
+fn notice_numbers(seq: u64, body: &[u8]) -> u64 {
+    if seq & LOST_MARK == 0 {
+        return 0;
+    }
+    body.try_into().map_or(0, u64::from_le_bytes).saturating_sub(1)
+}
+
 // What a client takes next: an answer (its number and where its bytes are in the inbox), or
 // calls lost: requests its server lost, or answers of its own.
 enum Got {
@@ -697,7 +722,9 @@ enum Got {
 }
 
 impl BytesClient {
-    pub(crate) fn new(requests: RawOut, replies: RawIn, movable: Movable) -> Self {
+    pub(crate) fn new(requests: RawOut, mut replies: RawIn, movable: Movable) -> Self {
+        // What its reply topic loses it says itself: only it knows the numbers a notice takes.
+        replies.owner_says_lost();
         BytesClient {
             requests,
             replies,
@@ -707,6 +734,7 @@ impl BytesClient {
             waiting: Waiting::default(),
             answer: Vec::new(),
             unsaid: 0,
+            owed: 0,
             unsaid_on_link: 0,
             lost: 0,
             stray: 0,
@@ -754,6 +782,7 @@ impl BytesClient {
         self.inbox.items.clear();
         self.waiting = Waiting::default();
         self.unsaid = 0;
+        self.owed = 0;
         self.unsaid_on_link = 0;
         Ok(())
     }
@@ -816,13 +845,24 @@ impl BytesClient {
         self.outside();
         loop {
             if self.inbox.items.is_empty() {
-                // Every answer on its topic is for it: what the core counts lost there is its own,
-                // and of that, what never reached its writer was lost on the link (the gateway
-                // asked for it outside, D-175).
-                let (unsaid, upstream) = (&mut self.unsaid, self.replies.lost_upstream());
-                self.inbox.refill(&mut self.replies, |info, _| *unsaid += info.lost)?;
-                let on_link = self.replies.lost_upstream() - upstream;
+                // Every number of its topic is a call of its own (D-171): what its drains lost is
+                // calls lost, but for the numbers a notice took before itself, which its writer
+                // left unused. Those are lost in the drain of the notice, or in a later one when
+                // the notice was handed out as the latest value before its history had it. Of
+                // the rest, what its writer left unused was lost on the link (the gateway asked
+                // for it outside and got no answer, D-175).
+                let owed = &mut self.owed;
+                self.inbox.refill(&mut self.replies, |_, message| {
+                    *owed += message.map_or(0, |(seq, body)| notice_numbers(seq, body));
+                })?;
+                let (lost, unused) = self.replies.take_drained_lost();
+                let paid = unused.min(self.owed);
+                self.owed -= paid;
+                let on_link = unused - paid;
+                self.unsaid += lost - paid;
                 self.unsaid_on_link = (self.unsaid_on_link + on_link).min(self.unsaid);
+                // Said as the core says losses, by their cause.
+                self.replies.say_lost(lost - paid, on_link);
             }
             if self.unsaid_on_link > 0 {
                 let count = std::mem::take(&mut self.unsaid_on_link);

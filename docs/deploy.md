@@ -176,8 +176,8 @@ blocks once with its own figure, so a holder that never holds it adds nothing.
 
 Who integrates a system decides when its activities run, without touching their code:
 
-- **`order`**: activities of one machine (`/component`, or `/component:activity` for one
-  that is not the main one) that run one after the other in every period, each seeing what
+- **`order`**: activities of one machine (`/component` for the schedule a component declares,
+  its one cycle; `/component:activity` for one of its activities) that run one after the other in every period, each seeing what
   those before it wrote in that same period. Between processes each starts at its offset
   in the period of the machine, taken from the deadlines (the second at the deadline of the
   first, and so on); in one process the next starts as soon as the one before ends, with
@@ -195,7 +195,7 @@ the chains with it: in an order a stage adds its deadline, not its period. `crom
 carries the table of each machine in its release (`crom.schedule`); on this computer
 `crom schedule set` puts it in the domain (see the [CLI reference](cli.md#crom-schedule)).
 Each process takes it when it starts. `ordered.system.yaml` of `crom_examples` orders three
-processes in three languages.
+processes in three languages (`system_ordered`: `order: [/camera, /smoother, /pilot]`).
 
 ## Modes of the system: `modes:`
 

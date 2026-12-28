@@ -53,7 +53,10 @@ fn all(value: u64) -> CycleStatus {
         lost: value,
         busy: value,
         withheld: value,
-        console_lost: value,
+        late_cause: 0,
+        late_cause_ns: 0,
+        // A word of the process, outside the snapshot of the cycles (D-186).
+        console_lost: 0,
     }
 }
 
@@ -97,6 +100,8 @@ fn what_is_written_is_what_is_read() {
         lost: 6,
         busy: 7,
         withheld: 8,
+        late_cause: 0,
+        late_cause_ns: 0,
         console_lost: 9,
     };
     writer.write(&status);
@@ -150,6 +155,8 @@ fn a_page_made_with_what_it_says_is_never_found_saying_nothing() {
     // Whoever looks while it is made finds no page, or one that says it all.
     let stop = AtomicBool::new(false);
     std::thread::scope(|threads| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         threads.spawn(|| {
             while !stop.load(Ordering::SeqCst) {
                 for (_, info) in scan_status(&sub).unwrap_or_default() {
@@ -314,6 +321,8 @@ fn readers_never_see_half_an_update() {
     let (done, path) = (AtomicBool::new(false), &path);
     let done = &done;
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::Relaxed));
         let readers: Vec<_> = (0..3)
             .map(|_| {
                 scope.spawn(move || {
@@ -411,6 +420,8 @@ fn requests_reach_the_component_and_come_back_answered() {
     let done = AtomicBool::new(false);
     let (done, path) = (&done, &path);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::Relaxed));
         let requesters: Vec<_> = (0..4u64)
             .map(|who| {
                 scope.spawn(move || {
@@ -511,6 +522,8 @@ fn a_request_out_of_time_is_withdrawn_or_known_to_be_under_way() {
     let (mut withdrawn, mut under_way, mut answered) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let stop = AtomicBool::new(false);
     let taken = std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::Relaxed));
         let component = scope.spawn(|| {
             let mut taken = BTreeSet::new();
             let mut turn = 0u64;

@@ -308,6 +308,11 @@ fn deactivating_the_component_does_not_stop_its_event_loop() {
     let checked = std::thread::scope(|s| {
         let asker = s.spawn(|| {
             let (page, _) = t.wait_page("/robot");
+            // The run is shut down on any way out of here, a failed assertion included: never a
+            // scope that waits for ever.
+            let _end = crom_shm::guard::defer(|| {
+                let _ = crom_shm::request(&page, Transition::Shutdown as u64, LONG);
+            });
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(crom_shm::request(&page, Transition::Deactivate as u64, LONG).unwrap(), TRANSITION_OK);
             let state = crom_shm::read_status(&page).unwrap().map(|i| State::from_code(i.status.lifecycle));

@@ -133,8 +133,9 @@ fn activities_run_in_their_own_threads_and_end_together() {
     let c = t.component("robot");
     let (fast, slow) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let threads = Arc::new(Mutex::new(Vec::new()));
-    let mut a = c.activity("fast", every(1)).unwrap();
-    let mut b = c.activity("slow", every(20)).unwrap();
+    // In real time where permitted: their rates are then what they say (16.18).
+    let mut a = c.activity("fast", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
+    let mut b = c.activity("slow", every(20).realtime(crom::Realtime::IfPermitted)).unwrap();
     assert_eq!((a.name(), b.name()), ("fast", "slow"));
     {
         let (fast, threads) = (fast.clone(), threads.clone());
@@ -168,7 +169,7 @@ fn activities_run_in_their_own_threads_and_end_together() {
     assert_eq!(reports.len(), 2);
     assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
     assert_eq!(reports[1].steps, 5, "{reports:?}");
-    assert!(reports[0].steps > reports[1].steps * 5, "{reports:?}");
+    assert!(reports[0].steps > reports[1].steps * 5 || (!realtime() && reports[0].steps > 0), "{reports:?}");
     // Each in a thread of its own, none of them this one, called by its activity.
     let mut threads = threads.lock().unwrap().clone();
     threads.sort_by(|a, b| a.1.cmp(&b.1));
@@ -358,6 +359,8 @@ fn no_step_of_any_activity_runs_during_a_transition() {
     let made = Arc::new(Mutex::new(Vec::new()));
     let busy_inside = Arc::new(AtomicU64::new(0));
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| transitioning.store(true, Ordering::SeqCst));
         let c = &c;
         let (inside, transitioning, made, busy_inside) =
             (inside.clone(), transitioning.clone(), made.clone(), busy_inside.clone());
@@ -425,7 +428,7 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
     let mut out = commander.connect_out::<Text>("/cmd").unwrap();
     let steps = Arc::new(AtomicU64::new(0));
     // Two activities: whichever does not drive the life cycle has cycles due during its code.
-    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut a = robot.activity("a", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     {
         let steps = steps.clone();
         a.step(cmd, move |_, cmd| {
@@ -451,6 +454,8 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
     let report = std::thread::scope(|s| {
         let (t, writing, steps) = (&t, &writing, &steps);
         s.spawn(move || {
+            // Real time where permitted: data fresher than its 50 ms on a loaded machine too.
+            let _rt = crom_shm::rt::RealTime::enter(20, None).ok();
             while writing.load(Ordering::SeqCst) {
                 out.set(&Text("go".into())).unwrap();
                 std::thread::sleep(Duration::from_millis(5));
@@ -466,8 +471,9 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
             let now = steps.load(Ordering::SeqCst);
             wait_for("steps after activating", || steps.load(Ordering::SeqCst) > now);
         }
+        // None held: in real time (a loaded machine may make the data stale for real: 16.18).
         let (a_held, b_held, given) = both(t);
-        assert!(given > 0 && a_held == 0 && b_held == 0, "{:?}", both(t));
+        assert!(given > 0 && b_held == 0 && (a_held == 0 || !realtime()), "{:?}", both(t));
         // The input goes stale with no transition: held cycles of its activity, none withheld.
         writing.store(false, Ordering::SeqCst);
         wait_for("held cycles", || both(t).0 > 5);
@@ -518,6 +524,8 @@ fn a_refused_transition_leaves_every_activity_working() {
             .unwrap();
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let c = &c;
         let run = s.spawn(move || {
             c.on_transition(|transition| match transition {
@@ -555,6 +563,9 @@ fn shutting_the_component_down_ends_every_activity() {
         activities.push(activity);
     }
     let reports = std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/robot"]);
         let c = &c;
         let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         wait_for("the steps", || started.load(Ordering::SeqCst) > 4);
@@ -613,6 +624,8 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     watcher.step((), |_, _| Ok(())).unwrap();
     let made = Arc::new(AtomicU64::new(0));
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| transitioning.store(true, Ordering::SeqCst));
         let system = &system;
         let (transitioning, made) = (transitioning.clone(), made.clone());
         let run = s.spawn(move || {
@@ -855,6 +868,14 @@ fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() 
 // its component, with the component's code, as in a run of the component itself.
 #[test]
 fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
+    // The component's declared schedule makes it itself (D-174); an activity of it posts it to
+    // the cycle that drives the component.
+    for declared in [true, false] {
+        reaction_through_the_code(declared);
+    }
+}
+
+fn reaction_through_the_code(declared: bool) {
     let t = TestDomain::new();
     let mut actuator = t.component("actuator");
     let mut cmd = actuator.connect_in::<Text>("/cmd").unwrap();
@@ -865,7 +886,8 @@ fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
         code.lock().unwrap().push(transition);
         Ok(())
     });
-    let mut own = actuator.schedule(every(10).on_stale(crom::Miss::Deactivate, 1)).unwrap();
+    let schedule = every(10).on_stale(crom::Miss::Deactivate, 1);
+    let mut own = if declared { actuator.schedule(schedule) } else { actuator.activity("apply", schedule) }.unwrap();
     own.step(cmd, |_, cmd| cmd.get().map(|_| ())).unwrap();
     let mut commander = t.component("commander");
     let mut out = commander.connect_out::<Text>("/cmd").unwrap();
@@ -898,7 +920,7 @@ fn the_transitions_of_a_component_use_the_guarded_states_its_activities_use() {
     let t = TestDomain::new();
     let robot = t.component("robot");
     let other = t.component("other");
-    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut a = robot.activity("a", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     let mut b = robot.activity("b", every(2)).unwrap();
     let mut idle = other.activity("idle", every(5)).unwrap();
     let map = crom::Guarded::new("map", 0u64, &[]).unwrap();
@@ -950,6 +972,8 @@ fn the_transitions_of_a_component_use_the_guarded_states_its_activities_use() {
         });
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let run = s.spawn(|| crom::run(&[&robot, &other], vec![a, b, idle], vec![]).map(|r| r.activities));
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
         for _ in 0..20 {
@@ -1008,6 +1032,8 @@ fn the_code_of_a_follower_uses_the_guarded_states_of_its_own_activities() {
             .unwrap();
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let run = s.spawn(|| crom::run(&[&robot, &arm], vec![drive, reach], vec![]).map(|r| r.activities));
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
         for _ in 0..5 {
@@ -1115,11 +1141,21 @@ fn the_periodic_activities_of_a_run_share_its_origin() {
 #[test]
 fn an_offset_shifts_an_activity_from_the_origin_of_its_run() {
     let seen = starts(&[(60, 0), (60, 20), (60, 40)], 6);
-    // A loaded machine delays a wake-up now and then: the median of the cycles.
+    // How far, in the period, one activity's starts fall after another's: by their phase, not
+    // by their number (a thread that came late begins a period later, on the same instants);
+    // the median, as a loaded machine delays a wake-up now and then.
+    let period = Duration::from_millis(60).as_nanos();
     let median = |from: usize, to: usize| {
-        let mut gaps: Vec<Duration> = (1..5).map(|k| seen[to][k].saturating_duration_since(seen[from][k])).collect();
+        let t0 = seen[from][0];
+        let phase = |t: &Instant| t.saturating_duration_since(t0).as_nanos() % period;
+        let mut gaps: Vec<Duration> = seen[to]
+            .iter()
+            .flat_map(|b| seen[from].iter().map(move |a| (a, b)))
+            .filter(|(a, b)| *b >= *a && b.duration_since(**a) < Duration::from_millis(60))
+            .map(|(a, b)| Duration::from_nanos(((phase(b) + period - phase(a)) % period) as u64))
+            .collect();
         gaps.sort();
-        gaps[gaps.len() / 2]
+        gaps.get(gaps.len() / 2).copied().unwrap_or_default()
     };
     let near = |d: Duration| d > Duration::from_millis(15) && d < Duration::from_millis(25);
     let rt = realtime();

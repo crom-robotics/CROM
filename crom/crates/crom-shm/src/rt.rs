@@ -142,6 +142,37 @@ pub fn thread_cpu_now() -> std::time::Duration {
     crate::sys::thread_cpu()
 }
 
+/// The scheduler's figures of the thread that opened it (`/proc/thread-self/schedstat`):
+/// read without allocating, one system call (D-184). For what a late real-time cycle says.
+#[derive(Debug)]
+pub struct ThreadSched(std::fs::File);
+
+impl ThreadSched {
+    /// Opens the figures of the calling thread; `None` where `/proc` cannot say them.
+    #[must_use]
+    pub fn open() -> Option<Self> {
+        std::fs::File::open("/proc/thread-self/schedstat").ok().map(ThreadSched)
+    }
+
+    /// Time it ran and time it waited, runnable, for a processor, in nanoseconds.
+    #[must_use]
+    pub fn read(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::FileExt;
+        let mut buf = [0u8; 96];
+        let n = self.0.read_at(&mut buf, 0).ok()?;
+        parse_schedstat(buf.get(..n)?)
+    }
+}
+
+// The first two numbers of a schedstat line: run and wait, in nanoseconds.
+fn parse_schedstat(text: &[u8]) -> Option<(u64, u64)> {
+    let mut numbers = text.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty()).map(|w| {
+        w.iter()
+            .try_fold(0u64, |n, d| d.is_ascii_digit().then(|| n.saturating_mul(10).saturating_add(u64::from(d - b'0'))))
+    });
+    Some((numbers.next()??, numbers.next()??))
+}
+
 /// Sleeps until `deadline` of [`monotonic_now`], an absolute time: a thread preempted
 /// between working out its next wake-up and sleeping does not wake later for it (D-46). It
 /// may return early (a signal): the caller looks at the time again.
@@ -341,3 +372,27 @@ pub fn current_cpu() -> Option<usize> {
 }
 
 pub use crate::watch::{marked as marked_now, note as note_allocation, watched as allocations_watched, Watching};
+
+#[cfg(test)]
+mod sched_tests {
+    use super::{parse_schedstat, ThreadSched};
+
+    // The two figures of a schedstat line, and nothing made up from what is not one.
+    #[test]
+    fn the_figures_of_a_thread_are_read_and_what_is_not_one_is_not() {
+        assert_eq!(parse_schedstat(b"123 456 7\n"), Some((123, 456)));
+        assert_eq!(parse_schedstat(b"  9   10 "), Some((9, 10)));
+        for wrong in [&b""[..], b"12", b"12 x4 5", b"-1 2 3"] {
+            assert_eq!(parse_schedstat(wrong), None, "{:?}", String::from_utf8_lossy(wrong));
+        }
+        // This thread's, where /proc says them: what it ran grows as it runs.
+        if let Some(sched) = ThreadSched::open() {
+            let (ran, _) = sched.read().unwrap();
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(5) {
+                std::hint::spin_loop();
+            }
+            assert!(sched.read().unwrap().0 > ran);
+        }
+    }
+}

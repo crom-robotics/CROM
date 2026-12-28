@@ -90,6 +90,8 @@ mod watch {
         let done = AtomicBool::new(false);
         let seen = Mutex::new(Vec::new());
         let result = std::thread::scope(|threads| {
+            // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+            let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, SeqCst));
             threads.spawn(|| supervise(&listener, &done, &gate, &seen));
             let watched = threads.spawn(|| {
                 let fd = install();
@@ -196,6 +198,7 @@ mod watch {
             (libc::SYS_openat, "openat"),
             (libc::SYS_read, "read"),
             (libc::SYS_write, "write"),
+            (libc::SYS_pread64, "pread64"),
             (libc::SYS_close, "close"),
             (libc::SYS_munmap, "munmap"),
             (libc::SYS_madvise, "madvise"),
@@ -294,6 +297,23 @@ fn until_watched(dir: &str) {
         assert!(start.elapsed() < Duration::from_secs(5), "the watcher never took the writers");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+// What saying a late cycle takes: the line (a write) and, for a real-time cycle, its thread's
+// figures, read once for its cause (D-184): never a read without the line.
+// A late cycle wakes the thread of the console (D-186), which never waits, and reads the
+// figures of its thread to say why (D-184): nothing is written by it.
+fn says_late(nr: i64) -> bool {
+    nr == watch::sys(libc::SYS_futex) || nr == watch::sys(libc::SYS_pread64)
+}
+
+// The wakes of the console and the figures read among `calls`: one line at most, so at most
+// one of each (a wake only when the thread of the console sleeps, D-186).
+fn late_lines(calls: &[i64]) -> (usize, usize) {
+    let count = |n: libc::c_long| calls.iter().filter(|&&nr| nr == watch::sys(n)).count();
+    let (woke, read) = (count(libc::SYS_futex), count(libc::SYS_pread64));
+    assert!(read <= 1 && woke <= 1, "{woke} wakes, {read} reads of the thread's figures");
+    (woke, read)
 }
 
 // The calls made, by name, apart from those `allowed` lets through.
@@ -401,7 +421,7 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_futex)).count();
     assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_futex)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a cycle made system calls (opened: {:?})",
         watch::OPENED.lock().unwrap()
@@ -422,6 +442,8 @@ fn a_late_cycle_says_so_without_waiting_for_the_console() {
     let schedule = Schedule::every(Duration::from_millis(2)).deadline(Duration::from_millis(1)).handle_signals(false);
     let (held, done) = (AtomicBool::new(false), AtomicBool::new(false));
     let ((steps, late), calls) = std::thread::scope(|threads| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| held.store(true, SeqCst));
         // Whoever writes on the console of the process, as long as the cycles run.
         threads.spawn(|| {
             let console = std::io::stderr().lock();
@@ -468,10 +490,75 @@ fn a_late_cycle_says_so_without_waiting_for_the_console() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_futex)).count();
     assert!(said <= 1, "{said} lines");
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_futex)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a late cycle waited to say so"
     );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A late real-time cycle says its cause (D-184): its thread's figures, read once when it says
+// the line, never in a cycle that was not late; and its status page carries the cause.
+// Verifies SR-30.
+#[test]
+fn a_late_real_time_cycle_reads_its_figures_once_to_say_why() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-cause", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let c = component(&dir, "node");
+    let schedule = Schedule::every(Duration::from_millis(2))
+        .deadline(Duration::from_millis(1))
+        .realtime(crom::Realtime::IfPermitted)
+        .handle_signals(false);
+    let (((late, rt, said), page), calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        let one = |cycle: &mut Cycle, n: u32| match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(_) => {
+                // Its own work past the deadline, on the clock that makes no system call: in
+                // the first counted cycle, so that a line said here is of it.
+                if n == 2 {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < Duration::from_millis(3) {}
+                }
+                cycle.end(&mut ());
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        one(&mut cycle, 0);
+        one(&mut cycle, 1);
+        // Late already (a loaded machine): its line was said then, not in what is watched.
+        let before = cycle.report().deadline_misses;
+        gate.on();
+        for n in 2..8 {
+            one(&mut cycle, n);
+        }
+        gate.off();
+        let report = cycle.report();
+        let said = usize::from(before == 0 && report.deadline_misses > 0);
+        // Its page, while it is there.
+        let page = crom_shm::scan_status(&c.domain().status_dir())
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| i.status)
+            .find(|s| s.late_cause != crom_shm::LATE_UNKNOWN);
+        drop(cycle);
+        ((report.deadline_misses, report.realtime.is_some(), said), page)
+    });
+    assert!(late >= 1, "the busy step was late");
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || says_late(nr)),
+        Vec::<String>::new(),
+        "a late cycle made other calls to say why"
+    );
+    let (_, read) = late_lines(&calls);
+    // In real time the line says why: read here if said here (the first miss is said at once).
+    assert!(!rt || read == said, "{said} lines, {read} reads");
+    if rt && said == 1 {
+        assert!(
+            page.is_some_and(|s| s.late_cause == crom_shm::LATE_OWN_WORK && s.late_cause_ns >= 3_000_000),
+            "{page:?}"
+        );
+    }
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -492,8 +579,11 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
     let mut input = c.connect_in::<Reading>("/theirs").unwrap();
     // Others: readers of its output and writers of its input, made and dropped all along.
     let stop = std::sync::Arc::new(AtomicBool::new(false));
+    // How many changes the churn made so far: the cycles go on until it made enough (a thread
+    // of no real time on a loaded machine makes fewer in a given time: 16.18).
+    let made = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let churn = {
-        let (dir, stop, fixed) = (dir.clone(), stop.clone(), fixed);
+        let (dir, stop, fixed, made) = (dir.clone(), stop.clone(), fixed, made.clone());
         std::thread::spawn(move || {
             let mut other = component(&dir, "other");
             let mut writer = other.connect_out_with::<Reading>("/theirs", fixed).unwrap();
@@ -508,6 +598,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
                 drop(std::mem::replace(&mut writer, next));
                 writer.set(&Reading { count: 2, value: 0.0 }).unwrap();
                 changes += 1;
+                made.store(changes, SeqCst);
                 std::thread::sleep(Duration::from_millis(3));
             }
             changes
@@ -540,24 +631,28 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
         one(1);
         one(2);
         gate.on();
-        for n in 3..=1000 {
+        // A thousand cycles at least, and until the churn made twenty changes (at most a
+        // hundred thousand: 50 s).
+        let mut n = 3;
+        while n <= 1000 || (made.load(SeqCst) < 20 && n < 100_000) {
             one(n);
+            n += 1;
         }
         gate.off();
         drop(one);
         let report = cycle.report();
         drop(cycle);
-        (report.steps, report.deadline_misses, switches)
+        (report.steps, report.deadline_misses, switches, n - 1)
     });
     stop.store(true, SeqCst);
     let changes = churn.join().unwrap();
-    assert_eq!(steps.0, 1000);
+    assert_eq!(steps.0, steps.3);
     assert!(steps.2 >= 5, "the step read only {} writers: the replaced ones were not taken", steps.2);
     assert!(changes >= 20, "only {changes} changes of readers and writers");
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_futex)).count();
     assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_futex)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "a real-time cycle made system calls while others came and went"
     );
@@ -873,7 +968,7 @@ fn a_guarded_state_free_makes_no_system_calls() {
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_futex)).count();
     assert!(said <= 1, "{said} lines");
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_futex)),
+        unexpected(&calls, |nr| watch::sleeps(nr) || (says_late(nr) && late_lines(&calls).0 <= 1)),
         Vec::<String>::new(),
         "with() in a real-time step made system calls"
     );

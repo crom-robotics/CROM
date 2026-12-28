@@ -659,6 +659,8 @@ fn a_change_from_outside_never_lands_inside_a_step_of_any_activity() {
     let mut asker = t.component("tool");
     let mut tool = Tool::new(&mut asker, "/robot");
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let c = &c;
         let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         let deadline = Instant::now() + LONG;

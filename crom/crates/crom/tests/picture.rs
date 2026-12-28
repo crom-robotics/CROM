@@ -123,6 +123,9 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             busy: 9,
             // What it gave to its life cycle (D-182): carried.
             withheld: 4,
+            // Why its worst late cycle was late (D-184): carried.
+            late_cause: crom_shm::LATE_OWN_WORK,
+            late_cause_ns: 3_000_000,
             // The console lines its process lost (D-186): carried.
             console_lost: 3,
         },
@@ -133,20 +136,27 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
     let back = Picture::decode(&p.encode()).unwrap();
     assert_eq!(back, p);
     assert_eq!(back.cycles[0].name, "/odd\tname\nwith\\slashes");
-    // One of before the console count (24 numbers): none.
-    let older = p.encode().replace(" 5 9 4 3\n", " 5 9 4\n");
+    // A cycle from a machine of before the busy reads (22 numbers): none.
+    let older = p.encode().replace(" 5 9 4 2 3000000 3\n", " 5\n");
     assert_ne!(older, p.encode());
     let back = Picture::decode(&older).unwrap();
-    assert_eq!((back.cycles[0].status.withheld, back.cycles[0].status.console_lost), (4, 0));
+    assert_eq!((back.cycles[0].status.lost, back.cycles[0].status.busy), (5, 0));
     // One of before the cycles withheld (23 numbers): none, and held as it was (D-182).
-    let older = p.encode().replace(" 5 9 4 3\n", " 5 9\n");
+    let older = p.encode().replace(" 5 9 4 2 3000000 3\n", " 5 9\n");
+    assert_ne!(older, p.encode());
     let back = Picture::decode(&older).unwrap();
     let s = back.cycles[0].status;
-    assert_eq!((s.held, s.busy, s.withheld, s.console_lost), (1, 9, 0, 0));
-    // One of before the busy reads (22 numbers): none.
-    let oldest = p.encode().replace(" 5 9 4 3\n", " 5\n");
-    let back = Picture::decode(&oldest).unwrap();
-    assert_eq!((back.cycles[0].status.lost, back.cycles[0].status.busy), (5, 0));
+    assert_eq!((s.held, s.busy, s.withheld), (1, 9, 0));
+    // One of before the causes of late cycles (24 numbers): none (D-184).
+    let older = p.encode().replace(" 5 9 4 2 3000000 3\n", " 5 9 4\n");
+    assert_ne!(older, p.encode());
+    let s = Picture::decode(&older).unwrap().cycles[0].status;
+    assert_eq!((s.withheld, s.late_cause, s.late_cause_ns), (4, crom_shm::LATE_UNKNOWN, 0));
+    // One of before the console count (26 numbers): none (D-186).
+    let older = p.encode().replace(" 5 9 4 2 3000000 3\n", " 5 9 4 2 3000000\n");
+    assert_ne!(older, p.encode());
+    let s = Picture::decode(&older).unwrap().cycles[0].status;
+    assert_eq!((s.late_cause_ns, s.console_lost), (3_000_000, 0));
 }
 
 #[test]

@@ -1989,7 +1989,7 @@ export class Component {
 
   /** How this component runs when it runs in one way (D-174): when, with what an activity
    * takes, and its step, by default its method `step(cycle)`. Said in its constructor after
-   * its ports. It is exactly `activity(<its name>, options, step)`: `run()` runs it, and
+   * its ports. It is the component's one cycle, which also makes its transitions: `run()` runs it, and
    * `run(a, b, c)` runs several components, each with its schedule. A component that also has
    * activities is refused by the run: its step is then one more activity.
    *

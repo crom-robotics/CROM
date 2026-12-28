@@ -33,6 +33,9 @@ struct Member {
 /// One life cycle: where the group is, its steps in progress and its followers' code.
 pub(crate) struct Life {
     state: AtomicU64,
+    // The state the run in progress takes it to first (D-183): what a chain of that run waits
+    // for before its cycles begin.
+    start: AtomicU64,
     // Steps of the group in progress, in any thread: going down waits for them.
     steps: AtomicU64,
     // Asked by whoever drives the group for something no step may overlap (a change of
@@ -352,6 +355,7 @@ impl Life {
         Life {
             teller,
             state: AtomicU64::new(State::Unconfigured as u64),
+            start: AtomicU64::new(State::Active as u64),
             steps: AtomicU64::new(0),
             barrier: AtomicU64::new(0),
             drivers: AtomicU64::new(0),
@@ -441,6 +445,16 @@ impl Life {
 
     pub(crate) fn state(&self) -> State {
         State::from_code(self.state.load(Ordering::SeqCst)).unwrap_or(State::Unconfigured)
+    }
+
+    /// The state the run in progress takes it to first (D-183).
+    pub(crate) fn start(&self) -> State {
+        State::from_code(self.start.load(Ordering::SeqCst)).unwrap_or(State::Active)
+    }
+
+    /// Said by the run that drives it, before it lets its threads go.
+    pub(crate) fn set_start(&self, start: State) {
+        self.start.store(start as u64, Ordering::SeqCst);
     }
 
     pub(crate) fn store(&self, state: State) {

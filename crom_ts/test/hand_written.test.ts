@@ -55,18 +55,25 @@ test('every report says what ran', async () => {
 
 test('periodic activities of one run share its origin, and offset staggers one', async () => {
   const node = new Component('ts_hw_offset');
-  const first = new Map<string, bigint>();
+  // TypeScript is never real time: when a cycle starts is not promised (16.18), the instant
+  // it was due is (its time less how late it began), as the core tells each step.
+  const due = new Map<string, bigint[]>();
   const keep = (name: string) => (cycle: Cycle) => {
-    if (!first.has(name)) first.set(name, cycle.nowNs);
+    due.set(name, [...(due.get(name) ?? []), cycle.nowNs - BigInt(Math.round(cycle.late * 1e9))]);
     if (cycle.number >= 4) cycle.stop();
   };
   node.activity('a', { hz: 10 }, keep('a'));
   node.activity('b', { hz: 10 }, keep('b'));
   node.activity('c', { period: 0.1, offset: 0.05 }, keep('c'));
   await run(node, { handleSignals: false });
-  // Where x falls after y within the period of 100 ms: each may start a period later.
-  const ms = (x: string, y: string) => (((Number(first.get(x)! - first.get(y)!) / 1e6) % 100) + 100) % 100;
-  const near = (value: number, target: number) => Math.min(Math.abs(value - target), 100 - Math.abs(value - target)) < 15;
+  // Where x's instants fall after y's in the period of 100 ms, by phase (a thread that came
+  // late begins a period later, on the same instants): the median of every pair.
+  const ms = (x: string, y: string) => {
+    const gaps = due.get(x)!.flatMap((p) => due.get(y)!.map((q) => Number((((p - q) % 100_000_000n) + 100_000_000n) % 100_000_000n) / 1e6));
+    gaps.sort((m, n) => m - n);
+    return gaps[Math.floor(gaps.length / 2)]!;
+  };
+  const near = (value: number, target: number) => Math.min(Math.abs(value - target), 100 - Math.abs(value - target)) < 2;
   // Same rate, no offset: together; with one, 50 ms after them.
   assert(near(ms('a', 'b'), 0), `a ${ms('a', 'b')} ms after b`);
   assert(near(ms('c', 'a'), 50), `c ${ms('c', 'a')} ms after a`);

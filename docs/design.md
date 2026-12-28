@@ -923,7 +923,7 @@ its messages). Copying history into the re-created slot (duplicates). Growing in
 - A declared resource that cannot be had is an error that says what to change, never a silent
   fallback.
 
-**Status.** Implemented in the core, the C interface and all languages, with the `memory`
+**Status.** Implemented in the core, the C interface and all languages, with the `rt_memory`
 example and `docs/memory.md`. Hugepages for heavy data, mentioned by D-4, are not
 implemented.
 
@@ -1325,7 +1325,7 @@ system file. With both, the shorter holds.
   one (a `valid_for` shorter than the period of the writer).
 - Readers on other machines and ROS 2 nodes do not apply it. The gateway announces it as the
   lifespan of the topic (13.9) and does not send a sample that has already expired; a ROS 2
-  driver keeps its own timeout. The example `deadman` is a teleop whose operator lets go and a
+  driver keeps its own timeout. The example `rt_deadman` is a teleop whose operator lets go and a
   driver that stops.
 
 **Why.** A command must not be acted on by a reader that forgot to declare its freshness.
@@ -2276,7 +2276,7 @@ which exists only if the `crom/ros/...` header is included. The port uses the ty
 the CROM type, so the topic, the type in the graph and the type check are the same for
 everybody. `In<T>` decodes the CROM type and converts with `to_ros`; `Out<T>::set` converts
 once with `from_ros` and encodes. A ROS 2 type without its header is rejected at compile time
-with a message that says what to include. The example is `ros_types_cpp`.
+with a message that says what to include. The example is `ros2_types_cpp`.
 
 **Why CROM keeps its own types.** They are built for the data path: decoding in place
 without allocation (D-47), a known largest size (7.9), views (6.8). The conversion costs one
@@ -2394,7 +2394,7 @@ hash), `crom_type_definition(type, char ** text)` and `crom_types_installed(char
 the strings are freed with `crom_string_free`. Bindings: C++ `crom::type_definition`,
 `crom::installed_types`; Python `crom.type_definition`, `crom.installed_types`; Ada
 `Crom.Generic_Topics.Type_Definition`, `Installed_Types`; TypeScript `typeDefinition`,
-`installedTypes`. The example is `type_info`.
+`installedTypes`. The example is `system_type_info`.
 
 `installed_definition` gives an error for a type that is not installed and for a part of a
 service or an action, which has no text of its own.
@@ -2426,7 +2426,7 @@ generated code: the hash and the definition come from the registry.
 
 They exist for bridges and tools: `crom_dds_bridge` passes messages between DDS and CROM as
 bytes with one copy and no per-type code, and the recorder and `crom topic echo` read any
-topic. The example is `raw_relay`.
+topic. The example is `ros2_raw_relay`.
 
 **Rule.** Bytes without a CDR header are rejected. A generic port is checked against the
 type hash like a typed one.
@@ -2673,7 +2673,7 @@ API: `Cycle::for_component_as`, `Component::run_as` (Rust); `run_as()` (C++); `r
 
 A `Sequence` runs the steps of several components of one process **in a given order, in one thread, every cycle** (a cyclic executive): `add(component, ports, step)` in the desired order, then `run(schedule)`. The order is exact and costs no coordination, and what stage A publishes is seen by stage C **in the same cycle**.
 
-It is built on the primitive `Cycle::begin_within` (`crom_cycle_begin_within`): a cycle **without a component** carries the time, and each component has its own cycle, which does not wait, takes its snapshot **just before its own step**, and counts its deadline from the start of the common cycle. Each component keeps its contracts, counters, status page and trace. The `pipeline` example (sensor, filter, control) shows zero cycles of delay in order and two in reverse order.
+It is built on the primitive `Cycle::begin_within` (`crom_cycle_begin_within`): a cycle **without a component** carries the time, and each component has its own cycle, which does not wait, takes its snapshot **just before its own step**, and counts its deadline from the start of the common cycle. Each component keeps its contracts, counters, status page and trace. The `chain_pipeline` example (sensor, filter, control) shows zero cycles of delay in order and two in reverse order.
 
 **Stages with their own rate (D-65).** A stage can declare its rate (`.hz()`, `.every()`; in C, a period longer than the sequence's). It runs in the first cycle of the sequence at or after each of its own instants, which are one own period apart, so there is **no drift** whatever the two rates (30 Hz inside a 50 Hz sequence is 30 per second). Cycles of the sequence in which the stage is not due count neither as held nor as skipped (`Begin::Rest`, `CROM_TICK_REST`); if the stage falls more than one period behind, the lost instants are counted as skipped and not recovered. A stage faster than its sequence is an error. Instants are counted in the time in which the sequence's cycles are counted: system monotonic, or the domain's when a simulator or a recording drives it (in lockstep it is exact and repeatable). The stage's status page says its rate; its deadline is the sequence's unless it states another.
 
@@ -2706,7 +2706,7 @@ Entry points in Rust: `crom::run(&component, activities)`; `crom::run_managed(&c
 
 How it is built:
 
-- The calling thread drives the life cycle with a step-less main cycle every 10 ms (`crom::activity::driver`/`drive`; shown as the cycle that `[drives the life cycle]`).
+- The calling thread drives the life cycle with a step-less main cycle every 10 ms (`crom::activity::driver`/`drive`; shown as the cycle that `[drives the life cycle]`). A component that declares its schedule has no such cycle: its schedule's cycle drives it (D-174, 8.31).
 - `Life` (the shared life state of a component) carries the barrier: `hold`/`release` for transitions, `quiet` for parameters; `enter_step` returns `Entered`, `Inactive` or `Barrier`. Parameter changes are applied under the barrier, so a step that starts afterwards sees the new value from its beginning.
 - Each core port carries the identifier of its activity (0 = no owner); `Port::adopt` sets it when the step is given; outputs check the owner (own thread, or nobody while not running). A real-time activity prepares **all** its ports (`prepare_realtime`), including outputs never passed to `begin`.
 - The core takes the input snapshot: the activity knows its ports, so the loop freezes and releases them without the program passing them. In Rust the step is a closure that keeps the ports (`activity.step(ports, |ctx, ports| ...)`).
@@ -2725,7 +2725,7 @@ How it is built:
 - A test of a barrier must be shown to fail when the barrier is removed (the tests are mutation-checked).
 - Bindings only adapt types; they must not re-implement loops or the barrier.
 
-**Status.** Implemented in the core and in Rust, C, C++, Python and Ada, with the `activities` and `two_rates` examples; TypeScript has named runs of a component (`run({name})`). EasyNav's system node runs three loops (`rt`, `main`, `slow`) with `crom::run` and no thread of its own.
+**Status.** Implemented in the core and in Rust, C, C++, Python and Ada, with the `run_activities` and `chain_on_ports` examples; TypeScript has named runs of a component (`run({name})`). EasyNav's system node runs three loops (`rt`, `main`, `slow`) with `crom::run` and no thread of its own.
 
 ### 8.8 `Shared` and `Mailbox`: cooperation between activities without locks (D-87)
 
@@ -2782,7 +2782,7 @@ Usage guide: `Shared` for the latest small or medium value; `Mailbox` for notice
 - Users are declared; nesting is an error.
 - Not offered in Python (its interpreter lock already serialises everything; it uses `Shared` and `Mailbox`) nor in TypeScript.
 
-**Status.** Implemented in Rust, C, C++ and Ada (example `costmap_guard`, which declares `max_hold` of 1 ms). Transitions as users, holds per holder and holds by processor time: implemented (fixes found by EasyNav's safety mode, 2026-12-28). `crom check --live` does not report hold times. A state of a family is not watched against the most of its family at run time (its own most only): open.
+**Status.** Implemented in Rust, C, C++ and Ada (example `shared_costmap`, which declares `max_hold` of 1 ms). Transitions as users, holds per holder and holds by processor time: implemented (fixes found by EasyNav's safety mode, 2026-12-28). `crom check --live` does not report hold times. A state of a family is not watched against the most of its family at run time (its own most only): open.
 
 **Families (D-150).** A name that ends in `*` (`nav_state*`) declares a family: that state and
 every other of the process whose name begins the same, made or still to be made. The
@@ -2832,7 +2832,7 @@ What is ordered or activated is an **activity** (`/controller_node:rt`; the main
 
 **Visibility.** `crom ps` shows the role of each activity (`[order control #2, +3 ms]`, with `, relayed` when the relay applies, or `[on /goals]`); `crom trace gantt` draws the order.
 
-Measured effects: a chain bound went from 27 ms to 17 ms with the table and to 9 ms with the sensor in the order; two components ordered at 20 ms whose code says 50 ms each run at their offset, the second seeing same-period data; data activation gives a median below 10 ms with code that says 1 s; with relay the median gap between the end of one and the start of the next is below 1 ms. In the `ordered` example (one component per process, in different languages), the last stage always sees data aged 39 to 40 ms with the table, and 31 to 138 ms without it, depending on start-up.
+Measured effects: a chain bound went from 27 ms to 17 ms with the table and to 9 ms with the sensor in the order; two components ordered at 20 ms whose code says 50 ms each run at their offset, the second seeing same-period data; data activation gives a median below 10 ms with code that says 1 s; with relay the median gap between the end of one and the start of the next is below 1 ms. In the `system_ordered` example (one component per process, in different languages), the last stage always sees data aged 39 to 40 ms with the table, and 31 to 138 ms without it, depending on start-up.
 
 **Why.** Who integrates a system knows the order; who writes a component does not. A declared order is also information for analysis: an unordered chain must assume the worst phase between every pair of stages.
 
@@ -2844,7 +2844,7 @@ Measured effects: a chain bound went from 27 ms to 17 ms with the table and to 9
 - An order is per machine. Between machines, use activation by data.
 - Python can be in an order but cannot be part of a bounded chain; `crom check` says so.
 
-**Status.** Implemented, with the `ordered` example in Rust, C++, Python and Ada. Not in 1.0: hyperperiods with non-harmonic (or harmonic) different rates in one order, EDF, orders across machines.
+**Status.** Implemented, with the `system_ordered` example in Rust, C++, Python, Ada and TypeScript. Not in 1.0: hyperperiods with non-harmonic (or harmonic) different rates in one order, EDF, orders across machines.
 
 
 **The same grid as offsets (D-179).** An order places each activity at an offset within its
@@ -2930,7 +2930,7 @@ A step that exceeds its declared **budget** (D-99) is counted (`budget_overruns`
 - Counting misses uses no dynamic memory and no system call; the warning line is rate-limited.
 - A reaction always leaves its cause in the status page.
 
-**Status.** Implemented in all languages (example `watchdog`).
+**Status.** Implemented in all languages (example `lifecycle_watchdog`).
 
 ### 8.14 A step that never ends (D-104)
 
@@ -2948,7 +2948,7 @@ The watcher is born with the component (`Component::new`, normally the main thre
 
 Per language: C `stuck_after_ns`, `on_stuck`, `CROM_STUCK_*`; C++ `.on_stuck(2s, crom::Stuck::Exit)`; Python `on_stuck=(2.0, 'exit')`; Ada `Stuck_After`/`On_Stuck`; TypeScript `onStuck: [2, 'exit']`, in a schedule as in `run(options, step)`.
 
-**Status.** Implemented (example `watchdog stuck`). Not done: `crom check --live` reporting a stuck cycle as an error.
+**Status.** Implemented (example `lifecycle_watchdog stuck`). Not done: `crom check --live` reporting a stuck cycle as an error.
 
 ### 8.15 Integrated execution traces (D-50, D-143)
 
@@ -3161,7 +3161,7 @@ for the interposer (no weak symbols in stable Rust).
 
 **Status.** Implemented (C interface 1.1: `crom_alloc_note`, `crom_schedule_t.on_alloc`,
 `crom_run_report_t.allocations`, `CROM_STOP_ALLOCATED`, `crom_guarded_set_max_hold`,
-`hold_overruns`). Examples `costmap_guard` (with `max_hold`) and `metronome` (Rust, with
+`hold_overruns`). Examples `shared_costmap` (with `max_hold`) and `rt_metronome` (Rust, with
 `Watching`: 0). An Ada program watches with `crom_ada_add_executable(... WATCH_ALLOCATIONS)`.
 Missing: `allocations` in `crom_cycle_view_t` (C has it through the JSON of the system
 view).
@@ -3231,8 +3231,12 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
 5. **At most.** For a stage on data, `at_most` bounds its runs **for data**, which come besides
    those of its clock (also for a stage that runs in every cycle of its loop: that is where the
    time is gained); without one, at most as many runs for data as its loop has cycles. A notice
-   that comes sooner waits for a later cycle (rule 3 of 8.21), and several are one. So `at_most`
-   may be more often than the loop, which 8.21 refuses for other triggers.
+   that comes sooner waits (rule 3 of 8.21), and several are one: the loop wakes for it when
+   its gap ends, a data cycle, not at its next instant by the clock (a server on requests
+   with a clock of 30 s asked twice in a row answered the second after 30 s: fixed with
+   `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked`). So `at_most`
+   may be more often than the loop, which 8.21 refuses for other triggers. For requests, D-181
+   (8.35): without `at_most`, each request as it comes.
 6. **What `crom check` counts.** A stage on data at its own rate plus its `at_most`. The
    cycles of the loop by the clock may wait for a data cycle in progress: the longest data
    cycle is added to their response time, and to the deadline check of the loop.
@@ -3284,7 +3288,7 @@ that comes later, what is refused) and of the watcher. Then C 1.9 (`crom_chain_t
 544 -> 550, approved), Python (`trigger_on`, `DataTrigger`, `on_new_data=`), C++
 (`trigger(name, topics)` gives a `TopicTrigger` without `raise()`, `Stage::on_new_data()`) and
 Ada (`Create (T, Q, Name, Topics)`, `Fired`, `Has_New`, `On_New_Data`), each with its tests,
-and the `on_data` example in Rust, C++, Python and Ada (a lidar out of step with a sequence of
+and the `chain_on_data` example in Rust, C++, Python and Ada (a lidar out of step with a sequence of
 5 Hz, each scan seen within milliseconds). The core keeps 0 branches not covered (CE-122 is
 the one exception added). EasyNav's sensors run on a trigger by data on the topics of their
 configuration (`SensorsNode::input_topics`, read from the parameters, so known when the loops
@@ -3292,7 +3296,7 @@ are made): in the Kobuki simulation (rt loop of 200 Hz, a scan every 100 ms) the
 scan written to the step of the sensors went from median 3.57 ms (mean 2.94, max 4.0) to
 median 1.11 ms (mean 1.64, max 4.1), and to the controller from 3.64 to 1.24 ms; it reaches
 the goal, also in safety mode. The longest stays: a scan that comes as a cycle begins waits for
-that cycle. A loop that is idle wakes in about 0.1 ms (`on_data`).
+that cycle. A loop that is idle wakes in about 0.1 ms (`chain_on_data`).
 
 ### 8.24 Running a component: every activity it made (D-159)
 
@@ -3329,16 +3333,17 @@ with three concepts.
      them;
    - how: deadline, real time, processor, budget, reactions, limits.
 4. **`crom::run(...)`** runs every activity of the components and activities it is given,
-   until Ctrl-C or until one of them ends. The calling thread drives the life cycles and
-   runs no step, unless one activity asks for it (use case 18).
+   until Ctrl-C or until one of them ends. The calling thread drives the life cycles of the
+   components with activities and runs no step, unless one activity asks for it (use case
+   18); a component that declares its schedule is driven by that schedule's own cycle (8.31).
 
 Leaving the API: `Sequence`, `Loop`, `run_as` (Python `run(cycle=)`), the lists of
 `crom::run(component, {activities}, {loops})`, and `start`/`on_transition` as arguments of a
 run.
 Staying:
 - `step()` + `schedule(s)` (D-157, D-174): a component with one way of executing declares it, and
-  that is exactly an activity with its name; `node.run()` runs it, `node.run(schedule)` is the
-  short form, `crom::run(a, b, c)` runs several, each with its own;
+  that is its one cycle, `/node`, which also drives its life cycle; `node.run()` runs it,
+  `node.run(schedule)` is the short form, `crom::run(a, b, c)` runs several, each with its own;
 - the program's own loop with `crom::ok()`, `In::wait()`, `Rate` and `Throttle`;
 - the cycle driven by the program (`crom_cycle_begin`/`end` in C, `Cycle::begin`/`end` in
   Rust), the layer the bindings and the TypeScript bridge are built on.
@@ -3443,7 +3448,8 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
 2. **One writer, one thread; no `std::thread`; one life cycle per component with its
    barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of
    their components.
-3. **The calling thread.** It drives the life cycles. It also runs a step when the run has
+3. **The calling thread.** It drives the life cycles of the components with activities (a
+   declared schedule drives its own, 8.31). It also runs a step when the run has
    a single activity, or the one activity marked `in_calling_thread()`; two marked are
    refused before anything runs. Then the transitions happen between its steps, as with
    `component.run` today, and it may be real time as it is today.
@@ -3456,9 +3462,9 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
      everything else, an activity on data, triggers or requests included, run as a chain of
      one step. Such a lone step is the cycle of its owner, with its execution contract
      (identity, policy, deadline, budget), its whole made from that contract, and one report
-     with the step's measures and the thread's (D-167, 11.11). Merging the engines fully
-     waits: a stage does not yet keep its place in the schedule table of D-49 and its relays,
-     and that needs tests on the schedule table first.
+     with the step's measures and the thread's (D-167, 11.11). A lone step keeps its place
+     in the schedule table of D-49 and its relays: its whole takes them from it (D-174, the
+     order of `system_ordered`). A stage of a chain of several does not yet.
    - The trigger by data, the trigger raised by a step and the wake on a request are one
      wait (`futex_waitv` on the words of the slots, the triggers and the servers), whatever
      the activity.
@@ -3471,8 +3477,9 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
      chains with a step of every component of the run that uses it, once each. Declared so,
      the code of the transitions does not reach it while they run, as with any declared
      state.
-   - The calling thread drives the life cycles of every component in the run: this is the
-     main new work in the core.
+   - The calling thread drives the life cycles of every component in the run that has
+     activities: this is the main new work in the core. A declared schedule drives its own
+     (8.31).
 6. **Bare numbers are not schedules.** `crom::hz(10.0)` and `crom::every(1s)`
    (`std::chrono`), in place of a `Schedule(10.0)` whose unit a reader must guess.
 
@@ -3692,7 +3699,9 @@ things are new:
 
 ### 8.26 Waking on the data of ports a step does not own (D-162)
 
-**Status.** Implemented (2026-12-24), with the amendment below; accepted by fmrico.
+**Status.** Implemented (2026-12-24), with the amendment below; accepted by fmrico. Example:
+`chain_on_ports`, in every language but TypeScript (a step woken by inputs it does not own,
+which keeps waking for one it moves to another topic).
 
 **Why.** EasyNav wakes the step of its sensors as soon as any sensor has new data: a trigger
 by data of its real-time chain (D-156) on the topics the parameters name
@@ -4157,9 +4166,13 @@ class Listener(crom.Component):
 crom.run(Talker(), Listener(), Server())
 ```
 
-- `schedule(s)` is exactly `activity(<component name>, s, step)`: one activity, made by the
-  core, with the component's name; describe, check, reports and the trace see an activity, as
-  today. No second execution path.
+- `schedule(s)` is the component's one way of executing, so it is **one entry**: one cycle,
+  `/listener`, made by the core, that runs the step and drives the component's life cycle
+  itself (no separate cycle or thread that only drives it); `crom ps` and `crom lifecycle
+  list` show one line, the logs and reports are signed `/listener`, it has one page of status,
+  and describe, check and the trace see the component's own cycle, as for `run(schedule)`; an
+  order of the system file names it `/listener` (one name for one thing). It is given its step
+  and runs on the same engines as an activity: no second execution path.
 - `run()` without arguments runs the declared schedule; `run(schedule)` stays as the short form
   of `schedule(schedule)` + `run()` for programs that set the rate from outside.
 - A component that declares a schedule and also has activities is an error at `run`, saying
@@ -4177,15 +4190,34 @@ before its ports exist in some languages; a call in the constructor, after the p
 same everywhere.
 
 **As implemented.**
-- **Core.** `Component::schedule(schedule)` is `activity(<its name>, schedule)` with a mark: the
-  activity is the component's declared schedule. A second one is refused when it is made (its
-  cycle has the component's name); a run refuses a component whose declared schedule comes with
-  other activities of it, given or kept, saying to make the step one more activity. The run takes
-  it as any activity: alone, in the calling thread. The declared schedule's `lifecycle_services`
-  says whether the component offers the services of a managed node (the run that drives it takes
-  it); its `handle_signals` is not used, the run takes the signals as any run.
+- **Core.** `Component::schedule(schedule)` makes an `Activity` (to give it its step, triggers,
+  rates and what it owns, as any) whose cycle is the component's main cycle
+  (`Cycle::declared_for`, label `/component`, `Activity::label`); it follows the life cycle
+  until a run gives it the life cycle (`Cycle::take_life`: the start state and code the
+  component says, the services of a managed node as its `lifecycle_services` says, the
+  signals). The run makes no driver for that component: the declared cycle makes the
+  transitions between its own steps, with the component's code, in its thread (`run_steps` on
+  the direct engine, `StageOf` on the chain engine); finalized, it ends the run (`Stop::Finalized`
+  in its report). A run of only declared schedules has nothing in the calling thread: it waits
+  for their threads and ends when one ends. A second schedule is refused when it is made (the
+  component has a main cycle); a run refuses a component whose declared schedule comes with
+  other activities of it, given or kept, saying to make the step one more activity; the driver
+  the C interface makes for lists of activities (`crom::driver`) refuses a component with a
+  declared schedule. `crom check` finds `/c` only as the component's own cycle, never as its
+  only activity (one name for one thing), and the schedule table keeps the name the cycle runs
+  with.
+- **The order of a declared schedule (found with `system_ordered`).** An activity alone in its
+  run runs as a chain of one step in the calling thread; the whole of that chain kept time on
+  its own phase, so the schedule of the system never placed it (`crom check` and the table
+  said `+40 ms`, the pilot read data about 100 ms old). The whole now takes the place of its
+  lone step (`Cycle::take_place`: the entry of the order and the relays, the role on the step's
+  page); a stage begins with a whole that a relay started before its instant; and a stage
+  leaves the activation by data of the table to its whole. Tests:
+  `a_declared_schedule_alone_in_its_run_starts_at_its_place_in_the_order` (started half a
+  period away, every cycle due at its offset, by the clock or on data),
+  `declared_schedules_of_one_process_relay_alone_or_in_one_run`.
 - **C (additive in ABI 1.14).** `crom_component_schedule(component, schedule, stage, &activity)`:
-  `crom_activity_create` with the component's name, kept as its declared schedule; the step is
+  the component's declared schedule, kept by it as an activity; the step is
   given then or later (`crom_activity_set_step`, `crom_activity_take_turns`). Two unsafe items in
   crom-sys (fmrico's OK, 2026-12-25).
 - **Rust.** No `step()` to override: `node.schedule(s)?` gives the activity, which is given its
@@ -4300,10 +4332,11 @@ Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance
 **Found and left open.** A step of a chain on requests (`on_request()` in a chain with a
 long clock) answers the second request of a client only at its next clock tick: present
 before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
+Closed by D-181 (8.35).
 
 ### 8.33 A late real-time cycle says why it was late (D-184)
 
-**Status.** Accepted (fmrico, 2026-12-28).
+**Status.** Implemented (accepted by fmrico, 2026-12-28).
 
 **The problem.** A real-time cycle of the lifecycle tests (priority 80, an empty step, 1 ms)
 was once 13 ms late and skipped 12 periods while the machine ran the whole suite with other
@@ -4343,6 +4376,22 @@ time the warning is the one of today.
 watching thread that samples the real-time thread at its deadline (it would wake at the rate of
 the cycles: against 3.3, "light").
 
+**As implemented.** `crom_shm::rt::ThreadSched` opens `/proc/thread-self/schedstat` when a
+cycle enters real time and reads it with one `pread` into a buffer on the stack (nothing
+allocated); a real-time cycle reads it again only when it says a late cycle (at once, then at
+most every 10 s), and judges the worst late cycle since the last warning: its step took its
+deadline (`LATE_OWN_WORK`, the step's length), or the time it waited runnable since then is at
+least half of what it spent away from its step (`LATE_PREEMPTED`, that wait), or else it was
+woken late (`LATE_WOKEN_LATE`, the time away). The line says it ("; its own work took 3.1 ms",
+"; it waited 12 ms for its processor (a thread of more priority, or real-time throttling)",
+"; it was woken 2 ms late (the kernel)") and so does the black box, which keeps the line; the
+status page carries `late_cause` and `late_cause_ns` (words 25 and 26, room the earlier
+versions left at zero), and so do the picture (26 numbers; older ones read none) and
+`crom ps --json` (`late_cause`, `late_cause_s`). A cycle with no real time says the line as
+before. `no_syscalls.rs::a_late_real_time_cycle_reads_its_figures_once_to_say_why` (one read
+with each line, none otherwise, and the cause in the page); every test of `no_syscalls.rs`
+allows a read of the figures only with a late line.
+
 ### 8.34 The cycles of a chain begin when its components are at work (D-183)
 
 **Status.** Implemented (accepted by fmrico, 2026-12-28).
@@ -4373,13 +4422,65 @@ inactive begins with the other; the existing tests of stages that sit out.
 components never come to work).
 
 **As implemented.** `run_whole` gives the whole of a chain or sequence of a run the life
-cycles of its stages and the state each starts in (`Cycle::begin_with_components`); until the
-first of them reached it (one that starts active: activated once; one that starts inactive:
-inactive or beyond), the whole waits as an inactive cycle waits (its ports attended, slices of
+cycles of its stages and the state the run takes each to first (`Life::start`, set by the run
+when it takes the component; `Cycle::begin_with_components`); until the first of them reached it
+(one that starts active: activated once; one that starts inactive: configured; one that starts
+unconfigured: at once), the whole waits as an inactive cycle waits (its ports attended, slices of
 its period, nothing counted, nothing late), and its grid then starts afresh. A sequence run
-alone in its thread drives its own components and is as before. Tests:
+alone in its thread, or a chain whose stage makes the transitions of its component, begins at
+once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
+
+### 8.35 Requests are served as they come (D-181)
+
+**What.** Rule 5 of 8.23 changes for requests. A step woken by the requests to its servers
+(`on_request`) and **without `at_most`** runs on each request as it comes, also between the
+cycles of its chain: it is no longer held to one run for requests per cycle of the chain.
+**With `at_most`** it is limited as before (rule 3 of 8.21: what comes sooner waits, several
+are one, and the chain wakes for it when its gap ends, not at its next tick) and `crom check`
+analyses it with that gap. A step woken only by data keeps rule 5 of 8.23: without `at_most`,
+at most as many runs for data as its chain has cycles. A step woken by both, without
+`at_most`, runs on each of them: one rule per step, the one of its requests.
+
+**Why.** A server of a chain with a slow clock (30 s) answered the second request of a client
+30 s later: a client waits for its answer, and a rate it never asked for is no answer. Data
+carries the latest value, so missing one between two cycles loses nothing a cycle will not
+see; a request is one call, waited for by someone. Serving it as it comes is what a ROS 2
+programmer expects of a service (simple by default, 18.0).
+
+**What `crom check` says.** Such a step is a sporadic task without a least separation:
+its contract carries no `min_gap` (the core no longer puts the period of its chain there), so
+`crom check` says UNKNOWN for its response and that of its chain ("no least gap between its
+activations (at_most)") until a least separation is declared, as for any sporadic contract
+without one. Whoever needs it proven says `at_most`.
+
+**How.** One line in the core where a sequence gives the steps on data their default
+`at_most` (the period of the sequence): a step on requests gets none. Nothing else changes:
+a run for requests is a data cycle (8.23, rule 4), and the wake after a deferred `at_most`
+(8.23, rule 5) is the mechanism of the limited case. Every binding builds its schedule in the
+core, so none changes.
+
+**Found on the way.** A stage given `at_most` before `on_request` or `on_new_data` (the order
+in which a chain builds the stages it was given) lost its gap in its contract: a contract of a
+clock alone has no place for one, and adding the source kept none. `crom check` said UNKNOWN for
+a gap that was declared. Every source a cycle adds now carries the gap of its schedule
+(`Cycle::wake_on`), in whatever order they were said.
+
+**Rejected.** A default `at_most` for requests (the period, or a fixed rate): either the
+latency of the clock again, or a number nobody chose that `crom check` would take as declared.
+
+**Tests.** Rust `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked` (no `at_most`, three
+requests in turn with a clock of 30 s, all answered long before it: a bound of seconds, not a
+latency, 16.18), 
+`with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock` (its runs are its first,
+by the clock, and at most one per gap among the instants that passed, which holds on any load;
+a run serves every request there, also those that come while it serves, so how long the
+client waited proves nothing), and the contract without
+`min_gap` (`a_step_on_requests_without_at_most_says_no_least_gap`, which also covers the gap
+said before `on_request`); C++, Python and Ada the same (Ada T67 without `At_Most`, T79 with it); TypeScript
+an activity of a 30 s clock on requests; `crom check` UNKNOWN for a step on requests without
+a least gap (`a_step_on_requests_without_at_most_is_not_proven`).
 
 ## 9. The life cycle
 
@@ -4482,7 +4583,7 @@ Boundary with other languages: the `unsafe` stays in `crom-sys`; the context poi
 - Code that touches its own group from inside a transition (another transition, a `follow`) gets an error instead of a deadlock; a member destroyed from inside transition code leaves the group at once.
 - A follower whose cycles are all named stages of loops or activities has no main cycle to serve its parameters: its leader serves them between its own cycles, as it serves its own. A step still sees one value from start to end, and no real-time loop answers anybody.
 
-**Status.** Implemented in every language (example `group`).
+**Status.** Implemented in every language (example `lifecycle_group`).
 
 ### 9.6 Transition code that fails (D-91)
 
@@ -4963,7 +5064,7 @@ Design points:
 - The conductor never leaves a simulator paused and never waits without a bound.
 - A component with its own loop does not take part (as in D-62).
 
-**Status.** Option A implemented (example `lockstep`); option B after 1.0, when bit-exact simulation is needed.
+**Status.** Option A implemented (example `system_lockstep`); option B after 1.0, when bit-exact simulation is needed.
 
 ### 10.9 Data from ROS 2 nodes with another clock (D-28)
 
@@ -5031,7 +5132,7 @@ What the CLI does with the clock is available to programs, so that a tool or an 
 - `pinned(domain)`: the current pin.
 - `restart(domain) -> Restarted { before, after }`: starts time again (a new epoch). It is refused with `Closed` in a sealed system that does not allow faults (`faults: allowed`, D-106), checked in the core, and with `Parameter` if a source holds the clock.
 
-`crom clock pin`, `crom clock unpin` and `crom fault clock-reset` are built on these. Per language: C `crom_clock_pin` (`NULL` unpins), `crom_clock_pinned`, `crom_clock_restart`; C++ `crom::clock::{pin, unpin, pinned, restart}`; Python `crom.clock`; Ada `Crom.Clock`; TypeScript `clock`. Example `clock_pin` in the five languages.
+`crom clock pin`, `crom clock unpin` and `crom fault clock-reset` are built on these. Per language: C `crom_clock_pin` (`NULL` unpins), `crom_clock_pinned`, `crom_clock_restart`; C++ `crom::clock::{pin, unpin, pinned, restart}`; Python `crom.clock`; Ada `Crom.Clock`; TypeScript `clock`. Example `system_clock_pin` in the five languages.
 
 **Why.** Every `crom` command should be something a contributor could have written with the public API (D-125); a rule that exists in two places (the CLI and the daemon) drifts.
 
@@ -6093,7 +6194,8 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   state; `crom check` reads it (`check::Component::transitions`) as a holder of no real time
   named as the component, on the processors of its process, the same thread as the cycle of
   the component if it has one. In a run of one activity, or of several components, the
-  driver shares its thread with others: counted apart, a bound.
+  driver shares its thread with others: counted apart, a bound. A component that declares its schedule has no driver: that schedule's cycle is
+  described as the component's own (8.31), and makes the transitions in its thread.
 - The description (`crom__describe` version 2) writes the contract: `period`, `min_gap`,
   `sources` (`data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or
   `required`), `priority`, `cpus`, `budget`, `start`, `chains`, `raises`, `owns`, `locks`
@@ -6631,7 +6733,7 @@ covered and add the cells it creates.
 | Machine | The same machine; another machine through the daemons; with TLS and `access: rewire` allowing and denying |
 | Refusals | Another type; a port the component does not have; a port not used within the timeout; a ROS 2 node; a sealed system |
 
-The `switchboard` example exists in every language and exercises an input and a service
+The `system_switchboard` example exists in every language and exercises an input and a service
 server; it is part of the tests that run all languages against each other.
 
 **Rules.**
@@ -7245,7 +7347,7 @@ violation of the one-definition rule.
    to the CROM type: the topic, its graph type and its type checks are the same for everybody.
    `In<T>` decodes the CROM type and converts with `to_ros`; `Out<T>::set` converts once with
    `from_ros` and encodes. A ROS 2 type without its header is refused at compile time with a
-   message that says what to include. Example: `ros_types_cpp`.
+   message that says what to include. Example: `ros2_types_cpp`.
 4. **A bridge inside the process.** An `rclcpp` callback converts and leaves the datum in a
    `Shared` or a `Mailbox` (the in-process exchange objects of D-87), and a CROM activity
    takes it in its cycle. The `rclcpp` executor spins in an event loop of CROM, or in the
@@ -7974,7 +8076,8 @@ the lines said just before a quick exit reach the console; every language throug
   `a_redirected_standard_error_gets_the_lines_said_after`).
 - A full queue: the line is lost and counted; the thread says `N console line(s) lost: the
   console was slower than the program (D-186)` once it can. The count is
-  `crom::console::lost()` and the word `console_lost` of every status page of the process:
+  `crom::console::lost()` and the word `console_lost` of every status page of the process (a
+  word of its own at 1288, outside the snapshot of the cycles' words, one store per publish):
   `crom ps` says `console lines lost: N`, `--json` `console_lost`, and pictures carry it.
 - A line too long for its 1 KB is cut where a character ends and ends with ` [cut]`
   (`report::Line`); nothing allocates for it any more.
@@ -7988,7 +8091,9 @@ the lines said just before a quick exit reach the console; every language throug
 - Tests: `no_syscalls.rs` `a_step_that_logs_never_waits_for_the_console` (in a process of
   its own whose console is a pipe nobody reads: 980 steps that log 900 bytes make no system
   call, 679 lines lost, the same on the status page, and the run ends) and the late-cycle
-  tests (a wake instead of a write); `no_alloc.rs` `a_step_that_logs_does_not_allocate` (a
+  tests (a wake instead of a write, which is a system call only when the thread of the console
+  sleeps: the lines said are no longer counted by their calls, D-184's test counts them by its
+  misses); `no_alloc.rs` `a_step_that_logs_does_not_allocate` (a
   line, a cut one, one with a NUL and one not UTF-8, on the console and `/rosout`); `log.rs`
   `the_console_keeps_the_order_of_a_process_and_loses_nothing_at_its_end` (fails without the
   wait at the end of the run); `report.rs` the cut line.
@@ -8237,7 +8342,7 @@ was refused, because the server's reply slot admitted eight readers.
 **D-84, first answer.** The services that the library serves for a component (parameters,
 `/parameter_events`, lifecycle) started small (responses of 4 KiB, 2 KiB for lifecycle, room
 for 32 clients, 8 stored responses) and grew when a response did not fit: the server opened a
-larger writer of its response topic, which clients found by themselves. The `cruise` example
+larger writer of its response topic, which clients found by themselves. The `params` example
 went from 35 MB to 3.3 MB.
 
 **Final state.** D-84's special cases were generalised into the single memory model of slots
@@ -8349,7 +8454,7 @@ writes again.
 - The rules of validation live in the core (`crom::param::refusal`), and `crom check` uses the
   same function as the running component.
 
-**Status.** Implemented. Example: `cruise`. Verified with
+**Status.** Implemented. Example: `params`. Verified with
 `ros2 param list|get|set|describe|dump`.
 
 ### 14.8 ROS 2 parameter files (D-60)
@@ -8491,7 +8596,9 @@ without the daemon". Waiting lookups (`waitForTransform`-style): a step waits fo
 
 **Status.** Implemented in the five languages and C, tf2 parity and the view per cycle
 included. Verified with `tf2_echo` and `static_transform_publisher`, and against the answers
-of `tf2` (`tools/tf2_fixtures.py`).
+of `tf2` (`tools/tf2_fixtures.py`). Examples: `tf_broadcaster`, `tf_listener`, and
+`tf_activities` (two activities of one component, each with a still view), in the five
+languages.
 
 ### 14.10 TF extrapolation margin (A-29)
 
@@ -8856,8 +8963,33 @@ from the text above:
   - **Room for it.** The reply topic of a client keeps one message more than its requests can
     have waiting (`Shape::answering`), so that the answers to all of them and the notice before
     them fit. A client that does not look while its server answers more than that loses answers
-    and notices alike, each told as one call lost: told, but a notice lost counts its requests
-    as one (`greedy_client` takes as it calls, and every call is answered or told lost).
+    and notices alike.
+  - **A notice takes as many numbers as the requests it tells.** Each number of a reply topic
+    is one call: an answer takes one, and a notice of `k` lost requests takes `k`, the `k - 1`
+    before it left unused (`skip`, the mechanism of the gateway for a query that got no
+    answer, D-175). The client counts a gap of its reply topic as calls lost, and a notice it
+    receives says that `k - 1` numbers of a gap are its own, not calls lost: the gap before
+    it, or the one said with a later message when the notice was handed out as the latest
+    value before its history had it (the client keeps what it owes until a gap pays it). So
+    what it is told adds up to what it asked, exactly, also when notices are overwritten,
+    which are then told as `k` calls lost (`Loss::Overwritten`: what they said is gone with them).
+    Before, an overwritten notice counted as one call however many it told: 399 of 400 calls
+    of the greedy client answered or told lost, now and then; 64 of 80, every time, in
+    `lost_and_answered_add_up_also_when_notices_of_lost_requests_are_overwritten` (ten rounds of
+    eight calls to a client of four requests that looks only at the end). The gateway tells
+    the same way (`lose` before its notice). The reply topic of a client does not say its losses itself
+    (`RawIn::owner_says_lost`): the client says them, without the numbers notices took, each
+    by its cause (overwritten, or never answered through the gateway); said by the reader,
+    those numbers read as lost on the link between machines.
+    - *Rejected.* The count of every notice so far in each answer: a header of 24 bytes in
+      every answer, for what numbers that are already in every history say. The count in the
+      next notice only: a notice lost after the last one is never corrected.
+  - **Counted once.** A writer sets its slot before its history: a drain may hand out a
+    message as the latest value while the history has not got to it yet (its end is taken when
+    the drain begins; the ones before it are in the history already). The reader keeps which one
+    it was: the history never hands it out again, nor counts it lost if it overwrote it. Before, the one handed
+    out was counted lost too when the history overwrote it: 401 of 400 calls answered or told
+    lost (`lost_and_answered_add_up_to_what_was_asked_with_a_server_that_runs_meanwhile`).
   - **Not covered.** The gateway as the server of local clients reads their requests with its
     own reader and does not tell them which were overwritten there; a request whose query
     outside got no answer is told lost to its client as an answer lost (D-175, 13.20); an action
@@ -9313,7 +9445,9 @@ The design, point by point:
    carries its source and the N-API headers; its pinned tarball, with a checksum, is in the
    repository and colcon compiles it. No npm at build time, no precompiled koffi packages.
    Node comes from the rosdep key `nodejs` (or `nodejs` from conda-forge). Like Ada, the
-   package is optional: without Node it is skipped.
+   package is optional: without Node it is skipped. Without `@types/node` either: the
+   declarations of `@crom/node` need nothing of Node (the build checks them with no Node
+   types), so a program or Crom Manager declares only what it uses itself.
 5. **Asynchronous calls do not stop Node.** Verified before committing to the design: a
    300 ms blocking call made with koffi's `.async` lets the event loop keep running.
 6. **One bridge per TypeScript cycle.** `crom_cycle_begin` does more than wait for time: it
@@ -9441,8 +9575,8 @@ with tests: the options of a connection (`validFor`, `integrity`, `local`, `hist
 `fixed`, the capacity of an output), on an input `maxAge`, `getFresh`, `age`, `info`,
 `drain` (every writer, as in every language) and `writers`; in `run`, `deadline`, `budget`,
 `onMiss`, `onStale`, `onStuck` and `onDaemonLost`. `get()` takes the message, so `updated()`
-says whether a newer one came. The examples `deadman`, `checked_talker`, `guarded_listener`
-and `watchdog` exist in TypeScript and are in the tests of every language. TypeScript has no
+says whether a newer one came. The examples `rt_deadman`, `data_checked_talker`, `data_guarded_listener`
+and `lifecycle_watchdog` exist in TypeScript and are in the tests of every language. TypeScript has no
 real time, like Python, and `crom check` does not bound a chain through it. A topic can also
 be read and written by the name of its type, as CDR bytes.
 
@@ -9490,7 +9624,7 @@ includes nothing from ROS 2. The trait `detail::Wire<T>` is `T` for a CROM type,
 type check are the same for everybody. `In<T>` decodes the CROM type and converts with
 `to_ros`; `Out<T>::set` converts once with `from_ros` and encodes. `view()` gives the view
 of the CROM type. A ROS 2 type without its header is rejected at compile time with a
-message that says what to include. Example: `ros_types_cpp`, a velocity limiter without
+message that says what to include. Example: `ros2_types_cpp`, a velocity limiter without
 `rclcpp`.
 
 **`wstring`.** The wire format was verified against `rclpy` with two RMW implementations
@@ -9560,7 +9694,7 @@ In C these are `crom_observe_*`, `crom_topic_watch_*` and `crom_request_*` (twel
 functions and three structures), plus `crom_asked_wait` for a caller that wants to wait.
 Per language: C++ `observe`, `topic_watch`, `manager`, `ParamSetting`; Python
 `crom.manage`; Ada `Crom.Manage`; TypeScript `observe`, `topicWatch`, `manager`
-(`transition`, `setParameters`, `AskedRequest`). The example is `supervisor`, in every
+(`transition`, `setParameters`, `AskedRequest`). The example is `system_supervisor`, in every
 language. The CLI is built on the same functions (`crom ps`, `crom param set`, `crom
 lifecycle set`).
 
@@ -9752,7 +9886,7 @@ crom::run(main_loop);                   // loops of the process (D-124)
    [, inputs])`, `Sequence::add(component [, inputs])` and `Loop::add(component [, inputs])`
    call them; each one only hands the existing overload a closure, so there is no second
    path. Since D-174 (8.31) the class says how it runs with `schedule(s)` in its constructor,
-   an activity with its name, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
+   its one cycle, and `run(schedule)` is `schedule(s)` + `run()`. The step of an activity may be a method too: `count_.step(this, &Node::count)`
    (with ports first, if any), and so may the step of a stage, when one component has
    several steps in several loops: `rt.add(controller, &Controller::cycle_rt)`, or a method
    of another object for that component, `rt.add(sensors, *this, &System::sense_rt)` (the
@@ -9783,7 +9917,7 @@ crom::run(main_loop);                   // loops of the process (D-124)
    whose methods are called by the closures (Rust), a type derived from `Crom.Component` with
    its primitives in a package and handlers that call them (Ada), a class that extends
    `Component` whose methods are given to `run` (TypeScript). Examples `run_timer`,
-   `inheritance_lifecycle` and `run_activities` in the five languages.
+   `lifecycle_heater` and `run_activities` in the five languages.
 7. **Reports for people.** C++ `std::cout << report` (`RunReport`, `ChainReport`,
    `RunReports`) and `crom::to_string(Stop)`; Python reports print as dataclasses.
 
@@ -11602,13 +11736,13 @@ names that only re-export.
   `@crom/types`.
 - A tool looks at a domain without being a component: what it reads does not make it
   appear in `crom ps` or in the ROS 2 graph.
-- Example: `look_around` in the five languages.
+- Example: `system_look_around` in the five languages.
 - **From a step (D-151).** Looking at the graph may wait for other machines, so a step cannot
   do it. `manager.system_view(what, argument)` returns a request like every other order of
   the `Manager`: its thread does it, and a later step looks at the outcome without waiting.
   The `graph` answer has `ends`, one entry per endpoint this machine sees (topic, node,
   direction, its own type, origin, machine, alive or not), for programs; `boxes` and `links`
-  are for people. Example `lookout`.
+  are for people. Example `system_lookout`.
 
 **Why.** One C function that returns JSON, instead of a family of structures, because the
 JSON is the same shape as `--json`, its TypeScript types already exist, the four non-Rust
@@ -11662,7 +11796,7 @@ not know at compile time.
 - Bindings: C++ `crom::type_definition` / `crom::installed_types`; Python
   `crom.type_definition` / `crom.installed_types`; Ada
   `Crom.Generic_Topics.Type_Definition` / `Installed_Types`; TypeScript `typeDefinition` /
-  `installedTypes`. Example: `type_info` in the five languages.
+  `installedTypes`. Example: `system_type_info` in the five languages.
 
 A *generic port* carries already-serialised CDR bytes for a type given by name at run
 time; it is what a recorder, a relay or a bridge uses. Rust has `connect_in_bytes` /
@@ -11670,7 +11804,7 @@ time; it is what a recorder, a relay or a bridge uses. Rust has `connect_in_byte
 same names, giving `GenericIn` / `GenericOut`; Ada `Crom.Generic_Topics` with `Take`,
 `Set`, `Wait`. They are built on the existing C functions (`crom_connect_in` with the type
 name, `crom_in_take`, `crom_out_set`); no new C was needed. Bytes without a CDR header are
-rejected. Example: `raw_relay`. In TypeScript a port is always opened by type name and
+rejected. Example: `ros2_raw_relay`. In TypeScript a port is always opened by type name and
 decodes with the codec built from the core's description, so it handles any installed type
 without generated code; it has no raw-bytes port.
 
@@ -11702,7 +11836,7 @@ replaces that protocol with functions.
   these.
 - C: `crom_clock_pin` (NULL unpins), `crom_clock_pinned`, `crom_clock_restart`.
 - Bindings: C++ `crom::clock::{pin, unpin, pinned, restart}`; Python `crom.clock`; Ada
-  `Crom.Clock`; TypeScript `clock`. Example: `clock_pin` in the five languages.
+  `Crom.Clock`; TypeScript `clock`. Example: `system_clock_pin` in the five languages.
 
 Driving the clock tick by tick (`ClockDriver`) and lockstep (`Lockstep`) are public in
 Rust; a player or a simulator bridge written in Rust uses them.
@@ -11974,7 +12108,7 @@ silently:
    which threads stopped answering. A thread that dies of a panic stays dead. The lifelines
    are judged by their beat in shared memory.
 
-The example `watchdog daemon`, in every language, stops when its daemon is killed, saying why.
+The example `lifecycle_watchdog daemon`, in every language, stops when its daemon is killed, saying why.
 
 **Rejected** for Aud-9: a pulse of every thread every second (the threads of modes and
 restarts wait with no limit, D-96: waking them only to beat would be polling); an answer
@@ -12934,7 +13068,7 @@ look, of a silent machine, and across two machines with different clocks; the ma
 with a machine that answers late or not at all; the cost measured, before and after, with the
 navigation stack of D-135 on the Raspberry Pi (the goal: under 0.5 % of a core for `cromd` at
 one look a second, nothing without a page open); the pages with the coverage floor of the
-console. An example in each language, `usage_watch`: the answers of a few looks as JSON lines,
+console. An example in each language, `system_usage_watch`: the answers of a few looks as JSON lines,
 as a tool that draws them reads them (C++ and Ada print the text the core gives, as the other
 examples of answers do).
 
@@ -12945,7 +13079,7 @@ its traces. Then the docs and the website.
 **Status.** For 1.0. U1 done: `crom::system::usage` (`read`, `machine`, `answer`, `text`),
 `Watch::usage`, `crom usage [--once] [--period S] [--json]`, C 1.7 `crom_system_watch_usage`,
 `usage()` in C++, Python, TypeScript (also in the looking worker) and Ada, `UsageAnswer` in
-`@crom/types`, `usage_watch` in five languages. The CPU of a process has the grain of the
+`@crom/types`, `system_usage_watch` in five languages. The CPU of a process has the grain of the
 kernel's clock (10 ms in each second: 1 % of a core). Measured on the laptop with four cycles
 running: 1.4 ms of CPU a look, 0.14 % of a core at one look a second. On the Raspberry Pi 4 of
 the iCreate3 with EasyNav (3 processes, 18 cycles, 400 slots, 820 files in the domain): a look
@@ -13881,7 +14015,7 @@ the network is, and it costs nothing per message because the gateway simply does
 - `local` fails closed across versions.
 - Filters act only if someone writes them; an absent `network:` means everything crosses.
 
-**Status.** Implemented, with the example `local_talker` in Rust, C++, Python and Ada tested
+**Status.** Implemented, with the example `data_local_talker` in Rust, C++, Python and Ada tested
 against a ROS 2 listener.
 
 ### 21.4 Mutual TLS with CROM's own authority, shared with ROS 2 nodes (D-77)
@@ -14830,7 +14964,7 @@ The first implementation used the words "sign" and "signed"; the mechanism is no
 its name everywhere (Aud-12): `Verdict::Unchecked` and `Refusal::Unchecked`,
 `Check::with_crc`, the table `integrity::Checked`, "it carries no check" in messages,
 `crom topic info` marks the ports "checked", the rows of `crom_bench_wcet` are "checked", the
-example is `checked_talker` (with `guarded_listener`), and the documentation speaks of checked
+example is `data_checked_talker` (with `data_guarded_listener`), and the documentation speaks of checked
 messages. New code and text must not describe integrity as signing; "signed" stays reserved
 for releases and certificates (D-114).
 
@@ -15277,7 +15411,7 @@ gate.
 ### 22.16 What 1.0 promises for safety, and how a safety function is integrated (D-172)
 
 **Status.** Implemented (2026-12-25): items 1, 2 and 4 in the safety manual, the assumptions
-of use and the site; item 3 is `safe_actuator` in crom_examples, in every language. From the independent audits of 2026-12-23 and
+of use and the site; item 3 is `rt_safe_actuator` in crom_examples, in every language. From the independent audits of 2026-12-23 and
 2026-12-24 (SAFE-02 to SAFE-05, RT-06, RT-08, gate G3, and the review of the site's claims).
 
 **The question.** Should CROM 1.0 carry the means to *be* the safety path (a command lease
@@ -16061,6 +16195,7 @@ When you add a decision, add its row.
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
+| D-181 | 8.35 Requests are served as they come | 8.21, 8.23, D-161, D-167 |
 | D-182 | 9.13 A cycle held by a broken contract is not a cycle given to a transition | 8.8, 9.9, D-180 |
 | D-183 | 8.34 The cycles of a chain begin when its components are at work | 8.25, D-179 |
 | D-184 | 8.33 A late real-time cycle says why it was late | 8.3, 8.13, 8.22, SR-30 |

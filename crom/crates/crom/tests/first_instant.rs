@@ -109,3 +109,37 @@ fn a_chain_begins_with_the_first_of_its_components_at_work() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// A chain whose only component starts inactive, or unconfigured: it begins once its component
+// is where it starts (at once for one that starts unconfigured), and its stage sits out.
+// Verifies SR-27.
+#[test]
+fn a_chain_of_a_component_that_starts_inactive_or_unconfigured_begins_and_its_stage_sits_out() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    for start in [crom::State::Inactive, crom::State::Unconfigured] {
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-first-start-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = component(&dir);
+        c.start_in(start);
+        let ran = Arc::new(AtomicU64::new(0));
+        let mut chain = Chain::new("rt", Schedule::every(Duration::from_millis(2)).handle_signals(false).max_cycles(5));
+        {
+            let ran = ran.clone();
+            chain
+                .add(&c, (), move |_, _: &mut ()| {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap()
+                .cycle("work");
+        }
+        let reports = crom::run(&[&c], vec![], vec![chain]).unwrap();
+        assert_eq!((reports.chains[0].whole.steps, ran.load(Ordering::SeqCst)), (5, 0), "{start:?}");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

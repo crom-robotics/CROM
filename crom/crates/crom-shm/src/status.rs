@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 25;
+const WORDS: usize = 26;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -76,6 +76,9 @@ pub const MAX_ROLE: usize = 128;
 // Rung by the component when it answers and by a requester giving the page back (D-118), in
 // room the earlier versions left at zero: an old component that does not ring is still seen.
 const OFF_BELL: usize = 1280;
+// Console lines the process lost (D-186), one store outside the words: the same for every page
+// of the process. Room the earlier versions left at zero.
+const OFF_CONSOLE_LOST: usize = 1288;
 
 /// How a reader tries to get a copy that no update touched, spinning, before it yields.
 const READ_ATTEMPTS: usize = 64;
@@ -153,10 +156,25 @@ pub struct CycleStatus {
     /// Cycles given to the life cycle: a transition, a change of parameters or work in quiet
     /// (D-182); 0 on a page of before (room left at zero).
     pub withheld: u64,
+    /// Why the worst late real-time cycle last said was late (D-184): one of `LATE_*`; 0 when
+    /// none was said, or on a page of before (room left at zero).
+    pub late_cause: u64,
+    /// For how long that cause kept it (ns).
+    pub late_cause_ns: u64,
     /// Console lines its process lost, its queue full (D-186): the same on every page of the
     /// process; 0 on a page of before (room left at zero).
     pub console_lost: u64,
 }
+
+/// No late real-time cycle was said, or its cause could not be known (D-184).
+pub const LATE_UNKNOWN: u64 = 0;
+/// It waited for its processor without running: a thread of more priority, or real-time
+/// throttling.
+pub const LATE_PREEMPTED: u64 = 1;
+/// Its own work: its step took longer than its deadline.
+pub const LATE_OWN_WORK: u64 = 2;
+/// It was woken late: the kernel.
+pub const LATE_WOKEN_LATE: u64 = 3;
 
 impl CycleStatus {
     fn words(&self) -> [u64; WORDS] {
@@ -185,7 +203,8 @@ impl CycleStatus {
             self.lost,
             self.busy,
             self.withheld,
-            self.console_lost,
+            self.late_cause,
+            self.late_cause_ns,
         ]
     }
 
@@ -215,7 +234,9 @@ impl CycleStatus {
             lost: w[21],
             busy: w[22],
             withheld: w[23],
-            console_lost: w[24],
+            late_cause: w[24],
+            late_cause_ns: w[25],
+            console_lost: 0,
         }
     }
 }
@@ -303,6 +324,7 @@ impl StatusWriter {
             self.word64(OFF_WORDS + index * 8).store(value, SeqCst);
         }
         seq.fetch_add(1, SeqCst);
+        self.word64(OFF_CONSOLE_LOST).store(status.console_lost, SeqCst);
     }
 
     /// Says why a reaction took the component out of work; empty when it works again.
@@ -700,7 +722,7 @@ fn info_of(map: &Map, alive: &mut dyn FnMut(u32, u64) -> bool) -> Option<StatusI
     let cause = read_text(&word64, TextField::CAUSE);
     let role = read_text(&word64, TextField::ROLE);
     let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
-    let status = CycleStatus::from_words(words);
+    let status = CycleStatus { console_lost: word64(OFF_CONSOLE_LOST), ..CycleStatus::from_words(words) };
     Some(StatusInfo { name, pid, alive, status, cause, role, stuck })
 }
 
