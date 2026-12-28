@@ -597,6 +597,15 @@ asked each time the component becomes active, before its first step: `Hz_From` i
 `Period`, and `At_Most_From` (in hertz) instead of `At_Most`. One that cannot be ends the run.
 The rate of a chain itself does not change while it runs.
 
+`Crom.In_Quiet (Robot, Work, Timeout)` asks for the work as `When_Quiet` does and waits for it,
+from outside the run (D-180): what `Do_Work` leaves in `Work` is the answer, and what it raises
+is raised there. The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. While no run drives the group it runs at once in the
+calling task. `Closed_Error` if the run ends before it ran; `Unanswered_Error` if it did not
+start within `Timeout` (then it never runs; begun, it is waited for to its end);
+`Activity_Error` from a step of the group, `Would_Block_Error` from another step or from the
+task that does the work of the group while it is busy elsewhere (it could never start). In code
+for the transitions of the group, which holds it, it runs at once.
+
 `At_Most` is a duration; `Crom.At_Most_Hz (Crom.On_New_Data, 200.0)` gives it from a rate,
 checked by the core. A schedule without a clock (`On_New_Data`, `On_Request`, `On_Trigger`)
 has a period of zero: the core keeps its own pace between wake-ups.

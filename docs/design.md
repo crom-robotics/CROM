@@ -2753,7 +2753,7 @@ is only for messages so far.
 
 1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
-3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11).
+3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11). Work in quiet (`when_quiet`, `in_quiet`, 9.12) runs in that thread under the same barrier and is code of the transitions of the component that asked for it: the same states are allowed to it, and no others.
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
 5. **Measured and visible.** A hold is measured on the monotonic clock in a real-time step (no system call there), and elsewhere on the processor clock of its thread (`CLOCK_THREAD_CPUTIME_ID`, a system call): a holder of no real time preempted by the real-time chain held for what it ran, not for the time it was preempted (EasyNav saw 1.6 ms "holds" of 267 us on one processor). Linux has no processor clock of a thread without a system call, and a real-time holder is preempted only by threads of more priority, whose interference the analysis counts apart. What the processor clock leaves out: a holder that sleeps or waits for I/O inside a `with` holds for that time and it is not counted (keep that work outside, as the usage guide says). Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
 6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
@@ -4463,7 +4463,8 @@ Two pieces, for a program that changes its own configuration while it runs:
   thread that leads the life cycle does it between cycles, with every step of the group
   held (the same barrier as a transition). Inside, the program may take the group down, set
   parameters and take it up again. A transition asked from outside meanwhile waits in the
-  mailbox, and none is lost.
+  mailbox, and none is lost. The work is code of the transitions of the component that asked
+  for it (9.12), and `in_quiet` asks for it and waits for it from outside the run.
 
 A step also sees what its loop has counted so far: `deadline_misses` and `skipped` of the
 tick, in every language (TypeScript included), also when the caller or a bridge drives the
@@ -4537,7 +4538,7 @@ the core. In each language a class (a handler in Ada) taken to work by hand befo
 
 ### 9.12 Work in quiet is the code of the transitions, and may be waited for (D-180)
 
-**Status.** Accepted (fmrico 2026-12-28).
+**Status.** Implemented.
 
 **Found by** the EasyNav port: its system tests read and write the navigation state (a
 `Guarded` family, D-167) of a system that runs, also inactive inside the same run
@@ -4580,6 +4581,48 @@ rule (two behaviours).
 Inactive; still refused from any other thread and for a state the component does not use;
 `in_quiet` before and after a run runs at once; a run that ends with work pending gives
 `Closed`; `in_quiet` from a step of the group is `Error::Activity`; one test per language.
+
+**As implemented.** Quiet work (`group::QuietWork`) carries the full name of the component that
+asked for it; `Life::do_work` runs it inside `InTransitions` for that name, as
+`Driver::transition` and `Life::call` do, so `Guarded::allowed` needs no change. `in_quiet`
+(`Life::in_quiet`, behind `Component::in_quiet` and `Transitions::in_quiet`, which the C
+interface uses so that the component is not held while it waits) queues a ticket and waits on
+a condition variable, no polling:
+- it runs at once, in the caller's thread, while no run drives the group (looked at under the
+  lock of the queue, which the end of a run takes after its last driver ended: no work is left
+  behind), and also when the caller already holds the steps of the group out: its own quiet
+  work, a change of parameters, or code for the transitions of the group (the `Life` notes
+  the thread that holds it, `holder`), simpler for the program than an error;
+- what can be proven never to start fails at once, never after its timeout: the `Life` notes
+  the thread that makes its transitions and does its quiet work while a run drives it
+  (`worker`, noted before the first transition of any group the thread drives); called from
+  that thread outside that work (the code of another group the same thread drives) it is
+  `Error::WouldBlock`;
+- `Error::Activity` from a step of the group (the thread notes the group whose step it runs);
+  `Error::WouldBlock` from a step of another group; a timeout of zero is `Error::Argument`;
+  code for a transition of a group driven by another thread may wait for it;
+- the error of the work is the caller's and does not end the run; its panic is caught in the
+  thread of the run and resumed in the caller;
+- `Error::Closed` when the run ends with the ticket in the queue; `Error::Unanswered` (what the
+  core says of anything that did not come in time) when it did not start within the timeout:
+  the ticket is then emptied and the run that comes to it does nothing; begun, it is waited for
+  to its end;
+- `Error::Closed` now prints its reason alone; the seal writes `sealed system:` in its own.
+- `when_quiet` work left at the end of a run is counted and said once (a warning, `Lifecycle`).
+
+C `crom_component_in_quiet(component, work, context, timeout_ns)` (ABI 1.14, additive): the
+work's status is returned; it is never called after the return, so its context may live on the
+caller's stack. C++ `in_quiet(work, timeout)` returns what the callable returns and rethrows
+what it throws; Python `component.in_quiet(fn, timeout)`; Ada `In_Quiet (C, Work, Timeout)`
+with a `Quiet_Work`, whose `Do_Work` leaves the answer in it. Not in TypeScript, as
+`when_quiet`. Tests: `crom/src/group.rs` (`in_quiet_tests`: closed at the end of a run,
+timeout never run, begun waited for, errors and panics to the caller, at once without a run
+and inside its own quiet work, plain work counted apart, refused at once from the thread that
+would do it, at once while it holds the group), `crom/tests/quiet.rs`
+(`work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive`,
+`plain_work_left_at_the_end_of_a_run_is_said_once`), `crom-sys/tests/activities.rs`
+(`work_waited_for_from_c_runs_in_quiet_and_gives_its_status`), and one in the `test_api` of
+C++, Python and Ada.
 
 ## 10. Time
 
@@ -8537,7 +8580,7 @@ The contract that holds for every function:
   `CROM_ERR_TOO_LARGE`, `CROM_ERR_MESSAGE`, `CROM_ERR_SHM`, `CROM_ERR_IO`,
   `CROM_ERR_INTERNAL` (a defect inside CROM was contained; destroy the handle),
   `CROM_ERR_UNANSWERED`, `CROM_ERR_WOULD_BLOCK` (a call that waits was made inside a step),
-  `CROM_ERR_TRANSFORM`, `CROM_ERR_CLOSED` (the system is sealed and this is not in the seal)
+  `CROM_ERR_TRANSFORM`, `CROM_ERR_CLOSED` (the system is sealed and this is not in the seal, or the run it was for is over)
   and `CROM_ERR_MODE`. Each binding maps one failure class to one exception or error value.
 - A bad argument is an error and never a crash.
 - A Rust panic never crosses the boundary: it is caught and reported as

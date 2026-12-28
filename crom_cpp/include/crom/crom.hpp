@@ -4708,7 +4708,8 @@ public:
   /// (see follow()): before run() (which then goes on from where they left it), for
   /// programs without cycles, and for tests. Whether it was made: not if it does not start
   /// from the state the group is in, nor if it is refused going up. An error if this
-  /// component follows another, or while a run drives its group, but inside when_quiet().
+  /// component follows another, or while a run drives its group, but inside when_quiet()
+  /// and in_quiet().
   template<typename OnTransition>
   bool transition(Transition transition, OnTransition && on_transition)
   {
@@ -4778,6 +4779,55 @@ public:
         kept.get()));
     // It is the core's now: it frees it when it is done, or dropped.
     kept.release();
+  }
+
+  /// Does `work` as when_quiet() does and waits for it (D-180): what it returns, or what it
+  /// throws. It is code of the transitions of this component: it uses every guarded state its
+  /// activities use, active or inactive. While no run drives the group it runs at once in
+  /// this thread, and so it does in code for the transitions of the group, which holds it. A
+  /// crom::Error: Status::Closed if the run ends before it ran, Status::Unanswered if it did
+  /// not start within `timeout` (then it never runs; begun, it is waited for to its end),
+  /// Status::Activity from a step of the group, Status::WouldBlock from another step or from
+  /// the thread that does the work of the group, busy elsewhere (it could never start):
+  /// there use when_quiet().
+  ///
+  ///     auto pose = robot.in_quiet([&] {return state.with([](auto & s) {return s.pose;});}, 1s);
+  template<typename Work>
+  std::invoke_result_t<Work &> in_quiet(Work && work, std::chrono::nanoseconds timeout)
+  {
+    using R = std::invoke_result_t<Work &>;
+    // What the work gave, kept here: the core never calls it once this returns.
+    struct Call
+    {
+      Work & work;
+      std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
+      std::exception_ptr thrown;
+    } call{work, {}, {}};
+    const crom_status_t status = crom_component_in_quiet(
+      handle_.get(),
+      [](void * context) noexcept -> crom_status_t {
+        auto & call = *static_cast<Call *>(context);
+        try {
+          if constexpr (std::is_void_v<R>) {
+            call.work();
+          } else {
+            call.result.emplace(call.work());
+          }
+          return CROM_OK;
+        } catch (...) {
+          call.thrown = std::current_exception();
+          return CROM_ERR_INTERNAL;
+        }
+      },
+      &call, timeout.count());
+    // What the work threw leaves as it was thrown; then what the core says.
+    if (call.thrown) {
+      std::rethrow_exception(call.thrown);
+    }
+    detail::check(status);
+    if constexpr (!std::is_void_v<R>) {
+      return std::move(*call.result);
+    }
   }
 
   /// Name of the component, as it is once its arguments are applied.

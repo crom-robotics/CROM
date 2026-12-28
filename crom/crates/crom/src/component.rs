@@ -349,6 +349,16 @@ impl Transitions {
         }
     }
 
+    /// See [`Component::in_quiet`]: for bindings that wait without holding the component,
+    /// whose work may use it.
+    pub fn in_quiet<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<R, Error> + Send + 'static,
+        timeout: std::time::Duration,
+    ) -> Result<R, Error> {
+        self.life.in_quiet(&self.name, work, timeout)
+    }
+
     /// See [`Component::transition`]: with the code of the component, taken while it runs
     /// (its lock is not held meanwhile, so the code may use the component).
     pub fn make_own(&self, transition: crate::Transition) -> Result<bool, Error> {
@@ -741,9 +751,40 @@ impl<S: Source> Component<S> {
     /// Inside, the transitions of the group can be made ([`Component::transition_with`]) and
     /// parameters set, so a program can configure itself again without ending its run. What
     /// is asked from outside meanwhile waits for it, as it waits for a transition. An error
-    /// or a panic of `work` ends the run. Work still waiting when the run ends is dropped.
+    /// or a panic of `work` ends the run. Work still waiting when the run ends is dropped,
+    /// and said once in the log.
+    ///
+    /// `work` is code of the transitions of this component (D-180): it uses every guarded
+    /// state its cycles use, whatever state the component is in.
     pub fn when_quiet(&self, work: impl FnOnce() -> Result<(), Error> + Send + 'static) {
-        self.life.when_quiet(Box::new(work));
+        self.life.when_quiet(crate::group::QuietWork::new(self.who(), Box::new(work)));
+    }
+
+    /// Does `work` as [`Component::when_quiet`] does and waits for it (D-180): what it
+    /// returns, its error, or its panic. An error of `work` is the caller's: the run goes on.
+    ///
+    /// While no run drives the group it runs at once in this thread, and so it does in code
+    /// for the transitions of the group, which holds it. `Error::Closed` if the run ends
+    /// before it ran; `Error::Unanswered` if it did not start within `timeout`, and then it
+    /// never runs (begun, it is waited for to its end). From a step of the group it is
+    /// `Error::Activity` (it would wait for itself); `Error::WouldBlock` from another step, and
+    /// from the thread that does the work of the group while it is busy elsewhere (code of
+    /// another group it drives): that could never start. There use `when_quiet`.
+    ///
+    /// ```ignore
+    /// let pose = node.in_quiet({ let state = state.clone(); move || state.with(|s| s.pose) }, Duration::from_secs(1))?;
+    /// ```
+    pub fn in_quiet<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<R, Error> + Send + 'static,
+        timeout: std::time::Duration,
+    ) -> Result<R, Error> {
+        self.life.in_quiet(&self.who(), work, timeout)
+    }
+
+    // Its full name, as its transitions and its cycles are of it (8.9).
+    fn who(&self) -> String {
+        names::node_fqn(&self.namespace, &self.name).unwrap_or_else(|_| self.name.clone())
     }
 
     /// What [`Component::transition_with`] needs, apart from the component: for bindings

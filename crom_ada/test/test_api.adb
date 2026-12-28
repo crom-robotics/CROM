@@ -3207,6 +3207,105 @@ procedure Test_Api is
 
    procedure T43 is new Test (Work_That_Fails_Ends_The_Run);
 
+   --  D-180: In_Quiet does the work in the task of the run, as code of the transitions of the
+   --  component, active and inactive, and waits for it; at once before and after the run.
+   Quiet_Stop  : Boolean := False with Atomic;
+   Quiet_Steps : Natural := 0 with Atomic;
+
+   procedure Quiet_Step (C : in out Crom.Cycle) is
+   begin
+      Quiet_Steps := Quiet_Steps + 1;
+      if Quiet_Stop then
+         Crom.Stop (C);
+      end if;
+   end Quiet_Step;
+
+   procedure Run_Quiet is new Crom.Run_Alone (Quiet_Step);
+
+   type Notes_Where is new Crom.Quiet_Work with record
+      Node     : Component_Access;
+      Where    : Ada.Task_Identification.Task_Id;
+      State    : Crom.Lifecycle_State := Crom.Unconfigured;
+      Raise_It : Boolean := False;
+   end record;
+   overriding procedure Do_Work (W : in out Notes_Where);
+   overriding procedure Do_Work (W : in out Notes_Where) is
+   begin
+      W.Where := Ada.Task_Identification.Current_Task;
+      W.State := Crom.State (W.Node.all);
+      if W.Raise_It then
+         raise Constraint_Error with "not now";
+      end if;
+   end Do_Work;
+
+   procedure Work_Waited_For_In_Quiet is
+      use type Ada.Task_Identification.Task_Id;
+      use type Crom.Lifecycle_State;
+      Dir   : constant String := New_Domain;
+      Here  : constant Ada.Task_Identification.Task_Id := Ada.Task_Identification.Current_Task;
+      Node  : aliased Crom.Component;
+      Me    : Crom.Component;
+      Where : Notes_Where;
+      Down  : Goes_Down_And_Up;
+      M     : Crom.Manage.Manager;
+      Asked : Crom.Manage.Asked;
+   begin
+      Create (Node, Dir, "quiet");
+      Create (Me, Dir, "manager");
+      Where.Node := Node'Unchecked_Access;
+      Down.Node := Node'Unchecked_Access;
+      Crom.In_Quiet (Node, Where, 1.0);
+      Check (Where.Where = Here, "at once before the run");
+      Quiet_Stop := False;
+      Quiet_Steps := 0;
+      declare
+         task Runner;
+         task body Runner is
+            Report : Crom.Run_Report;
+         begin
+            Run_Quiet (Node, Every (0.002), Report);
+         end Runner;
+      begin
+         for Attempt in 1 .. 5000 loop
+            exit when Quiet_Steps > 5;
+            delay 0.002;
+         end loop;
+         Check (Quiet_Steps > 5, "it runs");
+         Crom.In_Quiet (Node, Where, 10.0);
+         Check (Where.Where /= Here and then Where.State = Crom.Active, "in the run, active");
+         M.Create (Me, Timeout => 3.0);
+         M.Transition ("/quiet", Crom.Deactivate, Asked);
+         Check (Asked.Wait (5.0).Done, "deactivated");
+         Crom.In_Quiet (Node, Where, 10.0);
+         Check (Where.State = Crom.Inactive, "in the run, inactive");
+         Where.Raise_It := True;
+         begin
+            Crom.In_Quiet (Node, Where, 10.0);
+            Check (False, "what the work raised was lost");
+         exception
+            when Error : Constraint_Error =>
+               Check (Ada.Exceptions.Exception_Message (Error) = "not now", "raised as it was raised");
+         end;
+         Where.Raise_It := False;
+         M.Transition ("/quiet", Crom.Activate, Asked);
+         Check (Asked.Wait (5.0).Done, "active again");
+         --  Transitions inside the work.
+         Crom.In_Quiet (Node, Down, 10.0);
+         Check (Down.Done, "down and up inside");
+         Quiet_Stop := True;
+      end;
+      Crom.In_Quiet (Node, Where, 1.0);
+      Check (Where.Where = Here, "at once after the run");
+      begin
+         Crom.In_Quiet (Node, Where, 0.0);
+         Check (False, "a timeout of zero was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Work_Waited_For_In_Quiet;
+
+   procedure T43b is new Test (Work_Waited_For_In_Quiet);
+
    type Trigger_Pointer is access all Crom.Activities.Trigger;
 
    --  Raises its trigger in every cycle.
@@ -6126,6 +6225,7 @@ begin
    T41 ("the whole configuration is read and frozen");
    T42 ("a program configures itself again in one run");
    T43 ("work that fails ends the run");
+   T43b ("work waited for in quiet");
    T44 ("rates are asked and triggers raised");
    T45 ("triggers that cannot work are refused");
    T45b ("a stage on a trigger by data runs as soon as data comes");

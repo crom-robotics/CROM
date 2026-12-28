@@ -3576,6 +3576,72 @@ TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
   EXPECT_EQ(kept.use_count(), 1) << "work nobody did was not freed";
 }
 
+// D-180: in_quiet does work as code of the transitions of the component and waits for it:
+// the guarded states its activities use, active and inactive inside one run, not another
+// component's; refused from a step of its own group; at once before and after the run; what
+// the work returns and what it throws are the caller's.
+TEST(Quiet, in_quiet_reads_the_guarded_state_of_a_running_component_active_and_inactive)
+{
+  Domain domain;
+  auto robot = domain.component("robot");
+  auto other = domain.component("other");
+  crom::Guarded<std::uint64_t> plan("plan", 0);
+  crom::Guarded<std::uint64_t> theirs("theirs", 0);
+  robot.uses(plan);
+  other.uses(theirs);
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> steps{0};
+  std::optional<crom::Status> from_step;
+  robot.activity(
+    "a", every(1ms), [&](crom::Cycle & cycle) {
+      plan.with([](auto & v) {++v;});
+      if (steps++ == 0) {
+        from_step = status_of([&] {robot.in_quiet([] {}, 1s);});
+      }
+      if (stop) {
+        cycle.stop();
+      }
+    });
+  other.activity(
+    "b", every(2ms), [&](crom::Cycle & cycle) {
+      theirs.with([](auto & v) {++v;});
+      if (stop) {
+        cycle.stop();
+      }
+    });
+  const auto here = std::this_thread::get_id();
+  EXPECT_EQ(robot.in_quiet([] {return std::this_thread::get_id();}, 1s), here);
+  std::thread runner([&] {crom::run(robot, other);});
+  auto me = domain.component("manager");
+  auto manager = me.manager(3s);
+  const auto until = [&](auto done) {
+      for (auto deadline = std::chrono::steady_clock::now() + 10s; !done(); ) {
+        ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+        std::this_thread::sleep_for(1ms);
+      }
+    };
+  until([&] {return steps.load() > 5;});
+  const auto read_plan = [&] {return robot.in_quiet([&] {return plan.with([](auto & v) {return v;});}, 10s);};
+  EXPECT_GT(read_plan(), 0u);
+  EXPECT_NE(robot.in_quiet([] {return std::this_thread::get_id();}, 10s), here);
+  EXPECT_EQ(status_of([&] {robot.in_quiet([&] {theirs.with([](auto &) {});}, 10s);}), crom::Status::Activity);
+  EXPECT_EQ(status_of([&] {plan.with([](auto &) {});}), crom::Status::Activity);
+  EXPECT_TRUE(manager.transition("/robot", crom::Transition::Deactivate).wait(5s).done);
+  EXPECT_EQ(robot.state(), crom::State::Inactive);
+  EXPECT_GT(read_plan(), 0u);
+  EXPECT_EQ(status_of([&] {robot.in_quiet([&] {theirs.with([](auto &) {});}, 10s);}), crom::Status::Activity);
+  EXPECT_THROW(robot.in_quiet([]() -> int {throw std::runtime_error("not now");}, 10s), std::runtime_error);
+  EXPECT_TRUE(manager.transition("/robot", crom::Transition::Activate).wait(5s).done);
+  const auto now = steps.load();
+  until([&] {return steps.load() > now;});
+  stop = true;
+  runner.join();
+  ASSERT_TRUE(from_step.has_value());
+  EXPECT_EQ(*from_step, crom::Status::Activity);
+  EXPECT_EQ(robot.in_quiet([] {return std::this_thread::get_id();}, 1s), here);
+  EXPECT_EQ(status_of([&] {robot.in_quiet([] {}, 0s);}), crom::Status::Argument);
+}
+
 TEST(Quiet, a_step_sees_what_its_chain_counts_so_far)
 {
   Domain domain;
