@@ -387,6 +387,57 @@ fn what_never_came_of_a_writer_outside_is_lost_to_the_readers_here() {
     assert_eq!(f.stats().errors, 0);
 }
 
+// Found by the stress bench (`two_machines`): a slot of the gateway that grew for a larger
+// message from outside made its readers count lost the messages they had read in the slot
+// before, a loss that never was.
+#[test]
+fn a_slot_of_the_gateway_that_grows_loses_nothing_to_its_readers() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let options = Options { depth: 32, ..Options::with_capacity(64) };
+    let mut input = c.connect_in_with::<Text>("/growing", options).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/growing", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let put = |sequence: i64, text: &str| {
+        let a = Attachment { sequence, timestamp_ns: 1, gid: [9; 16], check: None };
+        publisher.put(&encode_text(text), Some(&a.encode())).unwrap();
+    };
+    eventually("an external sample", || {
+        put(1, "small");
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    f.settle();
+    let mut got = Vec::new();
+    input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+    for (n, len) in [(2, 5), (3, 5), (4, 300), (5, 5), (6, 3000), (7, 5)] {
+        put(n, &"x".repeat(len));
+        // Read between them: the slot grows under a reader that is up to date.
+        eventually("the sample", || {
+            let before = got.len();
+            input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+            (got.len() > before).then_some(())
+        });
+    }
+    assert_eq!(got.iter().map(|g| g.1).sum::<u64>(), 0, "{got:?}");
+    // Not read before it grows: what the slot before kept goes on in the new one.
+    got.clear();
+    let written = f.stats().forwarded_in;
+    put(8, "a");
+    put(9, "b");
+    put(10, &"y".repeat(30_000));
+    f.wait_stats("the three written", |s| s.forwarded_in >= written + 3);
+    // The reader found the new slot before it looks: it never read the one before.
+    crom_shm::discoverer::settle(&f.dir, Duration::from_secs(2));
+    eventually("the three", || {
+        input.drain(|t, info| got.push((t.0.len(), info.lost))).unwrap();
+        (got.len() >= 3).then_some(())
+    });
+    assert_eq!(got, [(1, 0), (1, 0), (30_000, 0)]);
+    assert_eq!(input.lost(), 0);
+}
+
 #[test]
 fn a_subscriber_of_another_type_does_not_start_forwarding() {
     let f = Fixture::new();

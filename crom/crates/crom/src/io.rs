@@ -740,8 +740,13 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at, carried, superseded, unseen } = joined;
+                let Joined { writer, reader, mut history, at, carried, superseded, unseen } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
+                // The slot a known writer moved to: what this input read of the one before is
+                // no loss here, whatever the new slot kept of it.
+                if let (Some(history), true) = (&mut history, taken > 0 && taken != u64::MAX) {
+                    history.continue_after(taken);
+                }
                 let source = Source {
                     writer,
                     key,
@@ -1887,21 +1892,10 @@ impl RawOut {
         // Its readers tell the new slot by its name: the same writer, moved.
         let slot = format!("{}_{}", lineage(&self.record.slot), record.grown);
         let (record, mut writer, history, file) = Self::open(&self.domain, record, &shape, slot)?;
-        writer.continue_from(self.writer.seq());
-        // What the old slot kept goes on in the new one: a reader that never saw the old one
-        // (it lived between two of its looks) still gets all of it.
+        writer.take_over(&self.writer);
+        // What the old slot kept goes on in the new one.
         if let (Some(old), Some(new)) = (&self.history, &history) {
-            if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {
-                let (before, after) = (&self.writer, &writer);
-                past.read(|p| {
-                    // Only what the old slot kept intact, sealed again by the new one (D-166).
-                    if before.header_check(p.seq, p.written.mono) == p.written.meta {
-                        let meta = after.header_check(p.seq, p.written.mono);
-                        let written = Written { meta, ..p.written };
-                        drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
-                    }
-                });
-            }
+            new.carry(old, &self.writer, &writer);
         }
         crate::describe::memory(&record, &shape);
         self.record = record;

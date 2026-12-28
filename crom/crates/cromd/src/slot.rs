@@ -175,7 +175,12 @@ impl GatewaySlot {
         let slot = format!("{}_{}", self.id, self.grown + 1);
         let (mut writer, history) = open(&self.base, &self.topic, &slot, &self.type_hash, &shape)?;
         self.grown += 1;
-        writer.continue_from(self.writer.seq());
+        writer.take_over(&self.writer);
+        // What the old slot kept goes on in the new one, as a component's writer that grows
+        // carries it: its readers never lose what they had not read of the old one.
+        if let (Some(old), Some(new)) = (&self.history, &history) {
+            new.carry(old, &self.writer, &writer);
+        }
         // The old one closes as it is dropped: its readers see it go.
         self.writer = writer;
         self.history = history;

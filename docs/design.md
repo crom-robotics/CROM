@@ -7299,9 +7299,22 @@ recovers (it falls behind and counts, it never blocks a writer).
   became none of 64 KiB and a drain of a big topic from outside took only the latest value,
   losing in silence what came between two reads. It now keeps as many as its readers asked
   for, while they fit in its 8 MiB.
+- **A slot of the gateway that grows carries its history, and its readers lose nothing**
+  (2026-12-28). Found by the bench (`two_machines` quick, topic 3 of 16 to 48 KiB): a drain
+  counted lost 1 to 4 messages more than it skipped, in 5 of some 20 runs. Two faults where a
+  writer moves to a larger slot: the gateway's new slot started empty (a component's writer
+  copies what its history kept; the gateway did not), so what its readers had not read of the
+  one before was gone, in silence; and a reader of the new slot counted from where it
+  registered, not from where it had read the one before, so what it had read there showed as
+  lost. Now one way to grow for both: `Writer::take_over` (numbers and skipped numbers of the
+  writer before) and `HistoryWriter::carry` (what the old history kept intact, sealed again),
+  and the input, taking the slot a known writer moved to, tells its history where it was
+  (`HistoryReader::continue_after`). Test: `tests/gateway.rs`
+  (`a_slot_of_the_gateway_that_grows_loses_nothing_to_its_readers`, read before each growth and
+  not: both failed before).
 - **A query that ends with no answer** (`Asked`, dropped when Zenoh says no more answers come)
   is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
-  counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
+  counts an answer lost, `take` gives `Error::Lost { cause: Loss::OnLink }` before its next answer,
   `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
 - **Requests the gateway missed are told to their client** (2026-12-28). The gateway asking a
   service outside for local clients reads each client's requests from its history; what that
