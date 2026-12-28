@@ -4297,6 +4297,48 @@ Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance
 long clock) answers the second request of a client only at its next clock tick: present
 before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
 
+### 8.33 A late real-time cycle says why it was late (D-181)
+
+**Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
+
+**The problem.** A real-time cycle of the lifecycle tests (priority 80, an empty step, 1 ms)
+was once 13 ms late and skipped 12 periods while the machine ran the whole suite with other
+agents' loads. It was not seen again in about 200 runs made to find it, under 28 busy loops on
+the same processors: 5 runs of 20 s of an empty 1 ms real-time cycle (worst 1.6 ms late),
+150 rounds of the four transitions asked from outside (worst 67 us), and 60 runs of the whole
+lifecycle file with a thread that sampled the cycle's thread every 100 us (state, system
+call, `wchan`, `schedstat`): no gap but the 30 ms the test keeps it inactive. Nothing in CROM's
+path of that cycle takes a lock without priority inheritance, does input or output, or
+allocates (`no_syscalls.rs`, `no_alloc.rs`); what is left is outside CROM: a real-time thread of
+more priority on that processor (other agents run real-time tests and benches on this machine),
+real-time throttling (`sched_rt_runtime_us` 950000 of 1000000: a processor whose real-time
+threads used 950 ms of a second runs none for the next 50), or the latency of a kernel without
+`PREEMPT_RT` (this one is `PREEMPT_DYNAMIC`). Today the warning says how late the worst cycle
+was and what it waited for in a guarded state, not why: for a critical system the cause must
+be said when it can be known.
+
+**Proposal.** When it warns of a late cycle (between cycles, at most every 10 s, already the one
+system call allowed there), a real-time cycle reads its thread's `/proc/thread-self/schedstat`
+(time run, time runnable and waiting, which it also read at its start and at its last warning)
+and says which explains the lateness:
+- runnable and not running for about as long as it was late: "a thread of more priority or
+  real-time throttling kept it from its processor for X ms";
+- run for that long: "its own work between cycles took X ms" (CROM's or the step's);
+- neither: "it was woken X ms late (the kernel)", and, if it waited in a guarded state, that
+  wait, as today.
+The same three figures go to the status page (`crom ps --json`) and to the black box. Where
+`/proc` cannot be read, the warning stays as it is today. Nothing is read in a step or in a
+cycle that was not late.
+
+**Tests.** A real-time cycle kept from its processor by a real-time thread of more priority
+pinned to it (the pattern of `guarded.rs`, a holder preempted by a real-time thread) says so;
+one whose step works past its deadline says it was its own work; without permission for real
+time the warning is the one of today.
+
+**Rejected.** Reading the counters every cycle (one system call per cycle: against SR-30). A
+watching thread that samples the real-time thread at its deadline (it would wake at the rate of
+the cycles: against 3.3, "light").
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -15691,3 +15733,4 @@ When you add a decision, add its row.
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
+| D-181 | 8.33 A late real-time cycle says why it was late (proposed) | 8.3, 8.13, 8.22, SR-30 |
