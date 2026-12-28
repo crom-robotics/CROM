@@ -327,9 +327,9 @@ async function serveThreeWithASlowClock(name: string, atMost?: number): Promise<
     if (served >= 3) cycle.stop();
   });
   const running = run(server, { handleSignals: false });
-  const first = performance.now();
+  const first = Date.now();
   for (const n of [1n, 2n, 3n]) assert.equal((await client.ask({ a: n, b: 10n }, 10))['sum'], n + 10n);
-  const span = (performance.now() - first) / 1000;
+  const span = (Date.now() - first) / 1000;
   await running;
   server.close();
   asker.close();
