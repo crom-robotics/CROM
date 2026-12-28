@@ -446,7 +446,7 @@ plan.step(cmd_vel, |ctx, cmd_vel| { /* ... */ Ok(()) })?;
 let reports = crom::run(&[&base], vec![control, plan], vec![])?;
 ```
 
-Nobody writes a thread, a lock or a barrier. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes. The ports given to `step` become the
+Nobody writes a thread, a lock or a barrier. The ports given to `step` become the
 activity's: while it runs, its outputs are written from its step only (`Error::Activity`
 otherwise, from another activity or from anywhere else), and its inputs show, during each
 step, what their topics held when its cycle began. `activity.owns(&mut ports)?` makes ports
