@@ -239,6 +239,22 @@ fn run_program(which: &str) {
                 c.run(schedule, (input, out), never).unwrap();
             }
         }
+        "single_activity" => {
+            // 8.25 rule 1: one activity owns every topic of its component, named or not; of two,
+            // each owns what it names.
+            let mut one = component("one");
+            let _a = text_in(&mut one, "/a");
+            let _b = text_out(&mut one, "/b");
+            let mut alone = one.activity("alone", hz(10.0)).unwrap();
+            alone.step((), never).unwrap();
+            let mut two = component("two");
+            let _c = text_out(&mut two, "/c");
+            let mut first = two.activity("first", hz(10.0)).unwrap();
+            first.step((), never).unwrap();
+            let mut second = two.activity("second", hz(5.0)).unwrap();
+            second.step((), never).unwrap();
+            crom::run(&[&one, &two], vec![alone, first, second], vec![]).unwrap();
+        }
         "asked_rates" => {
             // Stages whose rates are asked (D-147): one that can be, and one that cannot yet.
             let (a, b, late) = (component("a"), component("b"), component("late"));
@@ -527,11 +543,28 @@ fn a_declared_schedule_is_described_as_the_cycle_of_its_component() {
         // The program line names the test that ran: only the components are compared.
         text.split_once("\n/listener:").map(|(_, rest)| rest.to_string()).unwrap_or_else(|| panic!("{text}"))
     };
-    // The same, and the ports its step was given are its own, as for any activity.
+    // The same, and every port of the component is its own (8.25 rule 1), given to its step or not.
     let declared = of("declared");
-    let owns = "      owns: [\"input /chatter\", \"output /heard\"]\n";
-    assert!(declared.contains(owns), "{declared}");
-    assert_eq!(declared.replace(owns, ""), of("own_cycle"));
+    assert!(declared.contains("      owns: [\"input /chatter\", \"output /heard\"]\n"), "{declared}");
+    assert_eq!(declared, of("own_cycle"));
+}
+
+#[test]
+fn a_single_activity_owns_every_topic_of_its_component() {
+    let d = describe("single_activity", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    let owns = |path: &[&str]| match get(&y, path) {
+        Some(Yaml::List(items)) => items.iter().map(|i| crom::yaml::unquoted(i).into_owned()).collect::<Vec<_>>(),
+        other => panic!("{path:?}: {other:?} in {text}"),
+    };
+    assert_eq!(owns(&["/one", "crom", "cycles", "alone", "owns"]), ["input /a", "output /b"]);
+    // Of two, neither is given what the other may name.
+    for activity in ["first", "second"] {
+        assert!(get(&y, &["/two", "crom", "cycles", activity, "owns"]).is_none(), "{text}");
+    }
+    nothing_left(&d.real);
 }
 
 #[test]

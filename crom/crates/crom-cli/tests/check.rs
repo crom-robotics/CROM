@@ -1095,7 +1095,8 @@ fn program() {
             let age: u64 = std::env::var("CROM_TEST_MAX_AGE").unwrap().parse().unwrap();
             scan.set_max_age(Some(MS(age)));
             let ty = std::env::var("CROM_TEST_CMD_TYPE").unwrap_or_else(|_| "t/msg/Text".into());
-            let mut cmd = c.connect_out_dyn("/cmd_vel", &ty, Options::default()).unwrap();
+            // Written in real time: its largest size declared.
+            let mut cmd = c.connect_out_dyn("/cmd_vel", &ty, Options { capacity: 256, ..Options::default() }).unwrap();
             // In real time on processor 0 with its budget: its response, in the chain, is proven.
             let schedule =
                 Schedule::hz(100.0).deadline(MS(5)).budget(MS(5)).cpu(0).realtime(crom::Realtime::IfPermitted);
@@ -1155,8 +1156,8 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
          them out (timing: in the file)\n\
          \x20   processor 0 of robot: 1 real-time activity, utilization 0.50\n\
          \x20     /controller  C 5ms (budget), T 10ms, D 5ms: R 5ms\n\
-         \x20   memory of robot: 33.2 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
-         /cmd_vel 16.6 KiB and grows, /scan 16.6 KiB and grows\n\
+         \x20   memory of robot: 18.2 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
+         /scan 16.6 KiB and grows, /cmd_vel 1.6 KiB and grows\n\
          \x20   chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 15ms)\n\
          fine: 0 errors, 1 warning\n"
     );

@@ -1344,9 +1344,8 @@ fn put_reports(done: &crom::Reports, mut reports: Option<&mut crate::sized::OutL
     }
 }
 
-// A run of components (D-161): each is locked only while the run is made ready and while
-// its code for the transitions is given back, never while it runs, so that its steps may
-// call it.
+// A run of components (D-161): each is locked only while the run is made ready, never while
+// it runs, so that its steps may call it.
 fn run_of_components(
     components: &[&crom_component_t],
     activities: Vec<Activity<'static>>,
@@ -1362,11 +1361,7 @@ fn run_of_components(
         let refs: Vec<&crom::Component> = locked.iter().map(|guard| &**guard).collect();
         crom::plan_run(&refs, activities, chains)?
     };
-    let (result, codes) = planned.run();
-    let locked: Vec<_> = components.iter().map(|c| c.locked()).collect();
-    let refs: Vec<&crom::Component> = locked.iter().map(|guard| &**guard).collect();
-    codes.give_back(&refs);
-    Ok(result?)
+    Ok(planned.run()?)
 }
 
 /// Runs several components (1.10, D-161): every activity each keeps, the activities and

@@ -3410,6 +3410,16 @@ impl Cycle {
         }
     }
 
+    // The only cycle of `component` that runs a step: every topic of it is its own (8.25 rule 1),
+    // in its contract, so its description and its seal say so in every language.
+    pub(crate) fn own_all_of<S: Source>(&mut self, component: &Component<S>) {
+        let Ok(fqn) = crom_core::names::node_fqn(component.namespace(), component.name()) else { return };
+        for own in crate::describe::topics_of(component.domain(), &fqn) {
+            self.contract.own(own);
+        }
+        self.tell_contract();
+    }
+
     // The ports given to it as its own: an activity, a step of a chain (D-87).
     pub(crate) fn own<P: Ports + ?Sized>(&mut self, ports: &mut P) {
         let mut owned = Vec::new();
@@ -4791,17 +4801,12 @@ impl<S: Source> Component<S> {
     ) -> Result<RunReport, Error> {
         // Its state to start in and its code for the transitions are the component's
         // (D-161): `start_in` and `on_transition`, as in a run of its activities.
-        let (start, mut code) = self.take_run_life();
-        let managed = code.is_some();
-        let done = self.run_events(schedule.start_in(start).managed(managed), ports, |event, ports| match event {
+        let (start, code) = self.run_life();
+        let managed = code.some();
+        self.run_events(schedule.start_in(start).managed(managed), ports, |event, ports| match event {
             Event::Step(ctx) => step(ctx, ports),
-            Event::Transition(transition) => match code.as_mut() {
-                Some(code) => code(transition),
-                None => Ok(()),
-            },
-        });
-        self.give_back_transition_code(code);
-        done
+            Event::Transition(transition) => code.call(transition).unwrap_or(Ok(())),
+        })
     }
 
     // The cycles of `schedule`, each step and each transition given to `on_event`.
@@ -4812,6 +4817,8 @@ impl<S: Source> Component<S> {
         mut on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
         let mut cycle = Cycle::for_component(self, schedule)?;
+        // Its one cycle: every topic of it is its own.
+        cycle.own_all_of(self);
         // Woken by data or requests too (D-161): an activity of one step in this thread, on the
         // machinery of D-156, with the contract it was made with (D-167).
         if schedule.data_wake().is_some() {

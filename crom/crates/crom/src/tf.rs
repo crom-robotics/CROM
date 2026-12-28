@@ -1336,8 +1336,16 @@ impl Tf {
         }
         let tree = &mut self.tree;
         let mut first_error = None;
+        // What moves, written ahead of the clock, is of another time (D-166): a message left
+        // from before the time was reset (a recording played again) would be taken as where
+        // things will be, and lookups would interpolate towards it. What does not move has no
+        // time.
+        let now = self.clock.now().nanoseconds();
         let mut take = |input: &mut BytesIn, fixed: bool| {
             input.drain(|bytes, info| {
+                if !fixed && info.stamp.nanoseconds() > now {
+                    return;
+                }
                 // A message that is not one is the business of whoever sent it.
                 let read = decode_tf_message(bytes, |parent, child, stamp, transform| {
                     tree.set_from(parent, child, Time::from_nanoseconds(stamp), transform, fixed, info.writer);

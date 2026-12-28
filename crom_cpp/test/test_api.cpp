@@ -3640,6 +3640,85 @@ TEST(Quiet, what_its_code_throws_ends_the_run_and_what_is_left_is_freed)
   EXPECT_EQ(kept.use_count(), 1) << "work nobody did was not freed";
 }
 
+// A class whose deactivate brakes: its code must run however the transition is made.
+class Braking : public crom::Component
+{
+public:
+  explicit Braking(const std::string & dir)
+  : crom::Component("braking", "/", 6, dir) {}
+  bool on_transition(crom::Transition transition) override
+  {
+    seen.push_back(transition);
+    if (transition == crom::Transition::Activate && refuse_activate) {return false;}
+    if (transition == crom::Transition::Cleanup && throw_in_cleanup) {
+      throw std::runtime_error("the brake is stuck");
+    }
+    return true;
+  }
+  std::vector<crom::Transition> seen;
+  bool refuse_activate{false};
+  bool throw_in_cleanup{false};
+};
+
+// transition() inside when_quiet runs the component's own code during the run: a class's
+// on_transition(), or what set_on_transition() gave; its refusal and its exception are its.
+TEST(Quiet, transitions_by_hand_in_a_run_run_the_code_of_the_component)
+{
+  using T = crom::Transition;
+  Domain domain;
+  Braking braking(domain.dir());
+  std::vector<std::pair<bool, crom::State>> made;
+  std::string thrown;
+  crom::Activity rt("rt", every(2ms));
+  rt.add(
+    braking, [&](crom::Cycle & cycle) {
+      if (cycle.number() == 3) {
+        braking.when_quiet(
+          [&] {
+            // The state once the transition was asked (arguments have no order of their own).
+            auto make = [&](T t) {const bool done = braking.transition(t); made.emplace_back(done, braking.state());};
+            make(T::Deactivate);
+            braking.refuse_activate = true;
+            make(T::Activate);
+            braking.refuse_activate = false;
+            make(T::Activate);
+          });
+      }
+      if (cycle.number() == 10) {cycle.stop();}
+    }).cycle("rt");
+  crom::run(braking, rt);
+  const std::vector<std::pair<bool, crom::State>> wanted{
+    {true, crom::State::Inactive}, {false, crom::State::Inactive}, {true, crom::State::Active}};
+  EXPECT_EQ(made, wanted);
+  const std::vector<T> order{T::Deactivate, T::Activate, T::Activate};
+  EXPECT_NE(std::search(braking.seen.begin(), braking.seen.end(), order.begin(), order.end()), braking.seen.end());
+  // After the run its code is still the one the core calls; what it throws leaves transition().
+  braking.throw_in_cleanup = true;
+  EXPECT_TRUE(braking.transition(T::Deactivate));
+  try {
+    braking.transition(T::Cleanup);
+    FAIL() << "the exception of its code was lost";
+  } catch (const std::runtime_error & e) {
+    EXPECT_STREQ(e.what(), "the brake is stuck");
+  }
+
+  // And with code given to a component that is no class of its own.
+  auto plain = domain.component("plain");
+  std::vector<T> told;
+  plain.set_on_transition([&](T t) {told.push_back(t); return true;});
+  crom::Activity other("rt", every(2ms));
+  other.add(
+    plain, [&](crom::Cycle & cycle) {
+      if (cycle.number() == 3) {
+        plain.when_quiet([&] {plain.transition(T::Deactivate); plain.transition(T::Activate);});
+      }
+      if (cycle.number() == 10) {cycle.stop();}
+    }).cycle("rt");
+  crom::run(plain, other);
+  const std::vector<T> both{T::Deactivate, T::Activate};
+  EXPECT_NE(std::search(told.begin(), told.end(), both.begin(), both.end()), told.end());
+}
+
 // D-180: in_quiet does work as code of the transitions of the component and waits for it:
 // the guarded states its activities use, active and inactive inside one run, not another
 // component's; refused from a step of its own group; at once before and after the run; what

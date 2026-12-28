@@ -2136,8 +2136,7 @@ export class Component {
   }
 
   /** Makes a transition of its life cycle by hand, with `onTransition` as its code; without it,
-   * the component's own (setOnTransition, or the onTransition of its class), which the core
-   * uses. Before a run (which then goes on from where they left it), for programs without
+   * the component's own (setOnTransition, or the onTransition of its class). Before a run (which then goes on from where they left it), for programs without
    * cycles, and for tests. Whether it was made: not if it does not start from the state it is
    * in, nor if the code refuses it going up. The code runs at once, here: it cannot be async.
    * Refused while a run drives it. */
@@ -2164,16 +2163,12 @@ export class Component {
           }
         }, koffi.pointer(TransitionFn))
       : null;
-    // Without code given, its own: handed to the core as the component's, which uses it.
-    const own = onTransition === undefined && code !== null;
-    if (own) check(componentOnTransition(this.handle, code, null));
+    // Its code for this call, given or its own (outside a run the core holds none of it).
     const made = [false];
     let status: number;
     try {
-      status = componentTransition(this.handle, ASKED[name], own ? null : code, null, made);
+      status = componentTransition(this.handle, ASKED[name], code, null, made);
     } finally {
-      // Only for this call: the core keeps nothing of it once it returns.
-      if (own) componentOnTransition(this.handle, null, null);
       if (code) koffi.unregister(code);
     }
     if (thrown !== undefined) throw thrown;

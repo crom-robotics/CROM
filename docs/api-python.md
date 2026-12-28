@@ -415,7 +415,7 @@ thread, a lock or a barrier.
 The ports of an activity are known before it runs. `inputs=[...]` are those whose picture
 each cycle takes when it begins (topics, `Shared` readers, `Mailbox` receivers), and
 `outputs=[...]` those its step writes (outputs, `Shared` writers, `Mailbox` senders); both
-become the activity's own. While it runs, its outputs are written from its step only
+become the activity's own. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it. While it runs, its outputs are written from its step only
 (`crom.Status.ACTIVITY` otherwise), and its inputs show, during each step, what their topics
 held when its cycle began.
 
@@ -450,8 +450,8 @@ activity of the component of the process (it takes the keywords of `Component.ac
 the code of that component for its transitions, `crom.start_in('inactive')` (before the
 run; `'finalized'` is refused) the state it starts in, and `crom.now()` is the clock of the
 domain. A run takes either components or activities of the process: mixing them is
-`crom.Status.ARGUMENT`. That component is one per process, called as the script (`/motor_bridge` for
-`motor_bridge.py`); CROM sees it, ROS 2 does not. `run_process.py` and `ros2_with_crom.py` in
+`crom.Status.ARGUMENT`. That component is one per process, called as the script (`/run_process_py` for
+the script `run_process_py`); CROM sees it, ROS 2 does not. `run_process.py` and `ros2_with_crom.py` in
 `crom_examples` are complete programs.
 
 ### ROS 2 and CROM in one program: `crom_ros2.rclpy`
@@ -569,8 +569,9 @@ counters (`stages`, in order) and its line in `crom ps` and `crom trace`. `crom.
 so calls can follow one another. What a chain is given becomes its own. `run_alone()` runs it
 in the calling thread, with nothing else; in `crom.run` it runs in a thread of its own next
 to the activities, with the same life cycles and the same end. `chain_pipeline.py` (a chain run
-alone), `chain_on_ports.py` (a chain and a component that declares its schedule, in one run) and
-`run_reconfigure.py` in `crom_examples` are complete programs.
+alone), `chain_on_ports.py` (a chain and a component that declares its schedule, in one run)
+and `run_reconfigure.py` (a chain at 100 Hz with a step at a rate of its own) in
+`crom_examples` are complete programs.
 
 `add` says more about a step with keywords (`on_request=True`: it also runs as soon as a
 server among its ports is asked):
@@ -982,7 +983,7 @@ response. A server with no rate of its own waits for its requests:
 `while crom.ok(): if service.wait(1.0): service.serve(add)` (refused inside a step, which
 looks with `serve`). An activity that only serves wakes when it is asked:
 `self.activity('answer', self.answer, on_request=[self.service])`.
-`add_two_ints_server.py`, `add_two_ints_server_class.py` and `add_two_ints_client.py` in `crom_examples` are
+`add_two_ints_server.py` (a class) and `add_two_ints_client.py` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom.remote`

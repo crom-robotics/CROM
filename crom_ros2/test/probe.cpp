@@ -19,6 +19,7 @@
 //   crom_ros2_probe remap ...    the node's name after --ros-args
 //   crom_ros2_probe latency event|poll
 //   crom_ros2_probe spin_at
+//   crom_ros2_probe by_reference  a node of the program's own class, on the stack (the Book)
 
 #include <sys/resource.h>
 
@@ -254,6 +255,48 @@ int spin_at()
   say("turns=" + std::to_string(reports.activities.at(1).steps));
   return 0;
 }
+// A node of a class of the program, made on the stack and given by reference, as the Book
+// writes it: its activity, made from its method, publishes; its own subscription hears it.
+class Talker : public rclcpp::Node
+{
+public:
+  Talker()
+  : Node("by_reference")
+  {
+    publisher_ = create_publisher<std_msgs::msg::Int64>("by_reference", 10);
+    heard_ = create_subscription<std_msgs::msg::Int64>(
+      "by_reference", 10, [this](const std_msgs::msg::Int64 & m) {last = m.data;});
+    activity_ = crom::Activity("talker", crom::hz(50.0), &Talker::publish, this);
+  }
+
+  crom::Activity & activity() {return activity_;}
+  std::atomic<std::int64_t> last{0};
+  std::atomic<std::int64_t> sent{0};
+
+private:
+  void publish(crom::Cycle & cycle)
+  {
+    std_msgs::msg::Int64 message;
+    message.data = ++sent;
+    publisher_->publish(message);
+    // Ends once its own subscription heard three.
+    if (last >= 3) {
+      cycle.stop();
+    }
+  }
+
+  rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr publisher_;
+  rclcpp::Subscription<std_msgs::msg::Int64>::SharedPtr heard_;
+  crom::Activity activity_;
+};
+
+int by_reference()
+{
+  Talker talker;
+  crom::rclcpp::run(talker.activity(), talker);
+  say("heard=" + std::to_string(talker.last.load()) + " sent=" + std::to_string(talker.sent.load()));
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -275,6 +318,9 @@ int main(int argc, char ** argv)
   if (scenario == "spin_at") {
     return spin_at();
   }
-  std::cerr << "crom_ros2_probe: order | lifecycle | remap | latency event|poll | spin_at\n";
+  if (scenario == "by_reference") {
+    return by_reference();
+  }
+  std::cerr << "crom_ros2_probe: order | lifecycle | remap | latency event|poll | spin_at | by_reference\n";
   return 2;
 }

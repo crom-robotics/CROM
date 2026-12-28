@@ -404,7 +404,7 @@ Plan.Create (Base, "plan", Crom.Hz (10.0), None, Planner'Access);
 Crom.Activities.Run (Base, Reports);
 ```
 
-Nobody writes a task, a lock or a barrier. The ports given become the activity's own: while
+Nobody writes a task, a lock or a barrier. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it. The ports given become the activity's own: while
 it runs, its outputs are written from its step only (`Crom.Activity_Error` otherwise), and
 its inputs show during each step what their topics held when its cycle began. `Run` runs
 them until one ends (the others with `By_Together`); an exception of a step ends the run and
@@ -871,7 +871,7 @@ three parts in `TYPES` (`example_interfaces/action/Fibonacci_Goal`, `_Result`,
 Crom.Tf.Create (Frames, Component);              --  the TF of ROS 2, /tf and /tf_static
 ...   --  in the step:
 Crom.Tf.Lookup (Frames, "world", "moon", Crom.Now (Cycle), Found, Known);
-if not Known then Put_Line (Crom.Tf.Why (Frames)); end if;
+if not Known then Crom.Log_Info (Component, Crom.Tf.Why (Frames)); end if;
 
 Crom.Tf.Create (Teller, Component);               --  a broadcaster
 Crom.Tf.Send_Static (Teller, "planet", "moon", Crom.Tf.From_Translation (0.5, 0.0, 0.0));

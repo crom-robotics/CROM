@@ -446,7 +446,7 @@ plan.step(cmd_vel, |ctx, cmd_vel| { /* ... */ Ok(()) })?;
 let reports = crom::run(&[&base], vec![control, plan], vec![])?;
 ```
 
-Nobody writes a thread, a lock or a barrier. The ports given to `step` become the
+Nobody writes a thread, a lock or a barrier. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it. The ports given to `step` become the
 activity's: while it runs, its outputs are written from its step only (`Error::Activity`
 otherwise, from another activity or from anywhere else), and its inputs show, during each
 step, what their topics held when its cycle began. `activity.owns(&mut ports)?` makes ports
@@ -600,7 +600,9 @@ in a thread of its own next to the activities (or in the calling thread, with
 `in_calling_thread()` in its schedule), with the same life cycles and the same end. The run
 drives the main cycles of the components it is given, so a step of one of them in a chain
 runs in cycles with a name (`.cycle("rt")`, below). `chain_pipeline.rs` (a chain run
-alone), `chain_on_ports.rs` (a chain and a component that declares its schedule, in one run) and `run_reconfigure.rs` in `crom_examples` are complete programs, and
+alone), `chain_on_ports.rs` (a chain and a component that declares its schedule, in one run)
+and `run_reconfigure.rs` (a chain at 100 Hz with a step at a rate of its own) in
+`crom_examples` are complete programs, and
 EasyNav runs on two chains (real time and slow) and three activities.
 
 What `add` returns says more about a step (`StageSetup`):
@@ -626,7 +628,7 @@ one life cycle: its main cycles take it through it, and the others follow (their
 while the component is active; `component.state()` tells). No step of any of them runs
 while a transition is made or a change of parameters is applied: one that would start
 meanwhile holds its cycle instead of waiting. A component has one cycle with each name at
-a time. `run_activities.rs` in `crom_examples` is a complete program.
+a time. `run_reconfigure.rs` in `crom_examples` is a complete program.
 
 `.on_request()` of a step makes it run as soon as a server among its ports is asked, also
 between the cycles of the chain.

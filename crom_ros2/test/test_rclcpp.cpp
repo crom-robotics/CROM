@@ -242,6 +242,16 @@ TEST_F(CromRclcpp, RosArgumentsReachRos2)
   EXPECT_EQ(v.at("ros_ok"), "1") << probe.text();
 }
 
+// A node of the program's own class, on the stack, given by reference (as the Book writes it):
+// the run spins it, its callbacks run, and the run ends with its activity.
+TEST_F(CromRclcpp, ANodeGivenByReferenceIsSpun)
+{
+  Probe probe({"by_reference"});
+  ASSERT_EQ(probe.finish(30s), 0) << probe.text();
+  const auto v = probe.values();
+  EXPECT_GE(number(v, "heard"), 3u) << probe.text();
+}
+
 // spin_at runs the callbacks only in its turns.
 TEST_F(CromRclcpp, SpinAtRunsCallbacksOnlyInItsTurns)
 {

@@ -400,6 +400,23 @@ pub fn port(record: &EndpointRecord, fqn: &str) -> Option<(&'static str, String,
     })
 }
 
+/// The topics the component `fqn` reads and writes in `domain`, as a contract owns them: those
+/// of a component's single activity (8.25 rule 1).
+pub(crate) fn topics_of(domain: &Domain, fqn: &str) -> Vec<crate::contract::Own> {
+    use crate::contract::{Direction as Way, Own};
+    let records: Vec<EndpointRecord> =
+        scan(&domain.endpoints_dir()).unwrap_or_default().into_iter().filter_map(|(_, record)| record.ok()).collect();
+    records
+        .into_iter()
+        .filter(|rec| crom_core::names::node_fqn(&rec.namespace, &rec.node).is_ok_and(|n| n == fqn))
+        .filter_map(|rec| match port(&rec, fqn)? {
+            ("inputs", name, _) => Some(Own { direction: Way::Input, name }),
+            ("outputs", name, _) => Some(Own { direction: Way::Output, name }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A duration as the description writes it (`5ms`, `1500us`, `2s`): read back by
 /// `crom_core::units`, the one grammar.
 pub use crom_core::units::{duration_text, DurationText};

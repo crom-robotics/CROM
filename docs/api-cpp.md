@@ -569,7 +569,7 @@ Nobody writes a thread, a lock or a barrier.
 
 The ports of an activity are known before it runs. `inputs(...)` names the inputs (and shared
 readers and mailbox receivers) whose picture each cycle takes when it begins, and `outputs(...)` the outputs, shared writers and
-mailbox senders its step writes; both become the activity's own:
+mailbox senders its step writes; both become the activity's own. With a single activity, nothing is named: every input and output of its component is its own; with several, each names the outputs it writes. A mailbox or a shared value is not of a component: the activity that uses it names it.
 
 ```cpp
 activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);
@@ -772,8 +772,9 @@ the life cycles of their components. `crom::run(rt).chains.at(0)` runs it alone 
 its report (`rt.run_alone()` too, in the calling thread); next to activities in `crom::run` it runs in a thread of its own, or in
 the calling thread with `in_calling_thread()`. `crom trace` shows a chain as a whole too, as
 `/component:chain.name`, next to its steps. The components and their inputs must outlive the
-run. `chain_pipeline.cpp` (a chain run alone), `chain_on_ports.cpp` (a chain and a component that declares its schedule, in one run) and `run_reconfigure.cpp` in
-`crom_examples` are complete programs.
+run. `chain_pipeline.cpp` (a chain run alone), `chain_on_ports.cpp` (a chain and a component
+that declares its schedule, in one run) and `run_reconfigure.cpp` (a chain at 100 Hz with a
+step at a rate of its own) in `crom_examples` are complete programs.
 
 What `add` returns says more about a step:
 
@@ -969,10 +970,11 @@ declared of the family holds for each of it. A `crom::Guarded<T>` declared empty
   port before it is connected; what it is connected to is found when the run starts:
 
   ```cpp
-  Talker() : crom::Component("talker")
+  Robot() : crom::Component("robot")
   {
-    schedule(crom::hz(1.0).outputs(chatter_));   // named here
-    chatter_ = connect_out<String>("/chatter");  // connected after: fine
+    activity("teleop", crom::hz(10.0).outputs(cmd_), &Robot::teleop);  // named here
+    activity("report", crom::hz(1.0), &Robot::report);
+    cmd_ = connect_out<Twist>("/cmd_vel");                              // connected after: fine
   }
   ```
 
@@ -1273,8 +1275,7 @@ is the largest request and the largest response. A server with no rate of its ow
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
 step, which looks with `serve`). A server that runs in one way wakes when it is asked, and
 sleeps otherwise: `schedule(crom::on_request(service_))` in its constructor (D-174; see
-Waking on data, on requests and on triggers). `add_two_ints_server.cpp`,
-`add_two_ints_server_class.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
+Waking on data, on requests and on triggers). `add_two_ints_server.cpp` (a class) and `add_two_ints_client.cpp` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom::remote`

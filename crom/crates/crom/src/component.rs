@@ -313,7 +313,7 @@ pub struct Transitions {
     life: Arc<Life>,
     name: String,
     follows: bool,
-    // The code of the component for its transitions, while no run holds it.
+    // The code of the component for its transitions.
     own: Arc<Mutex<RunLife>>,
 }
 
@@ -359,16 +359,11 @@ impl Transitions {
         self.life.in_quiet(&self.name, work, timeout)
     }
 
-    /// See [`Component::transition`]: with the code of the component, taken while it runs
-    /// (its lock is not held meanwhile, so the code may use the component).
+    /// See [`Component::transition`]: with the code the component has now, during a run too
+    /// (the component is not held meanwhile, so the code may use it).
     pub fn make_own(&self, transition: crate::Transition) -> Result<bool, Error> {
-        let mut code = self.own.lock().unwrap_or_else(PoisonError::into_inner).code.take();
-        let made = self.make(transition, |t| code.as_mut().map_or(true, |code| group::answer(code(t))));
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        if own.code.is_none() {
-            own.code = code;
-        }
-        made
+        let code = OwnCode(self.own.clone());
+        self.make(transition, |t| code.call(t).map_or(true, group::answer))
     }
 }
 
@@ -419,10 +414,31 @@ pub type KeptActivity = Arc<Mutex<Option<crate::Activity<'static>>>>;
 /// Code of a component for the transitions of its life cycle: an error refuses one.
 pub(crate) type TransitionCode = Box<dyn FnMut(crate::Transition) -> Result<(), Error> + Send>;
 
-// What a run that drives the life cycle of a component takes from it.
+// The state a run that drives the life cycle of a component starts it in, and its code for
+// the transitions: the component keeps it, whoever makes a transition calls it from there.
 struct RunLife {
     start: crate::State,
-    code: Option<TransitionCode>,
+    code: Option<Arc<Mutex<TransitionCode>>>,
+}
+
+/// The code of a component for its transitions, as a run and a transition by hand call it:
+/// the one it has when each transition is made, never taken from it.
+#[derive(Clone)]
+pub(crate) struct OwnCode(Arc<Mutex<RunLife>>);
+
+impl OwnCode {
+    // Whether it has code now.
+    pub(crate) fn some(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).code.is_some()
+    }
+
+    // What its code says of `transition`; none without code. The component is not held while
+    // it runs: it may be given other code meanwhile, for the next transition.
+    pub(crate) fn call(&self, transition: crate::Transition) -> Option<Result<(), Error>> {
+        let code = self.0.lock().unwrap_or_else(PoisonError::into_inner).code.clone()?;
+        let mut code = code.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(code(transition))
+    }
 }
 
 impl std::fmt::Debug for RunLife {
@@ -612,7 +628,8 @@ impl<S: Source> Component<S> {
     /// ([`crate::run`]) with no step of any of its activities in progress: an
     /// error refuses the transition. Given again, it replaces the one before.
     pub fn on_transition(&self, code: impl FnMut(crate::Transition) -> Result<(), Error> + Send + 'static) {
-        self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = Some(Box::new(code));
+        let code: TransitionCode = Box::new(code);
+        self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = Some(Arc::new(Mutex::new(code)));
     }
 
     /// No code of its own for the transitions any more: they are simply made, for the C
@@ -622,18 +639,10 @@ impl<S: Source> Component<S> {
         self.run_life.lock().unwrap_or_else(PoisonError::into_inner).code = None;
     }
 
-    // The state a run starts it in, and its code for the transitions, which the run takes
-    // and gives back when it ends.
-    pub(crate) fn take_run_life(&self) -> (crate::State, Option<TransitionCode>) {
-        let mut life = self.run_life.lock().unwrap_or_else(PoisonError::into_inner);
-        (life.start, life.code.take())
-    }
-
-    pub(crate) fn give_back_transition_code(&self, code: Option<TransitionCode>) {
-        let mut life = self.run_life.lock().unwrap_or_else(PoisonError::into_inner);
-        if life.code.is_none() {
-            life.code = code;
-        }
+    // The state a run starts it in, and its code for the transitions, which stays its own.
+    pub(crate) fn run_life(&self) -> (crate::State, OwnCode) {
+        let start = self.run_life.lock().unwrap_or_else(PoisonError::into_inner).start;
+        (start, OwnCode(self.run_life.clone()))
     }
 
     pub(crate) fn follows(&self) -> bool {

@@ -3443,7 +3443,10 @@ activity("record", crom::hz(5.0).inputs(image_), &Viewer::record);   // a thread
    - the outputs it writes, with `outputs()`.
 
    A component with a single activity names nothing: every port of the component is that
-   activity's, as today. With several, writing an output that no activity named is
+   activity's, as today, and its execution contract says so (`owns` lists every input and output
+   of the component), set once in the core when the run starts, so its description (11.3) and a
+   seal say the same in every language. A mailbox or a shared
+   value belongs to the process, not to a component: the activity that uses it names it. With several, writing an output that no activity named is
    `Error::Activity`, and the error says which activity should name it.
 2. **One writer, one thread; no `std::thread`; one life cycle per component with its
    barrier.** These rules of 8.7 hold unchanged. A chain's steps follow the life cycles of
@@ -5014,7 +5017,7 @@ The pin is the file `.cromd.clock_pin` in the domain; the daemon deletes at star
 
 ### 10.5 The epoch, and telling code that time started again (D-59, D-101)
 
-The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew (every input keeps its value, stale until a sample of the new epoch arrives, D-166), and `TfBuffer` forgets what moves (static transforms stay). No component ever sees a negative interval.
+The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew (every input keeps its value, stale until a sample of the new epoch arrives, D-166), and `TfBuffer` forgets what moves (static transforms stay). What moves and was written ahead of the clock (left in an input from before the reset, written at a time the new one has not reached) is of the other time: the buffer never takes it in, so no lookup interpolates towards it (found replaying a recording in lockstep twice: a replay given the last transform of the one before answered "exact" where it should say "a little ahead"). No component ever sees a negative interval.
 
 The core knowing is not enough: component code that keeps a "last stamp" and discards data "not newer than the last" would discard everything for ever after a switch from system time (about 1.79·10⁹ s) to simulator time (from 0). So the cycle tells the code:
 
@@ -5530,7 +5533,9 @@ Per component, under `crom:`:
   `deadline`, `realtime` (`try` or `required`) with its
   `priority`, `cpus`, `budget` (D-99), `start`, the reactions that are not the default
   (`on_miss: deactivate 3/10`...). An activity or a step of a chain also says what is its own
-  and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` and
+  and where it runs: `owns: ["output /wheels/command", "shared reader speed"]` (the only
+  cycle of a component owns every input and output of it besides what its step was given,
+  8.25 rule 1) and
   `chains: ["rt"]` (D-87), and the guarded states it may hold with their most held:
   `locks: {costmap: 300us}` (`unknown` when not declared, `open` when nobody was declared for
   it, D-98). A thread that only drives the life cycle of a component is not said: it runs no
