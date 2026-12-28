@@ -5111,6 +5111,7 @@ TEST(Run, a_class_keeps_its_activities_and_runs_with_one_call)
   const auto reports = crom::run(counter);
   ASSERT_EQ(reports.activities.size(), 2u);
   EXPECT_EQ(reports.activities[1].steps, 4u);
+  EXPECT_EQ(reports.activities[1].held, 0u) << "no cycle is held by the activation";
   EXPECT_GT(counter.reports_seen, 0);
   // Taken by the run: a second run of nothing keeps the component alive, so is not done here.
 }

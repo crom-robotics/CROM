@@ -2747,6 +2747,10 @@ impl Cycle {
             accepted = false;
         }
         if accepted {
+            // Going active, the barrier is lifted first: no cycle is held by its activation.
+            if target == State::Active {
+                self.release();
+            }
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
             }
@@ -4627,5 +4631,51 @@ mod miss_window_tests {
         // At most 64 cycles are kept.
         let all = (0..100).fold(0, |w, _| miss_window(w, true, 64));
         assert_eq!(all.count_ones(), 64);
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::{Begin, Cycle, Schedule, State, Transition};
+    use crate::group::Entry;
+    use std::time::Duration;
+
+    // Going active, the steps are let in before the component is seen active: a cycle of
+    // another activity that looked in between was held by the activation, and that held
+    // cycle took one of its `max_cycles` (a run of 4 that made 3 steps).
+    #[test]
+    fn a_component_is_seen_active_only_once_its_activation_lets_the_steps_in() {
+        let dir = std::path::PathBuf::from(format!("/dev/shm/crom-run-activation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let domain = crate::Domain::with_dir(7, &dir).unwrap();
+        let interfaces = crom_idl::MemorySource::new();
+        let component = crate::Component::builder("robot").domain(domain).interfaces(interfaces).build().unwrap();
+        let schedule = Schedule::every(Duration::from_millis(1)).managed(true).handle_signals(false);
+        let mut cycle = Cycle::for_component(&component, schedule).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            if let Begin::Transition(transition) = cycle.begin(&mut ()).unwrap() {
+                cycle.finish_transition(true);
+                // What a step of another activity finds as soon as the transition is made.
+                let life = component.life();
+                let entry = life.enter_step();
+                if entry == Entry::Entered {
+                    life.leave_step();
+                }
+                seen.push((transition, life.state(), entry));
+                // What transition_done does after finishing it.
+                cycle.release();
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (Transition::Configure, State::Inactive, Entry::Inactive),
+                (Transition::Activate, State::Active, Entry::Entered)
+            ]
+        );
+        drop(cycle);
+        drop(component);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
