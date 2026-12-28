@@ -4300,7 +4300,7 @@ Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance
 long clock) answers the second request of a client only at its next clock tick: present
 before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
 
-### 8.33 A late real-time cycle says why it was late (D-181)
+### 8.33 A late real-time cycle says why it was late (D-184)
 
 **Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
 
@@ -4342,7 +4342,7 @@ time the warning is the one of today.
 watching thread that samples the real-time thread at its deadline (it would wake at the rate of
 the cycles: against 3.3, "light").
 
-### 8.34 The cycles of a chain begin when its components are at work (D-182)
+### 8.34 The cycles of a chain begin when its components are at work (D-183)
 
 **Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
 
@@ -15765,5 +15765,5 @@ When you add a decision, add its row.
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
-| D-181 | 8.33 A late real-time cycle says why it was late (proposed) | 8.3, 8.13, 8.22, SR-30 |
-| D-182 | 8.34 The cycles of a chain begin when its components are at work (proposed) | 8.25, D-179 |
+| D-183 | 8.34 The cycles of a chain begin when its components are at work (proposed) | 8.25, D-179 |
+| D-184 | 8.33 A late real-time cycle says why it was late (proposed) | 8.3, 8.13, 8.22, SR-30 |
