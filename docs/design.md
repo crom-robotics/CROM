@@ -7633,6 +7633,57 @@ tests (D-173).
   reaches ROS 2, `spin_at` runs every callback inside its steps (`crom_in_step`), and the
   latency of the event loop against the old polling (no 10 ms quantum).
 
+### 13.22 What crosses machines is checked end to end (D-181)
+
+**Status.** Proposed (2026-12-28), for fmrico. Not implemented.
+
+**The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
+message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
+its inner length on a small latest-only one. Every hop inside CROM is checked or exact (the
+history and the slot by their header checks, D-166; the copy into the gateway's slot by its
+length). Runs instrumented with a checksum at the gateway's put, at the loan's return and at
+its receive did not reproduce it (0 of 12 full runs since), so the hop is not proven; what the
+routers' logs show, in those runs too, is Zenoh's:
+the router of one side closes the link ("Unable to push non droppable network message ...
+Closing transport!", `wait_before_close`, 13.20) and the other side, before it sees the link
+gone, decodes garbage from it as messages ("Unknown Put ext: ZExtUnknown { Id: 13, Mandatory:
+true }", 2026-12-28 15:43:59, two seconds after router b closed at 15:43:57; an RX "decoding
+error" in the run with the wrong length). A transport closed mid-batch leaves a cut frame on
+the stream, and what follows it is read as a message: the bytes are wrong and Zenoh has no
+check to tell. TCP's checksum does not see it (the stream is what was written), and netem does
+not corrupt (no `corrupt` in its profiles). The rate falls with the load (0 in 12 later runs,
+three at a time), which fits a race at the close. It is outside CROM, and CROM hands what it
+gets to its readers: a middleware for critical systems must not.
+
+**Decision (proposed).**
+1. **Every message between CROM machines carries a check, always**: the gateway that sends a
+   sample or a query or a reply puts in its attachment the CRC that D-110 already defines
+   (`Check::of(topic, number, stamp, bytes)`, the topic's id, the number it travels with, its
+   stamp), for every topic, not only those declared with `integrity`. The receiving gateway
+   verifies it before it writes the message into the slot or answers with it: one that does not
+   match is never handed to a reader, is counted (`refused_in`, with why) and is told as lost
+   (a gap before the next message of that writer, D-175; for a query, its client is told
+   `Error::Lost { cause: Loss::OnLink }`).
+2. **The attachment itself is checked**: the check covers its number and stamp (as D-110's does),
+   so a garbage attachment does not pass for a sequence.
+3. **From a ROS 2 node** nothing changes: `rmw_zenoh` attaches no check, so its messages are
+   taken as today; `crom ps` and the docs say that what comes from outside CROM is not checked.
+   A topic declared with `integrity` keeps refusing what comes unchecked (D-110).
+
+**Cost.** A CRC32 per message crossing, at the sender and at the receiver (hardware CRC32C:
+some 10 GB/s; 48 KiB in about 5 us), 4 bytes more per attachment. To measure before deciding:
+the gateway's cost per message (D-115's bench) with and without.
+
+**Rejected.** Waiting for Zenoh to fix the close: CROM's promise cannot depend on it, and a cut
+link is exactly when a critical system must not take wrong data. Checking only topics declared
+with `integrity`: the defect is the link's, not the topic's. Detecting it in each reader: one
+check where the message enters the machine is enough, and it is where the loss is told.
+
+**Tests (when implemented).** A gateway test that puts a message whose bytes changed after its
+check (as the cut frame does) and sees it refused, counted and told lost, never read; a
+query and a reply the same; the bench's `two_machines` judges, as now, that no message is ever
+read wrong, and reports what the gateway refused.
+
 ## 14. Services, actions, parameters, TF and recording
 
 A topic that holds the latest value does not cover requests, long-running goals, configuration,
