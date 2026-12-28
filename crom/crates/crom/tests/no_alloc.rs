@@ -539,6 +539,9 @@ fn real_time_cycles_with_a_shared_tf_and_outputs_do_not_allocate() {
     let mut chain = Cycle::for_component(&c, realtime(1000)).unwrap();
     let mut planner = Cycle::for_component_as(&c, "planner", realtime(1000)).unwrap();
     let at = |n: i64| crom::Time::from_nanoseconds(1_000_000_000 + n * 1_000_000);
+    // Whether the last step found the whole tree, and from which round it must: the writers are
+    // taken once the discoverer (no real time) prepared them, however long that takes.
+    let (found, measured) = (std::cell::Cell::new(false), std::cell::Cell::new(i64::MAX));
     let mut round = |n: i64, counted: &mut usize| {
         // Ten messages of each writer between two cycles.
         for k in 0..10 {
@@ -555,7 +558,8 @@ fn real_time_cycles_with_a_shared_tf_and_outputs_do_not_allocate() {
                 match cycle.begin(&mut ports).unwrap() {
                     Begin::Step(_) => {
                         let ok = ports.0.view(|v| v.at("map", "laser", at(n * 10)).is_ok());
-                        assert!(n < 2 || ok);
+                        found.set(ok);
+                        assert!(n < measured.get() || ok);
                         cmd.set(&Reading { count: n as u64, value: 0.5 }).unwrap();
                         raw.set_with(|buf| Reading { count: n as u64, value: 1.5 }.encode_into(buf)).unwrap();
                         cycle.end(&mut ports);
@@ -567,11 +571,17 @@ fn real_time_cycles_with_a_shared_tf_and_outputs_do_not_allocate() {
         step(&mut chain, &mut tf_a, counted);
         step(&mut planner, &mut tf_b, counted);
     };
-    // The first cycles prepare real time and fill the buffer to its cache.
-    let mut warm = 0;
-    (0..100).for_each(|n| round(n, &mut warm));
+    // The first cycles prepare real time and fill the buffer to its cache, until every writer
+    // was taken (at least 100, at most 10 s).
+    let (mut warm, mut n, start) = (0, 0, std::time::Instant::now());
+    while n < 100 || !found.get() {
+        assert!(start.elapsed() < Duration::from_secs(10), "the writers of TF were never taken");
+        round(n, &mut warm);
+        n += 1;
+    }
+    measured.set(n);
     let mut counted = 0;
-    (100..300).for_each(|n| round(n, &mut counted));
+    (n..n + 200).for_each(|n| round(n, &mut counted));
     assert_eq!(counted, 0, "real-time cycles with TF allocated (warm-up: {warm})");
     drop((chain, planner, tf_a, tf_b, tf, cmd, raw, tellers, writers, c));
     let _ = std::fs::remove_dir_all(&dir);
