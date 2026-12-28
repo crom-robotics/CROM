@@ -7789,17 +7789,20 @@ the lines said just before a quick exit reach the console; every language throug
   failing, signals that cannot be taken).
 - In a step a line only goes into the queue; the thread is woken after the step
   (`Teller::after_step`, as the black box wakes the daemon). Elsewhere it is woken at once:
-  one `futex` wake when it sleeps (`Thread::unpark`), which never waits; nothing is written by
-  the caller.
+  one `futex` wake when it sleeps (`Thread::unpark`), which never waits. A thread of CROM
+  (`crom_shm::of_crom`) or one that runs cycles goes on at once; any other thread, the
+  program's own, waits at most a second for its line to be written, as it did when it wrote
+  it itself: what it says next comes after it, and an exit does not lose it.
 - A full queue: the line is lost and counted; the thread says `N console line(s) lost: the
   console was slower than the program (D-186)` once it can. The count is
   `crom::console::lost()` and the word `console_lost` of every status page of the process:
   `crom ps` says `console lines lost: N`, `--json` `console_lost`, and pictures carry it.
 - A line too long for its 1 KB is cut where a character ends and ends with ` [cut]`
   (`report::Line`); nothing allocates for it any more.
-- The end of a run (a cycle that goes) and of a component wait, at most 1 s, for the lines
-  said before to be written; after a console that did not take them in time, they do not wait
-  again until it moves.
+- The end of a run (a cycle that goes), of a component and `on_stuck` exit wait, at most 1 s,
+  for the lines said before to be written; after a console that did not take them in time,
+  nothing waits again until it moves. A process killed, or one that exits from a thread of
+  CROM without either, loses what its queue held.
 - The logger allocates nothing in a step, `/rosout` included: its message is made once and
   filled in place, and the text with a NUL or not UTF-8 is mended in a fixed buffer. C++ takes
   `std::string_view` and formats `printf`-style into a fixed buffer.
