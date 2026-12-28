@@ -1247,7 +1247,8 @@ fn a_server_of_one_of_several_activities_answers_every_client() {
 }
 
 // The same with the component's own cycle as the step, a chain run alone and a slow clock:
-// the step wakes on each request, at most as often as it says (D-173).
+// the step wakes on each request, at most as often as it says, also when asked again before
+// its gap ends: the chain wakes for it then (D-173).
 #[test]
 fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
     let t = TestDomain::new();
@@ -1268,7 +1269,7 @@ fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
         .unwrap()
         .on_request()
         .at_most(100.0);
-    let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
+    let asking = ask_in_turn(&t, 3, Duration::ZERO);
     chain.run_alone().unwrap();
     let took = asking.join().unwrap();
     assert_eq!(served.load(Ordering::SeqCst), 3);

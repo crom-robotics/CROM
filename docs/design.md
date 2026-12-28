@@ -3193,7 +3193,10 @@ if (scan.updated()) {...}           // per port, as always: free inside a step (
 5. **At most.** For a stage on data, `at_most` bounds its runs **for data**, which come besides
    those of its clock (also for a stage that runs in every cycle of its loop: that is where the
    time is gained); without one, at most as many runs for data as its loop has cycles. A notice
-   that comes sooner waits for a later cycle (rule 3 of 8.21), and several are one. So `at_most`
+   that comes sooner waits (rule 3 of 8.21), and several are one: the loop wakes for it when
+   its gap ends, a data cycle, not at its next instant by the clock (a server on requests
+   with a clock of 30 s asked twice in a row answered the second after 30 s: fixed with
+   `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked`). So `at_most`
    may be more often than the loop, which 8.21 refuses for other triggers.
 6. **What `crom check` counts.** A stage on data at its own rate plus its `at_most`. The
    cycles of the loop by the clock may wait for a data cycle in progress: the longest data

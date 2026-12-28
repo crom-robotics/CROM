@@ -1230,6 +1230,11 @@ pub struct Cycle {
     led: Vec<Arc<StatusWriter>>,
     // The page of the activity whose place in an order this cycle keeps (`take_place`).
     place_page: Option<Arc<StatusWriter>>,
+    // When a stage of this sequence that data or a trigger asked for, sooner than its
+    // `at_most`, may run (monotonic ns): this cycle wakes then for it, not at its next instant.
+    wake_for_waited: Option<i64>,
+    // Of a stage: when the run it was asked for and that waits for its `at_most` may come.
+    waited_until: Option<i64>,
     last_step: Duration,
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for, and a
@@ -1537,6 +1542,8 @@ impl Cycle {
             logical: None,
             led: Vec::new(),
             place_page: None,
+            wake_for_waited: None,
+            waited_until: None,
             life: None,
             follows: false,
             entered: false,
@@ -2290,8 +2297,18 @@ impl Cycle {
                         self.moves_seen = moves;
                         return Ok(Begin::Rest);
                     }
-                    let until = Instant::now() + left.min(SLEEP_SLICE);
-                    if data.lock().unwrap_or_else(|e| e.into_inner()).wait(until) {
+                    let mut until = Instant::now() + left.min(SLEEP_SLICE);
+                    // A stage that waits for its `at_most` is due before: woken for it then.
+                    let waited = self.wake_for_waited.map(|at| {
+                        let ahead = at.saturating_sub(i64::try_from(crom_shm::monotonic_now_ns()).unwrap_or(i64::MAX));
+                        Instant::now() + Duration::from_nanos(u64::try_from(ahead).unwrap_or(0))
+                    });
+                    if let Some(at) = waited {
+                        until = until.min(at);
+                    }
+                    let came = data.lock().unwrap_or_else(|e| e.into_inner()).wait(until);
+                    if came || waited.is_some_and(|at| Instant::now() >= at) {
+                        self.wake_for_waited = None;
                         self.by_data = true;
                         self.data_started = Instant::now();
                         match self.enter_step() {
@@ -3004,6 +3021,7 @@ impl Cycle {
         if let (Some(gap), Some(last)) = (self.schedule.at_most, last) {
             if nominal.saturating_sub(last) < crom_shm::signed_ns_of(gap) {
                 self.pending = true;
+                self.waited_until = Some(last.saturating_add(crom_shm::signed_ns_of(gap)));
                 if !waited {
                     self.mark_trigger(false);
                 }
@@ -4338,6 +4356,11 @@ impl<'a> Sequence<'a> {
                     }
                     drop(watch);
                     whole.end(&mut ());
+                    // What a stage was asked for and waits for its `at_most` wakes the sequence.
+                    whole.wake_for_waited = stages
+                        .iter()
+                        .filter_map(|(_, stage)| stage.cycle().pending.then_some(stage.cycle().waited_until).flatten())
+                        .min();
                     // An activity alone that drives the life of its component (a declared
                     // schedule, D-174) ends with it, as a cycle alone does.
                     let finalized = alone.is_some()
