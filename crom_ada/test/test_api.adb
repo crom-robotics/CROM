@@ -127,6 +127,12 @@ procedure Test_Api is
 
    procedure Test (Name : String) is
    begin
+      --  CROM_TEST_ONLY runs only the tests whose name contains it.
+      if Ada.Environment_Variables.Exists ("CROM_TEST_ONLY")
+        and then Ada.Strings.Fixed.Index (Name, Ada.Environment_Variables.Value ("CROM_TEST_ONLY")) = 0
+      then
+         return;
+      end if;
       Current := To_Unbounded_String (Name);
       Run;
    exception
