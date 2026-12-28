@@ -37,11 +37,11 @@ test('every report says what ran', async () => {
   node.activity('slow', { hz: 100, maxCycles: 10 }, () => {});
   const reports = await run(node, { handleSignals: false });
   assert.deepEqual(reports.map((r) => r.name), ['/hw/ts_hw_named:fast', '/hw/ts_hw_named:slow']);
-  // The schedule of a component: an activity with its name.
+  // The schedule of a component: its one cycle, named as the component (8.31).
   const declared = new Component('ts_hw_declared');
   declared.schedule({ hz: 200, maxCycles: 2 }, () => {});
   const [own] = await run(declared, { handleSignals: false });
-  assert.equal(own!.name, '/ts_hw_declared:ts_hw_declared');
+  assert.equal(own!.name, '/ts_hw_declared');
   const alone = await declared.run({ hz: 200, maxCycles: 2 }, () => {});
   assert.equal(alone.name, '/ts_hw_declared');
   const named = await declared.run({ hz: 200, maxCycles: 2, name: 'extra' }, () => {});

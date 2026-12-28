@@ -4274,7 +4274,7 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
 - **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
   terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
-  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  `/ns/component:activity` (`/talker` for the schedule of a component: its one cycle, 8.31), `/component:chain.name` for a
   chain.
 - **One origin per run, offsets from it.** The threads of a run are let go together
   (D-168); that instant is the origin every periodic activity and chain of the run counts

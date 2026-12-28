@@ -4370,6 +4370,11 @@ def test_each_report_carries_the_name_of_what_ran(domain):
     node.activity('aux', lambda cycle: None, hz=200.0, max_cycles=5)
     reports = crom.run(node)
     assert [r.name for r in reports.activities] == ['/reporter:main', '/reporter:aux']
+    # The schedule of a component is its one cycle, named as the component (8.31).
+    declared = domain.component('declared')
+    declared.step = lambda cycle: None
+    declared.schedule(hz=200.0, max_cycles=2)
+    assert [r.name for r in crom.run(declared).activities] == ['/declared']
 
 
 def test_a_cycle_kept_after_its_step_says_so(domain):
