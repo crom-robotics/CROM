@@ -9352,7 +9352,9 @@ The design, point by point:
    carries its source and the N-API headers; its pinned tarball, with a checksum, is in the
    repository and colcon compiles it. No npm at build time, no precompiled koffi packages.
    Node comes from the rosdep key `nodejs` (or `nodejs` from conda-forge). Like Ada, the
-   package is optional: without Node it is skipped.
+   package is optional: without Node it is skipped. Without `@types/node` either: the
+   declarations of `@crom/node` need nothing of Node (the build checks them with no Node
+   types), so a program or Crom Manager declares only what it uses itself.
 5. **Asynchronous calls do not stop Node.** Verified before committing to the design: a
    300 ms blocking call made with koffi's `.async` lets the event loop keep running.
 6. **One bridge per TypeScript cycle.** `crom_cycle_begin` does more than wait for time: it
