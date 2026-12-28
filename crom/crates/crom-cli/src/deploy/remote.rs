@@ -334,26 +334,40 @@ pub fn long_script_live(
 ) -> Result<Output, String> {
     let deadline = std::time::Instant::now() + limit;
     start_job(target, root, name, text)?;
-    let follow = format!(
-        "root={root}\njob=\"$root/jobs/{name}\"\n\
-         for _ in $(seq 50); do [ -e \"$job/pid\" ] && break; sleep 0.2; done\n\
-         tail -n +1 -F --pid=\"$(cat \"$job/pid\")\" \"$job/out\"\n\
-         [ -e \"$job/exit\" ] && echo \"{EXIT}$(cat \"$job/exit\")\"\n"
-    );
+    let follow = follow_script(root, name);
     if let Ok(out) = script_followed(target, &follow, limit, on) {
-        let mut lines: Vec<&str> = out.stdout.lines().collect();
-        if let Some(code) = lines.last().and_then(|l| l.strip_prefix(EXIT)).and_then(|c| c.trim().parse().ok()) {
-            lines.pop();
-            let stdout = lines.iter().map(|l| format!("{l}\n")).collect();
-            return Ok(Output { code: Some(code), stdout, stderr: String::new(), timed_out: false });
+        if let Some(ended) = ended_job(&out.stdout) {
+            return Ok(ended);
         }
     }
     let far = "tail -n 1 \"$job/out\" 2>/dev/null";
     poll_job(target, root, name, deadline, far, &mut |said| on(Heard { lines: said, any: true }))
 }
 
-// What follows a job says once it ended, with its exit code.
+/// The script that follows job `name` as it writes, until it ends; then its exit code and,
+/// read whole, its output (see [`ended_job`]). What tail shows is for the eyes only: it may
+/// stop short (a watch the system refuses, a writer gone before its last lines were read).
+pub fn follow_script(root: &str, name: &str) -> String {
+    format!(
+        "root={root}\njob=\"$root/jobs/{name}\"\n\
+         for _ in $(seq 50); do [ -s \"$job/pid\" ] && break; sleep 0.2; done\n\
+         tail -n +1 -F --pid=\"$(cat \"$job/pid\")\" \"$job/out\"\n\
+         [ -e \"$job/exit\" ] && {{ echo; echo \"{EXIT}$(cat \"$job/exit\")\"; cat \"$job/out\"; }}\n"
+    )
+}
+
+// What follows a job says once it ended, with its exit code, before its whole output.
 const EXIT: &str = "crom-job-exit=";
+
+/// The exit code and whole output [`follow_script`] said once the job ended: what comes after
+/// the last line with its exit code (what tail showed before it is not the result). `None`
+/// if the job had not ended.
+pub fn ended_job(said: &str) -> Option<Output> {
+    let at = said.rfind(&format!("\n{EXIT}"))? + 1;
+    let (line, out) = said[at..].split_once('\n').unwrap_or((&said[at..], ""));
+    let code = line.strip_prefix(EXIT)?.trim().parse().ok()?;
+    Some(Output { code: Some(code), stdout: out.to_string(), stderr: String::new(), timed_out: false })
+}
 
 // Starts job `name` on the machine; refused while one of that name runs.
 fn start_job(target: &Target, root: &str, name: &str, text: &str) -> Result<(), String> {

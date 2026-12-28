@@ -470,7 +470,8 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     bash(&remote::job_start_script(&r, "slow", "sleep 30\n"));
     until_state(&root, "slow", |s| matches!(s, remote::JobState::Running(_)));
     let pid = until_pid(&root.join("jobs/slow/pid"));
-    bash(&format!("pkill -KILL -P {pid}; kill -KILL {pid}"));
+    // Its whole group at once (setsid made it the leader): a child killed first lets it write an exit.
+    bash(&format!("kill -KILL -- -{pid}"));
     assert_eq!(until_state(&root, "slow", |s| *s == remote::JobState::Lost), remote::JobState::Lost);
     // Killed and never collected (a container without init): a zombie is not running.
     let mut zombie = std::process::Command::new("true").spawn().unwrap();
@@ -490,6 +491,48 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     assert_eq!(remote::parse_job(""), None);
     assert_eq!(remote::parse_job("exit=x\n"), None);
     assert_eq!(remote::parse_job("hello\n"), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// A switch followed as it writes: what tail showed is not the result, the job's file is. A
+// tail that stops short (a watch the system refuses, a writer gone before its last lines
+// were read) cut the end of a switch, which then said nothing of how it ended.
+#[test]
+fn a_followed_step_says_all_it_wrote_even_when_tail_stops_short() {
+    let root = std::env::temp_dir().join(format!("crom-deploy-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let r = root.display().to_string();
+    // A tail that shows the first line, and gives up once the step has ended.
+    let tail = root.join("bin/tail");
+    let job = root.join("jobs/switch");
+    std::fs::write(
+        &tail,
+        format!(
+            "#!/bin/bash\nwhile [ ! -s {o} ]; do sleep 0.05; done\nhead -n 1 {o}\n\
+             while [ ! -e {e} ]; do sleep 0.05; done\nexit 1\n",
+            o = job.join("out").display(),
+            e = job.join("exit").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tail, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let step = "echo from=2\nsleep 0.5\necho to=1\necho outcome=committed\n";
+    assert!(
+        String::from_utf8_lossy(&bash(&remote::job_start_script(&r, "switch", step)).stdout).contains("started=yes")
+    );
+    let followed = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(remote::follow_script(&r, "switch"))
+        .env("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&followed.stdout).to_string();
+    let ended = remote::ended_job(&said).unwrap_or_else(|| panic!("ended: {said}"));
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "from=2\nto=1\noutcome=committed\n"), "{said}");
+    // Before it ended, or with nothing that reads, nothing is believed.
+    assert!(remote::ended_job("from=2\n").is_none());
+    assert!(remote::ended_job("from=2\n\ncrom-job-exit=x\n").is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
 

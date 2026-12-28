@@ -13866,7 +13866,8 @@ extra file, are each rejected before any code of the release runs. The audit's M
   cannot read makes the wait `unknown`. Retention of good releases is part of the commit. The
   computer runs the switch as a long step apart from ssh (D-153) whose output it follows line
   by line over one connection (`remote::long_script_live`), falling back to looking every 5 s
-  when the connection drops; when no end was said, it reads the journal (`state`) and finishes
+  when the connection drops; what is followed is only shown: once the step ended, its result is
+  its output file read whole after its exit code (a tail that stops short cuts nothing); when no end was said, it reads the journal (`state`) and finishes
   an open switch (`reconcile`). `deploy`, `status`, `rollback`, `start` and `stop` finish a
   switch left open before anything else. `stop` says `stopped`, `failed` or, when the machine or
   systemd does not answer, `unknown`.
