@@ -1245,3 +1245,31 @@ fn a_server_of_one_of_several_activities_answers_every_client() {
     crom::run(&[&side], vec![answer, beat], vec![]).unwrap();
     assert_eq!(asking.join().unwrap().len(), 3);
 }
+
+// The same with the component's own cycle as the step, a chain run alone and a slow clock:
+// the step wakes on each request, at most as often as it says (D-173).
+#[test]
+fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
+    let t = TestDomain::new();
+    let mut side = t.component("server");
+    let server = side.serve::<Add>("/add").unwrap();
+    let side = side;
+    let served = Arc::new(AtomicU32::new(0));
+    let s = served.clone();
+    let mut chain = crom::Chain::new("serve", Schedule::every(Duration::from_secs(30)).handle_signals(false));
+    chain
+        .add(&side, server, move |ctx, server| {
+            let n = u32::try_from(server.serve(add)?).unwrap_or(0);
+            if s.fetch_add(n, Ordering::SeqCst) + n >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .on_request().at_most(100.0);
+    let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
+    chain.run_alone().unwrap();
+    let took = asking.join().unwrap();
+    assert_eq!(served.load(Ordering::SeqCst), 3);
+    assert!(took.iter().all(|d| *d < Duration::from_millis(200)), "{took:?}");
+}

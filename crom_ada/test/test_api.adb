@@ -5406,7 +5406,8 @@ procedure Test_Api is
          Code.Server := Server'Unchecked_Access;
          Answered := 0;
          Q.Create ("on_requests", Every (30.0));
-         Q.Add (Chained, Served, Code'Access, On_Request => True);
+         --  Woken by requests besides a slow clock: at most every 10 ms (without it, once a chain cycle).
+         Q.Add (Chained, Served, Code'Access, At_Most => 0.01, On_Request => True);
          Client.Start (Asking'Unchecked_Access, "/asked173");
          Q.Run (Whole, Stages);
          Client.Done (Sums);
