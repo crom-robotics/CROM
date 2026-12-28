@@ -1488,6 +1488,10 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
+- A component that goes settles first (`discoverer::settle`, at most a second): what its ports
+  leave is done before it is gone. Only while the process still has a job alive in that domain:
+  with none, no round runs for it, and a slot another process made meanwhile (the daemon, as a
+  process ends on SIGINT) kept every process a second at its end.
 - `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
   before, one of cycles that require real time) refuses a writer that gives it no help
   (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;
