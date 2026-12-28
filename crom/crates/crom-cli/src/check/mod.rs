@@ -27,7 +27,7 @@ pub mod schedule;
 pub mod timing;
 
 use crate::deploy::system::Chain;
-use crom::contract::{ExecutionContract, Identity, Policy};
+use crom::contract::{ExecutionContract, Identity, Lock, Policy};
 use crom::yaml::{parse, unquoted, Yaml};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -143,6 +143,9 @@ pub struct Component {
     pub process: Option<String>,
     /// Its cycles.
     pub cycles: Vec<Cycle>,
+    /// What the code of its transitions may hold in the thread that only drives its life
+    /// cycle (8.9): a holder of no real time, named as the component.
+    pub transitions: Vec<Lock>,
     /// Its ports by kind (one of [`KINDS`]) and name.
     pub ports: BTreeMap<String, BTreeMap<String, Port>>,
     /// Its parameters, by name (D-102).
@@ -324,6 +327,17 @@ pub fn read(text: &str, from: &str) -> Result<Vec<Component>, String> {
             let at = format!("{at}.crom.{k}");
             match k.as_str() {
                 "cycle" => c.cycles.extend(cycle(&fqn, None, v, &at, version, &mut errors)),
+                "transitions" if version > 2 => {
+                    for (what, node) in map(v, &at, &mut errors) {
+                        match what.as_str() {
+                            "locks" => match crom::contract::read_locks(node, &format!("{at}.locks")) {
+                                Ok(locks) => c.transitions = locks,
+                                Err(e) => errors.extend(e),
+                            },
+                            other => errors.push(format!("{at}: unexpected '{other}'")),
+                        }
+                    }
+                }
                 "cycles" => {
                     for (name, node) in map(v, &at, &mut errors) {
                         let at = format!("{at}.{name}");
@@ -1303,6 +1317,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.schedule.clone_from(&s.schedule);
         setup.machines.budgets.clone_from(&s.budgets);
         setup.machines.sections.clone_from(&s.sections);
+        setup.machines.sections_by.clone_from(&s.sections_by);
         if let Some(t) = s.timing {
             setup.machines.timing.insert(String::new(), t);
         }

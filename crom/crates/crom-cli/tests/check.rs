@@ -314,7 +314,7 @@ crom__describe:
 ";
     let e = read(text, "bad.yaml").unwrap_err();
     for part in [
-        "bad.yaml: crom__describe.version: 7 is not 1 to 2",
+        "bad.yaml: crom__describe.version: 7 is not 1 to 3",
         "bad.yaml: /a.crom.cycle.rate: 'fast' is not a rate in hertz",
         "bad.yaml: /a.crom.cycle.deadline: 'soon' is not a duration",
         "bad.yaml: /a.crom.cycle: 'rate' is missing",
@@ -1487,4 +1487,29 @@ fn a_guarded_state_shared_by_real_time_and_not_is_warned_of() {
     let bad = sharing(true, false, "200ms").replace("shares: [costmap]", "shares: costmap");
     let e = read(&bad, "d.yaml").unwrap_err();
     assert!(e.contains("shares: expected a list"), "{e}");
+}
+
+// Version 3 says what the transitions of a component hold in the thread that only drives its
+// life cycle (8.9); version 2 knew no such key; a hold of zero is one that never holds it.
+#[test]
+fn a_description_says_what_the_transitions_of_a_component_hold() {
+    let text = |version: u32| {
+        format!(
+            "crom__describe:\n  version: {version}\n/system_node:\n  crom:\n    cycles:\n      goals:\n        \
+             period: 100ms\n        locks:\n          nav_state*: 0ns\n    transitions:\n      locks:\n        \
+             nav_state*: 200us\n        board: unknown open\n"
+        )
+    };
+    let found = read(&text(3), "d.yaml").unwrap();
+    let c = &found[0];
+    let locks: Vec<(&str, Option<Duration>, bool)> =
+        c.transitions.iter().map(|l| (l.name.as_str(), l.max_hold, l.open)).collect();
+    assert_eq!(locks, [("nav_state*", Some(Duration::from_micros(200)), false), ("board", None, true)]);
+    assert_eq!(c.cycles[0].contract.locks[0].max_hold, Some(Duration::ZERO));
+    let old = read(&text(2), "d.yaml").unwrap_err();
+    assert!(old.contains("unexpected 'transitions'"), "{old}");
+    for bad in ["      held:\n        g: 1ms\n", "      locks:\n        g: soon\n", "      locks: 3\n"] {
+        let t = format!("crom__describe:\n  version: 3\n/a:\n  crom:\n    transitions:\n{bad}");
+        assert!(read(&t, "d.yaml").is_err(), "{bad}");
+    }
 }

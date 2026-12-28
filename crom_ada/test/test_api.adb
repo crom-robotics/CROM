@@ -1337,6 +1337,7 @@ procedure Test_Api is
       Check (Good and then M = Text ("again"), "a new one is good again");
    end A_Message_Is_Good_For_What_Its_Writer_Says;
 
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -2636,6 +2637,28 @@ procedure Test_Api is
          when Crom.Argument_Error => null;
       end;
       Grids.Set_Max_Hold (Grid, 0.000_000_001);
+      --  Per holder (D-139): named as crom ps names it, of its users, zero for one that never
+      --  holds it; the core says what it does not take.
+      declare
+         type Holder_Names is array (Positive range <>) of String (1 .. 9);
+      begin
+         for Bad_Holder of Holder_Names'("two words", "/other:x ") loop
+            begin
+               Grids.Set_Max_Hold_Of (Grid, Ada.Strings.Fixed.Trim (Bad_Holder, Ada.Strings.Right), 0.001);
+               Check (False, "a holder that is not one of its users was taken");
+            exception
+               when Crom.Argument_Error => null;
+            end;
+         end loop;
+      end;
+      begin
+         Grids.Set_Max_Hold_Of (Grid, "/base:map", -1.0);
+         Check (False, "a negative most was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Grids.Set_Max_Hold_Of (Grid, "/base:control", 0.0);
+      Grids.Set_Max_Hold_Of (Grid, "/base", 0.000_2);
       --  Before they run, anybody; never nested, and nothing runs inside.
       Grids.Use_State (Grid, Nested);
       Check (Nested.Refused, "a guarded state inside another is refused");
@@ -5099,7 +5122,133 @@ procedure Test_Api is
       Check (not Fresh, "no value");
    end Losses_Are_Never_Silent;
 
+   --  D-162 "an activity too": woken by the data of inputs it does not own, a generic one
+   --  too; and a generic input is a port of a schedule as any other.
+   procedure An_Activity_Wakes_On_Inputs_It_Does_Not_Own is
+      Dir      : constant String := New_Domain;
+      Listener : Crom.Component;
+      Writer   : aliased Crom.Component;
+      News     : Strings.Input;
+      Raw      : Crom.Generic_Topics.Generic_Input;
+      Sink     : Crom.Generic_Topics.Generic_Output;
+      Sense    : aliased Crom.Activities.Activity;
+      Heard    : aliased Counts_Runs;
+      Ports    : Crom.Activities.Port_Set;
+      Watched  : aliased Crom.Input_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 1);
+      Started  : Ada.Calendar.Time;
+   begin
+      Create (Listener, Dir, "watcher");
+      Create (Writer, Dir, "writer");
+      Strings.Connect (News, Listener, "/news161");
+      Crom.Generic_Topics.Connect (Raw, Listener, "/raw162", "std_msgs/msg/String");
+      Crom.Generic_Topics.Connect (Sink, Listener, "/raw162_out", "std_msgs/msg/String");
+      Crom.Watch (Watched, News);
+      Crom.Watch (Watched, Raw);
+      Crom.Activities.Own (Ports, Sink);
+      Heard.Stop_At := 1;
+      Sense.Create (Listener, "sense", Crom.On_Trigger, Ports, Heard'Access, Data_Of => Watched'Access);
+      Started := Ada.Calendar.Clock;
+      declare
+         Later : Late_Writer;
+      begin
+         Later.Start (Writer'Unchecked_Access, 0.2);
+         Crom.Activities.Run (Listener, Reports);
+      end;
+      Check (Heard.Runs = 1 and then Reports (1).Steps = 1, "once, for the data of an input it does not own");
+      Check (Ada.Calendar.Clock - Started >= 0.15, "not before the data came");
+      --  Not its own: read where it is, after the run as before.
+      Check (Strings.Updated (News), "the input is still the program's to read");
+      --  A generic input owned and woken on, as any input.
+      declare
+         Relay   : aliased Crom.Activities.Activity;
+         Relayed : aliased Counts_Runs;
+         Owned   : Crom.Activities.Port_Set;
+         Again   : Crom.Activities.Report_List (1 .. 1);
+         Done    : Boolean := False with Volatile;
+         --  Writes until the run ended (at most 4 s): data that comes while it runs.
+         task Raw_Writer;
+         task body Raw_Writer is
+            Out_Raw : Strings.Output;
+            Seq     : Interfaces.Unsigned_64;
+         begin
+            Strings.Connect (Out_Raw, Writer, "/raw162");
+            for K in 1 .. 200 loop
+               exit when Done;
+               delay 0.02;
+               Strings.Set (Out_Raw, Text ("raw"), Seq);
+            end loop;
+         exception
+            when Error : others =>
+               Check (False, "raw writer: " & Ada.Exceptions.Exception_Information (Error));
+         end Raw_Writer;
+      begin
+         Crom.Activities.Own (Owned, Raw);
+         Relayed.Stop_At := 1;
+         Relay.Create (Listener, "relay", Crom.On_New_Data, Owned, Relayed'Access);
+         Crom.Activities.Run (Listener, Again);
+         Done := True;
+         Check (Relayed.Runs = 1, "a generic input wakes the activity that owns it");
+      end;
+   end An_Activity_Wakes_On_Inputs_It_Does_Not_Own;
+
+   --  Ask with its news, as in the other languages.
+   procedure An_Ask_Is_Told_The_News is
+      Node   : aliased Crom.Component;
+      Client : Fibonaccis.Client;
+      R      : Example_Interfaces.Fibonacci_Result.Message;
+      Status : Fibonaccis.Goal_Status;
+      Told   : Natural := 0;
+      Last   : Integer := -1;
+
+      procedure Heard (F : Example_Interfaces.Fibonacci_Feedback.Message) is
+      begin
+         Told := Told + 1;
+         Last := Integer (F.sequence.Length);
+      end Heard;
+
+      procedure Ask is new Fibonaccis.Ask_With_News (Heard);
+
+      task Serving is
+         entry Go;
+      end Serving;
+      task body Serving is
+         Server : Fibonaccis.Server;
+         F      : Example_Interfaces.Fibonacci_Feedback.Message;
+         Done   : Example_Interfaces.Fibonacci_Result.Message;
+         Begun  : Ada.Calendar.Time;
+      begin
+         accept Go;
+         Begun := Ada.Calendar.Clock;
+         Fibonaccis.Serve (Server, Node, "/fib_news");
+         while not Fibonaccis.Accept_Next (Server) and then Ada.Calendar.Clock - Begun < 10.0 loop
+            delay 0.01;
+         end loop;
+         for K in 1 .. 3 loop
+            F.sequence.Append (Interfaces.Integer_32 (K));
+            Fibonaccis.Send_Feedback (Server, F);
+            delay 0.05;
+         end loop;
+         Done.sequence.Append (Interfaces.Integer_32'(7));
+         Fibonaccis.Finish (Server, Fibonaccis.Succeeded, Done);
+         delay 0.3;
+         Fibonaccis.Close (Server);
+      exception
+         when Error : others =>
+            Check (False, "server task: " & Ada.Exceptions.Exception_Information (Error));
+      end Serving;
+   begin
+      Create (Node, New_Domain, "asker_news");
+      Serving.Go;
+      Fibonaccis.Connect (Client, Node, "/fib_news");
+      Ask (Client, (order => 3), 10.0, Status, R);
+      Check (Fibonaccis."=" (Status, Fibonaccis.Succeeded) and then Integer (R.sequence.Length) = 1, "the result");
+      Check (Told >= 1 and then Last >= 1, "the news were told:" & Natural'Image (Told));
+   end An_Ask_Is_Told_The_News;
+
    procedure T66 is new Test (Losses_Are_Never_Silent);
+   procedure T70 is new Test (An_Activity_Wakes_On_Inputs_It_Does_Not_Own);
+   procedure T71 is new Test (An_Ask_Is_Told_The_News);
 
    procedure A_Real_Time_Input_Of_A_Writer_That_Grows is
       Node     : Crom.Component;
@@ -5507,7 +5656,7 @@ procedure Test_Api is
       end;
    end A_Report_Carries_The_Name_Of_What_Ran;
 
-   procedure T70 is new Test (A_Report_Carries_The_Name_Of_What_Ran);
+   procedure T72 is new Test (A_Report_Carries_The_Name_Of_What_Ran);
 
    --  A priority given is used as it is, and checked by the core; so is an offset.
    procedure A_Priority_Given_Is_The_One_Used_And_Checked is
@@ -5558,7 +5707,7 @@ procedure Test_Api is
       end;
    end A_Priority_Given_Is_The_One_Used_And_Checked;
 
-   procedure T71 is new Test (A_Priority_Given_Is_The_One_Used_And_Checked);
+   procedure T73 is new Test (A_Priority_Given_Is_The_One_Used_And_Checked);
 
    --  The periodic activities of a run share its origin: an offset staggers one.
    type Stamps is array (1 .. 64) of Ada.Real_Time.Time;
@@ -5605,7 +5754,7 @@ procedure Test_Api is
       Check (Near >= 3, "b 20 ms after a, cycles:" & Natural'Image (Near));
    end Offsets_Stagger_Activities_Of_One_Rate;
 
-   procedure T72 is new Test (Offsets_Stagger_Activities_Of_One_Rate);
+   procedure T74 is new Test (Offsets_Stagger_Activities_Of_One_Rate);
 
    --  A mailbox end is declared empty, given its mailbox later, and wakes an activity.
    type Sender_Access is access all Strings.Mailbox_Sender;
@@ -5700,7 +5849,7 @@ procedure Test_Api is
       Check (To_String (Mailed) = "123", "the notices in order: " & To_String (Mailed));
    end A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity;
 
-   procedure T73 is new Test (A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity);
+   procedure T75 is new Test (A_Mailbox_Is_Declared_Empty_And_Wakes_An_Activity);
 
    --  Item 15: what an activity, a schedule or a sequence names is found when the run starts,
    --  whatever the order; a port not connected, or gone, is an error that names it, never a crash.
@@ -5889,7 +6038,7 @@ procedure Test_Api is
       end;
    end Ports_Are_Found_When_The_Run_Starts;
 
-   procedure T74 is new Test (Ports_Are_Found_When_The_Run_Starts);
+   procedure T76 is new Test (Ports_Are_Found_When_The_Run_Starts);
 
    --  One run of several components and sequences; activities of the process run apart: the
    --  core refuses them in a run of components.
@@ -5922,7 +6071,7 @@ procedure Test_Api is
              "all ran, until one ended");
    end A_Run_Mixes_Components_And_Sequences;
 
-   procedure T75 is new Test (A_Run_Mixes_Components_And_Sequences);
+   procedure T77 is new Test (A_Run_Mixes_Components_And_Sequences);
 
    procedure T67 is new Test (What_Wakes_An_Activity_And_Its_Rate);
    procedure T68 is new Test (A_Single_Goal_Server_Is_A_Port);
@@ -6005,12 +6154,14 @@ begin
    T67 ("what wakes an activity, its rate, a chain step on requests, Run on its inputs");
    T68 ("a single-goal server is a port");
    T69 ("a real-time input reads a writer that grows bounded, unless it asks for wait-free reads");
-   T70 ("a report carries the name of what ran");
-   T71 ("a priority given is the one used, and checked with the offset");
-   T72 ("offsets stagger activities of one rate");
-   T73 ("a mailbox end is declared empty, given later, and wakes an activity");
-   T74 ("ports, inputs and triggers are found when the run starts, whatever the order");
-   T75 ("a run mixes components and sequences");
+   T70 ("an activity wakes on inputs it does not own; generic inputs are ports");
+   T71 ("an ask is told the news of its goal");
+   T72 ("a report carries the name of what ran");
+   T73 ("a priority given is the one used, and checked with the offset");
+   T74 ("offsets stagger activities of one rate");
+   T75 ("a mailbox end is declared empty, given later, and wakes an activity");
+   T76 ("ports, inputs and triggers are found when the run starts, whatever the order");
+   T77 ("a run mixes components and sequences");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

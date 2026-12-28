@@ -70,11 +70,19 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     end: Arc<AtomicBool>,
+    // Rung when a turn is handed over and when the run is over, once someone watches.
+    notifier: crate::notify::OnDemand,
 }
 
 impl Shared {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Tells whoever takes the turns that one is there.
+    fn handed(&self) {
+        self.changed.notify_all();
+        self.notifier.ring();
     }
 }
 
@@ -92,7 +100,8 @@ impl Bridge {
         let end = Arc::new(AtomicBool::new(false));
         cycle.end_with(&end);
         let state = State { spans: Vec::with_capacity(MAX_SPANS_PER_STEP), ..State::default() };
-        let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new(), end });
+        let notifier = crate::notify::OnDemand::default();
+        let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new(), end, notifier });
         let working = shared.clone();
         let worker = crom_shm::Worker::spawn("crom-bridge", move |_| {
             loop {
@@ -112,11 +121,11 @@ impl Bridge {
                     state.report = Some(cycle.report());
                     state.over = true;
                     drop(state);
-                    working.changed.notify_all();
+                    working.handed();
                     return;
                 }
                 drop(state);
-                working.changed.notify_all();
+                working.handed();
                 // The answer, or the end asked meanwhile (then the step counts as failed and a
                 // transition as refused).
                 let mut state = working.state();
@@ -189,6 +198,14 @@ impl Bridge {
             }
             state = self.shared.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    /// A socket that becomes readable each time a turn is handed over and when the run is
+    /// over, for code that must not wait inside a call (D-168): it reads it dry and takes the
+    /// turn with [`Bridge::next`] and a timeout of zero. Given once; rung right away, for a
+    /// turn handed over before. Close it after the bridge is gone.
+    pub fn watch(&self) -> Result<std::os::fd::OwnedFd, crate::Error> {
+        self.shared.notifier.watch()
     }
 
     /// Answers the turn taken last. Never waits. Code for a transition that failed says it

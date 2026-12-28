@@ -239,7 +239,8 @@ impl Arrival {
 pub struct Lock {
     /// Its name (`nav_state*` for a family, D-150).
     pub name: String,
-    /// The longest it holds it, declared; `None`: not known.
+    /// The longest it holds it, declared; `None`: not known; zero: it never holds it (a user
+    /// declared for it that never takes it, D-139).
     pub max_hold: Option<Duration>,
     /// How many times a step takes it at most; `None`: not known.
     pub per_step: Option<u32>,
@@ -523,8 +524,8 @@ impl ExecutionContract {
             return Err("on_stuck: after zero makes no sense".into());
         }
         for lock in &self.locks {
-            if lock.max_hold.is_some_and(|h| h.is_zero()) || lock.per_step == Some(0) {
-                return Err(format!("locks: {} held for nothing makes no sense", lock.name));
+            if lock.per_step == Some(0) {
+                return Err(format!("locks: {} taken 0 times a step makes no sense", lock.name));
             }
         }
         Ok(())
@@ -612,21 +613,7 @@ impl ExecutionContract {
             let owns: Vec<String> = owns.iter().map(Own::text).collect();
             let _ = writeln!(out, "{indent}owns: [{}]", list(&owns));
         }
-        if !self.locks.is_empty() {
-            let _ = writeln!(out, "{indent}locks:");
-            let mut locks = self.locks.clone();
-            locks.sort();
-            for lock in locks {
-                let mut value = lock.max_hold.map_or("unknown".to_string(), duration_text);
-                if let Some(n) = lock.per_step {
-                    let _ = write!(value, " x {n}");
-                }
-                if lock.open {
-                    value.push_str(" open");
-                }
-                let _ = writeln!(out, "{indent}  {}: {value}", quoted(&lock.name));
-            }
-        }
+        write_locks(out, &self.locks, indent);
         let r = &self.reactions;
         let d = Reactions::default();
         if r.miss != d.miss {
@@ -779,20 +766,9 @@ impl ExecutionContract {
                     }
                 }
                 (_, "chains") if version > 1 => chains = list_of(&mut errors),
-                (_, "locks") if version > 1 => match value {
-                    Yaml::Map(m) => {
-                        for (name, v) in m {
-                            match scalar(v).as_deref().map(lock_of) {
-                                Some(Some((max_hold, per_step, open))) => {
-                                    locks.push(Lock { name: name.clone(), max_hold, per_step, open })
-                                }
-                                _ => {
-                                    errors.push(format!("{at}.locks.{name}: expected a duration or unknown, as 300us"))
-                                }
-                            }
-                        }
-                    }
-                    _ => errors.push(format!("{at}.locks: expected names and holds")),
+                (_, "locks") if version > 1 => match read_locks(value, &format!("{at}.locks")) {
+                    Ok(found) => locks.extend(found),
+                    Err(e) => errors.extend(e),
                 },
                 (_, "deadline") => deadline = dur(key, value, &mut errors),
                 (_, "budget") => budget = dur(key, value, &mut errors),
@@ -887,12 +863,58 @@ pub fn gap_of_hz(text: &str) -> Result<Duration, String> {
     text.trim().parse::<f64>().map_err(|e| e.to_string()).and_then(period_of_hz)
 }
 
-// `300us`, `unknown`, `300us x 2`, `unknown open`.
+/// Writes `locks:` and the guarded states below it, sorted, as a description says them (also
+/// those of the transitions of a component); nothing if there are none.
+pub fn write_locks(out: &mut String, locks: &[Lock], indent: &str) {
+    if locks.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{indent}locks:");
+    let mut locks = locks.to_vec();
+    locks.sort();
+    for lock in locks {
+        let mut value = lock.max_hold.map_or("unknown".to_string(), duration_text);
+        if let Some(n) = lock.per_step {
+            let _ = write!(value, " x {n}");
+        }
+        if lock.open {
+            value.push_str(" open");
+        }
+        let _ = writeln!(out, "{indent}  {}: {value}", quoted(&lock.name));
+    }
+}
+
+/// The guarded states `locks:` says at `at` (a map of names and holds, as [`write_locks`]
+/// writes them), or every mistake in it.
+pub fn read_locks(value: &Yaml, at: &str) -> Result<Vec<Lock>, Vec<String>> {
+    let Yaml::Map(m) = value else {
+        return Err(vec![format!("{at}: expected names and holds")]);
+    };
+    let mut locks = Vec::new();
+    let mut errors = Vec::new();
+    for (name, v) in m {
+        let text = match v {
+            Yaml::Scalar(s) => Some(unquoted(s).into_owned()),
+            _ => None,
+        };
+        match text.as_deref().map(lock_of) {
+            Some(Some((max_hold, per_step, open))) => locks.push(Lock { name: name.clone(), max_hold, per_step, open }),
+            _ => errors.push(format!("{at}.{name}: expected a duration or unknown, as 300us")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(locks)
+    } else {
+        Err(errors)
+    }
+}
+
+// `300us`, `0ns` (never held), `unknown`, `300us x 2`, `unknown open`.
 fn lock_of(text: &str) -> Option<(Option<Duration>, Option<u32>, bool)> {
     let mut words = text.split_whitespace().peekable();
     let hold = match words.next()? {
         "unknown" => None,
-        d => Some(duration(d, Bare::Refused).ok().filter(|d| !d.is_zero())?),
+        d => Some(duration(d, Bare::Refused).ok()?),
     };
     let mut per_step = None;
     if words.peek() == Some(&"x") {

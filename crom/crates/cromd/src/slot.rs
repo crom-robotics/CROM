@@ -53,11 +53,16 @@ pub(crate) struct GatewaySlot {
     shape: Shape,
     // The most its history may take, in bytes: a topic of large messages keeps fewer.
     history_bytes: u64,
+    // How many messages its readers asked it to keep: what it keeps again when it grows, while
+    // they fit in `history_bytes` (a component's writer keeps its bytes instead, D-85).
+    depth: u32,
     // Who it is among the writers of its topic; the slots it moves to keep it (`<id>_<n>`).
     id: String,
     grown: u32,
     writer: Writer,
     history: Option<HistoryWriter>,
+    // Messages lost before the next one: a gap in its numbers, which readers count (D-175).
+    lost: u64,
 }
 
 impl GatewaySlot {
@@ -82,6 +87,7 @@ impl GatewaySlot {
         // Never fixed: the gateway is not on a real-time path.
         let shape = Shape::new(class, capacity, &options, topic)
             .map_err(|_| crom_shm::Error::InvalidConfig("the shape of a gateway slot"))?;
+        let depth = shape.history;
         let shape = bounded(shape, history_bytes);
         let id = writer_name();
         let (writer, history) = open(base, topic, &id, type_hash, &shape)?;
@@ -91,10 +97,12 @@ impl GatewaySlot {
             type_hash: *type_hash,
             shape,
             history_bytes,
+            depth,
             id,
             grown: 0,
             writer,
             history,
+            lost: 0,
         })
     }
 
@@ -102,6 +110,13 @@ impl GatewaySlot {
     /// reply topic of the gateway as a client of a service (D-171).
     pub(crate) fn writer_id(&self) -> &str {
         &self.id
+    }
+
+    /// Tells its readers that `n` messages were lost before the next one it publishes: its
+    /// numbers skip them, and every reader of its history counts them as it counts what was
+    /// overwritten (D-171 rule 2, D-175).
+    pub(crate) fn lose(&mut self, n: u64) {
+        self.lost = self.lost.saturating_add(n);
     }
 
     /// Publishes what `fill` writes into a buffer of `len` bytes, if it says it did.
@@ -115,6 +130,8 @@ impl GatewaySlot {
         fill: impl FnOnce(&mut [u8]) -> bool,
     ) -> Result<Option<u64>, crom_shm::Error> {
         let mut fill = Some(fill);
+        // What was lost is a gap before this message, published or not.
+        self.writer.skip(std::mem::take(&mut self.lost));
         loop {
             let number = self.writer.seq() + 1;
             let grown = match self.writer.loan(len) {
@@ -150,7 +167,9 @@ impl GatewaySlot {
 
     // A new writer of the topic, of the shape `shape`, numbering after this one.
     fn reshape(&mut self, shape: Shape) -> Result<(), crom_shm::Error> {
-        let shape = bounded(shape, self.history_bytes);
+        // As many as its readers asked for, not the bytes it kept: grown for a larger message it
+        // would keep fewer, none past two, and a drain would lose in silence what came (D-175).
+        let shape = bounded(Shape { history: self.depth, ..shape }, self.history_bytes);
         // The same writer to its readers, as a component's writer that grows is.
         let slot = format!("{}_{}", self.id, self.grown + 1);
         let (mut writer, history) = open(&self.base, &self.topic, &slot, &self.type_hash, &shape)?;
@@ -251,6 +270,50 @@ mod tests {
         let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 0, 1 << 20).unwrap();
         assert_eq!(slot.publish(4, 1, None, |_| false).unwrap(), None);
         assert_eq!(slot.set(b"ok", 2).unwrap(), 1, "no gap");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn what_is_lost_before_a_message_is_counted_by_the_readers_of_its_history() {
+        let base = dir("lose");
+        let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 8, 1 << 20).unwrap();
+        assert_eq!(slot.set(b"one", 1).unwrap(), 1);
+        let writer = crom_shm::writers(&base, "/t").unwrap().remove(0);
+        let name = crom_shm::slot_name("/t", &writer).unwrap();
+        let path = crom_shm::history_path(&base, &name).unwrap();
+        let mut history = crom_shm::HistoryReader::open(&path, true).unwrap().unwrap();
+        slot.lose(2);
+        slot.lose(1);
+        assert_eq!(slot.set(b"two", 2).unwrap(), 5);
+        // A fill that fails publishes nothing, and the loss is still before the next one.
+        slot.lose(1);
+        assert_eq!(slot.publish(3, 3, None, |_| false).unwrap(), None);
+        assert_eq!(slot.set(b"three", 4).unwrap(), 7);
+        let mut got = Vec::new();
+        let lost = history.read(|p| got.push((p.seq, p.lost)));
+        assert_eq!(got, [(1, 0), (5, 3), (7, 1)]);
+        assert_eq!(lost, 4);
+        // Grown to a new slot, the gap goes with the numbering.
+        slot.lose(2);
+        assert_eq!(slot.set(&[7; 100], 5).unwrap(), 10);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for() {
+        let base = dir("depth");
+        let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 4096, 1 << 20, 10, 8 << 20).unwrap();
+        assert_eq!(slot.shape.history, 10);
+        // Sixteen times larger: still ten, they fit in the bytes it may take.
+        slot.set(&vec![1u8; 40 << 10], 1).unwrap();
+        assert_eq!((slot.shape.history, slot.capacity()), (10, 64 << 10));
+        assert!(slot.history.is_some());
+        // Past what fits, fewer; below two, none.
+        slot.set(&vec![2u8; 1 << 20], 2).unwrap();
+        assert_eq!(slot.shape.history, 8);
+        let mut tight = GatewaySlot::create(&base, "/u", &HASH, Class::Topic, 16, 1 << 20, 10, 1 << 16).unwrap();
+        tight.set(&vec![3u8; 40 << 10], 1).unwrap();
+        assert!(tight.history.is_none());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

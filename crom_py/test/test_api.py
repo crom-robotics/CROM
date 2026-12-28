@@ -4250,3 +4250,69 @@ def test_an_activity_of_the_process_is_a_method_of_its_object(monkeypatch):
     talker = Talker()
     crom.run(talker.activity)
     assert talker.count == 3
+
+
+# D-162 "an activity too": woken by the data of inputs it does not own, generic ones too.
+def test_an_activity_wakes_on_the_data_of_inputs_it_does_not_own(domain):
+    writer, listener = domain.component('writer_of'), domain.component('watcher')
+    scan = listener.connect_in(String, '/scan_of')
+    raw = listener.connect_in_generic('/raw_of', 'std_msgs/msg/String')
+    got = []
+
+    def sense(cycle):
+        scan.drain(lambda m, info: got.append(m.data))
+        raw.drain(lambda data, info: got.append(len(data)))
+        if len(got) >= 2:
+            cycle.stop()
+
+    listener.activity('sense', sense, on_new_data_of=[scan, raw])
+    t1, _o1 = _publish_later(writer, '/scan_of', 0.2)
+    t2, _o2 = _publish_later(writer, '/raw_of', 0.3)
+    started = time.monotonic()
+    reports = crom.run(listener)
+    t1.join()
+    t2.join()
+    assert time.monotonic() - started < 0.9, 'woken by data, not by a clock'
+    assert got[0] == 'news' and isinstance(got[1], int)
+    assert reports.activities[0].steps >= 2
+    # Inputs only, and only in a schedule.
+    out = writer.connect_out(String, '/scan_of2')
+    assert status_of(listener.activity, 'x', sense, on_new_data_of=[out]) == crom.Status.ARGUMENT
+    assert status_of(listener.run, sense, hz=10, on_new_data_of=[scan]) == crom.Status.ARGUMENT
+
+
+# Generic ports are ports as any other: in a schedule, as inputs, outputs and wakes.
+def test_generic_ports_are_first_class_in_schedules(domain):
+    writer, relay = domain.component('writer_g'), domain.component('relay_g')
+    source = relay.connect_in_generic('/chatter_g', 'std_msgs/msg/String')
+    sink = relay.connect_out_generic('/chatter_g_raw', 'std_msgs/msg/String')
+    relayed = []
+
+    def step(cycle):
+        source.drain(lambda data, info: (sink.set(data), relayed.append(len(data))))
+        if relayed:
+            cycle.stop()
+
+    relay.activity('relay', step, on_new_data=[source], outputs=[sink])
+    thread, _out = _publish_later(writer, '/chatter_g', 0.2)
+    crom.run(relay)
+    thread.join()
+    assert relayed
+
+
+# Tf.why is of the thread that looked up, as in C++: two activities never overwrite it.
+def test_tf_why_is_of_the_thread_that_looked_up(domain):
+    tf = domain.component('asker_why').tf()
+    assert tf.at('odom', 'base', T0) is None
+    said = tf.why
+    other = []
+    thread = threading.Thread(target=lambda: other.append(tf.why))
+    thread.start()
+    thread.join()
+    assert "'odom' does not exist" in said and other == ['']
+
+
+# max_cycles: one rule, the core's: zero makes no sense (no limit: do not say it).
+def test_max_cycles_zero_is_refused_as_in_every_language(domain):
+    node = domain.component('zero_cycles')
+    assert status_of(node.activity, 'x', lambda cycle: None, hz=10, max_cycles=0) == crom.Status.ARGUMENT

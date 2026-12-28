@@ -1269,3 +1269,203 @@ fn the_response_of_a_chain_with_triggers_of_its_own_is_never_below_what_a_simula
     }
     assert!(checked > 300, "{checked}");
 }
+
+// Each holder its own section (D-139): the file per holder (`nav_state*: {holder: hold}`), the
+// thread that drives a life cycle a holder of no real time (8.9). EasyNav: the sensors never
+// hold the navigation state, goals 100 us, supervise 50 us, the slow chain 550 us and the
+// transitions of /system_node 200 us: B is their sum, each holder once, a holder that never
+// holds it nothing.
+// Verifies CK-72.
+#[test]
+fn the_blocking_takes_the_section_of_each_holder() {
+    use crom::contract::Source as S;
+    let below = |s: &mut Setup, name: &str, chain: Option<&str>| {
+        let (fqn, cycle) = name.split_once(':').unwrap();
+        let mut k = contract(fqn, Some(cycle), 5, 5, Policy::Off);
+        k.executor.cpus = vec![2];
+        k.chains = chain.into_iter().map(str::to_string).collect();
+        k.locks.push(Lock { name: "nav_state*".into(), max_hold: Some(ms(1)), per_step: None, open: false });
+        add_cycle(s, k);
+    };
+    let make = || {
+        let mut s = easynav_rt(|n| S::ChainTrigger(n.into()));
+        s.machines.processes.insert(("robot".into(), "p".into()), (vec![2], None));
+        below(&mut s, "/sensors_node:sense", None);
+        for slow in ["/localizer_node:slow", "/maps_manager_node:slow", "/planner_node:slow"] {
+            below(&mut s, slow, Some("slow"));
+        }
+        below(&mut s, "/system_node:supervise", None);
+        below(&mut s, "/system_node:goals", None);
+        // Its transitions, in the thread that drives its life cycle.
+        let system = s.components.iter_mut().find(|c| c.fqn == "/system_node").unwrap();
+        system.transitions =
+            vec![Lock { name: "nav_state*".into(), max_hold: Some(ms(1)), per_step: None, open: false }];
+        s
+    };
+    // From the code: 1 ms each of the five other threads.
+    let s = make();
+    let t = chain_task(&s, "chain rt of p");
+    assert_eq!(t.blocking, Ok(ms(5)), "four threads and the transitions of /system_node");
+    let holder = tasks(&s.components, &s.machines, &BTreeMap::new()).into_iter().find(|t| t.name == "/system_node");
+    let holder = holder.expect("the thread of the transitions of /system_node");
+    assert!(!holder.realtime && holder.cpu() == Some(2), "{holder:?}");
+    // One figure for every holder, as before: once per holder.
+    let mut s = make();
+    s.machines.sections.insert("nav_state*".into(), us(550));
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(us(2750)));
+    // Per holder: each its own; the figure for every holder only for those not named.
+    let by: BTreeMap<String, Duration> = [
+        ("/sensors_node:sense", us(0)),
+        ("/system_node:goals", us(100)),
+        ("/system_node:supervise", us(50)),
+        ("slow", us(550)),
+        ("/system_node", us(200)),
+    ]
+    .into_iter()
+    .map(|(h, d)| (h.to_string(), d))
+    .collect();
+    s.machines.sections_by.insert("nav_state*".into(), by.clone());
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(us(900)));
+    let n = notes(&s);
+    assert!(n.contains("chain rt of p  C 2900us (budget), T 5ms, D 5ms, B 900us:"), "{n}");
+    // A holder not named takes the figure for every holder, or its code.
+    let mut fewer = by.clone();
+    fewer.remove("/system_node:supervise");
+    s.machines.sections_by.insert("nav_state*".into(), fewer.clone());
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(us(1400)));
+    s.machines.sections.clear();
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(us(1850)));
+    // Per holder for one of the family: its own, for each holder it names.
+    let mut s = make();
+    s.machines.sections_by.insert("nav_state_pose".into(), by.clone());
+    for k in s.components.iter_mut().flat_map(|c| c.cycles.iter_mut()) {
+        for l in &mut k.contract.locks {
+            l.name = "nav_state_pose".into();
+        }
+    }
+    s.components.iter_mut().find(|c| c.fqn == "/system_node").unwrap().transitions[0].name = "nav_state_pose".into();
+    // Not a family now: each holder once, and the longest of one state (the smaller sum).
+    assert_eq!(chain_task(&s, "chain rt of p").blocking, Ok(us(550)));
+    // A holder the system does not have: a name mistaken, said.
+    let mut s = make();
+    let mut wrong = by;
+    wrong.insert("/system_node:gaols".into(), us(10));
+    s.machines.sections_by.insert("nav_state*".into(), wrong);
+    let warnings = texts(&check(&s), Level::Warning).join("\n");
+    assert!(warnings.contains("sections.nav_state*./system_node:gaols: no activity, chain or thread"), "{warnings}");
+    assert!(!warnings.contains("sections.nav_state*.slow"), "{warnings}");
+}
+
+// The file says the sections per holder: holders named as everywhere (an activity, a component
+// for its own thread, a chain by its name), zero for one that never holds it.
+// Verifies CK-73.
+#[test]
+fn the_file_says_the_section_of_each_holder() {
+    let base = "system: a\nmachines:\n  robot:\n    ssh: h\n    processes:\n      p:\n        run: x\n";
+    let ok = System::parse(&format!(
+        "{base}sections:\n  costmap: 300us\n  nav_state*:\n    /sensors_node:sense: 0\n    /system_node:goals: 100us\n    \
+         /system_node: 0us\n    slow: 550us\n"
+    ))
+    .unwrap();
+    assert_eq!(ok.sections.get("costmap"), Some(&us(300)));
+    assert!(!ok.sections.contains_key("nav_state*"));
+    let by = ok.sections_by.get("nav_state*").unwrap();
+    let said: Vec<(&str, Duration)> = by.iter().map(|(h, d)| (h.as_str(), *d)).collect();
+    assert_eq!(
+        said,
+        [("/sensors_node:sense", us(0)), ("/system_node", us(0)), ("/system_node:goals", us(100)), ("slow", us(550))]
+    );
+    for (bad, says) in [
+        ("  g:\n    /a:b: soon\n", "sections.g./a:b: 'soon' is not a duration"),
+        ("  g:\n    /a:b: -1ms\n", "sections.g./a:b: '-1ms' is not a duration"),
+        ("  g:\n    \"two words\": 1ms\n", "names no holder"),
+        ("  g:\n    \"/a:\": 1ms\n", "names no holder"),
+        ("  g: {}\n", "expected a duration (300us), or holders and durations"),
+        ("  g: [1ms]\n", "expected a duration (300us), or holders and durations"),
+        ("  g:\n    /a:b: [1ms]\n", "sections.g./a:b: '' is not a duration"),
+    ] {
+        let e = System::parse(&format!("{base}sections:\n{bad}")).unwrap_err();
+        assert!(e.iter().any(|t| t.contains(says)), "{bad}: {e:?}");
+    }
+}
+
+// Priority inheritance on one processor, tick by tick: the holders below enter their section of
+// a member of the family one tick after another, each preempting the one before inside it (the
+// worst they can do), then the high task comes and takes each member in turn, one tick each,
+// and works `rest` more. Its response.
+fn simulate_holders(sections: &[u64], rest: u64) -> u64 {
+    let n = sections.len();
+    let mut left: Vec<u64> = sections.to_vec();
+    let mut started = vec![false; n];
+    let released = n as u64;
+    // What the high task still needs: each member held by someone, in turn, then its work.
+    let mut needs: VecDeque<usize> = (0..n).filter(|i| sections[*i] > 0).collect();
+    let (mut inside, mut work) = (0u64, rest);
+    for t in 0.. {
+        let high_here = t >= released;
+        // A member is held while its holder is inside its section.
+        let held = |i: usize, left: &[u64], started: &[bool]| started[i] && left[i] > 0;
+        let blocked_on = needs.front().copied().filter(|i| inside == 0 && held(*i, &left, &started));
+        let runs_high = high_here && blocked_on.is_none();
+        if runs_high {
+            if inside == 0 && needs.pop_front().is_some() {
+                inside = 1;
+            }
+            if inside > 0 {
+                inside -= 1;
+            } else {
+                work -= 1;
+            }
+            if needs.is_empty() && inside == 0 && work == 0 {
+                return t + 1 - released;
+            }
+            continue;
+        }
+        // The holder it waits for runs at its priority; else the highest released below.
+        let pick = blocked_on.or_else(|| (0..n).rev().find(|i| *i as u64 <= t && left[*i] > 0));
+        if let Some(i) = pick {
+            started[i] = true;
+            left[i] -= 1;
+        }
+    }
+    unreachable!()
+}
+
+// The blocking with a section per holder is never below what the simulator sees, whatever the
+// holders, their sections (none for a holder that never holds it) and the work of the task.
+// Verifies CK-72.
+#[test]
+fn the_blocking_per_holder_is_never_below_what_a_simulator_sees() {
+    let mut rng = Lcg(41);
+    let mut checked = 0;
+    for _ in 0..300 {
+        let n = 1 + rng.next(5) as usize;
+        let sections: Vec<u64> = (0..n).map(|_| rng.next(5)).collect();
+        let rest = 1 + rng.next(3);
+        let holding = sections.iter().filter(|s| **s > 0).count() as u64;
+        let mut s = setup(&[A("/high:rt", 1000, 1000, Some(holding + rest), Some(2))], Some(4));
+        s.machines.processes.insert(("robot".into(), "p".into()), (vec![2], None));
+        let family =
+            |hold: u64| Lock { name: "nav_state*".into(), max_hold: Some(ms(hold)), per_step: None, open: false };
+        cycle_of(&mut s, "/high:rt").contract.locks.push(family(1));
+        let mut by = BTreeMap::new();
+        for (i, section) in sections.iter().enumerate() {
+            let mut k = contract(&format!("/l{i}"), Some("run"), 1000, 1000, Policy::Off);
+            k.executor.cpus = vec![2];
+            // The code says more: the file per holder wins.
+            k.locks.push(family(9));
+            add_cycle(&mut s, k);
+            by.insert(format!("/l{i}:run"), ms(*section));
+        }
+        s.machines.sections_by.insert("nav_state*".into(), by);
+        let ts = tasks(&s.components, &s.machines, &BTreeMap::new());
+        let high = ts.iter().find(|t| t.name == "/high:rt").unwrap();
+        assert_eq!(high.blocking, Ok(ms(sections.iter().sum())), "{sections:?}");
+        let refs: Vec<&Task> = ts.iter().collect();
+        let Outcome::Pass(r) = response(high, &refs) else { panic!("{sections:?}: not proven") };
+        let seen = simulate_holders(&sections, rest);
+        assert!(r >= ms(seen), "sections {sections:?} rest {rest}: R {r:?} < seen {seen} ms");
+        checked += 1;
+    }
+    assert_eq!(checked, 300);
+}

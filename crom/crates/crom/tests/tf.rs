@@ -320,3 +320,133 @@ fn a_shared_buffer_gives_each_cycle_its_own_view() {
     drop((tf, mine));
     assert!(weak.upgrade().is_none() && weak.is_gone());
 }
+
+// Hand-written stamped messages, as any generated type is: the component's Tf moves them by
+// their CDR (one rule for every type of those messages), as tf2's Buffer::transform.
+#[derive(Debug, Clone, PartialEq)]
+struct PointStamped {
+    sec: i32,
+    nanosec: u32,
+    frame_id: String,
+    point: [f64; 3],
+}
+
+impl crom::Message for PointStamped {
+    const TYPE: &'static str = "geometry_msgs/msg/PointStamped";
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crom::MessageError> {
+        let mut w = crom::msg::cdr::Writer::new(out);
+        w.i32(self.sec);
+        w.u32(self.nanosec);
+        w.string(&self.frame_id)?;
+        for v in self.point {
+            w.f64(v);
+        }
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, crom::MessageError> {
+        let mut r = crom::msg::cdr::Reader::new(bytes)?;
+        Ok(PointStamped {
+            sec: r.i32()?,
+            nanosec: r.u32()?,
+            frame_id: r.string()?,
+            point: [r.f64()?, r.f64()?, r.f64()?],
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TransformStamped {
+    frame_id: String,
+    child: String,
+    translation: [f64; 3],
+    rotation: [f64; 4],
+}
+
+impl crom::Message for TransformStamped {
+    const TYPE: &'static str = "geometry_msgs/msg/TransformStamped";
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crom::MessageError> {
+        let mut w = crom::msg::cdr::Writer::new(out);
+        w.i32(0);
+        w.u32(0);
+        w.string(&self.frame_id)?;
+        w.string(&self.child)?;
+        for v in self.translation.iter().chain(&self.rotation) {
+            w.f64(*v);
+        }
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, crom::MessageError> {
+        let mut r = crom::msg::cdr::Reader::new(bytes)?;
+        let (_, _) = (r.i32()?, r.u32()?);
+        let (frame_id, child) = (r.string()?, r.string()?);
+        let mut v = [0.0; 7];
+        for x in &mut v {
+            *x = r.f64()?;
+        }
+        Ok(TransformStamped { frame_id, child, translation: [v[0], v[1], v[2]], rotation: [v[3], v[4], v[5], v[6]] })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Odd;
+
+impl crom::Message for Odd {
+    const TYPE: &'static str = "std_msgs/msg/Empty";
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crom::MessageError> {
+        crom::msg::cdr::Writer::new(out).u8(0);
+        Ok(())
+    }
+    fn decode(_: &[u8]) -> Result<Self, crom::MessageError> {
+        Ok(Odd)
+    }
+}
+
+#[test]
+fn the_component_tf_moves_stamped_messages_and_tells_velocities() {
+    let t = TestDomain::new();
+    let (mut robot, mut planner) = (t.component("robot_s"), t.component("planner_s"));
+    let mut tf = planner.tf().unwrap();
+    let mut told = robot.tf_broadcaster().unwrap();
+    told.send_static("base", "laser", Transform::from_translation(0.2, 0.0, 0.3)).unwrap();
+    for step in 0..=10i64 {
+        let at = Time::from_nanoseconds(1_000 * MS + step * 100 * MS);
+        told.send("odom", "base", at, Transform::from_xy_yaw(step as f64 * 0.1, 0.0, 0.0)).unwrap();
+    }
+    tf.update().unwrap();
+    // A point of the laser at 1.5 s, in odom: moved by the transform of that instant.
+    let point = PointStamped { sec: 1, nanosec: 500_000_000, frame_id: "laser".into(), point: [1.0, 0.0, 0.0] };
+    let moved = tf.transform(&point, "odom").unwrap();
+    assert_eq!(moved.frame_id, "odom");
+    assert_eq!((moved.sec, moved.nanosec), (1, 500_000_000), "the instant of the transform used");
+    assert!(near(moved.point[0], 1.0 + 0.2 + 0.5) && near(moved.point[2], 0.3), "{moved:?}");
+    // Zero: the latest; a TransformStamped keeps its child.
+    let pose = TransformStamped {
+        frame_id: "base".into(),
+        child: "tool".into(),
+        translation: [1.0, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let latest = tf.transform(&pose, "odom").unwrap();
+    assert_eq!((latest.frame_id.as_str(), latest.child.as_str()), ("odom", "tool"));
+    assert!(near(latest.translation[0], 2.0), "{latest:?}");
+    // Not known, not of geometry_msgs: said, nothing made up.
+    let lost = PointStamped { frame_id: "moon".into(), ..point.clone() };
+    assert_eq!(tf.transform(&lost, "odom"), Err(TfError::UnknownFrame("moon".into())));
+    assert!(matches!(tf.transform(&Odd, "odom"), Err(TfError::Message(why)) if why.contains("std_msgs/msg/Empty")));
+    // How fast base moves in odom: 1 m/s along x, as from the view.
+    let v = tf.lookup_velocity("base", "odom", Time::from_nanoseconds(1_500 * MS), Duration::from_millis(200)).unwrap();
+    assert!(near(v.linear[0], 1.0) && near(v.angular[2], 0.0), "{v:?}");
+    assert_eq!(
+        v,
+        tf.view()
+            .lookup_velocity("base", "odom", Time::from_nanoseconds(1_500 * MS), Duration::from_millis(200))
+            .unwrap()
+    );
+    // The same from a buffer the cycles share.
+    let shared = tf.share();
+    assert_eq!(shared.transform(&point, "odom").unwrap(), moved);
+    assert!(near(
+        shared.lookup_velocity("base", "odom", Time::ZERO, Duration::from_millis(200)).unwrap().linear[0],
+        1.0
+    ));
+}

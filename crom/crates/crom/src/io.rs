@@ -2880,14 +2880,22 @@ impl BytesIn {
     }
 
     /// Like [`BytesIn::drain`], for code that decodes: `decode` gets each sample and accepts it
-    /// (`Ok`) or refuses it with an error (D-166). Returns how many it accepted; the first
-    /// error, after all the others came.
+    /// (`Ok`) or refuses it, saying why (D-166). Returns how many it accepted; the first
+    /// refusal, after all the others came, as [`Error::Message`] of its topic. Nothing is
+    /// allocated but what a refusal says.
     pub fn drain_decoding(
         &mut self,
-        mut decode: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>,
+        mut decode: impl FnMut(&[u8], SampleInfo) -> Result<(), MessageError>,
     ) -> Result<usize, Error> {
         self.outside();
-        self.raw.take_each(&mut decode, |decode, bytes, info| decode(bytes, info), |_, _, _| {})
+        let topic = self.raw.topic_shared();
+        self.raw.take_each(
+            &mut decode,
+            |decode, bytes, info| {
+                decode(bytes, info).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })
+            },
+            |_, _, _| {},
+        )
     }
 
     /// Points this input at another topic of the same type, while running. See [`In::remap`].

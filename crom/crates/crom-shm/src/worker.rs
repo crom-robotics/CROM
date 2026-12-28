@@ -136,6 +136,20 @@ impl Worker {
         })
     }
 
+    /// Starts `body` in a thread called `name` for work that is waited for and outlives the
+    /// caller's frame (joined, never stopped: a run through turns started by code that must
+    /// not wait, D-161), as [`Worker::scoped`] does otherwise. An error, not a panic, if the
+    /// thread cannot be made; `body` is then dropped without running.
+    pub fn joined<T: Send + 'static>(
+        name: &str,
+        body: impl FnOnce() -> T + Send + 'static,
+    ) -> std::io::Result<JoinHandle<T>> {
+        std::thread::Builder::new().name(name.to_string()).spawn(move || {
+            let _ = crate::rt::ordinary();
+            body()
+        })
+    }
+
     /// Its name.
     #[must_use]
     pub fn name(&self) -> &str {

@@ -66,6 +66,15 @@ pub(crate) fn monotonic() -> Duration {
     Duration::new(u64::try_from(ts.tv_sec).unwrap_or(0), u32::try_from(ts.tv_nsec).unwrap_or(0))
 }
 
+/// The processor time the calling thread used (`CLOCK_THREAD_CPUTIME_ID`): a system call, not
+/// in the vDSO, so never on the way of a real-time step.
+pub(crate) fn thread_cpu() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a valid place for the answer; the clock of the calling thread always exists.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    Duration::new(u64::try_from(ts.tv_sec).unwrap_or(0), u32::try_from(ts.tv_nsec).unwrap_or(0))
+}
+
 /// Whether the system clock is kept in step by NTP or the like; `None` where that cannot
 /// be asked.
 pub(crate) fn clock_synced() -> Option<bool> {

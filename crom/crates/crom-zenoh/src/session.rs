@@ -67,7 +67,7 @@ extern "C" {
     fn crom_z_close(s: *mut RawSession);
     fn crom_z_zid(s: *const RawSession, out: *mut c_char, out_len: usize) -> c_int;
     fn crom_z_routers(s: *const RawSession) -> c_int;
-    fn crom_z_declare_publisher(s: *mut RawSession, key: *const c_char) -> *mut RawPublisher;
+    fn crom_z_declare_publisher(s: *mut RawSession, key: *const c_char, block: c_int) -> *mut RawPublisher;
     fn crom_z_put(p: *mut RawPublisher, payload: *const u8, len: usize, att: *const u8, att_len: usize) -> c_int;
     fn crom_z_put_lent(
         p: *mut RawPublisher,
@@ -373,11 +373,18 @@ impl Session {
         usize::try_from(n).unwrap_or(0)
     }
 
-    /// Declares a publisher on a key expression.
+    /// Declares a publisher on a key expression, whose puts Zenoh drops on a congested link
+    /// (its default, as `rmw_zenoh` for `KEEP_LAST`).
     pub fn declare_publisher(&self, key: &str) -> Result<Publisher, SessionError> {
+        self.declare_publisher_with(key, Congestion::Drop)
+    }
+
+    /// Declares a publisher on a key expression with what its puts do on a congested link.
+    pub fn declare_publisher_with(&self, key: &str, congestion: Congestion) -> Result<Publisher, SessionError> {
         let ckey = cstring(key)?;
+        let block = c_int::from(congestion == Congestion::Block);
         // SAFETY: the session is alive; the key is a valid C string for the call.
-        let raw = unsafe { crom_z_declare_publisher(self.inner.raw, ckey.as_ptr()) };
+        let raw = unsafe { crom_z_declare_publisher(self.inner.raw, ckey.as_ptr(), block) };
         if raw.is_null() {
             return Err(SessionError::DeclareFailed(key.to_string()));
         }
@@ -833,6 +840,15 @@ unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
         // SAFETY: guaranteed by the caller.
         unsafe { std::slice::from_raw_parts(ptr, len) }
     }
+}
+
+/// What a put does when the link it goes on is congested (D-175).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Congestion {
+    /// It waits for room: the thread that puts blocks, nothing is dropped.
+    Block,
+    /// Zenoh drops it after a moment.
+    Drop,
 }
 
 /// A declared publisher; undeclared on drop.

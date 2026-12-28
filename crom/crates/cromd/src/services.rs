@@ -36,7 +36,7 @@ use crom_zenoh::protocol::{topic_key, Attachment, Entity, EntityKind};
 use crom_zenoh::session::{PendingQuery, Queryable, Session};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -136,6 +136,11 @@ impl SlotReader {
     /// Messages of a writer with a history that were gone before they were handed out.
     pub(crate) fn missed(&self) -> u64 {
         self.missed
+    }
+
+    /// Whether its writer keeps a history: every message of it is for its readers.
+    pub(crate) fn keeps(&self) -> bool {
+        self.history.is_some()
     }
 
     /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
@@ -563,6 +568,28 @@ impl Drop for Called {
     }
 }
 
+// A request of a local client asked outside, while its query lasts. Ended with no answer (lost
+// by Zenoh, by a link cut, or by a server that never answered) it is counted and told to its
+// client as an answer lost (D-175): a gap before the next answer on its reply topic, which its
+// core counts (D-171) and `crom ps` shows.
+struct Asked {
+    shared: Arc<CalledShared>,
+    client: String,
+    answered: AtomicBool,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.answered.load(Ordering::SeqCst) {
+            return;
+        }
+        self.shared.counters.queries_lost.fetch_add(1, Ordering::SeqCst);
+        if let Some(channel) = locked(&self.shared.replies).as_mut().and_then(|r| r.get_mut(&self.client)) {
+            channel.slot.lose(1);
+        }
+    }
+}
+
 // Reads the requests of the local clients of a service and asks them outside.
 fn read_requests(
     base: PathBuf,
@@ -602,15 +629,18 @@ fn read_requests(
                 let Some((number, body)) = split(message) else { return };
                 sequence += 1;
                 let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid, check: None };
-                let (answered, client) = (shared.clone(), client.to_string());
+                let asked =
+                    Asked { shared: shared.clone(), client: client.to_string(), answered: AtomicBool::new(false) };
                 let sent = session.get(&shared.key, body, Some(&attachment.encode()), timeout, move |reply| {
-                    // An error answer (no server, a timeout) is no answer: the client keeps waiting.
+                    // An error answer (no server, a timeout) is no answer: told lost when it ends.
                     if !reply.ok {
                         return;
                     }
+                    asked.answered.store(true, Ordering::SeqCst);
+                    let (answered, client) = (&asked.shared, &asked.client);
                     let mut replies = locked(&answered.replies);
                     // A client gone, or a bridge going away: nobody to answer.
-                    let Some(channel) = replies.as_mut().and_then(|r| r.get_mut(&client)) else { return };
+                    let Some(channel) = replies.as_mut().and_then(|r| r.get_mut(client)) else { return };
                     match channel.send(number, reply.payload) {
                         Ok(()) => answered.counters.replies_in.fetch_add(1, Ordering::SeqCst),
                         Err(crom_shm::Error::PayloadTooLarge { .. }) => {

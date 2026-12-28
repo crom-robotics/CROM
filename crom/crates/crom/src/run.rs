@@ -1169,7 +1169,7 @@ pub enum Miss {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
-    /// component, its name; a chain, `/component:chain`.
+    /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
     pub name: String,
     /// Why it ended (the thread).
     pub stop: Stop,
@@ -3793,7 +3793,7 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
 /// ```
 #[derive(Debug, Default)]
 pub struct StageSetup {
-    cycle: Option<String>,
+    pub(crate) cycle: Option<String>,
     period: Option<Result<Duration, f64>>,
     deadline: Option<Duration>,
     start: Option<State>,

@@ -965,6 +965,8 @@ pub unsafe extern "C" fn crom_activity_on_topics(
 /// of CROM (1.12, D-161): a program of Node. See crom_turns_next.
 pub struct crom_turns_t {
     inner: crom::turns::Turns<crom_tick_t>,
+    // The run started on them: its status and the text of its failure, once joined.
+    run: std::sync::Mutex<Option<crom::turns::Started<(crom_status_t, String)>>>,
 }
 
 /// Makes turns, none handed over yet.
@@ -973,7 +975,8 @@ pub unsafe extern "C" fn crom_turns_create(turns: *mut *mut crom_turns_t) -> cro
     guard(|| {
         // SAFETY: the header's contract: a writable `turns`.
         let mut made = unsafe { out(turns, "turns")? };
-        made.put(Box::into_raw(Box::new(crom_turns_t { inner: crom::turns::Turns::new() })));
+        let inner = crom::turns::Turns::new();
+        made.put(Box::into_raw(Box::new(crom_turns_t { inner, run: std::sync::Mutex::new(None) })));
         Ok(())
     })
 }
@@ -1078,9 +1081,17 @@ pub unsafe extern "C" fn crom_turns_done(turns: *const crom_turns_t, id: u64, ok
         let turns = unsafe { shared(turns, "turns")? };
         match turns.inner.done(id, crom::turns::Answer { ok, stop, failed: None }) {
             true => Ok(()),
-            false => Err(argument(&format!("{id} has no turn to answer"))),
+            false => Err(no_turn(&turns.inner, id)),
         }
     })
+}
+
+// Why `id` could not be answered: the run is over (its answer comes late), or it has no turn.
+fn no_turn(turns: &crom::turns::Turns<crom_tick_t>, id: u64) -> Fail {
+    if turns.over() {
+        return Fail(crate::CROM_ERR_CLOSED, format!("the turn of {id} came after the run was over"));
+    }
+    argument(&format!("{id} has no turn to answer"))
 }
 
 /// Answers the turn of `id` with a failure and its reason (1.12): a step that failed, or code
@@ -1093,7 +1104,7 @@ pub unsafe extern "C" fn crom_turns_fail(turns: *const crom_turns_t, id: u64, re
         let failed = Some(if reason.is_empty() { "it failed".to_string() } else { reason.to_string() });
         match turns.inner.done(id, crom::turns::Answer { ok: false, stop: false, failed }) {
             true => Ok(()),
-            false => Err(argument(&format!("{id} has no turn to answer"))),
+            false => Err(no_turn(&turns.inner, id)),
         }
     })
 }
@@ -1101,7 +1112,8 @@ pub unsafe extern "C" fn crom_turns_fail(turns: *const crom_turns_t, id: u64, re
 /// Runs `components` as crom_run_components with no lists (what each keeps), and ends
 /// `turns` when the run is over, whatever its end (1.12): what waits on crom_turns_next then
 /// gets CROM_TICK_STOP. `error` (may be NULL) gets why it failed: this call waits, and is
-/// made away from the thread that reads crom_last_error.
+/// made away from the thread that reads crom_last_error. crom_turns_start and
+/// crom_turns_join, in one call.
 #[no_mangle]
 pub unsafe extern "C" fn crom_turns_run(
     turns: *const crom_turns_t,
@@ -1111,27 +1123,71 @@ pub unsafe extern "C" fn crom_turns_run(
     report_count: usize,
     error: *mut *mut c_char,
 ) -> crom_status_t {
-    // SAFETY: the header's contract: a handle made by this library, `error` writable if not
-    // null, and the rest as crom_run_components takes them, alive until this call returns
-    // (it waits for the thread of the run, which ends the turns when it is over).
+    // SAFETY: the header's contract, as crom_turns_start and crom_turns_join take them.
+    unsafe {
+        match crom_turns_start(turns, components, count, reports, report_count) {
+            CROM_OK => crom_turns_join(turns, error),
+            failed => {
+                let told = crate::Out::new(error);
+                crate::tell(told, failed)
+            }
+        }
+    }
+}
+
+/// Starts `components` as crom_turns_run does, in a thread of CROM, and returns at once
+/// (1.14): the turns end when the run is over, and crom_turns_join gives how it ended. The
+/// components and the reports stay alive until crom_turns_join (or crom_turns_destroy)
+/// returns. One run per turns.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_start(
+    turns: *const crom_turns_t,
+    components: *const *mut crom_component_t,
+    count: usize,
+    reports: *mut crom_run_report_t,
+    report_count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, and the rest as
+        // crom_run_components takes them, alive until the run is joined.
+        let turns = unsafe { shared(turns, "turns")? };
+        let mut run = turns.run.lock().unwrap_or_else(PoisonError::into_inner);
+        if run.is_some() || turns.inner.over() {
+            return Err(argument("these turns already had their run"));
+        }
+        let (list, room) = (components as usize, reports as usize);
+        // The text of its failure is read in the thread of the run, where it was said.
+        let started = turns.inner.start(move || {
+            let none = (std::ptr::null(), std::ptr::null());
+            let (list, room) = (list as *const *mut crom_component_t, room as *mut crom_run_report_t);
+            // SAFETY: what the caller gave, alive until this run is joined (the header says so).
+            unsafe {
+                let status = crom_run_components(list, count, none.0, 0, none.1, 0, room, report_count);
+                (status, std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned())
+            }
+        })?;
+        *run = Some(started);
+        Ok(())
+    })
+}
+
+/// Waits for the run crom_turns_start started, and gives how it ended (1.14): at once once
+/// crom_turns_next said CROM_TICK_STOP. `error` (may be NULL) gets why it failed.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_join(turns: *const crom_turns_t, error: *mut *mut c_char) -> crom_status_t {
+    // SAFETY: the header's contract: a handle made by this library and `error` if not null.
     let (told, status) = unsafe {
         let told = crate::Out::new(error);
         let status = match shared(turns, "turns") {
             Ok(turns) => {
-                let (list, room) = (components as usize, reports as usize);
-                // The text of its failure is read in the thread of the run, where it was said.
-                let ran = turns.inner.run(move || {
-                    let none = (std::ptr::null(), std::ptr::null());
-                    let (list, room) = (list as *const *mut crom_component_t, room as *mut crom_run_report_t);
-                    let status = crom_run_components(list, count, none.0, 0, none.1, 0, room, report_count);
-                    (status, std::ffi::CStr::from_ptr(crate::crom_last_error()).to_string_lossy().into_owned())
-                });
-                match ran {
-                    Ok((status, text)) => {
+                let started = turns.run.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match started.map(crom::turns::Started::join) {
+                    Some(Ok((status, text))) => {
                         crate::remember(&text);
                         status
                     }
-                    Err(e) => guard(|| Err(Fail::from(e))),
+                    Some(Err(e)) => guard(|| Err(Fail::from(e))),
+                    None => guard(|| Err(argument("these turns have no run to wait for"))),
                 }
             }
             Err(fail) => guard(|| Err(fail)),
@@ -1139,6 +1195,20 @@ pub unsafe extern "C" fn crom_turns_run(
         (told, status)
     };
     crate::tell(told, status)
+}
+
+/// A socket that becomes readable each time a turn is handed over and when the turns end
+/// (1.14): for code that must never wait inside a call (Node). It reads it dry, then takes the
+/// turns with crom_turns_next and a timeout of 0 until CROM_TICK_REST (or CROM_TICK_STOP).
+/// Given once, to the caller, who closes it after crom_turns_destroy.
+#[no_mangle]
+pub unsafe extern "C" fn crom_turns_watch(turns: *const crom_turns_t, fd: *mut i32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `fd`.
+        let (turns, mut fd) = unsafe { (shared(turns, "turns")?, out(fd, "fd")?) };
+        fd.put(std::os::fd::IntoRawFd::into_raw_fd(turns.inner.watch()?));
+        Ok(())
+    })
 }
 
 /// A stretch of the step of `id` in progress, between two readings of the monotonic clock:
@@ -1177,6 +1247,10 @@ pub unsafe extern "C" fn crom_turns_destroy(turns: *mut crom_turns_t) {
         // SAFETY: a non-null handle was made by crom_turns_create and is not used again.
         let owned = unsafe { Box::from_raw(turns) };
         owned.inner.end();
+        // A run started and not joined: the turns are over, so it ends now.
+        if let Some(started) = owned.run.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = started.join();
+        }
         drop(owned);
     }
 }
@@ -1730,6 +1804,23 @@ pub unsafe extern "C" fn crom_guarded_set_max_hold(guarded: *const crom_guarded_
             .filter(|&ns| ns > 0)
             .ok_or_else(|| argument("the most it is held must be more than zero"))?;
         guarded.inner.max_hold(Duration::from_nanos(most))?;
+        Ok(())
+    })
+}
+
+/// Declares the most `holder` holds it, `most_ns` >= 0 (0: it never holds it), before its
+/// users run: see [`crom::Guarded::max_hold_of`] (ABI 1.14, D-139).
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_set_max_hold_of(
+    guarded: *const crom_guarded_t,
+    holder: *const c_char,
+    most_ns: i64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
+        let (guarded, holder) = unsafe { (shared(guarded, "guarded")?, text(holder, "holder")?) };
+        let most = u64::try_from(most_ns).map_err(|_| argument("the most it is held cannot be negative"))?;
+        guarded.inner.max_hold_of(holder, Duration::from_nanos(most))?;
         Ok(())
     })
 }

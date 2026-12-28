@@ -63,7 +63,8 @@ int crom_z_zid(const crom_z_session *s, char *out, size_t out_len);
 /* Number of routers the session is connected to, or -1. */
 int crom_z_routers(const crom_z_session *s);
 
-crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key);
+// block != 0: a put waits for room on a congested link (D-175); 0: Zenoh drops it.
+crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key, int block);
 int crom_z_put(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,
                const uint8_t *att, size_t att_len);
 /* Puts `payload` without copying it (D-115): Zenoh calls `released(payload, context)` once it

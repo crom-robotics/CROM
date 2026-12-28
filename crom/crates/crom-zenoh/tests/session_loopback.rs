@@ -17,7 +17,7 @@
 
 #![cfg(feature = "zenohc")]
 
-use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError};
+use crom_zenoh::session::{Config, Congestion, Publisher, SampleKind, Session, SessionError};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -308,6 +308,51 @@ fn samples_keep_their_order() {
         assert_eq!(got.payload, i.to_le_bytes());
     }
     assert_silent(&rx);
+}
+
+// Puts `n` samples of 64 KiB as fast as it can to a subscriber that takes 1 ms each, and
+// returns how many arrived: the link is congested all along (D-175).
+fn congested(congestion: Congestion, key: &str, n: u32) -> u32 {
+    let (a, b) = pair();
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _sub = b
+        .declare_subscriber(key, move |s| {
+            if s.payload.len() > 8 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = tx.lock().unwrap().send(Got {
+                key: s.key.to_string(),
+                payload: s.payload.get(..4).map_or_else(Vec::new, <[u8]>::to_vec),
+                attachment: None,
+                kind: s.kind,
+            });
+        })
+        .unwrap();
+    let publisher = a.declare_publisher_with(key, congestion).unwrap();
+    wait_connected(&publisher, &rx);
+    let mut body = vec![0u8; 64 << 10];
+    for i in 0..n {
+        body[..4].copy_from_slice(&i.to_le_bytes());
+        publisher.put(&body, None).unwrap();
+    }
+    let (mut got, mut last) = (0u32, None);
+    while let Ok(sample) = rx.recv_timeout(Duration::from_secs(3)) {
+        let i = u32::from_le_bytes(sample.payload[..4].try_into().unwrap());
+        assert!(last.map_or(true, |l| i > l), "{i} after {last:?}: never out of order");
+        last = Some(i);
+        got += 1;
+    }
+    got
+}
+
+#[test]
+fn a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does() {
+    // Blocking: the put waits for room, every sample arrives, in order.
+    assert_eq!(congested(Congestion::Block, "crom/test/block", 1500), 1500);
+    // Dropping (Zenoh's default): what waits for room is dropped.
+    let got = congested(Congestion::Drop, "crom/test/drop", 1500);
+    assert!(got < 1500, "nothing was dropped: {got}");
 }
 
 #[test]

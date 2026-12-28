@@ -46,10 +46,12 @@ mod activities;
 mod event_loops;
 mod modes;
 mod observe;
+mod waits;
 pub use activities::*;
 pub use event_loops::*;
 pub use modes::*;
 pub use observe::*;
+pub use waits::*;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1841,8 +1843,8 @@ pub unsafe extern "C" fn crom_in_drain_each(
         // SAFETY: the header's contract: a handle made by this library and a writable `count` if not null.
         let (input, count) = unsafe { (handle(input, "input")?, Out::new(count)) };
         let generation = input.inner.generation();
-        let topic = input.inner.topic().to_string();
         let mut n = 0;
+        // The core names the topic of a refusal, and only then (nothing allocated per call).
         let drained = input.inner.drain_decoding(|bytes, i| {
             let i = info(i, generation);
             // SAFETY: the callback gets a valid buffer and info for the duration of the call.
@@ -1851,7 +1853,7 @@ pub unsafe extern "C" fn crom_in_drain_each(
                     n += 1;
                     Ok(())
                 }
-                _ => Err(Error::Message { topic: topic.clone(), reason: "refused by its decoder".into() }),
+                _ => Err(crom::MessageError("refused by its decoder".into())),
             }
         });
         // What the decoder refused, it knows: counted, not a failure of the call.
@@ -2292,8 +2294,8 @@ pub struct crom_run_report_t {
     /// Allocations inside real-time steps, when the process watches them (ABI 1.1).
     pub allocations: u64,
     /// What ran, NUL-terminated, cut at a character to fit (1.14, D-179): the activity,
-    /// `/namespace/component:activity`; the schedule of a component, its name; a chain,
-    /// `/component:chain`.
+    /// `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
+    /// `/component:chain.name`.
     pub name: [c_char; CROM_RUN_REPORT_NAME_SIZE],
 }
 
@@ -2706,6 +2708,20 @@ pub unsafe extern "C" fn crom_bridge_next(
         Ok(())
     });
     tell(told, status)
+}
+
+/// A non-blocking socket that becomes readable each time a turn is handed over and when the
+/// run is over (1.14): for code that must never wait inside a call, which reads it dry and
+/// takes the turn with crom_bridge_next and a timeout of 0. Given once, to the caller, who
+/// closes it after crom_bridge_destroy.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_watch(bridge: *const crom_bridge_t, fd: *mut i32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `fd`.
+        let (bridge, mut fd) = unsafe { (shared(bridge, "bridge")?, out(fd, "fd")?) };
+        fd.put(std::os::fd::IntoRawFd::into_raw_fd(bridge.inner.watch()?));
+        Ok(())
+    })
 }
 
 /// Answers the turn taken last, never waiting: for a step, whether it was made (false: it

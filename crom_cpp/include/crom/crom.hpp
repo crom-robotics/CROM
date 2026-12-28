@@ -137,6 +137,14 @@ struct Options
     return options;
   }
 
+  /// These options, for a topic that never leaves this machine (see `local`).
+  Options with_local() const
+  {
+    Options options = *this;
+    options.local = true;
+    return options;
+  }
+
   /// These options, for a topic whose messages are checked.
   Options with_integrity() const
   {
@@ -1215,7 +1223,7 @@ public:
   {
     struct Context
     {
-      F * receive;
+      std::remove_reference_t<F> * receive;
       std::exception_ptr failure;
     };
     Context context{&receive, nullptr};
@@ -2284,7 +2292,7 @@ public:
     detail::encode_into(goal, buffer_);
     struct Call
     {
-      F * on_news;
+      std::remove_reference_t<F> * on_news;
       Feedback news;
       std::exception_ptr thrown;
     } call{&on_news, Feedback(), nullptr};
@@ -2703,7 +2711,7 @@ public:
 
   /// The step also runs as soon as one of `inputs` has new data, without owning them (D-162):
   /// they go on being read where the program keeps them, and it follows them when they move.
-  /// Of an activity: `crom::hz(1.0).on_new_data_of(scan)`.
+  /// Of an activity: `crom::hz(1.0).on_new_data_of(scan)`; crom::on_new_data_of(scan) has no clock.
   template<typename ... P>
   Schedule & on_new_data_of(P & ... inputs);
 
@@ -2833,6 +2841,14 @@ template<typename ... P>
 Schedule on_new_data(P & ... inputs)
 {
   return detail::no_clock().on_new_data(inputs ...);
+}
+
+/// Runs only when one of `inputs` has new data, with no clock and without owning them
+/// (D-162): `activity("sense", crom::on_new_data_of(scan_), &Sensors::sense)`.
+template<typename ... P>
+Schedule on_new_data_of(P & ... inputs)
+{
+  return detail::no_clock().on_new_data_of(inputs ...);
 }
 
 /// Runs only when one of `servers` is asked, with no clock (D-161).
@@ -3005,7 +3021,13 @@ template<typename ... P>
 Schedule & Schedule::on_new_data_of(P & ... data)
 {
   static_assert(sizeof...(P) > 0, "on_new_data_of(): the inputs whose data wakes it");
-  Inputs::merge(data_of_, Inputs(data ...).refs_);
+  const Inputs given(data ...);
+  if (std::count_if(given.refs_.begin(), given.refs_.end(), [](const detail::PortRef & r) {return r.input;}) !=
+    static_cast<std::ptrdiff_t>(sizeof...(P)))
+  {
+    throw Error(Status::Argument, "on_new_data_of(): it wakes on inputs (In, GenericIn) only");
+  }
+  Inputs::merge(data_of_, given.refs_);
   return *this;
 }
 
@@ -3202,7 +3224,7 @@ enum class Stop
 struct RunReport
 {
   /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
-  /// component, its name; a chain, `/component:chain`.
+  /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
   std::string name;
   /// Why it ended.
   Stop stop{Stop::Step};
@@ -7193,6 +7215,14 @@ template<typename T>
 class Mailbox
 {
 public:
+  /// Not made yet (D-160): a member declared empty and given its mailbox later, by
+  /// assignment. Used before that, it throws, saying how to make it.
+  Mailbox() = default;
+
+  /// Whether it is made (D-160).
+  bool made() const {return handle_ != nullptr;}
+  explicit operator bool() const {return made();}
+
   /// Creates a named bounded mailbox with the supplied capacity.
   Mailbox(const std::string & name, std::size_t capacity)
   : cells_(std::make_shared<std::vector<std::optional<T>>>(capacity))
@@ -7207,7 +7237,7 @@ public:
   MailboxSender<T> sender()
   {
     crom_mailbox_sender_t * made = nullptr;
-    detail::check(crom_mailbox_sender(handle_.get(), &made));
+    detail::check(crom_mailbox_sender(live_(), &made));
     return MailboxSender<T>(made, cells_);
   }
 
@@ -7217,11 +7247,20 @@ public:
   MailboxReceiver<T> receiver()
   {
     crom_mailbox_receiver_t * made = nullptr;
-    detail::check(crom_mailbox_receiver(handle_.get(), &made));
+    detail::check(crom_mailbox_receiver(live_(), &made));
     return MailboxReceiver<T>(made, cells_);
   }
 
 private:
+  // Its handle, or what to do when it is not made (D-160).
+  crom_mailbox_t * live_() const
+  {
+    if (!handle_) {
+      throw Error(Status::Argument, "a mailbox that is not made: give it Mailbox<T>(name, capacity) before using it");
+    }
+    return handle_.get();
+  }
+
   std::shared_ptr<crom_mailbox_t> handle_;
   std::shared_ptr<std::vector<std::optional<T>>> cells_;
 };
@@ -7376,6 +7415,14 @@ template<typename T>
 class Guarded
 {
 public:
+  /// Not made yet (D-160): a member declared empty and given its state later, by
+  /// assignment (Component::guarded()). Used before that, it throws, saying how to make it.
+  Guarded() = default;
+
+  /// Whether it holds a state (D-160).
+  bool made() const {return handle_ != nullptr;}
+  explicit operator bool() const {return made();}
+
   /// A guarded state of no component: any thread uses it. One that activities share is
   /// made with Component::guarded(), which shares it among the activities of the component
   /// and the chains with a step of it (D-161); Component::uses() adds other components.
@@ -7410,14 +7457,23 @@ public:
   /// counts on (D-139). A longer hold is counted (stats().hold_overruns) and said.
   void max_hold(std::chrono::nanoseconds most)
   {
-    detail::check(crom_guarded_set_max_hold(handle_.get(), most.count()));
+    detail::check(crom_guarded_set_max_hold(live_(), most.count()));
+  }
+
+  /// Declares the most `holder` holds it (0: it never holds it), over max_hold() for that
+  /// holder, before its users run: an activity ("/component:activity"), a chain by its name,
+  /// or a component ("/component") for its own thread, its cycle or the one that makes its
+  /// transitions (D-139). What `crom check` counts for that holder, and watched as max_hold().
+  void max_hold_of(const std::string & holder, std::chrono::nanoseconds most)
+  {
+    detail::check(crom_guarded_set_max_hold_of(handle_.get(), holder.c_str(), most.count()));
   }
 
   /// What it measured.
   GuardedStats stats() const
   {
     crom_guarded_stats_t c = CROM_GUARDED_STATS_INIT;
-    detail::check(crom_guarded_stats(handle_.get(), &c));
+    detail::check(crom_guarded_stats(live_(), &c));
     return GuardedStats{
       c.uses, c.waits, std::chrono::nanoseconds(c.max_wait_ns), std::chrono::nanoseconds(c.max_hold_ns),
       c.hold_overruns};
@@ -7430,11 +7486,13 @@ private:
   template<typename F>
   auto hold(F && f, crom_status_t (*enter)(const crom_guarded_t *, void (*)(void *), void *))
   {
-    using R = std::invoke_result_t<F &, T &>;
+    // An lvalue callable makes F a reference: the call goes through a pointer to what it is.
+    using Fn = std::remove_reference_t<F>;
+    using R = std::invoke_result_t<Fn &, T &>;
     static_assert(!std::is_reference_v<R>, "with() reaches the state only inside: return a copy");
     struct Call
     {
-      F * f;
+      Fn * f;
       T * value;
       const crom_guarded_t * handle;
       std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
@@ -7455,14 +7513,23 @@ private:
         }
       }
     };
-    Call call{&f, value_.get(), handle_.get()};
-    detail::check(enter(handle_.get(), &Call::body, &call));
+    Call call{&f, value_.get(), live_()};
+    detail::check(enter(live_(), &Call::body, &call));
     if (call.thrown) {
       std::rethrow_exception(call.thrown);
     }
     if constexpr (!std::is_void_v<R>) {
       return std::move(*call.result);
     }
+  }
+
+  // Its handle, or what to do when it is not made (D-160).
+  crom_guarded_t * live_() const
+  {
+    if (!handle_) {
+      throw Error(Status::Argument, "a guarded state that is not made: give it component.guarded(name, value) before using it");
+    }
+    return handle_.get();
   }
 
   // Of a component, as it made it (D-161).

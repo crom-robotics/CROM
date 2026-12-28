@@ -64,6 +64,10 @@ pub struct System {
     /// The most each guarded state is held, by its name (D-139): the blocking crom check
     /// counts on, above what its code declares.
     pub sections: std::collections::BTreeMap<String, std::time::Duration>,
+    /// The most each holder holds a guarded state, by the state and the holder (D-139): a
+    /// section declared per holder (`nav_state*: {/system_node:goals: 100us, slow: 550us}`), over
+    /// `sections` for that holder; zero: it never holds it.
+    pub sections_by: Holds,
     /// The jitter of activations and the cost of a switch, for every machine that does not
     /// say its own (D-139).
     pub timing: Option<crate::check::timing::Timing>,
@@ -459,8 +463,8 @@ impl System {
             None => std::collections::BTreeMap::new(),
             Some(node) => budgets(node, &mut errors),
         };
-        let sections = match f.map.get("sections") {
-            None => std::collections::BTreeMap::new(),
+        let (sections, sections_by) = match f.map.get("sections") {
+            None => Default::default(),
             Some(node) => sections(node, &mut errors),
         };
         let timing = f.map.get("timing").map(|node| timing("timing", node, &mut errors));
@@ -501,6 +505,7 @@ impl System {
             schedule,
             budgets,
             sections,
+            sections_by,
             timing,
             tables: std::collections::BTreeMap::new(),
             seal: None,
@@ -722,12 +727,18 @@ fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<
     out
 }
 
-// `sections:` (D-139): guarded states by name, each with the most it is held.
-fn sections(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<String, std::time::Duration> {
-    let mut out = std::collections::BTreeMap::new();
+/// The most each holder holds each guarded state: by state, then by holder.
+pub type Holds = std::collections::BTreeMap<String, std::collections::BTreeMap<String, std::time::Duration>>;
+
+// `sections:` (D-139): guarded states by name, each with the most it is held by any holder
+// (`costmap: 300us`) or by each holder named (`costmap: {/map:paint: 300us, slow: 0}`). A holder
+// is named as everywhere: an activity `/component:activity`, a component `/component` (its own
+// thread), or a chain by its name; zero says it never holds it.
+fn sections(node: &Yaml, errors: &mut Vec<String>) -> (std::collections::BTreeMap<String, std::time::Duration>, Holds) {
+    let (mut all, mut by) = (std::collections::BTreeMap::new(), Holds::new());
     let Yaml::Map(entries) = node else {
         errors.push("sections: expected guarded states and durations, as costmap: 300us".into());
-        return out;
+        return (all, by);
     };
     for (name, value) in entries {
         if let Err(why) = crom::describe::guarded_name(name) {
@@ -737,14 +748,41 @@ fn sections(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap
         match value {
             Yaml::Scalar(text) => match crate::check::duration(&unquoted(text)) {
                 Ok(d) if !d.is_zero() => {
-                    out.insert(name.clone(), d);
+                    all.insert(name.clone(), d);
                 }
                 _ => errors.push(format!("sections.{name}: '{text}' is not a duration, as 300us")),
             },
-            _ => errors.push(format!("sections.{name}: expected a duration, as 300us")),
+            Yaml::Map(holders) if !holders.is_empty() => {
+                let mine = by.entry(name.clone()).or_default();
+                for (holder, value) in holders {
+                    let at = format!("sections.{name}.{holder}");
+                    if !is_activity(holder) && crom::names::validate_token(holder).is_err() {
+                        errors.push(format!(
+                            "{at}: '{holder}' names no holder (an activity /component:activity, a component \
+                             /component, or a chain)"
+                        ));
+                        continue;
+                    }
+                    let text = match value {
+                        Yaml::Scalar(text) => unquoted(text).into_owned(),
+                        _ => String::new(),
+                    };
+                    let hold =
+                        if text.trim() == "0" { Ok(std::time::Duration::ZERO) } else { crate::check::duration(&text) };
+                    match hold {
+                        Ok(d) => {
+                            mine.insert(holder.clone(), d);
+                        }
+                        Err(_) => errors.push(format!("{at}: '{text}' is not a duration, as 300us (0: never held)")),
+                    }
+                }
+            }
+            _ => errors.push(format!(
+                "sections.{name}: expected a duration (300us), or holders and durations ({{/map:paint: 300us}})"
+            )),
         }
     }
-    out
+    (all, by)
 }
 
 // `timing:` (D-139): `jitter` and `switch`, each a duration (zero allowed: measured as none).

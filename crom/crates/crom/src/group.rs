@@ -271,6 +271,8 @@ impl Life {
 
     // Runs a follower's code: a refusal is `false`; a failure is a refusal that is kept.
     fn call(&self, member: &mut Member, transition: Transition) -> bool {
+        // Its code uses what the cycles of its own component use (8.9).
+        let _in = crate::activity::InTransitions::enter(&member.name);
         match outcome(|| (member.hook)(transition)) {
             Ok(accepted) => accepted,
             Err(reason) => {
