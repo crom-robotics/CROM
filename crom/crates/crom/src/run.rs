@@ -1276,6 +1276,8 @@ pub struct Cycle {
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
+    // The step of a group this thread ran before this one entered (D-180).
+    outer_step: usize,
     // This cycle holds the steps of the group out while a transition is made (D-87).
     holding: bool,
     // Ends these cycles when another activity of the same run ends (D-87).
@@ -1417,7 +1419,7 @@ impl Drop for Cycle {
                 life.driver_ended();
             }
             if !self.follows {
-                life.drop_work();
+                life.drop_work(&self.label);
             }
         }
         if let Some((names, name)) = self.held_name.take() {
@@ -1545,6 +1547,7 @@ impl Cycle {
             life: None,
             follows: false,
             entered: false,
+            outer_step: 0,
             holding: false,
             together: None,
             rollback: None,
@@ -2777,6 +2780,9 @@ impl Cycle {
         }
         let entry = life.enter_step();
         self.entered = entry == Entry::Entered;
+        if self.entered {
+            self.outer_step = crate::group::step_began(life);
+        }
         entry
     }
 
@@ -2837,6 +2843,7 @@ impl Cycle {
         if std::mem::take(&mut self.entered) {
             if let Some(life) = &self.life {
                 life.leave_step();
+                crate::group::step_ended(self.outer_step);
             }
         }
     }

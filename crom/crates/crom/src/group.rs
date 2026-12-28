@@ -78,8 +78,21 @@ impl std::fmt::Debug for Life {
 /// A transition that was made: from which state and to which.
 pub(crate) type Made = (Transition, State, State);
 
-/// Work to do with no step of a group in progress (D-147).
-pub(crate) type QuietWork = Box<dyn FnOnce() -> Result<(), crate::Error> + Send>;
+/// Work to do with no step of a group in progress (D-147): code of the transitions of the
+/// component that asked for it (D-180).
+pub(crate) struct QuietWork {
+    // The component that asked: its work uses what its cycles use, as its transitions do.
+    who: String,
+    code: Box<dyn FnOnce() -> Result<(), crate::Error> + Send>,
+    // Someone waits for it (`in_quiet`): told by its own ticket if it is never done.
+    waited: bool,
+}
+
+impl QuietWork {
+    pub(crate) fn new(who: String, code: Box<dyn FnOnce() -> Result<(), crate::Error> + Send>) -> Self {
+        QuietWork { who, code, waited: false }
+    }
+}
 
 // The work of a group in progress in a thread, and the transitions it made.
 struct Quiet {
@@ -89,6 +102,100 @@ struct Quiet {
 
 thread_local! {
     static QUIET: std::cell::RefCell<Option<Quiet>> = const { std::cell::RefCell::new(None) };
+    // The group whose steps this thread holds out now (quiet work, a change of parameters).
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The group whose step this thread runs now, 0 for none.
+    static STEP_OF: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Marks this thread as holding the steps of a group out, until it is dropped.
+struct Held(usize);
+
+impl Held {
+    fn new(life: usize) -> Self {
+        Held(HELD.with(|held| held.replace(life)))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with(|held| held.set(self.0));
+    }
+}
+
+/// The step of a group this thread ran before the one that begins, for [`step_ended`].
+pub(crate) fn step_began(life: &Life) -> usize {
+    STEP_OF.with(|step| step.replace(life.mark()))
+}
+
+/// The step that [`step_began`] marked ended: the thread is back in `before`.
+pub(crate) fn step_ended(before: usize) {
+    STEP_OF.with(|step| step.set(before));
+}
+
+// Where a work waited for is (D-180).
+enum Turn<R> {
+    Waiting(Box<dyn FnOnce() -> Result<R, crate::Error> + Send>),
+    Running,
+    Done(std::thread::Result<Result<R, crate::Error>>),
+    // The run ended, or its caller stopped waiting, before it ran: it never will.
+    Gone,
+}
+
+// A work and whoever waits for it.
+struct Asked<R> {
+    turn: Mutex<Turn<R>>,
+    done: std::sync::Condvar,
+}
+
+impl<R> Asked<R> {
+    fn turn(&self) -> MutexGuard<'_, Turn<R>> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Takes the work out if it has not started: it will not run.
+    fn take_waiting(turn: &mut Turn<R>) -> Option<Box<dyn FnOnce() -> Result<R, crate::Error> + Send>> {
+        match std::mem::replace(turn, Turn::Gone) {
+            Turn::Waiting(code) => Some(code),
+            other => {
+                *turn = other;
+                None
+            }
+        }
+    }
+}
+
+// What the queue holds of a work waited for: dropped before it ran, its waiter is told.
+struct Ticket<R>(Arc<Asked<R>>);
+
+impl<R> Ticket<R> {
+    // Runs the work if it still waits; its panic too goes to the waiter.
+    fn run(self) {
+        let code = {
+            let mut turn = self.0.turn();
+            match std::mem::replace(&mut *turn, Turn::Running) {
+                Turn::Waiting(code) => code,
+                other => {
+                    *turn = other;
+                    return;
+                }
+            }
+        };
+        let done = catch_unwind(AssertUnwindSafe(code));
+        *self.0.turn() = Turn::Done(done);
+        self.0.done.notify_all();
+    }
+}
+
+impl<R> Drop for Ticket<R> {
+    fn drop(&mut self) {
+        let code = Asked::take_waiting(&mut self.0.turn());
+        if code.is_some() {
+            self.0.done.notify_all();
+        }
+        // Dropped without the lock: it is code of the program.
+        drop(code);
+    }
 }
 
 /// Whether a step may start ([`Life::enter_step`]).
@@ -341,6 +448,108 @@ impl Life {
         self.has_work.store(true, Ordering::SeqCst);
     }
 
+    // Leaves work for the run that drives the group; given back while none does. Looked at
+    // under the lock that `drop_work` takes after the last driver ended: none is left behind.
+    fn when_quiet_if_driven(&self, work: QuietWork) -> Option<QuietWork> {
+        let mut waiting = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.has_drivers() {
+            return Some(work);
+        }
+        waiting.push_back(work);
+        self.has_work.store(true, Ordering::SeqCst);
+        None
+    }
+
+    /// Does `code` as quiet work of `who` and waits for it (D-180): what it returns, its
+    /// error, or its panic. At once in this thread while no run drives the group, or when
+    /// this thread already holds its steps out. `Closed` if the run ends before it ran;
+    /// `Unanswered` if it did not start within `timeout`, and then it never runs. Begun, it
+    /// is waited for to its end.
+    pub(crate) fn in_quiet<R: Send + 'static>(
+        &self,
+        who: &str,
+        code: impl FnOnce() -> Result<R, crate::Error> + Send + 'static,
+        timeout: Duration,
+    ) -> Result<R, crate::Error> {
+        let refused = |what: &str| crate::Error::Activity { port: who.to_string(), what: what.to_string() };
+        if timeout.is_zero() {
+            return Err(crate::Error::Argument(format!("{who}: in_quiet with a timeout of zero")));
+        }
+        if STEP_OF.with(std::cell::Cell::get) == self.mark() {
+            return Err(refused("in_quiet from a step of its own group would wait for itself: use when_quiet"));
+        }
+        // Its steps already held out by this thread (its own quiet work): done now.
+        let held = HELD.with(std::cell::Cell::get) == self.mark();
+        if !held && in_hook() {
+            return Err(refused("in_quiet inside code for a transition would wait for the transition: use when_quiet"));
+        }
+        if !held && crate::run::in_step() {
+            return Err(crate::Error::WouldBlock {
+                name: who.to_string(),
+                what: "in_quiet waits: use when_quiet".into(),
+            });
+        }
+        let asked = Arc::new(Asked { turn: Mutex::new(Turn::Waiting(Box::new(code))), done: Default::default() });
+        let ticket = Ticket(asked.clone());
+        let work = QuietWork {
+            who: who.to_string(),
+            code: Box::new(move || {
+                ticket.run();
+                Ok(())
+            }),
+            waited: true,
+        };
+        let now = if held { Some(work) } else { self.when_quiet_if_driven(work) };
+        if let Some(work) = now {
+            // No run drives the group (before or after one there is no step to wait for), or
+            // this thread holds its steps out.
+            let _ = self.run_as(work);
+        }
+        let deadline = Instant::now().checked_add(timeout);
+        let mut turn = asked.turn();
+        loop {
+            // Taken to look at it, and put back while it is still to come.
+            match std::mem::replace(&mut *turn, Turn::Gone) {
+                Turn::Done(done) => {
+                    drop(turn);
+                    return done.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                }
+                Turn::Gone => {
+                    return Err(crate::Error::Closed {
+                        reason: format!("{who}: the run ended before its work in quiet was done"),
+                    })
+                }
+                Turn::Running => {
+                    *turn = Turn::Running;
+                    turn = asked.done.wait(turn).unwrap_or_else(|e| e.into_inner());
+                }
+                Turn::Waiting(code) => {
+                    let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                    if left.is_some_and(|left| left.is_zero()) {
+                        // Left gone: the run that comes to it does nothing.
+                        drop(turn);
+                        drop(code);
+                        return Err(crate::Error::Unanswered {
+                            name: who.to_string(),
+                            reason: format!("its work in quiet did not start within {timeout:?}: it will not be done"),
+                        });
+                    }
+                    *turn = Turn::Waiting(code);
+                    turn = match left {
+                        Some(left) => asked.done.wait_timeout(turn, left).unwrap_or_else(|e| e.into_inner()).0,
+                        None => asked.done.wait(turn).unwrap_or_else(|e| e.into_inner()),
+                    };
+                }
+            }
+        }
+    }
+
+    // Runs quiet work in this thread, as code of the transitions of whoever asked for it.
+    fn run_as(&self, work: QuietWork) -> Result<(), crate::Error> {
+        let _in = crate::activity::InTransitions::enter(&work.who);
+        (work.code)()
+    }
+
     /// The next work to do, if any: one atomic load when there is none.
     pub(crate) fn take_work(&self) -> Option<QuietWork> {
         if !self.has_work.load(Ordering::SeqCst) {
@@ -353,15 +562,21 @@ impl Life {
     }
 
     /// Nobody drives the group any more: what was left to do is not kept for another run.
-    pub(crate) fn drop_work(&self) {
+    /// Whoever waits for some is told; the rest is counted and said once.
+    pub(crate) fn drop_work(&self, who: &str) {
         let left = std::mem::take(&mut *self.work.lock().unwrap_or_else(|e| e.into_inner()));
         self.has_work.store(false, Ordering::SeqCst);
+        let untold = left.iter().filter(|work| !work.waited).count();
         // Dropped without the lock: it is code of the program.
         drop(left);
+        if untold > 0 {
+            let text = format!("the run ended with {untold} work(s) asked with when_quiet not done: dropped");
+            self.teller.tell(crate::blackbox::Kind::Lifecycle, crate::Level::Warn, who, crate::io::now_ns(), &text);
+        }
     }
 
     // What tells this group from another one in the marks of a thread.
-    fn mark(&self) -> usize {
+    pub(crate) fn mark(&self) -> usize {
         std::ptr::addr_of!(*self) as usize
     }
 
@@ -374,9 +589,10 @@ impl Life {
     /// and the transitions it made, for whoever drives the group to tell them.
     pub(crate) fn do_work(&self, work: QuietWork) -> (Result<(), String>, Vec<Made>) {
         QUIET.with(|quiet| *quiet.borrow_mut() = Some(Quiet { life: self.mark(), made: Vec::new() }));
+        let _held = Held::new(self.mark());
         // What another call left unsaid is not this one's.
         let _ = take_failed();
-        let done = catch_unwind(AssertUnwindSafe(work));
+        let done = catch_unwind(AssertUnwindSafe(|| self.run_as(work)));
         // Said with `fail_transition` (the exception of another language), or as an error.
         let result = match (done, take_failed()) {
             (Err(panic), _) => Err(panic_text(panic.as_ref())),
@@ -486,7 +702,9 @@ impl Life {
     pub(crate) fn quiet<R>(&self, who: &str, work: impl FnOnce() -> R) -> R {
         self.barrier.fetch_add(1, Ordering::SeqCst);
         self.wait_steps(who);
+        let held = Held::new(self.mark());
         let result = work();
+        drop(held);
         self.barrier.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -648,4 +866,153 @@ fn error_processing(life: &Life, name: &str, before: State, lead: &mut dyn FnMut
     let target = if recovered { State::Unconfigured } else { State::Finalized };
     settle(life, Transition::Error, before, target);
     false
+}
+
+#[cfg(test)]
+mod in_quiet_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    // Waits until the life holds work, as a run would find it between its cycles.
+    fn queued(life: &Life) {
+        let deadline = Instant::now() + LONG;
+        while !life.has_work.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the work was never queued");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // Work waited for that the end of its run leaves undone: Closed, never done later.
+    #[test]
+    fn work_left_at_the_end_of_the_run_is_closed_and_never_done() {
+        let life = Arc::new(Life::new(Default::default()));
+        life.driver_started();
+        let ran = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (life, ran) = (life.clone(), ran.clone());
+            std::thread::spawn(move || {
+                life.in_quiet(
+                    "/c",
+                    move || {
+                        ran.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    LONG,
+                )
+            })
+        };
+        queued(&life);
+        life.driver_ended();
+        life.drop_work("/c");
+        let closed = waiter.join().unwrap().unwrap_err();
+        assert!(matches!(&closed, crate::Error::Closed { reason } if reason.contains("the run ended")), "{closed:?}");
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(life.take_work().is_none());
+    }
+
+    // Not started within its timeout: Unanswered, and the run that finds it later does not run it.
+    #[test]
+    fn work_that_did_not_start_in_time_is_never_done() {
+        let life = Life::new(Default::default());
+        life.driver_started();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let started = Instant::now();
+        let late = life.in_quiet(
+            "/c",
+            move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            Duration::from_millis(30),
+        );
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(
+            matches!(&late, Err(crate::Error::Unanswered { name, reason }) if name == "/c" && reason.contains("will not be done")),
+            "{late:?}"
+        );
+        // The run comes to it now: nothing is done, and nothing fails.
+        let work = life.take_work().expect("the ticket stays in the queue");
+        let (result, made) = life.do_work(work);
+        assert_eq!((result, made.len()), (Ok(()), 0));
+        assert!(!ran.load(Ordering::SeqCst));
+        life.driver_ended();
+    }
+
+    // Begun before its timeout, it is waited for to its end, and what it returns is given.
+    #[test]
+    fn work_begun_is_waited_for_to_its_end() {
+        let life = Arc::new(Life::new(Default::default()));
+        life.driver_started();
+        let waiter = {
+            let life = life.clone();
+            std::thread::spawn(move || {
+                life.in_quiet(
+                    "/c",
+                    || {
+                        std::thread::sleep(Duration::from_millis(80));
+                        Ok(7)
+                    },
+                    Duration::from_millis(40),
+                )
+            })
+        };
+        queued(&life);
+        let work = life.take_work().unwrap();
+        assert_eq!(life.do_work(work).0, Ok(()));
+        assert_eq!(waiter.join().unwrap().unwrap(), 7);
+        life.driver_ended();
+    }
+
+    // Its error and its panic are the caller's; the run that did it goes on.
+    #[test]
+    fn errors_and_panics_go_to_the_caller_not_to_the_run() {
+        let life = Arc::new(Life::new(Default::default()));
+        life.driver_started();
+        let ask = |code: fn() -> Result<u8, crate::Error>| {
+            let asker = life.clone();
+            let waiter = std::thread::spawn(move || asker.in_quiet("/c", code, LONG));
+            queued(&life);
+            let work = life.take_work().unwrap();
+            assert_eq!(life.do_work(work).0, Ok(()), "the run fails with work waited for");
+            waiter.join()
+        };
+        let refused = ask(|| Err(crate::Error::Argument("no".into()))).unwrap();
+        assert!(matches!(refused, Err(crate::Error::Argument(ref why)) if why == "no"), "{refused:?}");
+        let panicked = ask(|| panic!("boom")).unwrap_err();
+        assert_eq!(panicked.downcast_ref::<&str>(), Some(&"boom"));
+        life.driver_ended();
+    }
+
+    // With no run, at once in the caller's thread; a timeout of zero is not one.
+    #[test]
+    fn with_no_run_it_runs_at_once_here() {
+        let life = Life::new(Default::default());
+        let here = std::thread::current().id();
+        assert!(life.in_quiet("/c", move || Ok(std::thread::current().id() == here), LONG).unwrap());
+        let zero = life.in_quiet("/c", || Ok(()), Duration::ZERO).unwrap_err();
+        assert!(matches!(zero, crate::Error::Argument(_)), "{zero:?}");
+        // Inside its own quiet work, at once too: the group is already held by this thread.
+        life.driver_started();
+        let life = Arc::new(life);
+        let inner = life.clone();
+        life.when_quiet(QuietWork::new("/c".into(), Box::new(move || inner.in_quiet("/c", || Ok(()), LONG))));
+        let work = life.take_work().unwrap();
+        assert_eq!(life.do_work(work).0, Ok(()));
+        life.driver_ended();
+    }
+
+    // Plain work left at the end is counted; work waited for is told to its waiter instead.
+    #[test]
+    fn plain_work_left_is_counted_apart_from_work_waited_for() {
+        let life = Life::new(Default::default());
+        life.when_quiet(QuietWork::new("/c".into(), Box::new(|| Ok(()))));
+        life.when_quiet(QuietWork::new("/c".into(), Box::new(|| Ok(()))));
+        let untold = life.work.lock().unwrap().iter().filter(|w| !w.waited).count();
+        assert_eq!(untold, 2);
+        life.drop_work("/c");
+        assert!(life.take_work().is_none());
+    }
 }

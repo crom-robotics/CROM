@@ -463,7 +463,7 @@ pub(crate) fn check(domain: &Domain, node: &str, record: Option<&EndpointRecord>
     verdict.map_err(|reason| {
         refused(domain.shm_dir(), node, &reason);
         crate::report::Teller::of(domain).keep(crate::blackbox::Kind::Sealed, crate::log::Level::Error, node, &reason);
-        crate::Error::Closed { reason }
+        crate::Error::Closed { reason: format!("sealed system: {reason}") }
     })
 }
 
@@ -484,7 +484,7 @@ pub(crate) fn check_contract(
     verdict.map_err(|reason| {
         refused(domain.shm_dir(), node, &reason);
         crate::report::Teller::of(domain).keep(crate::blackbox::Kind::Sealed, crate::log::Level::Error, node, &reason);
-        crate::Error::Closed { reason }
+        crate::Error::Closed { reason: format!("sealed system: {reason}") }
     })
 }
 
@@ -499,11 +499,11 @@ pub(crate) fn check_remap(domain_dir: &std::path::Path, node: &str, to: &str) ->
                 short(&s.fingerprint())
             );
             refused(domain_dir, node, &reason);
-            Err(crate::Error::Closed { reason })
+            Err(crate::Error::Closed { reason: format!("sealed system: {reason}") })
         }
         Err(reason) => {
             refused(domain_dir, node, &reason);
-            Err(crate::Error::Closed { reason })
+            Err(crate::Error::Closed { reason: format!("sealed system: {reason}") })
         }
     }
 }

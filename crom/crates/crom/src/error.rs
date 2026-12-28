@@ -103,9 +103,10 @@ pub enum Error {
         reason: String,
     },
     /// The system is sealed (`crom seal`, D-48) and this is not in what was sealed: a
-    /// component, a port, or a remapping. Nothing was made or changed.
+    /// component, a port, or a remapping. Nothing was made or changed. Also work waited for
+    /// in quiet that the end of its run left undone (D-180).
     Closed {
-        /// Why, with the fingerprint of the seal.
+        /// Why: the seal, with its fingerprint, or the run that ended.
         reason: String,
     },
     /// The modes of the system (D-105): not there, no such mode, nobody to take a change.
@@ -181,7 +182,7 @@ impl fmt::Display for Error {
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
             Error::Argument(reason) => write!(f, "{reason}"),
-            Error::Closed { reason } => write!(f, "sealed system: {reason}"),
+            Error::Closed { reason } => write!(f, "{reason}"),
             Error::Remap { rule, reason } if rule.is_empty() => write!(f, "remapping: {reason}"),
             Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),
             Error::Activity { port, what } => write!(f, "{port}: {what}"),

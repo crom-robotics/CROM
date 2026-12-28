@@ -556,3 +556,181 @@ fn a_step_sees_what_its_chain_counts_so_far() {
     assert_eq!(*seen.last().unwrap(), (report.whole.deadline_misses, report.whole.skipped));
     assert_eq!(report.whole.deadline_misses, 2);
 }
+
+const LONG: Duration = Duration::from_secs(20);
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// Shuts the components down if the test fails while they run, so the run ends.
+struct Ends<'a>(&'a Domain, &'a [&'a str]);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for node in self.1 {
+                let _ = crom::manage::transition(self.0, node, Transition::Shutdown, Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+fn refused_as_activity(found: Result<u64, Error>) -> bool {
+    matches!(found, Err(Error::Activity { .. }))
+}
+
+// Work in quiet is code of the transitions of the component that asked for it (D-180): from
+// when_quiet and in_quiet it uses the guarded states its activities use, active and inactive
+// inside one run; another thread, and a state only another component uses, are refused it.
+// in_quiet from a step of its own group is Error::Activity, from another's WouldBlock, and
+// inside code for a transition Error::Activity; before and after the run it runs at once.
+#[test]
+fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() {
+    let t = TestDomain::new();
+    let robot = Arc::new(t.component("robot"));
+    let other = Arc::new(t.component("other"));
+    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut b = other.activity("b", every(2)).unwrap();
+    let plan = crom::Guarded::new("plan", 0u64, &[a.owner()]).unwrap();
+    let theirs = crom::Guarded::new("theirs", 0u64, &[b.owner()]).unwrap();
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let from_steps = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (plan, steps, stop, robot, seen) =
+            (plan.clone(), steps.clone(), stop.clone(), robot.clone(), from_steps.clone());
+        a.step((), move |ctx, _| {
+            plan.with(|v| *v += 1)?;
+            if steps.fetch_add(1, SeqCst) == 0 {
+                seen.lock().unwrap().push(("own", robot.in_quiet(|| Ok(()), LONG).map_err(reason)));
+            }
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let (theirs, stop, robot, seen, once) =
+            (theirs.clone(), stop.clone(), robot.clone(), from_steps.clone(), Arc::new(AtomicBool::new(true)));
+        b.step((), move |ctx, _| {
+            theirs.with(|v| *v += 1)?;
+            if once.swap(false, SeqCst) {
+                seen.lock().unwrap().push(("other", robot.in_quiet(|| Ok(()), LONG).map_err(reason)));
+            }
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    // In its own code for a transition: refused, it would wait for that transition.
+    let in_hook = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (from, seen) = (robot.clone(), in_hook.clone());
+        robot.on_transition(move |_| {
+            seen.lock().unwrap().push(from.in_quiet(|| Ok(()), LONG).map_err(reason));
+            Ok(())
+        });
+    }
+    // Before the run, at once in this thread.
+    let here = std::thread::current().id();
+    assert!(robot.in_quiet(move || Ok(std::thread::current().id() == here), LONG).unwrap());
+    let quiet = |state: &crom::Guarded<u64>| {
+        let state = state.clone();
+        robot.in_quiet(move || state.with(|v| *v), LONG)
+    };
+    let left = |state: &crom::Guarded<u64>| {
+        let (state, (tx, rx)) = (state.clone(), std::sync::mpsc::channel());
+        robot.when_quiet(move || {
+            tx.send(state.with(|v| *v)).unwrap();
+            Ok(())
+        });
+        rx.recv_timeout(LONG).unwrap()
+    };
+    let domain = t.domain();
+    let ask = |transition| crom::manage::transition(&domain, "/robot", transition, LONG).unwrap();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| crom::run(&[&*robot, &*other], vec![a, b], vec![]).map(|r| r.activities));
+        // A failed assertion ends the run too, whatever state it is in.
+        let _ends = Ends(&domain, &["/robot", "/other"]);
+        wait_for("the steps", || steps.load(SeqCst) > 5);
+        for (state, next) in [(State::Active, Transition::Deactivate), (State::Inactive, Transition::Cleanup)] {
+            assert_eq!(robot.state(), state);
+            assert!(quiet(&plan).unwrap() > 0, "{state:?}");
+            assert!(left(&plan).unwrap() > 0, "{state:?}");
+            // A state only another component's activity uses, and any other thread: refused.
+            assert!(refused_as_activity(quiet(&theirs)), "{state:?}");
+            assert!(refused_as_activity(left(&theirs)), "{state:?}");
+            assert!(refused_as_activity(plan.with(|v| *v)), "{state:?}");
+            ask(next);
+        }
+        ask(Transition::Configure);
+        // An error of the work is the caller's; the run goes on.
+        let failed = robot.in_quiet(|| Err::<(), _>(crom::refuse("not now")), LONG).unwrap_err();
+        assert!(matches!(failed, Error::Refused(ref why) if why == "not now"), "{failed:?}");
+        ask(Transition::Activate);
+        let now = steps.load(SeqCst);
+        wait_for("steps after activating", || steps.load(SeqCst) > now);
+        stop.store(true, SeqCst);
+        run.join().unwrap().unwrap();
+    });
+    // After the run, at once again, and the state is anybody's.
+    assert!(robot.in_quiet(move || Ok(std::thread::current().id() == here), LONG).unwrap());
+    assert!(quiet(&plan).unwrap() > 0);
+    let seen = from_steps.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    for (who, found) in seen.iter() {
+        let why = found.as_ref().unwrap_err();
+        match *who {
+            "own" => assert!(why.contains("would wait for itself"), "{why}"),
+            _ => assert!(why.contains("in_quiet waits"), "{why}"),
+        }
+    }
+    let in_hook = in_hook.lock().unwrap();
+    assert!(
+        !in_hook.is_empty()
+            && in_hook.iter().all(|r| r.as_ref().is_err_and(|why| why.contains("inside code for a transition"))),
+        "in the hook: {in_hook:?}"
+    );
+}
+
+// Work left with when_quiet that the end of the run leaves undone is said once (D-180).
+#[test]
+fn plain_work_left_at_the_end_of_a_run_is_said_once() {
+    let t = TestDomain::new();
+    std::fs::create_dir_all(&t.dir).unwrap();
+    std::fs::write(Domain::file_in(&t.dir, Domain::blackbox_settings), "ring\t262144\n").unwrap();
+    let c = Arc::new(t.component("c"));
+    let mut rt = Chain::new("rt", every(2));
+    let from = c.clone();
+    rt.add(&c, (), move |ctx, ()| {
+        // The first ends the run; the two behind it are left.
+        if ctx.number() == 1 {
+            from.when_quiet(|| Err(crom::refuse("over")));
+            from.when_quiet(|| Ok(()));
+            from.when_quiet(|| Ok(()));
+        }
+        Ok(())
+    })
+    .unwrap()
+    .cycle("rt");
+    let _ = crom::run(&[&*c], vec![], vec![rt]);
+    let ring = crom_shm::blackbox::BoxRing::open(&t.dir, 0).unwrap();
+    let (mut said, mut pos) = (Vec::new(), 0);
+    while let crom_shm::boxring::Read::Good(record, next) = ring.read(pos) {
+        let e = crom::blackbox::Entry::of(&record);
+        if e.text.contains("asked with when_quiet not done") {
+            said.push(e);
+        }
+        pos = next;
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("2 work(s)") && said[0].level == crom::Level::Warn, "{:?}", said[0]);
+}
