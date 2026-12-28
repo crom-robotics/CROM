@@ -92,7 +92,7 @@ Every scenario checks, at its end:
 | `rt_under_load` | a real-time chain at 1 kHz, 7 s, and cyclictest 7 s, under load | 1, 2 and 5 kHz, 240 s each and cyclictest as long (`CROM_STRESS_RT_SECS`) |
 | `nonrt_under_load` | ordinary cycles at 1 kHz, 500 Hz and 250 Hz, 6 s, under load | 120 s (`CROM_STRESS_RT_SECS`) |
 | `rt_churn` | a real-time chain at 1 kHz, 10 s (cyclictest 5 s), under load, a kill every 150 to 600 ms | 2 kHz, 180 s (cyclictest 60 s) |
-| `two_machines` | 100 Hz, 6 s of clean link then 16 s of netem with 2 cuts of 0.5 to 3 s | 200 Hz, 60 s clean then 540 s, 20 cuts of 0.5 to 17 s and one of 70 s (past the lease), netem changed every 60 s |
+| `two_machines` | 100 Hz, 6 s of clean link then some 50 s of netem with 3 cuts: two shorter than the routers' `wait_before_close` (0.5 to 4 s), one longer (6 to 8 s) | 200 Hz, 60 s clean then 540 s or more, 20 cuts in turn shorter (0.5 to 4 s) and longer (6 to 15 s) than `wait_before_close`, one of them of 70 s (past the lease), netem changed every 60 s |
 | `ros2_bridge_load` | 200 Hz and 64 KiB at 5 Hz both ways through ROS 2, services at 100 Hz both ways, 5 s clean and 8 s of netem | 500 Hz, 60 s clean and 300 s of netem changed every 60 s |
 
 ### Scale
@@ -355,7 +355,10 @@ given up, and when answers were told lost).
   (50 Hz, 32 in flight, a request given up after 2 s, as an application would); an action
   server on a pursues Fibonacci goals asked from b (one every 100 ms, a goal of order 0
   refused, one more number every 20 ms, given up after 4 s). First the link is clean, then
-  under netem with cuts at seeded moments. Invariants: no torn message; numbers never go back
+  under netem with cuts at seeded moments, in turn shorter and longer than the routers'
+  `wait_before_close` (5 s in `rmw_zenohd`; `CROM_STRESS_WAIT_BEFORE_CLOSE_MS` sets another on
+  both routers), each followed by time to come back before the next, and the run goes on after
+  the last one for as long as it may take to come back (the end stops asking). Invariants: no torn message; numbers never go back
   nor repeat per writer (netem's duplicates never show, nor does a's own data come back to a's
   reader through the network); every reader sees the last message of its writers; over the
   clean link topics with history lose nothing, every request is answered and every goal
@@ -367,19 +370,28 @@ given up, and when answers were told lost).
   says why); no process crashes; resources bounded (routers included); both domains clean at
   the end; topics with history lose nothing away from a cut or a change of profile (the
   gateway publishes them with congestion control `Block`: it waits for the link, its writers
-  never do, D-175), and what they lose near one is all counted where it is read: what each
+  never do, D-175), and nothing near a cut shorter than `wait_before_close` (the link holds);
+  what they lose near a longer one is all counted where it is read: what each
   drain skipped is what the core counted lost and the drain said. Counted and reported, not
   judged: what topics with history lose near a cut or a change of profile, what
   latest-only topics skip, requests given up, late or told lost, the slowest channel to come
-  back after each cut. Measured on a laptop (2026-12-25): fresh communication back 0.4 to
+  back after each cut, how many times router a made the link again (`router_links_remade`, from
+  its log; the routers' logs are kept in `router_a.out` and `router_b.out`, `CROM_STRESS_ROUTER_LOG`
+  sets their `RUST_LOG`). Measured on a laptop (2026-12-25): fresh communication back 0.4 to
   7.5 s after cuts of 0.5 to 3 s (quick, 8 seeds; 14 of 16 cuts under 3.3 s), at worst 8.2 s
   after a cut of 2.8 s (full, 20 cuts of 1.2 to 12.6 s), 4.0 s after the cut of 70 s.
   Topics with history across machines (D-175), lost / counted: before, quick seeds 1 to 5
   lost 47 and counted none, full seed 1 lost 97 166 and counted none; after, quick seeds 1 to 5
   lose none, full seed 1 lost 100 776 to 107 198 in three runs, every one counted. A cut longer
   than 5 s closes the link between the routers (`rmw_zenohd`'s `block.wait_before_close`, with
-  or without D-175), and in two of four full runs communication did not come back within 60 s
-  of the last cut (open, design 13.20).
+  or without D-175), and they make it again by themselves. In two of four full runs (seed 1)
+  communication seemed not to come back after the last cut: the bench's own fault, found
+  2026-12-28 with the routers' logs. The cut of 70 s pushed the later ones back until the last
+  healed 0.3 s before the end, which stops asking at once and waits 5 s for the last messages,
+  while the link, closed during that cut, was made again 3.5 s after it healed; the plan now
+  leaves time after every cut: full seed 1, every channel back within 9.3 s of each of its 20 cuts,
+  the link made again 10 times, nothing lost near a shorter cut; quick seeds 1 to 5 pass. Left
+  open: in 3 of 6 full runs one message was read whole but wrong (design 13.20).
   What it found is fixed, each a deterministic test in `tests/found.rs`: results of goals that
   end in another order than they were asked for never reached their client, on one machine as
   well (a client kept only the highest request number answered); and the gateway never sent

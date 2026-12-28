@@ -40,9 +40,7 @@ use std::time::{Duration, Instant};
 /// Which request a message is, or answers: 8 bytes before it.
 pub(crate) const HEADER: usize = 8;
 
-/// In the header of an answer: not an answer, but the requests from the number in the rest
-/// of the header on, as many as its 8 bytes of body say, which the server lost (D-171).
-pub(crate) const LOST_MARK: u64 = 1 << 63;
+pub(crate) use crom_core::endpoint::LOST_MARK;
 
 /// How long a wait of a client sleeps at most before looking whether the process is being
 /// shut down (Ctrl-C): a wait is never longer than this past it.
@@ -557,9 +555,10 @@ impl BytesServer {
         self.answers.follow(&mut self.requests, false);
         for i in 0..self.lost.len() {
             let (writer, first, count) = self.lost[i];
+            let (header, body) = crom_core::endpoint::lost_requests(first, count);
             self.buffer.clear();
-            self.buffer.extend_from_slice(&(LOST_MARK | first).to_le_bytes());
-            self.buffer.extend_from_slice(&count.to_le_bytes());
+            self.buffer.extend_from_slice(&header.to_le_bytes());
+            self.buffer.extend_from_slice(&body);
             // A client gone has nobody to tell; one that cannot be told counts it anyway.
             let _ = self.answers.send(self.answers.number(writer), &self.buffer);
         }

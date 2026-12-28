@@ -79,6 +79,8 @@ pub(crate) struct Message<'a> {
     // Past what its writer said it is good for (Aud-8); only the pinned sample knows when it
     // was written, a message of the history never is.
     pub(crate) expired: bool,
+    // Messages of a writer with a history gone just before it, before they were handed out.
+    pub(crate) lost: u64,
 }
 
 /// One slot of a topic, read whole: every message its writer publishes, in order,
@@ -86,8 +88,12 @@ pub(crate) struct Message<'a> {
 pub(crate) struct SlotReader {
     reader: Reader,
     history: Option<HistoryReader>,
-    // Sequence number of the last message handed out.
+    // Sequence number of the last message handed out, and whether what came after it is all
+    // this reader's: from the first message, when it attached before any; after `taken`, once
+    // it handed one out. What comes before the oldest one a history kept, when it attached to
+    // read from there, is not.
     taken: u64,
+    start_known: bool,
     // Messages of a writer with a history that were gone before they were handed out: it
     // kept its last ones and this reader fell further behind (never for a writer without
     // one, whose readers want its latest value).
@@ -98,20 +104,24 @@ impl SlotReader {
     /// Attaches to slot `slot` if its writer is alive. With `from_oldest`, what the
     /// writer already holds is read too; otherwise only what it writes from now on.
     pub(crate) fn connect(base: &Path, slot: &str, type_hash: &[u8; 32], from_oldest: bool) -> Option<Self> {
-        let mut reader = Reader::connect(base, slot, type_hash).ok()?;
+        let reader = Reader::connect(base, slot, type_hash).ok()?;
         if !reader.writer_alive() {
             return None;
         }
         let history = crom_shm::history_path(base, slot)
             .ok()
             .and_then(|path| HistoryReader::open(&path, from_oldest).ok().flatten());
-        let taken = if from_oldest { 0 } else { reader.get().map_or(0, |sample| sample.seq()) };
-        Some(SlotReader { reader, history, taken, missed: 0 })
+        // Looked at without taking it: a reader from the oldest still hands it out.
+        let latest = reader.latest_seq();
+        let taken = if from_oldest { 0 } else { latest };
+        let start_known = !from_oldest || latest == 0;
+        Some(SlotReader { reader, history, taken, start_known, missed: 0 })
     }
 
     /// Hands out only what comes after message `seq`: where another reader of its writer stopped.
     pub(crate) fn after(mut self, seq: u64) -> Self {
         self.taken = seq;
+        self.start_known = true;
         self
     }
 
@@ -161,17 +171,18 @@ impl SlotReader {
             got => got?.map(|s| s.seq()),
         };
         let (taken, missed, reader) = (&mut self.taken, &mut self.missed, &self.reader);
-        let kept = self.history.is_some();
+        let (kept, known) = (self.history.is_some(), &mut self.start_known);
         // A number jumped over, with a history: what it kept no longer had it.
         let mut gap = |seq: u64, taken: u64| {
-            if kept && taken > 0 && seq > taken + 1 {
-                *missed += seq - taken - 1;
-            }
+            let lost = if kept && (taken > 0 || *known) && seq > taken + 1 { seq - taken - 1 } else { 0 };
+            *known = true;
+            *missed += lost;
+            lost
         };
         if let Some(history) = &mut self.history {
             history.read(|past| {
                 if past.seq > *taken {
-                    gap(past.seq, *taken);
+                    let lost = gap(past.seq, *taken);
                     *taken = past.seq;
                     f(Message {
                         bytes: past.bytes,
@@ -183,6 +194,7 @@ impl SlotReader {
                         // damaged header is not believed.
                         expired: reader.expired(past.written.mono)
                             || !reader.header_intact(past.seq, past.written.mono, past.written.meta),
+                        lost,
                     });
                 }
             });
@@ -190,11 +202,11 @@ impl SlotReader {
         // Not in the history yet, or a writer without one: the sample pinned in the slot.
         if let (Some(seq), Some(sample)) = (latest, reader.current()) {
             if seq > *taken {
-                gap(seq, *taken);
+                let lost = gap(seq, *taken);
                 *taken = seq;
                 let (bytes, stamp, check) = (sample.bytes(), sample.stamp(), sample.check());
                 let expired = reader.expired(sample.write_time()) || !sample.intact();
-                f(Message { bytes, stamp, seq, check, slot: Some(reader), expired });
+                f(Message { bytes, stamp, seq, check, slot: Some(reader), expired, lost });
             }
         }
         Ok(())
@@ -517,6 +529,18 @@ struct CalledShared {
 }
 
 impl CalledShared {
+    // Tells `client` that `count` of its requests, from number `first` on, were lost here.
+    fn tell_lost(&self, client: &str, first: u64, count: u64) {
+        self.counters.requests_lost.fetch_add(count, Ordering::SeqCst);
+        let (header, body) = crom_core::endpoint::lost_requests(first, count);
+        // A client gone has nobody to tell.
+        if let Some(channel) = locked(&self.replies).as_mut().and_then(|r| r.get_mut(client)) {
+            if channel.send(header, &body).is_err() {
+                self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
     // A reply topic for each client of `requests` that has none, and none for those gone:
     // opened once the client's requests are read, so that what it asks once it sees
     // someone serve is never lost.
@@ -625,8 +649,14 @@ fn read_requests(
         let mut failed = Vec::new();
         for (slot, reader) in readers.iter_mut() {
             let client = crom_core::endpoint::lineage(&slot.writer);
-            let read = reader.read(|message, _| {
-                let Some((number, body)) = split(message) else { return };
+            let read = reader.read_each(|m| {
+                let Some((number, body)) = split(m.bytes) else { return };
+                if m.lost > 0 {
+                    // Requests its history overwrote before they were read: the numbers of a
+                    // client's requests go one by one, so they are the ones just before this
+                    // one. Told to the client as a server tells it (D-171).
+                    shared.tell_lost(client, number.saturating_sub(m.lost), m.lost);
+                }
                 sequence += 1;
                 let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid, check: None };
                 let asked =
@@ -1016,6 +1046,34 @@ mod tests {
         reader.read_each(|_| {}).unwrap();
         assert_eq!(reader.missed(), missed);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_reader_that_came_before_the_first_message_counts_what_it_missed_from_the_first() {
+        // Attached before its writer wrote anything: all it writes is this reader's, so what
+        // its history lost before the first look is counted too, and said with the message.
+        for from_oldest in [false, true] {
+            let base = std::env::temp_dir().join(format!("cromd-missed-first-{from_oldest}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let hash = [3u8; 32];
+            let mut slot =
+                crate::slot::GatewaySlot::create(&base, "/t", &hash, crom::shape::Class::Topic, 64, 1024, 4, 1 << 20)
+                    .unwrap();
+            let writer = crom_shm::writers(&base, "/t").unwrap().remove(0);
+            let name = crom_shm::slot_name("/t", &writer).unwrap();
+            let mut reader = SlotReader::connect(&base, &name, &hash, from_oldest).unwrap();
+            for n in 1..=100 {
+                slot.set(format!("m{n}").as_bytes(), n).unwrap();
+            }
+            let mut got = Vec::new();
+            reader.read_each(|m| got.push((m.seq, m.lost))).unwrap();
+            let lost: u64 = got.iter().map(|g| g.1).sum();
+            assert_eq!(lost + got.len() as u64, 100, "every one read or counted: {got:?}");
+            assert!(lost > 0 && got[0].1 == lost, "{got:?}");
+            assert_eq!(reader.missed(), lost);
+            std::fs::remove_dir_all(&base).unwrap();
+        }
     }
 
     #[test]
