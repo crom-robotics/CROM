@@ -195,11 +195,38 @@ impl<T> Clone for Guarded<T> {
     }
 }
 
+// When a hold began. In a real-time step, on the monotonic clock: no system call there, and
+// its thread is preempted only by threads of more priority, whose interference the analysis
+// counts apart (Linux has no processor clock of a thread without a system call). Elsewhere,
+// on the processor clock of its thread: a holder preempted by the real-time ones holds for
+// what it ran, not for what passed meanwhile.
+enum Since {
+    Wall(Instant),
+    Ran(Duration),
+}
+
+impl Since {
+    fn now() -> Since {
+        if crate::run::in_realtime_step() {
+            Since::Wall(Instant::now())
+        } else {
+            Since::Ran(crom_shm::rt::thread_cpu_now())
+        }
+    }
+
+    fn held(&self) -> Duration {
+        match self {
+            Since::Wall(at) => at.elapsed(),
+            Since::Ran(at) => crom_shm::rt::thread_cpu_now().saturating_sub(*at),
+        }
+    }
+}
+
 // Gives the lock back when `with` ends, however it ends, and measures how long it was held.
 struct Holding<'a> {
     lock: &'a PiLock,
     holder: &'a AtomicU64,
-    since: Instant,
+    since: Since,
     measures: &'a Measures,
     limit_ns: u64,
     name: &'a Arc<str>,
@@ -207,7 +234,7 @@ struct Holding<'a> {
 
 impl Drop for Holding<'_> {
     fn drop(&mut self) {
-        let held = crom_shm::ns_of(self.since.elapsed());
+        let held = crom_shm::ns_of(self.since.held());
         self.measures.max_hold_ns.fetch_max(held, Ordering::Relaxed);
         let over = self.limit_ns != 0 && held > self.limit_ns;
         if over {
@@ -445,7 +472,7 @@ impl<T> Guarded<T> {
         Holding {
             lock: &inner.lock,
             holder: &inner.holder,
-            since: Instant::now(),
+            since: Since::now(),
             measures: &inner.measures,
             limit_ns: inner.limit_ns.load(Ordering::Relaxed),
             name: &inner.name,

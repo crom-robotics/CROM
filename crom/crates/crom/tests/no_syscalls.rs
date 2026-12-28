@@ -691,18 +691,60 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
 // Verifies SR-30.
 #[test]
 fn a_guarded_state_free_makes_no_system_calls() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-guarded", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = component(&dir, "node");
+    let guarded = crom::Guarded::new("costmap", [0u8; 64], &[]).unwrap();
+    let schedule =
+        Schedule::every(Duration::from_micros(500)).realtime(crom::Realtime::IfPermitted).handle_signals(false);
+    let (uses, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        let mut one = |n: u32| match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(_) => {
+                // Held in a real-time step: measured on the monotonic clock, no system call.
+                for k in 0..10u32 {
+                    guarded.with(|cells| cells[((n + k) % 64) as usize] += 1).unwrap();
+                }
+                cycle.end(&mut ());
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        // The first cycles enter real time (if allowed) and the first use learns its thread id.
+        one(0);
+        one(1);
+        gate.on();
+        for n in 2..102 {
+            one(n);
+        }
+        gate.off();
+        guarded.stats().uses
+    });
+    assert_eq!(uses, 1020);
+    // Only a holder of higher priority, or one already there, goes to the system.
+    assert_eq!(unexpected(&calls, watch::sleeps), Vec::<String>::new(), "with() in a real-time step made system calls");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Outside a real-time step a hold is measured on the processor clock of its thread (a
+// preempted holder holds for what it ran): one clock_gettime when it takes it and one when it
+// gives it back, nothing else.
+#[test]
+fn a_guarded_state_held_outside_real_time_asks_only_its_thread_clock() {
     let guarded = crom::Guarded::new("costmap", [0u8; 64], &[]).unwrap();
     let (uses, calls) = watch::calls(|gate| {
         // The first use, on this thread, learns its thread id.
         guarded.with(|cells| cells[0] = 1).unwrap();
         gate.on();
-        for n in 0..1000u32 {
+        for n in 0..100u32 {
             guarded.with(|cells| cells[(n % 64) as usize] += 1).unwrap();
         }
         gate.off();
         guarded.stats().uses
     });
-    assert_eq!(uses, 1001);
-    // Only a holder of higher priority, or one already there, goes to the system.
-    assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "with() made system calls");
+    assert_eq!(uses, 101);
+    let clock = watch::sys(libc::SYS_clock_gettime);
+    assert_eq!(calls.iter().filter(|&&nr| nr == clock).count(), 200, "{:?}", unexpected(&calls, |_| false));
+    assert_eq!(unexpected(&calls, |nr| nr == clock), Vec::<String>::new(), "with() made other system calls");
 }
