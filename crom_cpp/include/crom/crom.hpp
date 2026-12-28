@@ -68,6 +68,9 @@ namespace crom
 
 namespace detail
 {
+// The room of a line of the console of the core (D-186): a formatted message fits in it.
+inline constexpr std::size_t LOG_LINE = 1024;
+
 // The defaults of a connection, as the core says them (crom_options_default).
 inline crom_options_t options_default()
 {
@@ -5185,29 +5188,36 @@ public:
   }
 
   /// Says something for people: on the standard error of the program, in the format of
-  /// ROS 2, and on /rosout. Logging does not fail for lack of /rosout. It allocates: not
-  /// for a step that runs in real time.
-  void log(Level level, const std::string & message)
+  /// ROS 2, and on /rosout. Logging does not fail for lack of /rosout. In a step, also a
+  /// real-time one, it never waits, allocates nothing and makes no system call: the line goes
+  /// into the queue of the console, which a thread of CROM writes (D-186). In a step, say
+  /// things with it: never with std::cout, std::cerr or printf, which wait for the console and
+  /// allocate.
+  void log(Level level, std::string_view message)
   {
     detail::check(crom_log_n(handle_.get(), static_cast<std::int32_t>(level), message.data(), message.size()));
   }
   /// Writes a debug message, using the supplied format and arguments when present.
-  void debug(const std::string & message) {log(Level::Debug, message);}
+  void debug(std::string_view message) {log(Level::Debug, message);}
   /// Writes an informational message, using the supplied format and arguments when present.
-  void info(const std::string & message) {log(Level::Info, message);}
+  void info(std::string_view message) {log(Level::Info, message);}
   /// Writes a warning, using the supplied format and arguments when present.
-  void warn(const std::string & message) {log(Level::Warn, message);}
+  void warn(std::string_view message) {log(Level::Warn, message);}
   /// Writes an error message, using the supplied format and arguments when present.
-  void error(const std::string & message) {log(Level::Error, message);}
+  void error(std::string_view message) {log(Level::Error, message);}
   /// Writes a fatal-severity message, using the supplied format and arguments when present.
-  void fatal(const std::string & message) {log(Level::Fatal, message);}
+  void fatal(std::string_view message) {log(Level::Fatal, message);}
 
   /// The same with a format, as printf takes it: `component.warn("%d of %zu left", n, size)`.
   /// Text goes as `const char *` (`name.c_str()`).
+  /// Formatted in a buffer of its own, allocating nothing: a longer text is cut, and the
+  /// console says so.
   template<typename First, typename ... Rest>
   void log(Level level, const char * format, First first, Rest ... rest)
   {
-    log(level, formatted(format, first, rest ...));
+    std::array<char, detail::LOG_LINE + 1> text{};
+    const std::size_t length = formatted(text, format, first, rest ...);
+    log(level, std::string_view(text.data(), length));
   }
   /// Writes a debug message, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
@@ -5465,8 +5475,10 @@ private:
     return report;
   }
 
-  template<typename ... Args>
-  static std::string formatted(const char * format, Args ... args)
+  // printf into `text`; its length, at most what fits. A longer one is cut by one more than
+  // a line holds, so that the console sees it was cut.
+  template<std::size_t N, typename ... Args>
+  static std::size_t formatted(std::array<char, N> & text, const char * format, Args ... args)
   {
     // The arguments are what the format says: checked by who writes it, as with printf.
 #if defined(__GNUC__)
@@ -5474,15 +5486,11 @@ private:
 #pragma GCC diagnostic ignored "-Wformat-security"
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
 #endif
-    const int length = std::snprintf(nullptr, 0, format, args ...);
-    std::string text(length > 0 ? static_cast<std::size_t>(length) : 0, '\0');
-    if (length > 0) {
-      std::snprintf(text.data(), text.size() + 1, format, args ...);
-    }
+    const int length = std::snprintf(text.data(), text.size(), format, args ...);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-    return text;
+    return length > 0 ? std::min(static_cast<std::size_t>(length), text.size() - 1) : 0;
   }
 
   // The header this was compiled with and the library in use must speak the same interface.

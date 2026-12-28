@@ -82,7 +82,8 @@ test('two activities of one component, each at its rate, until one stops the run
   assert(traced, 'a span returns what its work returns');
   // A span after its step is refused.
   assert.throws(() => late!.span('after', () => 1), isArgument);
-  assert(ticks >= 20, `the event loop ticked ${ticks} times`);
+  // The event loop went on between the steps; how often is the machine's (D-173).
+  assert(ticks > 0, 'the event loop stood still');
   node.close();
 });
 

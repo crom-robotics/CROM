@@ -171,11 +171,13 @@ package Crom is
    function Namespace (C : Component) return String;
 
    --  Messages for people: on the standard error of the program, in the format of ROS 2,
-   --  and on /rosout. Logging does not fail for lack of /rosout. It allocates: not for a
-   --  step that runs in real time.
+   --  and on /rosout. Logging does not fail for lack of /rosout.
    type Log_Level is (Debug, Info, Warn, Error, Fatal);
 
-   --  Logs Message at Level to the program's log sinks. May allocate.
+   --  Logs Message at Level: on the standard error, in the format of ROS 2, and on /rosout.
+   --  In a step it never waits and the core allocates nothing: the line goes into the queue
+   --  of the console, which a thread of CROM writes (D-186). In a step, say things with it:
+   --  never with Ada.Text_IO, which waits for the console.
    procedure Log (C : in out Component; Level : Log_Level; Message : String);
    --  Logs a diagnostic message at Debug severity.
    procedure Log_Debug (C : in out Component; Message : String);

@@ -1845,6 +1845,24 @@ TEST(Run, the_life_cycle_of_a_run)
   EXPECT_EQ(component.state(), crom::State::Unconfigured);
 }
 
+// The console is the standard error as it is when a line is written (D-186): redirected
+// after the first line (as CaptureStderr does, with dup2), it gets the next ones, also those
+// said in a step.
+TEST(Api, a_redirected_standard_error_gets_the_lines_said_after)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  component.warn("before the redirection");
+  testing::internal::CaptureStderr();
+  component.warn("after the redirection");
+  component.run(
+    every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {component.warn("from a step");});
+  const std::string said = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(said.find("before the redirection"), std::string::npos) << said;
+  EXPECT_NE(said.find("]: after the redirection\n"), std::string::npos) << said;
+  EXPECT_NE(said.find("]: from a step\n"), std::string::npos) << said;
+}
+
 TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
 {
   Domain domain;
@@ -1863,7 +1881,10 @@ TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
   EXPECT_NE(said.find("[ERROR] ["), std::string::npos);
   EXPECT_NE(said.find("]: code 7\n"), std::string::npos);
   EXPECT_EQ(said.find("left out"), std::string::npos);
-  EXPECT_NE(said.find(std::string(5000, 'x')), std::string::npos);
+  // Longer than a line of the console: cut, and said so (D-186).
+  EXPECT_EQ(said.find(std::string(1100, 'x')), std::string::npos) << said;
+  EXPECT_NE(said.find(std::string(900, 'x') + "xx"), std::string::npos) << said;
+  EXPECT_NE(said.find("x [cut]\n"), std::string::npos) << said;
 
   // The core's one rule for every language: a NUL is a space, what is not UTF-8 is U+FFFD.
   testing::internal::CaptureStderr();
@@ -5329,6 +5350,8 @@ TEST(Run, a_class_keeps_its_activities_and_runs_with_one_call)
   const auto reports = crom::run(counter);
   ASSERT_EQ(reports.activities.size(), 2u);
   EXPECT_EQ(reports.activities[1].steps, 4u);
+  EXPECT_EQ(reports.activities[1].held, 0u);
+  EXPECT_EQ(reports.activities[1].withheld, 0u) << "no cycle is withheld by the activation";
   EXPECT_GT(counter.reports_seen, 0);
   // Taken by the run: a second run of nothing keeps the component alive, so is not done here.
 }

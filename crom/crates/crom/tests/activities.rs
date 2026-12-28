@@ -489,6 +489,22 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
 }
 
 #[test]
+fn a_cycle_is_never_held_by_the_activation_that_starts_it() {
+    // An activity is seen active once its activation is over: none of its cycles is withheld
+    // by it, so `max_cycles(n)` gives n steps when nothing else holds the component.
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    for run in 0..100 {
+        let mut counted = c.activity("count", every(1)).unwrap();
+        counted.step((), |_, _| Ok(())).unwrap();
+        let mut once = c.activity("once", every(1).max_cycles(1)).unwrap();
+        once.step((), |_, _| Ok(())).unwrap();
+        let reports = crom::run(&[&c], vec![counted, once], vec![]).map(|r| r.activities).unwrap();
+        assert_eq!((reports[1].steps, reports[1].held, reports[1].withheld), (1, 0, 0), "run {run}: {reports:?}");
+    }
+}
+
+#[test]
 fn a_refused_transition_leaves_every_activity_working() {
     let t = TestDomain::new();
     let c = t.component("robot");

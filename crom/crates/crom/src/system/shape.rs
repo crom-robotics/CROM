@@ -144,6 +144,7 @@ const CYCLE: Shape = Shape::Named(
         ("allocations", Shape::Opt(&Shape::Int)),
         ("lost", Shape::Int),
         ("busy", Shape::Int),
+        ("console_lost", Shape::Int),
         ("cause", Shape::Opt(&Shape::Str)),
         ("role", Shape::Opt(&Shape::Str)),
     ]),
