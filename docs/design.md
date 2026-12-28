@@ -4423,7 +4423,7 @@ the core. In each language a class (a handler in Ada) taken to work by hand befo
 
 ### 9.12 Work in quiet is the code of the transitions, and may be waited for (D-180)
 
-**Status.** Proposed (2026-12-28), for fmrico.
+**Status.** Accepted (fmrico 2026-12-28).
 
 **Found by** the EasyNav port: its system tests read and write the navigation state (a
 `Guarded` family, D-167) of a system that runs, also inactive inside the same run
