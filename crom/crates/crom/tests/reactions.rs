@@ -245,15 +245,19 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     let t = TestDomain::new();
     let slow = Arc::new(AtomicBool::new(true));
     let steps = Arc::new(AtomicU32::new(0));
-    let (s, n, dir) = (slow.clone(), steps.clone(), t.dir.clone());
+    // The misses before the first step once fixed: what a deactivation after it counts.
+    let fixed_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let (s, n, f, dir) = (slow.clone(), steps.clone(), fixed_at.clone(), t.dir.clone());
     let runner = std::thread::spawn(move || {
         let t = TestDomain { dir };
         let mut c = t.component("worker");
         let schedule = every(5).deadline(2 * MS).on_miss(Miss::Deactivate, 2, 2);
-        let report = c.run(schedule, (), |_, ()| {
+        let report = c.run(schedule, (), |ctx, ()| {
             n.fetch_add(1, Ordering::SeqCst);
             if s.load(Ordering::SeqCst) {
                 std::thread::sleep(6 * MS);
+            } else {
+                let _ = f.compare_exchange(u64::MAX, ctx.deadline_misses(), Ordering::SeqCst, Ordering::SeqCst);
             }
             Ok(())
         });
@@ -275,7 +279,14 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     slow.store(false, Ordering::SeqCst);
     assert_eq!(t.ask("/worker", Transition::Activate), TRANSITION_OK);
     wait_for("working again", || steps.load(Ordering::SeqCst) > frozen + 3);
-    assert_eq!(t.status("/worker").unwrap().cause, "");
+    let info = t.status("/worker").unwrap();
+    if !info.cause.is_empty() {
+        // A loaded machine made two cycles in a row late again since: deactivated again, as
+        // it must be (the cause of before was gone, and the misses of before forgotten).
+        let since = info.status.deadline_misses - fixed_at.load(Ordering::SeqCst);
+        assert!(since >= 2, "deactivated again with {since} misses since it was activated: {}", info.cause);
+        assert_eq!(info.cause, "deactivated: deadline: 2 of the last 2 cycles over 2ms");
+    }
     assert_eq!(t.ask("/worker", Transition::Shutdown), TRANSITION_OK);
     assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
 }
