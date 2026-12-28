@@ -185,7 +185,11 @@ fn the_map_is_the_one_the_terminal_draws() {
     let now = View::take_all(&domain).unwrap();
     let map = model(Some(&before), &now, false);
     let talker = map.boxes.iter().find(|b| b.id == "/talker").unwrap();
-    assert_eq!((talker.kind, talker.health), (BoxKind::Component, Health::Ok));
+    // A cycle of no real time may be late on a busy machine (16.18): then, and only then, a
+    // warning that says so.
+    let late = talker.detail.iter().any(|l| l.contains("(just now:"));
+    assert_eq!(talker.kind, BoxKind::Component);
+    assert_eq!(talker.health, if late { Health::Warn } else { Health::Ok }, "{:?}", talker.detail);
     let chatter = map.links.iter().find(|l| l.name == "/chatter").unwrap();
     assert_eq!((chatter.kind, chatter.health), (LinkKind::Topic, Health::Ok));
     assert!(chatter.rate > 0.0);
