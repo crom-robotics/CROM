@@ -3175,18 +3175,22 @@ pub unsafe extern "C" fn crom_log_n(
 ) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
-        // SAFETY: the header's contract: `length` readable bytes.
-        let text = unsafe { bytes(message.cast(), length, "message")? };
-        if component.is_null() {
+        // SAFETY: the header's contract: `length` readable bytes, and a handle made by this
+        // library or NULL.
+        let (text, component) = unsafe {
+            let named = if component.is_null() { None } else { Some(shared(component, "component")?) };
+            (bytes(message.cast(), length, "message")?, named)
+        };
+        match component {
+            Some(component) => component.with_logger(|logger| {
+                logger.log_bytes(log_level, text);
+            }),
             // The component of the process says it (D-124): made first if it was not.
-            process()?;
-            crom::process::log_bytes(log_level, text);
-            return Ok(());
+            None => {
+                process()?;
+                crom::process::log_bytes(log_level, text);
+            }
         }
-        // SAFETY: the header's contract: a handle made by this library.
-        unsafe { shared(component, "component")? }.with_logger(|logger| {
-            logger.log_bytes(log_level, text);
-        });
         Ok(())
     })
 }
