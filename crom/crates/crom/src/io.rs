@@ -590,6 +590,11 @@ struct Sources {
     refused: crate::integrity::Refused,
     // Real-time reads overtaken at every try (D-177).
     busy: u64,
+    // Whether what is lost is said by its owner, which knows what the numbers of its writers
+    // stand for (the reply topic of a client, D-171), and what the drains lost since it last
+    // asked.
+    owner_says_lost: bool,
+    drained_lost: Lost,
 }
 
 impl Sources {
@@ -651,6 +656,8 @@ impl Sources {
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
             busy: 0,
+            owner_says_lost: false,
+            drained_lost: Lost::default(),
         };
         let start = Instant::now();
         loop {
@@ -1047,7 +1054,11 @@ impl Sources {
                 self.refused.note(why);
             }
         }
-        self.refused.note_lost(lost_now.total, lost_now.upstream);
+        if self.owner_says_lost {
+            self.drained_lost.merge(lost_now);
+        } else {
+            self.refused.note_lost(lost_now.total, lost_now.upstream);
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(accepted),
@@ -1397,6 +1408,7 @@ impl RawIn {
         }
         candidate.deferred = self.sources.deferred;
         candidate.busy = self.sources.busy;
+        candidate.owner_says_lost = self.sources.owner_says_lost;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = crate::record::Announced::publish(&self.endpoints, &record)?;
@@ -1685,6 +1697,24 @@ impl RawIn {
     /// before it read them (D-171, rule 2).
     pub(crate) fn lost(&self) -> u64 {
         self.sources.refused.lost()
+    }
+
+    // What it loses is said by its owner (`say_lost`), not by itself: the reply topic of a
+    // client, where a notice takes numbers of its own (D-171).
+    pub(crate) fn owner_says_lost(&mut self) {
+        self.sources.owner_says_lost = true;
+    }
+
+    // What its drains lost since this was last asked: (how many, of them how many its writers
+    // left unused), for an owner that says them.
+    pub(crate) fn take_drained_lost(&mut self) -> (u64, u64) {
+        let lost = std::mem::take(&mut self.sources.drained_lost);
+        (lost.total, lost.upstream)
+    }
+
+    // Counts and says `n` messages lost, of which `upstream` never reached its writer (D-175).
+    pub(crate) fn say_lost(&mut self, n: u64, upstream: u64) {
+        self.sources.refused.note_lost(n, upstream);
     }
 
     /// How many of its real-time reads were overtaken by a writer at every try (D-177).

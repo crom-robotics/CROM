@@ -8591,7 +8591,10 @@ from the text above:
     of the greedy client answered or told lost, now and then; 64 of 80, every time, in
     `lost_and_answered_add_up_also_when_notices_of_lost_requests_are_overwritten` (ten rounds of
     eight calls to a client of four requests that looks only at the end). The gateway tells
-    the same way (`lose` before its notice).
+    the same way (`lose` before its notice). The reply topic of a client does not say its losses itself
+    (`RawIn::owner_says_lost`): the client says them, without the numbers notices took, each
+    by its cause (overwritten, or never answered through the gateway); said by the reader,
+    those numbers read as lost on the link between machines.
     - *Rejected.* The count of every notice so far in each answer: a header of 24 bytes in
       every answer, for what numbers that are already in every history say. The count in the
       next notice only: a notice lost after the last one is never corrected.

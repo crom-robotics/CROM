@@ -720,7 +720,9 @@ enum Got {
 }
 
 impl BytesClient {
-    pub(crate) fn new(requests: RawOut, replies: RawIn, movable: Movable) -> Self {
+    pub(crate) fn new(requests: RawOut, mut replies: RawIn, movable: Movable) -> Self {
+        // What its reply topic loses it says itself: only it knows the numbers a notice takes.
+        replies.owner_says_lost();
         BytesClient {
             requests,
             replies,
@@ -838,17 +840,21 @@ impl BytesClient {
         self.outside();
         loop {
             if self.inbox.items.is_empty() {
-                // Every number of its topic is a call of its own (D-171): what the core counts
-                // lost there is calls lost, but for the numbers a notice took before itself.
-                // Those are said with the notice, or with a later message when the notice was
-                // handed out as the latest value before its history had it.
-                let (unsaid, owed) = (&mut self.unsaid, &mut self.owed);
-                self.inbox.refill(&mut self.replies, |info, message| {
+                // Every number of its topic is a call of its own (D-171): what its drains lost is
+                // calls lost, but for the numbers a notice took before itself, which its writer
+                // left unused. Those are lost in the drain of the notice, or in a later one when
+                // the notice was handed out as the latest value before its history had it.
+                let owed = &mut self.owed;
+                self.inbox.refill(&mut self.replies, |_, message| {
                     *owed += message.map_or(0, |(seq, body)| notice_numbers(seq, body));
-                    let paid = info.lost.min(*owed);
-                    *owed -= paid;
-                    *unsaid += info.lost - paid;
                 })?;
+                let (lost, unused) = self.replies.take_drained_lost();
+                let paid = unused.min(self.owed);
+                self.owed -= paid;
+                self.unsaid += lost - paid;
+                // Said as the core says losses, by their cause: overwritten, or never answered
+                // by the gateway (D-175).
+                self.replies.say_lost(lost - paid, unused - paid);
             }
             if self.unsaid > 0 {
                 let count = std::mem::take(&mut self.unsaid);
