@@ -55,6 +55,7 @@ name = "crom-stress"
 version = "0.0.1"
 dependencies = [
  "crom",
+ "crom-shm",
 ]
 
 [[package]]

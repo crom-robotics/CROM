@@ -1487,7 +1487,15 @@ port: N threads for N ports, against "CROM is light".
   up to a second for it; the discoverer uses `Reader::register`, which does not wait.
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
-  what a program reads right after a writer comes is what it read before (one way).
+  what a program reads right after a writer comes is what it read before (one way). The wait
+  for the writers to take it is the same whether the discoverer caught up before the read or
+  during it: a writer of another process takes a reader in a round of its own discoverer, so
+  "caught up" here does not mean "taken" there (found under load by `tf.rs`, test
+  `joining.rs`). A writer that does not take it within `Reader::TAKEN_WITHIN` of joining is not
+  waited for again.
+- Making an output and dropping a component first let the discoverer finish what the domain
+  asks of it (`discoverer::settle`, at most a second); a domain whose last job went is in no
+  round again, and is not waited for (it was, for the whole second, at every drop).
 - **What a look outside real time promises** (2026-12-28): a writer that joined before the
   look, in this process or another, is read by that look: the look waits (at most `CATCH_UP`,
   a second, on the discoverer's rounds, never a sleep) until the discoverer ran a round on what
@@ -2906,6 +2914,8 @@ With nothing declared, a missed deadline is reported on the console, at once and
 | `Fault` | the error processing of ROS 2 (`ErrorProcessing`): transition `Error` (60, never requestable from outside); accepted by the component's code it leads to `Unconfigured`, refused to `Finalized`; the `lifecycle_msgs` event carries 60 or 61 |
 | `Stop` | the run ends with `Stop::DeadlineMissed` or `Stop::Stale` |
 
+What is promised is the rule, not the machine: every cycle that ends after its deadline on the monotonic clock is a miss, whatever made it late (its own step, or a loaded machine that ran it late), and the reaction comes at the cycle whose miss makes `after` in the last `within`, before any further step. How many cycles a given machine misses under load is not a promise; tests check the reaction against the misses each step is told of (`Tick::deadline_misses`), not against the misses they meant to cause (`reactions.rs`; the window alone, without a clock, in `run.rs`).
+
 Each reaction is reported as an error and leaves its **cause** in the status page, which `crom ps` shows next to the state (`deactivated: deadline: 3 of the last 5 cycles over 10ms`); returning to `Active` clears the cause and forgets the misses. The cause matters beyond display: supervised restart (D-112) treats "not active with a cause" as a fall and "not active without a cause" as intentional. When the system mode changes (D-121), each cycle resets its `on_stale` counters, so that old data from the gap of the change does not count.
 
 Reactions only apply with the system clock: a cycle driven by a simulator or a recording says nothing about how late it is on the wall. Per language: C `crom_miss_t` and fields of `crom_schedule_t`; C++ `.on_miss(crom::Miss::Stop, 3, 5)`; Python `on_miss=('stop', 3, 5)`; Ada fields of the schedule.
@@ -3903,7 +3913,15 @@ report and what the system shows, and a report. Every scenario is reproducible f
 - no crash, no hang (a watchdog per process), every process ends cleanly when told;
 - deadlines: no late cycle where real time is granted; elsewhere, counted and bounded;
 - resources bounded: RSS, descriptors and threads stop growing after warm-up; nothing left in
-  `/dev/shm` or the domain directory after the end; the daemon cleans after killed processes;
+  `/dev/shm` or the domain directory after the end; the daemon cleans after killed processes.
+  Growth is judged one way in every scenario (`watch.rs`): by the floors of the steady part,
+  each process from the end of its own warm-up, never by the highest samples, which also count
+  what a process holds a moment (a file being written, a round of the discoverer, a request
+  served); a server's descriptors follow its live clients (two per client, D-171). Where
+  descriptors run out (`exhaustion`), the bench counts them once the discoverer is done
+  (`discoverer::settle`): what a port given back took is free at once and a refused open keeps
+  nothing; how many fit again is said, not promised (an open, and the discoverer when another
+  process changes the domain, need one or two for a moment);
 - what the tools show matches what the scenario did.
 
 **Levels.**
@@ -10297,6 +10315,30 @@ A test that cannot fail (one that would pass with the feature removed) does not 
   test until proven otherwise. It is never answered with a retry, a longer sleep or
   `#[ignore]`. The causes found so far were real: a stale binary, a reader without a
   bound on its retries, a time reset that arrived during start-up.
+- **Time: assert what is promised, under any load (2026-12-28).** A machine under load
+  delays a thread that is not real time by any amount, so a test asserts only what CROM
+  promises:
+  - *A wake-up, a latency, a rate or a deadline* is promised to **real-time** cycles only
+    (8.3, 10.4): a test of one runs its cycles real time (`Realtime::IfPermitted`, and the
+    threads of the test that produce what it measures too) and asserts the bound only where
+    real time was permitted (the machines of the project permit it to an ordinary user,
+    `RLIMIT_RTPRIO` 98); without it the test asserts only what holds on any load.
+  - *What holds on any load*: order, what each cycle saw, counts relative to the cycles that
+    ran, and that what was counted is what happened (a miss is a cycle that ended after its
+    deadline, whatever made it late: the reaction is checked against the misses the steps
+    were told of, 8.13). Never "N cycles in T ms", "no extra miss", "seen within X ms" outside
+    real time.
+  - *Two threads* are ordered by what one says to the other (a bell, a counter, a page, a
+    message), never by a sleep; a measured instant is taken where it cannot be after the
+    event it measures (before publishing, not after).
+  - *A bound of seconds* that only says "it did not hang" is a hang detector, not a
+    promise, and stays.
+  - A failure under load that the design does not explain is a bug of the core until shown
+    otherwise (found so far: a per-cycle monotonic origin that put spans and grids off by a
+    preemption, a console lock a late cycle waited on, a time of a directory trusted too
+    soon, a wait for joining writers skipped).
+  The proof of a change to a timing test: 30 runs of it under a load of twice the processors
+  in busy loops on the same processors, and the whole suite three times under that load.
 - **Every bug becomes a failing test first**, and is fixed afterwards.
 - **Tests run as an unprivileged user** (section 17.5): root has no limits on real time
   or locked memory, and the tests check how CROM refuses those conditions.
@@ -12543,7 +12585,7 @@ the iCreate3 with EasyNav (3 processes, 18 cycles, 400 slots, 820 files in the d
 first cost about 120 ms, because it took the whole picture of the domain, opening and mapping
 every slot. Usage reads lightly now: a `usage::Reader` (one in a watch, one in each daemon)
 keeps the status pages mapped (`crom_shm::StatusPages`), reads the control files and lists a
-directory only when it changed (or changed within a second: the grain of its time), looks for
+directory only when it changed (or its time was within a second of the look that read it: the grain of its time), looks for
 each process once per look, and counts the shared memory at most every `SHM_EVERY` (10 s; a
 walk stats every file, 25 ms there). Measured there, steady (the difference of two runs): 120,
 13, 6.9 and then **5.5 ms of CPU a look**, 0.55 % of a core at one look a second, by `crom
@@ -12595,9 +12637,13 @@ on being looked at.
   `inspect` is the same code used once, so the two cannot say different things.
 - Status pages: `crom_shm::StatusPages` (D-154), as before.
 - "Changed" is told by `crom_shm::files::DirChanges`: by the modification time of the
-  directory, whose grain is the tick of the kernel's clock, so one changed within a second
-  is said to have changed again. The status pages and the control files of `usage::Reader`
-  use it too: one rule, written once.
+  directory, whose grain is the tick of the kernel's clock, so a time less than a second
+  before the look that read it is not trusted and the next look, however late, says changed
+  again. It was "less than a second before now": a change in the same tick after a look,
+  looked at again more than a second later (a reader that looks once a second, a loaded
+  machine, a drop that waited), was never seen, and a component gone stayed in the picture
+  (`picture.rs`). The status pages and the control files of `usage::Reader` use it too: one
+  rule, written once.
 - A reader keeps mapped only what the processes of the machine still keep, but what a
   process leaves after the last look stays mapped until the next one, and memory sealed with
   its process (D-113) is freed only when nobody maps it. So a reader is held only while
@@ -12626,7 +12672,8 @@ pending (the robot was off).
 that come, read and go, a watcher, another reader in the place of one that left, a slot
 closed and another of the same name, names that are no slot or not valid, those not asked
 let go, a writer killed with its memory sealed and with files. `DirChanges`: told once,
-every time within a second, always for a directory that cannot be looked at.
+again while the time seen was too recent for its look however late the next look comes,
+always for a directory that cannot be looked at.
 `picture::Reader` against `Picture::take` as components come, publish, read and go, with a
 file that is no record.
 
@@ -14507,7 +14554,15 @@ a stuck step and a lost component. What arrives in the following 5 s joins the s
 
 **A single reporting path.** The core has one place through which it says what happens to a
 component: `crom/src/report.rs` (`Teller`). It writes the console line, as before, and an
-event in the box if the box is on. Cycles, the step watchdog, faults, the logger, groups and
+event in the box if the box is on. The line is written in one `write` on the process's
+standard error, through a copy of it made with the first teller (off the cycles), under no
+lock: the lock of Rust's `stderr` is the process's, and a late real-time cycle that said so
+waited there for whatever thread was writing (two tests warning at once on a loaded machine,
+`no_syscalls.rs`; a cycle waited a whole second behind a holder in
+`a_late_cycle_says_so_without_waiting_for_the_console`). A line (at most 1 KiB) fits in one
+`write`, which a pipe or a terminal never mixes with another's; what others write with several
+`write`s (Rust's `eprintln!`) may be cut by it, never the reverse. A program that moves its
+standard error elsewhere after its first component keeps the core's lines where they went. Cycles, the step watchdog, faults, the logger, groups and
 the clock warning do not write on their own; they call it. `cromd` has the equivalent for its
 own voice. The code is split in five pieces with strict boundaries: the ring protocol over
 atomic words (`crom-shm/src/boxring.rs`, pure, with its `loom` model); the ring of a domain

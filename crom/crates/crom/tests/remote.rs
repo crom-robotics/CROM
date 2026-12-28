@@ -481,8 +481,10 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
     let domain = t.domain();
     let mixed = Arc::new(AtomicU32::new(0));
     let steps = Arc::new(AtomicU32::new(0));
+    // Steps that saw both ports on a, and both on b.
+    let (on_a, on_b) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
     let stop = Arc::new(AtomicBool::new(false));
-    let (m, n, s) = (mixed.clone(), steps.clone(), stop.clone());
+    let (m, n, s, sa, sb) = (mixed.clone(), steps.clone(), stop.clone(), on_a.clone(), on_b.clone());
     let runner = std::thread::spawn(move || {
         let mut c = Component::builder("pair").domain(domain).interfaces(interfaces()).build().unwrap();
         let mut one = c.connect_in::<Text>("/a1").unwrap();
@@ -491,9 +493,11 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
         c.run(schedule, (&mut one, &mut two), |ctx, (one, two)| {
             // Both on a, or both on b: never one of each.
             let pair = (one.topic().chars().nth(1), two.topic().chars().nth(1));
-            if pair.0 != pair.1 {
-                m.fetch_add(1, Ordering::SeqCst);
-            }
+            match pair {
+                (Some('a'), Some('a')) => sa.fetch_add(1, Ordering::SeqCst),
+                (Some('b'), Some('b')) => sb.fetch_add(1, Ordering::SeqCst),
+                _ => m.fetch_add(1, Ordering::SeqCst),
+            };
             n.fetch_add(1, Ordering::SeqCst);
             if s.load(Ordering::SeqCst) {
                 ctx.stop();
@@ -509,7 +513,10 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
     }
     stop.store(true, Ordering::SeqCst);
     runner.join().unwrap();
-    assert!(steps.load(Ordering::SeqCst) > 100, "{}", steps.load(Ordering::SeqCst));
+    // Steps ran on both sides of the remaps (how many is the machine's: a remap is taken between
+    // cycles, and a loaded machine runs fewer of them).
+    let (a, b) = (on_a.load(Ordering::SeqCst), on_b.load(Ordering::SeqCst));
+    assert!(a > 0 && b > 0, "{a} steps on a, {b} on b of {}", steps.load(Ordering::SeqCst));
     assert_eq!(mixed.load(Ordering::SeqCst), 0, "steps that saw one port moved and the other not");
 }
 

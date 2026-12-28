@@ -79,6 +79,19 @@ fn every(ms: u64) -> Schedule {
     Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
+// Which cycles missed their deadline, from what each step was told of the cycles before it
+// and what the report says of all: a loaded machine misses more than the slow steps of a
+// test, and those misses are as real (deadlines follow the monotonic clock, 10.4).
+fn missed(before: &[u64], total: u64) -> Vec<bool> {
+    let after = before.iter().skip(1).copied().chain(std::iter::once(total));
+    before.iter().zip(after).map(|(b, a)| a > *b).collect()
+}
+
+// The cycle at which a reaction to `after` misses in the last `within` cycles comes (D-82).
+fn reaction_at(missed: &[bool], after: usize, within: usize) -> Option<usize> {
+    (0..missed.len()).find(|&k| missed[k.saturating_sub(within - 1)..=k].iter().filter(|m| **m).count() >= after)
+}
+
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
@@ -111,21 +124,23 @@ fn reactions_that_make_no_sense_are_refused() {
 fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
     let t = TestDomain::new();
     let mut c = t.component("slow");
-    let n = AtomicU32::new(0);
-    // Two slow cycles in four: on the second, the run ends.
+    let before = std::sync::Mutex::new(Vec::new());
+    // Two slow cycles in four: on the second, the run ends (on a quiet machine, the sixth).
     let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 4);
     let report = c
-        .run(schedule, (), |_, ()| {
-            let i = n.fetch_add(1, Ordering::SeqCst);
-            if i == 3 || i == 5 {
+        .run(schedule, (), |ctx, ()| {
+            let mut before = before.lock().unwrap();
+            before.push(ctx.deadline_misses());
+            if before.len() == 4 || before.len() == 6 {
                 std::thread::sleep(6 * MS);
             }
             Ok(())
         })
         .unwrap();
     assert_eq!(report.stop, Stop::DeadlineMissed);
-    assert_eq!(n.load(Ordering::SeqCst), 6, "it stopped at the second miss");
-    assert!(report.deadline_misses >= 2);
+    let missed = missed(&before.into_inner().unwrap(), report.deadline_misses);
+    assert!([3, 5].iter().all(|&i| missed.get(i).is_none_or(|m| *m)), "a slow step is a miss: {missed:?}");
+    assert_eq!(reaction_at(&missed, 2, 4), Some(missed.len() - 1), "it stopped at the second miss: {missed:?}");
 }
 
 // A window of 64 cycles, the most a schedule takes: misses in all of it count.
@@ -134,20 +149,24 @@ fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
 fn a_window_of_sixty_four_cycles_counts_them_all() {
     let t = TestDomain::new();
     let mut c = t.component("slow");
-    let n = AtomicU32::new(0);
+    let before = std::sync::Mutex::new(Vec::new());
     let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 64);
     let report = c
-        .run(schedule, (), |_, ()| {
-            let i = n.fetch_add(1, Ordering::SeqCst);
-            // Two misses, sixty cycles apart: still in one window.
-            if i == 1 || i == 61 {
+        .run(schedule, (), |ctx, ()| {
+            let mut before = before.lock().unwrap();
+            before.push(ctx.deadline_misses());
+            // Two misses, sixty cycles apart: still in one window (on a quiet machine, the
+            // run ends at the 62nd cycle).
+            if before.len() == 2 || before.len() == 62 {
                 std::thread::sleep(6 * MS);
             }
             Ok(())
         })
         .unwrap();
     assert_eq!(report.stop, Stop::DeadlineMissed);
-    assert_eq!(n.load(Ordering::SeqCst), 62);
+    let missed = missed(&before.into_inner().unwrap(), report.deadline_misses);
+    assert!(missed[1] && missed.get(61).is_none_or(|m| *m), "a slow step is a miss: {missed:?}");
+    assert_eq!(reaction_at(&missed, 2, 64), Some(missed.len() - 1), "the second miss in 64 cycles: {missed:?}");
 }
 
 // A reaction is taken once: an input that stays stale after it deactivated its component
@@ -226,15 +245,19 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     let t = TestDomain::new();
     let slow = Arc::new(AtomicBool::new(true));
     let steps = Arc::new(AtomicU32::new(0));
-    let (s, n, dir) = (slow.clone(), steps.clone(), t.dir.clone());
+    // The misses before the first step once fixed: what a deactivation after it counts.
+    let fixed_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let (s, n, f, dir) = (slow.clone(), steps.clone(), fixed_at.clone(), t.dir.clone());
     let runner = std::thread::spawn(move || {
         let t = TestDomain { dir };
         let mut c = t.component("worker");
         let schedule = every(5).deadline(2 * MS).on_miss(Miss::Deactivate, 2, 2);
-        let report = c.run(schedule, (), |_, ()| {
+        let report = c.run(schedule, (), |ctx, ()| {
             n.fetch_add(1, Ordering::SeqCst);
             if s.load(Ordering::SeqCst) {
                 std::thread::sleep(6 * MS);
+            } else {
+                let _ = f.compare_exchange(u64::MAX, ctx.deadline_misses(), Ordering::SeqCst, Ordering::SeqCst);
             }
             Ok(())
         });
@@ -256,7 +279,14 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     slow.store(false, Ordering::SeqCst);
     assert_eq!(t.ask("/worker", Transition::Activate), TRANSITION_OK);
     wait_for("working again", || steps.load(Ordering::SeqCst) > frozen + 3);
-    assert_eq!(t.status("/worker").unwrap().cause, "");
+    let info = t.status("/worker").unwrap();
+    if !info.cause.is_empty() {
+        // A loaded machine made two cycles in a row late again since: deactivated again, as
+        // it must be (the cause of before was gone, and the misses of before forgotten).
+        let since = info.status.deadline_misses - fixed_at.load(Ordering::SeqCst);
+        assert!(since >= 2, "deactivated again with {since} misses since it was activated: {}", info.cause);
+        assert_eq!(info.cause, "deactivated: deadline: 2 of the last 2 cycles over 2ms");
+    }
     assert_eq!(t.ask("/worker", Transition::Shutdown), TRANSITION_OK);
     assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
 }
@@ -268,7 +298,10 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
         let t = TestDomain::new();
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let n = Arc::new(AtomicU32::new(0));
-        let (seen2, n2, dir) = (seen.clone(), n.clone(), t.dir.clone());
+        // A step after a missed deadline: the fault came too late. On a loaded machine the
+        // first miss may come before the slow step: the fault follows it, whichever it is.
+        let after_miss = Arc::new(AtomicBool::new(false));
+        let (seen2, n2, after2, dir) = (seen.clone(), n.clone(), after_miss.clone(), t.dir.clone());
         let runner = std::thread::spawn(move || {
             let t = TestDomain { dir };
             let mut c = t.component("faulty");
@@ -280,7 +313,8 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
                 }
                 Ok(())
             });
-            let report = c.run(schedule, (), |_, ()| {
+            let report = c.run(schedule, (), |ctx, ()| {
+                after2.fetch_or(ctx.deadline_misses() > 0, Ordering::SeqCst);
                 if n2.fetch_add(1, Ordering::SeqCst) == 2 {
                     std::thread::sleep(6 * MS);
                 }
@@ -298,15 +332,18 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
             });
             let info = t.status("/faulty").unwrap();
             assert!(info.cause.contains("deadline: 1 of the last 1 cycles over 2ms"), "{}", info.cause);
+            let steps = n.load(Ordering::SeqCst);
             std::thread::sleep(30 * MS);
-            assert_eq!(n.load(Ordering::SeqCst), 3, "no step after the fault");
+            assert_eq!(n.load(Ordering::SeqCst), steps, "no step after the fault");
+            assert!(steps <= 3 && !after_miss.load(Ordering::SeqCst), "at the first miss: {steps} steps");
             assert_eq!(t.ask("/faulty", Transition::Shutdown), TRANSITION_OK);
             assert_eq!(runner.join().unwrap().0.unwrap().stop, Stop::Finalized);
         } else {
             // Not recovered: finalized, the run ends, and it is not used again: made anew.
             let (report, mut c) = runner.join().unwrap();
             assert_eq!(report.unwrap().stop, Stop::Finalized);
-            assert_eq!(n.load(Ordering::SeqCst), 3);
+            let steps = n.load(Ordering::SeqCst);
+            assert!(steps <= 3 && !after_miss.load(Ordering::SeqCst), "at the first miss: {steps} steps");
             match c.run(every(5), (), |_, ()| Ok(())) {
                 Err(Error::Cycle { reason, .. }) => assert!(reason.contains("make the component anew"), "{reason}"),
                 other => panic!("{other:?}"),

@@ -200,7 +200,7 @@ impl Watcher {
                 continue;
             }
             judged += 1;
-            let series = |f: fn(&Sample) -> u64| floors(&s.iter().map(f).collect::<Vec<_>>());
+            let series = |f: fn(&Sample) -> u64| floors(&s.iter().map(f).collect::<Vec<_>>(), WINDOWS);
             let (af, mf, ff, tf) =
                 (series(|x| x.anon_kb), series(|x| x.maps), series(|x| x.fds), series(|x| x.threads));
             let rf = series(|x| x.rss_kb);
@@ -249,7 +249,7 @@ impl Watcher {
             let ent: Vec<u64> = files.iter().map(|f| f.entries).collect();
             let kib: Vec<u64> = files.iter().map(|f| f.kib).collect();
             let out: Vec<u64> = files.iter().map(|f| f.shm_outside).collect();
-            let (ef, kf, of) = (floors(&ent), floors(&kib), floors(&out));
+            let (ef, kf, of) = (floors(&ent, WINDOWS), floors(&kib, WINDOWS), floors(&out, WINDOWS));
             if let Some(why) = grows(&ef, |f| 4u64.max(f / 10), None::<fn(u64) -> u64>) {
                 files_bad.push(format!("entries {why}"));
             }
@@ -310,15 +310,15 @@ impl Watcher {
     }
 }
 
-// The floor of each of `WINDOWS` equal windows of `v`.
-fn floors(v: &[u64]) -> Vec<u64> {
+// The floor of each of `windows` equal windows of `v`: what stays (see the growth rule).
+pub(crate) fn floors(v: &[u64], windows: usize) -> Vec<u64> {
     let n = v.len();
-    (0..WINDOWS).map(|k| v[k * n / WINDOWS..(k + 1) * n / WINDOWS].iter().copied().min().unwrap_or(0)).collect()
+    (0..windows).map(|k| v[k * n / windows..(k + 1) * n / windows].iter().copied().min().unwrap_or(0)).collect()
 }
 
 // Why the floors `f` grow: past `tol` of the first, or rising in every window by more than
 // `slow` in all (when given).
-fn grows(f: &[u64], tol: impl Fn(u64) -> u64, slow: Option<impl Fn(u64) -> u64>) -> Option<String> {
+pub(crate) fn grows(f: &[u64], tol: impl Fn(u64) -> u64, slow: Option<impl Fn(u64) -> u64>) -> Option<String> {
     let (first, last) = (f[0], f[f.len() - 1]);
     let shown = || f.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
     if last > first + tol(first) {
@@ -468,7 +468,7 @@ mod tests {
         let mut v: Vec<u64> = (0..64).map(|i| 1000 + (i % 3) * 50).collect();
         v[10] = 90_000;
         v[50] = 90_000;
-        let f = floors(&v);
+        let f = floors(&v, WINDOWS);
         assert!(f.iter().all(|&x| x == 1000), "{f:?}");
         assert_eq!(grows(&f, |_| 0, None::<fn(u64) -> u64>), None);
     }
@@ -476,14 +476,14 @@ mod tests {
     #[test]
     fn a_step_past_the_tolerance_grows_and_one_within_does_not() {
         let step = |to: u64| -> Vec<u64> { (0..64).map(|i| if i < 32 { 1000 } else { to }).collect() };
-        assert!(grows(&floors(&step(1003)), |_| 2, None::<fn(u64) -> u64>).is_some());
-        assert!(grows(&floors(&step(1002)), |_| 2, None::<fn(u64) -> u64>).is_none());
+        assert!(grows(&floors(&step(1003), WINDOWS), |_| 2, None::<fn(u64) -> u64>).is_some());
+        assert!(grows(&floors(&step(1002), WINDOWS), |_| 2, None::<fn(u64) -> u64>).is_none());
     }
 
     #[test]
     fn a_slow_leak_under_the_tolerance_is_seen_by_the_trend() {
         let v: Vec<u64> = (0..64).map(|i| 100_000 + i * 40).collect();
-        let f = floors(&v);
+        let f = floors(&v, WINDOWS);
         let tol = |f: u64| (8 * 1024).max(f / 10);
         assert!(grows(&f, tol, None::<fn(u64) -> u64>).is_none());
         assert!(grows(&f, tol, Some(|_: u64| 1024u64)).is_some());

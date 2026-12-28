@@ -553,6 +553,8 @@ struct Sources {
     clash: bool,
     failure: Option<crom_shm::Error>,
     gave_up: Option<u32>,
+    // Writers connected that their writer may not have taken yet: looked at by the next read.
+    joining: bool,
     list: Vec<Source>,
     next_key: u64,
     // Counts the changes of `list`: a writer that came or went (D-171: a server follows its clients).
@@ -625,6 +627,7 @@ impl Sources {
             clash: false,
             failure: None,
             gave_up: None,
+            joining: false,
             list: Vec::new(),
             next_key: 0,
             changes: 0,
@@ -672,7 +675,7 @@ impl Sources {
     // Takes what the discoverer prepared, if it prepared something: a swap, no system call,
     // nothing allocated (D-170). Whether it took something.
     fn take_prepared(&mut self) -> bool {
-        let Sources { taker, list, present, clash, failure, next_key, changes, current, withheld, .. } = self;
+        let Sources { taker, list, present, clash, failure, next_key, changes, current, withheld, joining, .. } = self;
         let taken = taker.take(|left, delta| {
             // The slot a known writer moved to (reshape): its history carries what the one
             // before kept, read from where that one was left; the one before gives nothing
@@ -739,6 +742,7 @@ impl Sources {
                     delta.dropped.push(source);
                 }
             }
+            *joining |= !delta.joins.is_empty();
             for joined in delta.joins.drain(..) {
                 let Joined { writer, reader, history, at, carried, superseded, unseen } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
@@ -815,36 +819,40 @@ impl Sources {
     }
 
     // Outside real time: what the domain says now is what is read, once the discoverer has
-    // seen it (and the writers it connected took this reader). One load each when nothing
-    // changed.
+    // seen it and the writers it connected took this reader, whether the discoverer caught up
+    // before this read or during it. One load each when nothing changed.
     fn catch_up(&mut self) {
         let now = self.domain.epoch().value();
+        let start = Instant::now();
         // Caught up, and what that round gave already taken: the discoverer gives before it
         // says it caught up, so a round that ended since the take above left it waiting.
-        if (self.domain.caught_up(now) && !self.taker.waiting()) || self.gave_up == Some(now) {
+        if !(self.domain.caught_up(now) && !self.taker.waiting()) && self.gave_up != Some(now) {
+            loop {
+                let rounds = crom_shm::discoverer::rounds().rung();
+                self.take_prepared();
+                if self.domain.caught_up(now) && !self.taker.waiting() {
+                    break;
+                }
+                let left = CATCH_UP.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    self.gave_up = Some(now);
+                    return;
+                }
+                sleep_on_rounds(rounds, left);
+            }
+            self.take_prepared();
+        }
+        if !self.joining {
             return;
         }
-        let start = Instant::now();
-        loop {
-            let rounds = crom_shm::discoverer::rounds().rung();
-            self.take_prepared();
-            if self.domain.caught_up(now) && !self.taker.waiting() {
-                break;
-            }
-            let left = CATCH_UP.saturating_sub(start.elapsed());
-            if left.is_zero() {
-                self.gave_up = Some(now);
-                return;
-            }
-            sleep_on_rounds(rounds, left);
-        }
-        self.take_prepared();
-        // What it connected just now is read once its writer took it.
-        let recent = Instant::now();
-        let fresh = |s: &Source| !s.reader.taken() && recent.saturating_duration_since(s.joined) < Reader::TAKEN_WITHIN;
+        // What it connected a moment ago is read once its writer took it; one that does not
+        // take it within `Reader::TAKEN_WITHIN` of joining is not waited for again.
+        let fresh =
+            |s: &Source| !s.reader.taken() && Instant::now().saturating_duration_since(s.joined) < Reader::TAKEN_WITHIN;
         if self.list.iter().any(fresh) {
             self.wait_taken(start + CATCH_UP);
         }
+        self.joining = self.list.iter().any(fresh);
     }
     fn updated(&mut self) -> Result<bool, Error> {
         self.refresh()?;
