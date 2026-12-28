@@ -1488,6 +1488,30 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
+- **What a look outside real time promises** (2026-12-28): a writer that joined before the
+  look, in this process or another, is read by that look: the look waits (at most `CATCH_UP`,
+  a second, on the discoverer's rounds, never a sleep) until the discoverer ran a round on what
+  the counter of the domain said when the look began, and takes what that round gave. Found by
+  the flaky `integrity.rs::a_writer_that_does_not_sign_is_not_read` (and line 344 of
+  `a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code`), some 1 run in 150
+  of the whole file under load: a round that ended between the look's take and its check of
+  the round left what it gave waiting, and the look, finding the round caught up, did not take
+  it; it now goes on to take it while anything is waiting (the discoverer gives before it says
+  it caught up). `io::tests::a_writer_given_by_a_round_that_ended_after_the_take_is_read_by_the_same_look`
+  puts the look in that state (`discoverer::settle`, then the check alone) and failed every
+  time before; `discoverer::settle` itself is unchanged. The same runs found the file's helper
+  that damages shared memory rewriting whole files (truncated first) instead of the bytes it
+  changes: a SIGBUS for the discoverer reading the counter of that domain, 4 times in some
+  690 runs; it now changes the bytes in place, as a faulty process would.
+- **A reader attaches to a writer when it looks (5.6), whenever the discoverer connected it.**
+  A writer that came and left between two looks of an input is never seen: at the look, a
+  writer the discoverer connected that is already gone (closed or found dead, no system call),
+  none of whose slots the input took at an earlier look and none alive (a writer that grew
+  keeps its earlier slots' place), is handed back to the discoverer unread. Found by the flaky
+  `api.rs::a_value_published_before_its_writer_left_is_still_read` (1 failure in 3 alone): the
+  discoverer connected the passing writer when its round came while it lived, so whether it was
+  seen depended on that round's timing; `a_writer_the_discoverer_connected_that_left_before_the_reader_looked_is_never_seen`
+  makes that timing certain (`discoverer::settle` while it lives) and failed every time before.
 - `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
   before, one of cycles that require real time) refuses a writer that gives it no help
   (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;
@@ -7259,6 +7283,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   overwrote, so it reaches `SampleInfo::lost`, `lost()`, the reader's place in the slot (`crom
   ps`, `crom topic info`) and the status page with no code of its own. A message that came and
   could not be written (too large, a short read) is told the same way.
+- **Said by its cause** (2026-12-28). Each message of a history carries how many numbers its
+  writer had left unused by then (`Written::skipped`, `Writer::skipped`; history 4, store
+  format 13), so a reader tells, of each gap, what never reached the writer (`Past::lost_upstream`:
+  the difference of that count between two messages it read) from what the history overwrote
+  before it read it; before its first message, all of a gap is the writer's unless the reader
+  was overrun, when it is said as overwritten. The core says each in its own words
+  (`integrity::lost_words`): "never reached this machine: lost on the link between machines"
+  or "overwritten in their writer's history before they were read (read more often, or a
+  deeper history)", instead of the second for both; the counts (`lost()`, `SampleInfo::lost`,
+  the place in the slot) stay one sum.
 - **The inbound slot keeps the count its readers asked for when it grows.** Found with this
   decision: grown for a larger message, a slot of the gateway kept the bytes of its history, not
   the count (`Shape::for_message`, right for a component's writer), so ten messages of 4 KiB
@@ -7269,6 +7303,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
   counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
   `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
+- **Requests the gateway missed are told to their client** (2026-12-28). The gateway asking a
+  service outside for local clients reads each client's requests from its history; what that
+  history overwrote before the gateway read it was counted (`missed`) and never told, so the
+  client waited for answers that would never come. It now tells the client as a local server
+  does (D-171): an answer marked lost (`crom_core::endpoint::lost_requests`, the one encoding
+  for both) with the first request lost and how many, so the client's `take` gives
+  `Error::Lost { requests: true }`; counted as `requests_lost`. Found writing its test: a
+  gateway reader that attached before its writer wrote anything counted nothing lost before
+  its first message (it took a start of 0 for "unknown"); it now knows that all its writer
+  writes is its own, for the forwarders of topics as well.
 - **Not covered.** What is lost on the way out to a ROS 2 node, or inside it, is not seen by
   CROM (a relay numbers what it got). A reader that comes after a writer outside started counts
   from the first message it gets.
@@ -7278,7 +7322,9 @@ recovers (it falls behind and counts, it never blocks a writer).
   `a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for`); `tests/gateway.rs`
   (`the_numbers_of_a_writer_say_what_it_published_and_was_not_sent`,
   `what_never_came_of_a_writer_outside_is_lost_to_the_readers_here`); `tests/services.rs`
-  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`); `crom-zenoh`
+  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`,
+  `requests_the_gateway_missed_are_told_lost_to_their_client`); `services.rs`
+  (`a_reader_that_came_before_the_first_message_counts_what_it_missed_from_the_first`); `crom-zenoh`
   (`a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does`);
   `crom-shm` (`numbers_a_writer_skips_are_a_gap_before_its_next_message`).
 - **Measured** (`two_machines`, topics with history across machines, lost / counted): before,
@@ -7299,9 +7345,46 @@ recovers (it falls behind and counts, it never blocks a writer).
   loses none), and past 5 s the link is made again and what it held is lost and counted. In two
   of four full runs (one of them before this decision) communication between the machines did
   not come back within 60 s of the last cut: the bench's checks of resuming and of the last
-  messages fail. Open, for fmrico: the routers' `wait_before_close` and the reconnection after
-  it are Zenoh's; whether CROM documents a router configuration for links that are cut, or the
-  bench keeps cuts under it.
+  messages fail.
+- **Resolved (2026-12-28): Zenoh makes the link again, CROM has nothing to redo, and the
+  failure was the bench's.** A full run with the routers' logs at debug (seed 1) showed, after
+  each cut that closed the link, router a trying again (`connect/timeout_ms` -1 for a router,
+  retried every 1 s doubling to 4 s) and the link made again 0.1 to 3.5 s after the cut healed;
+  the routers then declare again what each side has (the gateway's publishers, subscribers,
+  queryables and tokens stay declared to its own router, whose link to it is on the machine and
+  never closed: `cromd` logged no loss of its router), and every channel came back. What failed
+  was the end of the run: the cut of 70 s pushed the later ones back (the plan placed each after
+  the one before), the last cut healed 0.3 s before the end, which stops the askers at once and
+  waits 5 s for the last messages, while the link, closed during that cut, was made again 3.5 s
+  after it healed. The checks then saw "nothing after a cut" (the askers in this run, the topics
+  in the earlier ones, depending on those seconds). The bench now runs after its last cut for as
+  long as a channel may take to come back, cuts in turn shorter and longer than
+  `wait_before_close` (the quick level too: one of 6 to 8 s), waits for each to come back before
+  the next, judges that a shorter cut loses nothing, and counts the links made again
+  (`router_links_remade`). No router or session configuration of CROM changes: the link comes
+  back with `rmw_zenohd`'s own. Measured: quick seeds 1 to 5 pass, every cut back within 4.7 s,
+  1 link made again in 3 of the 5 (the long cut), 0 to 1763 messages lost near it, all counted;
+  full seed 1, 20 cuts (10 of 0.7 to 3.8 s, 9 of 6.8 to 14.8 s, one of 70 s): every channel
+  back within 9.3 s of each heal, the link made again 10 times (each longer cut), nothing lost
+  near a shorter cut, 87 786 messages of topics with history lost near the longer ones, all
+  counted. Found in the same runs and left open: a message read whole but wrong (its checksum,
+  or its inner length) in 3 of 6 full runs, twice on the big topic lent to Zenoh (one of them
+  before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
+  on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
+  not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **A router configuration for links that are cut** is documented (`docs/features.md`, "When
+  the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
+  one rides through longer cuts with nothing lost while the router holds whatever else goes to
+  that machine; the senders' histories must hold that long at their rate), and the values
+  recommended (`rmw_zenohd`'s 5 s; longer only for a network whose longer cuts the robot should
+  ride through, always under the lease of 60 s, the same on both routers, and with histories
+  that hold that long at their rates). Measured with 15 s (full seed 1,
+  `CROM_STRESS_WAIT_BEFORE_CLOSE_MS`): the link closed 6 times instead of 10, every channel
+  back within 11.2 s, but cuts of 12 to 13 s lost some 2300 messages each of a history of 256
+  at 200 Hz (counted): the senders' histories, not the routers, bound what a long wait keeps.
+  In that run the goal client also took an `Error::Lost` of a result (said as "overwritten",
+  open: the text of a client's `Error::Lost` does not tell a loss on the link from an overwrite,
+  as the log now does; it would take a field in the public `Error::Lost`).
 
 ### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
 
@@ -8193,8 +8276,9 @@ from the text above:
   tell.
 - **Gateway** (13.8): as a client of local servers it has its own reply topic, and a query
   waits until a server opened it; as the server of local clients it opens one per client
-  once it reads that client's requests, and answers each query on the topic of the client
-  that asked.
+  once it reads that client's requests, answers each query on the topic of the client
+  that asked, and tells a client the requests its history overwrote before the gateway read
+  them, as a server does (13.20).
 - **Measured** (`memory_per_client_is_one_small_reply_topic`, release, 17 clients against 1):
   shared memory written per client 12 KiB before, 16 KiB after (its reply topic in the
   server). Fifty rounds of every client asking once and taking once: 790 µs before, 480 µs
@@ -8219,7 +8303,8 @@ from the text above:
   next one of its writer that is. A latest value (`get`, `take`) loses nothing by its nature.
 - **The port counts it**, with its refusals: `lost()` on `In`, `DynIn`, `BytesIn` (C
   `crom_in_lost`; Python `lost`, C++ `lost()`, Ada `Crom.Lost (I)`, TypeScript `lost()`), and
-  says it in the log and the black box at most every 10 s (Kind `Late`).
+  says it in the log and the black box at most every 10 s (Kind `Late`), by its cause:
+  overwritten here, or lost on the link between machines before the gateway got it (13.20).
 - **The tools see it.** Each reader adds it in its place in the slot of the writer
   (`HazHeader.lost`: the place is 72 bytes, slot format 10, store format 12), as it counts
   refusals: `crom ps` sums it per component in a column `LOST` (topics, the requests of servers

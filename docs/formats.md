@@ -33,6 +33,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 10 | 0.0.1 | service 2: each client answered on a reply topic of its own, `<service>/_crom_reply/<client>`, and only the request number (8 bytes) before each message (D-171) |
 | 11 | 0.0.1 | slot 9: a reader pins only once its writer took it into the table its publications scan (an ack word per reader after the entries of the registry, and a bell in its header), the tokens of helped pins carry the reader's id, and a word of the counter of the domain moves when readers come and go (D-170) |
 | 12 | 0.0.1 | slot 10 and service 3: each reader counts in its place the messages its writer's history overwrote before it read them (`lost`, the place is 72 bytes), and a server tells a client the requests it lost (an answer whose number has the top bit set and whose 8 bytes say how many, D-171); status 8 gains the losses of the inputs of the cycles in room the earlier versions left at zero, and then their busy reads (D-177), the same way |
+| 13 | 0.0.1 | history 4: each message says how many numbers its writer had left unused by then (a word after its write time, the record header is 56 bytes), so that a reader tells what never reached a relay (the gateway, lost on the link between machines) from what the history overwrote (D-175) |
 
 ## On disk: every version reads what came before
 

@@ -51,6 +51,18 @@ pub const REQUEST_SUFFIX: &str = "/_crom_request";
 /// answered on a topic of its own, `<service>/_crom_reply/<client>` (D-171).
 pub const REPLY_PART: &str = "/_crom_reply/";
 
+/// In the header of an answer on a client's reply topic: not an answer, but the requests from
+/// the number in the rest of the header on, as many as its 8 bytes of body say, which whoever
+/// serves them lost (D-171): a server, or the gateway asking them outside.
+pub const LOST_MARK: u64 = 1 << 63;
+
+/// What tells a client that `count` of its requests, from number `first` on, were lost: the
+/// header and the body of that answer (D-171).
+#[must_use]
+pub fn lost_requests(first: u64, count: u64) -> (u64, [u8; 8]) {
+    (LOST_MARK | first, count.to_le_bytes())
+}
+
 /// The writer a slot belongs to: the slots a writer moves to when it grows are `<id>_<n>`.
 pub fn lineage(writer: &str) -> &str {
     writer.split_once('_').map_or(writer, |(id, _)| id)

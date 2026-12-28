@@ -1333,7 +1333,7 @@ fn asker(w: &mut Worker) -> Result<(), String> {
                     // Told, not silent: answers overwritten before it looked, or requests its
                     // server lost.
                     lost_told += count;
-                    if timeouts.len() < 4096 {
+                    if told_at.len() < 4096 {
                         told_at.push(int(now_ns()));
                     }
                 }
