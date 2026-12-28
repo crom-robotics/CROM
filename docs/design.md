@@ -3787,7 +3787,9 @@ that dies after its slot closed (8.2); a client kept only the highest request nu
 answered, so answers given in another order than asked were lost in silence, as the results
 of actions that end in another order (14.15), and the gateway never sent the first message of
 a slot, of a writer that comes while a subscriber outside listens or of an elastic output that
-grows (13.6) (`two_machines`); a component of a domain first used while `/dev/shm` is full died
+grows (13.6) (`two_machines`); topics with history lost messages between machines in silence,
+dropped by Zenoh and, from outside, by an inbound slot that lost its history when it grew
+(D-175, 13.20; `two_machines`); a component of a domain first used while `/dev/shm` is full died
 of SIGBUS (a file given its length before its memory, kept when the memory was refused), and
 each output refused for want of memory left its registry file (5.7; `shm_full`; the four in
 `crom-stress/tests/found.rs`); a reader that takes the latest value got nothing more from a
@@ -6433,7 +6435,7 @@ moves data between the store and Zenoh.
 | What | Outwards (CROM to ROS 2 and other machines) | Inwards |
 |---|---|---|
 | Graph | A node token per component, publisher/subscriber/server/client tokens per port. Withdrawn when the process ends or dies. | Outside nodes and their endpoints are kept by `cromd` and written to the domain's `.graph` file, where `crom graph`, `crom node list` and the others read them. |
-| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. |
+| Topics | A *forwarder* per local writer with an outside subscriber. It reads the slot as one more reader and publishes on the data key. With history (D-51) it forwards every message, not only the latest. It starts as a local reader would: from now for a writer that was there before the subscriber outside (from the oldest kept for `transient_local`), from the first message of a writer that comes while someone outside listens. A writer that grows (a new slot, D-165) keeps one forwarder: the one of the new slot starts after what the last one sent. A writer with history is published with congestion control `Block` (the forwarder waits for the link, the writer never does), a latest value with `Drop`; each message travels with a number per writer that only jumps where a message was lost (D-175). | For each topic a local component reads and somebody outside publishes, `cromd` writes into an inbound slot whose writer is named `#gw`. Local readers treat it as one more writer of the topic. The inbound slot keeps history (as much as readers ask for, up to 8 MiB) so that `drain` loses no ROS 2 message between two reads. A jump in the numbers of a writer outside is a loss told to the local readers as a gap of `#gw` (D-175). |
 | Latched data | A late ROS 2 subscriber of a `transient_local` topic receives what the writer keeps. | A local reader that asks for `transient_local` receives what was published outside before it arrived: `cromd` makes the query `<key>/@adv/**?_max=N` of Zenoh's advanced subscribers, once per outside publisher with memory, without duplicating samples. This is how a `/tf_static` published once by `robot_state_publisher` reaches a component that starts later. |
 | Services and actions | A queryable per locally served service; each query becomes a local request (13.8). | A local client with no local server and a server outside is bridged to it (13.8). |
 | Time | `/clock` is published when a recording is replayed with `--clock`. | While somebody outside publishes `/clock`, `cromd` makes the domain clock follow it (see D-72). |
@@ -6543,8 +6545,10 @@ bench, not in the CI (the noise of a shared machine).
 
 **What a history lost is counted.** A large message lent to Zenoh is waited for before the
 slot is read again, so a writer with a history can go further ahead than its history keeps.
-The forwarder counts the gaps of sequence of a writer with history (`missed_out`) and says it
-in the log of `cromd`; nothing is lost silently.
+The forwarder counts the gaps of sequence of a writer with history (`missed_out`), says it
+in the log of `cromd`, adds it to the place of its reader in the writer's slot (where `crom topic
+info` reads losses), and its numbers on Zenoh jump by as many, so that the receiving gateway
+counts them too (D-175); nothing is lost silently.
 
 **Rejected.**
 - Components publishing directly on Zenoh (13.4, 5.18).
@@ -6595,6 +6599,11 @@ to the client that asked. The client is announced with an `SC` token.
    ROS 2. It is released when the bridge closes. At most 1024 queries are pending.
 5. **A bridge lingers 2 s** (`LINGER`) after its last local server (served bridge) or its last
    local client (requested bridge).
+6. **A request asked outside that gets no answer is told lost (D-175).** When the query of a
+   local client's request ends with no answer (lost by Zenoh, by a cut link, or by a server
+   that never answers), `cromd` counts it (`queries_lost`) and its numbers on that client's reply
+   topic skip one: the client's core counts an answer lost before its next answer (`take` gives
+   `Error::Lost`, `lost()` and `crom ps` count it, D-171).
 
 **D-100: a requested bridge must not vanish between two clients.** The requested bridge used
 to be removed at once with its last client. A client asks when it sees the writer of its reply
@@ -7061,8 +7070,8 @@ D-140 (21.11).
 
 ### 13.20 What crosses machines is lost only where it is counted (D-175)
 
-**Status.** Accepted by fmrico (2026-12-25); being implemented. Found by the stress bench's network
-dimension (D-164, `two_machines`).
+**Status.** Implemented. Found by the stress bench's network dimension (D-164,
+`two_machines`); accepted by fmrico (2026-12-25).
 
 **The problem.** The gateway publishes on Zenoh with Zenoh's default congestion control, which
 drops a message when the link is congested (`crom-zenoh/shim/crom_zenoh_shim.c`, the
@@ -7071,7 +7080,7 @@ CROM counts them: under netem (20 ± 5 ms, 0.3 % loss, link cuts) a full run los
 messages of topics with history around the cuts, none of them said anywhere. This breaks
 D-171's rule 2, "a loss is never silent", for exactly the case where a loss is most likely.
 
-**Decision (proposed).**
+**Decision.**
 1. **Topics with history are published with congestion control `Block` by the gateway**;
    latest-only topics keep `Drop` (an older value is worth nothing once a newer one exists).
    This goes further than `rmw_zenoh`, which blocks only for `RELIABLE` + `KEEP_ALL` and drops
@@ -7097,6 +7106,76 @@ topics would queue values nobody needs.
 **Open.** Whether a topic declared `local` or with `integrity` changes anything here (it does
 not cross, or it crosses with its check); the bound of a blocked gateway on a link that never
 recovers (it falls behind and counts, it never blocks a writer).
+
+**As implemented** (`cromd/src/numbering.rs`, `gateway.rs`, `services.rs`, `slot.rs`;
+`crom-zenoh` `Session::declare_publisher_with`, `Congestion`; `crom-shm` `Writer::skip`):
+- **Block or Drop, per publisher.** The shim declares a publisher with its congestion control
+  (`crom_z_declare_publisher(.., block)`); `declare_publisher` keeps Zenoh's `Drop`. The
+  gateway takes `Block` for a writer whose slot has a history (its file, or the link to its
+  sealed memory), which is what it knows of the topic's options: the record does not carry
+  `history`. The put blocks the forwarder's thread only; a forwarder stopped while the link
+  holds it back hands nothing more on.
+- **One numbering per writer** (`Numbering`), kept by the gateway while the writer lives,
+  whichever forwarder sends it and whatever slot it grows to, with the publisher id of its
+  first record. A message travels with the writer's own number less what is no loss: what was
+  left out on purpose (expired, refused by its check here) and, for a latest value, what was
+  skipped between two looks. So the numbers of a writer with history jump exactly where its
+  messages did not leave: gone from its history before the forwarder read them (counted also
+  as `missed_out` and in the place of the forwarder's reader in the slot), published while no
+  forwarder ran (a cut long enough for the subscriber outside to vanish), or put while the
+  forwarder was stopped. Those of a latest value go one by one.
+- **The receiving gateway counts the jumps** (`Gaps`) per writer outside, of what is published
+  live (not of the past asked for): the first message of a writer counts nothing, one not after
+  the last counts nothing (twice, or older), at most 1024 writers per topic are followed (the
+  one heard from longest ago is forgotten). A jump is counted (`lost_in`) and told as a gap in
+  the numbers of the gateway's writer before the next message it writes (`GatewaySlot::lose`,
+  over `Writer::skip`): every reader of its history counts it as it counts what a history
+  overwrote, so it reaches `SampleInfo::lost`, `lost()`, the reader's place in the slot (`crom
+  ps`, `crom topic info`) and the status page with no code of its own. A message that came and
+  could not be written (too large, a short read) is told the same way.
+- **The inbound slot keeps the count its readers asked for when it grows.** Found with this
+  decision: grown for a larger message, a slot of the gateway kept the bytes of its history, not
+  the count (`Shape::for_message`, right for a component's writer), so ten messages of 4 KiB
+  became none of 64 KiB and a drain of a big topic from outside took only the latest value,
+  losing in silence what came between two reads. It now keeps as many as its readers asked
+  for, while they fit in its 8 MiB.
+- **A query that ends with no answer** (`Asked`, dropped when Zenoh says no more answers come)
+  is counted (`queries_lost`) and its client's reply topic skips one number: the client's core
+  counts an answer lost, `take` gives `Error::Lost { requests: false }` before its next answer,
+  `crom ps` shows it on the client's row. Told with the next answer, as every gap is.
+- **Not covered.** What is lost on the way out to a ROS 2 node, or inside it, is not seen by
+  CROM (a relay numbers what it got). A reader that comes after a writer outside started counts
+  from the first message it gets.
+- **Tests.** `numbering.rs` (numbers with and without history, starting again, left out, gaps
+  per writer, twice and older, the limit of writers followed); `slot.rs`
+  (`what_is_lost_before_a_message_is_counted_by_the_readers_of_its_history`,
+  `a_slot_that_grows_keeps_as_many_messages_as_its_readers_asked_for`); `tests/gateway.rs`
+  (`the_numbers_of_a_writer_say_what_it_published_and_was_not_sent`,
+  `what_never_came_of_a_writer_outside_is_lost_to_the_readers_here`); `tests/services.rs`
+  (`a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client`); `crom-zenoh`
+  (`a_blocking_publisher_loses_nothing_on_a_congested_link_and_a_dropping_one_does`);
+  `crom-shm` (`numbers_a_writer_skips_are_a_gap_before_its_next_message`).
+- **Measured** (`two_machines`, topics with history across machines, lost / counted): before,
+  quick seeds 1 to 5: 2, 0, 9, 0, 36 lost, none counted; full seed 1: 97 166 lost, none counted.
+  After, quick seeds 1 to 5: nothing lost (the cuts, under 3 s, are within the lease: the
+  forwarder waits and delivers when the link heals); full seed 1, three runs: 107 198, 101 420
+  and 100 776 lost, every one counted and said by its drain, none away from a cut. The bench
+  now judges it: nothing lost away from a cut or a change of profile, and what each drain
+  skipped is what the core counted. `ros2_bridge_load` quick seeds 1 and 2 pass, nothing
+  counted that did not come back.
+- **Found measuring it, before and after alike** (router logs of `rmw_zenohd`, kept by a
+  diagnostic run): a cut longer than 5 s closes the link between the routers, whatever CROM
+  publishes, because some of what crosses never may be dropped (queries, replies, declarations)
+  and `rmw_zenohd`'s configuration closes a transport that cannot take such a message within
+  `block.wait_before_close` (5 s): "Unable to push non droppable network message ... Closing
+  transport!", 19 to 28 times in a full run, with Drop as with Block. So `Block` keeps what a
+  cut of a few seconds holds back (the quick level, which lost 47 messages in five seeds before,
+  loses none), and past 5 s the link is made again and what it held is lost and counted. In two
+  of four full runs (one of them before this decision) communication between the machines did
+  not come back within 60 s of the last cut: the bench's checks of resuming and of the last
+  messages fail. Open, for fmrico: the routers' `wait_before_close` and the reconnection after
+  it are Zenoh's; whether CROM documents a router configuration for links that are cut, or the
+  bench keeps cuts under it.
 
 ### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
 
@@ -8050,9 +8129,9 @@ from the text above:
     and notices alike, each told as one call lost: told, but a notice lost counts its requests
     as one (`greedy_client` takes as it calls, and every call is answered or told lost).
   - **Not covered.** The gateway as the server of local clients reads their requests with its
-    own reader and does not tell them (a request lost there ends by the timeout of the query,
-    D-175 point 3); an action client is told through its `take` as an error, not as
-    `Lost(goal)`.
+    own reader and does not tell them which were overwritten there; a request whose query
+    outside got no answer is told lost to its client as an answer lost (D-175, 13.20); an action
+    client is told through its `take` as an error, not as `Lost(goal)`.
 - **Stress.** `many_services` checks that what the core counted is what the clients were told,
   and that the servers lost what their clients were told of their requests; `churn` that the
   long-lived client was told what its core counted; every scenario that reads (`kill_readers`,

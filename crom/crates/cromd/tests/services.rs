@@ -707,6 +707,45 @@ fn a_service_served_outside_is_asked_by_local_clients() {
     assert_eq!(service_slots(&f.dir, "/add").0, 0, "the gateway left a reply topic");
 }
 
+// A request asked outside that gets no answer (lost on the way, or by a server that never
+// answers) is counted by the gateway and told to its client as an answer lost, before its
+// next answer (D-175): the client's core counts it, and `crom ps` with it.
+#[test]
+fn a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client() {
+    let f = Fixture::new();
+    let mut component = f.component("asker");
+    let mut client = component.client::<Add>("/add").unwrap();
+    let (_token, _queryable, asked) = f.external_server("/add", ADD);
+    eventually("the server to be seen", || client.server_ready().then_some(()));
+    // Let go with no answer: whoever asked is told no answer comes.
+    client.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    drop(asked.recv_timeout(TIMEOUT).expect("the request outside"));
+    f.wait_stats("the lost request to be counted", |s| s.queries_lost == 1);
+    assert_eq!(client.take().unwrap(), None, "told with the next answer");
+    let number = client.call(&AddRequest { a: 2, b: 3 }).unwrap();
+    answer_sum(&asked.recv_timeout(TIMEOUT).expect("the next request outside"));
+    let told = eventually("the loss to be told", || match client.take() {
+        Ok(None) => None,
+        other => Some(other),
+    });
+    assert!(matches!(told, Err(crom::Error::Lost { count: 1, requests: false, .. })), "{told:?}");
+    assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: 5 })));
+    assert_eq!(client.lost(), 1);
+    // Where the tools look: the place of the client's reader in its reply topic.
+    let asker = crom_shm::writers(&f.dir, "/add/_crom_request").unwrap().remove(0);
+    let topic = crom_core::endpoint::reply_topic("/add", crom_core::endpoint::lineage(&asker));
+    let lost: u64 = crom_shm::writers(&f.dir, &topic)
+        .unwrap()
+        .iter()
+        .filter_map(|writer| crom_shm::inspect(&f.dir, &crom_shm::slot_name(&topic, writer).ok()?).ok())
+        .flat_map(|info| info.readers)
+        .map(|r| r.lost)
+        .sum();
+    assert_eq!(lost, 1);
+    let stats = f.stats();
+    assert_eq!((stats.queries_lost, stats.replies_in), (1, 1));
+}
+
 #[test]
 fn a_service_of_another_type_outside_is_not_the_service() {
     let f = Fixture::new();
