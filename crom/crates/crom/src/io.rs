@@ -807,9 +807,8 @@ impl Sources {
         }
         // What it connected a moment ago is read once its writer took it; one that does not
         // take it within `Reader::TAKEN_WITHIN` of joining is not waited for again.
-        let fresh = |s: &Source| {
-            !s.reader.taken() && Instant::now().saturating_duration_since(s.joined) < Reader::TAKEN_WITHIN
-        };
+        let fresh =
+            |s: &Source| !s.reader.taken() && Instant::now().saturating_duration_since(s.joined) < Reader::TAKEN_WITHIN;
         if self.list.iter().any(fresh) {
             self.wait_taken(start + CATCH_UP);
         }
