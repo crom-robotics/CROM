@@ -867,3 +867,58 @@ fn a_trigger_on_ports_made_empty_watches_what_it_is_given_later_and_then_nothing
     let watch_names = names.watch(&[]).unwrap_err().to_string();
     assert!(watch_names.contains("only a trigger on ports"), "{watch_names}");
 }
+
+#[test]
+fn an_activity_wakes_on_the_data_of_ports_it_does_not_own_and_follows_them() {
+    // D-162 "an activity too": no clock; data on /first wakes it, it moves the input to
+    // /moved, and from then on data on /moved does. The input is read where the step keeps it.
+    let t = TestDomain::new();
+    let mut reader = t.component("watcher");
+    let mut input = reader.connect_in::<Text>("/first").unwrap();
+    let mut sense = reader.activity("sense", Schedule::on_triggers().handle_signals(false)).unwrap();
+    sense.on_new_data_of(&[&input]).unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let moved_now = Arc::new(AtomicBool::new(false));
+    let (h, m) = (heard.clone(), moved_now.clone());
+    sense
+        .step((), move |ctx, ()| {
+            let mut got = Vec::new();
+            input.drain(|message, _| got.push(message.0.clone()))?;
+            if got.iter().any(|g| g == "first") && input.topic() == "/first" {
+                input.remap("/moved")?;
+                m.store(true, Ordering::SeqCst);
+            }
+            let mut h = h.lock().unwrap();
+            h.extend(got.into_iter().filter(|g| g.starts_with("moved")));
+            if h.len() >= 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut other = reader.connect_in::<Text>("/other").unwrap();
+    assert!(sense.on_new_data_of(&[&other]).is_err(), "said before its step only");
+    reader.keep(sense).unwrap();
+    let mut writer = t.component("writer");
+    let mut first = writer.connect_out::<Text>("/first").unwrap();
+    let mut moved = writer.connect_out::<Text>("/moved").unwrap();
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        let reader = &reader;
+        let run = s.spawn(move || crom::run(&[reader], vec![], vec![]));
+        for n in 0..1000 {
+            if run.is_finished() {
+                break;
+            }
+            if !moved_now.load(Ordering::SeqCst) {
+                first.set(&text("first")).unwrap();
+            }
+            moved.set(&text(&format!("moved {n}"))).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run.join().unwrap().unwrap();
+    });
+    assert!(started.elapsed() < Duration::from_secs(5), "woken by data: {:?}", started.elapsed());
+    assert!(heard.lock().unwrap().len() >= 3, "it follows the input it does not own");
+    let _ = other.drain(|_, _| {});
+}

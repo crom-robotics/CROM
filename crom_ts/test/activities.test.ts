@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Component, CromError, Cycle, run, Status } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-activities-${process.pid}`;
@@ -593,6 +593,100 @@ test('a server declares its schedule on its requests; a schedule next to an acti
   await assert.rejects(run(planner, { handleSignals: false }), (e: unknown) => isArgument(e) && String(e).includes('make its step one more activity'));
   ready.close();
   planner.close();
+});
+
+// The turns of a run are rung on a socket the event loop watches: no thread of the pool of
+// libuv (4 threads) is held by a run, so waits of the program that fill the pool never hold
+// its steps up (the stalls of 2026-12-25), in either form of run.
+test('waits that fill the pool of libuv never hold a run up, in either form', async () => {
+  const node = new Component('ts_pool_full');
+  const silent = [1, 2, 3, 4, 5].map((i) => node.connectIn(`/ts_pool_silent${i}`, 'std_msgs/msg/String'));
+  const waits = silent.map((i) => i.wait(2));
+  let t0 = Date.now();
+  const declared = new Component('ts_pool_declared');
+  declared.schedule({ hz: 100, maxCycles: 5 }, () => undefined);
+  const [report] = await run(declared, { handleSignals: false });
+  assert.equal(report!.steps, 5);
+  assert(Date.now() - t0 < 2000, `the declared schedule ran in ${Date.now() - t0} ms, held up by the waits`);
+  t0 = Date.now();
+  const given = await node.run({ hz: 100, maxCycles: 5, handleSignals: false }, () => undefined);
+  assert.equal(given.steps, 5);
+  assert(Date.now() - t0 < 2000, `run(options, step) ran in ${Date.now() - t0} ms, held up by the waits`);
+  assert.deepEqual(await Promise.all(waits), [false, false, false, false, false]);
+  declared.close();
+  node.close();
+});
+
+// onStuck: [s, 'exit'] ends the process in both forms, by one rule of the core (D-168): at once,
+// whatever the thread of Node is doing, and whatever waits on it.
+test("onStuck 'exit' ends the process with a declared schedule and with run(options, step)", () => {
+  const forms = {
+    declared: `n.schedule({ hz: 50, onStuck: [0.3, 'exit'] }, (c) => { while (c.number === 3) busy(1000); }); n.run();`,
+    given: `n.run({ hz: 50, onStuck: [0.3, 'exit'] }, (c) => { while (c.number === 3) busy(1000); });`,
+  };
+  for (const [form, code] of Object.entries(forms)) {
+    const program = `
+const crom = require('@crom/node');
+const busy = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const n = new crom.Component('ts_stuck_${form}');
+${code}
+`;
+    const t0 = Date.now();
+    const done = spawnSync(process.execPath, ['-e', program], { env: process.env, encoding: 'utf8', timeout: 20000 });
+    assert.equal(done.status, 70, `${form}: ${done.stderr}`);
+    assert(Date.now() - t0 < 10000, `${form}: ended after ${Date.now() - t0} ms`);
+    assert(done.stderr.includes("stuck in its step"), done.stderr);
+  }
+});
+
+// D-162 "an activity too": woken by the data of inputs it does not own, generic ones too;
+// generic ports are ports as any other in a schedule.
+test('an activity wakes on inputs it does not own, and generic ports are first-class', async () => {
+  const writer = new Component('ts_writer_of');
+  const node = new Component('ts_watcher');
+  const scan = node.connectIn('/ts_scan_of', 'std_msgs/msg/String');
+  const raw = node.connectInGeneric('/ts_raw_of', 'std_msgs/msg/String');
+  const sink = node.connectOutGeneric('/ts_raw_of_out', 'std_msgs/msg/String');
+  const got: (string | number)[] = [];
+  node.activity('sense', { onNewDataOf: [scan, raw], outputs: [sink] }, (cycle) => {
+    for (const [m] of scan.drain()) got.push(String((m as { data: string }).data));
+    for (const [bytes] of raw.drain()) {
+      sink.set(bytes);
+      got.push(bytes.length);
+    }
+    if (got.length >= 2) cycle.stop();
+  });
+  const outScan = writer.connectOut('/ts_scan_of', 'std_msgs/msg/String');
+  const outRaw = writer.connectOut('/ts_raw_of', 'std_msgs/msg/String');
+  const t0 = Date.now();
+  setTimeout(() => outScan.set({ data: 'news' }), 150);
+  setTimeout(() => outRaw.set({ data: 'raw' }), 250);
+  const [report] = await run(node, { handleSignals: false });
+  assert(Date.now() - t0 < 900, `woken by data, not by a clock: ${Date.now() - t0} ms`);
+  assert.equal(got[0], 'news');
+  assert.equal(typeof got[1], 'number');
+  assert(report!.steps >= 2);
+  // A generic input owned by an activity, woken by its data.
+  const relay = new Component('ts_relay_generic');
+  const source = relay.connectInGeneric('/ts_raw_of', 'std_msgs/msg/String');
+  relay.schedule({ onNewData: [source] }, (cycle) => {
+    if (source.drain().length > 0) cycle.stop();
+  });
+  const again = setInterval(() => outRaw.set({ data: 'again' }), 20);
+  await relay.run({ handleSignals: false });
+  clearInterval(again);
+  assert.throws(() => node.activity('x', { onNewDataOf: [sink as never] }, () => undefined), isArgument);
+  relay.close();
+  node.close();
+  writer.close();
+});
+
+// maxCycles: the core's rule in every language; zero makes no sense (no limit: leave it out).
+test('maxCycles 0 is refused by the core, as in every language', () => {
+  const node = new Component('ts_zero_cycles');
+  assert.throws(() => node.activity('x', { hz: 10, maxCycles: 0 }, () => undefined), isArgument);
+  assert.throws(() => node.activity('y', { hz: 10, maxCycles: 1.5 }, () => undefined), isArgument);
+  node.close();
 });
 
 test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162)', async () => {

@@ -998,8 +998,16 @@ asks for the latest, as in `tf2`. `Transform` has `then`, `inverse`, `apply` (a 
 let robot = tf.latest("world", "robot")?;
 let goal_in_world = robot.transform * Pose { position, orientation };
 let (seen, used) = tf.view().transform(&Point(p), "laser", stamp, "map")?;   // by a header
-let v = tf.view().lookup_velocity("base_link", "odom", ctx.now(), Duration::from_millis(100))?;
+let goal = tf.transform(&pose_stamped, "map")?;   // a stamped message of geometry_msgs, as tf2
+let v = tf.lookup_velocity("base_link", "odom", ctx.now(), Duration::from_millis(100))?;
 ```
+
+`tf.transform(&msg, target)` moves a stamped message of `geometry_msgs` (PointStamped,
+Vector3Stamped, QuaternionStamped, PoseStamped, TransformStamped, WrenchStamped,
+PoseWithCovarianceStamped) of any generated type, as `tf2`'s `Buffer::transform`: by the
+transform at the instant of its header, a copy that says `target` and the instant used
+(`TfError::Message` for any other type). It and `lookup_velocity` are on the component's
+`Tf` and on a `SharedTf` (by what the caller sees) as on a `TfView`.
 
 `lookup_velocity` (and `lookup_velocity_full`, with the reference frame, the point and its
 frame) is `tf2`'s `lookupVelocity` with its window, giving what `tf2` documents (design 14.9).

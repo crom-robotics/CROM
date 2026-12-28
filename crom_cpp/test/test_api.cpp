@@ -5447,3 +5447,109 @@ TEST(Declared, a_trigger_of_one_component_wakes_the_schedule_of_another)
   EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
   EXPECT_EQ(follower.followed.load(), 4);
 }
+
+// ---- Gaps found by the examples and EasyNav (2026-12-25) ----
+
+TEST(Run, an_activity_wakes_on_the_data_of_inputs_it_does_not_own)
+{
+  Domain domain;
+  auto listener = domain.component("watcher");
+  auto talker = domain.component("talker_w");
+  auto chatter = listener.connect_in<String>("/chatter_w");
+  auto raw = listener.connect_in_generic("/raw_w", "std_msgs/msg/String");
+  auto out = talker.connect_out<String>("/chatter_w");
+  auto raw_out = talker.connect_out<String>("/raw_w");
+  std::vector<std::string> heard;
+  int raw_seen = 0;
+  // No clock and not its own: read where it is kept; a generic input wakes it as any other.
+  listener.activity(
+    "sense", crom::on_new_data_of(chatter, raw), [&](crom::Cycle & cycle) {
+      chatter.drain([&](const String & m, const crom::SampleInfo &) {heard.push_back(m.data);});
+      raw.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {++raw_seen;});
+      if (heard.size() == 2 && raw_seen == 2) {cycle.stop();}
+    });
+  std::thread speaking([&] {
+      for (int i = 0; i < 2; ++i) {
+        std::this_thread::sleep_for(50ms);
+        out.set(text(std::to_string(i)));
+        std::this_thread::sleep_for(50ms);
+        raw_out.set(text("r"));
+      }
+    });
+  const auto started = std::chrono::steady_clock::now();
+  const auto reports = crom::run(listener);
+  speaking.join();
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 900ms) << "woken by data, not by a clock";
+  ASSERT_EQ(reports.activities.size(), 1u);
+  EXPECT_GE(reports.activities[0].steps, 2u);
+  EXPECT_EQ(heard, (std::vector<std::string>{"0", "1"}));
+  EXPECT_EQ(raw_seen, 2);
+  // An output is no input to wake on.
+  EXPECT_EQ(status_of([&] {(void)crom::on_new_data_of(out);}), crom::Status::Argument);
+}
+
+TEST(Guarded, with_and_recover_take_lvalue_and_rvalue_callables_and_an_empty_one_says_so)
+{
+  crom::Guarded<int> counter("counter_lv", 1);
+  auto add = [](int & v) {v += 1;};
+  const auto read = [](const int & v) {return v;};
+  counter.with(add);                           // an lvalue
+  counter.with([](int & v) {v *= 10;});        // an rvalue
+  EXPECT_EQ(counter.with(read), 20);
+  std::function<void(int &)> boom = [](int &) {throw std::runtime_error("half done");};
+  EXPECT_THROW(counter.with(boom), std::runtime_error);
+  auto fix = [](int & v) {v = 7;};
+  counter.recover(fix);
+  EXPECT_EQ(counter.with(read), 7);
+  // Declared empty, given its state later (D-160).
+  crom::Guarded<int> later;
+  EXPECT_FALSE(later.made());
+  EXPECT_EQ(status_of([&] {later.with(add);}), crom::Status::Argument);
+  later = crom::Guarded<int>("later", 3);
+  EXPECT_TRUE(later.made());
+  EXPECT_EQ(later.with(read), 3);
+}
+
+TEST(Mailbox, declared_empty_and_made_later)
+{
+  std::optional<crom::Mailbox<int>> maybe;
+  crom::Mailbox<int> box;
+  EXPECT_FALSE(box.made());
+  EXPECT_EQ(status_of([&] {(void)box.sender();}), crom::Status::Argument);
+  box = crom::Mailbox<int>("made_later", 2);
+  maybe.emplace("in_optional", 2);
+  auto sender = box.sender();
+  auto receiver = box.receiver();
+  EXPECT_TRUE(sender.send(5));
+  EXPECT_EQ(receiver.take(), std::optional<int>(5));
+  EXPECT_TRUE(maybe->made());
+}
+
+TEST(Options, with_local_never_leaves_the_machine)
+{
+  const auto local = crom::Options{}.with_local().with_integrity();
+  EXPECT_TRUE(local.local);
+  EXPECT_TRUE(local.integrity);
+  EXPECT_FALSE(crom::Options{}.local);
+}
+
+TEST(Run, max_cycles_zero_is_refused_by_the_core_as_in_every_language)
+{
+  EXPECT_EQ(status_of([] {(void)crom::hz(10.0).max_cycles(0);}), crom::Status::Argument);
+}
+
+TEST(Run, the_component_of_a_chain_given_to_the_run_is_told_what_to_do)
+{
+  Domain domain;
+  auto sensor = domain.component("sensor_chain");
+  crom::Activity chain("rt", crom::every(5ms).max_cycles(3));
+  chain.add(sensor, [](crom::Cycle &) {});
+  try {
+    crom::run(sensor, chain);
+    FAIL() << "refused";
+  } catch (const crom::Error & e) {
+    const std::string said = e.what();
+    EXPECT_NE(said.find("chain 'rt'"), std::string::npos) << said;
+    EXPECT_EQ(said.find("give the others a name"), std::string::npos) << said;
+  }
+}

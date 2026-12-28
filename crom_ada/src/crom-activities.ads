@@ -48,6 +48,7 @@ package Crom.Activities is
    --  Gives P to the set. P must outlive it.
    procedure Own (Set : in out Port_Set; P : in out Any_Port'Class);
 
+
    --  The code of a step. An exception ends the run, and leaves Run once everything stopped.
    type Step_Handler is abstract tagged limited null record;
 

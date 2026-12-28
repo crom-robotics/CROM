@@ -1714,6 +1714,10 @@ def _instant(value, what):
     return value.nanoseconds
 
 
+# Why the last lookup of each thread gave nothing (Tf.why).
+_tf_why = threading.local()
+
+
 class Tf(_Handle):
     """The transforms between frames, as a component knows them: the TF of ROS 2.
 
@@ -1738,17 +1742,20 @@ class Tf(_Handle):
 
     _destroy = _lib.lib.crom_tf_destroy
 
-    def __init__(self, pointer):
-        super().__init__(pointer)
-        #: Why the last lookup gave nothing; empty if it gave a transform.
-        self.why = ''
+    @property
+    def why(self):
+        """Why the last lookup of this thread gave nothing; empty if it gave a transform.
+
+        Of the thread, as in C++: activities that share a buffer look up from their own
+        threads, and one does not overwrite what another was told."""
+        return getattr(_tf_why, 'text', '')
 
     def _looked_up(self, status, found):
         if status == Status.TRANSFORM:
-            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            _tf_why.text = _lib.lib.crom_last_error().decode('utf-8', 'replace')
             return None
         _lib.check(status)
-        self.why = ''
+        _tf_why.text = ''
         return StampedTransform(
             Transform._from_c(found.transform), Time(found.stamp_ns), bool(found.extrapolated))
 
@@ -1824,10 +1831,10 @@ class Tf(_Handle):
             None if point_frame is None else _lib.text(point_frame, 'the frame of the point'),
             _instant(time, 'time'), _lib.duration(averaging, 'averaging'), ctypes.byref(found))
         if status == Status.TRANSFORM:
-            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            _tf_why.text = _lib.lib.crom_last_error().decode('utf-8', 'replace')
             return None
         _lib.check(status)
-        self.why = ''
+        _tf_why.text = ''
         return Velocity((found.linear.x, found.linear.y, found.linear.z),
                         (found.angular.x, found.angular.y, found.angular.z), Time(found.stamp_ns))
 
@@ -3330,8 +3337,8 @@ def _handles(step, inputs):
     if not callable(step):
         raise Error(Status.ARGUMENT, 'the step must be callable')
     inputs = tuple(inputs)
-    if not all(isinstance(i, In) for i in inputs):
-        raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
+    if not all(isinstance(i, (In, GenericIn)) for i in inputs):
+        raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In or crom.GenericIn objects')
     return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
 
 
@@ -3346,8 +3353,8 @@ def _ports(step, ports):
     if not all(isinstance(p, _PORT_CLASSES) for p in ports):
         raise Error(
             Status.ARGUMENT,
-            'the ports of a run are crom.In, crom.Out, Shared readers and writers and '
-            'Mailbox senders and receivers')
+            'the ports of a run are crom.In, crom.GenericIn, crom.Out, crom.GenericOut, Shared readers and '
+            'writers, Mailbox senders and receivers and servers')
     array = (_lib.CPort * len(ports))(*(_lib.CPort(p._PORT, p._get()) for p in ports))
     return array, len(ports)
 
@@ -4578,7 +4585,9 @@ class MailboxReceiver(_Handle):
         return len(taken) if receive is not None else taken
 
 
-_PORT_CLASSES = (In, Out, SharedReader, SharedWriter, MailboxReceiver, MailboxSender, Server, ActionServer, GoalsServer)
+_PORT_CLASSES = (
+    In, GenericIn, Out, GenericOut, SharedReader, SharedWriter, MailboxReceiver, MailboxSender, Server, ActionServer,
+    GoalsServer)
 
 
 class Rate:

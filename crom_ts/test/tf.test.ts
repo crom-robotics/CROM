@@ -122,3 +122,31 @@ test('a Tf read in the step of an activity is up to date, with nothing by hand',
   teller.close();
   asker.close();
 });
+
+// Tf.why is of the activity that looked up (the threads of C++ and Python): two activities
+// that share a buffer never overwrite what the other was told.
+test('why is of the activity that looked up, never overwritten by another', async () => {
+  const node = new Component('ts_tf_why');
+  const tf = node.tf();
+  const t0 = 1_000_000_000_000n;
+  tf.set('world', 'robot', t0, Transform.fromTranslation(1, 0, 0), true);
+  const told: Record<string, string> = {};
+  let found = 0;
+  const done = (): boolean => Object.keys(told).length === 2 && found > 0;
+  node.activity('lost', { period: 0.005 }, async (cycle) => {
+    assert.equal(tf.at('world', 'moon', t0), undefined);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    told['lost'] = tf.why;
+    if (done()) cycle.stop();
+  });
+  node.activity('found', { period: 0.003 }, (cycle) => {
+    if (tf.at('world', 'robot', t0)) found++;
+    told['found'] = tf.why;
+    if (done()) cycle.stop();
+  });
+  await run(node, { handleSignals: false });
+  assert(told['lost']!.includes('moon'), told['lost']);
+  assert.equal(told['found'], '');
+  assert.equal(tf.why, '', 'outside the steps: the program\'s own');
+  node.close();
+});

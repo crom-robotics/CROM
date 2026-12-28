@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// libcrom_c, loaded with koffi: the only way to the core (D-88). Nothing here waits on the
-// thread of Node: what waits is called asynchronously, in the pool of libuv (D-120).
+// libcrom_c, loaded with koffi: the only way to the core (D-88). Nothing of CROM waits on the
+// thread of Node nor in the pool of libuv: the turns of runs (Watched) and the waits of the
+// program (waitOff) are rung on sockets the event loop watches (D-120, D-168).
 
 import { existsSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { join } from 'node:path';
 import { CromError, Status } from '@crom/types';
 
@@ -144,6 +146,156 @@ export function toldError(status: number, error: unknown): CromError {
 export function copied(pointer: unknown, len: number | bigint): Uint8Array {
   if (Number(len) === 0) return new Uint8Array(0);
   return new Uint8Array(koffi.view(pointer, Number(len)) as ArrayBuffer).slice();
+}
+
+/** @internal What the core rings on a socket it gave (crom_turns_watch, crom_bridge_watch),
+ * watched by the event loop of Node: a wait that holds no thread of the pool of libuv (D-168),
+ * which the waits of the program use and could take up. One waiter at a time. */
+export class Watched {
+  private readonly socket: Socket;
+  private wake: (() => void) | null = null;
+  private failed: Error | null = null;
+
+  constructor(fd: number) {
+    this.socket = new Socket({ fd, readable: true, writable: false });
+    // What it says is only "look": what changed is asked of the core.
+    this.socket.on('data', () => this.ring());
+    this.socket.on('error', (e: Error) => {
+      this.failed = e;
+      this.ring();
+    });
+  }
+
+  private ring(): void {
+    const wake = this.wake;
+    this.wake = null;
+    wake?.();
+  }
+
+  /** What `look` (which never waits) finds, as soon as it finds something. */
+  async until<T>(look: () => T | undefined): Promise<T> {
+    for (;;) {
+      const found = look();
+      if (found !== undefined) return found;
+      if (this.failed) throw new CromError(Status.Io, `the socket the core rings failed: ${this.failed.message}`);
+      // Nothing runs between the look and this: a ring that comes now wakes it.
+      await new Promise<void>((resolve) => {
+        this.wake = resolve;
+      });
+    }
+  }
+
+  /** Lets go of the socket: once the core rings it no more. */
+  close(): void {
+    this.socket.destroy();
+  }
+}
+
+/** @internal The kinds of crom_wait_kind_t. */
+export const WAIT = {
+  in: 1, server: 2, client: 3, clientAsk: 4, actionClient: 5, actionAsk: 6, rate: 7, modeRequest: 8, asked: 9,
+} as const;
+
+/** @internal How a wait off the threads of Node ended: its `code`, `how`, `data` (copied),
+ * and `now` and `why` as the library gave them (texts the caller takes). A failure rejects. */
+export interface WaitEnd {
+  code: number;
+  how: number;
+  data: Uint8Array;
+  now: unknown;
+  why: unknown;
+}
+
+const waitsCreate = lib.func('int crom_waits_create(_Out_ void **, _Out_ int *)');
+const waitStart = lib.func('int crom_wait_start(void *, int32_t, void *, int64_t, const uint8_t *, size_t, _Out_ uint64_t *)');
+const waitTake = lib.func(
+  'int crom_wait_take(void *, _Out_ uint64_t *, _Out_ bool *, _Out_ int32_t *, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ void **, _Out_ void **, _Out_ void **, _Out_ bool *)',
+);
+
+// The waits of the program (D-168): each in a thread of CROM of its own, rung on a socket the
+// event loop watches, so no wait of CROM sits in the pool of libuv, where a fifth one would
+// queue behind four that go on. Made at the first wait; the socket keeps the process alive
+// only while a wait is in flight.
+class Waiter {
+  private readonly handle: unknown;
+  private readonly socket: Socket;
+  private readonly pending = new Map<bigint, { end: (e: WaitEnd) => void; fail: (e: unknown) => void; news?: (data: Uint8Array) => void }>();
+
+  constructor() {
+    const made: unknown[] = [null];
+    const fd = [0];
+    check(waitsCreate(made, fd));
+    this.handle = made[0];
+    this.socket = new Socket({ fd: fd[0]!, readable: true, writable: false });
+    this.socket.on('data', () => this.drain());
+    this.socket.on('error', (e: Error) => {
+      for (const [, w] of this.pending) w.fail(new CromError(Status.Io, `the socket of the waits failed: ${e.message}`));
+      this.pending.clear();
+    });
+    this.socket.unref();
+  }
+
+  start(kind: number, handle: unknown, ns: bigint, data: Uint8Array | null, news?: (data: Uint8Array) => void): Promise<WaitEnd> {
+    return new Promise((end, fail) => {
+      const token = [0n];
+      check(waitStart(this.handle, kind, handle, ns, data, data ? data.length : 0, token));
+      const key = BigInt(token[0] as bigint | number);
+      this.pending.set(key, { end, fail, ...(news ? { news } : {}) });
+      if (this.pending.size === 1) this.socket.ref();
+    });
+  }
+
+  // Everything the waits said, never waiting.
+  private drain(): void {
+    for (;;) {
+      const token = [0n];
+      const last = [false];
+      const status = [0];
+      const code = [0];
+      const how = [0];
+      const data: unknown[] = [null];
+      const len = [0];
+      const now: unknown[] = [null];
+      const why: unknown[] = [null];
+      const error: unknown[] = [null];
+      const took = [false];
+      check(waitTake(this.handle, token, last, status, code, how, data, len, now, why, error, took));
+      if (!took[0]) return;
+      const key = BigInt(token[0] as bigint | number);
+      const w = this.pending.get(key);
+      const bytes = copied(data[0], len[0] as number);
+      if (!last[0]) {
+        w?.news?.(bytes);
+        continue;
+      }
+      this.pending.delete(key);
+      if (this.pending.size === 0) this.socket.unref();
+      if (!w) {
+        for (const t of [now[0], why[0], error[0]]) if (t) stringFree(t);
+        continue;
+      }
+      if (status[0] !== Status.Ok) {
+        for (const t of [now[0], why[0]]) if (t) stringFree(t);
+        w.fail(toldError(status[0] as number, error[0]));
+        continue;
+      }
+      if (error[0]) stringFree(error[0]);
+      w.end({ code: code[0] as number, how: how[0] as number, data: bytes, now: now[0], why: why[0] });
+    }
+  }
+}
+
+let waiter: Waiter | undefined;
+
+/** @internal Waits `kind` on `handle` (at most `ns`) in a thread of CROM, never in the pool of
+ * libuv; `news` gets what an ask of an action tells while it waits. */
+export function waitOff(kind: number, handle: unknown, ns: bigint, data: Uint8Array | null = null, news?: (data: Uint8Array) => void): Promise<WaitEnd> {
+  try {
+    waiter ??= new Waiter();
+    return waiter.start(kind, handle, ns, data, news);
+  } catch (e) {
+    return Promise.reject(e);
+  }
 }
 
 export { koffi };

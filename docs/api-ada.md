@@ -461,6 +461,9 @@ Crom.Activities.Own (Servers, Node.Service);
 Node.Answer.Create (Node, "answer", Crom.On_Request, Servers, Node.Answering'Access);
 ```
 
+A `Crom.Generic_Topics.Generic_Input` is an `Any_Input` and a `Generic_Output` an
+`Any_Port`: they are owned, woken on and watched (`Data_Of`) as any other.
+
 A trigger of a component wakes one activity when another raises it, in any task:
 
 ```ada
@@ -808,6 +811,11 @@ end if;
 Fibonacci.Send (Client, (order => 10));
 Fibonacci.Next_Feedback (Client, News, Available, Latest => False);
 Fibonacci.Outcome (Client, Status, R, Available);
+
+--  Or asks and waits, told each news as it comes (in this task, while it waits).
+procedure Heard (F : Example_Interfaces.Fibonacci_Feedback.Message) is ...
+procedure Ask is new Fibonacci.Ask_With_News (Heard);
+Ask (Client, (order => 10), 30.0, Status, R);
 ```
 
 There are no callbacks and no task per goal. `Decide_All` polls and lets the core decide on

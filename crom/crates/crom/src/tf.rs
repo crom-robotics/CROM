@@ -472,6 +472,9 @@ pub enum TfError {
         /// The stretch asked for, in nanoseconds.
         asked_ns: i64,
     },
+    /// A message that is not a stamped message of geometry_msgs tf moves, or not one it can
+    /// read, and why.
+    Message(String),
 }
 
 impl std::fmt::Display for TfError {
@@ -495,6 +498,7 @@ impl std::fmt::Display for TfError {
             TfError::Interval { asked_ns } => {
                 write!(f, "a velocity over {asked_ns} ns cannot be told: the averaging interval is too small")
             }
+            TfError::Message(why) => write!(f, "{why}"),
         }
     }
 }
@@ -1157,6 +1161,20 @@ impl<'a> TfView<'a> {
         Ok((value.transformed_by(&used.transform), used))
     }
 
+    /// `msg`, a stamped message of geometry_msgs (PointStamped, Vector3Stamped, only turned,
+    /// QuaternionStamped, PoseStamped, TransformStamped, WrenchStamped,
+    /// PoseWithCovarianceStamped, its covariance turned), in frame `target`, as `tf2`'s
+    /// `Buffer::transform`: by the transform at the instant of its header (zero: the latest),
+    /// never waiting. A copy that says `target` and the instant of that transform; any type
+    /// generated for those messages.
+    pub fn transform_message<M: crate::Message>(&self, msg: &M, target: &str) -> Result<M, TfError> {
+        let wrong = |e: MessageError| TfError::Message(format!("{}: {}", M::TYPE, e.0));
+        let mut bytes = Vec::new();
+        msg.encode(&mut bytes).map_err(wrong)?;
+        let moved = stamped::transform(self, M::TYPE, &bytes, target)?;
+        M::decode(&moved).map_err(wrong)
+    }
+
     /// How fast `tracking` moves with respect to `observation` at `time`, measured over
     /// `averaging`, as `tf2`'s `lookupVelocity`: the velocity of the origin of `tracking`,
     /// and its angular velocity, both in `observation`.
@@ -1361,6 +1379,24 @@ impl Tf {
         self.tree.view()
     }
 
+    /// A stamped message of geometry_msgs in frame `target`, as `tf2`'s `Buffer::transform`.
+    /// See [`TfView::transform_message`].
+    pub fn transform<M: crate::Message>(&self, msg: &M, target: &str) -> Result<M, TfError> {
+        self.view().transform_message(msg, target)
+    }
+
+    /// How fast `tracking` moves with respect to `observation`, as `tf2`'s `lookupVelocity`.
+    /// See [`TfView::lookup_velocity`].
+    pub fn lookup_velocity(
+        &self,
+        tracking: &str,
+        observation: &str,
+        time: Time,
+        averaging: Duration,
+    ) -> Result<Velocity, TfError> {
+        self.view().lookup_velocity(tracking, observation, time, averaging)
+    }
+
     /// Makes it a buffer the cycles of a component share, each with its own view: see
     /// [`SharedTf`].
     pub fn share(self) -> SharedTf {
@@ -1494,6 +1530,24 @@ impl SharedTf {
         let viewed = self.lock();
         let bound = viewed.bound();
         ask(TfView { tree: &viewed.tf.tree, bound })
+    }
+
+    /// A stamped message of geometry_msgs in frame `target`, by what the caller sees (see
+    /// [`SharedTf::view`], [`TfView::transform_message`]).
+    pub fn transform<M: crate::Message>(&self, msg: &M, target: &str) -> Result<M, TfError> {
+        self.view(|v| v.transform_message(msg, target))
+    }
+
+    /// How fast `tracking` moves with respect to `observation`, by what the caller sees (see
+    /// [`TfView::lookup_velocity`]).
+    pub fn lookup_velocity(
+        &self,
+        tracking: &str,
+        observation: &str,
+        time: Time,
+        averaging: Duration,
+    ) -> Result<Velocity, TfError> {
+        self.view(|v| v.lookup_velocity(tracking, observation, time, averaging))
     }
 
     /// Changes how it answers, or tells it transforms (see [`TfTree::set`]): seen by a cycle
@@ -2402,5 +2456,119 @@ mod tests {
         let still = tree.view().lookup_velocity("odom", "map", at, window).unwrap();
         assert_eq!((still.linear, still.angular, still.stamp), ([0.0; 3], [0.0; 3], at));
         assert!(tree.view().lookup_velocity_full("odom", "map", "nowhere", [0.0; 3], "odom", at, window).is_err());
+    }
+}
+
+// The stamped messages of geometry_msgs tf moves, read and written as CDR: one rule for any
+// type generated for them.
+mod stamped {
+    use super::{Pose, PoseWithCovariance, TfError, TfView, Time, Transform, Transformable, Wrench};
+    use crate::error::MessageError;
+    use crate::msg::cdr::{Reader, Writer};
+
+    // What follows the header of each.
+    #[derive(Clone, Copy)]
+    enum Body {
+        Point,
+        Vector3,
+        Quaternion,
+        Pose,
+        Transform,
+        Wrench,
+        PoseWithCovariance,
+    }
+
+    fn body_of(ty: &str) -> Option<Body> {
+        Some(match ty {
+            "geometry_msgs/msg/PointStamped" => Body::Point,
+            "geometry_msgs/msg/Vector3Stamped" => Body::Vector3,
+            "geometry_msgs/msg/QuaternionStamped" => Body::Quaternion,
+            "geometry_msgs/msg/PoseStamped" => Body::Pose,
+            "geometry_msgs/msg/TransformStamped" => Body::Transform,
+            "geometry_msgs/msg/WrenchStamped" => Body::Wrench,
+            "geometry_msgs/msg/PoseWithCovarianceStamped" => Body::PoseWithCovariance,
+            _ => return None,
+        })
+    }
+
+    fn f64s<const N: usize>(r: &mut Reader<'_>) -> Result<[f64; N], MessageError> {
+        let mut out = [0.0; N];
+        for v in &mut out {
+            *v = r.f64()?;
+        }
+        Ok(out)
+    }
+
+    fn put(w: &mut Writer<'_, Vec<u8>>, values: &[f64]) {
+        for v in values {
+            w.f64(*v);
+        }
+    }
+
+    /// `bytes`, a message of type `ty`, in frame `target`.
+    pub(super) fn transform(view: &TfView<'_>, ty: &str, bytes: &[u8], target: &str) -> Result<Vec<u8>, TfError> {
+        let Some(body) = body_of(ty) else {
+            return Err(TfError::Message(format!(
+                "tf moves a stamped message of geometry_msgs (PointStamped, Vector3Stamped, QuaternionStamped, \
+                 PoseStamped, TransformStamped, WrenchStamped, PoseWithCovarianceStamped), not {ty}"
+            )));
+        };
+        let wrong = |e: MessageError| TfError::Message(format!("{ty}: {}", e.0));
+        let mut r = Reader::new(bytes).map_err(wrong)?;
+        let (sec, nanosec) = (r.i32().map_err(wrong)?, r.u32().map_err(wrong)?);
+        let frame = r.string().map_err(wrong)?;
+        let child = match body {
+            Body::Transform => Some(r.string().map_err(wrong)?),
+            _ => None,
+        };
+        let stamp = Time::from_nanoseconds(i64::from(sec) * 1_000_000_000 + i64::from(nanosec));
+        let used = view.at(target, &frame, stamp)?;
+        let t = &used.transform;
+        let mut out = Vec::with_capacity(bytes.len() + target.len());
+        let mut w = Writer::new(&mut out);
+        let ns = used.stamp.nanoseconds();
+        let (s, n) = (ns.div_euclid(1_000_000_000), ns.rem_euclid(1_000_000_000));
+        w.i32(i32::try_from(s).map_err(|_| TfError::Message(format!("{ty}: a stamp out of range")))?);
+        w.u32(n as u32);
+        w.string(target).map_err(wrong)?;
+        if let Some(child) = &child {
+            w.string(child).map_err(wrong)?;
+        }
+        match body {
+            Body::Point => put(&mut w, &t.apply(f64s::<3>(&mut r).map_err(wrong)?)),
+            Body::Vector3 => put(&mut w, &t.rotate(f64s::<3>(&mut r).map_err(wrong)?)),
+            Body::Quaternion => put(&mut w, &t.rotate_quaternion(f64s::<4>(&mut r).map_err(wrong)?)),
+            Body::Pose => {
+                let pose = Pose { position: f64s(&mut r).map_err(wrong)?, orientation: f64s(&mut r).map_err(wrong)? };
+                let moved = pose.transformed_by(t);
+                put(&mut w, &moved.position);
+                put(&mut w, &moved.orientation);
+            }
+            Body::Transform => {
+                let given =
+                    Transform { translation: f64s(&mut r).map_err(wrong)?, rotation: f64s(&mut r).map_err(wrong)? };
+                let moved = given.transformed_by(t);
+                put(&mut w, &moved.translation);
+                put(&mut w, &moved.rotation);
+            }
+            Body::Wrench => {
+                let given = Wrench { force: f64s(&mut r).map_err(wrong)?, torque: f64s(&mut r).map_err(wrong)? };
+                let moved = given.transformed_by(t);
+                put(&mut w, &moved.force);
+                put(&mut w, &moved.torque);
+            }
+            Body::PoseWithCovariance => {
+                let pose = Pose { position: f64s(&mut r).map_err(wrong)?, orientation: f64s(&mut r).map_err(wrong)? };
+                let given = PoseWithCovariance { pose, covariance: f64s(&mut r).map_err(wrong)? };
+                let moved = given.transformed_by(t);
+                put(&mut w, &moved.pose.position);
+                put(&mut w, &moved.pose.orientation);
+                put(&mut w, &moved.covariance);
+            }
+        }
+        if r.remaining() != 0 {
+            return Err(TfError::Message(format!("{ty}: {} bytes more than the message holds", r.remaining())));
+        }
+        Ok(out)
     }
 }

@@ -46,10 +46,12 @@ mod activities;
 mod event_loops;
 mod modes;
 mod observe;
+mod waits;
 pub use activities::*;
 pub use event_loops::*;
 pub use modes::*;
 pub use observe::*;
+pub use waits::*;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -2652,6 +2654,20 @@ pub unsafe extern "C" fn crom_bridge_next(
         Ok(())
     });
     tell(told, status)
+}
+
+/// A non-blocking socket that becomes readable each time a turn is handed over and when the
+/// run is over (1.14): for code that must never wait inside a call, which reads it dry and
+/// takes the turn with crom_bridge_next and a timeout of 0. Given once, to the caller, who
+/// closes it after crom_bridge_destroy.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_watch(bridge: *const crom_bridge_t, fd: *mut i32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `fd`.
+        let (bridge, mut fd) = unsafe { (shared(bridge, "bridge")?, out(fd, "fd")?) };
+        fd.put(std::os::fd::IntoRawFd::into_raw_fd(bridge.inner.watch()?));
+        Ok(())
+    })
 }
 
 /// Answers the turn taken last, never waiting: for a step, whether it was made (false: it

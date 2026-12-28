@@ -16,9 +16,8 @@
 // client sends a goal and looks at it in its step, or asks and gets a Promise of the end.
 
 import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
-import { check, copied, koffi, lib, toldError, waitNs } from './lib.ts';
+import { check, copied, koffi, lib, toldError, WAIT, waitNs, waitOff } from './lib.ts';
 
-const BytesFn = koffi.proto('void crom_bytes_fn(const uint8_t *data, size_t len, void *user)');
 
 const serveAction = lib.func('int crom_serve_action(void *, const char *, const char *, void *, _Out_ void **)');
 const serverDestroy = lib.func('void crom_action_server_destroy(void *)');
@@ -38,7 +37,6 @@ const clientFeedback = lib.func('int crom_action_client_feedback(void *, bool, _
 const clientResult = lib.func('int crom_action_client_result(void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
 const clientBusy = lib.func('int crom_action_client_busy(void *, _Out_ bool *)');
 const clientStop = lib.func('int crom_action_client_stop(void *)');
-const clientWait = lib.func('int crom_action_client_wait(void *, int64_t, _Out_ bool *)');
 const GoalId = koffi.struct('crom_goal_id_t', { bytes: koffi.array('uint8_t', 16) });
 export const ACTION_LAYOUT: Record<string, unknown> = { crom_goal_id_t: GoalId };
 const serveGoals = lib.func('int crom_serve_action_goals(void *, const char *, const char *, void *, _Out_ void **)');
@@ -52,9 +50,6 @@ const goalsPursued = lib.func('int crom_goals_server_pursued(void *, void *, siz
 const goalsFeedback = lib.func('int crom_goals_server_feedback(void *, const crom_goal_id_t *, const uint8_t *, size_t)');
 const goalsFinish = lib.func('int crom_goals_server_finish(void *, const crom_goal_id_t *, int32_t, const uint8_t *, size_t)');
 const actionTimeoutNs = lib.func('int64_t crom_action_timeout()');
-const clientAsk = lib.func(
-  'int crom_action_client_ask(void *, const uint8_t *, size_t, int64_t, crom_bytes_fn *, void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ void **)',
-);
 
 
 const BUSY = { replace: 0, queue: 1, reject: 2 } as const;
@@ -307,20 +302,12 @@ export class ActionClient<G = Message, R = Message, F = Message> {
     const ns = waitNs(seconds, 'wait');
     const handle = this.free('wait');
     this.asking++;
-    const waited = new Promise<boolean>((resolve, reject) => {
-      const happened = [false];
-      clientWait.async(handle, ns, happened, (error: unknown, code: number) => {
+    const waited = waitOff(WAIT.actionClient, handle, ns)
+      .then((end) => end.code === 1)
+      .finally(() => {
         this.asking--;
         if (this.closing && this.asking === 0) this.destroy();
-        if (error) return reject(error);
-        try {
-          check(code);
-          resolve(happened[0] === true);
-        } catch (e) {
-          reject(e);
-        }
       });
-    });
     // An ask made meanwhile waits in line behind it: one call on the handle at a time.
     this.line = waited.catch(() => undefined);
     return waited;
@@ -367,34 +354,19 @@ export class ActionClient<G = Message, R = Message, F = Message> {
   }
 
   private once(bytes: Uint8Array, ns: bigint, news?: (feedback: F) => void): Promise<Outcome<R>> {
-    return new Promise((resolve, reject) => {
-      let thrown: unknown = undefined;
-      // The library calls it from the thread that waits; koffi runs it in Node's, and that
-      // thread, which is not one of CROM's, waits for it. What it throws is kept for the end.
-      const heard = koffi.register((data: unknown, len: number | bigint) => {
-        if (thrown !== undefined || news === undefined) return;
-        try {
-          news(this.codecs.feedback.decode(copied(data, len)));
-        } catch (e) {
-          thrown = e ?? new Error('news threw');
-        }
-      }, koffi.pointer(BytesFn));
-      const status = [0];
-      const result: unknown[] = [null];
-      const len = [0];
-      const said: unknown[] = [null];
-      clientAsk.async(this.handle, bytes, bytes.length, ns, heard, null, status, result, len, said, (error: unknown, code: number) => {
-        koffi.unregister(heard);
-        if (error) return reject(error);
-        const failed = code !== Status.Ok ? toldError(code, said[0]) : undefined;
-        if (thrown !== undefined) return reject(thrown);
-        if (failed) return reject(failed);
-        try {
-          resolve({ status: endOf(status[0] as number), result: this.codecs.result.decode(copied(result[0], len[0] as number)) });
-        } catch (e) {
-          reject(e);
-        }
-      });
+    // What the news code throws is kept for the end; the news after it are not given.
+    let thrown: unknown = undefined;
+    const heard = (data: Uint8Array): void => {
+      if (thrown !== undefined || news === undefined) return;
+      try {
+        news(this.codecs.feedback.decode(data));
+      } catch (e) {
+        thrown = e ?? new Error('news threw');
+      }
+    };
+    return waitOff(WAIT.actionAsk, this.handle, ns, bytes, heard).then((end) => {
+      if (thrown !== undefined) throw thrown;
+      return { status: endOf(end.code), result: this.codecs.result.decode(end.data) };
     });
   }
 

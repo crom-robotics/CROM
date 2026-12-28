@@ -283,7 +283,9 @@ fn act(w: &Watched, started: u64, took: Duration) {
         Stuck::Warn => say(&w.teller, Level::Error, &w.label, &what),
         Stuck::Exit => {
             say(&w.teller, Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
-            std::process::exit(STUCK_EXIT);
+            // At once: exit code (of the program, of a host such as Node) may wait for the
+            // very thread that is stuck, and the process would never end.
+            crom_shm::shutdown::exit_now(STUCK_EXIT);
         }
     }
 }

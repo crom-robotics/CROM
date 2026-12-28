@@ -246,7 +246,7 @@ reserved whole and never grown, for real time; `.as_fixed()`), `wait_free_reader
 the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). With
 `local = true` the topic stays on this machine: an output is not sent outside, an input is
 not fed from outside, even when a ROS 2 node publishes the topic. With `integrity = true`
-(`.with_integrity()`) an output adds a check to what it writes and an input refuses what does not
+(`.with_integrity()`; `.with_local()` for a topic that never leaves the machine) an output adds a check to what it writes and an input refuses what does not
 match (damaged, of another topic, without a check) as if it had not come; every writer of the
 topic must add it ([features](features.md#checked-messages)). With `valid_for`
 (`.with_valid_for(std::chrono::milliseconds(300))`) each message of an output is good for
@@ -684,7 +684,8 @@ activity("work", crom::hz(5.0).on_request(fibonacci_), &Server::work);
 - **On a request** to a server (`Server`, `ActionServer`, `GoalsServer`):
   `crom::on_request(servers...)` has no clock; `.on_request(servers...)` adds it to a clock.
 - **On a trigger** another activity raises, in any thread: a trigger of the component.
-- **On data it does not own** (D-162): `.on_new_data_of(scan)` wakes it on inputs another
+- **On data it does not own** (D-162): `.on_new_data_of(scan)` (`crom::on_new_data_of(scan)`
+  has no clock; a `GenericIn` is an input as any other) wakes it on inputs another
   part of the program reads (it follows them when they move), and `.on_topics({"/scan"})` on
   topics by name, without reading them. A step given to `run()` wakes on its own inputs and
   servers only (it then runs as an activity of one step); these and `hz_from` are of an
@@ -877,6 +878,7 @@ robot.when_quiet([&] {
 ```cpp
 crom::Shared<Costmap> map("map");            // the latest value, of any type that can be copied
 crom::Mailbox<Notice> notices("notices", 8); // notices, in order, 8 at a time, of any type
+crom::Mailbox<Notice> later;                 // declared empty, made later by assignment (D-160)
 auto writer = map.writer();       // to one activity: writer.publish(costmap);
 auto reader = map.reader();       // to another: const Costmap * now = reader.get();  (null before the first)
 auto sender = notices.sender();   // anybody: sender.send(Notice{...}) is false when full
@@ -939,7 +941,7 @@ state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
 `nav_state_map`), also those made while it runs. The description says it once, with one
 `max_hold` for any of them, and `crom check` counts one wait for each task of less priority.
 One of a family is used by the users of its family (made with none of its own), so what is
-declared of the family holds for each of it.
+declared of the family holds for each of it. A `crom::Guarded<T>` declared empty (D-160) is given its state later by assignment; used before, it throws saying so. `with` and `recover` take any callable, a named one (an lvalue) as well as a lambda written in place.
 
 ## Actions
 

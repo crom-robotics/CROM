@@ -1126,6 +1126,24 @@ pub fn plan_run<'a, 'l, S: Source>(
             )));
         }
     }
+    // The main cycle of a component given to the run is its driver: a step of a chain cannot
+    // be it too.
+    for component in components.iter().filter(|c| !c.follows()) {
+        let fqn = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let unnamed =
+            chains.iter().find(|c| c.stages.iter().any(|(name, setup, _)| *name == fqn && setup.cycle.is_none()));
+        if let Some(chain) = unnamed {
+            return Err(Error::Cycle {
+                name: fqn,
+                reason: format!(
+                    "it is a step of chain '{}' and is also given to the run, which drives its life cycle with a main \
+                     cycle of its own: name its cycle in the chain (`.cycle(\"name\")`), or give the run the chain only, \
+                     without the component",
+                    chain.owner.name
+                ),
+            });
+        }
+    }
     // What the components keep runs first, in the order they were kept; then what was given.
     let mut all: Vec<Activity<'a>> =
         components.iter().flat_map(|c| c.take_kept_activities()).map(Activity::for_less_long).collect();
