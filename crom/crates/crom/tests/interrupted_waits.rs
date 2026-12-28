@@ -43,29 +43,33 @@ fn component(dir: &PathBuf, name: &str) -> Component<MemorySource> {
     Component::builder(name).domain(domain).interfaces(s).build().unwrap()
 }
 
-// Asks for a shutdown after `after`, from another thread, as a signal would.
-fn shut_down_after(after: Duration) -> std::thread::JoinHandle<()> {
+// Asks for a shutdown after `after`, from another thread, as a signal would: when it asked.
+fn shut_down_after(after: Duration) -> std::thread::JoinHandle<Instant> {
     std::thread::spawn(move || {
         std::thread::sleep(after);
+        let asked = Instant::now();
         crom::shutdown("test");
+        asked
     })
 }
 
-// Runs `wait`, asking to shut down meanwhile: it ends soon after, saying why.
+// Runs `wait`, asking to shut down meanwhile: it ends soon after, saying why. The shutdown is
+// asked 150 ms after its thread starts, which may be before this one goes on: what is
+// compared is the instant it was asked.
 fn ends_at_once(what: &str, wait: impl FnOnce() -> Result<(), Error>) {
     crom::clear_shutdown();
     let asker = shut_down_after(Duration::from_millis(150));
-    let started = Instant::now();
     let result = wait();
-    let took = started.elapsed();
-    asker.join().unwrap();
+    let ended = Instant::now();
+    let asked = asker.join().unwrap();
     crom::clear_shutdown();
     match result {
         Err(Error::Unanswered { reason, .. }) => assert!(reason.contains("shutting down"), "{what}: {reason}"),
         other => panic!("{what}: expected a wait ended by the shutdown, got {other:?}"),
     }
-    assert!(took >= Duration::from_millis(150), "{what}: ended before the shutdown ({took:?})");
-    assert!(took < Duration::from_secs(2), "{what}: the shutdown did not end it ({took:?})");
+    assert!(ended >= asked, "{what}: ended {:?} before the shutdown", asked.saturating_duration_since(ended));
+    let after = ended.saturating_duration_since(asked);
+    assert!(after < Duration::from_secs(2), "{what}: the shutdown did not end it ({after:?})");
 }
 
 #[test]
