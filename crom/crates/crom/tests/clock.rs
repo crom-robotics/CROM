@@ -371,6 +371,41 @@ fn a_step_is_told_once_when_the_time_starts_again() {
 }
 
 #[test]
+fn a_simulator_that_takes_over_makes_nobody_late() {
+    // A simulator starts while the cycles run on the clock of the system, as Gazebo does when
+    // its /clock appears (time from 0): the switch, there and back, is no late cycle.
+    let t = TestDomain::new();
+    let component = t.component("node");
+    // Each step on the clock of the system starts at once: only a stall of a second is late.
+    let mut cycle = Cycle::for_component(&component, schedule(1000)).unwrap();
+    let mut step = || loop {
+        match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(tick) => {
+                cycle.end(&mut ());
+                return (tick.now.nanoseconds(), tick.time_reset);
+            }
+            Begin::Held(_) | Begin::Rest | Begin::Transition(_) => {}
+            Begin::Stop(stop) => panic!("{stop:?}"),
+        }
+    };
+    let wall = step();
+    assert!(wall.0 > T0 && !wall.1, "{wall:?}");
+    // Its time stands still between the instants it gives: the machine makes nobody late.
+    let simulator =
+        ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanoseconds(0), 0.0).unwrap().unwrap();
+    assert_eq!(step(), (0, true));
+    for instant in 1..=3 {
+        simulator.set(Time::from_nanoseconds(instant * 1000 * MS), 0.0);
+        assert_eq!(step(), (instant * 1000 * MS, false));
+    }
+    drop(simulator);
+    let back = step();
+    assert!(back.0 > T0 && back.1, "{back:?}");
+    let report = cycle.report();
+    assert_eq!((report.steps, report.deadline_misses), (6, 0), "{report:?}");
+}
+
+#[test]
 fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     let t = TestDomain::new();
     // A page as a killed simulator leaves it: claimed, and nobody holding it.
