@@ -236,7 +236,8 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
         // Alive: its services answer.
         assert_eq!(t.ask("/holder", Transition::Deactivate), TRANSITION_OK);
         assert_eq!(t.state_of("/holder"), Some(State::Inactive));
-        assert_eq!(t.state_of("/other"), Some(State::Active));
+        // The other is taken to active by the run as well, as soon as it gets there.
+        wait_for("the other active", || t.state_of("/other") == Some(State::Active));
         assert_eq!(t.ask("/other", Transition::Shutdown), TRANSITION_OK);
         let reports = run.join().unwrap().unwrap();
         assert!(reports.activities.is_empty() && reports.chains.is_empty());
