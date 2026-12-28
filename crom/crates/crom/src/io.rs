@@ -164,9 +164,9 @@ struct Source {
     head: Option<Event>,
     end: u64,
     // With a history: the last message a drain handed out as its latest value, the history
-    // not there yet (its writer sets the slot first), and the last one handed out before it.
-    // The history then counts it lost never, and what it skipped between them once (D-171).
-    handed: (u64, u64),
+    // not there yet (its writer sets the slot first, then its history: the ones before it
+    // are there). Overwritten in the history, it is not counted lost (D-171).
+    handed: u64,
 }
 
 // One message of a drain: when it was published, and whether its bytes are held by the
@@ -191,33 +191,19 @@ impl Source {
     // copied: the history holds its bytes. Returns how many were lost meanwhile.
     fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
         self.head = None;
-        let Source {
-            history: Some(history),
-            reader,
-            taken,
-            refused,
-            declined,
-            lost,
-            end,
-            head,
-            handed,
-            superseded,
-            ..
-        } = self
+        let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, handed, .. } = self
         else {
             return 0;
         };
-        let (after, latest) = *handed;
+        let latest = *handed;
         let mut lost_here = 0;
         while let Some(past) = history.next_before(*end) {
             // What it lost just before this one, but for the one handed out as the latest value.
             let gap = past.lost - u64::from(latest != 0 && latest < past.seq && latest >= past.seq - past.lost);
             if past.seq <= *taken || past.seq == *declined {
-                // Handed out already; or one before the latest value handed out, which never comes
-                // after it: lost. Said with the next message of its writer that comes out.
-                let skipped = u64::from(!*superseded && past.seq > after && past.seq < latest);
-                lost_here += gap + skipped;
-                *lost += gap + skipped;
+                // Said with the next message of its writer that comes out.
+                lost_here += gap;
+                *lost += gap;
                 continue;
             }
             lost_here += gap;
@@ -747,7 +733,7 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
-                    handed: (0, 0),
+                    handed: 0,
                 });
                 *changes += 1;
             }
@@ -968,7 +954,6 @@ impl Sources {
             }
             let Some((index, event)) = next else { break };
             let source = &mut self.list[index];
-            let taken_before = source.taken;
             source.taken = source.taken.max(event.seq);
             // What was lost before it, and before the ones of its writer that did not come out.
             let lost = event.lost + std::mem::take(&mut source.lost);
@@ -987,8 +972,7 @@ impl Sources {
             if event.from_history {
                 lost_now += self.list[index].advance(check, &mut refusals);
             } else if self.list[index].history.is_some() {
-                let source = &mut self.list[index];
-                source.handed = (taken_before, event.seq);
+                self.list[index].handed = event.seq;
             }
             match result {
                 None => self.list[index].lost = lost,

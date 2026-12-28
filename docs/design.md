@@ -8250,9 +8250,8 @@ from the text above:
     as one (`greedy_client` takes as it calls, and every call is answered or told lost).
   - **Counted once.** A writer sets its slot before its history: a drain may hand out a
     message as the latest value while the history has not got to it yet (its end is taken when
-    the drain begins). The reader keeps that message and the last one handed out before it; the
-    history then counts neither that one, if it overwrote it, nor ever hands it out again, and
-    counts the ones between them, which never come after it, as lost once. Before, the one handed
+    the drain begins; the ones before it are in the history already). The reader keeps which one
+    it was: the history never hands it out again, nor counts it lost if it overwrote it. Before, the one handed
     out was counted lost too when the history overwrote it: 401 of 400 calls answered or told
     lost (`lost_and_answered_add_up_to_what_was_asked_with_a_server_that_runs_meanwhile`).
   - **Not covered.** The gateway as the server of local clients reads their requests with its
