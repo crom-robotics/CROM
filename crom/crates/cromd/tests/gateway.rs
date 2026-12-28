@@ -387,6 +387,74 @@ fn what_never_came_of_a_writer_outside_is_lost_to_the_readers_here() {
     assert_eq!(f.stats().errors, 0);
 }
 
+// What crosses machines is checked end to end (D-185): every message the gateway sends carries
+// the check of what it read, and what comes with a check that does not match is never read,
+// is counted and is told lost before the next message of its writer.
+#[test]
+fn a_message_changed_on_its_way_between_machines_is_refused_and_told_lost() {
+    use crom_shm::integrity::{topic_id, Check};
+    let f = Fixture::new();
+    let id = topic_id("/checked_way", &hash_of(TEXT).0);
+    // Sent: what a reader outside gets carries the check of its bytes, number and stamp.
+    let mut c = f.component("/", "talker");
+    let mut out = c.connect_out::<Text>("/checked_way").unwrap();
+    let (_token, _sub, rx) = f.external_subscriber("/checked_way", TEXT);
+    f.wait_stats("the forwarder", |s| s.outbound == 1);
+    let (payload, attachment) = eventually("a sample sent", || {
+        out.set(&Text("sent".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok()
+    });
+    let a = Attachment::decode(&attachment.unwrap()).unwrap();
+    // Checked for the way (its writer declared no integrity: not its writer's check).
+    assert!(a.check.is_some());
+    assert_ne!(a.check, Check::of(id, a.sequence as u64, a.timestamp_ns, &payload).value());
+
+    // Received: a writer of another CROM machine, as its gateway sends.
+    let mut l = f.component("/", "listener");
+    let options = Options { depth: 16, ..Options::with_capacity(64) };
+    let mut input = l.connect_in_with::<Text>("/checked_in", options).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let id = topic_id("/checked_in", &hash_of(TEXT).0);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/checked_in", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let put = |sequence: i64, text: &str, changed: bool| {
+        let mut bytes = encode_text(text);
+        let crc = Check::of(id, sequence as u64, 1, &bytes).value();
+        if changed {
+            let last = bytes.len() - 2;
+            bytes[last] ^= 0x20;
+        }
+        let a = Attachment { sequence, timestamp_ns: 1, gid: [5; 16], check: crc };
+        publisher.put(&bytes, Some(&a.encode())).unwrap();
+    };
+    eventually("the first sample", || {
+        put(1, "one", false);
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    f.settle();
+    input.drain(|_, _| {}).unwrap();
+    let refused = f.stats().refused_in;
+    put(2, "two", true);
+    put(3, "three", false);
+    let mut got = Vec::new();
+    eventually("the third", || {
+        input.drain(|t, info| got.push((t.0.clone(), info.lost))).unwrap();
+        (got.last().map(|g| g.0.as_str()) == Some("three")).then_some(())
+    });
+    // The changed one was never read; it is the loss said before the next.
+    assert_eq!(got, [("three".to_string(), 1)]);
+    assert_eq!(f.stats().refused_in, refused + 1);
+    assert_eq!(input.lost(), 1);
+    // From outside CROM (a ROS 2 node): no check, taken as it comes.
+    let plain = Attachment { sequence: 9, timestamp_ns: 1, gid: [6; 16], check: None };
+    publisher.put(&encode_text("ros"), Some(&plain.encode())).unwrap();
+    eventually("the plain one", || {
+        input.drain(|t, _| got.push((t.0.clone(), 0))).unwrap();
+        (got.last().map(|g| g.0.as_str()) == Some("ros")).then_some(())
+    });
+}
+
 // Found by the stress bench (`two_machines`): a slot of the gateway that grew for a larger
 // message from outside made its readers count lost the messages they had read in the slot
 // before, a loss that never was.
@@ -2916,12 +2984,16 @@ fn a_signed_topic_goes_out_signed_and_what_does_not_match_stays_here() {
     let id = crom::integrity::topic_id("/cmd", &hash_of(TEXT).0);
     let check = crom::integrity::Check::from_crc(a.check);
     assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, &payload), crom::integrity::Verdict::Good);
-    // What carries no check travels as rmw_zenoh sends it.
+    // What its writer does not check is checked for the way only (D-185): a topic that
+    // requires its writers' check does not take it for one.
     unchecked.set(&Text("plain".into())).unwrap();
-    let (_, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
-    let attachment = attachment.unwrap();
-    assert_eq!(attachment.len(), crom_zenoh::protocol::ATTACHMENT_LEN);
-    assert_eq!(Attachment::decode(&attachment).unwrap().check, None);
+    let (plain, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
+    let attachment = Attachment::decode(&attachment.unwrap()).unwrap();
+    let plain_id = crom::integrity::topic_id("/plain", &hash_of(TEXT).0);
+    let check = crom::integrity::Check::from_crc(attachment.check);
+    let verdict = check.verify(plain_id, attachment.sequence as u64, attachment.timestamp_ns, &plain);
+    assert_eq!(verdict, crom::integrity::Verdict::Wrong, "not its writer's check");
+    assert!(attachment.check.is_some());
     // Damaged here, it is not sent: it would be refused there.
     let now = crom_shm::monotonic_now_ns();
     let fault = crom::faults::Fault {

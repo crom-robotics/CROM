@@ -7569,6 +7569,33 @@ recovers (it falls behind and counts, it never blocks a writer).
   before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
   on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
   not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **Slow comebacks after short cuts, and what grew** (2026-12-28). Two more findings of the
+  full level, both of the bench or of Zenoh, none of CROM's own paths:
+  - A cut of 1 s took 10 to 20 s to come back (seeds 2 and 3, cut 16). Counters of both daemons
+    every half second (`CROM_STATS_PERIOD`, now stamped, and `puts_waited`) showed data flowing
+    on both sides right after the heal, the gateway never waiting to put; `ss` in router a's
+    namespace showed the link's TCP window at 1 to 4 segments after the cut, regained over some
+    12 s, against 10 to 15 before: the bench offered some 300 KB/s on a link that carries about
+    that under its netem profiles, so after any loss the link fell behind its load and what
+    queued behind the backlog (the answers of services and goals) waited. The bench now sends
+    its big topic at 2 Hz instead of 5 (some 64 KB/s, under half the link): the same cuts come
+    back in 2.7 and 4.4 s.
+  - Twice a link remade after a long cut stayed broken until the next remake (seed 7, 48 s;
+    seeds 2 and 3, 36 to 52 s): router a connected to router b twice within 0.6 s after one
+    close ("Successfully connected to configured peer" twice), and router b then dropped what
+    came ("zenoh::bug: Unknown source ZID", 16 000 to 18 600 times) until the next close and
+    connect mended it. It is `rmw_zenohd`'s (Zenoh 1.10.1), outside CROM; open: report it to
+    Zenoh with these logs (asking fmrico before posting), and look for a configuration that
+    avoids the second connect. The bench keeps failing on it, as it must.
+  - What grew (cromd threads 19 to 25, descriptors 41 to 49; router b 9 to 11 threads) was, by
+    the names the bench now gives (threads by pool, descriptors by kind, at the floors), the
+    gateway's bridges for the other side (`cromd-forward`, `cromd-requests`, reply topics),
+    which it rightly lets go while a cut takes the other side away (nobody outside listens,
+    D-14) and makes again after: the quietest sample of the first half was in a cut. The bench
+    leaves the spans from a cut to everything being back out of that check; three full runs
+    since show no growth, routers included. In `ros2_bridge_load` the clients of the first phase
+    stayed alive through the second, and the daemon held their reply topics: they now leave
+    once judged.
 - **A router configuration for links that are cut** is documented (`docs/features.md`, "When
   the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
   one rides through longer cuts with nothing lost while the router holds whatever else goes to
@@ -7683,7 +7710,9 @@ tests (D-173).
 
 ### 13.22 What crosses machines is checked end to end (D-185)
 
-**Status.** Accepted (fmrico 2026-12-28), with two conditions: measure the cost per message before closing it, and keep trying to reproduce the corruption with the instrumentation to confirm the cause.
+**Status.** Implemented (2026-12-28; accepted by fmrico the same day, with two conditions:
+measure the cost per message before closing it, and keep trying to reproduce the corruption
+with the instrumentation to confirm the cause; see "As implemented").
 
 **The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
 message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
@@ -7727,10 +7756,46 @@ link is exactly when a critical system must not take wrong data. Checking only t
 with `integrity`: the defect is the link's, not the topic's. Detecting it in each reader: one
 check where the message enters the machine is enough, and it is where the loss is told.
 
-**Tests (when implemented).** A gateway test that puts a message whose bytes changed after its
-check (as the cut frame does) and sees it refused, counted and told lost, never read; a
-query and a reply the same; the bench's `two_machines` judges, as now, that no message is ever
-read wrong, and reports what the gateway refused.
+**Tests.** A gateway test that puts a message whose bytes changed after its check (as the cut
+frame does) and sees it refused, counted and told lost, never read; a query and a reply the
+same; the bench's `two_machines` judges, as now, that no message is ever read wrong.
+
+**As implemented** (`cromd/src/wire_check.rs`, `gateway.rs`, `services.rs`, `numbering.rs`):
+- **One check, made as the slot is read.** The forwarder makes the CRC of D-110
+  (`Check::of(topic, number on Zenoh, stamp, bytes)`, `wire_check::seal`) of the bytes it reads
+  in the slot, before the put, for every topic: a loaned buffer (D-115) that changed after it
+  was read is caught there too. A topic's id is D-110's (`topic_id(topic, type hash)`), so a
+  topic declared with `integrity` keeps one check end to end; a service's requests and replies
+  each have their own (`service_id(key, "request" | "reply")`): a reply does not pass for a
+  request, nor one service for another. The gateway asking outside for a local client seals its
+  query; the gateway answering for a local server seals its reply.
+- **Verified before anything is written or answered** (`wire_check::verify`): a sample, before
+  it goes into the slot (before its stamps are moved, D-28); a query, before it is handed to a
+  server; a reply, before it is written on the client's reply topic. What does not match is
+  counted (`refused_in`, said as "refused ... from outside" with why, at most every 10 s) and
+  never read. A sample refused of a writer already heard from is told lost before its next
+  message (`GatewaySlot::lose`: the reader's drain and `lost()` say it, as lost on the link,
+  13.20); a query refused gets no answer, so its asker's gateway tells its client
+  `Error::Lost { cause: Loss::OnLink }`; a reply refused is no answer, told the same way.
+- **What carries no check.** A message of a CROM daemon always carries one: the gateway knows
+  the daemons of the domain by their announcements (`@crom/...`) and refuses as `Unchecked` a
+  message whose publisher id is of one of them and has no check (`Origins`). A message from
+  outside CROM (a ROS 2 node, `rmw_zenoh`) carries none and is taken as it comes, unless its
+  topic is declared with `integrity` (D-110). The answers to `get_type_description`, metadata
+  asked by ROS 2 tools, are not sealed. A reply whose attachment cannot be read is taken as
+  one of outside: `rmw_zenoh` always sends one, a CROM daemon a checked one.
+- **Cost, measured** (`crom-shm/tests/check_cost.rs`, release, one check made and one verified,
+  as the two gateways do; software CRC32C, slice by 8): 64 B 0.05 us; 1 KiB 1.3 us; 16 KiB
+  19 us; 48 KiB 51 us; 1 MiB 1.07 ms: about 1 us per KiB for both ends, half at each. Against
+  the hop through `cromd` (13.7: some 70 to 100 us for 64 KiB, about 1.3 ms for 1 MiB) that is
+  up to some 40 % more for large messages between CROM machines; small ones pay nothing worth
+  measuring. The estimate of the proposal (hardware CRC, some 5 us for 48 KiB) holds only with
+  the processor's CRC32C instruction, which the core does not use: it would take either a
+  dependency that uses it or encapsulated `unsafe` (`std::arch`), both for fmrico. Open: that
+  choice; the latency bench of 13.7 with and without, between two machines.
+- **Confirming the cause.** The instrumentation is kept (checksums at the put, at the return
+  of a loan and at the receive; the bench keeps every message read wrong, whole); in the runs
+  since it was added (16 full runs, 0 messages read wrong) the corruption did not come again.
 
 ## 14. Services, actions, parameters, TF and recording
 

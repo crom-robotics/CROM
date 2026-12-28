@@ -100,6 +100,11 @@ pub(crate) struct Gaps {
 }
 
 impl Gaps {
+    /// Whether writer `gid` is followed: it was heard from.
+    pub(crate) fn knows(&self, gid: &[u8; 16]) -> bool {
+        self.last.contains_key(gid)
+    }
+
     /// Message `seq` of writer `gid` came: how many of that writer never came just before it.
     /// The first of a writer counts nothing (what came before was not for this reader), nor
     /// does one that is not after the last (sent twice, or again as part of the past).
