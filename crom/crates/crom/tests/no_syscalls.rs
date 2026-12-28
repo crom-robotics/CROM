@@ -506,8 +506,9 @@ fn a_late_real_time_cycle_reads_its_figures_once_to_say_why() {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
         let mut one = |n: u32| match cycle.begin(&mut ()).unwrap() {
             Begin::Step(_) => {
-                // Its own work past the deadline, on the clock that makes no system call.
-                if n == 4 {
+                // Its own work past the deadline, on the clock that makes no system call: in
+                // the first counted cycle, so that a line said here is of it.
+                if n == 2 {
                     let start = std::time::Instant::now();
                     while start.elapsed() < Duration::from_millis(3) {}
                 }
@@ -567,8 +568,11 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
     let mut input = c.connect_in::<Reading>("/theirs").unwrap();
     // Others: readers of its output and writers of its input, made and dropped all along.
     let stop = std::sync::Arc::new(AtomicBool::new(false));
+    // How many changes the churn made so far: the cycles go on until it made enough (a thread
+    // of no real time on a loaded machine makes fewer in a given time: 16.18).
+    let made = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let churn = {
-        let (dir, stop, fixed) = (dir.clone(), stop.clone(), fixed);
+        let (dir, stop, fixed, made) = (dir.clone(), stop.clone(), fixed, made.clone());
         std::thread::spawn(move || {
             let mut other = component(&dir, "other");
             let mut writer = other.connect_out_with::<Reading>("/theirs", fixed).unwrap();
@@ -583,6 +587,7 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
                 drop(std::mem::replace(&mut writer, next));
                 writer.set(&Reading { count: 2, value: 0.0 }).unwrap();
                 changes += 1;
+                made.store(changes, SeqCst);
                 std::thread::sleep(Duration::from_millis(3));
             }
             changes
@@ -615,18 +620,22 @@ fn readers_and_writers_that_come_and_go_cost_a_real_time_cycle_no_system_call() 
         one(1);
         one(2);
         gate.on();
-        for n in 3..=1000 {
+        // A thousand cycles at least, and until the churn made twenty changes (at most a
+        // hundred thousand: 50 s).
+        let mut n = 3;
+        while n <= 1000 || (made.load(SeqCst) < 20 && n < 100_000) {
             one(n);
+            n += 1;
         }
         gate.off();
         drop(one);
         let report = cycle.report();
         drop(cycle);
-        (report.steps, report.deadline_misses, switches)
+        (report.steps, report.deadline_misses, switches, n - 1)
     });
     stop.store(true, SeqCst);
     let changes = churn.join().unwrap();
-    assert_eq!(steps.0, 1000);
+    assert_eq!(steps.0, steps.3);
     assert!(steps.2 >= 5, "the step read only {} writers: the replaced ones were not taken", steps.2);
     assert!(changes >= 20, "only {changes} changes of readers and writers");
     let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
