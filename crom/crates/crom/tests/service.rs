@@ -1266,7 +1266,8 @@ fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
             Ok(())
         })
         .unwrap()
-        .on_request().at_most(100.0);
+        .on_request()
+        .at_most(100.0);
     let asking = ask_in_turn(&t, 3, Duration::from_millis(80));
     chain.run_alone().unwrap();
     let took = asking.join().unwrap();
