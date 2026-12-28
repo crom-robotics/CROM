@@ -14293,7 +14293,15 @@ a stuck step and a lost component. What arrives in the following 5 s joins the s
 
 **A single reporting path.** The core has one place through which it says what happens to a
 component: `crom/src/report.rs` (`Teller`). It writes the console line, as before, and an
-event in the box if the box is on. Cycles, the step watchdog, faults, the logger, groups and
+event in the box if the box is on. The line is written in one `write` on the process's
+standard error, through a copy of it made with the first teller (off the cycles), under no
+lock: the lock of Rust's `stderr` is the process's, and a late real-time cycle that said so
+waited there for whatever thread was writing (two tests warning at once on a loaded machine,
+`no_syscalls.rs`; a cycle waited a whole second behind a holder in
+`a_late_cycle_says_so_without_waiting_for_the_console`). A line (at most 1 KiB) fits in one
+`write`, which a pipe or a terminal never mixes with another's; what others write with several
+`write`s (Rust's `eprintln!`) may be cut by it, never the reverse. A program that moves its
+standard error elsewhere after its first component keeps the core's lines where they went. Cycles, the step watchdog, faults, the logger, groups and
 the clock warning do not write on their own; they call it. `cromd` has the equivalent for its
 own voice. The code is split in five pieces with strict boundaries: the ring protocol over
 atomic words (`crom-shm/src/boxring.rs`, pure, with its `loom` model); the ring of a domain
