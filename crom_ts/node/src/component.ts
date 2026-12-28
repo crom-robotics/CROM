@@ -254,7 +254,6 @@ const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Ou
 const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Inout_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
 const bridgeWatch = lib.func('int crom_bridge_watch(void *, _Out_ int *)');
-const bridgeStop = lib.func('int crom_bridge_stop(void *)');
 const bridgeTrace = lib.func('int crom_bridge_trace(void *, const char *, uint64_t, uint64_t)');
 const monotonicNs = lib.func('uint64_t crom_monotonic_ns(void)');
 const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Inout_ crom_run_report_t *)');
@@ -1545,8 +1544,8 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
       try {
         await step(cycle);
         cycle.record = null;
-        check(bridgeDone(bridge, true, false));
-        if (cycle.stopped) check(bridgeStop(bridge));
+        // A stop goes with the answer: no other step starts in between.
+        check(bridgeDone(bridge, !cycle.stopped, false));
       } catch (e) {
         thrown = e;
         cycle.record = null;

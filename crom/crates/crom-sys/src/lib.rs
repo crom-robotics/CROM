@@ -2670,8 +2670,8 @@ pub unsafe extern "C" fn crom_bridge_watch(bridge: *const crom_bridge_t, fd: *mu
     })
 }
 
-/// Answers the turn taken last, never waiting: for a step, whether it was made (false: it
-/// failed, the run ends); for a transition, whether it is accepted.
+/// Answers the turn taken last, never waiting: for a step, whether the run goes on (false:
+/// it was the last one, it failed or asked to stop); for a transition, whether it is accepted.
 #[no_mangle]
 pub unsafe extern "C" fn crom_bridge_done(bridge: *const crom_bridge_t, ok: bool, transition: bool) -> crom_status_t {
     guard(|| {
