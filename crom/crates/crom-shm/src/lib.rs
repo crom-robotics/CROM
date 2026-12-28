@@ -126,6 +126,7 @@ pub mod boxring;
 pub mod env;
 pub mod faults;
 pub mod files;
+pub mod guard;
 pub mod integrity;
 pub mod names;
 mod pilock;

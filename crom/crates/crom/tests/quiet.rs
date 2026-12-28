@@ -690,6 +690,8 @@ fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() 
     let domain = t.domain();
     let ask = |transition| crom::manage::transition(&domain, "/robot", transition, LONG).unwrap();
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, SeqCst));
         let run = s.spawn(|| crom::run(&[&*robot, &*other], vec![a, b], vec![]).map(|r| r.activities));
         // A failed assertion ends the run too, whatever state it is in.
         let _ends = Ends(&domain, &["/robot", "/other"]);
@@ -771,6 +773,8 @@ fn reads_in_quiet_withhold_cycles_and_leave_held_at_zero() {
     }
     let domain = t.domain();
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, SeqCst));
         let run = s.spawn(|| crom::run(&[&robot], vec![a, b], vec![]).map(|r| r.activities));
         let _ends = Ends(&domain, &["/robot"]);
         wait_for("the steps", || steps.load(SeqCst) > 5);

@@ -410,15 +410,6 @@ fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     assert!(clock.now().nanoseconds() > T0 / 2 && clock.now().nanoseconds() != T0);
 }
 
-// Runs something when it goes away, also when a test fails on its way.
-struct OnDrop<F: FnMut()>(F);
-
-impl<F: FnMut()> Drop for OnDrop<F> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
 // What one run in lockstep leaves: who ran at which instant, in the order it happened,
 // and what each published.
 type Trace = Vec<(String, i64, u64)>;
@@ -547,7 +538,7 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
         // Whatever happens below, everybody is let go: a failure is a failure, not a
         // test that never ends. In the order they are dropped: last declared, first.
         let (mut lockstep, rx) = (lockstep, rx);
-        let _free_everybody = OnDrop(|| {
+        let _free_everybody = crom::testing::defer(|| {
             block.store(true, Ordering::SeqCst);
             if let Some(path) = idle_status() {
                 let _ = crom_shm::request(&path, crom::Transition::Shutdown as u64, Duration::from_secs(10));
@@ -629,7 +620,7 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
         // Whatever happens below, everybody is let go: first told to end, then left to
         // run by the clock of the system, where they see it.
         let mut lockstep = lockstep;
-        let _let_go = OnDrop(|| done.store(true, Ordering::SeqCst));
+        let _let_go = crom::testing::defer(|| done.store(true, Ordering::SeqCst));
         // Two components in one thread, one after the other, and another on its own.
         let sequence = scope.spawn(|| {
             let mut sequence = crom::Sequence::new();
@@ -712,7 +703,7 @@ fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let mut lockstep = lockstep;
-        let _let_go = OnDrop(|| done.store(true, Ordering::SeqCst));
+        let _let_go = crom::testing::defer(|| done.store(true, Ordering::SeqCst));
         let sequence = scope.spawn(|| {
             let mut sequence = crom::Sequence::new();
             let stages = [("every", &every_cycle, 10), ("third", &third, 30), ("uneven", &uneven, 25)];
@@ -797,6 +788,8 @@ fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() 
         let fresh = AtomicU32::new(0);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+            let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::SeqCst));
             scope.spawn(|| {
                 // After the sequence is running: a writer it has to find.
                 std::thread::sleep(Duration::from_millis(300));

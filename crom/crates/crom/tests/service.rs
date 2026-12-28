@@ -466,6 +466,8 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
     // Outside a step, waiting is allowed again.
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::Relaxed));
         let stop = &stop;
         let server = &mut server;
         scope.spawn(move || {

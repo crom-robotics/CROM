@@ -271,6 +271,8 @@ fn readers_never_see_a_value_half_written_nor_go_back() {
     let mut writer = shared.writer().unwrap();
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::Relaxed));
         let readers: Vec<_> = (0..4)
             .map(|_| {
                 let mut reader = shared.reader().unwrap();

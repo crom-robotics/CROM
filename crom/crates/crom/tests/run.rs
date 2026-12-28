@@ -1480,6 +1480,8 @@ fn a_real_time_sequence_finds_a_writer_that_comes_after_it_started() {
     input.set_max_age(Some(Duration::from_millis(500)));
     let stepped = AtomicBool::new(false);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stepped.store(true, Ordering::SeqCst));
         let feeder = s.spawn(|| {
             // Once the sequence runs.
             std::thread::sleep(Duration::from_millis(300));
@@ -1524,6 +1526,8 @@ fn a_real_time_input_keeps_up_with_two_writers_whose_memory_grows() {
     let stop = AtomicBool::new(false);
     let steps = std::sync::atomic::AtomicU32::new(0);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let feeder = s.spawn(|| {
             std::thread::sleep(Duration::from_millis(200));
             let mut fast = localizer.connect_out::<Text>("/pose").unwrap();

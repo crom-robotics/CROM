@@ -81,6 +81,9 @@ impl Drop for TestDomain {
     }
 }
 
+/// Runs `f` when dropped, also when a panic unwinds: see [`crom_shm::guard::defer`].
+pub use crom_shm::guard::{defer, Defer};
+
 /// Waits until `condition` is true, at most `timeout`; if it never is, panics saying `what`
 /// it waited for.
 pub fn wait_until(mut condition: impl FnMut() -> bool, what: &str, timeout: Duration) {

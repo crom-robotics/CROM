@@ -90,6 +90,8 @@ mod watch {
         let done = AtomicBool::new(false);
         let seen = Mutex::new(Vec::new());
         let result = std::thread::scope(|threads| {
+            // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+            let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, SeqCst));
             threads.spawn(|| supervise(&listener, &done, &gate, &seen));
             let watched = threads.spawn(|| {
                 let fd = install();
@@ -436,6 +438,8 @@ fn a_late_cycle_says_so_without_waiting_for_the_console() {
     let schedule = Schedule::every(Duration::from_millis(2)).deadline(Duration::from_millis(1)).handle_signals(false);
     let (held, done) = (AtomicBool::new(false), AtomicBool::new(false));
     let ((steps, late), calls) = std::thread::scope(|threads| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| held.store(true, SeqCst));
         // Whoever writes on the console of the process, as long as the cycles run.
         threads.spawn(|| {
             let console = std::io::stderr().lock();

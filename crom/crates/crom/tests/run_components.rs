@@ -84,6 +84,11 @@ impl Drop for EndsRun {
     }
 }
 
+// Whether this machine lets a thread run real time: rates are promised only then (16.18).
+fn real_time_permitted() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
 fn every(ms: u64) -> Schedule {
     Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
@@ -139,6 +144,8 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         let _ends = EndsRun(stop.clone());
@@ -168,6 +175,8 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
     let stop = Arc::new(AtomicBool::new(false));
     let again = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let detector = &detector;
         let run = s.spawn(move || crom::run(&[detector], vec![again], vec![]));
         let _ends = EndsRun(stop.clone());
@@ -189,6 +198,8 @@ fn a_component_starts_in_the_state_it_says() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         let _ends = EndsRun(stop.clone());
@@ -248,6 +259,8 @@ fn a_follower_is_driven_by_its_leader_in_the_same_run() {
     let (moved, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let wave = counting(&arm, "wave", &moved, &stop);
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (robot, arm) = (&robot, &arm);
         let run = s.spawn(move || crom::run(&[robot, arm], vec![wave], vec![]));
         let _ends = EndsRun(stop.clone());
@@ -604,7 +617,7 @@ fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     let node = t.component("node");
     // At most every millisecond by its schedule; 100 Hz by what it asks for.
     let (asked, steps) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let mut work = node.activity("work", every(1)).unwrap();
+    let mut work = node.activity("work", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     let a = asked.clone();
     work.hz_from(move || {
         a.fetch_add(1, Ordering::SeqCst);
@@ -625,7 +638,9 @@ fn an_activity_asks_its_rate_each_time_its_component_becomes_active() {
     let took = started.elapsed();
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     let ran = steps.load(Ordering::SeqCst) as f64;
-    assert!(ran >= 20.0 && ran <= took.as_secs_f64() * 100.0 + 3.0, "{ran} steps in {took:?}");
+    // Never more often than asked; in real time, about as often (16.18, the rule of time).
+    let enough = ran >= 20.0 || !real_time_permitted();
+    assert!(enough && ran <= took.as_secs_f64() * 100.0 + 3.0, "{ran} steps in {took:?}");
     // Said after its step: refused.
     let mut late = node.activity("late", every(1)).unwrap();
     late.step((), |_, _| Ok(())).unwrap();
@@ -703,9 +718,9 @@ fn several_components_with_their_own_schedules_run_each_in_its_thread_at_its_rat
     let reports = crom::run(
         &[&fast, &middle, &slow],
         vec![
-            declared(&fast, every(10), 100, &f),
-            declared(&middle, every(20), u64::MAX, &m),
-            declared(&slow, every(50), u64::MAX, &s),
+            declared(&fast, every(10).realtime(crom::Realtime::IfPermitted), 100, &f),
+            declared(&middle, every(20).realtime(crom::Realtime::IfPermitted), u64::MAX, &m),
+            declared(&slow, every(50).realtime(crom::Realtime::IfPermitted), u64::MAX, &s),
         ],
         vec![],
     )
@@ -713,8 +728,10 @@ fn several_components_with_their_own_schedules_run_each_in_its_thread_at_its_rat
     let stops: Vec<Stop> = reports.activities.iter().map(|r| r.stop).collect();
     assert_eq!(stops, [Stop::Step, Stop::Together, Stop::Together], "{reports:?}");
     let (at50, at20) = (reports.activities[1].steps, reports.activities[2].steps);
-    assert!((40..=60).contains(&at50), "50 Hz for a second ran {at50} times");
-    assert!((15..=25).contains(&at20), "20 Hz for a second ran {at20} times");
+    // At their rates, in real time; elsewhere they ran meanwhile.
+    let rt = real_time_permitted();
+    assert!(if rt { (40..=60).contains(&at50) } else { at50 > 0 }, "50 Hz for a second ran {at50} times");
+    assert!(if rt { (15..=25).contains(&at20) } else { at20 > 0 }, "20 Hz for a second ran {at20} times");
     // Each in a thread of its own, none in the calling thread.
     let me = std::thread::current().id();
     let one = |list: &std::sync::Mutex<Vec<std::thread::ThreadId>>| {
