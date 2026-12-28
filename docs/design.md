@@ -7094,6 +7094,51 @@ topics would queue values nobody needs.
 not cross, or it crosses with its check); the bound of a blocked gateway on a link that never
 recovers (it falls behind and counts, it never blocks a writer).
 
+### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
+
+**Status.** Accepted by fmrico (2026-12-28); being implemented.
+
+**The problem.** A ROS 2 program that adds CROM's scheduling (D-124, the example
+`ros2_with_crom`) has to know two details nobody should have to know, and pays for a third:
+- two initialisations in a careful order: `crom::init`, then `rclcpp::init` with
+  `SignalHandlerOptions::None`, because CROM must keep Ctrl-C to stop its activities in order;
+- an activity that polls the executor (`crom::hz(100)` calling `executor.spin_some(0ms)`): up
+  to 10 ms added to every ROS 2 callback, CPU spent when nothing comes (against 3.3, "Light"),
+  and ports declared on an activity that only spins;
+- the same in Python with `rclpy`.
+
+**Decision.** A package `crom_ros2` in the CROM repository, the only part of CROM that depends
+on `rclcpp` and `rclpy`; the core keeps not depending on ROS 2. It only joins CROM and the two
+ROS 2 client libraries, which exist only in C++ and Python: scheduling, signals and life cycles
+stay in the core (the rule of 3.2 holds; `crom_dds_bridge` is the same kind of package).
+- **`crom::rclcpp::init(argc, argv)`** / **`crom_ros2.rclpy.init(args)`**: both
+  initialisations in the right order; CROM keeps the signals, ROS 2 gets its own arguments
+  (`--ros-args`). When CROM has stopped, ROS 2 is shut down.
+- **`crom::rclcpp::run(...)`** / **`crom_ros2.rclpy.run(...)`** take, mixed in any order,
+  CROM components, chains and activities, and ROS 2 nodes and executors. Loose nodes go to an
+  executor it makes; each executor spins (`spin()`, blocking) in a thread of CROM, so ROS 2
+  callbacks run when their messages come: no polling, no added latency. Ctrl-C or the end of the
+  run cancels the executors and stops everything in order; `crom ps` shows the ROS 2 thread of
+  the process for what it is.
+- **`crom::rclcpp::spin_at(node_or_executor, schedule)`** / **`spin_at(...)`**: the explicit
+  option for whoever wants ROS 2's callbacks to run at a rate CROM schedules (an activity of the
+  process that spins its executor), so they never compete with the other activities outside
+  their turn. Event-driven is the default.
+- **Life cycles stay apart.** `crom lifecycle set … deactivate` governs CROM's activities, not
+  ROS 2's callbacks: ROS 2 nodes have their own life cycle (managed nodes), and mixing the two
+  would confuse both.
+
+**What it replaces.** In programs with ROS 2: the two `init` calls, the activity that spins, the
+manual signal options. D-124 (activities of the process without a component) stays: it is what
+`crom_ros2` uses underneath.
+
+**Tests.** C++ and Python: one init, a program with activities, a node and an executor stopped by
+SIGINT in order (exit 0, no callback after the stop); a ROS 2 callback's latency with the event
+executor (no 10 ms quantum) against the old polling; `spin_at` runs callbacks only in its turns;
+CROM's process life cycle does not stop ROS 2 callbacks; ROS 2 arguments reach ROS 2. The site's
+`ros2_with_crom` examples and the Book's first part move to this form, and they are acceptance
+tests (D-173).
+
 ## 14. Services, actions, parameters, TF and recording
 
 A topic that holds the latest value does not cover requests, long-running goals, configuration,
@@ -15098,3 +15143,4 @@ When you add a decision, add its row.
 | D-175 | 13.20 What crosses machines is lost only where it is counted | 13.x, D-171, D-164 |
 | D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
+| D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
