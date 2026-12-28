@@ -1205,8 +1205,11 @@ if (rarely()) {component.warn("no map yet");}
 
 `debug`, `info`, `warn`, `error` and `fatal` (or `log(crom::Level, text)`) print on the
 standard error of the program, in the format of ROS 2, and publish on `/rosout`. Messages
-below `info` are left out unless `set_log_level` or `CROM_LOG_LEVEL` says otherwise. It
-allocates: not for a step that runs in real time.
+below `info` are left out unless `set_log_level` or `CROM_LOG_LEVEL` says otherwise. They
+allocate nothing, also in a step that runs in real time (D-186): the format is filled in a
+buffer of their own (a longer text is cut, and the console says so), and the line is handed to
+the thread of the console and written on `/rosout` without waiting. A `std::string` built for
+them is the caller's allocation; the format with its arguments is not.
 
 ## Events: outputs that keep their messages
 

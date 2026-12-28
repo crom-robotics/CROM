@@ -697,7 +697,9 @@ Crom.Log_Warn (Component, "the map is old");
 `Log_Debug`, `Log_Info`, `Log_Warn`, `Log_Error` and `Log_Fatal` (or `Crom.Log`) print on
 the standard error of the program, in the format of ROS 2, and publish on `/rosout`.
 `Crom.Set_Log_Level` leaves out the less serious ones; below `Info` they are left out
-unless `CROM_LOG_LEVEL` (`debug`, `info`, `warn`, `error`, `fatal`) says otherwise.
+unless `CROM_LOG_LEVEL` (`debug`, `info`, `warn`, `error`, `fatal`) says otherwise. They
+allocate nothing, also in a step that runs in real time (D-186): the text goes to the core as
+it is, is handed to the thread of the console and written on `/rosout` without waiting.
 
 An output connected with `History => 32` in its options keeps its last messages, and
 `Drain` on any input of the topic delivers every one of them, oldest first.
