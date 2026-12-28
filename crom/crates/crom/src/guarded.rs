@@ -466,7 +466,7 @@ impl<T> Guarded<T> {
                 users.iter().any(|u| u.id() == here)
             } else {
                 activity::in_transitions_of(|c| users.iter().any(|u| u.is_of(c)).then_some(())).is_some()
-                    || !users.iter().any(|u| u.taken())
+                    || !users.iter().any(|u| u.runs())
             };
         if allowed {
             return Ok(());

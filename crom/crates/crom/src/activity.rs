@@ -84,8 +84,6 @@ pub struct Owner {
     // Its step was handed over to code outside the threads of CROM (`crate::turns`), whose
     // thread writes its outputs while the one of the activity waits for the answer.
     lent: AtomicBool,
-    // A run took it: from before its thread is let go until the run ends (D-179).
-    taken: AtomicBool,
 }
 
 /// Where an activity is in the description of the program (`--crom-describe`).
@@ -111,7 +109,6 @@ impl Owner {
             of: None,
             components: Mutex::new(Vec::new()),
             lent: AtomicBool::new(false),
-            taken: AtomicBool::new(false),
         })
     }
 
@@ -161,12 +158,6 @@ impl Owner {
     // its first transition to after every thread of it ended, or while a thread runs it.
     pub(crate) fn runs(&self) -> bool {
         self.in_run.load(Ordering::Acquire) > 0 || self.running.load(Ordering::Acquire)
-    }
-
-    // Whether a run has it, its thread let go or about to be (D-179): what it shares is its
-    // from then on, also during the first transitions of its components.
-    pub(crate) fn taken(&self) -> bool {
-        self.taken.load(Ordering::Acquire) || self.runs()
     }
 
     /// Whether this thread may write a port of this activity: its own thread, or anybody
@@ -1401,27 +1392,6 @@ fn drive_all(
         (None, Some(i)) => chains[i].take().map(|l| Here::Steps(Box::new(l))),
         _ => None,
     };
-    // Every activity and chain of the run is taken by it from now (D-179): its guarded states
-    // are its own also in the first transitions, before its thread runs.
-    struct Taken(Vec<Arc<Owner>>);
-    impl Drop for Taken {
-        fn drop(&mut self) {
-            for owner in &self.0 {
-                owner.taken.store(false, Ordering::Release);
-            }
-        }
-    }
-    let mut owners: Vec<Arc<Owner>> = ready.iter().flatten().map(|w| w.owner().clone()).collect();
-    owners.extend(chains.iter().flatten().map(|c| c.owner.clone()));
-    match &here {
-        Some(Here::Work(w)) => owners.push(w.owner().clone()),
-        Some(Here::Steps(c)) => owners.push(c.owner.clone()),
-        None => {}
-    }
-    for owner in &owners {
-        owner.taken.store(true, Ordering::Release);
-    }
-    let _taken = Taken(owners);
     let gate = Gate::default();
     std::thread::scope(|threads| {
         // One thread per piece of work, activities first and then chains, in the order given;
