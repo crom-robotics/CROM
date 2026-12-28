@@ -857,9 +857,15 @@ fn declared_schedules_drive_each_the_life_of_its_component_in_its_own_thread() {
         .unwrap();
     let reports = std::thread::scope(|s| {
         let t = &t;
+        let seen = steps.clone();
         let asker = s.spawn(move || {
             wait_for("both active", || {
                 t.state_of("/clocked") == Some(State::Active) && t.state_of("/woken") == Some(State::Active)
+            });
+            // Each has stepped once in its thread before one of them goes down.
+            wait_for("both stepping", || {
+                let seen = seen.lock().unwrap();
+                ["clocked", "woken"].iter().all(|who| seen.iter().any(|(w, _)| w == who))
             });
             // One page each, with its name: nothing that only drives, no `/x:x`.
             assert_eq!(listed(t), ["/clocked", "/woken"]);
