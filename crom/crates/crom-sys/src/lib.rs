@@ -5524,7 +5524,8 @@ mod tests {
         };
         assert_eq!(text(&c_name::<8>("/a:b")), "/a:b");
         assert_eq!(text(&c_name::<8>("/abcdefgh")), "/abcdef");
-        // Seven bytes of room: the third ñ (two bytes) would be cut in half, so it goes.
+        // Six bytes of room: the third ñ (two bytes) would be cut in half, so it goes.
+        assert_eq!(text(&c_name::<7>("/ññññ")), "/ññ");
         assert_eq!(text(&c_name::<8>("/ññññ")), "/ñññ");
         assert_eq!(text(&c_name::<1>("/x")), "");
         assert_eq!(text(&c_name::<CROM_RUN_REPORT_NAME_SIZE>(&"x".repeat(400))).len(), CROM_RUN_REPORT_NAME_SIZE - 1);

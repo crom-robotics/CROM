@@ -457,7 +457,7 @@ impl<T> Guarded<T> {
 
     // Who may use it here, as `with` says: its users; the code of the transitions of a
     // component one of them is of (its transitions use what its cycles use, 8.9); any other
-    // thread while none of them runs.
+    // thread while no run has any of them (D-179).
     fn allowed(&self, here: u64) -> Result<(), Error> {
         let inner = &*self.inner;
         let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
@@ -466,7 +466,7 @@ impl<T> Guarded<T> {
                 users.iter().any(|u| u.id() == here)
             } else {
                 activity::in_transitions_of(|c| users.iter().any(|u| u.is_of(c)).then_some(())).is_some()
-                    || !users.iter().any(|u| u.runs())
+                    || !users.iter().any(|u| u.taken())
             };
         if allowed {
             return Ok(());

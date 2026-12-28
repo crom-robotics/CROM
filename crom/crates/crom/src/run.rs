@@ -2005,7 +2005,7 @@ impl Cycle {
     // with its offset, or in an order its place in the period of the machine (its monotonic
     // clock, shared by its processes: D-49 (2)). Before its first cycle, an instant of its
     // grid reached less than half a period ago is taken: the thread of an activity comes a
-    // little after the origin of its run.
+    // little after the origin of its run; one later starts at the next instant.
     fn grid_start(&self) -> Instant {
         let (origin, offset) = match (&self.planned, self.run_origin) {
             (Some(crate::schedule::Entry::Order { offset, .. }), _) => (0, *offset),

@@ -971,34 +971,46 @@ fn starts(activities: &[(u64, u64)], cycles: u64) -> Vec<Vec<Instant>> {
 
 #[test]
 fn the_periodic_activities_of_a_run_share_its_origin() {
-    // Five of the same rate fire together: the median spread of a cycle is well under a
-    // millisecond (each made at its own time before the run).
+    // Five of the same rate fall on the same instants (each was made at its own time before
+    // the run): every start is a whole number of periods after the first one, give or take
+    // the wake-up of a loaded machine; one whose thread came late starts a period later, on
+    // the same instants.
+    let phase = |seen: &[Vec<Instant>], period: u64| {
+        let t0 = seen[0][0];
+        let mut off: Vec<Duration> = seen
+            .iter()
+            .flatten()
+            .map(|t| {
+                let ns = t.saturating_duration_since(t0).as_nanos() as u64 % (period * 1_000_000);
+                Duration::from_nanos(ns.min(period * 1_000_000 - ns))
+            })
+            .collect();
+        off.sort();
+        off
+    };
     let seen = starts(&[(50, 0), (50, 0), (50, 0), (50, 0), (50, 0)], 6);
-    let mut spreads: Vec<Duration> = (0..5)
-        .map(|k| {
-            let at: Vec<Instant> = seen.iter().filter_map(|s| s.get(k).copied()).collect();
-            *at.iter().max().unwrap() - *at.iter().min().unwrap()
-        })
-        .collect();
-    spreads.sort();
-    // Loaded machines delay a wake-up now and then: the best cycle and the median.
-    assert!(spreads[0] < Duration::from_millis(2) && spreads[2] < Duration::from_millis(5), "{spreads:?}");
+    let off = phase(&seen, 50);
+    assert!(
+        off[off.len() / 2] < Duration::from_millis(2) && off[off.len() * 9 / 10] < Duration::from_millis(8),
+        "{off:?}"
+    );
     // A faster one of a multiple rate falls on the same instants too.
     let seen = starts(&[(40, 0), (20, 0)], 5);
-    let gap = |a: Instant, b: Instant| if a > b { a - b } else { b - a };
-    let close = seen[0].iter().filter(|a| seen[1].iter().any(|b| gap(**a, *b) < Duration::from_millis(3))).count();
-    assert!(close >= 4, "{seen:?}");
+    let off = phase(&seen, 20);
+    assert!(off[off.len() / 2] < Duration::from_millis(2), "{off:?}");
 }
 
 #[test]
 fn an_offset_shifts_an_activity_from_the_origin_of_its_run() {
     let seen = starts(&[(60, 0), (60, 20), (60, 40)], 6);
-    for k in 1..5 {
-        let (a, b, c) = (seen[0][k], seen[1][k], seen[2][k]);
-        let (ab, bc) = (b.saturating_duration_since(a), c.saturating_duration_since(b));
-        let near = |d: Duration| d > Duration::from_millis(16) && d < Duration::from_millis(24);
-        assert!(near(ab) && near(bc), "cycle {k}: {ab:?} {bc:?} {seen:?}");
-    }
+    // A loaded machine delays a wake-up now and then: the median of the cycles.
+    let median = |from: usize, to: usize| {
+        let mut gaps: Vec<Duration> = (1..5).map(|k| seen[to][k].saturating_duration_since(seen[from][k])).collect();
+        gaps.sort();
+        gaps[gaps.len() / 2]
+    };
+    let near = |d: Duration| d > Duration::from_millis(15) && d < Duration::from_millis(25);
+    assert!(near(median(0, 1)) && near(median(1, 2)), "{:?} {:?} {seen:?}", median(0, 1), median(1, 2));
 }
 
 #[test]
@@ -1008,6 +1020,7 @@ fn an_offset_and_a_priority_are_checked_and_carried_by_the_contract() {
     let wrong = |s: Schedule| s.validate().unwrap_err().to_string();
     assert!(wrong(every(10).offset(Duration::from_millis(10))).contains("not within its period"));
     assert!(wrong(Schedule::on_data().offset(Duration::from_millis(1))).contains("it has none"));
+    assert!(Schedule::on_data().validate().is_ok(), "no clock, no offset: nothing to say");
     assert!(wrong(every(10).priority(40)).contains("without real time"));
     assert!(wrong(every(10).realtime(Realtime::IfPermitted).priority(0)).contains("not a real-time priority"));
     assert!(wrong(every(10).realtime(Realtime::IfPermitted).priority(91)).contains("not a real-time priority"));

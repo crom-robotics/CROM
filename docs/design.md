@@ -4234,6 +4234,10 @@ dangle); `crom::run` that took no container; stamps of messages that needed
 - **An activity of the process from a method.** C++ `crom::Activity(name, schedule,
   &Class::method, this)`, for a method with the cycle or without it, assigned to a member
   declared empty.
+- **What a run takes is its from the start.** The activities and chains of a run are taken
+  by it before their threads are let go (`Owner::taken`), so a guarded state they use is
+  theirs also in the first transitions of their components, which the run drives as soon as
+  it lets them go (8.9): until then the rule depended on which thread came first.
 - **Activities woken by data run on each datum.** The 100 ms look of an activity without a
   clock is internal: it never limits the runs for data (measured: 30-80 µs from `set` to the
   step, at 5, 50 and 200 Hz, never two messages together); `at_most` does.
