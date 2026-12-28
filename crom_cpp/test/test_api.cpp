@@ -5075,20 +5075,21 @@ TEST(Run, an_activity_on_request_answers_as_it_is_asked)
 // A step of a chain with a clock of 30 s woken by requests serves each one as it comes
 // (D-181): three asked in turn, answered long before the clock (with the old rule the second
 // waited for it). With at_most it waits for its gap, never for the clock. What holds on any
-// load (16.18): from the first request to the last answer, at least one gap (the first may be
-// served by the first tick of the clock, the next two are runs for requests a gap apart).
-// Gives that span.
-static std::chrono::nanoseconds serve_three_in_a_slow_chain(double at_most)
+// load (16.18): its runs are its first, by the clock, and at most one per gap among the
+// instants that passed (a run serves every request there, also those that come meanwhile).
+// Gives how many times the step ran and how long the run took.
+static std::pair<int, std::chrono::nanoseconds> serve_three_in_a_slow_chain(double at_most)
 {
   Domain domain;
   auto node = domain.component("server");
   auto server = node.serve<AddTwoInts>("/add");
   auto asking = domain.component("asking");
   auto client = asking.client<AddTwoInts>("/add");
-  std::atomic<int> served{0};
+  std::atomic<int> served{0}, steps{0};
   crom::Sequence chain;
   auto & stage = chain.add(
     node, crom::Inputs(server), [&](crom::Cycle & cycle) {
+      ++steps;
       served += static_cast<int>(server.serve(add));
       if (served >= 3) {
         cycle.stop();
@@ -5097,37 +5098,36 @@ static std::chrono::nanoseconds serve_three_in_a_slow_chain(double at_most)
   if (at_most > 0.0) {
     stage.at_most(at_most);
   }
-  std::chrono::nanoseconds span{0};
   std::thread asker([&] {
       for (int i = 0; i < 2000 && !client.server_ready(); ++i) {
         std::this_thread::sleep_for(5ms);
       }
       std::this_thread::sleep_for(100ms);
-      const auto first = std::chrono::steady_clock::now();
       for (std::int64_t n = 0; n < 3; ++n) {
         client.call(numbers(n, 1));
         for (int i = 0; i < 50000 && !client.take(); ++i) {
           std::this_thread::sleep_for(200us);
         }
       }
-      span = std::chrono::steady_clock::now() - first;
     });
+  const auto start = std::chrono::steady_clock::now();
   chain.run(every(30s).handle_signals(false));
+  const auto took = std::chrono::steady_clock::now() - start;
   asker.join();
   EXPECT_EQ(served.load(), 3);
-  return span;
+  return {steps.load(), took};
 }
 
 TEST(Run, a_step_of_a_chain_with_a_slow_clock_serves_each_request_as_it_comes)
 {
-  EXPECT_LT(serve_three_in_a_slow_chain(0.0), 10s);
+  EXPECT_LT(serve_three_in_a_slow_chain(0.0).second, 10s);
 }
 
 TEST(Run, with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock)
 {
-  const auto span = serve_three_in_a_slow_chain(5.0);
-  EXPECT_GE(span, 200ms);
-  EXPECT_LT(span, 10s);
+  const auto [steps, took] = serve_three_in_a_slow_chain(5.0);
+  EXPECT_LE(steps, 2 + took / 200ms) << steps << " runs in " << took.count() << " ns";
+  EXPECT_LT(took, 10s);
 }
 
 TEST(Run, a_trigger_of_the_component_wakes_an_activity_in_another_thread)

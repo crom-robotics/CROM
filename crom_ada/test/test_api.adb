@@ -4001,6 +4001,8 @@ procedure Test_Api is
 
    --  D-161: an activity woken by the requests of its server.
    Answered : Natural := 0 with Atomic;
+   --  Steps of Answers_Three, whatever they served.
+   Answer_Steps : Natural := 0 with Atomic;
 
    function Count_And_Add (R : Example_Interfaces.AddTwoInts_Request.Message)
      return Example_Interfaces.AddTwoInts_Response.Message is
@@ -5560,6 +5562,7 @@ procedure Test_Api is
    overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle);
    overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle) is
    begin
+      Answer_Steps := Answer_Steps + 1;
       Answer_Counting (H.Server.all);
       if Answered >= 3 then
          Crom.Stop (C);
@@ -5702,7 +5705,9 @@ procedure Test_Api is
    end What_Wakes_An_Activity_And_Its_Rate;
 
    --  With At_Most a step of a chain on requests waits for its gap, never for its clock of 30 s:
-   --  the chain wakes for it when the gap ends (D-181).
+   --  the chain wakes for it when the gap ends (D-181). On any load (16.18) its runs are its
+   --  first, by the clock, and at most one per gap among the instants that passed (a run serves
+   --  every request there, also those that come while it serves).
    procedure A_Step_On_Requests_With_At_Most_Waits_For_Its_Gap is
       Dir     : constant String := New_Domain;
       Chained : aliased Crom.Component;
@@ -5724,17 +5729,17 @@ procedure Test_Api is
       Crom.Activities.Own (Served, Server);
       Code.Server := Server'Unchecked_Access;
       Answered := 0;
+      Answer_Steps := 0;
       Q.Create ("on_requests", Every (30.0));
       Q.Add (Chained, Served, Code'Access, At_Most => 0.2, On_Request => True);
-      --  Before the first request: the runs for the second and the third come after it, a whole
-      --  gap apart (16.18); the first may be served by the first tick of the clock.
-      Started := Ada.Calendar.Clock;
       Client.Start (Asking'Unchecked_Access, "/asked181");
+      Started := Ada.Calendar.Clock;
       Q.Run (Whole, Stages);
       Took := Ada.Calendar.Clock - Started;
       Client.Done (Sums);
       Check (Sums = 9 and then Answered = 3, "answered as asked");
-      Check (Took >= 0.2, "the second and the third waited for the gap:" & Duration'Image (Took));
+      Check (Answer_Steps <= 2 + Natural (Float'Floor (Float (Took) / 0.2)),
+             "at most one run per gap:" & Natural'Image (Answer_Steps) & " in" & Duration'Image (Took));
       Check (Took < 10.0, "never for the clock:" & Duration'Image (Took));
    end A_Step_On_Requests_With_At_Most_Waits_For_Its_Gap;
 

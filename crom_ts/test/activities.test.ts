@@ -312,38 +312,41 @@ test('onRequest wakes an activity when its server is asked', async () => {
 });
 
 // D-181: with a clock of 30 s and no atMost, each request as it comes (the old rule answered the
-// second at the next tick); with atMost, from the first request to the last answer at least one
-// gap (the first may be served by the first tick of the clock, the next two are runs for
-// requests a gap apart), which holds on any load (16.18).
-async function serveThreeWithASlowClock(name: string, atMost?: number): Promise<number> {
+// second at the next tick). With atMost, on any load (16.18) its runs are its first, by the
+// clock, and at most one per gap among the instants that passed (a run serves every request
+// there, also those that come while it serves). Gives how many steps ran and how long the run
+// took, in seconds.
+async function serveThreeWithASlowClock(name: string, atMost?: number): Promise<[number, number]> {
   const server = new Component(`ts_${name}_server`);
   const asker = new Component(`ts_${name}_client`);
   const add = server.serve(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
   const client = asker.client(`/ts_${name}_add`, 'example_interfaces/srv/AddTwoInts');
   let served = 0;
+  let steps = 0;
   const options = atMost === undefined ? { period: 30, onRequest: [add] } : { period: 30, onRequest: [add], atMost };
   server.activity('answer', options, (cycle) => {
+    steps += 1;
     served += add.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) }));
     if (served >= 3) cycle.stop();
   });
+  const start = Date.now();
   const running = run(server, { handleSignals: false });
-  const first = Date.now();
   for (const n of [1n, 2n, 3n]) assert.equal((await client.ask({ a: n, b: 10n }, 10))['sum'], n + 10n);
-  const span = (Date.now() - first) / 1000;
   await running;
+  const took = (Date.now() - start) / 1000;
   server.close();
   asker.close();
-  return span;
+  return [steps, took];
 }
 
 test('onRequest with a clock of 30 s serves each request as it comes', async () => {
-  const span = await serveThreeWithASlowClock('slow');
-  assert(span < 10, `${span} s`);
+  const [, took] = await serveThreeWithASlowClock('slow');
+  assert(took < 10, `${took} s`);
 });
 
 test('onRequest with atMost waits for its gap, never for its clock', async () => {
-  const span = await serveThreeWithASlowClock('limited', 5);
-  assert(span >= 0.2 && span < 10, `${span} s`);
+  const [steps, took] = await serveThreeWithASlowClock('limited', 5);
+  assert(steps <= 2 + Math.floor(took / 0.2) && took < 10, `${steps} steps in ${took} s`);
 });
 
 test('several components in one run, each with its life cycle', async () => {

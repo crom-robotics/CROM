@@ -3579,16 +3579,17 @@ def test_a_step_given_to_run_wakes_on_its_inputs_as_an_activity(domain):
 
 
 def _serve_three_in_a_slow_chain(domain, at_most=None):
-    """From the first of three requests asked in turn to the last answer, served by a step of a
-    chain with a clock of 30 s woken by requests, at most ``at_most`` times per second if given.
-    On any load (16.18) at least one gap with at_most (the first may be served by the first
-    tick of the clock, the next two are runs for requests a gap apart); with the old rule the second waited
-    for the clock."""
+    """Three requests asked in turn to a step of a chain with a clock of 30 s woken by requests,
+    at most ``at_most`` times per second if given: how many times the step ran and how long
+    the run took. On any load (16.18), with at_most its runs are its first, by the clock, and
+    at most one per gap among the instants that passed (a run serves every request there, also
+    those that come while it serves); with the old rule the second waited for the clock."""
     node, asker = domain.component('server'), domain.component('asker')
     server = node.serve(AddTwoInts, '/add181')
-    served = [0]
+    served, steps = [0], [0]
 
     def answer(cycle):
+        steps[0] += 1
         served[0] += server.serve(add)
         if served[0] >= 3:
             cycle.stop()
@@ -3596,35 +3597,34 @@ def _serve_three_in_a_slow_chain(domain, at_most=None):
     chain = crom.Sequence()
     chain.add(node, answer, [server], on_request=True, at_most=at_most)
     client = asker.client(AddTwoInts, '/add181')
-    took = []
 
     def ask():
         deadline = time.monotonic() + 10.0
         while not client.server_ready() and time.monotonic() < deadline:
             time.sleep(0.005)
         time.sleep(0.1)
-        first = time.monotonic()
         for n in (1, 2, 3):
             assert client.ask(AddTwoInts.Request(a=n, b=1), timeout=10.0).sum == n + 1
-        took.append(time.monotonic() - first)
 
     asking = threading.Thread(target=ask)
     asking.start()
+    start = time.monotonic()
     chain.run(period=30.0, handle_signals=False)
+    took = time.monotonic() - start
     asking.join()
-    assert served[0] == 3 and len(took) == 1
-    return took[0]
+    assert served[0] == 3
+    return steps[0], took
 
 
 def test_a_step_of_a_chain_with_a_slow_clock_serves_each_request_as_it_comes(domain):
     # D-181: without at_most, each request as it comes, not once per cycle of the chain.
-    span = _serve_three_in_a_slow_chain(domain)
-    assert span < 10.0, span
+    _, took = _serve_three_in_a_slow_chain(domain)
+    assert took < 10.0, took
 
 
 def test_with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock(domain):
-    span = _serve_three_in_a_slow_chain(domain, at_most=5.0)
-    assert 0.2 <= span < 10.0, span
+    steps, took = _serve_three_in_a_slow_chain(domain, at_most=5.0)
+    assert steps <= 2 + int(took / 0.2) and took < 10.0, (steps, took)
 
 
 def test_an_activity_answers_requests_as_they_come(domain):

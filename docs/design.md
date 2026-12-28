@@ -4371,8 +4371,10 @@ latency of the clock again, or a number nobody chose that `crom check` would tak
 **Tests.** Rust `the_main_step_of_a_chain_run_alone_runs_when_it_is_asked` (no `at_most`, three
 requests in turn with a clock of 30 s, all answered long before it: a bound of seconds, not a
 latency, 16.18), 
-`with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock` (from the first request
-to the last answer at least one gap, which holds on any load), and the contract without
+`with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock` (its runs are its first,
+by the clock, and at most one per gap among the instants that passed, which holds on any load;
+a run serves every request there, also those that come while it serves, so how long the
+client waited proves nothing), and the contract without
 `min_gap` (`a_step_on_requests_without_at_most_says_no_least_gap`, which also covers the gap
 said before `on_request`); C++, Python and Ada the same (Ada T67 without `At_Most`, T79 with it); TypeScript
 an activity of a 30 s clock on requests; `crom check` UNKNOWN for a step on requests without
