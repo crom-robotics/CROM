@@ -810,7 +810,10 @@ pub(crate) fn process() -> Result<&'static crom_component_t, Fail> {
     if let Some(component) = *made {
         return Ok(component);
     }
-    let component: &'static crom_component_t = Box::leak(Box::new(wrapped(crom::process::builder().build()?)));
+    let inner = crom::process::builder().build()?;
+    // What the process says, with a NULL component, is said as this one (crom_log).
+    crom::process::adopt(&inner);
+    let component: &'static crom_component_t = Box::leak(Box::new(wrapped(inner)));
     *made = Some(component);
     Ok(component)
 }
@@ -3172,11 +3175,22 @@ pub unsafe extern "C" fn crom_log_n(
 ) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
-        // SAFETY: the header's contract: `length` readable bytes and a handle made by this library.
-        let (text, component) = unsafe { (bytes(message.cast(), length, "message")?, shared(component, "component")?) };
-        component.with_logger(|logger| {
-            logger.log_bytes(log_level, text);
-        });
+        // SAFETY: the header's contract: `length` readable bytes, and a handle made by this
+        // library or NULL.
+        let (text, component) = unsafe {
+            let named = if component.is_null() { None } else { Some(shared(component, "component")?) };
+            (bytes(message.cast(), length, "message")?, named)
+        };
+        match component {
+            Some(component) => component.with_logger(|logger| {
+                logger.log_bytes(log_level, text);
+            }),
+            // The component of the process says it (D-124): made first if it was not.
+            None => {
+                process()?;
+                crom::process::log_bytes(log_level, text);
+            }
+        }
         Ok(())
     })
 }
@@ -3186,6 +3200,11 @@ pub unsafe extern "C" fn crom_log_n(
 pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, log_level: i32) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
+        if component.is_null() {
+            process()?;
+            crom::process::set_log_level(log_level);
+            return Ok(());
+        }
         // SAFETY: the header's contract: a handle made by this library.
         unsafe { shared(component, "component") }?.with_logger(|logger| logger.set_level(log_level));
         Ok(())

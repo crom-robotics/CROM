@@ -922,6 +922,13 @@ component.warn(f'the map is {age} s old')
 `debug`, `info`, `warn`, `error` and `fatal` (or `log(level, text)`) print on the standard
 error of the program, in the format of ROS 2, and publish on `/rosout`. Messages below
 `info` are left out unless `set_log_level('debug')` or `CROM_LOG_LEVEL` says otherwise.
+They never wait for the console (D-186).
+
+`crom.info('...')` (and `crom.debug`, `warn`, `error`, `fatal`, `crom.log(level, text)`,
+`crom.set_log_level`), module functions, say it as the component of the process (D-124), for a program without a component of its own: a
+step of an activity of the process, a callback, main. The same line with the name of the
+program, on the console and in the black box, not on `/rosout` (the component of the process
+is out of the graph of ROS 2).
 
 ## Events: outputs that keep their messages
 

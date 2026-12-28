@@ -33,7 +33,7 @@ export type {
 export { ABI_MAJOR, ABI_MINOR } from './lib.ts';
 export { describe, installedTypes, message, typeDefinition } from './messages.ts';
 export type { InstalledTypes } from './messages.ts';
-export { Activity, Component, Cycle, In, Out, LAYOUT, now, run, Trigger } from './component.ts';
+export { Activity, Component, Cycle, debug, error, fatal, In, info, log, Out, LAYOUT, now, run, Trigger, warn } from './component.ts';
 export type {
   ActivityOptions,
   AnyIn,

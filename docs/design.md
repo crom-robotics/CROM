@@ -2875,6 +2875,20 @@ Python: `crom.activity`, `crom.run([...])`, `crom.now()`. Ada: `Create` and `Run
 `crom_ros2` (13.21: `crom::rclcpp::run`, `crom_ros2.rclpy.run`), which uses the component of
 the process for its activities and its event loops; the `ros2_with_crom` example uses it.
 
+**What the process says (2026-12-28).** A step of an activity of the process has nothing to log
+with (in Rust the component is a `&'static`, in the other languages it is not the program's),
+and no step prints (13.23). So the process says things as its component, from anywhere:
+Rust `crom::process::{log, debug, info, warn, error, fatal, set_log_level}`; C a `NULL`
+component to `crom_log`, `crom_log_n` and `crom_log_set_level`; C++ `crom::info(...)` and the
+rest, printf-like as a component's; Python `crom.info(...)`; Ada `Crom.Log_Info (...)` without a
+component; TypeScript `info(...)` of `@crom/node`. One logger in the core (`crom::process`), made
+with the component of the process (`process::adopt`, also by the C layer that makes its own):
+the line of a component with the name of the program, the console queue of D-186 (no
+allocation, no system call in a step) and the black box. Not on `/rosout`: the component of the
+process stays out of the graph of ROS 2. Tests: `crom/tests/process.rs` (a real-time step that
+logs allocates nothing), `crom-sys/tests/process.rs`, `test_watch.cpp`, Python, Ada and
+TypeScript process tests; `run_process` and `ros2_with_crom` in every language.
+
 ### 8.12 Starting and stopping: `init`, `ok`, `why` (D-129)
 
 A program with its own loop stops in order with the pattern a ROS 2 programmer expects.
@@ -3106,7 +3120,11 @@ its counter while the system runs, its warning and its line in `crom ps`.
    whoever wants it fatal in tests.
 
 The core itself allocates nothing under the mark (`no_alloc.rs`, and `tests/watch.rs` with
-exact counts); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
+exact counts). A stage of a sequence begins and ends inside the step of its whole (an
+activity run in the calling thread, a declared schedule): `begin` and `end` suspend the mark
+of that step while they work (`crom_shm::watch::suspend`/`resume`), so the once-only work of
+a first cycle (the check of a seal, the page of the cycle) is not counted as the whole's step
+(rt_metronome said 3 allocations its step never made); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
 nothing in a step. Python and TypeScript have the field and it stays 0 (they are never real
 time).
 
@@ -4286,7 +4304,11 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   one `d` after them. The order tables of the system file (8.10) are the same mechanism with
   the origin at zero of the machine's monotonic clock: `schedule::on_grid` computes both. A
   first cycle takes the instant of its grid reached less than half a period ago (its thread
-  comes a little after the origin); a cycle started again (activated) waits for the next.
+  comes a little after the origin); a cycle started again (activated) waits for the next. In
+  an order the origin is the machine's, not the run's: a process that comes after its place
+  waits for its place in the next period, never runs late in this one (found with
+  system_ordered under load: a camera that came up 28 ms after its place ran at once, and the
+  pilot saw a reading 12 ms old; test `a_late_comer_to_an_order_waits_for_its_place_in_the_next_period`).
 - **A priority given is the one used.** `Schedule::priority(n)`, 1 to 90, with real time
   (refused without it); without it, `priority_for` as before (8.3). The contract carries the
   priority used (`executor.priority`), so the description, the seal and `crom check` go by it.

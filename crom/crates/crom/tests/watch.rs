@@ -151,3 +151,18 @@ fn activities_and_their_threads_are_watched_each_on_its_own() {
     assert_eq!(reports[0].allocations, 0, "{reports:?}");
     assert_eq!(reports[1].allocations, reports[1].steps, "{reports:?}");
 }
+
+// A declared schedule that allocates nothing (rt_metronome): its cycle, which also drives the
+// life cycle of its component (D-174), counts nothing and says nothing.
+#[test]
+fn a_declared_schedule_that_allocates_nothing_counts_nothing() {
+    let t = TestDomain::new();
+    let c = t.component("metronome");
+    let mut tick = c.schedule(rt(50).priority(70)).unwrap();
+    tick.step((), |_, _| Ok(())).unwrap();
+    // It runs here, in the step of the whole of the run: what that step counted is seen here.
+    let before = crom_shm::watch::seen();
+    let report = crom::run(&[&c], vec![tick], vec![]).unwrap().activities.remove(0);
+    assert_eq!((report.steps, report.allocations), (50, 0), "{report:?}");
+    assert_eq!(crom_shm::watch::seen() - before, 0, "the core counted as the step of the whole");
+}

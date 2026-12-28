@@ -2996,7 +2996,7 @@ def test_other_components_are_seen_measured_and_asked(domain):
         runner.join()
 
 
-def test_activities_of_the_process_without_a_component(monkeypatch):
+def test_activities_of_the_process_without_a_component(monkeypatch, capfd):
     # D-124: a program of ROS 2 takes activities from CROM without making a component; they
     # are of the component of the process, named after the script or module (here pytest).
     domain = _PROCESS_DOMAIN
@@ -3008,6 +3008,8 @@ def test_activities_of_the_process_without_a_component(monkeypatch):
 
     def tick(cycle):
         steps.append(cycle.number)
+        # Nothing in hand: it says things as the process.
+        crom.info(f'tick {cycle.number} of the process')
         if stop.is_set():
             cycle.stop()
 
@@ -3032,6 +3034,14 @@ def test_activities_of_the_process_without_a_component(monkeypatch):
     running.join(10)
     assert reports and reports[0].activities[0].steps >= 5
     assert transitions == ['configure', 'activate']
+    # Said as the process, by the thread of the console (written within a second).
+    said = ''
+    while '[pytest]: tick 1 of the process' not in said and time.monotonic() < deadline:
+        said += capfd.readouterr().err
+        time.sleep(0.05)
+    assert '[INFO] [' in said and '[pytest]: tick 1 of the process' in said, said[-500:]
+    with pytest.raises(crom.Error):
+        crom.log('loud', 'no such level')
     # An activity of the process does not run with a component, nor the other way round.
     loose = crom.activity('loose', lambda c: None, period=0.001)
     assert status_of(crom.run, watcher, loose) == crom.Status.ARGUMENT

@@ -292,6 +292,48 @@ package body Crom is
       Check (Integer (Crom.C.Log_Set_Level (C.Handle, Level_Codes (Level))));
    end Set_Log_Level;
 
+   procedure Log (Level : Log_Level; Message : String) is
+   begin
+      --  A null component: the component of the process says it.
+      Check
+        (Integer
+           (Crom.C.Log_N
+              (System.Null_Address,
+               Level_Codes (Level),
+               (if Message'Length = 0 then System.Null_Address else Message'Address),
+               Interfaces.C.size_t (Message'Length))));
+   end Log;
+
+   procedure Log_Debug (Message : String) is
+   begin
+      Log (Debug, Message);
+   end Log_Debug;
+
+   procedure Log_Info (Message : String) is
+   begin
+      Log (Info, Message);
+   end Log_Info;
+
+   procedure Log_Warn (Message : String) is
+   begin
+      Log (Warn, Message);
+   end Log_Warn;
+
+   procedure Log_Error (Message : String) is
+   begin
+      Log (Error, Message);
+   end Log_Error;
+
+   procedure Log_Fatal (Message : String) is
+   begin
+      Log (Fatal, Message);
+   end Log_Fatal;
+
+   procedure Set_Log_Level (Level : Log_Level) is
+   begin
+      Check (Integer (Crom.C.Log_Set_Level (System.Null_Address, Level_Codes (Level))));
+   end Set_Log_Level;
+
    ------------
    -- Cycles --
    ------------

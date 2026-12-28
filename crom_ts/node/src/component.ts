@@ -2254,4 +2254,41 @@ export function now(): bigint {
   return BigInt(out[0] as number | bigint);
 }
 
+/** Says `message` at `level` as the component of the process (D-124), for a program without a
+ * component of its own: a step of an activity of `run(options, step)`, a callback, the script.
+ * On the standard error in the format of ROS 2 and in the black box (not on /rosout: the
+ * component of the process is out of the graph of ROS 2). It never waits for the console
+ * (D-186). */
+export function log(level: LogLevel, message: string): void {
+  if (!(level in LOG_LEVELS)) throw new CromError(Status.Argument, `log: '${String(level)}' is not a level`);
+  if (typeof message !== 'string') throw new CromError(Status.Argument, 'log: the message is not a string');
+  const bytes = new TextEncoder().encode(message);
+  check(logN(null, LOG_LEVELS[level], bytes, bytes.length));
+}
+
+/** Says a debug message as the process; see `log`. */
+export function debug(message: string): void {
+  log('debug', message);
+}
+
+/** Says an informational message as the process; see `log`. */
+export function info(message: string): void {
+  log('info', message);
+}
+
+/** Says a warning as the process; see `log`. */
+export function warn(message: string): void {
+  log('warn', message);
+}
+
+/** Says an error as the process; see `log`. */
+export function error(message: string): void {
+  log('error', message);
+}
+
+/** Says a fatal-severity message as the process; see `log`. */
+export function fatal(message: string): void {
+  log('fatal', message);
+}
+
 export { CromError, Status };

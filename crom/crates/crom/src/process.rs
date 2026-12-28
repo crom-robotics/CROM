@@ -17,8 +17,10 @@
 //! component. It is one like any other, made when first needed, called as the program, and
 //! out of the graph of ROS 2 ([`ComponentBuilder::hidden`]): the program has its own nodes.
 
+use crate::log::{Level, Logger};
 use crate::{Component, ComponentBuilder};
 use crom_idl::ShareDirs;
+use std::sync::{Mutex, PoisonError};
 
 /// The name of the component of the process: that of the program, as a name of ROS 2 takes
 /// it (letters, digits and `_`; a leading digit or nothing at all gets `p`). For a program
@@ -87,8 +89,81 @@ pub fn component() -> Result<&'static Component, crate::Error> {
         return Ok(component);
     }
     let component: &'static Component = Box::leak(Box::new(builder().build()?));
+    adopt(component);
     *made = Some(component);
     Ok(component)
+}
+
+// The logger of the process: that of its component, made with it.
+static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
+
+/// Makes `component` the one the process says things as: [`component`] does it, and so does a
+/// binding to another language that makes the component of the process itself.
+#[doc(hidden)]
+pub fn adopt<S: crom_idl::Source>(component: &Component<S>) {
+    let mut logger = LOGGER.lock().unwrap_or_else(PoisonError::into_inner);
+    if logger.is_none() {
+        *logger = Some(component.process_logger());
+    }
+}
+
+// The logger of the process, its component made first if it was not.
+fn with_logger<R>(f: impl FnOnce(&mut Logger) -> R) -> Option<R> {
+    let mut logger = LOGGER.lock().unwrap_or_else(PoisonError::into_inner);
+    if logger.is_none() {
+        drop(logger);
+        component().ok()?;
+        logger = LOGGER.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+    logger.as_mut().map(f)
+}
+
+/// Says `text` at `level` as the component of the process, from anywhere: a step of an
+/// activity of the process, a callback, `main`. On the console, in the format of ROS 2, and
+/// in the black box, as a component says things (it is out of the graph of ROS 2: not on
+/// `/rosout`). Allocates nothing, also in a step that runs in real time (D-186), once the
+/// component of the process is made. Whether it was said (not below the level).
+///
+/// ```no_run
+/// crom::process::info("the order came");
+/// ```
+pub fn log(level: Level, text: &str) -> bool {
+    with_logger(|logger| logger.log(level, text)).unwrap_or(false)
+}
+
+/// The same with the text as bytes, from another language: what is not UTF-8 shows as U+FFFD.
+pub fn log_bytes(level: Level, text: &[u8]) -> bool {
+    with_logger(|logger| logger.log_bytes(level, text)).unwrap_or(false)
+}
+
+/// Says `text` at level debug; see [`log`].
+pub fn debug(text: &str) -> bool {
+    log(Level::Debug, text)
+}
+
+/// Says `text` at level info; see [`log`].
+pub fn info(text: &str) -> bool {
+    log(Level::Info, text)
+}
+
+/// Says `text` at level warn; see [`log`].
+pub fn warn(text: &str) -> bool {
+    log(Level::Warn, text)
+}
+
+/// Says `text` at level error; see [`log`].
+pub fn error(text: &str) -> bool {
+    log(Level::Error, text)
+}
+
+/// Says `text` at level fatal; see [`log`].
+pub fn fatal(text: &str) -> bool {
+    log(Level::Fatal, text)
+}
+
+/// The level below which [`log`] says nothing (`CROM_LOG_LEVEL` sets the first).
+pub fn set_log_level(level: Level) {
+    let _ = with_logger(|logger| logger.set_level(level));
 }
 
 #[cfg(test)]

@@ -1118,9 +1118,18 @@ let mut log = component.logger();   // for a step: made before run, used inside
 `debug`, `info`, `warn`, `error` and `fatal` print on the standard error of the program, in
 the format of ROS 2, and publish on `/rosout`, as in the other languages. Messages below
 `info` are left out unless `set_log_level` or the environment (`CROM_LOG_LEVEL=debug`) says
-otherwise. Logging never fails the component, and it allocates: it is not for a step that
-runs in real time. A step has the component lent to its run, so it logs with a `Logger`
+otherwise. Logging never fails the component and allocates nothing, also in a step that runs
+in real time (D-186): the line is built in a buffer of its own (a longer text is cut, and the
+console says so), handed to the thread of the console and written on `/rosout` without
+waiting. What the call is given is the caller's: a `format!` allocates, a fixed text does not.
+A step has the component lent to its run, so it logs with a `Logger`
 made before `run`, like the inputs and outputs (its own `set_level` for its level).
+
+`crom::process::info("...")` (and `debug`, `warn`, `error`, `fatal`, `log(level, text)`,
+`set_log_level`), from anywhere and with nothing in hand (no `&mut`), says it as the component of the process (D-124), for a program without a component of its own: a
+step of an activity of the process, a callback, main. The same line with the name of the
+program, on the console and in the black box, not on `/rosout` (the component of the process
+is out of the graph of ROS 2); it allocates nothing in a step either.
 
 ## Events: outputs that keep their messages
 

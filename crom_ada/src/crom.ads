@@ -194,6 +194,24 @@ package Crom is
    --  environment variable CROM_LOG_LEVEL says).
    procedure Set_Log_Level (C : in out Component; Level : Log_Level);
 
+   --  The same as the component of the process (D-124), for a program without a component of
+   --  its own: a step of an activity of the process, a callback, the main procedure. On the
+   --  standard error and in the black box (not on /rosout: the component of the process is
+   --  out of the graph of ROS 2); in a step it never waits and allocates nothing (D-186).
+   procedure Log (Level : Log_Level; Message : String);
+   --  Logs a diagnostic message of the process.
+   procedure Log_Debug (Message : String);
+   --  Logs an informational message of the process.
+   procedure Log_Info (Message : String);
+   --  Logs a warning of the process.
+   procedure Log_Warn (Message : String);
+   --  Logs an error of the process.
+   procedure Log_Error (Message : String);
+   --  Logs a message of the process at Fatal severity.
+   procedure Log_Fatal (Message : String);
+   --  Leaves out the messages of the process less serious than Level.
+   procedure Set_Log_Level (Level : Log_Level);
+
    ----------------
    -- Life cycle --
 

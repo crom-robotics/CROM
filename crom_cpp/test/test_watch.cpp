@@ -88,3 +88,24 @@ TEST(Watch, a_real_time_step_that_allocates_stops_the_run_if_the_schedule_says_s
   }
   std::filesystem::remove_all(dir);
 }
+
+TEST(Watch, a_step_of_the_process_says_things_without_allocating)
+{
+  // The component of the process lives in the domain of the environment (D-124).
+  const std::string dir = dir_of("process");
+  setenv("CROM_SHM_DIR", dir.c_str(), 1);
+  setenv("CROM_AUTOSTART", "0", 1);
+  {
+    crom::Activity talk(
+      "talk", rt(20), [](crom::Cycle & cycle) {
+        // Nothing in hand: what it says is said as the process.
+        crom::info("cycle %llu of the process", static_cast<unsigned long long>(cycle.number()));
+        crom::warn("a warning of the process");
+      });
+    const auto reports = crom::run(talk);
+    ASSERT_EQ(reports.activities.size(), 1u);
+    EXPECT_EQ(reports.activities[0].steps, 20u);
+    EXPECT_EQ(reports.activities[0].allocations, 0u);
+  }
+  std::filesystem::remove_all(dir);
+}

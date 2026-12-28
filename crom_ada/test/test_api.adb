@@ -1715,6 +1715,8 @@ procedure Test_Api is
    overriding procedure On_Step (H : in out Ticker; C : in out Crom.Cycle) is
    begin
       H.Ticks := H.Ticks + 1;
+      --  Nothing in hand: it says things as the process.
+      Crom.Log_Info ("a tick of the process");
       if H.Ticks >= 5 then
          Crom.Stop (C);
       end if;
