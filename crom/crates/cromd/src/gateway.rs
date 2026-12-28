@@ -27,7 +27,7 @@ use crom_core::endpoint::{lineage, scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
-use crom_shm::integrity::{Check, Verdict};
+use crom_shm::integrity::Verdict;
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Liveliness, Qos, QosDuration, Reliability,
     CPU_BACKEND, LIVELINESS_PREFIX,
@@ -357,8 +357,9 @@ impl Gateway {
         // Which machine each of the other gateways is, by its session.
         let host = crom_core::host::machine_label(config.host.as_deref());
         let hosts: Arc<Mutex<crate::rewire::Daemons>> = Arc::default();
+        let origins = crate::wire_check::Origins::default();
         let daemons_key = format!("{DAEMON_PREFIX}/{}", config.domain.id());
-        let (known, own_zid) = (hosts.clone(), zid.clone());
+        let (known, own_zid, heard) = (hosts.clone(), zid.clone(), origins.clone());
         let daemons = session
             .declare_liveliness_subscriber(&format!("{daemons_key}/**"), true, move |s| {
                 let mut parts = s.key.rsplitn(3, '/');
@@ -366,6 +367,8 @@ impl Gateway {
                 if session == own_zid {
                     return;
                 }
+                // What a CROM daemon sends always carries its check (D-185).
+                heard.heard(session);
                 let mut map = known.lock().unwrap_or_else(|e| e.into_inner());
                 match s.kind {
                     SampleKind::Put => map.arrived(session, host),
@@ -432,6 +435,7 @@ impl Gateway {
             external,
             _liveliness: liveliness,
             hosts,
+            origins,
             host,
             _daemons: daemons,
             _presence: presence,
@@ -620,6 +624,8 @@ struct State {
     _liveliness: Subscriber,
     // The other gateways: machine of each, by session, and the machines that left.
     hosts: Arc<Mutex<crate::rewire::Daemons>>,
+    // The CROM daemons heard of, whose messages carry their check (D-185).
+    origins: crate::wire_check::Origins,
     host: String,
     _daemons: Subscriber,
     _presence: Token,
@@ -1463,6 +1469,7 @@ impl State {
             domain_id: self.config.domain.id(),
             gid,
             counters: &self.counters,
+            origins: &self.origins,
         };
         for (key, text) in self.services.sync(step, &context, records, &external) {
             self.problem(key, &text);
@@ -1533,7 +1540,8 @@ impl State {
                 );
                 continue;
             };
-            let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
+            let wire = crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0);
+            let check = record.integrity.then_some(wire);
             let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
             let cpu = Arc::new(AtomicU64::new(0));
             let cycles = (record.pid, node_fqn(&record.namespace, &record.node).unwrap_or_default());
@@ -1548,6 +1556,7 @@ impl State {
                 counters: self.counters.clone(),
                 outflow: self.outflow.clone(),
                 check,
+                wire,
                 refused,
                 voice: self.voice.clone(),
                 missed_said: Mutex::new(crom::report::Rarely::new(REFUSALS_SAID_EVERY)),
@@ -1641,7 +1650,9 @@ impl State {
                 clocks: self.outside_clocks.clone(),
                 headers: Mutex::new(Headers::Unknown),
                 arrivals: self.arrivals.clone(),
-                check: record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0)),
+                wire: crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0),
+                integrity: record.integrity,
+                origins: self.origins.clone(),
                 refused: Refusals::new(self.voice.clone(), &record.topic, "from outside"),
                 voice: self.voice.clone(),
             });
@@ -1766,7 +1777,7 @@ fn observed_within(domain: &Domain, within: Duration) -> bool {
 }
 
 /// Bytes of a publisher id that name the session.
-const GID_SESSION_LEN: usize = 12;
+pub(crate) const GID_SESSION_LEN: usize = 12;
 
 // What every publisher id of one session starts with.
 // What is to be told of the endpoints outside on topics `here` (D-132): each once while it
@@ -1860,7 +1871,7 @@ fn writer_cpu(pages: &[(PathBuf, crom_shm::StatusInfo)], pid: u32, node: &str) -
     }
 }
 
-fn gid_prefix(zid: &str) -> [u8; GID_SESSION_LEN] {
+pub(crate) fn gid_prefix(zid: &str) -> [u8; GID_SESSION_LEN] {
     let digest = sha256::digest(zid.as_bytes());
     let mut prefix = [0u8; GID_SESSION_LEN];
     prefix.copy_from_slice(&digest[..GID_SESSION_LEN]);
@@ -1929,6 +1940,8 @@ struct Forwarder {
     outflow: Arc<crate::conduct::Outflow>,
     // For a checked topic (D-110): what it is in the checks, and what was refused.
     check: Option<u32>,
+    // What it is in the check every message sent outside carries (D-185).
+    wire: u32,
     refused: Refusals,
     // What it says when messages of a history were gone before they could be sent.
     voice: crate::blackbox::Voice,
@@ -2017,22 +2030,21 @@ impl Forwarder {
                     return;
                 }
                 // What does not match its check here is not sent: it would be refused there.
-                let checked = match self.check {
-                    None => None,
-                    Some(topic) => match check.verify(topic, seq, stamp, message) {
-                        Verdict::Good => Some(topic),
-                        verdict => {
-                            numbering.leave_out(seq, keeps);
-                            self.counters.refused_out.fetch_add(1, Ordering::Relaxed);
-                            self.refused.note(verdict);
-                            return;
-                        }
-                    },
-                };
+                if let Some(topic) = self.check {
+                    let verdict = check.verify(topic, seq, stamp, message);
+                    if verdict != Verdict::Good {
+                        numbering.leave_out(seq, keeps);
+                        self.counters.refused_out.fetch_add(1, Ordering::Relaxed);
+                        self.refused.note(verdict);
+                        return;
+                    }
+                }
                 // Its number on Zenoh: a jump is what never reaches whoever listens (D-175).
                 let sequence = numbering.send(seq, keeps);
-                // Checked again for the way, with the number it travels with (u64: never negative).
-                let crc = checked.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
+                // Checked for the way, with the number it travels with, as it is read here: what
+                // changes on the way, or in a loan before it is sent, is refused there (D-185).
+                let id = if self.check.is_some() { self.wire } else { crate::wire_check::of_the_way(self.wire) };
+                let crc = crate::wire_check::seal(id, sequence, stamp, message);
                 let attachment = Attachment { sequence, timestamp_ns: stamp, gid, check: crc };
                 // A large sample of the slot itself goes without a copy: lent to Zenoh, which
                 // gives it back when it is done (D-115). A small one, or one of the history, is
@@ -2149,8 +2161,12 @@ struct InboundSink {
     told: std::sync::atomic::AtomicBool,
     // The stamps of what came, while a simulator is driven (D-62 (2)).
     arrivals: Arc<crate::conduct::Arrivals>,
-    // For a checked topic (D-110): what it is in the checks, and what was refused.
-    check: Option<u32>,
+    // What it is in the checks (D-110), which every message of a CROM daemon carries
+    // (D-185); whether it is declared checked (no message without one is taken); the CROM
+    // daemons heard of; and what was refused.
+    wire: u32,
+    integrity: bool,
+    origins: crate::wire_check::Origins,
     refused: Refusals,
     // What it says, in the log and the box.
     voice: crate::blackbox::Voice,
@@ -2403,6 +2419,8 @@ impl InboundSink {
         // What never came of its writer, by the jump of its number: lost to the readers here,
         // told as a gap in the numbers of this writer before this message (D-175). Only what
         // is published now: the past asked for comes as it is kept.
+        // Whether its writer was heard from before: a message of it refused is a loss to tell.
+        let known = attachment.as_ref().is_some_and(|a| guard.gaps.knows(&a.gid));
         if let (Some(a), true) = (&attachment, live) {
             let gap = guard.gaps.came(a.gid, a.sequence);
             if gap > 0 {
@@ -2433,21 +2451,22 @@ impl InboundSink {
         // A message larger than the slot makes it larger: nothing is dropped for its size.
         let mut first = None;
         let mut refused = None;
-        let published = slot.publish(len, stamp, self.check, |buffer| {
+        let local_check = self.integrity.then_some(self.wire);
+        let published = slot.publish(len, stamp, local_check, |buffer| {
             if !fill(buffer) {
                 return false;
             }
-            // A checked topic: what its writer checked, as it came, before anything here changes
-            // it (D-110). Published, it is checked again for the readers of this machine.
-            if let Some(topic) = self.check {
-                let verdict = match &attachment {
-                    Some(a) => Check::from_crc(a.check).verify(topic, a.sequence as u64, a.timestamp_ns, buffer),
-                    None => Verdict::Unchecked,
-                };
-                if verdict != Verdict::Good {
-                    refused = Some(verdict);
-                    return false;
-                }
+            // What was sent, as it came, before anything here changes it: every message of a
+            // CROM daemon carries its check (D-185), and a topic declared checked takes none
+            // without one (D-110). Published, it is checked again for the readers here.
+            let verdict = match &attachment {
+                Some(a) => crate::wire_check::verify(self.wire, a, buffer, self.integrity, &self.origins),
+                None if self.integrity => Verdict::Unchecked,
+                None => Verdict::Good,
+            };
+            if verdict != Verdict::Good {
+                refused = Some(verdict);
+                return false;
             }
             if let (Some(a), Some(_)) = (&attachment, offset) {
                 self.move_stamps(buffer, a, live);
@@ -2458,6 +2477,11 @@ impl InboundSink {
             true
         });
         if let Some(verdict) = refused {
+            // Never handed to a reader, and told lost before the next message of its writer
+            // (D-185): a writer already heard from left a number unused.
+            if known {
+                slot.lose(1);
+            }
             drop(guard);
             self.counters.refused_in.fetch_add(1, Ordering::SeqCst);
             self.refused.note(verdict);

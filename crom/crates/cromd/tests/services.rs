@@ -807,6 +807,70 @@ fn requests_the_gateway_missed_are_told_lost_to_their_client() {
     assert_eq!(stats.errors, 0);
 }
 
+// What crosses machines is checked end to end (D-185): queries and replies carry the check of
+// what was sent; a query changed on its way is not asked, a reply changed on its way is no
+// answer, and its client is told it was lost on the link.
+#[test]
+fn queries_and_replies_changed_on_their_way_are_refused() {
+    use crom_shm::integrity::{topic_id, Check};
+    let id = |way: &str| topic_id(&key_of("/add", ADD), way.as_bytes());
+    let f = Fixture::new();
+    // Served here: a query whose check does not match is never handed to the server.
+    let mut component = f.component("adder");
+    let serving = Serving::start(component.serve::<Add>("/add").unwrap());
+    wait_offered(&f);
+    f.wait_stats("the bridge counted", |s| s.services_served == 1);
+    let ask = |sequence: i64, changed: bool| {
+        let body = encode(&[2, 3]);
+        let check = Check::of(id("request"), sequence as u64, 1, &body).value();
+        let a = Attachment { sequence, timestamp_ns: 1, gid: gid(1), check };
+        let sent = if changed { encode(&[2, 4]) } else { body };
+        f.ask("/add", ADD, &sent, Some(&a.encode()))
+    };
+    let refused = f.stats().refused_in;
+    assert_eq!(sum_of(&ask(8, true)), None, "changed: not asked");
+    assert_eq!(f.stats().refused_in, refused + 1);
+    let answers = answers(&ask(9, false));
+    let Some(Answer::Got { ok: true, payload, attachment: Some(attachment) }) = answers.first() else {
+        panic!("{answers:?}")
+    };
+    // The reply carries the check of what it answers.
+    let a = Attachment::decode(attachment).unwrap();
+    assert_eq!(numbers(payload), [5]);
+    assert_eq!(a.check, Check::of(id("reply"), a.sequence as u64, a.timestamp_ns, payload).value());
+    serving.stop();
+
+    // Asked outside: the request carries its check; a reply changed on its way is no answer.
+    let mut asker = f.component("asker");
+    let mut client = asker.client::<Add>("/sum2").unwrap();
+    let (_token, _queryable, asked) = f.external_server("/sum2", ADD);
+    eventually("the server to be seen", || client.server_ready().then_some(()));
+    client.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    let request = asked.recv_timeout(TIMEOUT).expect("the request outside");
+    let r = request.attachment.expect("an attachment");
+    let sid = |way: &str| topic_id(&key_of("/sum2", ADD), way.as_bytes());
+    assert_eq!(r.check, Check::of(sid("request"), r.sequence as u64, r.timestamp_ns, &encode(&[1, 1])).value());
+    let body = encode(&[2]);
+    let bad = Check::of(sid("reply"), r.sequence as u64, 2, &encode(&[3])).value();
+    let reply = Attachment { sequence: r.sequence, timestamp_ns: 2, gid: r.gid, check: bad };
+    request.query.reply(&key_of("/sum2", ADD), &body, Some(&reply.encode())).unwrap();
+    drop(request);
+    f.wait_stats("the reply refused and the query lost", |s| s.refused_in > refused + 1 && s.queries_lost == 1);
+    // Told with the next answer, as every gap is.
+    let number = client.call(&AddRequest { a: 2, b: 3 }).unwrap();
+    let next = asked.recv_timeout(TIMEOUT).expect("the next request outside");
+    let from = next.attachment.expect("an attachment");
+    let good = Attachment { sequence: from.sequence, timestamp_ns: 3, gid: from.gid, check: None };
+    next.query.reply(&key_of("/sum2", ADD), &encode(&[5]), Some(&good.encode())).unwrap();
+    drop(next);
+    let told = eventually("the loss to be told", || match client.take() {
+        Ok(None) => None,
+        other => Some(other),
+    });
+    assert!(matches!(told, Err(crom::Error::Lost { count: 1, cause: crom::Loss::OnLink, .. })), "{told:?}");
+    assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: 5 })));
+}
+
 #[test]
 fn a_service_of_another_type_outside_is_not_the_service() {
     let f = Fixture::new();

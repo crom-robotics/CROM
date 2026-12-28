@@ -7683,7 +7683,9 @@ tests (D-173).
 
 ### 13.22 What crosses machines is checked end to end (D-185)
 
-**Status.** Accepted (fmrico 2026-12-28), with two conditions: measure the cost per message before closing it, and keep trying to reproduce the corruption with the instrumentation to confirm the cause.
+**Status.** Implemented (2026-12-28; accepted by fmrico the same day, with two conditions:
+measure the cost per message before closing it, and keep trying to reproduce the corruption
+with the instrumentation to confirm the cause; see "As implemented").
 
 **The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
 message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
@@ -7727,10 +7729,46 @@ link is exactly when a critical system must not take wrong data. Checking only t
 with `integrity`: the defect is the link's, not the topic's. Detecting it in each reader: one
 check where the message enters the machine is enough, and it is where the loss is told.
 
-**Tests (when implemented).** A gateway test that puts a message whose bytes changed after its
-check (as the cut frame does) and sees it refused, counted and told lost, never read; a
-query and a reply the same; the bench's `two_machines` judges, as now, that no message is ever
-read wrong, and reports what the gateway refused.
+**Tests.** A gateway test that puts a message whose bytes changed after its check (as the cut
+frame does) and sees it refused, counted and told lost, never read; a query and a reply the
+same; the bench's `two_machines` judges, as now, that no message is ever read wrong.
+
+**As implemented** (`cromd/src/wire_check.rs`, `gateway.rs`, `services.rs`, `numbering.rs`):
+- **One check, made as the slot is read.** The forwarder makes the CRC of D-110
+  (`Check::of(topic, number on Zenoh, stamp, bytes)`, `wire_check::seal`) of the bytes it reads
+  in the slot, before the put, for every topic: a loaned buffer (D-115) that changed after it
+  was read is caught there too. A topic's id is D-110's (`topic_id(topic, type hash)`), so a
+  topic declared with `integrity` keeps one check end to end; a service's requests and replies
+  each have their own (`service_id(key, "request" | "reply")`): a reply does not pass for a
+  request, nor one service for another. The gateway asking outside for a local client seals its
+  query; the gateway answering for a local server seals its reply.
+- **Verified before anything is written or answered** (`wire_check::verify`): a sample, before
+  it goes into the slot (before its stamps are moved, D-28); a query, before it is handed to a
+  server; a reply, before it is written on the client's reply topic. What does not match is
+  counted (`refused_in`, said as "refused ... from outside" with why, at most every 10 s) and
+  never read. A sample refused of a writer already heard from is told lost before its next
+  message (`GatewaySlot::lose`: the reader's drain and `lost()` say it, as lost on the link,
+  13.20); a query refused gets no answer, so its asker's gateway tells its client
+  `Error::Lost { cause: Loss::OnLink }`; a reply refused is no answer, told the same way.
+- **What carries no check.** A message of a CROM daemon always carries one: the gateway knows
+  the daemons of the domain by their announcements (`@crom/...`) and refuses as `Unchecked` a
+  message whose publisher id is of one of them and has no check (`Origins`). A message from
+  outside CROM (a ROS 2 node, `rmw_zenoh`) carries none and is taken as it comes, unless its
+  topic is declared with `integrity` (D-110). The answers to `get_type_description`, metadata
+  asked by ROS 2 tools, are not sealed. A reply whose attachment cannot be read is taken as
+  one of outside: `rmw_zenoh` always sends one, a CROM daemon a checked one.
+- **Cost, measured** (`crom-shm/tests/check_cost.rs`, release, one check made and one verified,
+  as the two gateways do; software CRC32C, slice by 8): 64 B 0.05 us; 1 KiB 1.3 us; 16 KiB
+  19 us; 48 KiB 51 us; 1 MiB 1.07 ms: about 1 us per KiB for both ends, half at each. Against
+  the hop through `cromd` (13.7: some 70 to 100 us for 64 KiB, about 1.3 ms for 1 MiB) that is
+  up to some 40 % more for large messages between CROM machines; small ones pay nothing worth
+  measuring. The estimate of the proposal (hardware CRC, some 5 us for 48 KiB) holds only with
+  the processor's CRC32C instruction, which the core does not use: it would take either a
+  dependency that uses it or encapsulated `unsafe` (`std::arch`), both for fmrico. Open: that
+  choice; the latency bench of 13.7 with and without, between two machines.
+- **Confirming the cause.** The instrumentation is kept (checksums at the put, at the return
+  of a loan and at the receive; the bench keeps every message read wrong, whole); in the runs
+  since it was added (16 full runs, 0 messages read wrong) the corruption did not come again.
 
 ## 14. Services, actions, parameters, TF and recording
 
