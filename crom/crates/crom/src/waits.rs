@@ -35,11 +35,21 @@ pub struct Said<R> {
     pub last: bool,
 }
 
+// A wait handed to a thread that is free.
+type Job<R> = Box<dyn FnOnce(&News<R>) -> R + Send>;
+// Where a free thread is given its next wait.
+type Giver<R> = std::sync::mpsc::Sender<(u64, Job<R>)>;
+
+// The most threads kept free between waits, for the next ones; more are made when needed.
+const KEPT_FREE: usize = 8;
+
 struct Shared<R> {
     said: Mutex<VecDeque<Said<R>>>,
     notifier: crate::notify::Notifier,
     next: AtomicU64,
     running: AtomicUsize,
+    // Threads that ended their wait and wait for the next one.
+    free: Mutex<Vec<Giver<R>>>,
 }
 
 impl<R> Shared<R> {
@@ -81,6 +91,7 @@ impl<R: Send + 'static> Waits<R> {
             notifier: crate::notify::Notifier::new()?,
             next: AtomicU64::new(1),
             running: AtomicUsize::new(0),
+            free: Mutex::new(Vec::new()),
         };
         Ok(Waits { shared: Arc::new(shared) })
     }
@@ -91,21 +102,26 @@ impl<R: Send + 'static> Waits<R> {
         self.shared.notifier.take()
     }
 
-    /// Starts `wait` in a thread of CROM of its own and gives its token at once; what it
-    /// returns is its end, and it may tell news before. An error if the thread cannot be made
-    /// (nothing is then said of it).
+    /// Starts `wait` in a thread of CROM of its own (one kept free by an earlier wait, or a
+    /// new one) and gives its token at once; what it returns is its end, and it may tell news
+    /// before. An error if no thread can be made (nothing is then said of it).
     pub fn start(&self, wait: impl FnOnce(&News<R>) -> R + Send + 'static) -> Result<u64, crate::Error> {
         let token = self.shared.next.fetch_add(1, Ordering::Relaxed);
+        self.shared.running.fetch_add(1, Ordering::AcqRel);
+        let mut job: (u64, Job<R>) = (token, Box::new(wait));
+        // A thread kept free takes it, unless it is gone.
+        loop {
+            let free = self.shared.free.lock().unwrap_or_else(PoisonError::into_inner).pop();
+            let Some(free) = free else { break };
+            match free.send(job) {
+                Ok(()) => return Ok(token),
+                Err(std::sync::mpsc::SendError(back)) => job = back,
+            }
+        }
         let shared = self.shared.clone();
-        shared.running.fetch_add(1, Ordering::AcqRel);
-        let made = crate::Worker::joined("crom-wait", move || {
-            let news = News { token, shared };
-            let value = wait(&news);
-            news.shared.running.fetch_sub(1, Ordering::AcqRel);
-            news.shared.tell(Said { token, value, last: true });
-        });
+        let made = crate::Worker::joined("crom-wait", move || serve(shared, job));
         match made {
-            // Not joined: it ends with its wait, which has its deadline.
+            // Not joined: it ends with its wait, or kept free for the next.
             Ok(_detached) => Ok(token),
             Err(e) => {
                 self.shared.running.fetch_sub(1, Ordering::AcqRel);
@@ -122,6 +138,33 @@ impl<R: Send + 'static> Waits<R> {
     /// How many waits have not ended.
     pub fn running(&self) -> usize {
         self.shared.running.load(Ordering::Acquire)
+    }
+}
+
+// What a thread of the waits does: its wait, then the next ones it is given while it is kept
+// free; it ends when more than KEPT_FREE are free, or once the waits are gone (it keeps them
+// only weakly while it is free, so they go when nobody else has them).
+fn serve<R: Send + 'static>(mut shared: Arc<Shared<R>>, first: (u64, Job<R>)) {
+    let (mut token, mut wait) = first;
+    loop {
+        let news = News { token, shared: shared.clone() };
+        let value = wait(&news);
+        drop(news);
+        shared.running.fetch_sub(1, Ordering::AcqRel);
+        shared.tell(Said { token, value, last: true });
+        let (give, next) = std::sync::mpsc::channel();
+        {
+            let mut free = shared.free.lock().unwrap_or_else(PoisonError::into_inner);
+            if free.len() >= KEPT_FREE {
+                return;
+            }
+            free.push(give);
+        }
+        let weak = Arc::downgrade(&shared);
+        drop(shared);
+        let Ok((t, w)) = next.recv() else { return };
+        let Some(strong) = weak.upgrade() else { return };
+        (shared, token, wait) = (strong, t, w);
     }
 }
 
@@ -192,5 +235,33 @@ mod tests {
         let values: Vec<(u32, bool)> = seen.iter().map(|s| (s.value, s.last)).collect();
         assert_eq!(values, [(1, false), (2, false), (3, false), (99, true)]);
         assert!(seen.iter().all(|s| s.token == token));
+    }
+
+    // Threads kept free are used again: many waits one after the other make few threads, and
+    // the free ones end once the waits are gone.
+    #[test]
+    fn free_threads_are_used_again_and_end_with_the_waits() {
+        let waits: Waits<String> = Waits::new().unwrap();
+        let mut names = std::collections::HashSet::new();
+        for _ in 0..50 {
+            waits.start(|_| format!("{:?}", std::thread::current().id())).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(said) = waits.take() {
+                    names.insert(said.value);
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+        assert!(names.len() <= 3, "{} threads for fifty waits one after the other", names.len());
+        let weak = Arc::downgrade(&waits.shared);
+        drop(waits);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while weak.strong_count() > 0 {
+            assert!(Instant::now() < deadline, "a free thread kept the waits alive");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
