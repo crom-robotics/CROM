@@ -938,7 +938,7 @@ enum Done {
 
 impl Work<'_, '_> {
     // The activity or chain it runs: its thread is called by its name.
-    fn owner(&self) -> &Owner {
+    fn owner(&self) -> &Arc<Owner> {
         match self {
             Work::Activity(activity) => &activity.0,
             Work::Chain(one) => &one.owner,
@@ -946,19 +946,19 @@ impl Work<'_, '_> {
         }
     }
 
-    // Runs it in this thread until the run ends; `of` is the domain and the name of the
-    // component that drives the run, under which a chain is traced as a whole.
+    // Runs it in this thread until the run ends, the thread already its own (`Running`);
+    // `of` is the domain and the name of the component that drives the run, under which a
+    // chain is traced as a whole.
     fn run(self, together: &Arc<AtomicBool>, of: Option<(&crom_core::domain::Domain, &str)>) -> Result<Done, Error> {
         match self {
             Work::Activity(activity) => {
                 let (owner, mut cycle, mut steps) = *activity;
                 cycle.end_with(together);
-                let _running = Running::enter(&owner);
+                let _owner = owner;
                 steps(&mut cycle).map(Done::Activity)
             }
             Work::Chain(one) => {
-                let OneStep { owner, label, stage, .. } = *one;
-                let _running = Running::enter(&owner);
+                let OneStep { label, stage, .. } = *one;
                 // The signals are for the thread that drives the run.
                 let whole = stage.cycle().pace_alone(false);
                 let make: MakeSendStage<'_> = Box::new(move |_: Schedule, _: &mut StageSetup| Ok(stage));
@@ -970,7 +970,6 @@ impl Work<'_, '_> {
             }
             Work::Steps(chained) => {
                 let Chain { owner, schedule, stages, triggers } = *chained;
-                let _running = Running::enter(&owner);
                 // The signals are for the thread that drives the run.
                 Sequence::from_chain(stages, triggers)
                     .run_until(
@@ -1405,6 +1404,8 @@ fn drive_all(
             let body = move || {
                 // However it ends, a panic included, the others are told (D-118).
                 let _together = Together(together.clone());
+                // Its own before it says it is there: no transition is made before (D-161).
+                let _running = Running::enter(work.owner());
                 if !gate.arrive() {
                     return Ok(None);
                 }
