@@ -614,8 +614,6 @@ impl Drop for Writer {
         slot.closed.store(1, SeqCst);
         slot.notify.fetch_add(1, SeqCst);
         futex::wake_all(&slot.notify);
-        // Those still waiting to be taken too: what it left is theirs to read (D-170).
-        self.registry.ring_acked();
         // Another writer may have replaced the slot: only remove our own file.
         let ours =
             std::fs::metadata(self.paths.data()).map(|meta| (meta.dev(), meta.ino()) == self.identity).unwrap_or(false);
@@ -627,6 +625,8 @@ impl Drop for Writer {
         // Opened again and checked: its header may have been damaged since (then nothing is done).
         if let Ok(registry) = Registry::open(&self.paths.registry(self.nonce), self.nonce) {
             crate::registry::free_dead(&registry, &self.paths, self.nonce);
+            // Those still waiting to be taken are woken too: what it left is theirs (D-170).
+            registry.ring_acked();
         }
         let _ = std::fs::remove_file(self.paths.registry(self.nonce));
         self.epoch.bump();

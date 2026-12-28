@@ -1714,8 +1714,9 @@ fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
     raising.raises = raises.as_ptr();
     raising.raises_count = 1;
     // In real time where permitted: a raise is served before the next one comes only then; on
-    // a loaded machine raises that came before their listener ran are one (16.18).
-    let mut plan_schedule = every_ms(2);
+    // a loaded machine raises that came before their listener ran are one (16.18). Ten
+    // milliseconds apart: room for a step of the listener in an instrumented build too.
+    let mut plan_schedule = every_ms(10);
     plan_schedule.realtime = CROM_REALTIME_IF_PERMITTED;
     let (pname, mut plan) = (c("plan"), null_mut());
     assert_eq!(
