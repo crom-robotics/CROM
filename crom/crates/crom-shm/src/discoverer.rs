@@ -249,30 +249,28 @@ pub fn readers_moved(base: &Path) {
 /// Waits, at most `within`, until the discoverer of this process has done what the domain at
 /// `base` asks of it now (slots and readers that came and went, jobs that joined): what a
 /// program does outside real time next finds it done, and the discoverer holds nothing open
-/// meanwhile. At once when it does not watch that domain, or no longer has a job alive in it:
-/// then nothing of this process waits for its rounds there, and it runs none for it.
-pub fn settle(base: &Path, within: Duration) {
-    let Some(domain) = watched(base) else { return };
+/// meanwhile. At once when it does not watch that domain, or no longer does (its last job
+/// went: no round runs it again). Whether it was done within `within`.
+pub fn settle(base: &Path, within: Duration) -> bool {
+    let Some(domain) = watched(base) else { return true };
     let start = Instant::now();
     let shared = shared();
     loop {
         let rung = shared.rounds.rung();
-        let (new, alive) = {
+        // Looked at each time: a job dropped meanwhile takes its domain out of the rounds.
+        let (alive, new) = {
             let state = lock(&shared.state);
-            let mine = || state.jobs.iter().filter(|j| Arc::ptr_eq(&j.domain, &domain));
-            (mine().any(|j| j.first), mine().any(|j| j.job.strong_count() > 0))
+            let mut mine =
+                state.jobs.iter().filter(|j| Arc::ptr_eq(&j.domain, &domain) && j.job.strong_count() > 0).peekable();
+            (mine.peek().is_some(), mine.any(|j| j.first))
         };
-        // Its ports went (a component that closes): what comes to the domain now is not ours.
-        if !alive {
-            return;
-        }
         let (slots, readers) = (domain.epoch.value(), domain.epoch.readers());
-        if !new && domain.processed() == slots && domain.processed_readers.load(SeqCst) == readers {
-            return;
+        if !alive || (!new && domain.processed() == slots && domain.processed_readers.load(SeqCst) == readers) {
+            return true;
         }
         let left = within.saturating_sub(start.elapsed());
         if left.is_zero() || !running() {
-            return;
+            return false;
         }
         shared.rounds.sleeping(true);
         let slept = shared.rounds.rung() != rung
@@ -454,32 +452,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A component that closes drops its ports (the jobs), and then settles: a slot another
-    // process makes meanwhile is no reason to wait, since no round runs for a domain without
-    // a job alive. It took the whole SETTLE (1 s) to end a process after SIGINT.
+    // A domain whose last job went is in no round again: settling it waits for nothing (it
+    // waited its whole bound, a second at every drop of a component).
     #[test]
-    fn settle_does_not_wait_for_a_domain_whose_jobs_are_gone() {
-        let dir = std::env::temp_dir().join(format!("crom-discoverer-gone-{}", std::process::id()));
+    fn settling_a_domain_whose_last_job_went_is_done_at_once() {
+        let dir = std::env::temp_dir().join(format!("crom-discoverer-settle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let job =
             Arc::new(Counting { runs: AtomicUsize::new(0), slots: AtomicUsize::new(0), readers: AtomicUsize::new(0) });
         let dynamic: Arc<dyn Job> = job.clone();
         let domain = join(&dir, &dynamic).unwrap();
         until(|| job.runs.load(SeqCst) >= 1 && domain.caught_up(domain.epoch().value()));
+        assert!(settle(&dir, Duration::from_secs(5)), "caught up");
         drop((dynamic, job));
-        // Another process makes a slot.
+        // It changes after its last job went, as when the last port of a component closes.
         domain.epoch().bump();
-        let start = Instant::now();
-        settle(&dir, Duration::from_secs(5));
-        assert!(start.elapsed() < Duration::from_millis(200), "settle waited {:?}", start.elapsed());
-        // With a job alive it still waits for its round, which comes at once.
+        domain.epoch().bump_readers();
+        assert!(settle(&dir, Duration::from_secs(5)), "nothing left to wait for");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // With a job alive it still waits for its round, which comes at once and does what changed.
+    #[test]
+    fn settling_a_domain_with_a_job_alive_waits_for_its_round() {
+        let dir = std::env::temp_dir().join(format!("crom-discoverer-alive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let job =
             Arc::new(Counting { runs: AtomicUsize::new(0), slots: AtomicUsize::new(0), readers: AtomicUsize::new(0) });
         let dynamic: Arc<dyn Job> = job.clone();
         let domain = join(&dir, &dynamic).unwrap();
+        until(|| job.runs.load(SeqCst) >= 1 && domain.caught_up(domain.epoch().value()));
+        let before = job.slots.load(SeqCst);
         domain.epoch().bump();
-        settle(&dir, Duration::from_secs(5));
-        assert!(domain.caught_up(domain.epoch().value()) && job.runs.load(SeqCst) >= 1);
+        assert!(settle(&dir, Duration::from_secs(5)), "caught up");
+        assert!(domain.caught_up(domain.epoch().value()) && job.slots.load(SeqCst) > before);
         drop((dynamic, job));
         let _ = std::fs::remove_dir_all(&dir);
     }

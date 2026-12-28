@@ -75,11 +75,46 @@ pub(crate) fn line(args: std::fmt::Arguments<'_>) -> Line {
     out
 }
 
+// The console of the process: its standard error, as a file of its own, written in one
+// call and under no lock. The lock of `std::io::stderr()` is the process's: a late cycle that
+// said so waited there for any thread that was writing (found by `no_syscalls.rs` under
+// load). A line fits in one write, which pipes and terminals never mix with another's.
+// Opened (a dup) with the first teller, off the cycles; `None` if it could not be.
+fn console() -> Option<&'static std::fs::File> {
+    static CONSOLE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    CONSOLE
+        .get_or_init(|| {
+            use std::os::fd::AsFd;
+            std::io::stderr().as_fd().try_clone_to_owned().ok().map(std::fs::File::from)
+        })
+        .as_ref()
+}
+
+// Writes `bytes` on the console, whole.
+fn write_console(bytes: &[u8]) {
+    // A console that is gone is no reason to fail.
+    match console() {
+        Some(mut file) => {
+            let _ = std::io::Write::write_all(&mut file, bytes);
+        }
+        None => {
+            let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), bytes);
+        }
+    }
+}
+
 /// Who tells what happens, for one domain: kept by whoever tells (a cycle, a logger, the
 /// daemon), with the black box already open, so that telling never looks anything up.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Teller {
     boxed: Option<Arc<DomainBox>>,
+}
+
+impl Default for Teller {
+    fn default() -> Self {
+        let _ = console();
+        Teller { boxed: None }
+    }
 }
 
 impl std::fmt::Debug for Teller {
@@ -91,12 +126,14 @@ impl std::fmt::Debug for Teller {
 impl Teller {
     /// The teller of `domain`: with its black box, if it is on.
     pub fn of(domain: &Domain) -> Teller {
+        let _ = console();
         Teller { boxed: crate::blackbox::of(domain) }
     }
 
     /// The teller of `domain` as it is now: for the daemon, which follows the black box being
     /// turned on and off (a component decides once, with [`Teller::of`]).
     pub fn fresh(domain: &Domain) -> Teller {
+        let _ = console();
         Teller { boxed: crate::blackbox::open(domain) }
     }
 
@@ -109,17 +146,14 @@ impl Teller {
     pub(crate) fn tell(&self, kind: Kind, level: Level, who: &str, stamp_ns: i64, text: &str) {
         let mut out = Line::new();
         let _ = crate::log::write_console_line(&mut out, level, stamp_ns, who, text);
-        let mut err = std::io::stderr().lock();
-        // A console that is gone is no reason to fail.
         if out.len < LINE {
             out.end_line();
-            let _ = std::io::Write::write_all(&mut err, out.as_str().as_bytes());
+            write_console(out.as_str().as_bytes());
         } else {
             // Too long to fit: whole, allocating (only a logger says that much, and it allocates).
             let whole = crate::log::console_line(level, stamp_ns, who, text);
-            let _ = std::io::Write::write_all(&mut err, format!("{whole}\n").as_bytes());
+            write_console(format!("{whole}\n").as_bytes());
         }
-        drop(err);
         self.keep(kind, level, who, text);
     }
 

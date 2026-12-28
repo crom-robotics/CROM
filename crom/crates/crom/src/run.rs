@@ -1312,7 +1312,6 @@ pub struct Cycle {
     // transition asked from outside that is being answered.
     audit: Option<crom_core::domain::Domain>,
     asked: Option<Transition>,
-    origin: (Instant, u64),
     // The instant every periodic activity of its run counts its periods from (D-179).
     run_origin: Option<Instant>,
     // Its cycles start when another cycle says: see `begin_within`.
@@ -1591,7 +1590,6 @@ impl Cycle {
             rt: None,
             pinned: None,
             trace: None,
-            origin: (Instant::now(), crom_shm::monotonic_now_ns()),
             run_origin: None,
             driven: false,
             state: State::Unconfigured,
@@ -1910,8 +1908,7 @@ impl Cycle {
 
     // An instant on the clock the traces use.
     fn mono_ns(&self, instant: Instant) -> u64 {
-        let since = crom_shm::ns_of(instant.saturating_duration_since(self.origin.0));
-        self.origin.1.saturating_add(since)
+        mono_ns_of(instant)
     }
 
     // What its page says of its health changed: the daemon (restarts, modes) is told now, or,
@@ -4831,11 +4828,61 @@ pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
 }
 
+// An instant on the monotonic clock of the store (nanoseconds), as the traces say it. One
+// origin for the whole process: every cycle converts with the same pair, so what the traces of
+// two cycles say is in the order it happened. An origin per cycle, read as two clocks one after
+// the other, put a cycle's spans as far off as its thread was preempted between the two reads
+// (a chain's cycle traced as starting after the step it holds, on a loaded machine).
+fn mono_ns_of(instant: Instant) -> u64 {
+    static ORIGIN: std::sync::OnceLock<(Instant, u64)> = std::sync::OnceLock::new();
+    let (at, ns) = *ORIGIN.get_or_init(|| {
+        // Both are the monotonic clock: of a few readings, the one read in the shortest window.
+        let read = || {
+            let before = crom_shm::monotonic_now_ns();
+            let at = Instant::now();
+            let window = crom_shm::monotonic_now_ns().saturating_sub(before);
+            (window, at, before.saturating_add(window / 2))
+        };
+        let best = (0..4).map(|_| read()).fold(read(), |best, next| if next.0 < best.0 { next } else { best });
+        (best.1, best.2)
+    });
+    match instant.checked_duration_since(at) {
+        Some(after) => ns.saturating_add(crom_shm::ns_of(after)),
+        None => ns.saturating_sub(crom_shm::ns_of(at.saturating_duration_since(instant))),
+    }
+}
+
 // The last `within` cycles as bits, the newest lowest, after one that `missed` or not: what a
 // reaction to missed deadlines counts (D-82), whatever the clock says.
 fn miss_window(window: u64, missed: bool, within: u32) -> u64 {
     let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
     ((window << 1) | u64::from(missed)) & mask
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::{Cycle, Schedule};
+    use std::time::{Duration, Instant};
+
+    // Two cycles made apart say an instant at the same nanosecond, and as far apart as it is
+    // (each read its own pair of clocks before: their spans and grids were off by the time its
+    // thread was preempted between the two reads).
+    #[test]
+    fn every_cycle_says_an_instant_at_the_same_nanosecond() {
+        let a = Cycle::new(Schedule::every(Duration::from_millis(10))).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let b = Cycle::new(Schedule::every(Duration::from_millis(10))).unwrap();
+        let now = Instant::now();
+        for k in 0..100u64 {
+            let t = now + Duration::from_micros(k * 37);
+            assert_eq!(a.mono_ns(t), b.mono_ns(t));
+            assert_eq!(a.mono_ns(t) - a.mono_ns(now), k * 37_000);
+        }
+        // An instant from before the origin of the process too.
+        if let Some(long_ago) = now.checked_sub(Duration::from_secs(3600)) {
+            assert_eq!(b.mono_ns(now) - b.mono_ns(long_ago), 3_600_000_000_000);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -192,13 +192,16 @@ fn writer_of(name: &str) -> Option<u32> {
 }
 
 /// Tells whether a directory changed since it was last asked (D-158): by its modification
-/// time, whose grain is the kernel's clock tick, so one changed within a second is said to
-/// have changed again (two changes in one tick leave the time as it was). One that cannot
-/// be looked at has changed.
+/// time, whose grain is the kernel's clock tick, so two changes in one tick leave the time as
+/// it was. A time less than a second before the look that read it (or after it) is not
+/// trusted: a change after that look may have left it as it was, so the next look, however
+/// late, says changed again. One that cannot be looked at has changed.
 #[derive(Debug, Default, Clone)]
 pub struct DirChanges {
     seen: Option<std::time::SystemTime>,
     asked: bool,
+    // The time seen was a second or more older than the look that read it.
+    settled: bool,
 }
 
 impl DirChanges {
@@ -210,10 +213,19 @@ impl DirChanges {
 
     /// Whether `dir` changed since the last question.
     pub fn changed(&mut self, dir: &Path) -> bool {
-        let now = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-        let changed = !self.asked || now.is_none() || now != self.seen || now.is_some_and(changed_within_a_second);
+        // The time of the look, taken before the directory's: a change after it moves the
+        // directory's time to this tick or a later one.
+        let look = std::time::SystemTime::now();
+        self.changed_at(std::fs::metadata(dir).and_then(|m| m.modified()).ok(), look)
+    }
+
+    // The question, given the time of the directory now and when it was looked at.
+    fn changed_at(&mut self, now: Option<std::time::SystemTime>, look: std::time::SystemTime) -> bool {
+        let changed = !self.asked || now.is_none() || now != self.seen || !self.settled;
         self.seen = now;
         self.asked = true;
+        self.settled =
+            now.is_some_and(|t| look.duration_since(t).is_ok_and(|ago| ago >= std::time::Duration::from_secs(1)));
         changed
     }
 }
@@ -263,6 +275,30 @@ mod tests {
         assert!(changes.changed(&d) && changes.changed(&d));
         assert!(changed_within_a_second(std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
         assert!(!changed_within_a_second(std::time::SystemTime::now() - std::time::Duration::from_secs(2)));
+    }
+
+    // A change in the same tick as the time a look read leaves that time as it was: the next
+    // look says changed however late it comes (it was missed when it came a second later, and
+    // a component gone stayed in the picture of a reader: picture.rs under load).
+    #[test]
+    fn a_time_too_recent_for_its_look_is_not_trusted_however_late_the_next_look() {
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let after = |ms: u64| t + std::time::Duration::from_millis(ms);
+        let mut changes = DirChanges::new();
+        assert!(changes.changed_at(Some(t), after(5_000)), "the first question");
+        assert!(!changes.changed_at(Some(t), after(6_000)), "old when looked at: trusted");
+        // Changed at `t2`, looked at 300 ms later; changed again in the same tick after it.
+        let t2 = after(10_000);
+        let later = |ms: u64| t2 + std::time::Duration::from_millis(ms);
+        assert!(changes.changed_at(Some(t2), later(300)));
+        assert!(changes.changed_at(Some(t2), later(5_000)), "five seconds later, still not trusted");
+        assert!(!changes.changed_at(Some(t2), later(6_000)), "now it was old when looked at");
+        // A time after the look (a clock set back): not trusted either.
+        assert!(changes.changed_at(Some(later(9_000)), later(7_000)));
+        assert!(changes.changed_at(Some(later(9_000)), later(20_000)));
+        assert!(!changes.changed_at(Some(later(9_000)), later(21_000)));
+        // Nothing to look at: changed, every time.
+        assert!(changes.changed_at(None, later(22_000)) && changes.changed_at(None, later(23_000)));
     }
 
     fn leftovers(d: &Path) -> Vec<String> {

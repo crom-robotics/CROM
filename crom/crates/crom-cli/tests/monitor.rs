@@ -730,9 +730,14 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     });
     let cycle_of =
         |view: &View| monitor::nodes(view).into_iter().find(|n| n.node == "/robot/worker").and_then(|n| n.cycle);
-    let wait_for = |what: &str, wanted: &dyn Fn(&monitor::CycleRow) -> bool| {
+    // Waits for what the cycle shows; `fed` keeps its input fresh meanwhile, as a sensor does
+    // (one message is fresh for 20 ms only, and a loaded machine may start no cycle by then).
+    let mut wait_for = |what: &str, wanted: &dyn Fn(&monitor::CycleRow) -> bool, fed: bool| {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            if fed {
+                feed.set(&message).unwrap();
+            }
             let view = t.view();
             if let Some(cycle) = cycle_of(&view).filter(|c| wanted(c)) {
                 return (view, cycle);
@@ -743,7 +748,7 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     };
 
     // Running: the figures grow, and the listing shows them.
-    let (view, cycle) = wait_for("some steps", &|c| c.status.steps >= 5);
+    let (view, cycle) = wait_for("some steps", &|c| c.status.steps >= 5, false);
     assert_eq!((cycle.state(), cycle.status.period_ns, cycle.status.deadline_ns), ("running", 5_000_000, 2_000_000));
     assert_eq!((cycle.status.held, cycle.stalled), (0, false));
     let ps = monitor::ps(&view);
@@ -761,25 +766,29 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
 
     // Late: steps of 12 ms on a period of 5 are counted as they happen.
     phase_tx.send("slow").unwrap();
-    let (_, cycle) = wait_for("late cycles", &|c| c.status.deadline_misses >= 3 && c.status.skipped >= 3);
+    let (_, cycle) = wait_for("late cycles", &|c| c.status.deadline_misses >= 3 && c.status.skipped >= 3, false);
     assert!(cycle.status.max_step_ns >= 12_000_000 && cycle.status.last_step_ns >= 12_000_000, "{cycle:?}");
     assert_eq!(cycle.state(), "running");
 
     // Held: the input now asks for data at most 20 ms old, and nobody feeds it.
     phase_tx.send("contract").unwrap();
-    let (view, cycle) = wait_for("held cycles", &|c| c.state() == "held" && c.status.held >= 5);
+    let (view, cycle) = wait_for("held cycles", &|c| c.state() == "held" && c.status.held >= 5, false);
     let steps = cycle.status.steps;
     assert!(monitor::ps(&view).contains("held: 200 Hz, "), "{}", monitor::ps(&view));
     // Fresh data brings the steps back.
-    feed.set(&message).unwrap();
-    wait_for("steps again", &|c| c.status.steps > steps);
+    wait_for("steps again", &|c| c.status.steps > steps, true);
 
     // Stuck: a step that does not return is told apart from one that runs.
     phase_tx.send("stuck").unwrap();
-    feed.set(&message).unwrap();
-    let (view, cycle) = wait_for("a stalled step", &|c| c.stalled);
+    let (view, cycle) = wait_for("a stalled step", &|c| c.stalled, true);
     assert_eq!(cycle.state(), "stalled");
-    assert!(monitor::ps(&view).contains("stalled: 200 Hz, "), "{}", monitor::ps(&view));
+    // Seen at once, or after a second of it (a loaded machine looks later): it says how long.
+    let ps = monitor::ps(&view);
+    let line = ps.lines().find(|l| l.starts_with("/robot/worker ")).unwrap_or_default();
+    let after = line.split_once("stalled").map(|(_, rest)| rest).unwrap_or_default();
+    let after =
+        after.strip_prefix(" (stuck in its step for ").and_then(|r| r.split_once("s)")).map_or(after, |(_, r)| r);
+    assert!(after.starts_with(": 200 Hz, "), "{ps}");
     assert!(monitor::ps_json(&view).contains("\"state\":\"stalled\""));
 
     // Stopped: once the run is over, nothing is left behind.

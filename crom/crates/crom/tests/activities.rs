@@ -953,14 +953,21 @@ fn each_report_carries_the_name_of_what_ran() {
     assert_eq!(names, ["/named:fast", "/named:slow"]);
 }
 
-// When each step of `activities` (period, offset) started, after the origin of their run.
+// Whether this machine lets a thread run real time. When a cycle wakes is promised only to
+// real-time cycles: without it a test asserts only what holds on any load (16, timing rule).
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
+// When each step of `activities` (period, offset) started, after the origin of their run: in
+// real time where the machine permits it.
 fn starts(activities: &[(u64, u64)], cycles: u64) -> Vec<Vec<Instant>> {
     let t = TestDomain::new();
     let c = t.component("grid");
     let seen = Arc::new(Mutex::new(vec![Vec::new(); activities.len()]));
     let mut made = Vec::new();
     for (i, (period, offset)) in activities.iter().enumerate() {
-        let schedule = every(*period).offset(Duration::from_millis(*offset));
+        let schedule = every(*period).offset(Duration::from_millis(*offset)).realtime(crom::Realtime::IfPermitted);
         let mut a = c.activity(&format!("a{i}"), schedule).unwrap();
         let seen = seen.clone();
         a.step((), move |ctx, _| {
@@ -984,29 +991,34 @@ fn the_periodic_activities_of_a_run_share_its_origin() {
     // the run): every start is a whole number of periods after the first one, give or take
     // the wake-up of a loaded machine; one whose thread came late starts a period later, on
     // the same instants.
+    // How far each start is from the instants they share, in their period: measured from the
+    // phase most starts are near, not from one start (the first may itself be late).
     let phase = |seen: &[Vec<Instant>], period: u64| {
+        let p = period * 1_000_000;
         let t0 = seen[0][0];
-        let mut off: Vec<Duration> = seen
-            .iter()
-            .flatten()
-            .map(|t| {
-                let ns = t.saturating_duration_since(t0).as_nanos() as u64 % (period * 1_000_000);
-                Duration::from_nanos(ns.min(period * 1_000_000 - ns))
-            })
-            .collect();
+        let phases: Vec<u64> =
+            seen.iter().flatten().map(|t| t.saturating_duration_since(t0).as_nanos() as u64 % p).collect();
+        let apart = |a: u64, b: u64| {
+            let d = a.abs_diff(b);
+            d.min(p - d)
+        };
+        let middle = *phases.iter().min_by_key(|&&r| phases.iter().map(|&x| apart(x, r)).sum::<u64>()).unwrap();
+        let mut off: Vec<Duration> = phases.iter().map(|&x| Duration::from_nanos(apart(x, middle))).collect();
         off.sort();
         off
     };
+    // Without real time when a thread wakes is the machine's: the run is made, nothing more.
+    let rt = realtime();
     let seen = starts(&[(50, 0), (50, 0), (50, 0), (50, 0), (50, 0)], 6);
     let off = phase(&seen, 50);
     assert!(
-        off[off.len() / 2] < Duration::from_millis(2) && off[off.len() * 9 / 10] < Duration::from_millis(8),
+        !rt || (off[off.len() / 2] < Duration::from_millis(2) && off[off.len() * 9 / 10] < Duration::from_millis(8)),
         "{off:?}"
     );
     // A faster one of a multiple rate falls on the same instants too.
     let seen = starts(&[(40, 0), (20, 0)], 5);
     let off = phase(&seen, 20);
-    assert!(off[off.len() / 2] < Duration::from_millis(2), "{off:?}");
+    assert!(!rt || off[off.len() / 2] < Duration::from_millis(2), "{off:?}");
 }
 
 #[test]
@@ -1019,7 +1031,8 @@ fn an_offset_shifts_an_activity_from_the_origin_of_its_run() {
         gaps[gaps.len() / 2]
     };
     let near = |d: Duration| d > Duration::from_millis(15) && d < Duration::from_millis(25);
-    assert!(near(median(0, 1)) && near(median(1, 2)), "{:?} {:?} {seen:?}", median(0, 1), median(1, 2));
+    let rt = realtime();
+    assert!(!rt || (near(median(0, 1)) && near(median(1, 2))), "{:?} {:?} {seen:?}", median(0, 1), median(1, 2));
 }
 
 #[test]

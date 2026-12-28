@@ -409,6 +409,72 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A late cycle says so with one write, while another thread holds the console of the
+// process: it does not wait for it (two tests that warned at once on a loaded machine made
+// each other wait on the lock of `std::io::stderr()`).
+// Verifies SR-30.
+#[test]
+fn a_late_cycle_says_so_without_waiting_for_the_console() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-console", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let c = component(&dir, "node");
+    let schedule = Schedule::every(Duration::from_millis(2)).deadline(Duration::from_millis(1)).handle_signals(false);
+    let (held, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let ((steps, late), calls) = std::thread::scope(|threads| {
+        // Whoever writes on the console of the process, as long as the cycles run.
+        threads.spawn(|| {
+            let console = std::io::stderr().lock();
+            held.store(true, SeqCst);
+            let start = std::time::Instant::now();
+            while !done.load(SeqCst) && start.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(console);
+        });
+        while !held.load(SeqCst) {
+            std::thread::yield_now();
+        }
+        let watched = watch::calls(|gate| {
+            let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+            let mut one = |n: u32| match cycle.begin(&mut ()).unwrap() {
+                Begin::Step(_) => {
+                    // Late: busy past the deadline, on the clock that makes no system call.
+                    if n == 3 {
+                        let start = std::time::Instant::now();
+                        while start.elapsed() < Duration::from_millis(3) {}
+                    }
+                    cycle.end(&mut ());
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            one(0);
+            one(1);
+            gate.on();
+            for n in 2..6 {
+                one(n);
+            }
+            gate.off();
+            let report = cycle.report();
+            drop(cycle);
+            (report.steps, report.deadline_misses)
+        });
+        done.store(true, SeqCst);
+        watched
+    });
+    assert_eq!(steps, 6);
+    assert!(late >= 1, "the busy step was late");
+    // Said at once: here, or in the first cycles if a loaded machine made one late already.
+    let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
+    assert!(said <= 1, "{said} lines");
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
+        Vec::<String>::new(),
+        "a late cycle waited to say so"
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Readers that join and leave its outputs and writers of its input replaced while it runs
 // cost a real-time thread no system call, in its steps nor between its cycles: the
 // discoverer of the process prepares them, the ports only swap (D-170, MEM-02).
