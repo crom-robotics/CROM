@@ -128,11 +128,7 @@ fn a_component_made_while_shared_memory_is_full_is_refused_not_killed() {
 #[test]
 fn an_output_refused_for_want_of_shared_memory_leaves_no_file() {
     // The domain made while there is room; then full; then an output refused.
-    let script = format!(
-        "{} && {FILL}; {}; ls -A \"$M/d\" | grep -c '\\.reg$' | sed 's/^/left /'",
-        hog("d"),
-        hog("d")
-    );
+    let script = format!("{} && {FILL}; {}; ls -A \"$M/d\" | grep -c '\\.reg$' | sed 's/^/left /'", hog("d"), hog("d"));
     let Some(out) = in_small_tmpfs(&script) else { return };
     assert!(out.contains("left 0"), "nothing of a refused output may be left: {out}");
 }
