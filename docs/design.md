@@ -3595,7 +3595,9 @@ things are new:
     news), `rate.sleep` and the waits of a mode request and of a request to another component
     went through `.async` of koffi: a fifth one queued behind four that went on, and one with
     no limit (`Infinity`) might never start. One mechanism now: `crom::waits::Waits` runs each
-    wait in a thread of CROM of its own, made when it starts (none waits for another), keeps
+    wait in a thread of CROM of its own (none waits for another): one of up to eight kept
+    free by earlier waits, or a new one, so a run of short waits does not make a thread each;
+    a free thread holds the waits only weakly and ends with them. It keeps
     what it says (news while it goes on, then its end) and rings the `Notifier` of the program;
     C `crom_waits_create` (with the socket), `crom_wait_start(kind, handle, timeout, data)`
     for any of them (`CROM_WAIT_*`), `crom_wait_take` (never waits), `crom_waits_running`,
