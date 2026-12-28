@@ -1082,6 +1082,8 @@ TEST(Run, a_step_never_sees_an_input_that_breaks_its_contract)
   EXPECT_EQ(ran, 0);
   EXPECT_EQ(report.steps, 0u);
   EXPECT_EQ(report.held, 5u);
+  // A broken contract is never a cycle given to the life cycle (D-182).
+  EXPECT_EQ(report.withheld, 0u);
 
   out.set(text("reading"));
   const auto published = std::chrono::steady_clock::now();
@@ -3642,6 +3644,52 @@ TEST(Quiet, in_quiet_reads_the_guarded_state_of_a_running_component_active_and_i
   EXPECT_EQ(status_of([&] {robot.in_quiet([] {}, 0s);}), crom::Status::Argument);
 }
 
+// D-182: reads through in_quiet withhold the cycles due meanwhile: counted as withheld, never
+// as held, since no contract broke.
+TEST(Quiet, reads_in_quiet_withhold_cycles_and_leave_held_at_zero)
+{
+  Domain domain;
+  auto robot = domain.component("robot");
+  crom::Guarded<std::uint64_t> state("state", 0);
+  robot.uses(state);
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> steps{0};
+  // Two activities: whichever does not drive the life cycle has cycles due during the work.
+  for (const char * name : {"a", "b"}) {
+    robot.activity(
+      name, every(1ms), [&](crom::Cycle & cycle) {
+        state.with([](auto & v) {++v;});
+        ++steps;
+        if (stop) {
+          cycle.stop();
+        }
+      });
+  }
+  crom::RunReports reports;
+  std::thread runner([&] {reports = crom::run(robot);});
+  for (auto deadline = std::chrono::steady_clock::now() + 10s; steps.load() <= 5; ) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+    std::this_thread::sleep_for(1ms);
+  }
+  for (int i = 0; i < 3; ++i) {
+    // Long enough for several cycles of the activities to be due meanwhile.
+    const auto read = robot.in_quiet(
+      [&] {
+        std::this_thread::sleep_for(5ms);
+        return state.with([](auto & v) {return v;});
+      }, 10s);
+    EXPECT_GT(read, 0u);
+  }
+  stop = true;
+  runner.join();
+  std::uint64_t withheld = 0;
+  for (const auto & r : reports.activities) {
+    EXPECT_EQ(r.held, 0u) << r;
+    withheld += r.withheld;
+  }
+  EXPECT_GT(withheld, 0u);
+}
+
 TEST(Quiet, a_step_sees_what_its_chain_counts_so_far)
 {
   Domain domain;
@@ -4890,7 +4938,8 @@ TEST(Inheritance, a_report_reads_in_one_line)
   report.max_step = 1500us;
   std::ostringstream out;
   out << report;
-  EXPECT_EQ(out.str(), "7 steps (max_cycles), 0 held, 1 late, 0 skipped, longest step 1500 us, latest start 0 us");
+  EXPECT_EQ(
+    out.str(), "7 steps (max_cycles), 0 held, 0 withheld, 1 late, 0 skipped, longest step 1500 us, latest start 0 us");
   report.realtime = 80;
   report.allocations = 2;
   report.budget_overruns = 3;

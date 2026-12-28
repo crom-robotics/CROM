@@ -362,6 +362,8 @@ private package Crom.C is
       Allocations     : Unsigned_64;
       --  1.14 (D-179): what ran, NUL-terminated.
       Name            : char_array (0 .. Run_Report_Name_Size - 1);
+      --  1.14 (D-182): cycles given to the life cycle.
+      Withheld        : Unsigned_64;
    end record
      with Convention => C;
 
@@ -369,7 +371,7 @@ private package Crom.C is
    function Empty_Run_Report return Run_Report is
      (Size => Run_Report_Size, Stop => 0, Steps => 0, Held => 0, Deadline_Misses => 0, Skipped => 0,
       Max_Step_Ns => 0, Max_Late_Ns => 0, Realtime => 0, Budget_Overruns => 0, Allocations => 0,
-      Name => (others => nul));
+      Name => (others => nul), Withheld => 0);
 
    function In_Set_Max_Age (Input : System.Address; Max_Age_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_in_set_max_age";
@@ -652,6 +654,8 @@ private package Crom.C is
       Lock_Waits       : Unsigned_64;
       Lock_Max_Wait_Ns : Integer_64;
       Lock_Max_Hold_Ns : Integer_64;
+      --  1.14 (D-182): cycles given to the life cycle.
+      Withheld         : Unsigned_64;
    end record
      with Convention => C;
 
