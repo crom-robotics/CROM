@@ -7142,6 +7142,16 @@ recovers (it falls behind and counts, it never blocks a writer).
   overwrote, so it reaches `SampleInfo::lost`, `lost()`, the reader's place in the slot (`crom
   ps`, `crom topic info`) and the status page with no code of its own. A message that came and
   could not be written (too large, a short read) is told the same way.
+- **Said by its cause** (2026-12-28). Each message of a history carries how many numbers its
+  writer had left unused by then (`Written::skipped`, `Writer::skipped`; history 4, store
+  format 13), so a reader tells, of each gap, what never reached the writer (`Past::lost_upstream`:
+  the difference of that count between two messages it read) from what the history overwrote
+  before it read it; before its first message, all of a gap is the writer's unless the reader
+  was overrun, when it is said as overwritten. The core says each in its own words
+  (`integrity::lost_words`): "never reached this machine: lost on the link between machines"
+  or "overwritten in their writer's history before they were read (read more often, or a
+  deeper history)", instead of the second for both; the counts (`lost()`, `SampleInfo::lost`,
+  the place in the slot) stay one sum.
 - **The inbound slot keeps the count its readers asked for when it grows.** Found with this
   decision: grown for a larger message, a slot of the gateway kept the bytes of its history, not
   the count (`Shape::for_message`, right for a component's writer), so ten messages of 4 KiB
@@ -8113,7 +8123,8 @@ from the text above:
   next one of its writer that is. A latest value (`get`, `take`) loses nothing by its nature.
 - **The port counts it**, with its refusals: `lost()` on `In`, `DynIn`, `BytesIn` (C
   `crom_in_lost`; Python `lost`, C++ `lost()`, Ada `Crom.Lost (I)`, TypeScript `lost()`), and
-  says it in the log and the black box at most every 10 s (Kind `Late`).
+  says it in the log and the black box at most every 10 s (Kind `Late`), by its cause:
+  overwritten here, or lost on the link between machines before the gateway got it (13.20).
 - **The tools see it.** Each reader adds it in its place in the slot of the writer
   (`HazHeader.lost`: the place is 72 bytes, slot format 10, store format 12), as it counts
   refusals: `crom ps` sums it per component in a column `LOST` (topics, the requests of servers

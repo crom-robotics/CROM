@@ -181,18 +181,37 @@ struct Event {
 // Refusals counted in a drain, said once it ends: how many, and why the last one.
 type Refusals = Option<(u64, Refusal)>;
 
+// Messages lost in a drain, and of them those that never reached their writer (D-175).
+#[derive(Debug, Default, Clone, Copy)]
+struct Lost {
+    total: u64,
+    upstream: u64,
+}
+
+impl Lost {
+    fn add(&mut self, total: u64, upstream: u64) {
+        self.total += total;
+        self.upstream += upstream.min(total);
+    }
+
+    fn merge(&mut self, other: Lost) {
+        self.add(other.total, other.upstream);
+    }
+}
+
 impl Source {
     // Moves the head of its history to the next message a drain hands out, past what was
     // handed out or refused, up to where its writer was when the drain began. Nothing is
-    // copied: the history holds its bytes. Returns how many were lost meanwhile.
-    fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
+    // copied: the history holds its bytes. Returns how many were lost meanwhile, and of
+    // them how many never reached its writer (D-175).
+    fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> Lost {
         self.head = None;
         let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, .. } = self else {
-            return 0;
+            return Lost::default();
         };
-        let mut lost_here = 0;
+        let mut lost_here = Lost::default();
         while let Some(past) = history.next_before(*end) {
-            lost_here += past.lost;
+            lost_here.add(past.lost, past.lost_upstream);
             if past.seq <= *taken || past.seq == *declined {
                 // Said with the next message of its writer that comes out.
                 *lost += past.lost;
@@ -222,7 +241,7 @@ impl Source {
             break;
         }
         // Counted where the tools see it (D-171).
-        reader.note_lost(lost_here);
+        reader.note_lost(lost_here.total);
         lost_here
     }
 
@@ -942,10 +961,10 @@ impl Sources {
         // The latest values are taken too, so that they do not count as news afterwards.
         self.collect(true)?;
         let check = self.check;
-        let (mut refusals, mut lost_now) = (None, 0u64);
+        let (mut refusals, mut lost_now) = (None, Lost::default());
         for source in &mut self.list {
             source.end = source.history.as_ref().map_or(0, HistoryReader::end);
-            lost_now += source.advance(check, &mut refusals);
+            lost_now.merge(source.advance(check, &mut refusals));
         }
         // Each writer in sequence order (its write times never go back), writers merged by
         // when they wrote: a total order, whatever the stamps say (D-166). A merge of the
@@ -979,7 +998,7 @@ impl Sources {
                 f(bytes, info, expires)
             });
             if event.from_history {
-                lost_now += self.list[index].advance(check, &mut refusals);
+                lost_now.merge(self.list[index].advance(check, &mut refusals));
             }
             match result {
                 None => self.list[index].lost = lost,
@@ -1007,7 +1026,7 @@ impl Sources {
                 self.refused.note(why);
             }
         }
-        self.refused.note_lost(lost_now);
+        self.refused.note_lost(lost_now.total, lost_now.upstream);
         match first_error {
             Some(e) => Err(e),
             None => Ok(accepted),
@@ -1875,7 +1894,8 @@ impl RawOut {
                 past.read(|p| {
                     // Only what the old slot kept intact, sealed again by the new one (D-166).
                     if before.header_check(p.seq, p.written.mono) == p.written.meta {
-                        let written = Written { mono: p.written.mono, meta: after.header_check(p.seq, p.written.mono) };
+                        let meta = after.header_check(p.seq, p.written.mono);
+                        let written = Written { meta, ..p.written };
                         drop(new.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
                     }
                 });
@@ -1964,7 +1984,7 @@ impl RawOut {
         if let Some(history) = &self.history {
             // It fits: the topic just took it; with when it did, and its header check (D-166).
             let mono = self.writer.written_at();
-            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let written = Written { mono, meta: self.writer.header_check(seq, mono), skipped: self.writer.skipped() };
             let _ = history.push_checked(bytes, seq, stamp, check, written);
         }
         Ok(seq)
@@ -2021,7 +2041,7 @@ impl RawOut {
             // After the topic took it: when it did, and its header check (D-166). A drain that
             // came in between found it as the latest value and does not take it twice.
             let mono = self.writer.written_at();
-            let written = Written { mono, meta: self.writer.header_check(seq, mono) };
+            let written = Written { mono, meta: self.writer.header_check(seq, mono), skipped: self.writer.skipped() };
             let _ = history.push_checked(self.writer.published(), seq, stamp, check, written);
         }
         debug_assert_eq!(seq, loan_seq);
