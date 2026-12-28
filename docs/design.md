@@ -4302,7 +4302,7 @@ before this change too (measured against the core of 5fe3170); the Ada test T67 
 
 ### 8.33 A late real-time cycle says why it was late (D-184)
 
-**Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
+**Status.** Accepted (fmrico, 2026-12-28).
 
 **The problem.** A real-time cycle of the lifecycle tests (priority 80, an empty step, 1 ms)
 was once 13 ms late and skipped 12 periods while the machine ran the whole suite with other
@@ -4344,7 +4344,7 @@ the cycles: against 3.3, "light").
 
 ### 8.34 The cycles of a chain begin when its components are at work (D-183)
 
-**Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
+**Status.** Accepted (fmrico, 2026-12-28).
 
 **The problem** (EasyNav `SafetyModuleTest` under load; reproduced with no load in release,
 `crom/tests/first_instant.rs`, 5 to 15 of 300 runs: "whole 5, stage 4, ran 4"). The whole of a
@@ -4715,6 +4715,36 @@ would do it, at once while it holds the group), `crom/tests/quiet.rs`
 `plain_work_left_at_the_end_of_a_run_is_said_once`), `crom-sys/tests/activities.rs`
 (`work_waited_for_from_c_runs_in_quiet_and_gives_its_status`), and one in the `test_api` of
 C++, Python and Ada.
+
+### 9.13 A cycle held by a broken contract is not a cycle given to a transition (D-182)
+
+**Status.** Accepted (fmrico 2026-12-28).
+
+**Found by** the EasyNav port: a safety test asserts that its safety stage is never held by an
+expired status, and its reads of the navigation state through `in_quiet` (D-180) withheld one to
+three cycles each, which the report counted as `held`. The report's documentation said `held`
+is "an input broke its freshness contract"; the glossary and 8.8 rule 4 also counted a cycle
+withheld for a transition. For safety they are different facts: a broken contract is a fault, a
+cycle given to the life cycle is normal operation.
+
+**Decision.**
+1. `held` counts only the cycles whose step did not run because a contract failed (an input's
+   freshness, a mandatory input missing, 8.8).
+2. `withheld`, new, counts the cycles a run gave to its life cycle: a transition, a change of
+   parameters or work in quiet under way (8.8 rule 4, 9.9, 9.12). The schedule goes on, nothing
+   waits, a real-time cycle never does, as before.
+3. Both in the run report (Rust, C `crom_run_report_t.withheld`, a field at the end of 1.14,
+   every binding), the status page and `crom ps`, the black box and the description's verdicts;
+   a reaction or a check that reads `held` reads only broken contracts.
+4. One place decides which: the begin of a cycle already knows its cause (`transition`, or the
+   contract that failed); it counts one or the other, never both.
+
+**Rejected.** Keeping one counter with a cause field (every reader must filter it, and the
+safety reading is the common one); not counting withheld cycles (they are visible time a step
+did not run).
+
+**Tests.** A run with a transition and a stale input counts each in its own counter; in_quiet
+reads withhold cycles and leave `held` at zero; every binding reports both; `crom ps` shows both.
 
 ## 10. Time
 
@@ -15765,5 +15795,6 @@ When you add a decision, add its row.
 | D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
-| D-183 | 8.34 The cycles of a chain begin when its components are at work (proposed) | 8.25, D-179 |
-| D-184 | 8.33 A late real-time cycle says why it was late (proposed) | 8.3, 8.13, 8.22, SR-30 |
+| D-182 | 9.13 A cycle held by a broken contract is not a cycle given to a transition | 8.8, 9.9, D-180 |
+| D-183 | 8.34 The cycles of a chain begin when its components are at work | 8.25, D-179 |
+| D-184 | 8.33 A late real-time cycle says why it was late | 8.3, 8.13, 8.22, SR-30 |
