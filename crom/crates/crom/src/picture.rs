@@ -275,7 +275,7 @@ fn unhex(text: &str) -> Option<[u8; TYPE_HASH_LEN]> {
 pub fn cycle_line(c: &StatusInfo) -> String {
     let s = &c.status;
     format!(
-        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
         esc(&c.name),
         c.pid,
         u8::from(c.alive),
@@ -303,7 +303,8 @@ pub fn cycle_line(c: &StatusInfo) -> String {
         s.watched,
         s.cpu,
         s.lost,
-        s.busy
+        s.busy,
+        s.console_lost
     )
 }
 
@@ -348,6 +349,7 @@ pub fn parse_cycle(f: [&str; 6]) -> Result<StatusInfo, String> {
             cpu: more(5),
             lost: more(6),
             busy: more(7),
+            console_lost: more(8),
         },
         cause: unesc(cause),
         role: unesc(role),

@@ -2420,8 +2420,10 @@ typedef enum crom_log_level_t
 } crom_log_level_t;
 
 /** A message of the component. Logging does not fail for lack of /rosout: the console
- * still gets it, nor for what the text says: what is not UTF-8 shows as U+FFFD. It
- * allocates: not for a step that runs in real time. */
+ * still gets it, nor for what the text says: what is not UTF-8 shows as U+FFFD. In a step,
+ * also a real-time one, it never waits, allocates nothing and makes no system call: the line
+ * goes into the queue of the console, which a thread of CROM writes (D-186). In a step, say
+ * things with it, never with printf or fprintf(stderr, ...), which wait for the console. */
 crom_status_t crom_log(crom_component_t * component, int32_t level, const char * message);
 
 /** The same with a text of `length` bytes (it may be NULL when `length` is 0). The one rule

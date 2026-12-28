@@ -415,6 +415,7 @@ impl CycleRow {
             human_short(s.max_step_ns)
         ) + &locks_text(s)
             + &allocations_text(s)
+            + &console_text(s)
             + &if self.role.is_empty() { String::new() } else { format!(" [{}]", self.role) }
     }
 }
@@ -438,6 +439,15 @@ fn allocations_text(s: &CycleStatus) -> String {
         format!(", allocated in steps: {}", s.allocations)
     } else {
         String::new()
+    }
+}
+
+// Console lines its process lost, the queue full (D-186); nothing when none.
+fn console_text(s: &CycleStatus) -> String {
+    if s.console_lost == 0 {
+        String::new()
+    } else {
+        format!(", console lines lost: {}", s.console_lost)
     }
 }
 
@@ -636,6 +646,7 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("allocations", if s.watched == 1 { int(s.allocations) } else { Value::Null }),
         ("lost", int(s.lost)),
         ("busy", int(s.busy)),
+        ("console_lost", int(s.console_lost)),
         ("cause", text(&c.cause)),
         ("role", text(&c.role)),
     ])

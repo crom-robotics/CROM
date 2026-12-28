@@ -1794,7 +1794,10 @@ export class Component {
   }
 
   /** Says `message` as the component, at `level`: on the standard error in the format of
-   * ROS 2, and on /rosout. Text is taken as it is (a NUL shows as a space). */
+   * ROS 2, and on /rosout. Text is taken as it is (a NUL shows as a space). It never waits
+   * for the console: the line goes into its queue, which a thread of CROM writes (D-186).
+   * In a step, say things with it: never with `console.log` or `process.stderr`, which wait
+   * for the console. */
   log(level: LogLevel, message: string): void {
     if (!(level in LOG_LEVELS)) throw new CromError(Status.Argument, `log: '${String(level)}' is not a level`);
     if (typeof message !== 'string') throw new CromError(Status.Argument, 'log: the message is not a string');

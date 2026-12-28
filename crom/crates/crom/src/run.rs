@@ -1473,6 +1473,8 @@ impl Drop for Cycle {
         }
         if !in_step() {
             self.teller.after_step();
+            // What its run said reaches the console before it goes (D-186).
+            crate::console::flush();
         }
         self.leave_step();
         self.release();
@@ -1928,6 +1930,7 @@ impl Cycle {
             watched: u64::from(crom_shm::watch::watched()),
             lost: self.lost,
             busy: self.busy,
+            console_lost: crate::console::lost(),
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt

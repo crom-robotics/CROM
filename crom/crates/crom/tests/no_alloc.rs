@@ -308,6 +308,46 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A step that logs (D-186): a line that fits, one too long for the console (cut), one with a
+// NUL and one that is not UTF-8, on the console and on /rosout: nothing allocates.
+#[test]
+fn a_step_that_logs_does_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-log", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut source = MemorySource::new();
+    source.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec").insert(
+        "rcl_interfaces/msg/Log",
+        "uint8 DEBUG=10\nuint8 INFO=20\nuint8 WARN=30\nuint8 ERROR=40\nuint8 FATAL=50\n\
+         builtin_interfaces/Time stamp\nuint8 level\nstring name\nstring msg\nstring file\nstring function\nuint32 line",
+    );
+    let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
+    let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
+    let mut log = c.logger();
+    assert!(log.publishes());
+    let long = "y".repeat(3000);
+    let mut cycle = Cycle::for_component(&c, Schedule::every(Duration::from_millis(1)).handle_signals(false)).unwrap();
+    let mut step = |n: u32, cycle: &mut Cycle| match cycle.begin(&mut ()).unwrap() {
+        Begin::Step(_) => {
+            let said = allocations_in(|| {
+                log.warn("a line that fits");
+                log.error(&long);
+                log.info("a NUL\0inside");
+                log.log_bytes(crom::Level::Info, b"not \xff UTF-8");
+            });
+            cycle.end(&mut ());
+            said
+        }
+        other => panic!("unexpected {other:?} at {n}"),
+    };
+    // The first cycles make the transitions to the starting state and warm /rosout.
+    step(1, &mut cycle);
+    step(2, &mut cycle);
+    let allocations: usize = (3..=50).map(|n| step(n, &mut cycle)).sum();
+    assert_eq!(allocations, 0, "a step that logs allocated");
+    drop((cycle, log, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Messages with strings and sequences: once what the input keeps is large enough, reading
 // them reuses it (D-47).
 // Verifies SR-30.

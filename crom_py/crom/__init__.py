@@ -2935,6 +2935,10 @@ class Component(_Handle):
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
 
+        It never waits for the console: the line goes into its queue, which a thread of CROM
+        writes (D-186). In a step, say things with it: never with ``print`` or
+        ``sys.stderr``, which wait for the console.
+
         ``level`` is ``'debug'``, ``'info'``, ``'warn'``, ``'error'`` or ``'fatal'``. See
         also :meth:`debug`, :meth:`info`, :meth:`warn`, :meth:`error` and :meth:`fatal`.
         """

@@ -30,11 +30,13 @@ const LINE: usize = 1024;
 pub(crate) struct Line {
     buf: [u8; LINE],
     len: usize,
+    // Something did not fit.
+    cut: bool,
 }
 
 impl Line {
     pub(crate) fn new() -> Self {
-        Line { buf: [0; LINE], len: 0 }
+        Line { buf: [0; LINE], len: 0, cut: false }
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -42,14 +44,16 @@ impl Line {
         std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 
-    // Ends it with a newline, cutting what it has to make room.
-    fn end_line(&mut self) {
-        if self.len == LINE {
-            let mut end = LINE - 1;
+    // Ends it with a newline; a line that did not fit says it was cut (D-186).
+    pub(crate) fn end_line(&mut self) {
+        const CUT: &[u8] = b" [cut]";
+        if self.cut || self.len == LINE {
+            let mut end = self.len.min(LINE - CUT.len() - 1);
             while std::str::from_utf8(&self.buf[..end]).is_err() {
                 end -= 1;
             }
-            self.len = end;
+            self.buf[end..end + CUT.len()].copy_from_slice(CUT);
+            self.len = end + CUT.len();
         }
         self.buf[self.len] = b'\n';
         self.len += 1;
@@ -64,6 +68,7 @@ impl std::fmt::Write for Line {
         }
         self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
         self.len += n;
+        self.cut |= n < s.len();
         Ok(())
     }
 }
@@ -75,32 +80,13 @@ pub(crate) fn line(args: std::fmt::Arguments<'_>) -> Line {
     out
 }
 
-// The console of the process: its standard error, as a file of its own, written in one
-// call and under no lock. The lock of `std::io::stderr()` is the process's: a late cycle that
-// said so waited there for any thread that was writing (found by `no_syscalls.rs` under
-// load). A line fits in one write, which pipes and terminals never mix with another's.
-// Opened (a dup) with the first teller, off the cycles; `None` if it could not be.
-fn console() -> Option<&'static std::fs::File> {
-    static CONSOLE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
-    CONSOLE
-        .get_or_init(|| {
-            use std::os::fd::AsFd;
-            std::io::stderr().as_fd().try_clone_to_owned().ok().map(std::fs::File::from)
-        })
-        .as_ref()
-}
-
-// Writes `bytes` on the console, whole.
-fn write_console(bytes: &[u8]) {
-    // A console that is gone is no reason to fail.
-    match console() {
-        Some(mut file) => {
-            let _ = std::io::Write::write_all(&mut file, bytes);
-        }
-        None => {
-            let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), bytes);
-        }
-    }
+/// A line on the console of the process, in the format of the log of ROS 2 (D-186): never
+/// written by the caller, never allocating; cut, and said so, if it does not fit.
+pub(crate) fn say(level: Level, stamp_ns: i64, who: &str, text: &str) {
+    let mut out = Line::new();
+    let _ = crate::log::write_console_line(&mut out, level, stamp_ns, who, text);
+    out.end_line();
+    crate::console::say(out.as_str().as_bytes());
 }
 
 /// Who tells what happens, for one domain: kept by whoever tells (a cycle, a logger, the
@@ -112,7 +98,7 @@ pub struct Teller {
 
 impl Default for Teller {
     fn default() -> Self {
-        let _ = console();
+        crate::console::ready();
         Teller { boxed: None }
     }
 }
@@ -126,14 +112,14 @@ impl std::fmt::Debug for Teller {
 impl Teller {
     /// The teller of `domain`: with its black box, if it is on.
     pub fn of(domain: &Domain) -> Teller {
-        let _ = console();
+        crate::console::ready();
         Teller { boxed: crate::blackbox::of(domain) }
     }
 
     /// The teller of `domain` as it is now: for the daemon, which follows the black box being
     /// turned on and off (a component decides once, with [`Teller::of`]).
     pub fn fresh(domain: &Domain) -> Teller {
-        let _ = console();
+        crate::console::ready();
         Teller { boxed: crate::blackbox::open(domain) }
     }
 
@@ -144,16 +130,7 @@ impl Teller {
 
     /// Tells it: a line on the console, stamped `stamp_ns`, and an event in the box.
     pub(crate) fn tell(&self, kind: Kind, level: Level, who: &str, stamp_ns: i64, text: &str) {
-        let mut out = Line::new();
-        let _ = crate::log::write_console_line(&mut out, level, stamp_ns, who, text);
-        if out.len < LINE {
-            out.end_line();
-            write_console(out.as_str().as_bytes());
-        } else {
-            // Too long to fit: whole, allocating (only a logger says that much, and it allocates).
-            let whole = crate::log::console_line(level, stamp_ns, who, text);
-            write_console(format!("{whole}\n").as_bytes());
-        }
+        say(level, stamp_ns, who, text);
         self.keep(kind, level, who, text);
     }
 
@@ -168,8 +145,10 @@ impl Teller {
         boxed.note(kind, level, event.as_str().as_bytes(), crate::run::in_step());
     }
 
-    /// After a step: wakes the daemon if an important event was kept inside it.
+    /// After a step: wakes the daemon if an important event was kept inside it, and the
+    /// console if a line was said in it.
     pub(crate) fn after_step(&self) {
+        crate::console::after_step();
         if let Some(boxed) = &self.boxed {
             boxed.after_step();
         }
@@ -255,13 +234,18 @@ mod tests {
     use std::fmt::Write as _;
 
     #[test]
-    fn a_line_is_cut_where_a_character_ends() {
+    fn a_line_is_cut_where_a_character_ends_and_says_so() {
         let mut l = Line::new();
         let _ = write!(l, "{}", "ñ".repeat(LINE));
         assert_eq!(l.as_str().len(), LINE);
         l.end_line();
-        assert!(l.as_str().ends_with("ñ\n"), "cut inside a character");
+        assert!(l.as_str().ends_with("ñ [cut]\n"), "cut inside a character, or not said");
         assert_eq!(l.as_str().len(), LINE - 1);
+        // One that fits is whole.
+        let mut whole = Line::new();
+        let _ = write!(whole, "{}", "x".repeat(LINE - 1));
+        whole.end_line();
+        assert_eq!(whole.as_str(), format!("{}\n", "x".repeat(LINE - 1)));
     }
 
     #[test]

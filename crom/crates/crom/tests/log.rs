@@ -217,3 +217,63 @@ fn the_message_survives_the_round_trip_and_garbage_is_refused() {
     old.encode(&mut bytes).unwrap();
     assert_eq!(Log::decode(&bytes).unwrap().stamp_ns, -1);
 }
+
+// The console of a process (D-186): what one thread says comes out in the order it said it,
+// in its steps and outside them, a line too long is cut and says so, and what was said just
+// before the process ends reaches the console.
+#[test]
+fn the_console_keeps_the_order_of_a_process_and_loses_nothing_at_its_end() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_process_that_says_things_and_ends", "--nocapture", "--test-threads=1"])
+        .env("CROM_CONSOLE_ORDER_DIR", dir())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    let mine: Vec<&str> = said.lines().filter(|l| l.contains("[talky]: ")).collect();
+    let mut expected = vec!["before".to_string()];
+    expected.extend((1..=50).map(|n| format!("step {n}")));
+    expected.push("between".into());
+    expected.push("zzz... [cut]".into());
+    expected.push("after".into());
+    let texts: Vec<&str> = mine.iter().map(|l| l.split_once("[talky]: ").unwrap().1).collect();
+    assert_eq!(texts.len(), expected.len(), "{said}");
+    for (i, (got, want)) in texts.iter().zip(&expected).enumerate() {
+        if want.ends_with(" [cut]") {
+            assert!(got.ends_with(" [cut]") && got.starts_with("zzz"), "line {i}: {got}");
+            // With its end, it fills the room of a line.
+            assert_eq!(mine[i].len() + 1, 1024, "{}", mine[i].len());
+        } else {
+            assert_eq!(got, want, "line {i}");
+        }
+    }
+    assert!(!said.contains("lost"), "{said}");
+}
+
+#[test]
+fn a_process_that_says_things_and_ends() {
+    // Only as the process of the test above.
+    let Some(dir) = std::env::var_os("CROM_CONSOLE_ORDER_DIR") else { return };
+    let dir = PathBuf::from(dir);
+    let mut c = component(&dir, "/", "talky", false);
+    let mut log = c.logger();
+    log.info("before");
+    let schedule = crom::Schedule::every(std::time::Duration::from_millis(1)).handle_signals(false);
+    let mut cycle = crom::Cycle::for_component(&c, schedule).unwrap();
+    let mut n = 0;
+    while n < 50 {
+        if let crom::Begin::Step(_) = cycle.begin(&mut ()).unwrap() {
+            n += 1;
+            log.info(&format!("step {n}"));
+            cycle.end(&mut ());
+        }
+    }
+    log.info("between");
+    log.info(&"z".repeat(3000));
+    log.info("after");
+    // The end of its run, and the process ends at once, nothing else dropped: what it said
+    // reaches the console all the same.
+    drop(cycle);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::process::exit(0);
+}

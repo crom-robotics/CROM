@@ -7083,10 +7083,14 @@ viewer.
 - Formatting idioms belong to each language. What is accepted, how it is truncated and how it
   is limited belong to the core (see D-88).
 
-**Status.** Partly implemented. Missing: a real-time-safe path (the step writes only the
-arguments into a lock-free buffer and a non-real-time thread composes the text; today logging
-allocates), changing the level through the ROS 2 logging services, and sinks to a file and to
-journald.
+In a step, logging never waits, allocates nothing and makes no system call: the line is
+composed in a fixed buffer and goes into the queue of the console of the process, which a thread
+of CROM writes (D-186). The API of every language says it: in a step use CROM's logger, never
+`std::cerr`/`printf`, `print`, `Ada.Text_IO` or `console.log`, which wait for the console and
+allocate.
+
+**Status.** Implemented, with the real-time-safe console (D-186). Missing: changing the level
+through the ROS 2 logging services, and sinks to a file and to journald.
 
 ### 13.12 Time shared with ROS 2 (D-28, D-72)
 
@@ -7733,8 +7737,8 @@ query and a reply the same; the bench's `two_machines` judges, as now, that no m
 read wrong, and reports what the gateway refused.
 ### 13.23 A step never writes the console (D-186)
 
-**Status.** Proposed (2026-12-28), waiting for fmrico. Found by the late cycle of the EasyNav
-safety e2e (run `p2late`).
+**Status.** Accepted by fmrico (2026-12-28) and implemented; see "As implemented". Found by the
+late cycle of the EasyNav safety e2e (run `p2late`).
 
 **The problem.** A component's log line goes to the console in the thread that says it
 (`Teller::tell`: `stderr` locked and written), also inside a step, also a real-time one. A
@@ -7772,9 +7776,40 @@ a fixed buffer, with no allocation when it fits).
 (D-47) with a step that logs: no `write` in the step; the order of the lines of one thread kept;
 the lines said just before a quick exit reach the console; every language through `crom_log_n`.
 
-**Open questions.** The size of the queue (proposed: 256 lines of up to 1 KB per process); what a
-line longer than the buffer does in a step (proposed: cut, as `/rosout` does, instead of
-allocating).
+**Answered by fmrico.** 256 lines of 1 KB per process; a longer line is cut, and says so.
+
+**As implemented.**
+- `crom/src/console.rs`: the queue (a bounded queue of Vyukov whose lines are words of
+  atomics: no lock and no `unsafe`), made with the first teller of the process, off any step,
+  with its thread `crom-console`. Every console line of the core goes through it:
+  `Teller::tell` (components, cycles, reactions, the watch, guarded states, faults, clock,
+  integrity), and the warnings of inputs and of data triggers (`report::say`), which wrote
+  with `eprintln!`. Not through it: the daemon and the tools, which write their own console
+  and have no steps, and the two lines said before a process can run (`--crom-describe`
+  failing, signals that cannot be taken).
+- In a step a line only goes into the queue; the thread is woken after the step
+  (`Teller::after_step`, as the black box wakes the daemon). Elsewhere it is woken at once:
+  one `futex` wake when it sleeps (`Thread::unpark`), which never waits; nothing is written by
+  the caller.
+- A full queue: the line is lost and counted; the thread says `N console line(s) lost: the
+  console was slower than the program (D-186)` once it can. The count is
+  `crom::console::lost()` and the word `console_lost` of every status page of the process:
+  `crom ps` says `console lines lost: N`, `--json` `console_lost`, and pictures carry it.
+- A line too long for its 1 KB is cut where a character ends and ends with ` [cut]`
+  (`report::Line`); nothing allocates for it any more.
+- The end of a run (a cycle that goes) and of a component wait, at most 1 s, for the lines
+  said before to be written; after a console that did not take them in time, they do not wait
+  again until it moves.
+- The logger allocates nothing in a step, `/rosout` included: its message is made once and
+  filled in place, and the text with a NUL or not UTF-8 is mended in a fixed buffer. C++ takes
+  `std::string_view` and formats `printf`-style into a fixed buffer.
+- Tests: `no_syscalls.rs` `a_step_that_logs_never_waits_for_the_console` (in a process of
+  its own whose console is a pipe nobody reads: 980 steps that log 900 bytes make no system
+  call, 679 lines lost, the same on the status page, and the run ends) and the late-cycle
+  tests (a wake instead of a write); `no_alloc.rs` `a_step_that_logs_does_not_allocate` (a
+  line, a cut one, one with a NUL and one not UTF-8, on the console and `/rosout`); `log.rs`
+  `the_console_keeps_the_order_of_a_process_and_loses_nothing_at_its_end` (fails without the
+  wait at the end of the run); `report.rs` the cut line.
 
 ## 14. Services, actions, parameters, TF and recording
 
@@ -14118,8 +14153,10 @@ and `crom check` verifies the declaration before anything runs (D-105).
 (D-41). Trace points are always compiled in and cost nothing when nobody reads them.
 
 **Logging that is safe in real time.** A component's logger does not block the step; its
-output reaches the console in ROS 2 format and `/rosout`. Not met yet for the console: a
-line said in a step is written by the step, and a slow console blocks it (D-186, proposed).
+output reaches the console in ROS 2 format and `/rosout`. A step never writes the console: its
+lines go into a queue that a thread of CROM writes, and a slow or stuck console loses lines,
+counted, instead of holding the step (D-186). In a step, say things with CROM's logger, never
+with `std::cerr`, `printf`, `print` or `console.log`, which wait for the console and allocate.
 
 **Bounded time on the data path.** In steady state `get`, `set`, `updated` and the start of a
 cycle allocate no memory and make no system calls, which is checked in CI by counting
@@ -15844,4 +15881,4 @@ When you add a decision, add its row.
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
 | D-182 | 9.13 A cycle held by a broken contract is not a cycle given to a transition | 8.8, 9.9, D-180 |
 | D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |
-| D-186 | 13.23 A step never writes the console (proposed) | 13.11, 22, D-47 |
+| D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
