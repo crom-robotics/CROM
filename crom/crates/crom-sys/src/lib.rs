@@ -1839,8 +1839,8 @@ pub unsafe extern "C" fn crom_in_drain_each(
         // SAFETY: the header's contract: a handle made by this library and a writable `count` if not null.
         let (input, count) = unsafe { (handle(input, "input")?, Out::new(count)) };
         let generation = input.inner.generation();
-        let topic = input.inner.topic().to_string();
         let mut n = 0;
+        // The core names the topic of a refusal, and only then (nothing allocated per call).
         let drained = input.inner.drain_decoding(|bytes, i| {
             let i = info(i, generation);
             // SAFETY: the callback gets a valid buffer and info for the duration of the call.
@@ -1849,7 +1849,7 @@ pub unsafe extern "C" fn crom_in_drain_each(
                     n += 1;
                     Ok(())
                 }
-                _ => Err(Error::Message { topic: topic.clone(), reason: "refused by its decoder".into() }),
+                _ => Err(crom::MessageError("refused by its decoder".into())),
             }
         });
         // What the decoder refused, it knows: counted, not a failure of the call.
