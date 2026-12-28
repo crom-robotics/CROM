@@ -450,3 +450,36 @@ fn the_component_tf_moves_stamped_messages_and_tells_velocities() {
         1.0
     ));
 }
+
+// A recording played again starts its time anew (D-101): what moved, written before (still
+// waiting to be taken in), is of the other time and never enters the tree; nothing is
+// interpolated towards it. What does not move stays.
+#[test]
+fn transforms_written_before_the_time_was_reset_are_not_taken() {
+    let t = TestDomain::new();
+    let (mut robot, mut listener) = (t.component("robot"), t.component("listener"));
+    let mut tf = listener.tf().unwrap();
+    let mut told = robot.tf_broadcaster().unwrap();
+    let start = 1_000_000 * MS;
+    let at = |ms: i64| Time::from_nanoseconds(start + ms * MS);
+    let replay = crom::ClockDriver::claim(robot.domain(), crom::ClockSource::Replay, at(0), 0.0).unwrap().unwrap();
+    told.send_static("base", "laser", Transform::from_translation(0.2, 0.0, 0.3)).unwrap();
+    for ms in [0, 100, 200] {
+        replay.set(at(ms), 0.0);
+        told.send("odom", "base", at(ms), Transform::from_xy_yaw(ms as f64 / 100.0, 0.0, 0.0)).unwrap();
+    }
+    tf.update().unwrap();
+    assert_eq!(tf.latest("odom", "base").unwrap().stamp, at(200));
+    // The last one of the first time, left for the next look.
+    replay.set(at(300), 0.0);
+    told.send("odom", "base", at(300), Transform::from_xy_yaw(3.0, 0.0, 0.0)).unwrap();
+    // Played again from its start: its first transform comes.
+    replay.reset(at(0), 0.0);
+    told.send("odom", "base", at(0), Transform::from_xy_yaw(0.0, 0.0, 0.0)).unwrap();
+    replay.set(at(50), 0.0);
+    tf.update().unwrap();
+    assert_eq!(tf.latest("odom", "base").unwrap().stamp, at(0), "the one of the other time was taken");
+    // Never between it and the one of before: one transform, nothing to go on from.
+    assert!(tf.at("odom", "base", at(50)).is_err());
+    assert!(near(tf.latest("base", "laser").unwrap().transform.translation[0], 0.2), "what does not move stays");
+}

@@ -4773,7 +4773,7 @@ The pin is the file `.cromd.clock_pin` in the domain; the daemon deletes at star
 
 ### 10.5 The epoch, and telling code that time started again (D-59, D-101)
 
-The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew (every input keeps its value, stale until a sample of the new epoch arrives, D-166), and `TfBuffer` forgets what moves (static transforms stay). No component ever sees a negative interval.
+The page carries an **epoch** that changes when the source changes or when time goes backwards (a simulator restarted, a recording played from its start). On a new epoch the next cycle starts immediately, cycles start afresh, freshness is judged anew (every input keeps its value, stale until a sample of the new epoch arrives, D-166), and `TfBuffer` forgets what moves (static transforms stay). What moves and was written ahead of the clock (left in an input from before the reset, written at a time the new one has not reached) is of the other time: the buffer never takes it in, so no lookup interpolates towards it (found replaying a recording in lockstep twice: a replay given the last transform of the one before answered "exact" where it should say "a little ahead"). No component ever sees a negative interval.
 
 The core knowing is not enough: component code that keeps a "last stamp" and discards data "not newer than the last" would discard everything for ever after a switch from system time (about 1.79·10⁹ s) to simulator time (from 0). So the cycle tells the code:
 
