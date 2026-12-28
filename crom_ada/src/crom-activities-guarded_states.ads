@@ -37,11 +37,13 @@ generic
    type State is private;
 package Crom.Activities.Guarded_States is
 
+   --  A caller-owned state that activities access through a priority-inheriting lock.
    type Guarded is tagged limited private;
 
    --  What is done with the state, holding it.
    type Work is abstract tagged limited null record;
 
+   --  Runs application code on S while the guarded state is locked.
    procedure On_State (W : in out Work; S : in out State) is abstract;
 
    --  Makes it, called Name (letters, digits and '_'), with its first value and who uses it.
@@ -66,6 +68,7 @@ package Crom.Activities.Guarded_States is
    --  blocking crom check counts on (D-139). A longer hold is counted and said.
    procedure Set_Max_Hold (G : Guarded; Most : Duration);
 
+   --  Counts of lock use and contention and the longest observed wait and hold.
    type Stats is record
       Uses          : Interfaces.Unsigned_64 := 0;
       Waits         : Interfaces.Unsigned_64 := 0;

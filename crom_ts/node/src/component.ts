@@ -309,12 +309,19 @@ const ASKED = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [TRANSITIONS[n], n])
 
 /** What a run did. */
 export interface RunReport {
+  /** The reason the run ended. */
   stop: string;
+  /** Number of cycles in which the step ran. */
   steps: number;
+  /** Number of cycles held by an input freshness violation. */
   held: number;
+  /** Number of cycles that ended after their deadline. */
   deadlineMisses: number;
+  /** Number of cycles that never started. */
   skipped: number;
+  /** Longest step duration in seconds. */
   maxStep: number;
+  /** Largest delay before starting a cycle in seconds. */
   maxLate: number;
   /** Steps that took longer than the budget. */
   budgetOverruns: number;
@@ -337,6 +344,7 @@ interface Turn {
 
 /** A cycle while its step runs: its number, its time, and how to end the run. */
 export class Cycle {
+  /** Sequence number of the current cycle. */
   readonly number: number;
   /** The time of the cycle, nanoseconds since the epoch, on the clock of the domain. */
   readonly nowNs: bigint;
@@ -350,10 +358,12 @@ export class Cycle {
   readonly deadlineMisses: number;
   /** Cycles that never started because the ones before took too long. */
   readonly skipped: number;
+  /** Whether this step has requested the end of its run. */
   stopped = false;
   /** @internal Records a span of its step, while the step goes on; null after. */
   record: ((name: string, start: bigint | number, end: bigint | number) => void) | null;
 
+  /** @internal Creates the cycle context from a turn received from CROM. */
   constructor(
     tick: Turn,
     record: ((name: string, start: bigint | number, end: bigint | number) => void) | null = null,
@@ -410,40 +420,58 @@ export class Cycle {
   }
 }
 
-/** Reads a topic: the latest message, or the new one. While a run takes pictures of it, it
- * is used in the steps of that run only: the thread of the cycle uses it between them. */
-/** Settings of one connection; what is not given takes its default. */
+/** Settings of one connection. Omitted fields take their defaults from the CROM core. */
 export interface Options {
-  /** Largest message in bytes. 0 (the default): what its type says if it has a largest
-   * size, and otherwise a small start that grows when a message does not fit. */
+  /** Largest message in bytes. Zero uses the type's maximum size when known, or starts small and allows growth.
+   * @defaultValue `0`
+   */
   capacity?: number;
-  /** How many readers a written topic admits at once. */
+  /** Maximum simultaneous readers per writer.
+   * @defaultValue `64`
+   */
   maxReaders?: number;
-  /** History depth announced on the ROS graph. */
+  /** History depth announced on the ROS graph.
+   * @defaultValue `10`
+   */
   depth?: number;
-  /** Reliable (default) or best effort, as announced on the ROS graph. */
+  /** Reliable when true, best effort when false, as announced on the ROS graph.
+   * @defaultValue `true`
+   */
   reliable?: boolean;
-  /** Transient local or volatile (default), as announced on the ROS graph. */
+  /** Transient local when true, volatile when false, as announced on the ROS graph.
+   * @defaultValue `false`
+   */
   transientLocal?: boolean;
-  /** For an output: how many of its last messages are kept besides the latest one, so that
-   * a reader that drains the topic misses none. 0 keeps only the latest value. */
+  /** For an output, the number of messages kept in addition to the latest one for readers that drain the topic.
+   * @defaultValue `0`, keeping only the latest value.
+   */
   history?: number;
-  /** Never leaves this machine: an output is not sent outside, an input is not fed from it. */
+  /** Restricts publication and reception to this machine when true.
+   * @defaultValue `false`
+   */
   local?: boolean;
-  /** How many readers reading at once the writer never waits for. 0: a few, more if needed. */
+  /** Number of concurrent readers the writer can serve without waiting.
+   * @defaultValue `0`, selecting the core's initial count for an elastic topic or eight for a fixed topic.
+   */
   waitFreeReaders?: number;
-  /** The memory of a written topic is reserved whole from the start: what real time needs. */
+  /** Whether to reserve the entire topic capacity at open time. Oversize writes to a fixed topic fail.
+   * @defaultValue `false`, allowing growth.
+   */
   fixed?: boolean;
   /** Its messages are checked: an output adds a check, an input refuses what does not match.
-   * Every writer of the topic must add it. */
+   * Every writer of the topic must add it.
+   * @defaultValue `false`
+   */
   integrity?: boolean;
-  /** For an output: seconds each message is good for after it is published. Older, the
-   * readers of CROM take it as none. Not given: for ever. */
+  /** For an output, the lifetime of each message after publication, in seconds. Zero gives an unlimited lifetime.
+   * @defaultValue `undefined`, giving an unlimited lifetime.
+   */
   validFor?: number;
   /** For an input of a real-time cycle: it reads only writers that help it, every read in a
    * counted number of steps; a writer that gives no help (an elastic one) is then refused
-   * when the cycle starts. Not given: such a writer is read in a bounded number of tries,
-   * and a read overtaken at every try is busy (`busy()`, D-177). */
+   * when the cycle starts.
+   * @defaultValue `false`. Reading from an elastic writer uses a bounded number of tries.
+   */
   waitFree?: boolean;
 }
 
@@ -512,7 +540,10 @@ function sampleInfo(i: Record<string, unknown>): SampleInfo {
   return { seq: n('seq'), stampNs: n('stamp_ns'), writer: n('writer'), lost: n('lost') };
 }
 
+/** A topic input that decodes typed messages. During a run that samples this input,
+ * the caller uses it from the steps of that run. */
 export class In<T = Message> {
+  /** Codec used to decode this input's messages. */
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
   /** @internal */ runs = 0;
@@ -526,6 +557,7 @@ export class In<T = Message> {
   // The name the core said last: what is shown once it is closed.
   private known: string;
 
+  /** @internal Use Component.connectIn() to open an input. */
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
     this.known = topic;
@@ -775,11 +807,13 @@ export class In<T = Message> {
 
 /** Writes a topic. */
 export class Out<T = Message> {
+  /** Codec used to encode this output's messages. */
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
   // The name the core said last: what is shown once it is closed.
   private known: string;
 
+  /** @internal Use Component.connectOut() to open an output. */
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
     this.known = topic;
@@ -822,6 +856,7 @@ export class Out<T = Message> {
     return this.handle;
   }
 
+  /** Releases the output port. */
   close(): void {
     if (this.handle) outDestroy(this.handle);
     this.handle = null;
@@ -1062,6 +1097,7 @@ function listOf<T>(value: unknown, what: string, kind: (x: unknown) => x is T, o
 /** A trigger of a component, between its activities (D-161): an activity whose `raises`
  * names it raises it in its step, and those whose `on` names it run at once. */
 export class Trigger {
+  /** Name of the trigger within its owner. */
   readonly name: string;
   /** @internal */ handle: unknown;
   /** @internal */ readonly component: Component;
@@ -1095,6 +1131,7 @@ type Ported = AnyIn | AnyOut | Server | ActionServer | GoalsServer;
  * hands each step to the thread of Node. Made with `component.activity()`, which keeps it;
  * run with `run(component)`, which uses it up. */
 export class Activity {
+  /** Name of the scheduled activity. */
   readonly name: string;
   /** @internal */ handle: unknown;
   /** @internal */ readonly step: Step;
@@ -1554,6 +1591,7 @@ class Bytes extends Codec<Uint8Array> {
   }
 }
 
+/** A CROM component, visible in the ROS graph as a node. */
 export class Component {
   /** @internal */ handle: unknown;
   // The name the core said last: what is shown once it is closed.
@@ -1610,7 +1648,15 @@ export class Component {
     return thing;
   }
 
-  /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
+  /**
+   * Connects to a typed topic for reading. The topic can be opened before a writer exists.
+   *
+   * @param topic - Topic name resolved in the component's namespace.
+   * @param rosType - Installed ROS type name, such as `std_msgs/msg/String`.
+   * @param options - Settings that override the core's connection defaults.
+   * @returns The input owned by this component.
+   * @throws {@link CromError} if the name or type is invalid or the topic type differs.
+   */
   connectIn<K extends string>(topic: string, rosType: K, options?: Options): In<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
@@ -1618,7 +1664,15 @@ export class Component {
     return this.keep(new In(out[0], topic, codec));
   }
 
-  /** Writes `topic`, of type `rosType`. */
+  /**
+   * Connects to a typed topic for writing. Each writer on a topic has its own output.
+   *
+   * @param topic - Topic name resolved in the component's namespace.
+   * @param rosType - Installed ROS type name for the values to publish.
+   * @param options - Settings such as capacity, history and whether the topic can grow.
+   * @returns The output owned by this component.
+   * @throws {@link CromError} if the name or type is invalid or the topic type differs.
+   */
   connectOut<K extends string>(topic: string, rosType: K, options?: Options): Out<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
@@ -1702,22 +1756,27 @@ export class Component {
     check(logN(this.handle, LOG_LEVELS[level], bytes, bytes.length));
   }
 
+  /** Writes a log message at Debug severity. */
   debug(message: string): void {
     this.log('debug', message);
   }
 
+  /** Writes an informational log message. */
   info(message: string): void {
     this.log('info', message);
   }
 
+  /** Writes a warning log message. */
   warn(message: string): void {
     this.log('warn', message);
   }
 
+  /** Writes an error log message. */
   error(message: string): void {
     this.log('error', message);
   }
 
+  /** Writes a fatal-severity log message. */
   fatal(message: string): void {
     this.log('fatal', message);
   }

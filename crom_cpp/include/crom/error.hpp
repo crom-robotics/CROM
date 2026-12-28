@@ -48,6 +48,9 @@ enum class Status : int
 class Error : public std::runtime_error
 {
 public:
+  /// Creates a CROM exception with a status code and diagnostic string.
+  /// @param status Code identifying the kind of failure.
+  /// @param what Diagnostic message returned by what().
   Error(Status status, const std::string & what)
   : std::runtime_error(what), status_(status) {}
 

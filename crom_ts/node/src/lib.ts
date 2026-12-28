@@ -24,6 +24,7 @@ import { CromError, Status } from '@crom/types';
 /** The version of the C interface this package was written for (Aud-23): it runs with a
  * library of the same major version and this minor or a later one. */
 export const ABI_MAJOR = 1;
+/** Minor version of the C ABI expected by this binding. */
 export const ABI_MINOR = 14;
 
 // koffi is built with this package, from its source, without the network (D-120).

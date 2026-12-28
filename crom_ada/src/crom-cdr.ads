@@ -23,6 +23,7 @@ with System;
 
 package Crom.CDR is
 
+   --  Number of bytes in the CDR encapsulation header.
    Header_Size : constant := 4;
 
    --  Writes a message into a buffer. It never writes past the buffer: when the message
@@ -35,16 +36,27 @@ package Crom.CDR is
    --  Size of the message so far, header included.
    function Size (W : Writer) return Natural;
 
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Boolean);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Unsigned_8);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Unsigned_16);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Unsigned_32);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Unsigned_64);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Integer_8);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Integer_16);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Integer_32);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.Integer_64);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.IEEE_Float_32);
+   --  Writes the value at its CDR alignment in the output buffer.
    procedure Put (W : in out Writer; V : Interfaces.IEEE_Float_64);
 
    --  A string: its length counting the terminator, the text and the terminator.
@@ -64,23 +76,37 @@ package Crom.CDR is
    --  Crom.Message_Error.
    type Reader is limited private;
 
+   --  Opens a reader on a buffer of Size bytes. The buffer must outlive the reader.
    procedure Open (R : out Reader; Data : System.Address; Size : Natural);
 
    --  Bytes not read yet.
    function Remaining (R : Reader) return Natural;
 
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Boolean);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Unsigned_8);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Unsigned_16);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Unsigned_32);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Unsigned_64);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Integer_8);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Integer_16);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Integer_32);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.Integer_64);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.IEEE_Float_32);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Interfaces.IEEE_Float_64);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Ada.Strings.Unbounded.Unbounded_String);
+   --  Reads the next value of this type at its CDR alignment.
    procedure Get (R : in out Reader; V : out Crom.Bytes.Buffer);
 
    --  A wstring: UTF-16 units of four bytes each, decoded into UTF-8 text.

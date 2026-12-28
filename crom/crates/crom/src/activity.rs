@@ -628,7 +628,7 @@ impl<S: Source> Component<S> {
 }
 
 /// Several components that run one after the other, in a fixed order, in every cycle, in
-/// a thread CROM makes: a [`Sequence`] that [`run_all`] runs next to the activities, with
+/// a thread CROM makes: a [`Sequence`] that [`run`] runs next to the activities, with
 /// the same life cycle, barrier and end. What a chain is given becomes its own, as for an
 /// activity.
 pub struct Chain<'a> {

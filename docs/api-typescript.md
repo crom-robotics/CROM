@@ -257,7 +257,9 @@ Made before a run, the run goes on from where they left it, never back down (des
 component, are of the component of the process: the first, its main run, which drives its
 life cycle (`start`, `onTransition`); the others, its activities, which follow it. That
 component is one per process, called as the script; CROM sees it, ROS 2 does not. `now()`
-is the clock of the domain, in nanoseconds.
+is the clock of the domain, in nanoseconds. Pass a duration in signed `bigint` nanoseconds
+to `milliseconds()` from `@crom/node` or `@crom/types` to get fractional milliseconds as a
+`number`. For example, `milliseconds(now() - start)` converts the elapsed time since `start`.
 
 ### Activities and `run(...components)`
 

@@ -37,6 +37,11 @@ export class Rate {
   /** @internal */ handle: unknown;
   private sleeping = false;
 
+  /** Creates a rate with its first tick one period from now.
+   * @param rate - A positive finite frequency in hertz, or an object whose `period` is
+   * a positive interval in seconds.
+   * @throws {@link CromError} with `Status.Argument` if the settings are invalid.
+   */
   constructor(rate: number | { period: number }) {
     const out: unknown[] = [null];
     if (typeof rate === 'number') {
@@ -60,7 +65,7 @@ export class Rate {
     return Number(ratePeriodNs(this.open())) / 1e9;
   }
 
-  /** Ticks that could not be kept. */
+  /** Total ticks missed since creation, initially zero. */
   get missed(): number {
     return Number(rateMissed(this.open()));
   }

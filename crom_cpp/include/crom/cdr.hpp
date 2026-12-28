@@ -35,14 +35,17 @@
 #error "crom/cdr.hpp supports little-endian machines only"
 #endif
 
+/// Public CROM types and functions.
 namespace crom
 {
+/// CDR readers, writers and borrowed views used by generated message types.
 namespace cdr
 {
 
 /// Bytes of the header: little-endian CDR, no options.
 constexpr std::size_t HEADER_SIZE = 4;
 
+/// Throws a message error with the supplied diagnostic.
 [[noreturn]] inline void fail(const std::string & what)
 {
   throw Error(Status::Message, what);
@@ -134,22 +137,32 @@ inline bool append_utf16(const char16_t * units, std::size_t count, std::string 
 class Bytes
 {
 public:
+  /// Creates an empty view.
   Bytes() = default;
+  /// Borrows `size` bytes. The buffer must outlive the view.
   Bytes(const std::uint8_t * data, std::size_t size) noexcept : data_(data), size_(size) {}
 
+  /// Points to the borrowed bytes.
   const std::uint8_t * data() const noexcept {return data_;}
+  /// Number of bytes in the value.
   std::size_t size() const noexcept {return size_;}
+  /// Whether there are no bytes.
   bool empty() const noexcept {return size_ == 0;}
+  /// Iterator to the first byte.
   const std::uint8_t * begin() const noexcept {return data_;}
+  /// Iterator past the last byte.
   const std::uint8_t * end() const noexcept {return data_ + size_;}
+  /// Accesses the byte at the given index.
   std::uint8_t operator[](std::size_t i) const noexcept {return data_[i];}
   /// A copy that does not depend on the message.
   std::vector<std::uint8_t> to_vector() const {return std::vector<std::uint8_t>(begin(), end());}
 
+  /// Whether both values contain the same bytes in the same order.
   bool operator==(const Bytes & other) const noexcept
   {
     return size_ == other.size_ && (size_ == 0 || std::memcmp(data_, other.data_, size_) == 0);
   }
+  /// Whether the byte strings differ.
   bool operator!=(const Bytes & other) const noexcept {return !(*this == other);}
 
 private:
@@ -280,6 +293,7 @@ private:
 class Reader
 {
 public:
+  /// Creates a reader whose input is supplied to reset().
   Reader(const std::uint8_t * data, std::size_t size)
   : data_(data), size_(size)
   {
@@ -326,6 +340,7 @@ public:
     }
   }
 
+  /// Decodes the fields of a fixed-size CDR array.
   void get_array(bool * data, std::size_t count)
   {
     for (std::size_t i = 0; i < count; ++i) {
@@ -342,6 +357,7 @@ public:
     get_array(values.data(), n);
   }
 
+  /// Decodes the length and elements of a CDR sequence.
   void get_sequence(std::vector<bool> & values)
   {
     const std::size_t n = count(1);
@@ -509,6 +525,7 @@ void decode(const std::uint8_t * data, std::size_t size, T & message)
 }
 
 template<typename T>
+/// Decodes a CDR message into the supplied value.
 T decode(const std::uint8_t * data, std::size_t size)
 {
   T message;

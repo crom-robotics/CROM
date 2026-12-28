@@ -41,15 +41,15 @@ pub struct Options {
     /// Declared, it is where an elastic topic starts (it grows, never past what its type
     /// allows), and all there is in a fixed one.
     pub capacity: usize,
-    /// How many readers a written topic admits at once.
+    /// Maximum simultaneous readers per writer. Defaults to 64.
     pub max_readers: u32,
     /// How many of them reading at once the writer never waits for. Zero (the default): a
     /// few to start with, more if they are needed; in a fixed topic, eight.
     pub wait_free_readers: u32,
     /// The memory of a written topic is reserved whole from the start and never made
-    /// again: what does not fit is an error. What real time needs (D-85).
+    /// again: what does not fit is an error. Defaults to false, allowing growth (D-85).
     pub fixed: bool,
-    /// History depth announced on the ROS graph.
+    /// History depth announced on the ROS graph. Defaults to 10.
     pub depth: u32,
     /// Reliable (default) or best effort, as announced on the ROS graph.
     pub reliable: bool,
@@ -64,12 +64,14 @@ pub struct Options {
     /// Never leaves this machine: an output is not sent outside, an input is not fed from
     /// outside, even when a node outside publishes the topic. For what must stay here
     /// whatever the network does, such as the speed command of a controller.
+    /// Defaults to false.
     pub local: bool,
     /// Its messages are checked (D-110): an output adds a check to each one with a CRC of
     /// what it is and says; an input refuses what does not match (damaged, of another
     /// topic, without a check) as if it had not come. Every writer of the topic must add it: declare
     /// it where it is written too, or in the system (`integrity:`). It costs a CRC of each
     /// message, written and read: nothing in small ones, about 0.1 ms in an image of 230 KB.
+    /// Defaults to false.
     pub integrity: bool,
     /// For an output: how long each message is good for after it is published (Aud-8).
     /// Older, the readers of CROM take it as none: `get` gives nothing, and a cycle that
@@ -109,7 +111,8 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Default options with another message capacity.
+    /// Builds default options with `capacity` as the message size in bytes.
+    /// See [`Options::capacity`] for the meaning of zero and the growth rules.
     pub fn with_capacity(capacity: usize) -> Self {
         Options { capacity, ..Self::default() }
     }
@@ -833,6 +836,15 @@ impl<S: Source> Component<S> {
     }
 
     /// Connects to a topic for reading, with default options.
+    ///
+    /// The name is resolved in the component's namespace and may be remapped.
+    /// The topic can be opened before any writer exists. Use
+    /// [`Self::connect_in_with`] to override the defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the topic name is invalid, an existing topic has
+    /// a different type, or the input cannot be opened.
     pub fn connect_in<T: Message>(&mut self, name: &str) -> Result<In<T>, Error> {
         self.connect_in_with(name, Options::default())
     }
@@ -845,6 +857,14 @@ impl<S: Source> Component<S> {
     }
 
     /// Connects to a topic for writing, with default options.
+    ///
+    /// Each writer has its own output storage. Use [`Self::connect_out_with`]
+    /// to set options such as fixed capacity or retained history.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the topic name is invalid, an existing topic has
+    /// a different type, or the output cannot be created.
     pub fn connect_out<T: Message>(&mut self, name: &str) -> Result<Out<T>, Error> {
         self.connect_out_with(name, Options::default())
     }

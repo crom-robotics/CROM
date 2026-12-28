@@ -14,7 +14,7 @@
 
 // @crom/node: CROM for programs of Node, through libcrom_c.
 
-export { CromError, Status } from '@crom/types';
+export { CromError, milliseconds, Status } from '@crom/types';
 export type {
   Actions,
   ConstantsOf,

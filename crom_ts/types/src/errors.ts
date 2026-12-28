@@ -40,8 +40,10 @@ export type Status = (typeof Status)[keyof typeof Status];
 
 /** Every failure of CROM. `status` says what kind it is. */
 export class CromError extends Error {
+  /** Status code returned by CROM. */
   readonly status: Status;
 
+  /** Constructs a CROM error from its status and diagnostic text. */
   constructor(status: Status, text: string) {
     super(text);
     this.name = 'CromError';

@@ -119,26 +119,43 @@ const ASKED = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [transitionWord(n), 
 
 /** One cycle of a component: its page in `crom ps`. Times in seconds. */
 export interface CycleView {
+  /** Component name, or component and activity name. */
   name: string;
+  /** Role reported by the runtime, or an empty string when none is set. */
   role: string;
+  /** Time between consecutive cycles in seconds. */
   period: number;
+  /** Time allowed to finish a cycle in seconds. */
   deadline: number;
+  /** Number of the latest cycle. */
   cycle: bigint;
+  /** Number of cycles in which the step ran. */
   steps: bigint;
+  /** Number of cycles held because an input was stale. */
   held: bigint;
+  /** Number of cycles that ended after their deadline. */
   deadlineMisses: bigint;
+  /** Number of cycles that never started. */
   skipped: bigint;
+  /** Duration of the latest step in seconds. */
   lastStep: number;
+  /** Longest step duration in seconds. */
   maxStep: number;
+  /** Largest delay before starting a cycle in seconds. */
   maxLate: number;
+  /** Real-time scheduling priority, or zero under ordinary scheduling. */
   rtPriority: number;
+  /** Number of times the step waited for guarded state. */
   lockWaits: bigint;
+  /** Longest wait for guarded state in seconds. */
   lockMaxWait: number;
+  /** Longest time the step held guarded state in seconds. */
   lockMaxHold: number;
 }
 
 /** A component as its pages say it. */
 export interface ComponentView {
+  /** Fully qualified name of the observed component. */
   node: string;
   /** Its life cycle; undefined if it says none. */
   state: 'unconfigured' | 'inactive' | 'active' | 'finalized' | undefined;
@@ -146,12 +163,15 @@ export interface ComponentView {
   cause: string;
   /** How long its stuck step had run, in seconds; undefined if it is not stuck. */
   stuck: number | undefined;
+  /** Process ID of the observed component. */
   pid: number;
+  /** The component's main cycle and its activities. */
   cycles: CycleView[];
 }
 
 /** A topic as its slots say it on this machine. */
 export interface TopicView {
+  /** The number of live local writers. */
   writers: number;
   /** Publications per second since the look before; undefined at the first. */
   hz: number | undefined;
@@ -159,6 +179,7 @@ export interface TopicView {
   age: number | undefined;
   /** Bytes of its newest message; undefined if none. */
   size: number | undefined;
+  /** Bytes of shared memory occupied by the topic. */
   memory: bigint;
   /** Messages its slowest reader is behind; undefined if none reads. */
   lag: number | undefined;
@@ -166,9 +187,11 @@ export interface TopicView {
 
 /** How a request went; `T` is what it tells once done (`Manager.systemView`). */
 export interface AskedOutcome<T = undefined> {
+  /** Whether the request completed successfully. */
   done: boolean;
   /** If not done: 'failed', 'withdrawn' (it will never be made) or 'in_progress'. */
   how?: (typeof HOW)[number];
+  /** Diagnostic explaining the outcome, when available. */
   why?: string;
   /** What was asked to be told, once done; not there if it tells nothing. */
   told?: T;
@@ -218,6 +241,7 @@ export function observe(component: unknown, node: string): ComponentView {
 
 /** A topic looked at again and again without subscribing. */
 export class TopicWatch {
+  /** Name of the observed topic. */
   readonly topic: string;
   /** @internal */ handle: unknown;
 
@@ -245,6 +269,7 @@ export class TopicWatch {
     };
   }
 
+  /** Releases the topic watcher. */
   close(): void {
     if (this.handle) watchDestroy(this.handle);
     this.handle = null;
@@ -371,6 +396,7 @@ export class Manager {
     }
   }
 
+  /** Releases the manager handle. */
   close(): void {
     if (this.handle) managerDestroy(this.handle);
     this.handle = null;
@@ -384,23 +410,37 @@ export class Manager {
 
 /** What `crom <what> --json` says, by `what` (D-125). */
 export interface SystemAnswers {
+  /** Processes and components visible in the domain. */
   ps: PsAnswer;
+  /** Connections among components, topics, services and actions. */
   graph: GraphAnswer;
+  /** Port bindings reported by the remote remapping API. */
   remap: RemapPortsAnswer;
+  /** Topics and their available type names. */
   'topic list': TopicListAnswer;
+  /** Details of the topic named by the argument. */
   'topic info': TopicInfoAnswer;
+  /** Nodes visible in the domain. */
   'node list': NodeListAnswer;
+  /** Services and their type names. */
   'service list': ServiceListAnswer;
+  /** Actions and their type names. */
   'action list': ActionListAnswer;
+  /** Domain clock source and state. */
   clock: ClockAnswer;
+  /** Components and their lifecycle states. */
   'lifecycle list': LifecycleListAnswer;
+  /** Lifecycle state of the component named by the argument. */
   'lifecycle get': LifecycleGetAnswer;
+  /** Current modes and mode tables. */
   mode: ModeAnswer;
+  /** Mode changes recorded by each machine. */
   'mode log': ModeAnswer;
   /** `argument`: how far back (`30s`, `5min`); all if none. */
   audit: AuditAnswer;
   /** `argument`: how far back; 30 s if none. */
   blackbox: BlackboxAnswer;
+  /** Recorded black-box incidents and their event counts. */
   'blackbox incidents': BlackboxIncidentsAnswer;
   /** `argument`: an incident, by its name in `blackbox incidents`. */
   'blackbox show': BlackboxShowAnswer;
@@ -481,6 +521,7 @@ export class SystemWatch {
     return JSON.parse(taken(out[0])) as UsageAnswer;
   }
 
+  /** Releases the system watcher. */
   close(): void {
     if (this.handle) systemWatchDestroy(this.handle);
     this.handle = null;
@@ -523,6 +564,7 @@ export class AsyncSystemWatch {
     return ask({ op: 'watch.usage', watch: this.live() });
   }
 
+  /** Releases the asynchronous system watcher. */
   async close(): Promise<void> {
     if (this.id === null) return;
     const id = this.id;

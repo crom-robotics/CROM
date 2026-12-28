@@ -37,10 +37,15 @@ private with System;
 
 package Crom.Parameters is
 
+   --  A parameter value that is an array of booleans.
    type Boolean_Array is array (Positive range <>) of Boolean;
+   --  A parameter value that is an array of signed 64-bit integers.
    type Integer_Array is array (Positive range <>) of Interfaces.Integer_64;
+   --  A parameter value that is an array of floating-point numbers.
    type Float_Array is array (Positive range <>) of Long_Float;
+   --  A parameter value that is an array of bytes.
    type Byte_Array is array (Positive range <>) of Interfaces.Unsigned_8;
+   --  An ordered collection of string parameter values.
    package String_Lists is new Ada.Containers.Indefinite_Vectors (Positive, String);
 
    --  The type of a parameter, fixed by its default.
@@ -60,8 +65,10 @@ package Crom.Parameters is
       Required    : Boolean := False;
    end record;
 
+   --  Parameter options with their defaults.
    No_Options : constant Param_Options;
 
+   --  A typed handle for a parameter declared by a component.
    type Param is new Ada.Finalization.Limited_Controlled with private;
 
    --  Declares parameter Name of C with Default, which fixes its type. Its value is the one
@@ -69,27 +76,35 @@ package Crom.Parameters is
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Boolean;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Interfaces.Integer_64;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Long_Float;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : String;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Byte_Array;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Boolean_Array;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Integer_Array;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : Float_Array;
       Opt : Param_Options := No_Options);
+   --  Declares the parameter with the type and value of Default.
    procedure Create
      (P : in out Param; C : in out Component'Class; Name : String; Default : String_Lists.Vector;
       Opt : Param_Options := No_Options);
@@ -99,13 +114,21 @@ package Crom.Parameters is
 
    --  Its value, by its type: Type_Error if it is of another one.
    function Get_Boolean (P : in out Param) return Boolean;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Integer (P : in out Param) return Interfaces.Integer_64;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Float (P : in out Param) return Long_Float;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_String (P : in out Param) return String;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Bytes (P : in out Param) return Byte_Array;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Booleans (P : in out Param) return Boolean_Array;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Integers (P : in out Param) return Integer_Array;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Floats (P : in out Param) return Float_Array;
+   --  Reads the parameter, checking that it has the requested type.
    function Get_Strings (P : in out Param) return String_Lists.Vector;
 
    --  Whether it changed since its value was last read.
@@ -113,8 +136,11 @@ package Crom.Parameters is
 
    --  Changes it from inside the component: checked as a change from outside is.
    procedure Set (P : in out Param; Value : Boolean);
+   --  Sets a value of this type, subject to the parameter constraints.
    procedure Set (P : in out Param; Value : Interfaces.Integer_64);
+   --  Sets a value of this type, subject to the parameter constraints.
    procedure Set (P : in out Param; Value : Long_Float);
+   --  Sets a value of this type, subject to the parameter constraints.
    procedure Set (P : in out Param; Value : String);
 
    --  Whether a value for Name was given from outside when the program started.
@@ -135,6 +161,7 @@ package Crom.Parameters is
       end case;
    end record;
 
+   --  A map from parameter names to their current typed values.
    package Value_Maps is new Ada.Containers.Indefinite_Ordered_Maps (String, Param_Value);
 
    --  The names of the parameters declared so far in C, in order (D-146).

@@ -60,6 +60,7 @@ export const PARAM_TYPES = {
   double_array: 8,
   string_array: 9,
 } as const;
+/** A supported parameter value kind. */
 export type ParamType = keyof typeof PARAM_TYPES;
 /** A value of a parameter: integers are bigint, as in messages; numbers are doubles. */
 export type ParamValue = boolean | bigint | number | string | Uint8Array | boolean[] | bigint[] | number[] | string[];
@@ -243,6 +244,7 @@ export interface ParamOptions {
 /** A parameter of a component: the component reads it when it wants; a change asked from
  * outside is checked against what was declared and applied between cycles. */
 export class Param {
+  /** Name of the declared parameter. */
   readonly name: string;
   /** Whether its value was given from outside when the program started (`-p name:=value` or
    * a parameter file), not taken from the default. */

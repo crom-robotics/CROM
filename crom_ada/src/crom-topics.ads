@@ -39,9 +39,14 @@ package Crom.Topics is
    -- A topic open for writing --
    --------------------------------
 
+   --  A typed topic output that publishes messages encoded by this package.
    type Output is new Crom.Any_Port with private;
 
    --  Connects to a topic for writing. A topic admits several writers.
+   --  @param O Output to initialize.
+   --  @param C Component that owns the connection.
+   --  @param Topic Name resolved in the component's namespace.
+   --  @param Opt Connection options, including memory and retained history.
    procedure Connect
      (O     : in out Output;
       C     : in out Component'Class;
@@ -75,9 +80,14 @@ package Crom.Topics is
    -- A topic open for reading --
    --------------------------------
 
+   --  A typed topic input that decodes messages with this package's decoder.
    type Input is new Crom.Any_Input with private;
 
    --  Connects to a topic for reading. The topic does not need to exist yet.
+   --  @param I Input to initialize.
+   --  @param C Component that owns the connection.
+   --  @param Topic Name resolved in the component's namespace.
+   --  @param Opt Connection options, including the input's wait-free requirement.
    procedure Connect
      (I     : in out Input;
       C     : in out Component'Class;
@@ -107,10 +117,16 @@ package Crom.Topics is
    --  others are still delivered and the first exception is raised at the end.
    generic
       with procedure Receive (M : Message; Info : Sample_Info);
+   --  Delivers the new value of every writer through Receive, in publication order.
+   --  Count is how many values were accepted before delivery. A value that cannot be
+   --  decoded is refused. The others are delivered before the first exception is raised.
+   --  @param I Input whose unread values are drained.
+   --  @param Count Number of values delivered to Receive.
    procedure Drain (I : in out Input; Count : out Natural);
 
    --  Whether the input holds a value, and where it came from (what the core accepted).
    function Has_Value (I : Input) return Boolean;
+   --  Metadata of the last accepted sample.
    function Info (I : Input) return Sample_Info;
 
    --  How old the value the input holds is, by its source timestamp and the clock of the
@@ -121,8 +137,10 @@ package Crom.Topics is
 
    --  Whether the topic has a live writer, and how many, as of the last read.
    function Has_Writer (I : Input) return Boolean;
+   --  Number of live writers on the topic.
    function Writers (I : Input) return Natural;
 
+   --  Fully qualified name of the input's current topic.
    function Topic (I : Input) return String;
 
    --  Points the input at another topic of the same type, while running. The value read
@@ -133,6 +151,7 @@ package Crom.Topics is
    --  never left without a value. False, changing nothing, if none arrives in Timeout.
    function Remap_When_Ready (I : in out Input; Topic : String; Timeout : Duration) return Boolean;
 
+   --  Releases the input; closing an already closed input is harmless.
    procedure Close (I : in out Input);
 
    -----------------------------------------------------
@@ -148,9 +167,12 @@ package Crom.Topics is
    --     Target.Reader (R);   --  to another: Get (R, Value, Available)
    type Shared is tagged limited private;
 
+   --  The single writing endpoint of a typed shared value.
    type Shared_Writer is new Crom.Any_Port with private;
+   --  A reading endpoint of a typed shared value.
    type Shared_Reader is new Crom.Any_Port with private;
 
+   --  Creates a shared value with a maximum encoded message size of Capacity bytes.
    procedure Create (S : in out Shared; Name : String; Capacity : Positive);
    --  As large as the largest message of the type; a type without one (a string or a
    --  sequence without a bound) needs Capacity: Argument_Error says so.
@@ -163,6 +185,7 @@ package Crom.Topics is
    --  Makes M the latest value; never waits. From another activity while the one that
    --  owns it runs: Activity_Error.
    procedure Publish (W : in out Shared_Writer; M : Message);
+   --  Publishes M as the latest shared value and returns its sequence number.
    procedure Publish (W : in out Shared_Writer; M : Message; Seq : out Interfaces.Unsigned_64);
 
    --  The latest value, if there is one; in a step, the one of the start of its cycle.
@@ -173,9 +196,12 @@ package Crom.Topics is
    --  at most, encoded.
    type Mailbox is tagged limited private;
 
+   --  A sending endpoint of a typed mailbox.
    type Mailbox_Sender is new Crom.Any_Port with private;
+   --  The receiving endpoint of a typed mailbox.
    type Mailbox_Receiver is new Crom.Any_Port with private;
 
+   --  Creates a mailbox with Capacity cells of Size bytes each.
    procedure Create (B : in out Mailbox; Name : String; Capacity : Positive; Size : Positive);
    --  Each as large as the largest message of the type; a type without one needs Size.
    procedure Create (B : in out Mailbox; Name : String; Capacity : Positive);
@@ -190,6 +216,7 @@ package Crom.Topics is
    --  Hands every message that arrived to Receive, in order, each once.
    generic
       with procedure Receive (M : Message);
+   --  Delivers pending mailbox messages in order through Receive and returns the count.
    procedure Drain_Mailbox (R : in out Mailbox_Receiver; Count : out Natural);
 
 private

@@ -284,7 +284,8 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
 `ctx.now()` is a `crom::Time`, an instant of the clock of the domain; what is between two is a
 `crom::Duration`, with a sign (`std::time::Duration` has none). Their arithmetic saturates
 instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanoseconds of
-`builtin_interfaces`. A duration given in seconds (a configuration, a parameter) becomes
+`builtin_interfaces`. `Duration::milliseconds()` returns signed fractional milliseconds
+as an `f64`. A duration given in seconds (a configuration, a parameter) becomes
 one through `crom::lasting(seconds, what)`, the one conversion of every language (D-166): a
 negative value, NaN, infinity, more than 64 bits of nanoseconds, or a positive value that
 would round to zero is `Error::Argument` naming `what`.

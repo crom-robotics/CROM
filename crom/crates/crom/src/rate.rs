@@ -25,23 +25,38 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// A rate of `hz` cycles per second. Panics if `hz` is not a positive finite number
-    /// (see [`Rate::try_new`]).
+    /// Creates a rate from `hz` cycles per second. Its first tick is one period from now.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `hz` is outside the range accepted by [`Rate::try_new`].
     // Documented: a literal rate that is not one is a mistake of the code; try_new for the rest.
     #[allow(clippy::panic)]
     pub fn new(hz: f64) -> Self {
         Self::try_new(hz).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// A rate given by its period. Panics on a zero period (see [`Rate::try_from_period`]).
+    /// Creates a rate with `period` between ticks, starting one period from now.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `period` is zero or the resulting tick is beyond the range of [`Instant`].
     // Documented: a literal period that is not one is a mistake of the code; try_from_period otherwise.
     #[allow(clippy::panic)]
     pub fn from_period(period: Duration) -> Self {
         Self::try_from_period(period).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// A rate of `hz` cycles per second, or why it is none: `hz` must be a positive, finite
-    /// number whose period is at least a nanosecond.
+    /// Creates a rate from `hz` cycles per second.
+    ///
+    /// # Errors
+    ///
+    /// Returns an argument error if `hz` is not positive and finite, or its reciprocal
+    /// rounds to zero nanoseconds or cannot be represented as a [`Duration`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the computed first tick is beyond the range of [`Instant`].
     pub fn try_new(hz: f64) -> Result<Self, crate::Error> {
         let wrong = || crate::Error::Argument(format!("a rate is a positive number of hertz, not {hz}"));
         if !(hz.is_finite() && hz > 0.0) {
@@ -51,7 +66,15 @@ impl Rate {
         Self::try_from_period(period).map_err(|_| wrong())
     }
 
-    /// A rate given by its period, which must be greater than zero.
+    /// Creates a rate with `period` between successive ticks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an argument error for a zero duration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resulting tick is beyond the range of [`Instant`].
     pub fn try_from_period(period: Duration) -> Result<Self, crate::Error> {
         if period.is_zero() {
             return Err(crate::Error::Argument("the period of a rate must be greater than zero".to_string()));
@@ -88,7 +111,7 @@ impl Rate {
         }
     }
 
-    /// Cycles skipped because the work took longer than the period.
+    /// Total cycles skipped since creation, initially zero. The count updates during sleep.
     pub fn missed(&self) -> u64 {
         self.missed
     }
