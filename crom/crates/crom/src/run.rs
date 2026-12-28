@@ -528,7 +528,7 @@ struct DaemonWatch {
     // Where its beat is (computed once: looking again reserves nothing).
     beat: Option<std::path::PathBuf>,
     view: Option<Arc<crom_shm::lifeline::WatchView>>,
-    // Of a real-time cycle: the discoverer looks for the beat for it (D-186), and the domain
+    // Of a real-time cycle: the discoverer looks for the beat for it (D-187), and the domain
     // it joined to do so.
     looker: Option<(Arc<BeatLooker>, Arc<crom_shm::discoverer::Domain>)>,
     tried: Option<Instant>,
@@ -538,7 +538,7 @@ struct DaemonWatch {
 }
 
 // Looks for the beat of the daemon for a real-time cycle, in the discoverer of its process
-// (D-186): a real-time thread opens no file, since an open waits for the directory of the
+// (D-187): a real-time thread opens no file, since an open waits for the directory of the
 // domain, which any process that makes or removes a file there holds (a cycle was 18 ms late
 // so, in `open`, while a crowd of writers came and went). Found, it is handed over: reading it
 // is a load, never a call.
@@ -2089,7 +2089,7 @@ impl Cycle {
     }
 
     // A real-time cycle whose daemon was not there yet leaves looking for it to the discoverer
-    // of its process (D-186). If the discoverer cannot be joined it looks itself, as before.
+    // of its process (D-187). If the discoverer cannot be joined it looks itself, as before.
     fn look_for_beat_elsewhere(&mut self) {
         let (Some(beat), None, None) = (&self.daemon.beat, &self.daemon.view, &self.daemon.looker) else { return };
         let Some(base) = beat.parent() else { return };
@@ -2288,7 +2288,7 @@ impl Cycle {
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                // From now on it opens no file: the discoverer looks for the beat (D-186).
+                // From now on it opens no file: the discoverer looks for the beat (D-187).
                 self.look_for_beat_elsewhere();
                 match RealTime::enter(priority, executor.cpus.first().copied()) {
                     Ok(entered) => {
