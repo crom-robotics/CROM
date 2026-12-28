@@ -398,6 +398,8 @@ fn what_is_published_is_recorded_and_played_back() {
     let finished = Arc::new(AtomicBool::new(false));
     let options = RecordOptions { out: file.clone(), topics: vec![], all: true, duration: None };
     let (report, said) = std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| finished.store(true, Ordering::SeqCst));
         let recording = scope.spawn(|| record_until(&t, &options, &finished));
         // The recorder is there first; one topic appears later, and one is hidden.
         std::thread::sleep(Duration::from_millis(200));
@@ -464,6 +466,8 @@ fn what_is_published_is_recorded_and_played_back() {
     let mut late_in = listener.connect_in_dyn("/late", "t/msg/Text", reading).unwrap();
     let played = Arc::new(AtomicBool::new(false));
     let (heard, done, took) = std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| played.store(true, Ordering::SeqCst));
         let listening = scope.spawn(|| {
             let mut heard: [Vec<String>; 3] = Default::default();
             loop {

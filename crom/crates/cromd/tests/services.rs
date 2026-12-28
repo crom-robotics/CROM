@@ -685,6 +685,8 @@ fn a_service_served_outside_is_asked_by_local_clients() {
         }
     };
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         scope.spawn(|| ask(&mut client, 1000));
         scope.spawn(|| ask(&mut other, 2000));
     });

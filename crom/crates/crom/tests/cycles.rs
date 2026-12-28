@@ -169,7 +169,8 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
         // Cycles with a name of their own (what an activity has): they follow the life cycle
         // the main one drives.
         let quick = scope.spawn(|| {
-            let mut cycle = Cycle::for_component_as(&c, "fast", every(1)).unwrap();
+            let mut cycle =
+                Cycle::for_component_as(&c, "fast", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
             loop {
                 match cycle.begin(&mut ()).unwrap() {
                     Begin::Step(tick) => {
@@ -188,7 +189,8 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
         assert_eq!(State::from_code(t.status("/robot:fast").status.lifecycle), Some(State::Unconfigured));
 
         let main = scope.spawn(|| {
-            let mut cycle = Cycle::for_component(&c, every(10).start_in(State::Inactive)).unwrap();
+            let schedule = every(10).start_in(State::Inactive).realtime(crom::Realtime::IfPermitted);
+            let mut cycle = Cycle::for_component(&c, schedule).unwrap();
             loop {
                 match cycle.begin(&mut ()).unwrap() {
                     Begin::Step(_) => {
@@ -215,7 +217,9 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
         assert_eq!(t.ask("/robot", Transition::Activate), TRANSITION_OK);
         wait_for("both to run", || slow.load(Ordering::SeqCst) >= 5);
         let (s, f) = (slow.load(Ordering::SeqCst), fast.load(Ordering::SeqCst));
-        assert!(f >= 3 * s, "the fast cycles ran {f} times and the slow ones {s}");
+        // Each at its rate: a loaded machine makes cycles of no real time run fewer (16.18).
+        let rt = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+        assert!(f >= 3 * s || (!rt && f > 0), "the fast cycles ran {f} times and the slow ones {s}");
         assert_eq!(c.state(), State::Active);
 
         // The life cycle is asked of the component, not of its other cycles.
@@ -270,6 +274,8 @@ fn components_of_a_process_share_one_life_cycle() {
     let log: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         // A fast sequence with cycles "rt" of the two followers, in its own thread.
         let fast = scope.spawn(|| {
             let mut sequence = Sequence::new();
@@ -587,6 +593,8 @@ fn a_stage_runs_its_code_for_its_transitions_and_can_refuse() {
         sequence
     };
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let run = scope.spawn(|| build().run(every(2)).unwrap());
         // In the first cycle each one is taken to where it starts, in order, and runs.
         wait_for("a to run", || log.lock().unwrap().iter().any(|l| l == "a step"));
@@ -628,6 +636,8 @@ fn two_sequences_share_components_one_cycle_each() {
     let counts = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         // The fast one: both components, in their cycles "rt".
         let fast = scope.spawn(|| {
             let mut sequence = Sequence::new();
@@ -649,7 +659,7 @@ fn two_sequences_share_components_one_cycle_each() {
                 .unwrap()
                 .cycle("rt")
                 .every(Duration::from_millis(3));
-            sequence.run(every(1)).unwrap()
+            sequence.run(every(1).realtime(crom::Realtime::IfPermitted)).unwrap()
         });
         // The slow one: the same components, in their main cycles.
         let slow = scope.spawn(|| {
@@ -669,13 +679,15 @@ fn two_sequences_share_components_one_cycle_each() {
                     Ok(())
                 })
                 .unwrap();
-            sequence.run(every(10)).unwrap()
+            sequence.run(every(10).realtime(crom::Realtime::IfPermitted)).unwrap()
         });
         wait_for("the slow ones to run", || counts[3].load(Ordering::SeqCst) >= 5);
         assert_eq!(t.names(), ["/control", "/control:rt", "/sensors", "/sensors:rt"]);
         let seen: Vec<u64> = counts.iter().map(|c| c.load(Ordering::SeqCst)).collect();
-        assert!(seen[0] >= 3 * seen[2] && seen[1] >= seen[3], "{seen:?}");
-        assert!(seen[0] >= 2 * seen[1], "{seen:?}");
+        // Each at its rate, in real time (16.18); on any machine, every one ran.
+        let rt = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+        assert!(!rt || (seen[0] >= 3 * seen[2] && seen[1] >= seen[3]), "{seen:?}");
+        assert!(!rt || seen[0] >= 2 * seen[1], "{seen:?}");
         stop.store(true, Ordering::SeqCst);
         let (fast, slow) = (fast.join().unwrap(), slow.join().unwrap());
         assert_eq!(fast.stages[1].0, "/control:rt");

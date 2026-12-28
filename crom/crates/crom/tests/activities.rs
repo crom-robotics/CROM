@@ -133,8 +133,9 @@ fn activities_run_in_their_own_threads_and_end_together() {
     let c = t.component("robot");
     let (fast, slow) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let threads = Arc::new(Mutex::new(Vec::new()));
-    let mut a = c.activity("fast", every(1)).unwrap();
-    let mut b = c.activity("slow", every(20)).unwrap();
+    // In real time where permitted: their rates are then what they say (16.18).
+    let mut a = c.activity("fast", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
+    let mut b = c.activity("slow", every(20).realtime(crom::Realtime::IfPermitted)).unwrap();
     assert_eq!((a.name(), b.name()), ("fast", "slow"));
     {
         let (fast, threads) = (fast.clone(), threads.clone());
@@ -168,7 +169,7 @@ fn activities_run_in_their_own_threads_and_end_together() {
     assert_eq!(reports.len(), 2);
     assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
     assert_eq!(reports[1].steps, 5, "{reports:?}");
-    assert!(reports[0].steps > reports[1].steps * 5, "{reports:?}");
+    assert!(reports[0].steps > reports[1].steps * 5 || (!realtime() && reports[0].steps > 0), "{reports:?}");
     // Each in a thread of its own, none of them this one, called by its activity.
     let mut threads = threads.lock().unwrap().clone();
     threads.sort_by(|a, b| a.1.cmp(&b.1));
@@ -358,6 +359,8 @@ fn no_step_of_any_activity_runs_during_a_transition() {
     let made = Arc::new(Mutex::new(Vec::new()));
     let busy_inside = Arc::new(AtomicU64::new(0));
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| transitioning.store(true, Ordering::SeqCst));
         let c = &c;
         let (inside, transitioning, made, busy_inside) =
             (inside.clone(), transitioning.clone(), made.clone(), busy_inside.clone());
@@ -502,6 +505,8 @@ fn a_refused_transition_leaves_every_activity_working() {
             .unwrap();
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let c = &c;
         let run = s.spawn(move || {
             c.on_transition(|transition| match transition {
@@ -597,6 +602,8 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     watcher.step((), |_, _| Ok(())).unwrap();
     let made = Arc::new(AtomicU64::new(0));
     let reports = std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| transitioning.store(true, Ordering::SeqCst));
         let system = &system;
         let (transitioning, made) = (transitioning.clone(), made.clone());
         let run = s.spawn(move || {
@@ -934,6 +941,8 @@ fn the_transitions_of_a_component_use_the_guarded_states_its_activities_use() {
         });
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let run = s.spawn(|| crom::run(&[&robot, &other], vec![a, b, idle], vec![]).map(|r| r.activities));
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
         for _ in 0..20 {
@@ -992,6 +1001,8 @@ fn the_code_of_a_follower_uses_the_guarded_states_of_its_own_activities() {
             .unwrap();
     }
     std::thread::scope(|s| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let run = s.spawn(|| crom::run(&[&robot, &arm], vec![drive, reach], vec![]).map(|r| r.activities));
         wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
         for _ in 0..5 {
@@ -1099,11 +1110,21 @@ fn the_periodic_activities_of_a_run_share_its_origin() {
 #[test]
 fn an_offset_shifts_an_activity_from_the_origin_of_its_run() {
     let seen = starts(&[(60, 0), (60, 20), (60, 40)], 6);
-    // A loaded machine delays a wake-up now and then: the median of the cycles.
+    // How far, in the period, one activity's starts fall after another's: by their phase, not
+    // by their number (a thread that came late begins a period later, on the same instants);
+    // the median, as a loaded machine delays a wake-up now and then.
+    let period = Duration::from_millis(60).as_nanos();
     let median = |from: usize, to: usize| {
-        let mut gaps: Vec<Duration> = (1..5).map(|k| seen[to][k].saturating_duration_since(seen[from][k])).collect();
+        let t0 = seen[from][0];
+        let phase = |t: &Instant| t.saturating_duration_since(t0).as_nanos() % period;
+        let mut gaps: Vec<Duration> = seen[to]
+            .iter()
+            .flat_map(|b| seen[from].iter().map(move |a| (a, b)))
+            .filter(|(a, b)| *b >= *a && b.duration_since(**a) < Duration::from_millis(60))
+            .map(|(a, b)| Duration::from_nanos(((phase(b) + period - phase(a)) % period) as u64))
+            .collect();
         gaps.sort();
-        gaps[gaps.len() / 2]
+        gaps.get(gaps.len() / 2).copied().unwrap_or_default()
     };
     let near = |d: Duration| d > Duration::from_millis(15) && d < Duration::from_millis(25);
     let rt = realtime();

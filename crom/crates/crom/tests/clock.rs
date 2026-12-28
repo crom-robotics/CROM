@@ -797,6 +797,8 @@ fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() 
         let fresh = AtomicU32::new(0);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+            let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, Ordering::SeqCst));
             scope.spawn(|| {
                 // After the sequence is running: a writer it has to find.
                 std::thread::sleep(Duration::from_millis(300));

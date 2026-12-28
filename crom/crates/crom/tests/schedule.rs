@@ -357,6 +357,8 @@ fn an_activity_on_data_keeps_the_least_gap_of_the_file() {
     let starts: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| done.store(true, std::sync::atomic::Ordering::SeqCst));
         let td = &t;
         let (s, done) = (starts.clone(), &done);
         let listener = scope.spawn(move || {
