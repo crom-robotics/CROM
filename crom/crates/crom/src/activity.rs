@@ -1375,7 +1375,8 @@ fn drive_all(
     let mut ready: Vec<Option<Work<'_, '_>>> = ready.into_iter().map(|(_, work, _)| Some(work)).collect();
     let mut chains: Vec<Option<Chain<'_>>> = chains.into_iter().map(Some).collect();
     // From here, before any thread starts or any transition is made, until all ended: they run.
-    let owners = ready.iter().flatten().map(|w| w.owner().clone()).chain(chains.iter().flatten().map(|l| l.owner.clone()));
+    let owners =
+        ready.iter().flatten().map(|w| w.owner().clone()).chain(chains.iter().flatten().map(|l| l.owner.clone()));
     let _in_run = InRun::enter(owners.collect());
     let here = match (here_at, chain_here_at) {
         (Some(i), _) => ready[i].take().map(Here::Work),
