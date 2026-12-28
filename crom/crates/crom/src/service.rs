@@ -800,8 +800,9 @@ impl BytesClient {
     /// The next answer that arrived, with the number of the request it answers. `None`
     /// when there is none yet. [`Error::Lost`] once for each loss, before the answers that
     /// are left: answers overwritten before they were taken (it asked more than its server
-    /// keeps for it without looking), or requests its server lost (it called faster than the
-    /// server took them, D-171).
+    /// keeps for it without looking), requests its server lost (it called faster than the
+    /// server took them, D-171), or answers lost on the link between machines (D-175); its
+    /// `cause` says which.
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
         match self.next_got()? {
             None => Ok(None),
