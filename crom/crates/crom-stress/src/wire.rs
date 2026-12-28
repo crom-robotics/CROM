@@ -158,8 +158,31 @@ pub fn message(total: usize, head: &Head) -> Vec<u8> {
     buf
 }
 
-/// What a message read says, if it is good.
+// Where messages read wrong are kept (the worker's directory) and by whom; how many were.
+static BAD_DIR: std::sync::OnceLock<(std::path::PathBuf, String)> = std::sync::OnceLock::new();
+static BAD_KEPT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Messages this process reads wrong are written whole to `dir` (`bad-<name>-<n>.bin`, the
+/// first few): what changed in them, and where, tells which hop changed them.
+pub fn keep_bad_in(dir: &std::path::Path, name: &str) {
+    let _ = BAD_DIR.set((dir.to_path_buf(), name.to_string()));
+}
+
+/// What a message read says, if it is good; one that is not is kept (see [`keep_bad_in`]).
 pub fn verify(bytes: &[u8]) -> Result<Head, Bad> {
+    let verdict = verify_only(bytes);
+    if verdict.is_err() {
+        if let Some((dir, name)) = BAD_DIR.get() {
+            let n = BAD_KEPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 8 {
+                let _ = std::fs::write(dir.join(format!("bad-{name}-{n}.bin")), bytes);
+            }
+        }
+    }
+    verdict
+}
+
+fn verify_only(bytes: &[u8]) -> Result<Head, Bad> {
     if bytes.len() < MIN_TOTAL {
         return Err(Bad::Short);
     }

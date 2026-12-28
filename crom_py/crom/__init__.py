@@ -2164,7 +2164,8 @@ class Client(_Handle):
         """Return the next answer that arrived, as ``(number, response)``, or ``None``.
 
         Raises ``Status.LOST`` once for each loss, before the answers left: answers
-        overwritten before they were taken, or requests its server lost (D-171)."""
+        overwritten before they were taken, requests its server lost, or answers lost on the link
+        between machines; its message says which (D-171)."""
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         seq, available = ctypes.c_uint64(), ctypes.c_bool()
         _lib.check(_lib.lib.crom_client_take(

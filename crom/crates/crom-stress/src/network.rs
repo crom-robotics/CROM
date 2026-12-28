@@ -21,6 +21,7 @@ use crate::check::{judge_history_losses, judge_reads, reads};
 use crate::fleet::Scn;
 use crate::jsonl::{as_u64, f64_of, int, list_of, str_of, text, u64_of, Value};
 use crate::ns::Lab;
+use crate::roles::first_of;
 use crate::scale::{pairs, port};
 use crate::wire::Histogram;
 use crate::worker::{component, now_ns, say, until_exit, Timeline, Worker};
@@ -184,6 +185,7 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
     let mut sent: HashMap<GoalId, Sent> = HashMap::new();
     let (mut goals, mut succeeded, mut rejected, mut wrong, mut twice, mut unexpected) = (0u64, 0, 0, 0, 0, 0u64);
     let (mut timed_out, mut late, mut lost, mut told_lost, mut errors) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut first_wrong = String::new();
     let mut first_error = String::new();
     let mut timeouts: Vec<Value> = Vec::new();
     let mut ends = Timeline::default();
@@ -258,16 +260,19 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
                                 rejected += 1;
                                 if s.order > 0 {
                                     wrong += 1;
+                                    first_of(&mut first_wrong, format!("goal of order {} refused", s.order));
                                 }
                                 ends.arrived(s.at.elapsed().as_nanos() as u64);
                             } else if s.order == 0 {
                                 wrong += 1;
+                                first_of(&mut first_wrong, "goal of order 0 accepted".to_string());
                             }
                         }
                         ActionEvent::Feedback(_, f) => {
                             s.news += 1;
                             if f.0.sequence != fibonacci(f.0.sequence.len()) {
                                 wrong += 1;
+                                first_of(&mut first_wrong, format!("news {:?}", f.0.sequence));
                             }
                         }
                         ActionEvent::Finished(_, status, r) => {
@@ -280,6 +285,8 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
                                 latency.add(s.at.elapsed().as_nanos() as u64);
                             } else {
                                 wrong += 1;
+                                let got = &r.0.sequence;
+                                first_of(&mut first_wrong, format!("result {status:?} of order {}: {got:?}", s.order));
                             }
                         }
                         ActionEvent::Lost(_) => lost += 1,
@@ -317,6 +324,7 @@ fn goal_client(w: &mut Worker) -> Result<(), String> {
                     ("succeeded", int(succeeded)),
                     ("rejected", int(rejected)),
                     ("wrong", int(wrong)),
+                    ("first_wrong", text(first_wrong.clone())),
                     ("twice", int(twice)),
                     ("unexpected", int(unexpected)),
                     ("timed_out", int(timed_out)),
@@ -432,7 +440,8 @@ fn netem_profile(rng: &mut crate::wire::Rng, k: usize) -> String {
         return "delay 20ms 5ms distribution normal loss 0.3% duplicate 1% reorder 5% 50%".to_string();
     }
     // TCP under loss carries about MSS / RTT * 1.22 / sqrt(loss): at 0.3 % and 40 ms each
-    // way some 350 KB/s, kept above what the scenarios send (their big topics at 5 Hz).
+    // way some 350 KB/s (measured with `ss`: some 300 KB/s), kept at twice what
+    // `two_machines` sends, so that a loss or a cut does not leave the link behind its load.
     let delay = rng.range(1, 40);
     // netem takes a distribution only with some jitter.
     let jitter = rng.range(1, (delay / 3).max(1));
@@ -544,12 +553,16 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let a_outs = vec![
         net_port("/net/ab/hist", 1, vec![("history", int(256))]),
         net_port("/net/ab/latest", 2, vec![]),
-        // At 5 Hz, some 160 KB/s: well under what the lossy link carries (netem_profile), so
-        // that what piles up during a cut drains in a moment once it heals.
+        // At 2 Hz, some 64 KB/s: with the rest, under half of what the lossy link carries, so
+        // that what piles up during a cut drains in a moment once it heals. Measured
+        // (2026-12-28, `ss` in the namespace of router a): under the profiles of
+        // `netem_profile` TCP keeps a window of 10 to 15 segments, some 300 KB/s; at 5 Hz
+        // (160 KB/s, near 300 KB/s in all) a loss left the window at 1 to 4 segments, regained
+        // over some 12 s while the backlog grew, and a cut of 1 s took 10 to 20 s to come back.
         net_port(
             "/net/ab/big",
             3,
-            vec![("history", int(64)), ("min", int(16 << 10)), ("max", int(48 << 10)), ("every", int(rate as u64 / 5))],
+            vec![("history", int(64)), ("min", int(16 << 10)), ("max", int(48 << 10)), ("every", int(rate as u64 / 2))],
         ),
     ];
     let b_outs =
@@ -683,6 +696,12 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let last = cuts.last().map_or(0, resume_bound_ns);
     scn.run_for(total.saturating_sub(start.elapsed()).max(Duration::from_nanos(last + SECOND)), &watched)?;
     scn.steady_until_now();
+    // While a cut lasts and until everything is back, the bridges of the other side are away
+    // (nobody outside listens): what the daemons hold then is not judged as growth.
+    for c in &cuts {
+        let ago = |ns: u64| Duration::from_nanos(now_ns().saturating_sub(ns));
+        scn.unsettled(ago(c.down), ago((c.up + resume_bound_ns(c)).min(now_ns())));
+    }
     // The end: the last of everything must arrive, every request be told.
     scn.send(ta, &format!("finish {}", pairs(&[(11, 2), (12, 2)]).line().trim_end()));
     scn.send(tb, &format!("finish {}", pairs(&[(1, 1), (2, 1), (3, 1)]).line().trim_end()));
@@ -930,7 +949,7 @@ fn judge_two_machines(
         "every goal decided and ended once, right, or given up; over a clean link, ended",
         ok,
         format!(
-            "{} goals, {} succeeded, {} refused, {} given up ({clean_given_up} over the clean link), {} late, {} wrong, {} twice, {} open {}",
+            "{} goals, {} succeeded, {} refused, {} given up ({clean_given_up} over the clean link), {} late, {} wrong, {} twice, {} open {} {}",
             u64_of(&g, "goals"),
             u64_of(&g, "succeeded"),
             u64_of(&g, "rejected"),
@@ -939,7 +958,8 @@ fn judge_two_machines(
             u64_of(&g, "wrong"),
             u64_of(&g, "twice"),
             u64_of(&g, "open"),
-            str_of(&g, "first_error")
+            str_of(&g, "first_error"),
+            str_of(&g, "first_wrong")
         ),
     );
     scn.metric("goal_news", int(u64_of(&g, "news")));
@@ -1025,6 +1045,11 @@ fn finish_askers(scn: &mut Scn, a: &Askers) -> Result<Vec<(String, u64, u64, u64
     }
     for (name, sent, unanswered, _) in &out {
         scn.metric(&format!("{name}_unanswered"), text(format!("{unanswered} of {sent}")));
+    }
+    // Done: they leave, and the daemon lets go of what it held for them (their reply topics,
+    // their lifelines) before the next phase's clients come.
+    for i in [a.crom, a.ros, a.reference] {
+        scn.stop(i, secs(10.0));
     }
     Ok(out)
 }

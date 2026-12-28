@@ -144,7 +144,9 @@ faster than it reads.
 elastic writer overtook every one of their 16 looks (D-177): the input kept what it held, and
 the cycle judged freshness as for a message that did not come. `-` without cycles.
 `LOST` counts the messages a local component lost: overwritten in their writer's history before
-it read them (a drain of events, the requests a server takes, the answers a client takes). A
+it read them (a drain of events, the requests a server takes, the answers a client takes), or
+lost on the way from another machine: on the link, or refused by `cromd` because their check
+did not match what was sent (D-185). A
 loss is never silent: the drain says it with the next message of that writer, the input counts
 it (`lost()`), the component says it in its log, a client is told which of its requests its
 server lost, and `crom topic info` names the reader and the writer.

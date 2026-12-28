@@ -207,6 +207,11 @@ impl Refused {
         self.lost.total() + self.lost_upstream.total()
     }
 
+    /// Of them, how many never reached their writer (lost on the link between machines).
+    pub(crate) fn lost_upstream(&self) -> u64 {
+        self.lost_upstream.total()
+    }
+
     /// Says what was refused and not said yet, if it may now: never inside a step, at most
     /// every [`SAY_EVERY`] (the first at once).
     pub(crate) fn say(&mut self) {
