@@ -60,13 +60,14 @@ pub fn in_step() -> bool {
 }
 
 thread_local! {
-    // This thread has begun cycles: between its steps it is as much theirs as in them.
-    static CYCLES: Cell<bool> = const { Cell::new(false) };
+    // Cycles this thread runs now (it began them and they are not gone): between their steps
+    // it is as much theirs as in them.
+    static CYCLES: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Whether the calling thread runs cycles (it began one).
+/// Whether the calling thread runs cycles now.
 pub(crate) fn runs_cycles() -> bool {
-    CYCLES.with(Cell::get)
+    CYCLES.with(Cell::get) > 0
 }
 
 // Refuses a call that waits when it is made inside a step. `instead` is what to use there.
@@ -1362,6 +1363,8 @@ pub struct Cycle {
     outer_step: usize,
     // This cycle holds the steps of the group out while a transition is made (D-87).
     holding: bool,
+    // The thread that began these cycles, counted in its `CYCLES` until they go.
+    runner: Option<std::thread::ThreadId>,
     // Ends these cycles when another activity of the same run ends (D-87).
     together: Option<Arc<std::sync::atomic::AtomicBool>>,
     // The leader's own transition up to undo, because a follower refused it.
@@ -1504,6 +1507,9 @@ impl Drop for Cycle {
         }
         self.leave_step();
         self.release();
+        if self.runner.take() == Some(std::thread::current().id()) {
+            CYCLES.with(|cycles| cycles.set(cycles.get().saturating_sub(1)));
+        }
         if let Some(life) = &self.life {
             if self.drives {
                 life.driver_ended();
@@ -1645,6 +1651,7 @@ impl Cycle {
             entered: false,
             outer_step: 0,
             holding: false,
+            runner: None,
             together: None,
             rollback: None,
             failed: None,
@@ -2171,7 +2178,7 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
-        CYCLES.with(|cycles| cycles.set(true));
+        self.counted_in_thread();
         if let Some(failed) = self.failed.take() {
             return Err(failed);
         }
@@ -3010,6 +3017,14 @@ impl Cycle {
         entry
     }
 
+    // Counts these cycles in the thread that begins them, once.
+    fn counted_in_thread(&mut self) {
+        if self.runner.is_none() {
+            self.runner = Some(std::thread::current().id());
+            CYCLES.with(|cycles| cycles.set(cycles.get().saturating_add(1)));
+        }
+    }
+
     // A cycle given to the life cycle (a transition, a change of parameters, work in quiet):
     // counted as withheld, never as held (D-182); the schedule goes on, nothing waits.
     fn withheld(&mut self) -> Begin {
@@ -3084,7 +3099,7 @@ impl Cycle {
     ///
     /// The rate, the real-time scheduling and the end of the run are those of `whole`.
     pub fn begin_within<P: Ports + ?Sized>(&mut self, whole: &Cycle, ports: &mut P) -> Result<Begin, Error> {
-        CYCLES.with(|cycles| cycles.set(true));
+        self.counted_in_thread();
         if self.step.is_some() {
             self.end(ports);
         }
