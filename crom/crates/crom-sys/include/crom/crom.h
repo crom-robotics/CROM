@@ -294,14 +294,16 @@ crom_status_t crom_component_follow_with(
  * goes on from where they left it, whatever its start state says), for programs without
  * cycles, and for tests. `made` says whether it was made: not if it does not start from the
  * state the group is in, nor if it is refused going up. CROM_ERR_ARGUMENT if `component`
- * follows another, or while a run drives its group (but inside crom_component_when_quiet).
+ * follows another, or while a run drives its group (but inside crom_component_when_quiet
+ * and crom_component_in_quiet).
  * The component is not held while the code runs: it may use it. */
 crom_status_t crom_component_transition(
   crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
   void * context, bool * made);
 
-/** Work to do with no step in progress. A status other than CROM_OK ends the run, which says
- * why with the text given to crom_transition_fail() before returning, if any. */
+/** Work to do with no step in progress. Left with crom_component_when_quiet(), a status other
+ * than CROM_OK ends the run, which says why with the text given to crom_transition_fail()
+ * before returning, if any; waited for with crom_component_in_quiet(), it is returned. */
 typedef crom_status_t (*crom_quiet_fn)(void * context);
 /** Releases the caller-owned context attached to a callback. */
 typedef void (*crom_drop_fn)(void * context);
@@ -315,6 +317,18 @@ typedef void (*crom_drop_fn)(void * context);
  * the work is over or the run ends without doing it; not if this gives an error. */
 crom_status_t crom_component_when_quiet(
   crom_component_t * component, crom_quiet_fn work, crom_drop_fn free_context, void * context);
+
+/** (1.14) Does `work` as crom_component_when_quiet() does and waits for it (D-180): its
+ * status, CROM_OK if it gave CROM_OK. The work is code of the transitions of `component`: it
+ * uses every guarded state its cycles use, in every state of the run. While no run drives
+ * the group it runs at once in this thread. CROM_ERR_CLOSED if the run ends before it ran;
+ * CROM_ERR_UNANSWERED if it did not start within `timeout_ns` (positive), and then it never
+ * runs (begun, it is waited for to its end). CROM_ERR_ACTIVITY from a step of the group or
+ * inside code for a transition, CROM_ERR_WOULD_BLOCK from another step. `work` is never
+ * called after this returns, so `context` may be on the caller's stack; the component is
+ * not held meanwhile, and the work may use it. */
+crom_status_t crom_component_in_quiet(
+  crom_component_t * component, crom_quiet_fn work, void * context, int64_t timeout_ns);
 
 /** Where a component is in its life: a crom_state_t. What its main cycles last made of it
  * (or those of the component it follows); unconfigured before they start. */

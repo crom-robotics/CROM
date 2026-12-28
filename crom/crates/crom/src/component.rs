@@ -339,6 +339,16 @@ impl Transitions {
         }
     }
 
+    /// See [`Component::in_quiet`]: for bindings that wait without holding the component,
+    /// whose work may use it.
+    pub fn in_quiet<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<R, Error> + Send + 'static,
+        timeout: std::time::Duration,
+    ) -> Result<R, Error> {
+        self.life.in_quiet(&self.name, work, timeout)
+    }
+
     /// See [`Component::transition`]: with the code of the component, taken while it runs
     /// (its lock is not held meanwhile, so the code may use the component).
     pub fn make_own(&self, transition: crate::Transition) -> Result<bool, Error> {
