@@ -36,6 +36,55 @@ fn a_writer_taken_after_the_discoverer_caught_up_is_read_at_once() {
     let mut c = Component::builder("reader").domain(domain.clone()).build().unwrap();
     let mut input = c.connect_in_bytes("/joining", TYPE, Options::default()).unwrap();
     assert!(input.take().unwrap().is_none());
+    let (mut child, pid, _said) = stopped_writer(&t);
+    // The discoverer of this process connected this reader to it: caught up.
+    crom_shm::discoverer::settle(domain.shm_dir(), Duration::from_secs(5));
+    let go_on = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        // SAFETY: a signal to a child of this process, stopped and not reaped.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    });
+    let read = input.take().unwrap();
+    go_on.join().unwrap();
+    assert_eq!(read.map(|(bytes, _)| bytes.to_vec()), Some(MESSAGE.to_vec()), "read once its writer took it");
+    finish(&mut child);
+}
+
+// A writer that does not take the reader (its process stopped) is waited for a bounded time,
+// once: a read made more than `Reader::TAKEN_WITHIN` after it joined reads nothing of it and
+// waits no more; once it takes the reader, what it wrote is read.
+#[test]
+fn a_writer_that_never_takes_the_reader_is_not_waited_for_again() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    let (mut child, pid, _said) = stopped_writer(&t);
+    // Connected while its writer is stopped: connecting waits for it a bounded time, and then
+    // a read past the most a joining writer is waited for does not wait, and reads nothing.
+    let mut c = Component::builder("reader").domain(domain.clone()).build().unwrap();
+    let mut input = c.connect_in_bytes("/joining", TYPE, Options::default()).unwrap();
+    std::thread::sleep(crom_shm::Reader::TAKEN_WITHIN + Duration::from_millis(100));
+    assert!(input.take().unwrap().is_none(), "not taken: nothing read");
+    assert!(input.take().unwrap().is_none());
+    // SAFETY: a signal to a child of this process, stopped and not reaped.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    let start = std::time::Instant::now();
+    let read = loop {
+        if let Some((bytes, _)) = input.take().unwrap() {
+            break Some(bytes.to_vec());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(read, Some(MESSAGE.to_vec()), "read once it took the reader");
+    finish(&mut child);
+}
+
+// A writer in a process of its own that wrote once and stopped itself; the end of its output
+// is kept open (what it says later must not fail).
+type Said = std::io::Lines<BufReader<std::process::ChildStdout>>;
+fn stopped_writer(t: &TestDomain) -> (std::process::Child, libc::pid_t, Said) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
         .env("CROM_TEST_PROGRAM", "writer")
@@ -50,21 +99,15 @@ fn a_writer_taken_after_the_discoverer_caught_up_is_read_at_once() {
     // The test harness says things too: its line is looked for.
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     assert!(lines.any(|l| l.is_ok_and(|l| l == "written")), "the writer never wrote");
-    // It stopped itself right after writing: it cannot take a reader until it goes on.
     let mut status = 0;
     // SAFETY: waits for a child of this process to stop; reaps nothing.
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) }, pid);
     assert!(libc::WIFSTOPPED(status), "the writer stopped: {status}");
-    // The discoverer of this process connected this reader to it: caught up.
-    crom_shm::discoverer::settle(domain.shm_dir(), Duration::from_secs(5));
-    let go_on = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        // SAFETY: a signal to a child of this process, stopped and not reaped.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
-    });
-    let read = input.take().unwrap();
-    go_on.join().unwrap();
-    assert_eq!(read.map(|(bytes, _)| bytes.to_vec()), Some(MESSAGE.to_vec()), "read once its writer took it");
+    (child, pid, lines)
+}
+
+// Lets the writer end and checks it ended well.
+fn finish(child: &mut std::process::Child) {
     drop(child.stdin.take());
     let out = child.wait().unwrap();
     let mut err = String::new();
