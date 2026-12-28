@@ -3613,11 +3613,13 @@ TEST(Quiet, transitions_by_hand_in_a_run_run_the_code_of_the_component)
       if (cycle.number() == 3) {
         braking.when_quiet(
           [&] {
-            made.emplace_back(braking.transition(T::Deactivate), braking.state());
+            // The state once the transition was asked (arguments have no order of their own).
+            auto make = [&](T t) {const bool done = braking.transition(t); made.emplace_back(done, braking.state());};
+            make(T::Deactivate);
             braking.refuse_activate = true;
-            made.emplace_back(braking.transition(T::Activate), braking.state());
+            make(T::Activate);
             braking.refuse_activate = false;
-            made.emplace_back(braking.transition(T::Activate), braking.state());
+            make(T::Activate);
           });
       }
       if (cycle.number() == 10) {cycle.stop();}
