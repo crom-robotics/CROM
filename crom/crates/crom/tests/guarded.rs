@@ -419,13 +419,18 @@ fn a_cycle_late_for_waiting_says_for_what_and_for_whom_and_its_page_counts_it() 
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    let late: Vec<&str> = err.lines().filter(|l| l.contains("control") && l.contains("over their deadline")).collect();
+    let late: Vec<&str> =
+        err.lines().filter(|l| l.contains("[/base:control]") && l.contains("over their deadline")).collect();
     let said = String::from_utf8_lossy(&out.stdout);
     let misses: u64 = said.lines().find_map(|l| l.strip_prefix("control late ")).and_then(|n| n.parse().ok()).unwrap();
     // Late, it says so at once; when the cycle it says waited, for what and for whom.
     assert_eq!(late.is_empty(), misses == 0, "{misses} late: {err}");
     for line in late.iter().filter(|l| l.contains("; it waited ")) {
         assert!(line.contains(" for 'grid', held by map;"), "{line}");
+    }
+    // map, late on a loaded machine, names control when it waited for it.
+    for line in err.lines().filter(|l| l.contains("[/base:map]") && l.contains("; it waited ")) {
+        assert!(line.contains(" for 'grid', held by control;"), "{line}");
     }
     // And map, which holds it longer than declared, says so: once, the rest later.
     let over: Vec<&str> = err.lines().filter(|l| l.contains("over their declared most")).collect();
