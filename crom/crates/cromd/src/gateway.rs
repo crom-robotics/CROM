@@ -254,6 +254,9 @@ counters! {
     /// Requests of local clients asked outside that got no answer (D-175): each told to its
     /// client as an answer lost.
     queries_lost,
+    /// Requests of local clients overwritten in their histories before the gateway read them
+    /// to ask outside: told to their clients as requests lost (D-171).
+    requests_lost,
 }
 
 /// A running gateway. Stops when dropped.
