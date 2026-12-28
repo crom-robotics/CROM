@@ -109,18 +109,8 @@ Two things to know:
 - Only `crom::Error` is said this way. Any other exception goes on to the handler there was
   before `crom::init` (`std::terminate` by default), so nothing of yours is hidden.
 
-**With rclcpp in the same program**, leave the signals to CROM and look at `crom::ok()`:
-
-```cpp
-crom::init(argc, argv);
-rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
-// ...
-while (crom::ok()) { executor.spin_some(); /* ... */ }
-rclcpp::shutdown();
-```
-
-If both took the signals, the last one would win and the other would never see Ctrl-C.
-`ros2_with_crom` in `crom_examples` is a complete program.
+**With rclcpp in the same program**, use `crom_ros2` (below, "ROS 2 and CROM in one
+program"): `crom::rclcpp::init(argc, argv)` starts both, leaving the signals to CROM.
 
 ## Building
 
@@ -622,10 +612,9 @@ reactions, real time and `crom ps` for some of its code does not need to make a 
 crom::Activity control(
   "control", crom::every(2ms).deadline(1ms).realtime(crom::Realtime::IfPermitted).inputs(order_reader),
   [&](crom::Cycle & cycle) {/* ... */});
-crom::Activity ros("ros", crom::hz(100.0).outputs(order_writer), [&] {executor.spin_some(0ms);});
 crom::start_in(crom::State::Inactive);                  // optional: active by default
 crom::set_on_transition([&](crom::Transition t) {return t != crom::Transition::Deactivate || brake();});
-const auto reports = crom::run(control, ros);
+const auto reports = crom::run(control);
 const crom::Time now = crom::now();                  // the clock of the domain, outside a step
 ```
 
@@ -635,8 +624,45 @@ sees it as any component (`crom ps`, `crom trace`, `crom lifecycle set /ros2_wit
 deactivate`, which `crom::set_on_transition` answers); ROS 2 does not see it at all: it
 offers no services and no topics, and the program has its own nodes. `crom::start_in(state)`,
 before the run, is the state it starts in (`Finalized` is refused). A run takes either
-components or activities of the process: mixing them throws (`Status::Argument`). `ros2_with_crom` in
-`crom_examples` is a complete program.
+components or activities of the process: mixing them throws (`Status::Argument`). With
+nodes of ROS 2 in the program, run them together with `crom::rclcpp::run` (next section).
+`ros2_with_crom` in `crom_examples` is a complete program.
+
+### ROS 2 and CROM in one program: `crom_ros2`
+
+The package `crom_ros2` joins CROM and `rclcpp` (D-178), and is the only part of CROM that
+depends on it (`find_package(crom_ros2)`, `target_link_libraries(... crom_ros2::crom_ros2)`,
+`#include "crom_ros2/rclcpp.hpp"`):
+
+```cpp
+crom::rclcpp::init(argc, argv);      // crom::init and rclcpp::init: CROM keeps Ctrl-C, ROS 2 gets --ros-args
+auto node = std::make_shared<rclcpp::Node>("motor_bridge");
+crom::Activity control("control", crom::every(2ms).deadline(1ms), step);
+crom::rclcpp::run(control, report, node);          // until Ctrl-C: activities, then ROS 2, stop in order
+crom::rclcpp::run(robot, node, executor);          // components, nodes and executors, in any order
+crom::rclcpp::run(control, crom::rclcpp::spin_at(node, crom::hz(100.0)));   // callbacks in turns
+```
+
+- `crom::rclcpp::run(...)` takes, mixed, what `crom::run` takes (components, activities,
+  chains) and ROS 2 nodes (by reference or `shared_ptr`, any class with
+  `get_node_base_interface()`) and executors (by reference or `shared_ptr`). Loose nodes go
+  to one `SingleThreadedExecutor` it makes; each executor `spin()`s in an **event loop** of
+  CROM: a thread of the run with no schedule and no life cycle, which `crom ps` shows as
+  `serving` (`/ros2_with_crom:rclcpp`). A callback runs when its message comes: no polling, no
+  added latency. When the run ends (Ctrl-C, an activity that ends) the activities stop
+  first, then each executor is cancelled and waited for: no callback runs after `run`
+  returns. What a callback throws ends the run and leaves `run`. It returns CROM's reports
+  (the event loops have none).
+- **Life cycles stay apart**: `crom lifecycle set /program deactivate` stops CROM's
+  activities, never ROS 2's callbacks (ROS 2 nodes have their own, managed nodes).
+- `crom::rclcpp::spin_at(node_or_executor, schedule)` is the explicit option: an activity
+  of the process that runs the ready callbacks (`spin_some()`) in each of its turns, never
+  outside them. Being an activity, it follows the life cycle of the process.
+- ROS 2 is shut down when a run ends with CROM stopped (Ctrl-C, `crom::shutdown()`), or when
+  the program exits. `crom::rclcpp::init` may be called again.
+
+The event loops of CROM have no C++ API of their own: `crom_ros2` is what uses them
+(`crom_event_loop_create` in C).
 
 ### Waking on data, on requests and on triggers
 

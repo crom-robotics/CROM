@@ -711,7 +711,8 @@ What needs either is not offered, by design:
 - **`follow` with code** (`follow_with`): the code of a follower would be called by the
   thread of its leader; it goes in the `onTransition` of the leader.
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a
-  real-time loop of CROM in one program, which needs the threads above. A program of Node
+  real-time loop of CROM in one program (`crom_ros2`, for `rclcpp` and `rclpy`), which
+  needs the threads above and a client library of ROS 2 for the language. A program of Node
   talks to ROS 2 through the topics of CROM, as every component does.
 
 Not offered yet, though nothing stands in the way: the settings of a TF buffer (how far

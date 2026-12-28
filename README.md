@@ -199,6 +199,7 @@ there is nothing to launch for it.
 | [`crom_ada`](crom_ada) | The Ada API, built where an Ada compiler is installed |
 | [`crom_ts`](crom_ts) | The TypeScript API for Node, built where Node is installed |
 | [`crom_dds_bridge`](crom_dds_bridge) | A bridge of topics between DDS and CROM, for hardware that speaks only DDS |
+| [`crom_ros2`](crom_ros2) | ROS 2 and CROM in one program: one init and one run for `rclcpp` and `rclpy` |
 | [`crom_idl`](crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
 | [`crom_interfaces`](crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
 | [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |
