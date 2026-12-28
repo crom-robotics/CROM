@@ -57,6 +57,16 @@ pub fn in_step() -> bool {
     STEPS.with(|steps| steps.get() > 0)
 }
 
+thread_local! {
+    // This thread has begun cycles: between its steps it is as much theirs as in them.
+    static CYCLES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread runs cycles (it began one).
+pub(crate) fn runs_cycles() -> bool {
+    CYCLES.with(Cell::get)
+}
+
 // Refuses a call that waits when it is made inside a step. `instead` is what to use there.
 pub(crate) fn may_wait(name: &str, call: &str, instead: &str) -> Result<(), Error> {
     if in_step() {
@@ -2077,6 +2087,7 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        CYCLES.with(|cycles| cycles.set(true));
         if let Some(failed) = self.failed.take() {
             return Err(failed);
         }
@@ -2963,6 +2974,7 @@ impl Cycle {
     ///
     /// The rate, the real-time scheduling and the end of the run are those of `whole`.
     pub fn begin_within<P: Ports + ?Sized>(&mut self, whole: &Cycle, ports: &mut P) -> Result<Begin, Error> {
+        CYCLES.with(|cycles| cycles.set(true));
         if self.step.is_some() {
             self.end(ports);
         }

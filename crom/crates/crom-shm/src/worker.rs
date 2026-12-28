@@ -24,6 +24,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+thread_local! {
+    // This thread is one of CROM's (made here).
+    static OF_CROM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the calling thread is one CROM made (a worker, or a thread of a run).
+pub fn of_crom() -> bool {
+    OF_CROM.with(std::cell::Cell::get)
+}
+
 /// A thread working in the background until it is dropped.
 pub struct Worker {
     name: String,
@@ -78,6 +88,7 @@ impl Worker {
             .spawn(move || {
                 // Not with the real time, nor on the processor, of the thread that made it.
                 let _ = crate::rt::ordinary();
+                OF_CROM.with(|of| of.set(true));
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ready(&its_stop)))
                     .unwrap_or_else(|panic| Err(panic_text(&*panic)));
                 let state = match made {
@@ -132,6 +143,7 @@ impl Worker {
         // asks for its own (D-167); the process's processors are kept.
         std::thread::Builder::new().name(name.to_string()).spawn_scoped(scope, move || {
             let _ = crate::rt::ordinary();
+            OF_CROM.with(|of| of.set(true));
             body()
         })
     }
@@ -146,6 +158,7 @@ impl Worker {
     ) -> std::io::Result<JoinHandle<T>> {
         std::thread::Builder::new().name(name.to_string()).spawn(move || {
             let _ = crate::rt::ordinary();
+            OF_CROM.with(|of| of.set(true));
             body()
         })
     }

@@ -105,8 +105,8 @@ impl Console {
         }
     }
 
-    // Puts a line in the queue; false, counted, if it is full.
-    fn push(&self, bytes: &[u8]) -> bool {
+    // Puts a line in the queue: its place; none, counted, if it is full.
+    fn push(&self, bytes: &[u8]) -> Option<usize> {
         let bytes = &bytes[..bytes.len().min(LINE)];
         let mut at = self.head.load(SeqCst);
         loop {
@@ -123,7 +123,7 @@ impl Console {
                         slot.len.store(bytes.len(), SeqCst);
                         slot.turn.store(at + 1, SeqCst);
                         self.accepted.fetch_add(1, SeqCst);
-                        return true;
+                        return Some(at);
                     }
                     Err(now) => at = now,
                 }
@@ -131,7 +131,7 @@ impl Console {
                 // A whole round behind: the writer has not taken it yet.
                 self.lost.fetch_add(1, SeqCst);
                 self.unsaid.fetch_add(1, SeqCst);
-                return false;
+                return None;
             } else {
                 at = self.head.load(SeqCst);
             }
@@ -211,10 +211,14 @@ impl Console {
 
     // Waits, a bounded while, for the lines accepted so far to be written.
     fn flush(&self) {
+        self.wait_written(self.accepted.load(SeqCst));
+    }
+
+    // Waits, a bounded while, for `target` lines to be written.
+    fn wait_written(&self, target: u64) {
         if self.worker.get().is_none() || self.stuck.load(SeqCst) {
             return;
         }
-        let target = self.accepted.load(SeqCst);
         self.wake();
         let until = Instant::now() + FLUSH_WITHIN;
         let mut held = self.progress.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,7 +239,10 @@ pub(crate) fn ready() {
 }
 
 /// Says a whole line (its end included). In a step it only goes into the queue: the writer is
-/// woken after the step ([`after_step`]); elsewhere it is woken now.
+/// woken after the step ([`after_step`]). A thread of CROM or of cycles wakes it and goes on,
+/// never waiting; any other thread (the program's own) waits, a bounded while, for its line,
+/// as it did when it wrote it itself: what it says next comes after it, and it is not lost
+/// to an exit.
 pub(crate) fn say(bytes: &[u8]) {
     let console = console();
     if console.worker.get().is_none() {
@@ -243,16 +250,15 @@ pub(crate) fn say(bytes: &[u8]) {
         console.write(bytes);
         return;
     }
-    let in_step = crate::run::in_step();
-    if console.push(bytes) || !in_step {
-        if in_step {
-            console.pending.store(true, SeqCst);
-        } else {
-            console.wake();
-        }
-    } else {
-        // Lost in a step: said once the step is over.
+    let placed = console.push(bytes);
+    if crate::run::in_step() {
+        // Said, or lost and to be said, once the step is over.
         console.pending.store(true, SeqCst);
+        return;
+    }
+    console.wake();
+    if let Some(at) = placed.filter(|_| !crom_shm::of_crom() && !crate::run::runs_cycles()) {
+        console.wait_written(at as u64 + 1);
     }
 }
 
