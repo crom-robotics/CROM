@@ -1541,6 +1541,22 @@ pub struct Cycle {
     published: std::cell::Cell<u64>,
 }
 
+// The work of the core in the thread of a cycle (beginning and ending one): not counted as
+// allocations of a real-time step that may enclose it, the step of the whole of a sequence.
+struct CoreWork(u32);
+
+impl CoreWork {
+    fn start() -> Self {
+        CoreWork(crom_shm::watch::suspend())
+    }
+}
+
+impl Drop for CoreWork {
+    fn drop(&mut self) {
+        crom_shm::watch::resume(self.0);
+    }
+}
+
 impl Drop for Cycle {
     fn drop(&mut self) {
         // A cycle that goes away in the middle of a step leaves the thread out of it.
@@ -2250,6 +2266,8 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        // Its own work is the core's, also inside the real-time step of a whole (a stage).
+        let _core = CoreWork::start();
         self.counted_in_thread();
         if let Some(failed) = self.failed.take() {
             return Err(failed);
@@ -3602,6 +3620,7 @@ impl Cycle {
     /// Does nothing if no step is in progress.
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
         let allocated = self.leave_alloc_mark();
+        let _core = CoreWork::start();
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
         if let Some(watched) = &self.watched {

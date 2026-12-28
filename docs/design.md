@@ -3106,7 +3106,11 @@ its counter while the system runs, its warning and its line in `crom ps`.
    whoever wants it fatal in tests.
 
 The core itself allocates nothing under the mark (`no_alloc.rs`, and `tests/watch.rs` with
-exact counts); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
+exact counts). A stage of a sequence begins and ends inside the step of its whole (an
+activity run in the calling thread, a declared schedule): `begin` and `end` suspend the mark
+of that step while they work (`crom_shm::watch::suspend`/`resume`), so the once-only work of
+a first cycle (the check of a seal, the page of the cycle) is not counted as the whole's step
+(rt_metronome said 3 allocations its step never made); the C++ test linked with `libcrom_watch` also proves the C++ binding allocates
 nothing in a step. Python and TypeScript have the field and it stays 0 (they are never real
 time).
 

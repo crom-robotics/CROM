@@ -62,6 +62,19 @@ pub fn leave() {
     let _ = MARK.try_with(|m| m.set(m.get().saturating_sub(1)));
 }
 
+/// Work of the core starts in this thread, inside a real-time step of another cycle (a stage
+/// of a sequence begins or ends in the step of its whole): its allocations are not of that
+/// step. Returns what [`resume`] gives back.
+#[must_use]
+pub fn suspend() -> u32 {
+    MARK.try_with(|m| m.replace(0)).unwrap_or(0)
+}
+
+/// That work of the core ended: the steps it suspended count again, with any it entered.
+pub fn resume(suspended: u32) {
+    let _ = MARK.try_with(|m| m.set(m.get().saturating_add(suspended)));
+}
+
 /// Whether a real-time step runs in this thread.
 #[must_use]
 pub fn marked() -> bool {
