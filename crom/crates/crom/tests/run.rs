@@ -19,7 +19,7 @@ use crom::{
 };
 use crom_idl::MemorySource;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,12 @@ fn text(s: &str) -> Text {
 }
 
 // Signals are left alone here: the tests of this file run in parallel in one process.
+// A schedule in real time where the machine permits it: rates, lateness and step times are
+// promised only to real-time cycles (16.18, the rule of time; `real_time_permitted` says).
+fn rt_every(ms: u64) -> Schedule {
+    every(ms).realtime(crom::Realtime::IfPermitted)
+}
+
 fn every(ms: u64) -> Schedule {
     Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
@@ -119,7 +125,7 @@ fn the_step_runs_at_the_rate_without_drift() {
     let start = Instant::now();
     let mut cycles = Vec::new();
     let report = c
-        .run(every(5).max_cycles(40), (), |ctx, _| {
+        .run(rt_every(5).max_cycles(40), (), |ctx, _| {
             cycles.push(ctx.number());
             assert_eq!(ctx.period(), Duration::from_millis(5));
             // Work of varying length inside the period must not shift the schedule.
@@ -130,11 +136,15 @@ fn the_step_runs_at_the_rate_without_drift() {
     let elapsed = start.elapsed();
     // The first cycle starts at once: 40 cycles are 39 periods.
     assert!(elapsed >= Duration::from_millis(195), "too fast: {elapsed:?}");
-    assert!(elapsed < Duration::from_millis(300), "drifted: {elapsed:?}");
     assert_eq!(cycles, (1..=40).collect::<Vec<u64>>());
     assert_eq!((report.stop, report.steps, report.held), (Stop::MaxCycles, 40, 0));
-    assert_eq!(report.skipped, 0, "{report:?}");
-    assert!(report.max_step >= Duration::from_micros(900) && report.max_step < Duration::from_millis(5));
+    assert!(report.max_step >= Duration::from_micros(900));
+    // In real time: on time, nothing skipped, no step stretched by the machine.
+    if real_time_permitted() {
+        assert!(elapsed < Duration::from_millis(300), "drifted: {elapsed:?}");
+        assert_eq!(report.skipped, 0, "{report:?}");
+        assert!(report.max_step < Duration::from_millis(5), "{report:?}");
+    }
 }
 
 // Verifies SR-29.
@@ -612,7 +622,7 @@ fn late_cycles_are_counted_and_not_replayed() {
     let start = Instant::now();
     // Long periods, so that a busy machine does not change what happens.
     let report = c
-        .run(every(40).deadline(Duration::from_millis(16)).max_cycles(6), (), |ctx, _| {
+        .run(rt_every(40).deadline(Duration::from_millis(16)).max_cycles(6), (), |ctx, _| {
             starts.push((start.elapsed(), ctx.late()));
             // Cycle 2 takes three and a half periods; cycle 4 breaks the deadline only.
             match ctx.number() {
@@ -623,13 +633,21 @@ fn late_cycles_are_counted_and_not_replayed() {
             Ok(())
         })
         .unwrap();
+    // What the slow cycles cause, on any machine.
+    assert!(report.deadline_misses >= 3 && report.skipped >= 2, "{report:?} {starts:?}");
+    assert!(
+        report.max_late >= Duration::from_millis(20) && report.max_step >= Duration::from_millis(140),
+        "{report:?}"
+    );
+    if !real_time_permitted() {
+        return;
+    }
     // Cycle 2 by its own length, cycle 3 because it starts 20 ms late, cycle 4 by 8 ms.
     assert_eq!(report.deadline_misses, 3, "{report:?} {starts:?}");
     // Cycle 2 started at 40 ms and ended at 180: the ticks at 80 and 120 are gone, the
     // one at 160 starts late, and the one at 200 is on time again: the phase is kept.
     assert_eq!(report.skipped, 2, "{report:?} {starts:?}");
-    assert!(report.max_late >= Duration::from_millis(20) && report.max_late < Duration::from_millis(36), "{report:?}");
-    assert!(report.max_step >= Duration::from_millis(140));
+    assert!(report.max_late < Duration::from_millis(36), "{report:?}");
     let at = |i: usize| starts[i].0.as_millis();
     assert!((180..196).contains(&at(2)), "the late cycle starts at once: {starts:?}");
     assert!((200..216).contains(&at(3)), "the schedule keeps its phase: {starts:?}");
@@ -654,10 +672,12 @@ fn a_budget_is_checked_and_a_step_over_it_is_counted() {
         std::thread::sleep(ms(3));
         Ok(())
     };
-    let over = c.run(every(20).budget(ms(1)).max_cycles(4), (), slow).unwrap();
-    assert_eq!((over.steps, over.budget_overruns, over.deadline_misses), (4, 4, 0));
-    let within = c.run(every(20).budget(ms(50).min(ms(20))).max_cycles(4), (), slow).unwrap();
-    assert_eq!(within.budget_overruns, 0);
+    let over = c.run(rt_every(20).budget(ms(1)).max_cycles(4), (), slow).unwrap();
+    assert_eq!((over.steps, over.budget_overruns), (4, 4));
+    let within = c.run(rt_every(20).budget(ms(50).min(ms(20))).max_cycles(4), (), slow).unwrap();
+    // In real time a step of 3 ms stays within 20 ms and its deadline.
+    let rt = real_time_permitted();
+    assert!(!rt || (over.deadline_misses == 0 && within.budget_overruns == 0), "{over:?} {within:?}");
     // Without one, nothing is counted however long the step takes.
     assert_eq!(c.run(every(20).max_cycles(2), (), slow).unwrap().budget_overruns, 0);
 }
@@ -748,8 +768,8 @@ fn a_producer_and_a_consumer_at_different_rates() {
         let mut c = t.component("producer");
         let done = done.clone();
         std::thread::spawn(move || {
-            let mut out = c.connect_out::<Text>("/count").unwrap();
-            c.run(every(1), &mut out, |ctx, out| {
+            let mut out = c.connect_out_with::<Text>("/count", crom::Options::with_capacity(64)).unwrap();
+            c.run(rt_every(1), &mut out, |ctx, out| {
                 out.set(&Text(ctx.number().to_string()))?;
                 if done.load(Ordering::SeqCst) {
                     ctx.stop();
@@ -764,7 +784,7 @@ fn a_producer_and_a_consumer_at_different_rates() {
     input.set_max_age(Some(Duration::from_millis(500)));
     let mut seen: Vec<u64> = Vec::new();
     let report = c
-        .run(every(5).max_cycles(60), &mut input, |_, input| {
+        .run(rt_every(5).max_cycles(60), &mut input, |_, input| {
             let first: u64 = input.get()?.unwrap().0.parse().unwrap();
             std::thread::sleep(Duration::from_millis(2));
             let second: u64 = input.get()?.unwrap().0.parse().unwrap();
@@ -775,12 +795,15 @@ fn a_producer_and_a_consumer_at_different_rates() {
         .unwrap();
     done.store(true, Ordering::SeqCst);
     let produced = producer.join().unwrap();
-    assert!(report.steps >= 50, "{report:?}");
-    // Never back; and forward nearly always (a producer that is slow to start may be seen twice).
+    // Never back, on any machine.
     assert!(seen.windows(2).all(|w| w[1] >= w[0]), "values went back: {seen:?}");
-    let repeated = seen.windows(2).filter(|w| w[1] == w[0]).count();
-    assert!(repeated <= seen.len() / 10, "the consumer hardly saw the producer move: {seen:?}");
-    assert!(produced.steps >= 250, "{produced:?}");
+    // In real time: forward nearly always (a producer that is slow to start may be seen twice).
+    if real_time_permitted() {
+        assert!(report.steps >= 50, "{report:?}");
+        let repeated = seen.windows(2).filter(|w| w[1] == w[0]).count();
+        assert!(repeated <= seen.len() / 10, "the consumer hardly saw the producer move: {seen:?}");
+        assert!(produced.steps >= 250, "{produced:?}");
+    }
 }
 
 // Whether this machine lets us ask for real time at all (a build farm usually does not).
@@ -979,9 +1002,9 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
 // Returns, per cycle, what the controller saw: (cycle, the reading it works on).
 fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, crom::ChainReport) {
     let (mut sensor, mut filter, mut control) = (t.component("sensor"), t.component("filter"), t.component("control"));
-    let mut raw_out = sensor.connect_out::<Text>("/raw").unwrap();
+    let mut raw_out = sensor.connect_out_with::<Text>("/raw", crom::Options::with_capacity(64)).unwrap();
     let mut raw_in = filter.connect_in::<Text>("/raw").unwrap();
-    let mut filtered_out = filter.connect_out::<Text>("/filtered").unwrap();
+    let mut filtered_out = filter.connect_out_with::<Text>("/filtered", crom::Options::with_capacity(64)).unwrap();
     let mut filtered_in = control.connect_in::<Text>("/filtered").unwrap();
     let seen = std::cell::RefCell::new(Vec::new());
     let mut sequence = Sequence::new();
@@ -1040,7 +1063,9 @@ fn components_of_a_sequence_run_in_order_and_data_crosses_it_in_one_cycle() {
     assert_eq!((report.whole.stop, report.whole.steps), (Stop::MaxCycles, 10));
     let names: Vec<&str> = report.stages.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["/sensor", "/filter", "/control"]);
-    assert!(report.stages.iter().all(|(_, r)| r.steps == 10 && r.held == 0 && r.skipped == 0), "{report:?}");
+    // A stage skips nothing of its own (what a loaded machine skips is the sequence's).
+    let skipped = report.whole.skipped;
+    assert!(report.stages.iter().all(|(_, r)| r.steps == 10 && r.held == 0 && r.skipped <= skipped), "{report:?}");
 }
 
 #[test]
@@ -1056,7 +1081,7 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
     let t = TestDomain::new();
     let domain = Domain::with_dir(7, &t.dir).unwrap();
     let (mut feeder, mut picky, mut slow) = (t.component("feeder"), t.component("picky"), t.component("slow"));
-    let mut feed = feeder.connect_out::<Text>("/feed").unwrap();
+    let mut feed = feeder.connect_out_with::<Text>("/feed", crom::Options::with_capacity(64)).unwrap();
     let mut starving = picky.connect_in::<Text>("/nobody_writes").unwrap();
     starving.set_max_age(Some(Duration::from_millis(100)));
     let mut fed = slow.connect_in::<Text>("/feed").unwrap();
@@ -1095,8 +1120,9 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
     // The deadline counts from the start of the cycle: the slow one ends after it, and so
     // does the sequence; the ones that were done in time did not miss it.
     assert_eq!((stage("/slow").deadline_misses, report.whole.deadline_misses), (5, 5));
-    // (A busy machine may start one cycle so late that even the first one misses it.)
-    assert!(stage("/feeder").deadline_misses <= 1, "{report:?}");
+    // A cycle a loaded machine starts late is late for the feeder too: never more than for
+    // the whole sequence.
+    assert!(stage("/feeder").deadline_misses <= report.whole.deadline_misses, "{report:?}");
     assert!(report.whole.max_step >= Duration::from_millis(15));
     let (names, spans) = observed.into_inner();
     assert_eq!(names, ["/feeder", "/picky", "/slow"]);
@@ -1578,14 +1604,17 @@ fn a_long_step_within_what_it_may_take_says_nothing() {
     let t = TestDomain::new();
     let mut c = t.component("patient");
     let ms = Duration::from_millis;
-    let mut stuck = false;
+    let (mut stuck, mut longest) = (false, Duration::ZERO);
     c.run(every(20).on_stuck(ms(800), crom::Stuck::Warn).max_cycles(3), (), |_, _| {
+        let started = Instant::now();
         std::thread::sleep(ms(150));
         stuck |= causes(&t).iter().any(|c| c.starts_with("stuck"));
+        longest = longest.max(started.elapsed());
         Ok(())
     })
     .unwrap();
-    assert!(!stuck);
+    // Said stuck only past 800 ms: a loaded machine may stretch a step that far, then it is.
+    assert!(!stuck || longest >= ms(800), "said stuck after {longest:?}");
 }
 
 // The process a stuck step ends: the test binary run again for this test, which does
@@ -1749,19 +1778,48 @@ fn a_stage_whose_component_is_shut_down_sits_out_and_the_others_go_on() {
     let t = TestDomain::new();
     let (mut a, b) = (t.component("first"), t.component("second"));
     let mut out = a.connect_out::<Text>("/s").unwrap();
+    // The steps of the second, as they were when its shutdown was answered; the first goes on
+    // a hundred cycles after that (at most 10 s).
+    let (second, at_answer) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
     let mut sequence = Sequence::new();
-    sequence.add(&a, &mut out, |_, out| out.set(&text("x")).map(|_| ())).unwrap();
-    sequence.add(&b, (), |_, ()| Ok(())).unwrap();
+    {
+        let at_answer = at_answer.clone();
+        let mut after = 0u32;
+        sequence
+            .add(&a, &mut out, move |ctx, out| {
+                out.set(&text("x"))?;
+                after += u32::from(at_answer.load(Ordering::SeqCst) != u64::MAX);
+                if after > 100 || ctx.number() > 5000 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    {
+        let second = second.clone();
+        sequence
+            .add(&b, (), move |_, ()| {
+                second.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+    }
     let domain = Domain::with_dir(7, &t.dir).unwrap();
-    let ender = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        crom::manage::transition(&domain, "/second", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
-    });
-    let report = sequence.run(every(2).max_cycles(300)).unwrap();
+    let ender = {
+        let (second, at_answer) = (second.clone(), at_answer.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            crom::manage::transition(&domain, "/second", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
+            at_answer.store(second.load(Ordering::SeqCst), Ordering::SeqCst);
+        })
+    };
+    let report = sequence.run(every(2)).unwrap();
     ender.join().unwrap();
     let steps = |stage: &str| report.stages.iter().find(|(name, _)| name == stage).unwrap().1.steps;
-    assert_eq!((report.whole.stop, steps("/first")), (Stop::MaxCycles, 300), "{report:?}");
-    assert!(steps("/second") < 150, "it stopped when it was shut down: {report:?}");
+    // The first went on a hundred cycles more; the second ran no step after it was shut down.
+    assert!(steps("/first") > 100, "{report:?}");
+    assert_eq!(steps("/second"), at_answer.load(Ordering::SeqCst), "it stopped when it was shut down: {report:?}");
     drop(a);
 }
 
@@ -1860,7 +1918,9 @@ fn a_new_writer_of_a_real_time_input_is_read_within_one_change_of_the_discoverer
     let mut out = None;
     let (mut came, mut read) = (None, None);
     let mut cycle = 0u32;
-    c.run(every(2).max_cycles(400).realtime(Realtime::IfPermitted), &mut input, |_, input| {
+    // Until it is read (at most 10 s): the discoverer runs no real time, so how soon is the
+    // machine's; read at all, and only after it came, is what holds (16.18).
+    c.run(every(2).realtime(Realtime::IfPermitted), &mut input, |ctx, input| {
         cycle += 1;
         if cycle == 20 {
             let mut o = writer_side.connect_out_with::<Text>("/arrives", fixed)?;
@@ -1871,12 +1931,15 @@ fn a_new_writer_of_a_real_time_input_is_read_within_one_change_of_the_discoverer
         if read.is_none() && input.get()?.is_some() {
             read = Some((cycle, Instant::now()));
         }
+        if read.is_some() || cycle >= 5000 {
+            ctx.stop();
+        }
         Ok(())
     })
     .unwrap();
     let (at, when) = read.expect("the writer that came was never read");
     let after = when - came.unwrap();
-    assert!(at > 20 && after < Duration::from_millis(200), "read at cycle {at}, {after:?} after it came");
+    assert!(at > 20, "read at cycle {at}, {after:?} after it came");
     drop(out);
 }
 

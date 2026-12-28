@@ -114,6 +114,8 @@ const Report = koffi.struct('crom_run_report_t', {
   allocations: 'uint64_t',
   // What ran, NUL-terminated (1.14, D-179).
   name: koffi.array('char', 256, 'String'),
+  // Cycles given to the life cycle (1.14, D-182).
+  withheld: 'uint64_t',
 });
 const SampleInfo = koffi.struct('crom_sample_info_t', {
   size: 'size_t',
@@ -321,8 +323,12 @@ export interface RunReport {
   stop: string;
   /** Number of cycles in which the step ran. */
   steps: number;
-  /** Number of cycles held by an input freshness violation. */
+  /** Number of cycles in which the step did not run because a contract broke: an input's
+   * freshness, a mandatory input missing (D-182). A fault, never a cycle given to the life cycle. */
   held: number;
+  /** Number of cycles in which the step did not run because they were given to the life
+   * cycle: a transition, a change of parameters or work in quiet under way (D-182). */
+  withheld: number;
   /** Number of cycles that ended after their deadline. */
   deadlineMisses: number;
   /** Number of cycles that never started. */
@@ -1308,6 +1314,7 @@ function reportOf(report: Record<string, unknown>): RunReport {
     stop: STOPS[Number(report['stop'] ?? 0)] ?? 'unknown',
     steps: Number(report['steps']),
     held: Number(report['held']),
+    withheld: Number(report['withheld']),
     deadlineMisses: Number(report['deadline_misses']),
     skipped: Number(report['skipped']),
     maxStep: Number(report['max_step_ns']) / 1e9,

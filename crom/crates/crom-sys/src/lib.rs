@@ -2310,7 +2310,8 @@ pub struct crom_run_report_t {
     pub stop: i32,
     /// Cycles in which the step ran.
     pub steps: u64,
-    /// Cycles held because an input broke its freshness contract.
+    /// Cycles in which the step did not run because a contract broke: an input's freshness,
+    /// a mandatory input missing (D-182).
     pub held: u64,
     /// Cycles that finished after their deadline.
     pub deadline_misses: u64,
@@ -2330,6 +2331,9 @@ pub struct crom_run_report_t {
     /// `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
     /// `/component:chain.name`.
     pub name: [c_char; CROM_RUN_REPORT_NAME_SIZE],
+    /// Cycles in which the step did not run because they were given to the life cycle: a
+    /// transition, a change of parameters or work in quiet under way (1.14, D-182).
+    pub withheld: u64,
 }
 
 /// The room for the name of a run report, its NUL included (1.14, D-179).
@@ -2350,6 +2354,7 @@ impl Default for crom_run_report_t {
             budget_overruns: 0,
             allocations: 0,
             name: [0; CROM_RUN_REPORT_NAME_SIZE],
+            withheld: 0,
         }
     }
 }

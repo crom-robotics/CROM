@@ -3053,7 +3053,8 @@ class RunReport:
     """Cycles in which the step ran."""
 
     held: int
-    """Cycles in which it did not, because an input broke its freshness contract."""
+    """Cycles in which it did not because a contract broke: an input's freshness, a mandatory
+    input missing (D-182). A fault, never a cycle given to the life cycle."""
 
     deadline_misses: int
     """Cycles that finished after their deadline."""
@@ -3072,6 +3073,10 @@ class RunReport:
 
     allocations: int = 0
     """Allocations inside real-time steps: Python is never real time, so always 0 here."""
+
+    withheld: int = 0
+    """Cycles in which it did not because they were given to the life cycle: a transition, a
+    change of parameters or work in quiet under way (D-182). Normal operation, not ``held``."""
 
 
 class Cycle:
@@ -3890,7 +3895,7 @@ class _Runner:
 def _report_from(c):
     return RunReport(
         c.name.decode('utf-8', 'replace'), Stop(c.stop), c.steps, c.held, c.deadline_misses, c.skipped,
-        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations)
+        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns, c.allocations, c.withheld)
 
 
 def _trigger_list(triggers):

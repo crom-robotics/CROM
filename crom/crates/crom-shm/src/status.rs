@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 24;
+const WORDS: usize = 25;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -86,13 +86,16 @@ const READ_BUSY_FOR: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The cycle in progress, or the last one, ran its step.
 pub const CYCLE_RUNNING: u64 = 0;
-/// The last cycle was held: an input broke its freshness contract.
+/// The last cycle was held: a contract broke (an input's freshness, a mandatory input).
 pub const CYCLE_HELD: u64 = 1;
 /// The cycles are over.
 pub const CYCLE_STOPPED: u64 = 2;
 /// No cycles: a thread of the process that serves events from outside CROM (an executor of
 /// ROS 2, D-178), with no schedule and no life cycle; never stalled.
 pub const CYCLE_SERVING: u64 = 3;
+/// The last cycle was given to the life cycle: a transition, a change of parameters or work
+/// in quiet under way (D-182). A reader of before says it running.
+pub const CYCLE_WITHHELD: u64 = 4;
 
 /// The cycles of a component at one instant. Times in nanoseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -105,7 +108,7 @@ pub struct CycleStatus {
     pub cycle: u64,
     /// Cycles in which the step ran.
     pub steps: u64,
-    /// Cycles held because an input broke its freshness contract.
+    /// Cycles held because a contract broke: an input's freshness, a mandatory input (D-182).
     pub held: u64,
     /// Cycles that finished after their deadline.
     pub deadline_misses: u64,
@@ -121,7 +124,7 @@ pub struct CycleStatus {
     pub max_late_ns: u64,
     /// When this was written, on the monotonic clock (see `monotonic_now_ns`).
     pub updated_mono_ns: u64,
-    /// One of `CYCLE_RUNNING`, `CYCLE_HELD`, `CYCLE_STOPPED`.
+    /// One of `CYCLE_RUNNING`, `CYCLE_HELD`, `CYCLE_STOPPED`, `CYCLE_SERVING`, `CYCLE_WITHHELD`.
     pub state: u64,
     /// Real-time priority the cycles run with; zero under ordinary scheduling.
     pub rt_priority: u64,
@@ -147,6 +150,9 @@ pub struct CycleStatus {
     /// Real-time reads of its inputs that found nothing because a writer without help
     /// overtook every try (D-177); 0 on a page of before (room left at zero).
     pub busy: u64,
+    /// Cycles given to the life cycle: a transition, a change of parameters or work in quiet
+    /// (D-182); 0 on a page of before (room left at zero).
+    pub withheld: u64,
     /// Console lines its process lost, its queue full (D-186): the same on every page of the
     /// process; 0 on a page of before (room left at zero).
     pub console_lost: u64,
@@ -178,6 +184,7 @@ impl CycleStatus {
             self.watched,
             self.lost,
             self.busy,
+            self.withheld,
             self.console_lost,
         ]
     }
@@ -207,7 +214,8 @@ impl CycleStatus {
             watched: w[20],
             lost: w[21],
             busy: w[22],
-            console_lost: w[23],
+            withheld: w[23],
+            console_lost: w[24],
         }
     }
 }

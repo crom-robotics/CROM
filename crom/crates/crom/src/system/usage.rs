@@ -499,6 +499,7 @@ fn cycle(before: Option<&Reading>, c: &StatusInfo, now_ns: u64, s: f64) -> Value
         ("rt_priority", if st.rt_priority > 0 { int(Some(st.rt_priority)) } else { Value::Null }),
         ("steps", per_s(|x| x.steps)),
         ("held", per_s(|x| x.held)),
+        ("withheld", per_s(|x| x.withheld)),
         ("deadline_misses", per_s(|x| x.deadline_misses)),
         ("skipped", per_s(|x| x.skipped)),
         ("lock_waits", per_s(|x| x.lock_waits)),

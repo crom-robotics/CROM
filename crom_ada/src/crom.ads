@@ -592,7 +592,8 @@ package Crom is
       Reason : Stop_Reason := By_Step;
       --  Cycles in which the step ran.
       Steps : Interfaces.Unsigned_64 := 0;
-      --  Cycles in which it did not, because an input broke its freshness contract.
+      --  Cycles in which it did not because a contract broke: an input's freshness, a
+      --  mandatory input missing (D-182). A fault, never a cycle given to the life cycle.
       Held : Interfaces.Unsigned_64 := 0;
       --  Cycles that finished after their deadline.
       Deadline_Misses : Interfaces.Unsigned_64 := 0;
@@ -608,6 +609,9 @@ package Crom is
       Budget_Overruns : Interfaces.Unsigned_64 := 0;
       --  Allocations inside real-time steps, where the program watches them.
       Allocations : Interfaces.Unsigned_64 := 0;
+      --  Cycles in which it did not because they were given to the life cycle: a transition,
+      --  a change of parameters or work in quiet under way (D-182). Normal, not Held.
+      Withheld : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  Runs Step, the step of component Node, at the rate of the schedule until it is told

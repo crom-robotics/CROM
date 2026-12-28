@@ -253,7 +253,8 @@ pub use registry::{reclaim_dead_readers, remove_orphan_hazards};
 #[cfg(not(loom))]
 pub use status::{
     read_status, request, request_within, scan_status, wait_rung, CycleStatus, RequestError, StatusInfo, StatusPages,
-    StatusWatch, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_SERVING, CYCLE_STOPPED, MAX_ROLE, MAX_STATUS_NAME,
+    StatusWatch, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_SERVING, CYCLE_STOPPED, CYCLE_WITHHELD, MAX_ROLE,
+    MAX_STATUS_NAME,
 };
 #[cfg(not(loom))]
 pub use topic::{
@@ -263,7 +264,7 @@ pub use topic::{
 #[cfg(not(loom))]
 pub use trace::{
     scan_traces, Span, TraceReader, TraceWriter, DEFAULT_TRACE_CAPACITY, MAX_SPAN_NAME, MAX_SPAN_NAMES,
-    MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER, SPAN_STEP,
+    MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER, SPAN_STEP, SPAN_WITHHELD,
 };
 #[cfg(not(loom))]
 pub use worker::{of_crom, Worker};

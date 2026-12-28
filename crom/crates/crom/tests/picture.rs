@@ -121,6 +121,8 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             // What its inputs lost (D-171) and found busy (D-177): carried.
             lost: 5,
             busy: 9,
+            // What it gave to its life cycle (D-182): carried.
+            withheld: 4,
             // The console lines its process lost (D-186): carried.
             console_lost: 3,
         },
@@ -131,13 +133,18 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
     let back = Picture::decode(&p.encode()).unwrap();
     assert_eq!(back, p);
     assert_eq!(back.cycles[0].name, "/odd\tname\nwith\\slashes");
-    // A cycle from a machine of before the console count (23 numbers), or of before the
-    // busy reads (22 numbers): none.
-    let older = p.encode().replace(" 5 9 3\n", " 5 9\n");
+    // One of before the console count (24 numbers): none.
+    let older = p.encode().replace(" 5 9 4 3\n", " 5 9 4\n");
     assert_ne!(older, p.encode());
     let back = Picture::decode(&older).unwrap();
-    assert_eq!((back.cycles[0].status.busy, back.cycles[0].status.console_lost), (9, 0));
-    let oldest = p.encode().replace(" 5 9 3\n", " 5\n");
+    assert_eq!((back.cycles[0].status.withheld, back.cycles[0].status.console_lost), (4, 0));
+    // One of before the cycles withheld (23 numbers): none, and held as it was (D-182).
+    let older = p.encode().replace(" 5 9 4 3\n", " 5 9\n");
+    let back = Picture::decode(&older).unwrap();
+    let s = back.cycles[0].status;
+    assert_eq!((s.held, s.busy, s.withheld, s.console_lost), (1, 9, 0, 0));
+    // One of before the busy reads (22 numbers): none.
+    let oldest = p.encode().replace(" 5 9 4 3\n", " 5\n");
     let back = Picture::decode(&oldest).unwrap();
     assert_eq!((back.cycles[0].status.lost, back.cycles[0].status.busy), (5, 0));
 }

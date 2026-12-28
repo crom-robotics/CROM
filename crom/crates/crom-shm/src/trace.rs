@@ -61,11 +61,13 @@ const MAX_CAPACITY: usize = 1 << 24;
 
 /// The step of a cycle. Its extra value is when the cycle had to start.
 pub const SPAN_STEP: u32 = 0;
-/// A cycle that was held: an instant, not a stretch.
+/// A cycle held by a broken contract: an instant, not a stretch.
 pub const SPAN_HELD: u32 = 1;
 /// What did not get a name of its own because the table of names was full.
 pub const SPAN_OTHER: u32 = 2;
-const RESERVED: [&str; 3] = ["step", "held", "(other)"];
+/// A cycle given to the life cycle (D-182): an instant, not a stretch.
+pub const SPAN_WITHHELD: u32 = 3;
+const RESERVED: [&str; 4] = ["step", "held", "(other)", "withheld"];
 
 fn file_size(capacity: usize) -> usize {
     OFF_RECORDS + capacity * RECORD_SIZE

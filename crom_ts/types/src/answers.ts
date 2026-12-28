@@ -9,7 +9,7 @@ export interface PsAnswer { version: 1; daemon: boolean; nodes: PsNode[]; silent
 export interface PsNode { node: string; where: string; pid: number | null; alive: boolean; inputs: number; outputs: number; services: number; retries: number; lost: number; cycle: CycleStatus | null; }
 
 /** Cycle counters and timing from the status page. Timing values are in seconds. */
-export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; lost: number; busy: number; console_lost: number; cause: string | null; role: string | null; }
+export interface CycleStatus { state: string; lifecycle: string | null; rt_priority: number | null; period: number; deadline: number; cycle: number; steps: number; held: number; withheld: number; deadline_misses: number; skipped: number; last_step: number; max_step: number; last_late: number; max_late: number; lock_waits: number; lock_max_wait: number; lock_max_hold: number; allocations: number | null; lost: number; busy: number; console_lost: number; cause: string | null; role: string | null; }
 
 /** A machine that did not respond and how long it has been unreachable, if known. */
 export interface SilentMachine { host: string; gone_for: number | null; why: string; }
@@ -165,4 +165,4 @@ export interface UsageCore { core: number; busy: number | null; isolated: boolea
 export interface UsageProcess { pid: number; start: number; nodes: string[]; daemon: boolean; cpu: number | null; memory: number | null; threads: number | null; switches: number | null; faults: number | null; }
 
 /** Execution measurements of one cycle in a process. */
-export interface UsageCycle { node: string; role: string | null; pid: number; state: string; period: number; deadline: number; core: number | null; rt_priority: number | null; steps: number | null; held: number | null; deadline_misses: number | null; skipped: number | null; lock_waits: number | null; allocations: number | null; last_step: number; last_late: number; max_step: number; max_late: number; }
+export interface UsageCycle { node: string; role: string | null; pid: number; state: string; period: number; deadline: number; core: number | null; rt_priority: number | null; steps: number | null; held: number | null; withheld: number | null; deadline_misses: number | null; skipped: number | null; lock_waits: number | null; allocations: number | null; last_step: number; last_late: number; max_step: number; max_late: number; }

@@ -126,7 +126,7 @@ The outputs on this page are examples.
 ```
 COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  RETRY  LOST  BUSY  CYCLE
 /listener    local         495188  alive  1   0    -    0      0     -     -
-/relay       local         495201  alive  1   1    -    0      0     0     running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/relay       local         495201  alive  1   1    -    0      0     0     running: 2.0 Hz, 9 steps, 1 held, 0 withheld, 0 late, 0 skipped, step 24 us (max 34 us)
 /talker      local         495216  alive  0   1    -    0      0     -     -
 /driver      crom@robot-b  -       alive  1   1    0    0      0     -     -
 /rviz        ros2          -       alive  3   1    7    0      0     -     -
@@ -144,7 +144,9 @@ faster than it reads.
 elastic writer overtook every one of their 16 looks (D-177): the input kept what it held, and
 the cycle judged freshness as for a message that did not come. `-` without cycles.
 `LOST` counts the messages a local component lost: overwritten in their writer's history before
-it read them (a drain of events, the requests a server takes, the answers a client takes). A
+it read them (a drain of events, the requests a server takes, the answers a client takes), or
+lost on the way from another machine: on the link, or refused by `cromd` because their check
+did not match what was sent (D-185). A
 loss is never silent: the drain says it with the next message of that writer, the input counts
 it (`lost()`), the component says it in its log, a client is told which of its requests its
 server lost, and `crom topic info` names the reader and the writer.
@@ -159,9 +161,10 @@ what happened so far.
 | `rt80` | after the state: the cycles run under real-time scheduling, with that priority |
 | `(deactivated: ...)` | after the state: a reaction of its schedule took it out of work, and why |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
+| `withheld` | the last cycle did not because it was given to the life cycle: a transition, a change of parameters or work in quiet under way (D-182); normal, not a fault |
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
 | `(stuck in its step for 3s)` | after the state: a step has been running for longer than it may take (ten times the deadline, at least one second, or `on_stuck`); it goes away when the step ends |
-| `steps`, `held` | cycles that ran their step, and cycles that were held |
+| `steps`, `held`, `withheld` | cycles that ran their step, cycles a broken contract held, and cycles given to the life cycle |
 | `late` | cycles that finished after their deadline |
 | `skipped` | scheduled cycles that never started because the previous ones took too long |
 | `step` | how long the last step took, and the longest one |
@@ -1018,7 +1021,7 @@ it marks inside its steps. `crom trace` reads those rings without the components
 | `record` | follows the system for `--seconds` (5 by default) and writes the trace to a file |
 
 A step is named after its component (`/relay`), a stretch inside it `/relay:work`, and a
-cycle that was held `/relay:held`. A chain of a run is there as a whole too, under the
+cycle that was held `/relay:held` (one given to the life cycle, `/relay:withheld`). A chain of a run is there as a whole too, under the
 component that runs it: `/system:chain.rt` is each cycle of the chain `rt`, from its first
 stage to its last, next to the steps of its stages. `--seconds S` keeps the last `S` seconds. `--file`
 analyses a trace recorded before, in the format of YAETS (`name start end` per line, in

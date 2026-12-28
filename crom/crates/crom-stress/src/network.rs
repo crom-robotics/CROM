@@ -440,7 +440,8 @@ fn netem_profile(rng: &mut crate::wire::Rng, k: usize) -> String {
         return "delay 20ms 5ms distribution normal loss 0.3% duplicate 1% reorder 5% 50%".to_string();
     }
     // TCP under loss carries about MSS / RTT * 1.22 / sqrt(loss): at 0.3 % and 40 ms each
-    // way some 350 KB/s, kept above what the scenarios send (their big topics at 5 Hz).
+    // way some 350 KB/s (measured with `ss`: some 300 KB/s), kept at twice what
+    // `two_machines` sends, so that a loss or a cut does not leave the link behind its load.
     let delay = rng.range(1, 40);
     // netem takes a distribution only with some jitter.
     let jitter = rng.range(1, (delay / 3).max(1));
@@ -552,12 +553,16 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let a_outs = vec![
         net_port("/net/ab/hist", 1, vec![("history", int(256))]),
         net_port("/net/ab/latest", 2, vec![]),
-        // At 5 Hz, some 160 KB/s: well under what the lossy link carries (netem_profile), so
-        // that what piles up during a cut drains in a moment once it heals.
+        // At 2 Hz, some 64 KB/s: with the rest, under half of what the lossy link carries, so
+        // that what piles up during a cut drains in a moment once it heals. Measured
+        // (2026-12-28, `ss` in the namespace of router a): under the profiles of
+        // `netem_profile` TCP keeps a window of 10 to 15 segments, some 300 KB/s; at 5 Hz
+        // (160 KB/s, near 300 KB/s in all) a loss left the window at 1 to 4 segments, regained
+        // over some 12 s while the backlog grew, and a cut of 1 s took 10 to 20 s to come back.
         net_port(
             "/net/ab/big",
             3,
-            vec![("history", int(64)), ("min", int(16 << 10)), ("max", int(48 << 10)), ("every", int(rate as u64 / 5))],
+            vec![("history", int(64)), ("min", int(16 << 10)), ("max", int(48 << 10)), ("every", int(rate as u64 / 2))],
         ),
     ];
     let b_outs =
@@ -691,6 +696,12 @@ pub fn two_machines(scn: &mut Scn) -> Result<(), String> {
     let last = cuts.last().map_or(0, resume_bound_ns);
     scn.run_for(total.saturating_sub(start.elapsed()).max(Duration::from_nanos(last + SECOND)), &watched)?;
     scn.steady_until_now();
+    // While a cut lasts and until everything is back, the bridges of the other side are away
+    // (nobody outside listens): what the daemons hold then is not judged as growth.
+    for c in &cuts {
+        let ago = |ns: u64| Duration::from_nanos(now_ns().saturating_sub(ns));
+        scn.unsettled(ago(c.down), ago((c.up + resume_bound_ns(c)).min(now_ns())));
+    }
     // The end: the last of everything must arrive, every request be told.
     scn.send(ta, &format!("finish {}", pairs(&[(11, 2), (12, 2)]).line().trim_end()));
     scn.send(tb, &format!("finish {}", pairs(&[(1, 1), (2, 1), (3, 1)]).line().trim_end()));
@@ -1034,6 +1045,11 @@ fn finish_askers(scn: &mut Scn, a: &Askers) -> Result<Vec<(String, u64, u64, u64
     }
     for (name, sent, unanswered, _) in &out {
         scn.metric(&format!("{name}_unanswered"), text(format!("{unanswered} of {sent}")));
+    }
+    // Done: they leave, and the daemon lets go of what it held for them (their reply topics,
+    // their lifelines) before the next phase's clients come.
+    for i in [a.crom, a.ros, a.reference] {
+        scn.stop(i, secs(10.0));
     }
     Ok(out)
 }

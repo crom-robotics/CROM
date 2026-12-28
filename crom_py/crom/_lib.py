@@ -208,6 +208,7 @@ class CRunReport(Sized):
         ('budget_overruns', ctypes.c_uint64),
         ('allocations', ctypes.c_uint64),
         ('name', ctypes.c_char * 256),
+        ('withheld', ctypes.c_uint64),
     ]
 
 

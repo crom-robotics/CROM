@@ -1232,6 +1232,7 @@ package body Crom is
       Field ("crom_run_report_t.budget_overruns", R10.Budget_Overruns'Position, R10.Budget_Overruns'Size / 8);
       Field ("crom_run_report_t.allocations", R10.Allocations'Position, R10.Allocations'Size / 8);
       Field ("crom_run_report_t.name", R10.Name'Position, R10.Name'Size / 8);
+      Field ("crom_run_report_t.withheld", R10.Withheld'Position, R10.Withheld'Size / 8);
       Size ("crom_cycle_view_t", C.Cycle_View'Object_Size / 8, C.Cycle_View'Alignment);
       Field ("crom_cycle_view_t.size", R14.Size'Position, R14.Size'Size / 8);
       Field ("crom_cycle_view_t.name", R14.Name'Position, R14.Name'Size / 8);
@@ -1250,6 +1251,7 @@ package body Crom is
       Field ("crom_cycle_view_t.lock_waits", R14.Lock_Waits'Position, R14.Lock_Waits'Size / 8);
       Field ("crom_cycle_view_t.lock_max_wait_ns", R14.Lock_Max_Wait_Ns'Position, R14.Lock_Max_Wait_Ns'Size / 8);
       Field ("crom_cycle_view_t.lock_max_hold_ns", R14.Lock_Max_Hold_Ns'Position, R14.Lock_Max_Hold_Ns'Size / 8);
+      Field ("crom_cycle_view_t.withheld", R14.Withheld'Position, R14.Withheld'Size / 8);
       Size ("crom_component_view_t", C.Component_View'Object_Size / 8, C.Component_View'Alignment);
       Field ("crom_component_view_t.size", R15.Size'Position, R15.Size'Size / 8);
       Field ("crom_component_view_t.node", R15.Node'Position, R15.Node'Size / 8);

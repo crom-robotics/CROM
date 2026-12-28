@@ -135,6 +135,8 @@ test('a freshness contract holds the cycles while the input is old, and is taken
   });
   assert.equal(steps, 0);
   assert.equal(held.held, 10);
+  // A broken contract is never a cycle given to the life cycle (D-182).
+  assert.equal(held.withheld, 0);
   // Written now: the cycles run.
   out.set({ data: 'fresh' });
   const ran = await reader.run({ hz: 200, maxCycles: 3, inputs: [input] }, () => {

@@ -2505,7 +2505,8 @@ Terms used in this chapter:
 
 - **step**: the user function executed once per cycle.
 - **cycle**: one activation of a step: wait for the instant, take the picture of the inputs, check the contracts, run the step, account for it.
-- **held** cycle: a cycle whose step was not run because a contract failed (a stale mandatory input, a life-cycle transition in progress).
+- **held** cycle: a cycle whose step was not run because a contract failed (a stale or missing mandatory input). A fault, counted in `held`.
+- **withheld** cycle: a cycle whose step was not run because the run gave it to its life cycle (a transition, a change of parameters, work in quiet under way, D-182). Normal operation, counted in `withheld`, never in `held`.
 - **activity**: a named cycle of a component, with its own schedule, its own thread and its own ports.
 - **loop**: several activities, possibly of different components, run in order in one thread.
 - **status page**: a small shared-memory file per cycle where the core writes what the cycle does, read by `crom ps` and by other tools without the component noticing.
@@ -2696,7 +2697,7 @@ A component with real-time work and slow work (a localizer that predicts at 50 H
 1. **An activity** is one way a component executes, with its own requirements: `component.activity("predict", Schedule::every(20ms).deadline(5ms).realtime(...).cpu(2))`. It is the named cycle of D-64 (same `/comp:activity` name, same status page), which additionally **owns its ports** and whose **thread is CROM's**. `component.run(...)` is a component with one activity; the simple case does not change.
 2. **Ports belong to an activity**: inputs, outputs, servers, clients, actions and TF connected through the activity are its own; anything connected from the component belongs to its main activity. Consequences: a real-time activity fixes its outputs and defers discovery of its inputs in every language, because the core knows which they are; **one writer, one thread**: writing an output, answering a service or publishing feedback from another activity is `Error::Activity` (`CROM_ERR_ACTIVITY` = 15), at the cost of one thread-local read and one comparison; a freshness contract holds back only its own activity; and `crom check` knows exactly what each activity reads.
 3. **CROM creates, prioritises and stops the threads.** `crom::run(component, activities)` starts one thread per activity or loop. Priority is derived from the deadline if real time. Signals are handled in the calling thread; the first activity that ends, or the first error, stops all in order (`Stop::Together`, `CROM_STOP_TOGETHER` = 6), and there is one report per activity. **Nobody writes `std::thread`.**
-4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (cause `transition`, counted as held) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. Going active, it releases before the component is seen active: a cycle that looks in between finds it inactive, so no cycle is held by the activation that starts it (a held cycle counts in `max_cycles`). **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
+4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (counted as withheld, never as held: D-182) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. Going active, it releases before the component is seen active: a cycle that looks in between finds it inactive, so no cycle is withheld by the activation that starts it (a withheld cycle counts in `max_cycles`). **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
 5. **Loops across components.** `crom::Loop rt("rt", schedule); rt.add(localizer.activity("predict")).add(controller.activity("compute"));` runs those activities in order in one thread. This is what `Sequence` was; a `Loop` is a `Sequence` with a name and its schedule that the run executes in a CROM thread, with the barrier and the joint stop. An activity with its own rate inside a loop is a stage with `.hz()`. The loop's wait does the between-cycles work of all its activities.
 6. **Cooperation between activities** without locks: `Shared` and `Mailbox` (section 8.8), and `Guarded` for large state (D-98).
 7. **Visibility**: the self-description (`--crom-describe`) lists activities with their schedule and ports (`owns`, `loop`); `crom ps` shows their role; `crom check` judges each activity's rate against its loop and warns precisely about real-time readers of elastic writers.
@@ -4279,7 +4280,10 @@ dangle); `crom::run` that took no container; stamps of messages that needed
 - **What a run takes is its from the start.** The activities and chains of a run are taken
   by it before their threads are let go (`Owner::taken`), so a guarded state they use is
   theirs also in the first transitions of their components, which the run drives as soon as
-  it lets them go (8.9): until then the rule depended on which thread came first.
+  it lets them go (8.9): until then the rule depended on which thread came first. What may be
+  declared only before its users run (`max_hold`, `max_hold_of`, `share`) asks the same mark:
+  it is refused in those first transitions too
+  (`the_most_it_is_held_is_refused_in_the_first_transitions_of_its_run`).
 - **Activities woken by data run on each datum.** The 100 ms look of an activity without a
   clock is internal: it never limits the runs for data (measured: 30-80 µs from `set` to the
   step, at 5, 50 and 200 Hz, never two messages together); `at_most` does.
@@ -4296,6 +4300,86 @@ Python, Ada and TypeScript the same items; fmrico's programs in `crom_acceptance
 **Found and left open.** A step of a chain on requests (`on_request()` in a chain with a
 long clock) answers the second request of a client only at its next clock tick: present
 before this change too (measured against the core of 5fe3170); the Ada test T67 meets it.
+
+### 8.33 A late real-time cycle says why it was late (D-184)
+
+**Status.** Accepted (fmrico, 2026-12-28).
+
+**The problem.** A real-time cycle of the lifecycle tests (priority 80, an empty step, 1 ms)
+was once 13 ms late and skipped 12 periods while the machine ran the whole suite with other
+agents' loads. It was not seen again in about 200 runs made to find it, under 28 busy loops on
+the same processors: 5 runs of 20 s of an empty 1 ms real-time cycle (worst 1.6 ms late),
+150 rounds of the four transitions asked from outside (worst 67 us), and 60 runs of the whole
+lifecycle file with a thread that sampled the cycle's thread every 100 us (state, system
+call, `wchan`, `schedstat`): no gap but the 30 ms the test keeps it inactive. Nothing in CROM's
+path of that cycle takes a lock without priority inheritance, does input or output, or
+allocates (`no_syscalls.rs`, `no_alloc.rs`); what is left is outside CROM: a real-time thread of
+more priority on that processor (other agents run real-time tests and benches on this machine),
+real-time throttling (`sched_rt_runtime_us` 950000 of 1000000: a processor whose real-time
+threads used 950 ms of a second runs none for the next 50), or the latency of a kernel without
+`PREEMPT_RT` (this one is `PREEMPT_DYNAMIC`). Today the warning says how late the worst cycle
+was and what it waited for in a guarded state, not why: for a critical system the cause must
+be said when it can be known.
+
+**Proposal.** When it warns of a late cycle (between cycles, at most every 10 s, already the one
+system call allowed there), a real-time cycle reads its thread's `/proc/thread-self/schedstat`
+(time run, time runnable and waiting, which it also read at its start and at its last warning)
+and says which explains the lateness:
+- runnable and not running for about as long as it was late: "a thread of more priority or
+  real-time throttling kept it from its processor for X ms";
+- run for that long: "its own work between cycles took X ms" (CROM's or the step's);
+- neither: "it was woken X ms late (the kernel)", and, if it waited in a guarded state, that
+  wait, as today.
+The same three figures go to the status page (`crom ps --json`) and to the black box. Where
+`/proc` cannot be read, the warning stays as it is today. Nothing is read in a step or in a
+cycle that was not late.
+
+**Tests.** A real-time cycle kept from its processor by a real-time thread of more priority
+pinned to it (the pattern of `guarded.rs`, a holder preempted by a real-time thread) says so;
+one whose step works past its deadline says it was its own work; without permission for real
+time the warning is the one of today.
+
+**Rejected.** Reading the counters every cycle (one system call per cycle: against SR-30). A
+watching thread that samples the real-time thread at its deadline (it would wake at the rate of
+the cycles: against 3.3, "light").
+
+### 8.34 The cycles of a chain begin when its components are at work (D-183)
+
+**Status.** Implemented (accepted by fmrico, 2026-12-28).
+
+**The problem** (EasyNav `SafetyModuleTest` under load; reproduced with no load in release,
+`crom/tests/first_instant.rs`, 5 to 15 of 300 runs: "whole 5, stage 4, ran 4"). The whole of a
+chain of a run is a cycle made `Active` and unmanaged from the start
+(`Cycle::keeping_time(Schedule { start: Active, managed: false, .. })`, `run_whole`), while its
+stages follow the life cycle of their components, which the run drives in another thread as
+soon as it lets the threads go. When the chain's first cycle comes before the driver took its
+component to `Active`, the stage rests (state `Unconfigured`: seen with the stage's cycle, its
+instant equal to the whole's), and the whole counts a step in which nothing of it ran:
+`whole.steps` is one more than the steps of its only stage, and `max_cycles` ends the chain a
+cycle early. It is not the first instant of the grid decided twice: the stage of a chain is
+driven (`begin_within`) and takes the whole's instant.
+
+**Proposal.** A cycle of a chain is a cycle of its components: the whole of a chain of a run
+begins its grid when the first of its components reaches its starting state (the run's first
+transitions), as an activity's cycle does (it starts afresh on activation, 2177 of `run.rs`);
+before, it waits on the life cycle of its components, not counting, not late. Once begun, a
+cycle in which its components are not at work stays what it is today (a stage whose component
+is shut down sits out and the others go on).
+
+**Tests.** `first_instant.rs` 3000 of 3000; a chain of two components one of which starts
+inactive begins with the other; the existing tests of stages that sit out.
+
+**Rejected.** Not counting a whole cycle in which no stage ran (it hides a chain whose
+components never come to work).
+
+**As implemented.** `run_whole` gives the whole of a chain or sequence of a run the life
+cycles of its stages and the state each starts in (`Cycle::begin_with_components`); until the
+first of them reached it (one that starts active: activated once; one that starts inactive:
+inactive or beyond), the whole waits as an inactive cycle waits (its ports attended, slices of
+its period, nothing counted, nothing late), and its grid then starts afresh. A sequence run
+alone in its thread drives its own components and is as before. Tests:
+`first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
+and a chain of an active and an inactive component that begins with the first.
 
 ## 9. The life cycle
 
@@ -4479,7 +4563,7 @@ Two pieces, for a program that changes its own configuration while it runs:
   while it runs: its deadline and its real-time priority follow from it.
 - **Work in quiet.** `component.when_quiet(work)`, from any step and without waiting: the
   thread that leads the life cycle does it between cycles, with every step of the group
-  held (the same barrier as a transition). Inside, the program may take the group down, set
+  held out (the same barrier as a transition: the cycles due meanwhile are withheld, D-182). Inside, the program may take the group down, set
   parameters and take it up again. A transition asked from outside meanwhile waits in the
   mailbox, and none is lost. The work is code of the transitions of the component that asked
   for it (9.12), and `in_quiet` asks for it and waits for it from outside the run.
@@ -4644,7 +4728,7 @@ C++, Python and Ada.
 
 ### 9.13 A cycle held by a broken contract is not a cycle given to a transition (D-182)
 
-**Status.** Accepted (fmrico 2026-12-28).
+**Status.** Implemented.
 
 **Found by** the EasyNav port: a safety test asserts that its safety stage is never held by an
 expired status, and its reads of the navigation state through `in_quiet` (D-180) withheld one to
@@ -4671,6 +4755,23 @@ did not run).
 
 **Tests.** A run with a transition and a stale input counts each in its own counter; in_quiet
 reads withhold cycles and leave `held` at zero; every binding reports both; `crom ps` shows both.
+
+**As implemented.** The begin of a cycle (`Cycle::begin` in `run.rs`) counts `held` where the
+picture of its inputs breaks a contract, and `withheld` where its group refuses the step for a
+barrier (`Cycle::withheld`, which replaces `held_out`); both end the cycle with `Begin::Held`, so
+whoever drives cycles needs no new case. `RunReport::withheld`; `crom_run_report_t.withheld` and
+`crom_cycle_view_t.withheld`, fields at the end within 1.14 (a caller that gives a smaller struct
+gets none); every binding's run report and observed cycle view. The status page has a 24th word
+(`CycleStatus.withheld`, a page of before reads 0) and a state of its own, `CYCLE_WITHHELD`
+(`withheld` in `crom ps`, not a warning on the map; an older reader says it running); the trace a
+span `withheld` (`SPAN_WITHHELD`); the picture a 24th number of the cycle line (23 from an older
+machine read 0). `crom ps` says `N held, M withheld` and its `--json` and `crom usage --json` have
+`withheld` next to `held`. Reactions to stale inputs (`on_stale`), the map's health and the
+description never read withheld cycles. Tests: `activities.rs::a_transition_withholds_cycles_and_a_stale_input_holds_them`,
+`quiet.rs::reads_in_quiet_withhold_cycles_and_leave_held_at_zero`, `crom-cli monitor.rs::crom_ps_shows_withheld_cycles_apart_from_held_ones`,
+`picture.rs` (an older machine), crom-sys `work_in_quiet_from_c_withholds_cycles_and_holds_none`
+and the old-size report in `cycle.rs`, and a test in each binding (C++, Python, Ada: `in_quiet`;
+TypeScript, which has no `in_quiet`: a slow transition).
 
 ## 10. Time
 
@@ -7573,6 +7674,33 @@ recovers (it falls behind and counts, it never blocks a writer).
   before D-175), once on a latest-only one in a run whose router logged an RX "decoding error"
   on the link between routers; where the bytes change (the lent buffer, D-115, or the link) is
   not known yet. A topic with `integrity` (D-110) refuses such a message.
+- **Slow comebacks after short cuts, and what grew** (2026-12-28). Two more findings of the
+  full level, both of the bench or of Zenoh, none of CROM's own paths:
+  - A cut of 1 s took 10 to 20 s to come back (seeds 2 and 3, cut 16). Counters of both daemons
+    every half second (`CROM_STATS_PERIOD`, now stamped, and `puts_waited`) showed data flowing
+    on both sides right after the heal, the gateway never waiting to put; `ss` in router a's
+    namespace showed the link's TCP window at 1 to 4 segments after the cut, regained over some
+    12 s, against 10 to 15 before: the bench offered some 300 KB/s on a link that carries about
+    that under its netem profiles, so after any loss the link fell behind its load and what
+    queued behind the backlog (the answers of services and goals) waited. The bench now sends
+    its big topic at 2 Hz instead of 5 (some 64 KB/s, under half the link): the same cuts come
+    back in 2.7 and 4.4 s.
+  - Twice a link remade after a long cut stayed broken until the next remake (seed 7, 48 s;
+    seeds 2 and 3, 36 to 52 s): router a connected to router b twice within 0.6 s after one
+    close ("Successfully connected to configured peer" twice), and router b then dropped what
+    came ("zenoh::bug: Unknown source ZID", 16 000 to 18 600 times) until the next close and
+    connect mended it. It is a known limitation of `rmw_zenohd` (Zenoh 1.10.1), outside CROM
+    and not reported upstream (fmrico, 2026-12-28): the bench detects it and keeps failing on
+    it, as it must; no configuration of the routers was looked for.
+  - What grew (cromd threads 19 to 25, descriptors 41 to 49; router b 9 to 11 threads) was, by
+    the names the bench now gives (threads by pool, descriptors by kind, at the floors), the
+    gateway's bridges for the other side (`cromd-forward`, `cromd-requests`, reply topics),
+    which it rightly lets go while a cut takes the other side away (nobody outside listens,
+    D-14) and makes again after: the quietest sample of the first half was in a cut. The bench
+    leaves the spans from a cut to everything being back out of that check; three full runs
+    since show no growth, routers included. In `ros2_bridge_load` the clients of the first phase
+    stayed alive through the second, and the daemon held their reply topics: they now leave
+    once judged.
 - **A router configuration for links that are cut** is documented (`docs/features.md`, "When
   the link between machines is cut"): what `wait_before_close` does, its trade-off (a longer
   one rides through longer cuts with nothing lost while the router holds whatever else goes to
@@ -7687,7 +7815,9 @@ tests (D-173).
 
 ### 13.22 What crosses machines is checked end to end (D-185)
 
-**Status.** Accepted (fmrico 2026-12-28), with two conditions: measure the cost per message before closing it, and keep trying to reproduce the corruption with the instrumentation to confirm the cause.
+**Status.** Implemented (2026-12-28; accepted by fmrico the same day, with two conditions:
+measure the cost per message before closing it, and keep trying to reproduce the corruption
+with the instrumentation to confirm the cause; see "As implemented").
 
 **The problem.** In 3 of 6 full runs of the stress bench's `two_machines` (D-164) a reader got a
 message whole but wrong: twice the checksum of the bench's own payload on the big topic, once
@@ -7731,10 +7861,54 @@ link is exactly when a critical system must not take wrong data. Checking only t
 with `integrity`: the defect is the link's, not the topic's. Detecting it in each reader: one
 check where the message enters the machine is enough, and it is where the loss is told.
 
-**Tests (when implemented).** A gateway test that puts a message whose bytes changed after its
-check (as the cut frame does) and sees it refused, counted and told lost, never read; a
-query and a reply the same; the bench's `two_machines` judges, as now, that no message is ever
-read wrong, and reports what the gateway refused.
+**Tests.** A gateway test that puts a message whose bytes changed after its check (as the cut
+frame does) and sees it refused, counted and told lost, never read; a query and a reply the
+same; the bench's `two_machines` judges, as now, that no message is ever read wrong.
+
+**As implemented** (`cromd/src/wire_check.rs`, `gateway.rs`, `services.rs`, `numbering.rs`):
+- **One check, made as the slot is read.** The forwarder makes the CRC of D-110
+  (`Check::of(topic, number on Zenoh, stamp, bytes)`, `wire_check::seal`) of the bytes it reads
+  in the slot, before the put, for every topic: a loaned buffer (D-115) that changed after it
+  was read is caught there too. A topic's id is D-110's (`topic_id(topic, type hash)`), so a
+  topic declared with `integrity` keeps one check end to end; a service's requests and replies
+  each have their own (`service_id(key, "request" | "reply")`): a reply does not pass for a
+  request, nor one service for another. The gateway asking outside for a local client seals its
+  query; the gateway answering for a local server seals its reply.
+- **Verified before anything is written or answered** (`wire_check::verify`): a sample, before
+  it goes into the slot (before its stamps are moved, D-28); a query, before it is handed to a
+  server; a reply, before it is written on the client's reply topic. What does not match is
+  counted (`refused_in`, said as "refused ... from outside" with why, at most every 10 s) and
+  never read. A sample refused of a writer already heard from is told lost before its next
+  message (`GatewaySlot::lose`: the reader's drain and `lost()` say it, as lost on the link,
+  13.20); a query refused gets no answer, so its asker's gateway tells its client
+  `Error::Lost { cause: Loss::OnLink }`; a reply refused is no answer, told the same way.
+- **What carries no check.** A message of a CROM daemon always carries one: the gateway knows
+  the daemons of the domain by their announcements (`@crom/...`) and refuses as `Unchecked` a
+  message whose publisher id is of one of them and has no check (`Origins`). A message from
+  outside CROM (a ROS 2 node, `rmw_zenoh`) carries none and is taken as it comes, unless its
+  topic is declared with `integrity` (D-110). The answers to `get_type_description`, metadata
+  asked by ROS 2 tools, are not sealed. A reply whose attachment cannot be read is taken as
+  one of outside: `rmw_zenoh` always sends one, a CROM daemon a checked one.
+- **Cost, measured** (`crom-shm/tests/check_cost.rs`, release, one check made and one verified,
+  as the two gateways do; software CRC32C, slice by 8): 64 B 0.05 us; 1 KiB 1.3 us; 16 KiB
+  19 us; 48 KiB 51 us; 1 MiB 1.07 ms: about 1 us per KiB for both ends, half at each. Against
+  the hop through `cromd` (13.7: some 70 to 100 us for 64 KiB, about 1.3 ms for 1 MiB) that is
+  up to some 40 % more for large messages between CROM machines; small ones pay nothing worth
+  measuring. The estimate of the proposal (hardware CRC, some 5 us for 48 KiB) holds only with
+  the processor's CRC32C instruction, which the core does not use: it would take either a
+  dependency that uses it or encapsulated `unsafe` (`std::arch`), both for fmrico. Open: that
+  choice; the latency bench of 13.7 with and without, between two machines.
+- **After 1.0: the processor's CRC32C** (fmrico, 2026-12-28). The cost above is the software
+  CRC (slice by eight), the one function of the core for every check (D-110, D-166, D-185,
+  the black box: `integrity::crc32c`). With the processor's instruction (x86-64 SSE4.2,
+  AArch64 CRC) through `std::arch`, detected once per process, with the software CRC as the
+  fallback giving the same result and never a failure, a 48 KiB message would cost some 5 us
+  instead of 51; it needs encapsulated `unsafe` in `crom-shm`'s `sys.rs`, postponed until
+  after 1.0.
+- **Confirming the cause.** The instrumentation is kept (checksums at the put, at the return
+  of a loan and at the receive; the bench keeps every message read wrong, whole); in the runs
+  since it was added (16 full runs, 0 messages read wrong) the corruption did not come again.
+
 ### 13.23 A step never writes the console (D-186)
 
 **Status.** Accepted by fmrico (2026-12-28) and implemented; see "As implemented". Found by the
@@ -12127,7 +12301,7 @@ here so that a new command is placed next to its relatives, not beside them.
 
 | Command | What it is for |
 |---|---|
-| `crom ps` | Components and nodes: where they run, state, ports, and per cycle its rate, steps, held, late, skipped and step time; first lines say the mode, the seal and what is lost |
+| `crom ps` | Components and nodes: where they run, state, ports, and per cycle its rate, steps, held, withheld, late, skipped and step time; first lines say the mode, the seal and what is lost |
 | `crom top` | Topics, live: writers and readers (here + outside), rate, age, size, memory, lag of the slowest reader |
 | `crom graph` | The map of who is connected to whom (D-74) |
 | `crom why <topic>` | A diagnosis in sentences, problems first: nobody writes, the writer is gone, types disagree, no reader places, a reader lags, kept here by policy, `cromd` not running or not reaching the router |
@@ -15883,5 +16057,7 @@ When you add a decision, add its row.
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
 | D-182 | 9.13 A cycle held by a broken contract is not a cycle given to a transition | 8.8, 9.9, D-180 |
+| D-183 | 8.34 The cycles of a chain begin when its components are at work | 8.25, D-179 |
+| D-184 | 8.33 A late real-time cycle says why it was late | 8.3, 8.13, 8.22, SR-30 |
 | D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |
 | D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
