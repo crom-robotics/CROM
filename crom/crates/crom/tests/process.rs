@@ -15,9 +15,13 @@
 //! The component of the process (D-124) from Rust: one per process, called as the program,
 //! out of the graph of ROS 2, its activities run as any. A test binary of its own.
 
-use crom::{Schedule, Stop};
+use crom::{Realtime, Schedule, Stop};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+// A step of the process that says things allocates nothing: its cycle counts it (D-139).
+#[global_allocator]
+static ALLOCATOR: crom::rt::Watching = crom::rt::Watching;
 
 #[test]
 fn the_component_of_the_process_is_one_and_runs_its_activities() {
@@ -51,5 +55,22 @@ fn the_component_of_the_process_is_one_and_runs_its_activities() {
         .filter(|r| r.node == node)
         .collect();
     assert!(offered.is_empty(), "{offered:?}");
+    // It says things as the process, from a step of a real-time activity of the process,
+    // with nothing in hand: no allocation (D-186), and what is below the level is left out.
+    let said = AtomicU64::new(0);
+    let every = Schedule::every(Duration::from_millis(2)).realtime(Realtime::IfPermitted).max_cycles(20);
+    let mut talk = me.activity("talk", every).unwrap();
+    talk.step((), |ctx, _: &mut ()| {
+        let told = crom::process::info("a step of the process says this")
+            & crom::process::warn("and warns")
+            & !crom::process::debug("but not this, below the level");
+        said.fetch_add(u64::from(told), Ordering::SeqCst);
+        let _ = ctx;
+        Ok(())
+    })
+    .unwrap();
+    let report = crom::run(&[me], vec![talk], vec![]).unwrap().activities.remove(0);
+    assert_eq!((report.steps, report.allocations), (20, 0), "{report:?}");
+    assert_eq!(said.load(Ordering::SeqCst), 20);
     let _ = std::fs::remove_dir_all(&dir);
 }

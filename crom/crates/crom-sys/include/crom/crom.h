@@ -2432,7 +2432,10 @@ typedef enum crom_log_level_t
  * still gets it, nor for what the text says: what is not UTF-8 shows as U+FFFD. In a step,
  * also a real-time one, it never waits, allocates nothing and makes no system call: the line
  * goes into the queue of the console, which a thread of CROM writes (D-186). In a step, say
- * things with it, never with printf or fprintf(stderr, ...), which wait for the console. */
+ * things with it, never with printf or fprintf(stderr, ...), which wait for the console.
+ * A null `component` says it as the component of the process (1.14, D-124): for the steps of
+ * its activities, on the console and in the black box (not on /rosout: it is out of the graph
+ * of ROS 2). */
 crom_status_t crom_log(crom_component_t * component, int32_t level, const char * message);
 
 /** The same with a text of `length` bytes (it may be NULL when `length` is 0). The one rule
@@ -2441,7 +2444,7 @@ crom_status_t crom_log_n(
   crom_component_t * component, int32_t level, const char * message, size_t length);
 
 /** Leaves out the messages less serious than `level` (by default, CROM_LOG_INFO, or what
- * CROM_LOG_LEVEL says). */
+ * CROM_LOG_LEVEL says). A null `component`: those of the process. */
 crom_status_t crom_log_set_level(crom_component_t * component, int32_t level);
 
 /** Makes `cycle` keep time for `stage`, a cycle that starts with crom_cycle_begin_within()

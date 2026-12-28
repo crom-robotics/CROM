@@ -206,6 +206,26 @@ impl<S: Source> Component<S> {
     }
 }
 
+impl<S: Source> Component<S> {
+    // The logger of the component of the process (D-124): on the console and in the black
+    // box, not on `/rosout`, as the component stays out of the graph of ROS 2.
+    pub(crate) fn process_logger(&self) -> Logger {
+        let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
+        let name = logger_name(self.namespace(), self.name());
+        let message = Log {
+            stamp_ns: 0,
+            level: 0,
+            name: name.clone(),
+            msg: String::new(),
+            file: String::new(),
+            function: String::new(),
+            line: 0,
+        };
+        let teller = crate::report::Teller::of(self.domain());
+        Logger { name, out: None, message, level, console: true, clock: Some(self.clock().clone()), teller }
+    }
+}
+
 impl Logger {
     /// The name the messages carry: namespace and name of the component, with dots.
     pub fn name(&self) -> &str {

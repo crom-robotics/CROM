@@ -50,6 +50,9 @@ struct Book {
 
 unsafe extern "C" fn step(user: *mut c_void, step: *mut crom_step_t, _tick: *const crom_tick_t) -> crom_status_t {
     let book = unsafe { &*(user as *const Book) };
+    // A step of the process says things as the process: a null component.
+    let text = b"a step of the process says this\0";
+    assert_eq!(unsafe { crom_log(null_mut(), CROM_LOG_INFO, text.as_ptr().cast()) }, CROM_OK);
     if book.steps.fetch_add(1, Ordering::SeqCst) + 1 == 5 {
         assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
     }

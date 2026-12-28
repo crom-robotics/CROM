@@ -1009,7 +1009,8 @@ fn texts_of_messages_follow_one_rule_in_the_core() {
         assert_eq!(crom_log_n(component, CROM_LOG_INFO, null(), 3), CROM_ERR_ARGUMENT);
         assert_eq!(crom_log(component, CROM_LOG_INFO, null()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_log_n(component, 0, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
-        assert_eq!(crom_log_n(null_mut(), CROM_LOG_INFO, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
+        // A null component is the process's (tests/process.rs); a wrong level is still refused.
+        assert_eq!(crom_log_n(null_mut(), 0, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
         crom_in_destroy(rosout);
         crom_component_destroy(component);
     }
