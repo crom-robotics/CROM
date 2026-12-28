@@ -819,7 +819,9 @@ impl Sources {
     // changed.
     fn catch_up(&mut self) {
         let now = self.domain.epoch().value();
-        if self.domain.caught_up(now) || self.gave_up == Some(now) {
+        // Caught up, and what that round gave already taken: the discoverer gives before it
+        // says it caught up, so a round that ended since the take above left it waiting.
+        if (self.domain.caught_up(now) && !self.taker.waiting()) || self.gave_up == Some(now) {
             return;
         }
         let start = Instant::now();
@@ -3234,6 +3236,23 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const TYPE: &str = "std_msgs/msg/UInt8MultiArray";
+
+    // A look outside real time reads a writer that joined before it (D-170): also when the
+    // discoverer's round for it ends between the look's take and its check of the round.
+    #[test]
+    fn a_writer_given_by_a_round_that_ended_after_the_take_is_read_by_the_same_look() {
+        let t = TestDomain::new();
+        let mut c = Component::builder("late").domain(t.domain()).build().unwrap();
+        let mut input = c.connect_in_bytes("/joined", TYPE, Options::default()).unwrap();
+        assert_eq!(input.raw.sources.list.len(), 0);
+        let mut out = c.connect_out_bytes("/joined", TYPE, Options::with_capacity(64)).unwrap();
+        out.set(&[0, 1, 0, 0, 3, 0, 0, 0]).unwrap();
+        // The round ends, it gave the writer and says it caught up: as if after the take.
+        crom_shm::discoverer::settle(t.domain().shm_dir(), Duration::from_secs(2));
+        input.raw.sources.catch_up();
+        assert_eq!(input.raw.sources.list.len(), 1, "the writer that joined before the look");
+        assert!(input.take().unwrap().is_some());
+    }
 
     // A writer without help that comes after a real-time input that asks for wait-free reads
     // was readied is not read; one with help is (D-177, MEM-01).

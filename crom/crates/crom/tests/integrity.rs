@@ -108,16 +108,16 @@ fn damage(dir: &Path, pattern: &[u8]) -> usize {
         if !path.is_file() {
             continue;
         }
-        let Ok(mut bytes) = std::fs::read(&path) else { continue };
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        // In place, byte by byte: the files are mapped by the processes of the domain, and a
+        // file written anew (truncated first) is a SIGBUS for whoever touches it meanwhile.
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else { continue };
         let mut at = 0;
         while let Some(found) = bytes[at..].windows(pattern.len()).position(|w| w == pattern) {
             let i = at + found + pattern.len() - 1;
-            bytes[i] ^= 0x01;
+            std::os::unix::fs::FileExt::write_all_at(&file, &[bytes[i] ^ 0x01], i as u64).unwrap();
             changed += 1;
             at = i + 1;
-        }
-        if changed > 0 {
-            std::fs::write(&path, &bytes).unwrap();
         }
     }
     changed

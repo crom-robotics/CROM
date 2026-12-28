@@ -1488,6 +1488,21 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
+- **What a look outside real time promises** (2026-12-28): a writer that joined before the
+  look, in this process or another, is read by that look: the look waits (at most `CATCH_UP`,
+  a second, on the discoverer's rounds, never a sleep) until the discoverer ran a round on what
+  the counter of the domain said when the look began, and takes what that round gave. Found by
+  the flaky `integrity.rs::a_writer_that_does_not_sign_is_not_read` (and line 344 of
+  `a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code`), some 1 run in 150
+  of the whole file under load: a round that ended between the look's take and its check of
+  the round left what it gave waiting, and the look, finding the round caught up, did not take
+  it; it now goes on to take it while anything is waiting (the discoverer gives before it says
+  it caught up). `io::tests::a_writer_given_by_a_round_that_ended_after_the_take_is_read_by_the_same_look`
+  puts the look in that state (`discoverer::settle`, then the check alone) and failed every
+  time before; `discoverer::settle` itself is unchanged. The same runs found the file's helper
+  that damages shared memory rewriting whole files (truncated first) instead of the bytes it
+  changes: a SIGBUS for the discoverer reading the counter of that domain, 4 times in some
+  690 runs; it now changes the bytes in place, as a faulty process would.
 - **A reader attaches to a writer when it looks (5.6), whenever the discoverer connected it.**
   A writer that came and left between two looks of an input is never seen: at the look, a
   writer the discoverer connected that is already gone (closed or found dead, no system call),
