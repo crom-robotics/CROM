@@ -1234,6 +1234,8 @@ pub fn plan_run<'a, 'l, S: Source>(
             continue;
         }
         let (start, code) = component.take_run_life();
+        // Where this run takes it first: what a chain of the run waits for (D-183).
+        component.life().set_start(start);
         let had = code.is_some();
         let code: HeldCode = Arc::new(Mutex::new(code));
         codes.0.push(Some((code.clone(), had)));

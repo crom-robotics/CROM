@@ -1878,12 +1878,18 @@ impl Cycle {
     // cycles another thread drives: a stage that makes the transitions of its component takes
     // it there in these very cycles, which then begin at once.
     pub(crate) fn begin_with_components(&mut self, stages: &[&Cycle]) {
-        if stages.iter().any(|stage| stage.life.is_some() && !stage.follows) {
+        if stages.iter().any(|stage| !stage.follows) {
             self.begins_with.clear();
             return;
         }
-        self.begins_with =
-            stages.iter().filter_map(|stage| stage.life.clone().map(|life| (life, stage.schedule.start))).collect();
+        self.begins_with = stages
+            .iter()
+            .filter_map(|stage| stage.life.clone())
+            .map(|life| {
+                let start = life.start();
+                (life, start)
+            })
+            .collect();
     }
 
     /// Makes this cycle keep time for `stage`, a cycle that starts with
@@ -4928,13 +4934,12 @@ impl std::fmt::Display for LateCauseText {
     }
 }
 
-// Whether a life cycle reached `start` once: active now or before for one that starts active
-// (one never taken through its transitions is active from the start, activated never);
+// Whether a life cycle reached `start` once: activated once for one that starts active;
 // inactive or beyond for one that starts inactive; any other state is reached at once.
 fn reached(life: &crate::group::Life, start: State) -> bool {
     match start {
-        State::Active => life.activations() > 0 || life.state() == State::Active,
-        State::Inactive => life.activations() > 0 || matches!(life.state(), State::Inactive | State::Active),
+        State::Active => life.activations() > 0,
+        State::Inactive => life.state() != State::Unconfigured,
         _ => true,
     }
 }

@@ -169,6 +169,54 @@ fn a_window_of_sixty_four_cycles_counts_them_all() {
     assert_eq!(reaction_at(&missed, 2, 64), Some(missed.len() - 1), "the second miss in 64 cycles: {missed:?}");
 }
 
+// A real-time cycle kept from its processor by a thread of more priority says so (D-184): the
+// cause of its late cycle in its status page is the wait for its processor.
+#[test]
+fn a_real_time_cycle_kept_from_its_processor_says_it_waited_for_it() {
+    let Some(cpu) = crom_shm::rt::current_cpu() else { return };
+    let t = TestDomain::new();
+    let c = t.component("kept");
+    let schedule = every(2).deadline(MS).cpu(cpu).realtime(crom::Realtime::IfPermitted);
+    let mut cycle = crom::Cycle::for_component(&c, schedule).unwrap();
+    let (go, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    // A thread of more priority on the same processor, busy 15 ms once told.
+    let hog = {
+        let (go, done) = (go.clone(), done.clone());
+        std::thread::spawn(move || {
+            let Ok(_rt) = crom_shm::rt::RealTime::enter(99, Some(cpu)) else { return false };
+            while !go.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst) {
+                std::thread::sleep(MS);
+            }
+            let start = Instant::now();
+            while start.elapsed() < 15 * MS {
+                std::hint::spin_loop();
+            }
+            true
+        })
+    };
+    let _stop = crom_shm::guard::defer(|| done.store(true, Ordering::SeqCst));
+    let mut page = None;
+    for n in 0..40 {
+        match cycle.begin(&mut ()).unwrap() {
+            crom::Begin::Step(_) => cycle.end(&mut ()),
+            other => panic!("unexpected {other:?}"),
+        }
+        if n == 5 {
+            go.store(true, Ordering::SeqCst);
+        }
+    }
+    if cycle.report().realtime.is_some() {
+        page = t.status("/kept").map(|i| i.status);
+    }
+    drop(cycle);
+    let hogged = hog.join().unwrap();
+    // Only where real time is permitted is the cycle kept from its processor at all.
+    if let (true, Some(page)) = (hogged, page) {
+        assert_eq!(page.late_cause, crom_shm::LATE_PREEMPTED, "{page:?}");
+        assert!(page.late_cause_ns >= 5_000_000, "{page:?}");
+    }
+}
+
 // A reaction is taken once: an input that stays stale after it deactivated its component
 // does not deactivate it again, nor say it again.
 // Verifies SR-26.

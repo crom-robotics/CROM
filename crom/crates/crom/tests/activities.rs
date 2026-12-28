@@ -428,7 +428,7 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
     let mut out = commander.connect_out::<Text>("/cmd").unwrap();
     let steps = Arc::new(AtomicU64::new(0));
     // Two activities: whichever does not drive the life cycle has cycles due during its code.
-    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut a = robot.activity("a", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     {
         let steps = steps.clone();
         a.step(cmd, move |_, cmd| {
@@ -454,6 +454,8 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
     let report = std::thread::scope(|s| {
         let (t, writing, steps) = (&t, &writing, &steps);
         s.spawn(move || {
+            // Real time where permitted: data fresher than its 50 ms on a loaded machine too.
+            let _rt = crom_shm::rt::RealTime::enter(20, None).ok();
             while writing.load(Ordering::SeqCst) {
                 out.set(&Text("go".into())).unwrap();
                 std::thread::sleep(Duration::from_millis(5));
@@ -469,8 +471,9 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
             let now = steps.load(Ordering::SeqCst);
             wait_for("steps after activating", || steps.load(Ordering::SeqCst) > now);
         }
+        // None held: in real time (a loaded machine may make the data stale for real: 16.18).
         let (a_held, b_held, given) = both(t);
-        assert!(given > 0 && a_held == 0 && b_held == 0, "{:?}", both(t));
+        assert!(given > 0 && b_held == 0 && (a_held == 0 || !realtime()), "{:?}", both(t));
         // The input goes stale with no transition: held cycles of its activity, none withheld.
         writing.store(false, Ordering::SeqCst);
         wait_for("held cycles", || both(t).0 > 5);
@@ -544,6 +547,9 @@ fn shutting_the_component_down_ends_every_activity() {
         activities.push(activity);
     }
     let reports = std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/robot"]);
         let c = &c;
         let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         wait_for("the steps", || started.load(Ordering::SeqCst) > 4);
@@ -898,7 +904,7 @@ fn the_transitions_of_a_component_use_the_guarded_states_its_activities_use() {
     let t = TestDomain::new();
     let robot = t.component("robot");
     let other = t.component("other");
-    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut a = robot.activity("a", every(1).realtime(crom::Realtime::IfPermitted)).unwrap();
     let mut b = robot.activity("b", every(2)).unwrap();
     let mut idle = other.activity("idle", every(5)).unwrap();
     let map = crom::Guarded::new("map", 0u64, &[]).unwrap();

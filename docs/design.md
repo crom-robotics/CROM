@@ -4422,11 +4422,13 @@ inactive begins with the other; the existing tests of stages that sit out.
 components never come to work).
 
 **As implemented.** `run_whole` gives the whole of a chain or sequence of a run the life
-cycles of its stages and the state each starts in (`Cycle::begin_with_components`); until the
-first of them reached it (one that starts active: activated once; one that starts inactive:
-inactive or beyond), the whole waits as an inactive cycle waits (its ports attended, slices of
+cycles of its stages and the state the run takes each to first (`Life::start`, set by the run
+when it takes the component; `Cycle::begin_with_components`); until the first of them reached it
+(one that starts active: activated once; one that starts inactive: configured; one that starts
+unconfigured: at once), the whole waits as an inactive cycle waits (its ports attended, slices of
 its period, nothing counted, nothing late), and its grid then starts afresh. A sequence run
-alone in its thread drives its own components and is as before. Tests:
+alone in its thread, or a chain whose stage makes the transitions of its component, begins at
+once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
 

@@ -824,6 +824,8 @@ fn crom_ps_shows_withheld_cycles_apart_from_held_ones() {
     let (working, domain) = (AtomicBool::new(true), t.domain());
     let withheld = |c: &monitor::CycleRow| c.state() == "withheld" && c.status.withheld >= 3;
     let (view, cycle) = std::thread::scope(|s| {
+        // On any way out the work stops, and the thread that does it shuts the run down.
+        let _stop_on_exit = crom_shm::guard::defer(|| working.store(false, Ordering::SeqCst));
         let (pilot, working) = (&pilot, &working);
         let run = s.spawn(move || crom::run(&[pilot], activities, vec![]));
         // Work in quiet, one after another, while the listing is looked at.
