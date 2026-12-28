@@ -128,7 +128,7 @@ def run(*things):
             add(executor, f'rclpy_{i}', 'rclpy executor, event-driven')
         try:
             reports = crom._run_things(ours)
-        except BaseException:
+        except BaseException:  # noqa: B902 - raised again below
             # What an executor raised says more than the run that it ended.
             for loop in loops:
                 if loop.error is not None:
