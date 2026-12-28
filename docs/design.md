@@ -12337,7 +12337,7 @@ the iCreate3 with EasyNav (3 processes, 18 cycles, 400 slots, 820 files in the d
 first cost about 120 ms, because it took the whole picture of the domain, opening and mapping
 every slot. Usage reads lightly now: a `usage::Reader` (one in a watch, one in each daemon)
 keeps the status pages mapped (`crom_shm::StatusPages`), reads the control files and lists a
-directory only when it changed (or changed within a second: the grain of its time), looks for
+directory only when it changed (or its time was within a second of the look that read it: the grain of its time), looks for
 each process once per look, and counts the shared memory at most every `SHM_EVERY` (10 s; a
 walk stats every file, 25 ms there). Measured there, steady (the difference of two runs): 120,
 13, 6.9 and then **5.5 ms of CPU a look**, 0.55 % of a core at one look a second, by `crom
@@ -12389,9 +12389,13 @@ on being looked at.
   `inspect` is the same code used once, so the two cannot say different things.
 - Status pages: `crom_shm::StatusPages` (D-154), as before.
 - "Changed" is told by `crom_shm::files::DirChanges`: by the modification time of the
-  directory, whose grain is the tick of the kernel's clock, so one changed within a second
-  is said to have changed again. The status pages and the control files of `usage::Reader`
-  use it too: one rule, written once.
+  directory, whose grain is the tick of the kernel's clock, so a time less than a second
+  before the look that read it is not trusted and the next look, however late, says changed
+  again. It was "less than a second before now": a change in the same tick after a look,
+  looked at again more than a second later (a reader that looks once a second, a loaded
+  machine, a drop that waited), was never seen, and a component gone stayed in the picture
+  (`picture.rs`). The status pages and the control files of `usage::Reader` use it too: one
+  rule, written once.
 - A reader keeps mapped only what the processes of the machine still keep, but what a
   process leaves after the last look stays mapped until the next one, and memory sealed with
   its process (D-113) is freed only when nobody maps it. So a reader is held only while
@@ -12420,7 +12424,8 @@ pending (the robot was off).
 that come, read and go, a watcher, another reader in the place of one that left, a slot
 closed and another of the same name, names that are no slot or not valid, those not asked
 let go, a writer killed with its memory sealed and with files. `DirChanges`: told once,
-every time within a second, always for a directory that cannot be looked at.
+again while the time seen was too recent for its look however late the next look comes,
+always for a directory that cannot be looked at.
 `picture::Reader` against `Picture::take` as components come, publish, read and go, with a
 file that is no record.
 
