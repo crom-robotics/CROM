@@ -1487,7 +1487,15 @@ port: N threads for N ports, against "CROM is light".
   up to a second for it; the discoverer uses `Reader::register`, which does not wait.
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
-  what a program reads right after a writer comes is what it read before (one way).
+  what a program reads right after a writer comes is what it read before (one way). The wait
+  for the writers to take it is the same whether the discoverer caught up before the read or
+  during it: a writer of another process takes a reader in a round of its own discoverer, so
+  "caught up" here does not mean "taken" there (found under load by `tf.rs`, test
+  `joining.rs`). A writer that does not take it within `Reader::TAKEN_WITHIN` of joining is not
+  waited for again.
+- Making an output and dropping a component first let the discoverer finish what the domain
+  asks of it (`discoverer::settle`, at most a second); a domain whose last job went is in no
+  round again, and is not waited for (it was, for the whole second, at every drop).
 - `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
   before, one of cycles that require real time) refuses a writer that gives it no help
   (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;
