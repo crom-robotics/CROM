@@ -282,6 +282,111 @@ fn forwarding_starts_and_stops_with_external_subscribers() {
     assert_eq!(f.stats().forwarded_out, 5);
 }
 
+// The numbers a writer travels with on Zenoh are kept while it lives, whichever forwarder
+// sends it (D-175): with a history, what was not sent while nobody listened is a jump, which
+// a receiving gateway counts lost; of a latest value, skipping is no loss, the numbers go one
+// by one.
+#[test]
+fn the_numbers_of_a_writer_say_what_it_published_and_was_not_sent() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let mut kept = c.connect_out_with::<Text>("/kept", Options { history: 32, ..Options::default() }).unwrap();
+    let mut latest = c.connect_out::<Text>("/latest").unwrap();
+    let numbers = |rx: &Samples, n: usize| -> Vec<(i64, [u8; 16])> {
+        (0..n)
+            .map(|_| {
+                let (_, attachment) = rx.recv_timeout(TIMEOUT).expect("forwarded sample");
+                let a = Attachment::decode(&attachment.expect("attachment")).unwrap();
+                (a.sequence, a.gid)
+            })
+            .collect()
+    };
+    let (t1, _s1, rx_kept) = f.external_subscriber("/kept", TEXT);
+    let (t2, _s2, rx_latest) = f.external_subscriber("/latest", TEXT);
+    f.wait_stats("both to be forwarded", |s| s.outbound == 2);
+    f.settle();
+    for i in 0..3 {
+        kept.set(&Text(format!("k{i}"))).unwrap();
+        latest.set(&Text(format!("l{i}"))).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let first_kept = numbers(&rx_kept, 3);
+    let first_latest = numbers(&rx_latest, 3);
+    assert_eq!(first_kept.iter().map(|n| n.0).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(first_latest.iter().map(|n| n.0).collect::<Vec<_>>(), [1, 2, 3]);
+    // Nobody listens: the forwarders go, the writers go on.
+    drop((t1, t2));
+    f.wait_stats("the forwarders to stop", |s| s.outbound == 0);
+    for i in 3..8 {
+        kept.set(&Text(format!("k{i}"))).unwrap();
+        latest.set(&Text(format!("l{i}"))).unwrap();
+    }
+    let (_t3, _s3, rx_kept) = f.external_subscriber("/kept", TEXT);
+    let (_t4, _s4, rx_latest) = f.external_subscriber("/latest", TEXT);
+    f.wait_stats("both to be forwarded again", |s| s.outbound == 2);
+    f.settle();
+    kept.set(&Text("k8".into())).unwrap();
+    latest.set(&Text("l8".into())).unwrap();
+    let again_kept = numbers(&rx_kept, 1);
+    let again_latest = numbers(&rx_latest, 1);
+    // Five published and not sent: a jump of five; the same publisher.
+    assert_eq!(again_kept[0], (9, first_kept[0].1));
+    // Of a latest value, the next number.
+    assert_eq!(again_latest[0], (4, first_latest[0].1));
+    assert_eq!(f.stats().errors, 0);
+}
+
+// What never came of a writer outside, by the jumps of its numbers, is lost to the readers
+// here: it reaches the drain, the port's count and the place of the reader in the slot, as
+// what a history overwrote does (D-175, D-171 rule 2).
+#[test]
+fn what_never_came_of_a_writer_outside_is_lost_to_the_readers_here() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let options = Options { depth: 32, ..Options::with_capacity(64) };
+    let mut input = c.connect_in_with::<Text>("/numbered", options).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/numbered", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let put = |gid: [u8; 16], sequence: i64, text: &str| {
+        let a = Attachment { sequence, timestamp_ns: 1, gid, check: None };
+        publisher.put(&encode_text(text), Some(&a.encode())).unwrap();
+    };
+    // The first of a writer counts nothing, whatever its number: repeated until one lands.
+    eventually("an external sample", || {
+        put([7; 16], 40, "probe");
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    f.settle();
+    input.drain(|_, _| {}).unwrap();
+    assert_eq!(input.lost(), 0);
+    put([7; 16], 41, "a");
+    put([7; 16], 44, "b");
+    // Another writer, its own numbers.
+    put([8; 16], 10, "c");
+    put([8; 16], 12, "d");
+    // Twice, or older: nothing more.
+    put([7; 16], 44, "b again");
+    put([7; 16], 42, "older");
+    put([7; 16], 45, "e");
+    let mut got = Vec::new();
+    eventually("every sample", || {
+        input.drain(|t, info| got.push((t.0.clone(), info.lost))).unwrap();
+        (got.last().map(|g| g.0.as_str()) == Some("e")).then_some(())
+    });
+    let lost: Vec<(&str, u64)> = got.iter().filter(|g| g.1 > 0).map(|g| (g.0.as_str(), g.1)).collect();
+    assert_eq!(lost, [("b", 2), ("d", 1)], "{got:?}");
+    assert_eq!(input.lost(), 3);
+    f.wait_stats("what never came to be counted", |s| s.lost_in == 3);
+    // The tools see it where they see what a history overwrote: in the reader's place.
+    let writer = crom_shm::writers(&f.dir, "/numbered").unwrap().remove(0);
+    let slot = crom_shm::slot_name("/numbered", &writer).unwrap();
+    let info = crom_shm::inspect(&f.dir, &slot).unwrap();
+    assert_eq!(info.readers.iter().map(|r| r.lost).sum::<u64>(), 3);
+    assert_eq!(f.stats().errors, 0);
+}
+
 #[test]
 fn a_subscriber_of_another_type_does_not_start_forwarding() {
     let f = Fixture::new();

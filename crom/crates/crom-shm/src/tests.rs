@@ -529,6 +529,22 @@ fn a_writer_that_takes_over_continues_the_numbering() {
     assert!(matches!(writer.set(b"c", 0), Err(Error::SeqExhausted)));
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+fn numbers_a_writer_skips_are_a_gap_before_its_next_message() {
+    let dir = TestDir::new("seqskip");
+    let mut writer = slot(&dir, 1);
+    assert_eq!(writer.set(b"a", 0).unwrap(), 1);
+    writer.skip(3);
+    writer.skip(0);
+    assert_eq!(writer.seq(), 4, "nothing published yet");
+    assert_eq!(writer.set(b"b", 0).unwrap(), 5);
+    // Never past the maximum, and never wrapped.
+    writer.skip(u64::MAX);
+    assert_eq!(writer.seq(), MAX_SEQ);
+    assert!(matches!(writer.set(b"c", 0), Err(Error::SeqExhausted)));
+}
+
 // Verifies SR-15.
 #[test]
 #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]

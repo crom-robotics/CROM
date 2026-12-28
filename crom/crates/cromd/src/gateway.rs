@@ -15,6 +15,7 @@
 //! The gateway: local endpoint records on one side, Zenoh on the other.
 
 use crate::common::Common;
+use crate::numbering::{Gaps, Numbering};
 use crate::services::{Context, Services, SlotReader, Step};
 use crate::slot::GatewaySlot;
 use crate::timeline::{self, Change, Clocks};
@@ -31,7 +32,9 @@ use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Liveliness, Qos, QosDuration, Reliability,
     CPU_BACKEND, LIVELINESS_PREFIX,
 };
-use crom_zenoh::session::{Config, Publisher, Queryable, SampleKind, Session, SessionError, Subscriber, Token};
+use crom_zenoh::session::{
+    Config, Congestion, Publisher, Queryable, SampleKind, Session, SessionError, Subscriber, Token,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
@@ -245,6 +248,12 @@ counters! {
     /// Samples of a topic with a history that were gone before they could be sent: the
     /// writer kept its last ones and the forwarder fell further behind (said in the log).
     missed_out,
+    /// Messages of writers outside that never came: jumps in their numbers, told to the
+    /// readers here as lost (D-175).
+    lost_in,
+    /// Requests of local clients asked outside that got no answer (D-175): each told to its
+    /// client as an answer lost.
+    queries_lost,
 }
 
 /// A running gateway. Stops when dropped.
@@ -429,6 +438,7 @@ impl Gateway {
             described_stale: true,
             locals: BTreeMap::new(),
             outbound: BTreeMap::new(),
+            numbering: BTreeMap::new(),
             last_look: None,
             inbound: BTreeMap::new(),
             services: Services::default(),
@@ -516,8 +526,6 @@ struct Outbound {
     path: RecordKey,
     topic: String,
     grown: u32,
-    // The number of the last message it sent: where the forwarder of its next slot starts.
-    sent: Arc<AtomicU64>,
     // The processor its writer's cycles are tied to, plus one; 0: none. The forwarder runs
     // there (D-134).
     cpu: Arc<AtomicU64>,
@@ -626,6 +634,8 @@ struct State {
     locals: BTreeMap<RecordKey, Local>,
     // One forwarder per local writer, by its id (the slots it grows to share it).
     outbound: BTreeMap<String, Outbound>,
+    // How each local writer is numbered on Zenoh, by its id, for as long as it lives (D-175).
+    numbering: BTreeMap<String, Arc<Mutex<Numbering>>>,
     // What the last look saw: the local writers and what was listened to outside; `None` before
     // the first (what is there then is not new).
     last_look: Option<LastLook>,
@@ -1475,29 +1485,40 @@ impl State {
             }
             wanted.insert(writer, (path.clone(), record.clone(), local.entity_id));
         }
-        let before = self.last_look.replace(LastLook { writers, listened });
-        // A writer gone, or no longer listened to outside, takes its forwarder with it.
+        // A writer gone, or no longer listened to outside, takes its forwarder with it; one
+        // gone, its numbers too.
         self.outbound.retain(|writer, _| wanted.contains_key(writer));
+        self.numbering.retain(|writer, _| writers.contains(writer));
+        let before = self.last_look.replace(LastLook { writers, listened });
         for (writer, (path, record, entity_id)) in wanted {
-            let grew_from = match self.outbound.get(&writer) {
+            let grew = match self.outbound.get(&writer) {
                 Some(out) if out.path == path => continue,
-                Some(out) if out.topic == record.topic && out.grown < record.grown => Some(out.sent.clone()),
-                _ => None,
+                Some(out) => out.topic == record.topic && out.grown < record.grown,
+                None => false,
             };
             // The forwarder of its last slot stops (joined) before this one starts after it.
             self.outbound.remove(&writer);
+            let numbering = self
+                .numbering
+                .entry(writer.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(Numbering::new(gid(&self.zid, entity_id)))));
+            let numbering = numbering.clone();
             // New: not there at the last look, while someone outside already listened.
             let new = before.as_ref().is_some_and(|last| {
                 !last.writers.contains(&writer)
                     && last.listened.contains(&(record.topic.clone(), record.ros_type.clone()))
             });
-            let start = match grew_from {
-                Some(sent) => Some(sent.load(Ordering::SeqCst)),
-                None => (new || record.transient_local).then_some(0),
+            let start = match grew {
+                true => Some(numbering.lock().unwrap_or_else(|e| e.into_inner()).taken()),
+                false => (new || record.transient_local).then_some(0),
             };
             let topic = record.topic.clone();
             let key = Self::data_key(self.config.domain.id(), &record);
-            let publisher = key.ok().and_then(|k| self.session.declare_publisher(&k).ok());
+            // A writer with a history: nothing it keeps may be dropped on the way, the forwarder
+            // waits for the link instead (its writer never does). A latest value: dropped, a
+            // newer one comes (D-175).
+            let congestion = congestion_of(self.config.domain.shm_dir(), &record);
+            let publisher = key.ok().and_then(|k| self.session.declare_publisher_with(&k, congestion).ok());
             let Some(publisher) = publisher else {
                 self.problem(
                     format!("publisher {}", std::path::Path::new(&path).display()),
@@ -1509,16 +1530,14 @@ impl State {
             let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
             let cpu = Arc::new(AtomicU64::new(0));
             let cycles = (record.pid, node_fqn(&record.namespace, &record.node).unwrap_or_default());
-            let sent = Arc::new(AtomicU64::new(0));
             let (topic_of, grown) = (record.topic.clone(), record.grown);
             let job = Forwarder {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 cpu: cpu.clone(),
                 record,
                 start,
-                sent: sent.clone(),
+                numbering,
                 publisher,
-                gid: gid(&self.zid, entity_id),
                 counters: self.counters.clone(),
                 outflow: self.outflow.clone(),
                 check,
@@ -1528,7 +1547,7 @@ impl State {
             };
             match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
                 Ok(worker) => {
-                    let out = Outbound { _worker: worker, path, topic: topic_of, grown, sent, cpu, writer: cycles };
+                    let out = Outbound { _worker: worker, path, topic: topic_of, grown, cpu, writer: cycles };
                     self.outbound.insert(writer, out);
                 }
                 Err(e) => self.problem(format!("thread {topic}"), &format!("cannot start a forwarder: {e}")),
@@ -1605,7 +1624,7 @@ impl State {
             let sink = Arc::new(InboundSink {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 record: record.clone(),
-                slot: Mutex::new(None),
+                inflow: Mutex::new(Inflow::default()),
                 seen: Mutex::new(VecDeque::new()),
                 told: std::sync::atomic::AtomicBool::new(false),
                 own: gid_prefix(&self.zid),
@@ -1804,6 +1823,20 @@ fn unapplied_qos(entity: &Entity, ep: &Endpoint) -> Option<String> {
     ))
 }
 
+// What a put of the forwarder of `record` does on a congested link (D-175): a writer that keeps
+// a history (its slot has one, a file or the link to its sealed memory) is waited for, a
+// latest value is dropped.
+fn congestion_of(base: &std::path::Path, record: &EndpointRecord) -> Congestion {
+    let kept = crom_shm::slot_name(&record.topic, &record.slot)
+        .and_then(|slot| crom_shm::history_path(base, &slot))
+        .is_ok_and(|path| std::fs::symlink_metadata(path).is_ok());
+    if kept {
+        Congestion::Block
+    } else {
+        Congestion::Drop
+    }
+}
+
 // The processor (plus one) the cycles of `node` of process `pid` are all tied to; 0 when they
 // are not, are tied to different ones, or it has none (D-134).
 fn writer_cpu(pages: &[(PathBuf, crom_shm::StatusInfo)], pid: u32, node: &str) -> u64 {
@@ -1878,10 +1911,9 @@ struct Forwarder {
     record: EndpointRecord,
     // After which message it starts: `None` from now, `Some(0)` from the oldest it holds.
     start: Option<u64>,
-    // The number of the last message it sent, for the forwarder of the slot its writer grows to.
-    sent: Arc<AtomicU64>,
+    // How its writer is numbered on Zenoh, kept beyond this forwarder (D-175).
+    numbering: Arc<Mutex<Numbering>>,
     publisher: Publisher,
-    gid: [u8; 16],
     counters: Arc<Counters>,
     // How far it went, for whoever drives a simulator (D-62 (2)).
     outflow: Arc<crate::conduct::Outflow>,
@@ -1894,11 +1926,13 @@ struct Forwarder {
 }
 
 impl Forwarder {
-    // Counts and says the messages of a history gone before they could be sent.
-    fn note_missed(&self, n: u64) {
+    // Counts and says the messages of a history gone before they could be sent: in the place
+    // of its reader too, where the tools look (D-171).
+    fn note_missed(&self, reader: &SlotReader, n: u64) {
         if n == 0 {
             return;
         }
+        reader.reader().note_lost(n);
         self.counters.missed_out.fetch_add(n, Ordering::SeqCst);
         let mut rarely = self.missed_said.lock().unwrap_or_else(|e| e.into_inner());
         rarely.count_many(n);
@@ -1915,7 +1949,6 @@ impl Forwarder {
         let mut reader: Option<SlotReader> = None;
         // Connected again (its writer looked gone), it goes on after what it sent.
         let mut start = self.start;
-        let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         let flow = self.outflow.flow(self.base.clone(), slot.clone(), self.record.type_hash.0);
         // Next to its writer when it is tied to a processor (D-134): one load each turn, a
@@ -1939,7 +1972,7 @@ impl Forwarder {
                         };
                         // What was there before it came is not for it to send.
                         self.outflow.forwarded(&flow, r.taken());
-                        self.sent.store(r.taken(), Ordering::SeqCst);
+                        self.numbering.lock().unwrap_or_else(|e| e.into_inner()).start_at(r.taken(), r.keeps());
                         start = Some(r.taken());
                         reader = Some(r);
                     }
@@ -1958,10 +1991,19 @@ impl Forwarder {
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
             let missed_before = r.missed();
+            let keeps = r.keeps();
+            let mut numbering = self.numbering.lock().unwrap_or_else(|e| e.into_inner());
+            let gid = numbering.gid;
             let read = r.read_each(|m| {
                 let (message, stamp, seq, check) = (m.bytes, m.stamp, m.seq, m.check);
+                // Stopped while the link held it back: what is left is not handed on, and is a
+                // jump in the numbers if someone outside still listens (D-175).
+                if stop.stopped() {
+                    return;
+                }
                 // Past what it is good for: no reader of CROM would take it, none outside either (D-132).
                 if m.expired {
+                    numbering.leave_out(seq, keeps);
                     return;
                 }
                 // What does not match its check here is not sent: it would be refused there.
@@ -1970,19 +2012,22 @@ impl Forwarder {
                     Some(topic) => match check.verify(topic, seq, stamp, message) {
                         Verdict::Good => Some(topic),
                         verdict => {
+                            numbering.leave_out(seq, keeps);
                             self.counters.refused_out.fetch_add(1, Ordering::Relaxed);
                             self.refused.note(verdict);
                             return;
                         }
                     },
                 };
-                sequence += 1;
+                // Its number on Zenoh: a jump is what never reaches whoever listens (D-175).
+                let sequence = numbering.send(seq, keeps);
                 // Checked again for the way, with the number it travels with (u64: never negative).
                 let crc = checked.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
-                let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid, check: crc };
+                let attachment = Attachment { sequence, timestamp_ns: stamp, gid, check: crc };
                 // A large sample of the slot itself goes without a copy: lent to Zenoh, which
                 // gives it back when it is done (D-115). A small one, or one of the history, is
-                // copied: cheaper than lending it.
+                // copied: cheaper than lending it. With a history the put waits while the link
+                // is congested: this thread waits, never the writer.
                 let lent = m.slot.filter(|_| message.len() >= LEND_FROM).and_then(crom_shm::Reader::hold);
                 let put = match lent {
                     Some(held) => {
@@ -1997,10 +2042,10 @@ impl Forwarder {
                     self.counters.errors.fetch_add(1, Ordering::Relaxed);
                 }
             });
+            drop(numbering);
             self.outflow.forwarded(&flow, r.taken());
-            self.sent.store(r.taken(), Ordering::SeqCst);
             start = Some(r.taken());
-            self.note_missed(r.missed() - missed_before);
+            self.note_missed(r, r.missed() - missed_before);
             // If the writer is gone, so will be its record, and this forwarder. While data comes,
             // what is known without looking (a closed slot, a death the daemon saw); the
             // process is looked at only when the wait ended without data (D-131).
@@ -2053,13 +2098,24 @@ fn header_layout(description: &crom_idl::TypeDescription) -> HeaderLayout {
 // How long a definition that could not be read waits before it is read again.
 const HEADERS_RETRY: Duration = Duration::from_secs(5);
 
-struct InboundSink {
-    base: PathBuf,
-    record: EndpointRecord,
+// What one external topic writes into shared memory, behind one lock.
+#[derive(Default)]
+struct Inflow {
     // Created with the first sample, so an external topic nobody publishes costs nothing.
     // With the last messages kept, where they fit: a reader that drains gets every one,
     // and one that wants the past finds it.
-    slot: Mutex<Option<GatewaySlot>>,
+    slot: Option<GatewaySlot>,
+    // The numbers of each writer outside, to count what never came (D-175).
+    gaps: Gaps,
+    // Counted before there was a slot to tell: told with its first message.
+    lost: u64,
+}
+
+struct InboundSink {
+    base: PathBuf,
+    record: EndpointRecord,
+    // Where what comes is written, and what never came is counted.
+    inflow: Mutex<Inflow>,
     // The last samples written, by who published them and their number: one that comes
     // twice (live, and again as part of the past that was asked for) is written once.
     seen: Mutex<VecDeque<([u8; 16], i64)>>,
@@ -2326,7 +2382,17 @@ impl InboundSink {
             (true, None) => (arrival, None),
             (false, _) => (self.clock.now_ns(), None),
         };
-        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inflow.lock().unwrap_or_else(|e| e.into_inner());
+        // What never came of its writer, by the jump of its number: lost to the readers here,
+        // told as a gap in the numbers of this writer before this message (D-175). Only what
+        // is published now: the past asked for comes as it is kept.
+        if let (Some(a), true) = (&attachment, live) {
+            let gap = guard.gaps.came(a.gid, a.sequence);
+            if gap > 0 {
+                self.counters.lost_in.fetch_add(gap, Ordering::SeqCst);
+                guard.lost += gap;
+            }
+        }
         if let (Some(a), true) = (attachment, self.record.transient_local) {
             // Only where the past is asked for can a sample come twice.
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -2338,13 +2404,15 @@ impl InboundSink {
                 seen.pop_front();
             }
         }
-        if guard.is_none() {
-            *guard = self.create();
+        if guard.slot.is_none() {
+            guard.slot = self.create();
         }
-        let Some(slot) = guard.as_mut() else {
+        let Inflow { slot, lost, .. } = &mut *guard;
+        let Some(slot) = slot.as_mut() else {
             self.counters.errors.fetch_add(1, Ordering::SeqCst);
             return;
         };
+        slot.lose(std::mem::take(lost));
         // A message larger than the slot makes it larger: nothing is dropped for its size.
         let mut first = None;
         let mut refused = None;
@@ -2388,6 +2456,10 @@ impl InboundSink {
             // A short read: nothing is published.
             Ok(None) | Err(_) => &self.counters.errors,
         };
+        // What came and could not be written is lost to the readers here, and told so.
+        if !matches!(published, Ok(Some(_))) {
+            slot.lose(1);
+        }
         counter.fetch_add(1, Ordering::SeqCst);
     }
 

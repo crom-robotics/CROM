@@ -17,7 +17,7 @@
 //! and the bridge to ROS 2 nodes on the other machine under load. No root: the bench is root
 //! only in a user namespace of its own.
 
-use crate::check::{judge_reads, reads};
+use crate::check::{judge_history_losses, judge_reads, reads};
 use crate::fleet::Scn;
 use crate::jsonl::{as_u64, f64_of, int, list_of, str_of, text, u64_of, Value};
 use crate::ns::Lab;
@@ -764,9 +764,11 @@ fn judge_two_machines(
         .collect();
     windows.extend(changes.iter().map(|c| (c.down.saturating_sub(SECOND), c.up + SECOND)));
     let near = |from: u64, to: u64| windows.iter().any(|(a, b)| from <= *b && to >= *a);
-    // Topics with history lose nothing over the clean link; under netem the gateway publishes
-    // as ROS 2 does (Zenoh drops what waits on a stalled link): counted, near a cut or not.
+    // Topics with history lose nothing over the clean link nor away from a cut or a change of
+    // netem: the gateway waits for the link instead of letting Zenoh drop them (D-175). Near
+    // one what is lost is counted, every message (below).
     let (mut clean_lost, mut around, mut elsewhere, mut latest_skipped) = (Vec::new(), 0u64, 0u64, 0u64);
+    let mut lost_away = Vec::new();
     let mut latency_p99 = Vec::new();
     for &i in nodes {
         let name = scn.procs[i].name.clone();
@@ -784,6 +786,7 @@ fn judge_two_machines(
                         around += lost;
                     } else {
                         elsewhere += lost;
+                        lost_away.push(format!("{name} topic {tid}: {lost} after number {}", as_u64(a)));
                     }
                 }
             } else {
@@ -797,8 +800,17 @@ fn judge_two_machines(
         }
     }
     scn.check("over a clean link topics with history lose nothing", clean_lost.is_empty(), clean_lost.join("; "));
+    scn.check(
+        "under netem away from cuts and changes topics with history lose nothing",
+        lost_away.is_empty(),
+        lost_away.iter().take(6).cloned().collect::<Vec<_>>().join("; "),
+    );
+    // Every one lost is counted where it is read, and said by its drain (D-175, D-171).
+    judge_history_losses(scn, &r, &[1, 3, 11]);
+    let counted: u64 = r.drained.iter().filter(|(tid, _, _)| matches!(tid, 1 | 3 | 11)).map(|d| d.2).sum();
     scn.metric("history_lost_around_cuts_and_changes", int(around));
     scn.metric("history_lost_elsewhere_under_netem", int(elsewhere));
+    scn.metric("history_lost_counted", int(counted));
     scn.metric("latest_only_skipped", int(latest_skipped));
     scn.metric("p99_latency_ms_by_topic", text(latency_p99.join(" ")));
     // Services: every request answered once and right, or given up or told lost (D-171), and
@@ -1096,6 +1108,26 @@ pub fn ros2_bridge_load(scn: &mut Scn) -> Result<(), String> {
     // What crossed: written by CROM, relayed by ROS 2, read back by CROM, whole and in order.
     let r = reads(scn, &[rd], &[w, wb]);
     judge_reads(scn, &r, true);
+    // What the relays published and never came is counted lost on the way back (D-175): each
+    // is a message that did not come back. Lost on the way out, in ROS 2, CROM cannot see (a
+    // relay numbers what it got).
+    let over: Vec<String> = r
+        .drained
+        .iter()
+        .filter(|(_, skipped, counted)| counted > skipped)
+        .map(|(tid, skipped, counted)| format!("topic {tid}: {counted} counted, {skipped} not back"))
+        .collect();
+    scn.check("what is counted lost coming from ROS 2 did not come back", over.is_empty(), over.join("; "));
+    scn.metric(
+        "crom_ros_crom_lost",
+        text(
+            r.drained
+                .iter()
+                .map(|(tid, skipped, counted)| format!("topic {tid}: {skipped} not back, {counted} counted"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    );
     let s = scn.event(rd, "summary").unwrap_or(Value::Null);
     let written: HashMap<u64, u64> =
         crate::check::finals(scn, &[w, wb]).into_iter().map(|((_, t), n)| (t, n)).collect();
