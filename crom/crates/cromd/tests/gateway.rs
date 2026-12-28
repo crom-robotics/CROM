@@ -2934,12 +2934,27 @@ fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
 
 // A component that runs at 100 Hz with a deadline of 5 ms, and falls (a fault) on a missed
 // one: each unit of `falls` makes one step take 20 ms.
+// Whether this machine lets a thread run real time; with CROM_REQUIRE_RT set (the CI), one
+// that does not is a failure, not a skip.
+fn real_time_permitted() -> bool {
+    let entered = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).map(drop)).join().unwrap();
+    assert!(
+        entered.is_ok() || std::env::var_os("CROM_REQUIRE_RT").is_none(),
+        "CROM_REQUIRE_RT: this machine does not allow real time: {entered:?}"
+    );
+    entered.is_ok()
+}
+
+// A component that falls when told, by a step past its deadline: in real time, so that it
+// falls only then (a loaded machine makes a cycle of no real time late too, and that is a fall
+// as real: 16.18). Its tests need real time, and say so without it.
 fn faller(f: &Fixture, name: &str, falls: Arc<std::sync::atomic::AtomicU32>) -> std::thread::JoinHandle<()> {
     let mut c = Component::builder(name).domain(Domain::with_dir(DOMAIN, &f.dir).unwrap()).build().unwrap();
     std::thread::spawn(move || {
         let schedule = crom::Schedule::hz(100.0)
             .deadline(Duration::from_millis(5))
             .on_miss(crom::Miss::Fault, 1, 1)
+            .realtime(crom::Realtime::Required)
             .handle_signals(false);
         let _ = c.run(schedule, (), |_, _| {
             if falls.load(Ordering::SeqCst) > 0 {
@@ -2966,6 +2981,10 @@ fn said(domain: &Domain, component: &str) -> Option<crom::supervise::Said> {
 // Verifies SR-37.
 #[test]
 fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
+    if !real_time_permitted() {
+        eprintln!("no real-time scheduling allowed here: a component cannot be made to fall only when told");
+        return;
+    }
     use crom::State::{Active, Inactive, Unconfigured};
     let f = Fixture::new();
     let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
@@ -3020,6 +3039,10 @@ fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
 // Verifies SR-36, SR-37.
 #[test]
 fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does() {
+    if !real_time_permitted() {
+        eprintln!("no real-time scheduling allowed here: a component cannot be made to fall only when told");
+        return;
+    }
     use crom::State::Active;
     let f = Fixture::new();
     let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
