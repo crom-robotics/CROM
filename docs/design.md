@@ -1488,6 +1488,15 @@ port: N threads for N ports, against "CROM is light".
 - An input outside real time that sees the counter of the domain move waits, at most a
   second, for the discoverer to have seen it and for the writers it connected to take it:
   what a program reads right after a writer comes is what it read before (one way).
+- **A reader attaches to a writer when it looks (5.6), whenever the discoverer connected it.**
+  A writer that came and left between two looks of an input is never seen: at the look, a
+  writer the discoverer connected that is already gone (closed or found dead, no system call),
+  none of whose slots the input took at an earlier look and none alive (a writer that grew
+  keeps its earlier slots' place), is handed back to the discoverer unread. Found by the flaky
+  `api.rs::a_value_published_before_its_writer_left_is_still_read` (1 failure in 3 alone): the
+  discoverer connected the passing writer when its round came while it lived, so whether it was
+  seen depended on that round's timing; `a_writer_the_discoverer_connected_that_left_before_the_reader_looked_is_never_seen`
+  makes that timing certain (`discoverer::settle` while it lives) and failed every time before.
 - `require_help`: a real-time input that asks for wait-free reads (`Options::wait_free`, D-177;
   before, one of cycles that require real time) refuses a writer that gives it no help
   (`Error::Options` when it is readied, not read if it comes later), and says it otherwise;

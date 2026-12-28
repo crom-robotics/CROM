@@ -257,6 +257,8 @@ struct Joined {
     // slot it moved from, in a reshape), and whether a later one moved on from it.
     carried: Option<(u64, u64, u64, u64, u64)>,
     superseded: bool,
+    // Set by the input as it takes it: the writer left before the input ever attached to it.
+    unseen: bool,
 }
 
 /// What the discoverer hands an input when the writers of its topic change (D-170): the new
@@ -443,6 +445,7 @@ impl Giving {
                         at: Instant::now(),
                         carried: None,
                         superseded: false,
+                        unseen: false,
                     });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -683,6 +686,17 @@ impl Sources {
                     (*next_key - 1, 0, 0, 0, 0)
                 }));
             }
+            // A reader attaches to a writer when it looks (5.6): a writer that left before this
+            // look, none of whose slots it took at a look before nor is alive, is never seen,
+            // whether the discoverer connected it while it lived or came after it left.
+            for i in 0..delta.joins.len() {
+                let (writer, gone) = (&delta.joins[i].writer, delta.joins[i].reader.writer_known_gone());
+                let same = |w: &str| lineage(w) == lineage(writer);
+                let unseen = gone
+                    && !list.iter().any(|s| same(&s.writer))
+                    && !delta.joins.iter().any(|j| same(&j.writer) && !j.reader.writer_known_gone());
+                delta.joins[i].unseen = unseen;
+            }
             let (old_current, old_withheld) = (current.take(), withheld.take());
             let mut next = std::mem::take(&mut delta.list);
             // Who stays: a writer still there, or one that left but still holds what the
@@ -707,9 +721,9 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at, carried, superseded } = joined;
+                let Joined { writer, reader, history, at, carried, superseded, unseen } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
-                next.push(Source {
+                let source = Source {
                     writer,
                     key,
                     reader,
@@ -724,7 +738,12 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
-                });
+                };
+                if unseen {
+                    delta.dropped.push(source);
+                    continue;
+                }
+                next.push(source);
                 *changes += 1;
             }
             // The old list goes back with the place left, with what was dropped.
