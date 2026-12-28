@@ -902,6 +902,45 @@ package body Crom is
               (Handle_Of (C), Do_Quiet_C'Access, System.Null_Address, Work.Code'Address)));
    end When_Quiet;
 
+   --  What a work waited for left: what it raised, if it raised.
+   type Waited_Code is limited record
+      Work   : Quiet_Access;
+      Failed : Boolean := False;
+      Raised : Ada.Exceptions.Exception_Occurrence;
+   end record;
+
+   package Waited_Pointers is new System.Address_To_Access_Conversions (Waited_Code);
+
+   --  Called by the library, in the task that drives the life cycle or in the caller's.
+   function Do_Waited_C (Context : System.Address) return Interfaces.C.int
+     with Convention => C;
+
+   function Do_Waited_C (Context : System.Address) return Interfaces.C.int is
+      Code    : constant Waited_Pointers.Object_Pointer := Waited_Pointers.To_Pointer (Context);
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      Code.Work.Do_Work;
+      return 0;
+   exception
+      when Error : others =>
+         Ada.Exceptions.Save_Occurrence (Code.Raised, Error);
+         Code.Failed := True;
+         return Status_Failed;
+   end Do_Waited_C;
+
+   procedure In_Quiet (C : in out Component; Work : in out Quiet_Work'Class; Timeout : Duration) is
+      Code   : aliased Waited_Code;
+      Status : Interfaces.C.int;
+   begin
+      Code.Work := Work'Unchecked_Access;
+      --  Never called once the library returns: Code may live here.
+      Status := Crom.C.Component_In_Quiet (Handle_Of (C), Do_Waited_C'Access, Code'Address, To_Ns (Timeout));
+      if Code.Failed then
+         Ada.Exceptions.Reraise_Occurrence (Code.Raised);
+      end if;
+      Check (Integer (Status));
+   end In_Quiet;
+
    function Handle_Of (C : Component'Class) return System.Address is
    begin
       if C.Handle = System.Null_Address then

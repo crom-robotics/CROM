@@ -2250,6 +2250,21 @@ def _drop_work(key):
     _work_left.pop(key, None)
 
 
+# The work waited for with Component.in_quiet(), by its number: [work, result, raised].
+_work_waited = {}
+
+
+@_lib.QUIET_FN
+def _do_waited(key):
+    call = _work_waited[key]
+    try:
+        call[1] = call[0]()
+        return 0
+    except BaseException as error:  # noqa: B902 - it must not cross the library
+        call[2] = error
+        return Status.INTERNAL
+
+
 class Component(_Handle):
     """A component. It appears on the ROS graph as a node with this name.
 
@@ -2329,7 +2344,7 @@ class Component(_Handle):
         core uses. Before a run (which then goes on from where they left it), for programs
         without cycles, and for tests. Not made if it does not start from the state the group
         is in, nor if it is refused going up. An error if this component follows another, or
-        while a run drives its group, but inside :meth:`when_quiet`.
+        while a run drives its group, but inside :meth:`when_quiet` and :meth:`in_quiet`.
         """
         codes = {transition: code for code, transition in _TRANSITIONS.items()}
         if name not in codes:
@@ -2378,6 +2393,31 @@ class Component(_Handle):
         if status != 0:
             del _work_left[key]
         _lib.check(status)
+
+    def in_quiet(self, work, timeout):
+        """Do ``work()`` as :meth:`when_quiet` does and wait for it: what it returns or raises.
+
+        It is code of the transitions of this component (D-180), active or inactive. While
+        no run drives the group it runs at once in this thread. An :class:`Error`:
+        ``Status.CLOSED`` if the run ends before it ran, ``Status.UNANSWERED`` if it did
+        not start within ``timeout`` seconds (then it never runs; begun, it is waited for to
+        its end), ``Status.ACTIVITY`` from a step of the group or inside code for a
+        transition, ``Status.WOULD_BLOCK`` from another step: there use :meth:`when_quiet`.
+        """
+        if not callable(work):
+            raise Error(Status.ARGUMENT, 'work must be callable')
+        nanoseconds = _lib.duration(timeout, 'timeout')
+        key = next(_work_keys)
+        call = _work_waited[key] = [work, None, None]
+        try:
+            status = _lib.lib.crom_component_in_quiet(self._get(), _do_waited, key, nanoseconds)
+        finally:
+            # Never called once the library returns.
+            del _work_waited[key]
+        if call[2] is not None:
+            raise call[2]
+        _lib.check(status)
+        return call[1]
 
     def _transition_code(self, on_transition, thrown=None):
         if not callable(on_transition):

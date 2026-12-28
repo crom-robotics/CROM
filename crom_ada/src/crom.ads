@@ -261,7 +261,7 @@ package Crom is
    --  for tests. Whether it was made: not if it does not start from the state the group is
    --  in, nor if it is refused going up. What its own code raises is raised here.
    --  Argument_Error if C follows another component, or while a run drives its group (but
-   --  inside When_Quiet).
+   --  inside When_Quiet and In_Quiet).
    function Make_Transition (C : in out Component; T : Transition) return Boolean;
 
    --  Makes a lifecycle transition manually, invoking Handler for this component.
@@ -282,6 +282,15 @@ package Crom is
    --  An exception of Do_Work ends the run (Argument_Error says it); what is left when the run
    --  ends is not done. Work must live until it is done or the run ends.
    procedure When_Quiet (C : in out Component; Work : not null access Quiet_Work'Class);
+
+   --  Does Work as When_Quiet does and waits for it (D-180): what Do_Work leaves in Work is
+   --  the answer, and what it raises is raised here. It is code of the transitions of C: it
+   --  uses every guarded state the activities of C use, active or inactive. While no run
+   --  drives the group it runs at once in this task. Closed_Error if the run ends before it
+   --  ran; Unanswered_Error if it did not start within Timeout (then it never runs; begun, it
+   --  is waited for to its end); Activity_Error from a step of the group or inside code for a
+   --  transition, Would_Block_Error from another step (there use When_Quiet).
+   procedure In_Quiet (C : in out Component; Work : in out Quiet_Work'Class; Timeout : Duration);
 
    ------------
    -- Cycles --

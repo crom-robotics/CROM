@@ -97,7 +97,7 @@ pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 /// A transform between two frames is not known, or not at the instant asked for.
 pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
-/// The system is sealed and this is not in what was sealed.
+/// The system is sealed and this is not in what was sealed, or the run it was for is over.
 pub const CROM_ERR_CLOSED: crom_status_t = 14;
 /// A port used outside the activity it belongs to.
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;

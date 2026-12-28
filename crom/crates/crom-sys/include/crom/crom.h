@@ -121,7 +121,8 @@ typedef enum crom_status_t
   /** A transform between two frames is not known, or not at the instant asked for. */
   CROM_ERR_TRANSFORM = 13,
   /** The system is sealed (crom seal) and this is not in what was sealed: a component, a
-   * port or a remapping. Nothing was made or changed. */
+   * port or a remapping. Nothing was made or changed. Also: the run it was for is over
+   * (turns, crom_component_in_quiet). */
   CROM_ERR_CLOSED = 14,
   /** A port used outside the activity it belongs to: written from another thread while
    * its activity runs, or given to a second activity. Nothing was written. */

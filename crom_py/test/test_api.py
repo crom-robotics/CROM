@@ -2392,6 +2392,57 @@ def test_work_that_raises_ends_the_run_and_what_is_left_is_let_go(domain):
     assert not crom._work_left
 
 
+def test_in_quiet_waits_for_work_of_a_running_component_active_and_inactive(domain):
+    # D-180: done in the thread of the run, as code of the transitions of the component,
+    # active and inactive; refused from a step of its own group; at once before and after.
+    pilot = domain.component('pilot')
+    steps, from_step, stop = [], [], []
+    here = threading.get_ident()
+
+    def step(cycle):
+        steps.append(cycle.number)
+        if len(steps) == 1:
+            from_step.append(status_of(pilot.in_quiet, lambda: None, 1.0))
+        if stop:
+            cycle.stop()
+
+    pilot.activity('a', step, period=0.002)
+    assert pilot.in_quiet(threading.get_ident, 1.0) == here
+    runner = threading.Thread(target=crom.run, args=(pilot,))
+    runner.start()
+    try:
+        me = domain.component('manager')
+        manager = me.manager(timeout=3.0)
+        deadline = time.monotonic() + 10.0
+        while len(steps) < 5:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert pilot.in_quiet(threading.get_ident, 10.0) != here
+        assert pilot.in_quiet(lambda: pilot.state, 10.0) == 'active'
+        assert manager.transition('/pilot', 'deactivate').wait(5.0).done
+        assert pilot.in_quiet(lambda: pilot.state, 10.0) == 'inactive'
+
+        def gone():
+            raise RuntimeError('not now')
+
+        with pytest.raises(RuntimeError, match='not now'):
+            pilot.in_quiet(gone, 10.0)
+        # Transitions inside: back to work.
+        assert pilot.in_quiet(lambda: pilot.transition('activate'), 10.0)
+        count = len(steps)
+        while len(steps) <= count:
+            assert time.monotonic() < deadline + 10.0
+            time.sleep(0.001)
+    finally:
+        stop.append(True)
+        runner.join()
+    assert from_step == [crom.Status.ACTIVITY]
+    assert pilot.in_quiet(threading.get_ident, 1.0) == here
+    assert status_of(pilot.in_quiet, lambda: None, 0.0) == crom.Status.ARGUMENT
+    assert status_of(pilot.in_quiet, 7, 1.0) == crom.Status.ARGUMENT
+    assert not crom._work_waited
+
+
 def test_a_step_sees_what_its_chain_counts_so_far(domain):
     a = domain.component('a')
     seen = []
