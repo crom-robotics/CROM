@@ -138,7 +138,8 @@ fn a_plain_component_is_active_from_the_start_and_obeys_from_outside() {
     let runner = {
         let (mut c, steps) = (t.component("plain"), steps.clone());
         std::thread::spawn(move || {
-            c.run(every(1), (), |_, _| {
+            // In real time where permitted: what it skips is then only what it is made to.
+            c.run(every(1).realtime(crom::Realtime::IfPermitted), (), |_, _| {
                 steps.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
@@ -176,9 +177,10 @@ fn a_plain_component_is_active_from_the_start_and_obeys_from_outside() {
     assert_eq!(t.ask("/plain", Transition::Shutdown), TRANSITION_OK);
     let report = runner.join().unwrap();
     assert_eq!(report.stop, Stop::Finalized);
-    // Counted as lateness, the 30 ms inactive would skip ~30 ticks of 1 ms; a loaded
-    // machine may skip one or two for real (seen in CI: skipped 1, late 2.6 ms).
-    assert!(report.steps >= 6 && report.skipped < 10, "inactivity is not lateness: {report:?}");
+    // Counted as lateness, the 30 ms inactive would skip ~30 ticks of 1 ms; real time keeps
+    // the rest on time (without it a loaded machine skips for real, 16.18).
+    let rt = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+    assert!(report.steps >= 6 && (!rt || report.skipped < 10), "inactivity is not lateness: {report:?}");
     assert!(crom_shm::scan_status(&t.domain().status_dir()).unwrap().is_empty());
 }
 

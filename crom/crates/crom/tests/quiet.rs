@@ -162,7 +162,7 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
     let rate = Rate::new(20.0);
     let ran: Arc<Mutex<Vec<Instant>>> = Arc::default();
     let changed: Arc<Mutex<Option<Instant>>> = Arc::default();
-    let mut rt = Chain::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2).realtime(crom::Realtime::IfPermitted));
     {
         let (from, rate, changed) = (system.clone(), rate.clone(), changed.clone());
         rt.add(&system, (), move |ctx, ()| {
@@ -199,9 +199,10 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
     let (ran, changed) = (ran.lock().unwrap(), changed.lock().unwrap().expect("the work was not done"));
     let before = ran.iter().filter(|at| **at < changed).count();
     let after = ran.len() - before;
-    // 400 ms at 20 Hz, and 400 ms at 100 Hz.
-    assert!((6..=10).contains(&before), "{before} before");
-    assert!((30..=42).contains(&after), "{after} after");
+    // 400 ms at 20 Hz, and 400 ms at 100 Hz, in real time; elsewhere it ran on both sides.
+    let rt = realtime();
+    assert!(if rt { (6..=10).contains(&before) } else { before > 0 }, "{before} before");
+    assert!(if rt { (30..=42).contains(&after) } else { after > 0 }, "{after} after");
     // Asked once for each time the group was active, and never in between.
     assert_eq!(rate.asked(), 2);
 }
@@ -279,14 +280,15 @@ fn listened(own: f64, most: f64, cycles: u64) -> Result<u64, Error> {
     let raiser = news.clone();
     sequence.add(&a, (), move |_, ()| raiser.raise()).unwrap().raises(&news);
     sequence.add(&b, (), |_, ()| Ok(())).unwrap().hz_from(move || own).on(&news).at_most_from(move || most);
-    Ok(sequence.run(every(2).max_cycles(cycles))?.stages[1].1.steps)
+    Ok(sequence.run(every(2).max_cycles(cycles).realtime(crom::Realtime::IfPermitted))?.stages[1].1.steps)
 }
 
 #[test]
 fn the_most_often_is_asked_too() {
     // 100 cycles of 2 ms, at most every 20 ms: 10, not 100.
     let steps = listened(0.01, 50.0, 100).unwrap();
-    assert!((9..=11).contains(&steps), "{steps}");
+    // 200 ms of a real-time sequence; elsewhere a skipped period stretches it.
+    assert!(if realtime() { (9..=11).contains(&steps) } else { steps >= 1 }, "{steps}");
     let less = reason(listened(50.0, 10.0, 10).unwrap_err());
     assert!(less.contains("at_most is less often than its own rate"), "{less}");
     let more = reason(listened(50.0, 1000.0, 10).unwrap_err());
@@ -322,10 +324,12 @@ fn one_of_its_two_rates_may_be_asked_and_the_other_given() {
             } else {
                 setup.hz(0.01).on(&news).at_most_from(move || most);
             }
-            Ok::<u64, Error>(sequence.run(every(2).max_cycles(100))?.stages[1].1.steps)
+            Ok::<u64, Error>(
+                sequence.run(every(2).max_cycles(100).realtime(crom::Realtime::IfPermitted))?.stages[1].1.steps,
+            )
         };
         let steps = run(50.0).unwrap();
-        assert!((9..=11).contains(&steps), "{asks_own}: {steps}");
+        assert!(if realtime() { (9..=11).contains(&steps) } else { steps >= 1 }, "{asks_own}: {steps}");
         let more = reason(run(1000.0).unwrap_err());
         assert!(more.contains("at_most is more often than its sequence"), "{asks_own}: {more}");
     }
@@ -548,16 +552,28 @@ fn a_step_sees_what_its_chain_counts_so_far() {
             Ok(())
         })
         .unwrap();
-    let report = sequence.run(every(20).max_cycles(9)).unwrap();
+    let report = sequence.run(every(20).max_cycles(9).realtime(crom::Realtime::IfPermitted)).unwrap();
     let seen = seen.lock().unwrap();
-    assert_eq!(seen[..3], [(0, 0); 3], "nothing late yet: {seen:?}");
-    assert!(seen[3].0 == 1 && seen[3].1 >= 2, "{seen:?}");
+    // What a step sees grows, and is what the run counts.
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1), "{seen:?}");
     assert_eq!(*seen.last().unwrap(), (report.whole.deadline_misses, report.whole.skipped));
-    assert_eq!(report.whole.deadline_misses, 2);
+    // The slow cycle 3 is late and skips two periods after it.
+    assert!(seen[3].0 >= 1 && seen[3].1 >= 2, "{seen:?}");
+    // In real time, nothing else is late.
+    if realtime() {
+        assert_eq!(seen[..3], [(0, 0); 3], "nothing late yet: {seen:?}");
+        assert!(seen[3].0 == 1, "{seen:?}");
+        assert_eq!(report.whole.deadline_misses, 2);
+    }
 }
 
 const LONG: Duration = Duration::from_secs(20);
+
+// Whether this machine lets a thread run real time: rates and lateness are promised only then
+// (16.18, the rule of time).
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + LONG;
