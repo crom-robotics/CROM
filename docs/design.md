@@ -4274,7 +4274,7 @@ dangle); `crom::run` that took no container; stamps of messages that needed
   activity with ports (owned twice, nothing that wakes it) are made when the run takes it.
 - **A report says what ran.** `RunReport::name` (core), `crom_run_report_t.name` (a NUL-
   terminated buffer of `CROM_RUN_REPORT_NAME_SIZE`, additive in 1.14), and every binding:
-  `/ns/component:activity` (`/talker:talker` for the schedule of a component), `/component:chain.name` for a
+  `/ns/component:activity` (`/talker` for the schedule of a component: its one cycle, 8.31), `/component:chain.name` for a
   chain.
 - **One origin per run, offsets from it.** The threads of a run are let go together
   (D-168); that instant is the origin every periodic activity and chain of the run counts
@@ -4432,6 +4432,19 @@ once (it is what takes its component there). Tests:
 `first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
 and a chain of an active and an inactive component that begins with the first.
 
+**The state an earlier run left** (found with crom_py
+`test_the_process_starts_where_it_says` under load: the process left active by a run before,
+started inactive by the next, ran one step that nobody activated). The threads of a run go
+before its driver makes its first transition, and a component keeps between runs the state the
+last one left: a step that came first entered on that state, and `reached` counted the
+activations of earlier runs. The driver of a run now says, when it takes the component
+(`lead_life`, before the threads go), that it is still taking it to its starting state
+(`Life::set_starting`, only when it has transitions to make); until it got there, gave up (a
+transition refused or failed) or ended, no step of the component enters (`Life::enter_step`)
+and no chain of the run begins (`reached`), whatever its state says. Test:
+`run_components.rs::no_step_enters_until_the_driver_of_the_run_took_its_component_to_its_starting_state`
+(the driver made and never driving: the order certain; failed every time before).
+
 ### 8.35 Requests are served as they come (D-181)
 
 **What.** Rule 5 of 8.23 changes for requests. A step woken by the requests to its servers
@@ -4481,6 +4494,32 @@ client waited proves nothing), and the contract without
 said before `on_request`); C++, Python and Ada the same (Ada T67 without `At_Most`, T79 with it); TypeScript
 an activity of a 30 s clock on requests; `crom check` UNKNOWN for a step on requests without
 a least gap (`a_step_on_requests_without_at_most_is_not_proven`).
+
+### 8.36 A real-time thread opens no file (D-187)
+
+**Status.** Implemented (2026-12-28), pending fmrico's approval: found and fixed while closing a
+failing test, before it was shown.
+
+**The problem.** `a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late` (a cycle
+of 1 kHz at priority 80 while a process of 2000 topics and writers that are replaced every
+300 ms make and remove files in the domain) had late cycles under load, up to 18 ms, which the
+warning of D-184 said were "woken late (the kernel)". Sampled from a real-time thread on
+another processor, the cycle's thread was 18.2 ms in state D at `open_last_lookups`, and `strace`
+showed the one file call it made while running: the open of the beat of the daemon
+(`.lifelines.watch`, Aud-9), tried every 2 s while no daemon is there. An open looks the name
+up in the directory of the domain, and waits for it while any process that makes or removes a
+file there holds it (the bench opens `.epoch` to create it thousands of times); that process,
+of no real time, ran late on a loaded machine, and the real-time thread waited for it.
+
+**Decision.** Nothing a real-time cycle does between its cycles looks a name up in the file
+system. Where it must find a file later, the discoverer of its process looks for it, as it does
+for the writers of real-time inputs (D-170): a cycle that declares real time and did not find
+the beat when it was made leaves the beat to a job of the discoverer (`BeatLooker`), which tries
+every 2 s as the cycle did and hands what it opened over (`exchange::Published`): the cycle
+reads it with a load. Cycles of no real time still open it themselves. If the discoverer
+cannot be joined, the cycle looks itself, as before.
+
+**Tests.** The test above, 10 times under 28 busy loops on the same processors.
 
 ## 9. The life cycle
 
@@ -16201,3 +16240,4 @@ When you add a decision, add its row.
 | D-184 | 8.33 A late real-time cycle says why it was late | 8.3, 8.13, 8.22, SR-30 |
 | D-185 | 13.22 What crosses machines is checked end to end | 13.20, D-110, D-115, D-175 |
 | D-186 | 13.23 A step never writes the console | 13.11, 22, D-47 |
+| D-187 | 8.36 A real-time thread opens no file | 8.3, 8.22, D-170, D-184, Aud-9 |

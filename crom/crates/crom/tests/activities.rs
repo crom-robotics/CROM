@@ -1068,6 +1068,18 @@ fn each_report_carries_the_name_of_what_ran() {
     let reports = crom::run(&[&c], vec![a, b], vec![]).unwrap();
     let names: Vec<&str> = reports.activities.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["/named:fast", "/named:slow"]);
+    // The schedule of a component is its one cycle, named as the component (8.31).
+    let declared = t.component("declared");
+    let mut own = declared.schedule(every(2)).unwrap();
+    own.step((), |ctx, _| {
+        if ctx.number() == 2 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&declared], vec![own], vec![]).unwrap();
+    assert_eq!(reports.activities.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["/declared"]);
 }
 
 // Whether this machine lets a thread run real time. When a cycle wakes is promised only to

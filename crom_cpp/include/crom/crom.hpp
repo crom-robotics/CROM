@@ -3228,7 +3228,7 @@ enum class Stop
 struct RunReport
 {
   /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
-  /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
+  /// component, its one cycle, named as the component (`/talker`, 8.31); a chain, `/component:chain.name`.
   std::string name;
   /// Why it ended.
   Stop stop{Stop::Step};

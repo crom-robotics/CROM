@@ -2328,7 +2328,7 @@ pub struct crom_run_report_t {
     /// Allocations inside real-time steps, when the process watches them (ABI 1.1).
     pub allocations: u64,
     /// What ran, NUL-terminated, cut at a character to fit (1.14, D-179): the activity,
-    /// `/namespace/component:activity`; the schedule of a component, the activity named as it (`/talker:talker`); a chain,
+    /// `/namespace/component:activity`; the schedule of a component, its one cycle, named as the component (`/talker`, 8.31); a chain,
     /// `/component:chain.name`.
     pub name: [c_char; CROM_RUN_REPORT_NAME_SIZE],
     /// Cycles in which the step did not run because they were given to the life cycle: a

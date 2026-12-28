@@ -36,6 +36,9 @@ pub(crate) struct Life {
     // The state the run in progress takes it to first (D-183): what a chain of that run waits
     // for before its cycles begin.
     start: AtomicU64,
+    // The run that drives it has not taken it to that state yet: no step enters, whatever
+    // state an earlier run left it in.
+    starting: std::sync::atomic::AtomicBool,
     // Steps of the group in progress, in any thread: going down waits for them.
     steps: AtomicU64,
     // Asked by whoever drives the group for something no step may overlap (a change of
@@ -356,6 +359,7 @@ impl Life {
             teller,
             state: AtomicU64::new(State::Unconfigured as u64),
             start: AtomicU64::new(State::Active as u64),
+            starting: std::sync::atomic::AtomicBool::new(false),
             steps: AtomicU64::new(0),
             barrier: AtomicU64::new(0),
             drivers: AtomicU64::new(0),
@@ -455,6 +459,16 @@ impl Life {
     /// Said by the run that drives it, before it lets its threads go.
     pub(crate) fn set_start(&self, start: State) {
         self.start.store(start as u64, Ordering::SeqCst);
+    }
+
+    /// Whether the run that drives it is still taking it to its starting state: said by its
+    /// driver before the threads of the run go, and when it got there (or gave up).
+    pub(crate) fn set_starting(&self, starting: bool) {
+        self.starting.store(starting, Ordering::SeqCst);
+    }
+
+    pub(crate) fn starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
     }
 
     pub(crate) fn store(&self, state: State) {
@@ -718,7 +732,7 @@ impl Life {
     /// it or is seen by it.
     pub(crate) fn enter_step(&self) -> Entry {
         self.steps.fetch_add(1, Ordering::SeqCst);
-        let refused = if self.state() != State::Active {
+        let refused = if self.state() != State::Active || self.starting() {
             Entry::Inactive
         } else if self.barrier.load(Ordering::SeqCst) > 0 {
             Entry::Barrier
