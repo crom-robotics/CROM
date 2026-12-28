@@ -535,7 +535,7 @@ impl<T> Guarded<T> {
             return Err(Error::Argument(format!("{name}: the most it is held must be more than zero")));
         }
         let users = self.inner.users.read().unwrap_or_else(PoisonError::into_inner);
-        if users.iter().any(|u| u.runs()) {
+        if users.iter().any(|u| u.taken()) {
             return Err(Error::Activity {
                 port: name.to_string(),
                 what: format!("its most held declared while {} run", names(&users)),
@@ -558,7 +558,7 @@ impl<T> Guarded<T> {
         let name = &self.inner.name;
         holder_name(holder).map_err(|e| Error::Argument(format!("{name}: {e}")))?;
         let users = self.inner.users.read().unwrap_or_else(PoisonError::into_inner);
-        if users.iter().any(|u| u.runs()) {
+        if users.iter().any(|u| u.taken()) {
             return Err(Error::Activity {
                 port: name.to_string(),
                 what: format!("the most {holder} holds it declared while {} run", names(&users)),
@@ -619,7 +619,7 @@ impl<T> Guarded<T> {
             self.inner.holds.read().unwrap_or_else(PoisonError::into_inner).iter().map(|(h, _)| h.clone()).collect();
         {
             let mut now = self.inner.users.write().unwrap_or_else(PoisonError::into_inner);
-            if now.iter().any(|u| u.runs()) {
+            if now.iter().any(|u| u.taken()) {
                 return Err(Error::Activity {
                     port: name.to_string(),
                     what: format!("shared again while {} run", names(&now)),
