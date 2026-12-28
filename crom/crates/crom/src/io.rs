@@ -163,6 +163,10 @@ struct Source {
     // history), and where its writer was when the drain began.
     head: Option<Event>,
     end: u64,
+    // With a history: the last message its writer wrote before this reader came. What it
+    // writes after comes through the history only (D-171): handed out as its latest value
+    // too, a message the history lost later would be counted lost once more.
+    before: u64,
 }
 
 // One message of a drain: when it was published, and whether its bytes are held by the
@@ -233,7 +237,8 @@ impl Source {
         self.head.or_else(|| {
             let current = self.reader.current()?;
             let seq = current.seq();
-            (seq > self.taken && seq != self.declined).then(|| Event {
+            let past = self.history.is_none() || seq <= self.before;
+            (past && seq > self.taken && seq != self.declined).then(|| Event {
                 written: current.write_time(),
                 stamp: current.stamp(),
                 seq,
@@ -257,6 +262,8 @@ struct Joined {
     // slot it moved from, in a reshape), and whether a later one moved on from it.
     carried: Option<(u64, u64, u64, u64, u64)>,
     superseded: bool,
+    // The last message its writer wrote before it was connected (`Source::before`).
+    before: u64,
 }
 
 /// What the discoverer hands an input when the writers of its topic change (D-170): the new
@@ -443,6 +450,7 @@ impl Giving {
                         at: Instant::now(),
                         carried: None,
                         superseded: false,
+                        before,
                     });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -707,7 +715,7 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at, carried, superseded } = joined;
+                let Joined { writer, reader, history, at, carried, superseded, before } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
                 next.push(Source {
                     writer,
@@ -724,6 +732,7 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
+                    before,
                 });
                 *changes += 1;
             }

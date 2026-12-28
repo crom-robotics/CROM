@@ -1274,3 +1274,101 @@ fn the_main_step_of_a_chain_run_alone_runs_when_it_is_asked() {
     assert_eq!(served.load(Ordering::SeqCst), 3);
     assert!(took.iter().all(|d| *d < Duration::from_millis(200)), "{took:?}");
 }
+
+// D-171: what a client is told lost and what it takes add up to what it asked, exactly, also
+// after it asked and waited once (`ask`, as the greedy client of the examples does first).
+#[test]
+fn lost_and_taken_answers_add_up_to_what_was_asked_after_an_ask() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_with::<Add>("/add", Options { history: 4, ..Options::default() }).unwrap();
+    let client = client_side.client::<Add>("/add").unwrap();
+    assert_eq!(server.serve(add).unwrap(), 0);
+    let started = Instant::now();
+    let asker = std::thread::spawn(move || {
+        let mut client = client;
+        let answer = client.ask(&AddRequest { a: 1, b: 1 });
+        (client, answer)
+    });
+    while !asker.is_finished() {
+        server.serve(add).unwrap();
+        assert!(started.elapsed() < LONG, "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (mut client, answer) = asker.join().unwrap();
+    assert_eq!(answer.unwrap(), AddResponse { sum: 2 });
+    for n in 1..=40 {
+        client.call(&AddRequest { a: n, b: 0 }).unwrap();
+        if n % 5 == 0 {
+            assert_eq!(server.serve(add).unwrap(), 5);
+        }
+    }
+    let Error::Lost { count, .. } = client.take().unwrap_err() else { panic!("not told") };
+    let mut kept = 0;
+    while let Some((number, answer)) = client.take().unwrap() {
+        assert_eq!(answer.sum, number as i64 - 1);
+        kept += 1;
+    }
+    assert_eq!(count + kept, 40, "{count} lost and {kept} taken of 40");
+    assert_eq!(client.lost(), count);
+}
+
+// The same while the server serves in a thread of its own, as fast as it can, and the client
+// calls faster with a history of one: every call is answered or told lost, once (D-171).
+#[test]
+fn lost_and_answered_add_up_to_what_was_asked_with_a_server_that_runs_meanwhile() {
+    for round in 0..20 {
+        let t = TestDomain::new();
+        let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+        let mut server = server_side.serve::<Add>("/add").unwrap();
+        let mut client = client_side.client_with::<Add>("/add", Options { history: 1, ..Options::default() }).unwrap();
+        assert_eq!(server.serve(add).unwrap(), 0);
+        assert!(client.server_ready());
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    server.serve(add).unwrap();
+                    std::thread::yield_now();
+                }
+                server
+            })
+        };
+        let many = 400u64;
+        let (mut answered, mut last) = (0u64, 0u64);
+        for n in 1..=many {
+            client.call(&AddRequest { a: n as i64, b: 0 }).unwrap();
+            take_all(&mut client, &mut answered, &mut last);
+        }
+        let deadline = Instant::now() + LONG;
+        while answered + client.lost() < many && Instant::now() < deadline {
+            client.wait(Duration::from_millis(20)).unwrap();
+            take_all(&mut client, &mut answered, &mut last);
+        }
+        // What comes later, if anything: nothing should.
+        std::thread::sleep(Duration::from_millis(100));
+        take_all(&mut client, &mut answered, &mut last);
+        stop.store(true, Ordering::SeqCst);
+        let server = serving.join().unwrap();
+        assert_eq!(answered + client.lost(), many, "round {round}: {answered} answered, {} told lost", client.lost());
+        assert_eq!(last, many, "round {round}");
+        drop(server);
+    }
+}
+
+// Takes every answer there is, counting them and keeping the last number; losses are counted
+// by the client.
+fn take_all(client: &mut crom::Client<Add>, answered: &mut u64, last: &mut u64) {
+    loop {
+        match client.take() {
+            Ok(Some((number, _))) => {
+                *answered += 1;
+                *last = (*last).max(number);
+            }
+            Ok(None) => return,
+            Err(Error::Lost { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
