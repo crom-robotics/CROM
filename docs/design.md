@@ -10315,6 +10315,30 @@ A test that cannot fail (one that would pass with the feature removed) does not 
   test until proven otherwise. It is never answered with a retry, a longer sleep or
   `#[ignore]`. The causes found so far were real: a stale binary, a reader without a
   bound on its retries, a time reset that arrived during start-up.
+- **Time: assert what is promised, under any load (2026-12-28).** A machine under load
+  delays a thread that is not real time by any amount, so a test asserts only what CROM
+  promises:
+  - *A wake-up, a latency, a rate or a deadline* is promised to **real-time** cycles only
+    (8.3, 10.4): a test of one runs its cycles real time (`Realtime::IfPermitted`, and the
+    threads of the test that produce what it measures too) and asserts the bound only where
+    real time was permitted (the machines of the project permit it to an ordinary user,
+    `RLIMIT_RTPRIO` 98); without it the test asserts only what holds on any load.
+  - *What holds on any load*: order, what each cycle saw, counts relative to the cycles that
+    ran, and that what was counted is what happened (a miss is a cycle that ended after its
+    deadline, whatever made it late: the reaction is checked against the misses the steps
+    were told of, 8.13). Never "N cycles in T ms", "no extra miss", "seen within X ms" outside
+    real time.
+  - *Two threads* are ordered by what one says to the other (a bell, a counter, a page, a
+    message), never by a sleep; a measured instant is taken where it cannot be after the
+    event it measures (before publishing, not after).
+  - *A bound of seconds* that only says "it did not hang" is a hang detector, not a
+    promise, and stays.
+  - A failure under load that the design does not explain is a bug of the core until shown
+    otherwise (found so far: a per-cycle monotonic origin that put spans and grids off by a
+    preemption, a console lock a late cycle waited on, a time of a directory trusted too
+    soon, a wait for joining writers skipped).
+  The proof of a change to a timing test: 30 runs of it under a load of twice the processors
+  in busy loops on the same processors, and the whole suite three times under that load.
 - **Every bug becomes a failing test first**, and is fixed afterwards.
 - **Tests run as an unprivileged user** (section 17.5): root has no limits on real time
   or locked memory, and the tests check how CROM refuses those conditions.
