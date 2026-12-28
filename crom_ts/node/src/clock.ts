@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/** Read or change the source of the CROM domain clock.
+ * @module */
 // The clock of the domain, from outside (D-125): what `crom clock pin|unpin` and
 // `crom fault clock-reset` do. A pin lasts while the daemon of the domain lives.
 

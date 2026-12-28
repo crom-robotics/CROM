@@ -51,6 +51,7 @@ package Crom.Activities is
    --  The code of a step. An exception ends the run, and leaves Run once everything stopped.
    type Step_Handler is abstract tagged limited null record;
 
+   --  Runs the component's step with the current cycle.
    procedure On_Step (H : in out Step_Handler; C : in out Cycle) is abstract;
 
    --  One way a component runs, in a task CROM makes.
@@ -60,20 +61,25 @@ package Crom.Activities is
    --  chain, or the activities of its component that are on it, at once, in their tasks.
    type Trigger is tagged limited private;
 
+   --  Reference to a trigger that must outlive the activity or chain using it.
    type Trigger_Access is access all Trigger'Class;
+   --  Triggers raised by an activity or used to wake it.
    type Trigger_List is array (Positive range <>) of Trigger_Access;
 
+   --  An empty list of triggers.
    No_Triggers : constant Trigger_List (1 .. 0) := (others => null);
 
    --  A rate that is part of the configuration, in cycles per second (D-147).
    type Rate_Source is abstract tagged limited null record;
 
+   --  Returns the requested rate in cycles per second between steps.
    function Hertz (R : in out Rate_Source) return Long_Float is abstract;
 
    --  The topics of a trigger by data (D-156); a relative name as the component of the first
    --  component that listens resolves it.
    type Topic_List is array (Positive range <>) of Ada.Strings.Unbounded.Unbounded_String;
 
+   --  An empty list of topic names.
    No_Topics : constant Topic_List (1 .. 0) := (others => Ada.Strings.Unbounded.Null_Unbounded_String);
 
    --  An activity of Node called Name (letters, digits and '_'; `/component:name` in
@@ -170,7 +176,9 @@ package Crom.Activities is
    --  has data the component has not had since its last run, and whether the topic at Index
    --  of its list (from 1), or called Topic, has. Never waiting; False outside such a step.
    function Fired (T : Trigger) return Boolean;
+   --  Whether the indexed topic of this data trigger was marked new for this step.
    function Has_New (T : Trigger; Index : Positive) return Boolean;
+   --  Whether the named topic of this data trigger was marked new for this step.
    function Has_New (T : Trigger; Topic : String) return Boolean;
 
    --  Adds a component at the end, with its ports and its step. Cycle_Name: not its main
@@ -206,21 +214,30 @@ package Crom.Activities is
    --  How many components it has.
    function Length (Q : Sequence) return Natural;
 
+   --  Run reports for the activities or stages driven together.
    type Report_List is array (Positive range <>) of Run_Report;
 
    --  Runs it alone, in this task, until it is told to stop: its report, and one per
    --  component in Stages (as many as fit). The sequence is used up.
    procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List);
 
+   --  Reference to an activity, which must live for the duration of the run.
    type Activity_Access is access all Activity'Class;
+   --  Reference to a sequence, which must live for the duration of the run.
    type Sequence_Access is access all Sequence'Class;
+   --  Activities to run together.
    type Activity_List is array (Positive range <>) of Activity_Access;
+   --  Sequences to run alongside activities.
    type Sequence_List is array (Positive range <>) of Sequence_Access;
 
+   --  An empty list of activities.
    No_Activities : constant Activity_List (1 .. 0) := (others => null);
+   --  An empty list of sequences.
    No_Sequences  : constant Sequence_List (1 .. 0) := (others => null);
 
+   --  Reference to a component, which must live for the duration of the run.
    type Component_Access is access all Component'Class;
+   --  Components whose declared activities will be run together.
    type Component_List is array (Positive range <>) of Component_Access;
 
    --  Runs every activity Node keeps, and Chains, each in a task CROM makes (or the one
@@ -231,6 +248,7 @@ package Crom.Activities is
    --  made, then for each chain one for the whole and one per step (as many as fit). What
    --  ran is used up. With no activity and no chain, Node lives until the run is stopped.
    procedure Run (Node : in out Component'Class; Reports : out Report_List);
+   --  Runs the component's activities together with the supplied sequences.
    procedure Run (Node : in out Component'Class; Chains : Sequence_List; Reports : out Report_List);
 
    --  Runs the schedule Node declared (Set_Schedule, D-174), as Run (Node, Reports): its report.
@@ -245,6 +263,7 @@ package Crom.Activities is
    --  too, with the code of Set_On_Transition. A list written in place is qualified, as
    --  Run (Activity_List'(1 => Tick'Unchecked_Access), Reports).
    procedure Run (Activities : Activity_List; Reports : out Report_List);
+   --  Runs the activities and sequences together and fills Reports at the end.
    procedure Run (Activities : Activity_List; Chains : Sequence_List; Reports : out Report_List);
 
    --  The code of the component of the process for its transitions in its runs; null: they

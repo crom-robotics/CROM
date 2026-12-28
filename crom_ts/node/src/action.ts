@@ -68,7 +68,9 @@ export function actionTimeout(): number {
 export type GoalStatus = keyof typeof ENDS;
 /** How a goal ended, and its result. */
 export interface Outcome<R = Message> {
+  /** How the goal ended. */
   status: GoalStatus;
+  /** The result returned by the action server, if supplied. */
   result: R;
 }
 
@@ -95,6 +97,7 @@ export interface ServeActionOptions<G = Message> {
 /** Serves an action, one goal at a time: in each step goal() gives the goal to work on,
  * and feedback() or succeed(), abort(), canceled() say how it goes. */
 export class ActionServer<G = Message, R = Message, F = Message> {
+  /** The fully qualified action name. */
   readonly name: string;
   /** @internal */ handle: unknown;
   private readonly codecs: ActionCodecs<G, R, F>;
@@ -213,6 +216,7 @@ export class ActionServer<G = Message, R = Message, F = Message> {
     this.finish('canceled', result);
   }
 
+  /** Releases the action server and its port. */
   close(): void {
     if (this.handle) serverDestroy(this.handle);
     this.handle = null;
@@ -233,6 +237,7 @@ export class ActionServer<G = Message, R = Message, F = Message> {
 /** Asks an action. A handle is used by one call at a time: asks wait in line for each
  * other, and the other calls are refused while one is in flight. */
 export class ActionClient<G = Message, R = Message, F = Message> {
+  /** The fully qualified action name. */
   readonly name: string;
   /** @internal */ handle: unknown;
   private readonly codecs: ActionCodecs<G, R, F>;
@@ -436,6 +441,7 @@ function idOf(c: Record<string, unknown>): Uint8Array {
  *     for (const id of fib.pursued()) fib.feedback(id, news);
  */
 export class GoalsServer<G = Message, R = Message, F = Message> {
+  /** The fully qualified action name. */
   readonly name: string;
   /** @internal */ handle: unknown;
   private readonly codecs: ActionCodecs<G, R, F>;
@@ -538,6 +544,7 @@ export class GoalsServer<G = Message, R = Message, F = Message> {
     this.finish(id, 'canceled', result);
   }
 
+  /** Releases the action server and its port. */
   close(): void {
     if (this.handle) goalsDestroy(this.handle);
     this.handle = null;

@@ -468,7 +468,7 @@ impl<T> Guarded<T> {
     /// Declares the most any `with` holds it: the blocking `crom check` counts on for the
     /// activities of more priority that share it (D-139). Watched: a hold longer than this
     /// is counted ([`GuardedStats::hold_overruns`]) and said by the cycle of the step. More
-    /// than zero; before its users run, as [`Guarded::share`].
+    /// than zero. Declare it before its users run.
     pub fn max_hold(&self, most: Duration) -> Result<(), Error> {
         let name = &self.inner.name;
         if most.is_zero() {

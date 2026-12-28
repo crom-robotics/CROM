@@ -206,7 +206,7 @@ impl SharedBytes {
     }
 
     /// A shared state called `name` whose values the program keeps, of any type: one per
-    /// buffer, [`BUFFERS`] at most, numbered by [`SharedBytesWriter::begin`] and
+    /// buffer, `BUFFERS` at most, numbered by [`SharedBytesWriter::begin`] and
     /// [`SharedBytesReader::pin`] (D-145).
     pub fn kept(name: &str) -> Self {
         SharedBytes { inner: Inner::with(name, 0, [Words::empty(), Words::empty()]) }

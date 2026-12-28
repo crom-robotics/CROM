@@ -1239,6 +1239,7 @@ pub unsafe extern "C" fn crom_run(
             return Ok(());
         }
         let driver = crom::driver(&component.locked(), start)?;
+        let loops = component.locked().take_event_loops();
         let code = Transitions { code: transition, user };
         let done = crom::drive(
             driver,
@@ -1249,6 +1250,7 @@ pub unsafe extern "C" fn crom_run(
             },
             taken_activities,
             taken_chains,
+            loops,
         )?;
         put_reports(&done, reports.as_mut(), report_count);
         Ok(())

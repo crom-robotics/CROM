@@ -53,12 +53,14 @@ export function waitNanos(seconds: unknown): bigint {
 
 /** A request a server took, and what its answer needs. */
 export interface Request<Req = Message> {
+  /** The decoded request sent by the client. */
   request: Req;
   /** @internal */ ticket: { client: number | bigint; seq: number | bigint };
 }
 
 /** Serves a service: requests taken and answered in the step, never waiting. */
 export class Server<Req = Message, Res = Message> {
+  /** The fully qualified service name. */
   readonly name: string;
   /** @internal */ handle: unknown;
   private readonly request: Codec<Req>;
@@ -168,6 +170,7 @@ export class Server<Req = Message, Res = Message> {
     return Number(serverLost(this.open()));
   }
 
+  /** Releases the service server and its port. */
   close(): void {
     if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: closed while it waits`);
     if (this.handle) serverDestroy(this.handle);
@@ -186,6 +189,7 @@ export class Server<Req = Message, Res = Message> {
 /** Asks a service. A handle is used by one call at a time: asks wait in line for each
  * other, and the other calls are refused while one is in flight. */
 export class Client<Req = Message, Res = Message> {
+  /** The fully qualified service name. */
   readonly name: string;
   /** @internal */ handle: unknown;
   private readonly request: Codec<Req>;

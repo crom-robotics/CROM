@@ -75,37 +75,38 @@ package Crom is
    --  A defect inside CROM was contained.
    Internal_Error : exception;
 
-   --  Settings of one connection.
+   --  Settings of one connection. Default_Options has the values described on the fields.
    type Options is record
       --  Largest message in bytes. Zero (the default): what its type says if it has a
       --  largest size, and otherwise a small start that grows when a message does not
       --  fit. Declared, it is where an elastic topic starts, and all there is in a fixed one.
       Capacity : Natural := 0;
-      --  How many readers a written topic admits at once.
+      --  Maximum simultaneous readers per writer. Defaults to 64.
       Max_Readers : Natural := 64;
-      --  History depth announced on the ROS graph.
+      --  History depth announced on the ROS graph. Defaults to 10.
       Depth : Natural := 10;
       --  Reliable (default) or best effort, as announced on the ROS graph.
       Reliable : Boolean := True;
       --  Transient local or volatile (default), as announced on the ROS graph.
       Transient_Local : Boolean := False;
       --  For an output: how many of its last messages are kept besides the latest one,
-      --  so that a reader that drains the topic misses none. Zero keeps only the latest.
+      --  so that a reader that drains the topic misses none. Zero, the default, keeps only the latest.
       History : Natural := 0;
       --  Never leaves this machine: an output is not sent outside, an input is not fed
-      --  from outside, even when a node outside publishes the topic.
+      --  from outside, even when a node outside publishes the topic. Defaults to False.
       Local : Boolean := False;
       --  How many readers reading at once the writer never waits for. Zero (the
       --  default): a few to start with, more if they are needed; in a fixed topic, eight.
       Wait_Free_Readers : Natural := 0;
       --  The memory of a written topic is reserved whole from the start and never made
-      --  again: what does not fit is an error. What real time needs.
+      --  again: what does not fit is an error. Defaults to False, allowing growth.
       Fixed : Boolean := False;
       --  Its messages are checked: an output adds a check to each one, an input refuses
       --  what does not match (damaged, of another topic, without a check) as if it had not
       --  come. Every writer of the topic must add it: declare it where it is written too.
+      --  Defaults to False.
       Integrity : Boolean := False;
-      --  For an output: how long each message is good for after it is published. Older,
+      --  For an output: how long each message is good for after publication, in seconds. Older,
       --  the readers of CROM take it as none: Get gives nothing, and a cycle that reads it
       --  is held, as with a stale input. Zero (the default): for ever.
       Valid_For : Duration := 0.0;
@@ -116,6 +117,7 @@ package Crom is
       Wait_Free : Boolean := False;
    end record;
 
+   --  Connection options with their default values.
    Default_Options : constant Options := (others => <>);
 
    --  An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on the
@@ -124,6 +126,7 @@ package Crom is
    --  instead of overflowing; the rules are the library's (crom_ns_*), the same in every
    --  language.
    type Time is private;
+   --  A signed span of time with nanosecond precision.
    type Time_Span is private;
 
    --  Where a value comes from.
@@ -158,11 +161,13 @@ package Crom is
    --  Releases it now. Its inputs and outputs keep working. Closing twice is harmless.
    procedure Close (C : in out Component);
 
+   --  Whether the component currently has an open handle.
    function Is_Open (C : Component) return Boolean;
 
    --  Its name and namespace, as they are once the arguments of the program are applied
    --  (`--ros-args -r __node:=...`); "" for one not created.
    function Name (C : Component) return String;
+   --  The component namespace after remapping, or an empty string if no component is open.
    function Namespace (C : Component) return String;
 
    --  Messages for people: on the standard error of the program, in the format of ROS 2,
@@ -170,11 +175,17 @@ package Crom is
    --  step that runs in real time.
    type Log_Level is (Debug, Info, Warn, Error, Fatal);
 
+   --  Logs Message at Level to the program's log sinks. May allocate.
    procedure Log (C : in out Component; Level : Log_Level; Message : String);
+   --  Logs a diagnostic message at Debug severity.
    procedure Log_Debug (C : in out Component; Message : String);
+   --  Logs an informational message.
    procedure Log_Info (C : in out Component; Message : String);
+   --  Logs a warning.
    procedure Log_Warn (C : in out Component; Message : String);
+   --  Logs an error.
    procedure Log_Error (C : in out Component; Message : String);
+   --  Logs a message at Fatal severity.
    procedure Log_Fatal (C : in out Component; Message : String);
 
    --  Leaves out the messages less serious than Level (by default Info, or what the
@@ -203,6 +214,7 @@ package Crom is
    --  and for a transition ("configure", "cleanup", "activate", "deactivate", "shutdown",
    --  "error").
    function To_String (S : Lifecycle_State) return String;
+   --  Returns the CROM name of the lifecycle transition.
    function To_String (T : Transition) return String;
 
    --  Makes the life cycle of Leader the life cycle of C too: several components of one
@@ -217,6 +229,7 @@ package Crom is
    --  (Make_Transition raises it).
    type Transition_Handler is abstract tagged limited null record;
 
+   --  Decides whether to accept the requested lifecycle transition.
    function On_Transition (H : in out Transition_Handler; T : Transition) return Boolean is abstract;
 
    --  Like Follow, with Handler as the code of C for the transitions of the group.
@@ -251,12 +264,14 @@ package Crom is
    --  inside When_Quiet).
    function Make_Transition (C : in out Component; T : Transition) return Boolean;
 
+   --  Makes a lifecycle transition manually, invoking Handler for this component.
    function Make_Transition
      (C : in out Component; T : Transition; Handler : not null access Transition_Handler'Class) return Boolean;
 
    --  Work to do with no step in progress: see When_Quiet.
    type Quiet_Work is abstract tagged limited private;
 
+   --  Runs the queued work when the component and its group are outside all steps.
    procedure Do_Work (W : in out Quiet_Work) is abstract;
 
    --  Leaves Work to be done between cycles, with no step in progress in any cycle of C or of
@@ -282,6 +297,7 @@ package Crom is
    --  The freshness contract of an input: a cycle only runs its step if the input has a
    --  value at most Max_Age old by its source timestamp. By default there is none.
    procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration);
+   --  Removes the input's maximum age constraint.
    procedure Clear_Max_Age (I : in out Any_Input'Class);
    --  The contract, as the core keeps it (D-166): Has is False when there is none.
    procedure Max_Age (I : Any_Input'Class; Value : out Duration; Has : out Boolean);
@@ -406,7 +422,9 @@ package Crom is
    --  inputs has new data, a server among its ports is asked, or one of the triggers it is
    --  on is raised.
    function On_New_Data return Schedule;
+   --  Schedules a step on an incoming request to a server owned by the activity.
    function On_Request return Schedule;
+   --  Schedules a step when one of the activity's triggers fires.
    function On_Trigger return Schedule;
 
    ----------
@@ -415,42 +433,68 @@ package Crom is
 
    --  Time and Time_Span: declared with Sample_Info, above.
 
+   --  Constructs an instant from nanoseconds since the Unix epoch.
    function To_Time (Nanoseconds : Interfaces.Integer_64) return Time;
+   --  Returns nanoseconds since the Unix epoch.
    function Nanoseconds (T : Time) return Interfaces.Integer_64;
+   --  Returns seconds since the Unix epoch.
    function Seconds (T : Time) return Long_Float;
 
+   --  Constructs a time span from signed nanoseconds.
    function To_Time_Span (Nanoseconds : Interfaces.Integer_64) return Time_Span;
    --  From Ada's Duration, to the nanosecond.
    function To_Time_Span (D : Duration) return Time_Span;
    --  From seconds, rounded to the nanosecond; NaN is Argument_Error.
    function Seconds_Span (Seconds : Long_Float) return Time_Span;
+   --  Returns the signed number of nanoseconds in the span.
    function Nanoseconds (S : Time_Span) return Interfaces.Integer_64;
+   --  Returns the span in seconds.
    function Seconds (S : Time_Span) return Long_Float;
+   --  Returns signed milliseconds, including the fractional part.
+   --  @param S Duration to convert.
+   function Milliseconds (S : Time_Span) return Long_Float;
    --  As Ada's Duration, saturated at its limits.
    function To_Duration (S : Time_Span) return Duration;
 
+   --  Adds a span to an instant, saturating at representable limits.
    function "+" (T : Time; S : Time_Span) return Time;
+   --  Subtracts a span from an instant, saturating at representable limits.
    function "-" (T : Time; S : Time_Span) return Time;
+   --  Returns the signed time between two instants with saturation.
    function "-" (A, B : Time) return Time_Span;
+   --  Adds two spans with saturation.
    function "+" (A, B : Time_Span) return Time_Span;
+   --  Subtracts two spans with saturation.
    function "-" (A, B : Time_Span) return Time_Span;
+   --  Negates the span with saturation.
    function "-" (S : Time_Span) return Time_Span;
    --  Times a factor, rounded to the nanosecond; NaN is Argument_Error.
    function "*" (S : Time_Span; Factor : Long_Float) return Time_Span;
+   --  Whether the first instant is earlier than the second.
    function "<" (A, B : Time) return Boolean;
+   --  Whether the first instant is earlier than or equal to the second.
    function "<=" (A, B : Time) return Boolean;
+   --  Whether the first instant is later than the second.
    function ">" (A, B : Time) return Boolean;
+   --  Whether the first instant is later than or equal to the second.
    function ">=" (A, B : Time) return Boolean;
+   --  Whether the first span is shorter in signed nanoseconds than the second.
    function "<" (A, B : Time_Span) return Boolean;
+   --  Whether the first span is less than or equal to the second.
    function "<=" (A, B : Time_Span) return Boolean;
+   --  Whether the first span is greater than the second.
    function ">" (A, B : Time_Span) return Boolean;
+   --  Whether the first span is greater than or equal to the second.
    function ">=" (A, B : Time_Span) return Boolean;
 
    --  As builtin_interfaces/msg/Time and Duration have them: the seconds and the
    --  nanoseconds within the second, never negative.
    procedure Split (T : Time; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32);
+   --  Splits a span into signed seconds and the nonnegative nanoseconds within that second.
    procedure Split (S : Time_Span; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32);
+   --  Forms an instant from seconds and nanoseconds since the Unix epoch.
    function To_Time (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time;
+   --  Forms a signed span from seconds and the nanoseconds within the second.
    function To_Time_Span (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time_Span;
 
    --  What a step knows about its cycle.
@@ -503,9 +547,12 @@ package Crom is
    --  without asking.
    type Span is tagged limited private;
 
+   --  Starts a named trace span within the current step.
    procedure Start (S : in out Span; C : Cycle'Class; Name : String);
+   --  Finishes the active span and records it in the execution trace.
    procedure Finish (S : in out Span);
 
+   --  The reason a managed execution stopped.
    type Stop_Reason is
      (By_Step,        --  the step called Stop
       By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown (see Why)
@@ -558,11 +605,13 @@ package Crom is
    --  activity (Crom.Activities.Set_Schedule): Argument_Error.
    generic
       with procedure Step (C : in out Cycle);
+   --  Runs the component with the supplied schedule and input set and returns its run report.
    procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report);
 
    --  The same, for a step that reads no inputs.
    generic
       with procedure Step (C : in out Cycle);
+   --  Runs the component on the calling task at the supplied schedule.
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report);
 
    --  Starting and stopping a program, as in ROS 2 (D-129):
@@ -590,6 +639,7 @@ package Crom is
    --  (Named so because Shutdown is already a Transition.)
    procedure Request_Shutdown (Reason : String := "");
 
+   --  The source of the request to shut the process down.
    type Why_Kind is
      (Not_Stopped,  --  nothing asked
       By_Signal,    --  SIGINT (Ctrl-C) or SIGTERM: Signal says which
@@ -602,6 +652,7 @@ package Crom is
       Text   : Ada.Strings.Unbounded.Unbounded_String;  --  ready to print
    end record;
 
+   --  Returns the first shutdown cause, or the empty cause if none was recorded.
    function Why return Stop_Why;
 
    --  Forgets a stop and its cause: for tests, and a program that handled it and goes on.
@@ -611,20 +662,28 @@ package Crom is
    --  It is the library's (crom_rate_*): this only adapts it.
    type Rate is tagged limited private;
 
-   --  A rate of Hz cycles per second: a positive number.
+   --  Starts a rate from a frequency. An invalid frequency raises Argument_Error.
+   --  @param R Rate to initialize or restart.
+   --  @param Hz Positive, finite number of cycles per second.
    procedure Start (R : in out Rate; Hz : Long_Float);
 
-   --  A rate of one cycle every Period: more than zero (Argument_Error from the core).
+   --  Starts a rate from its tick interval. An invalid period raises Argument_Error.
+   --  @param R Rate to initialize or restart.
+   --  @param Period Positive interval between ticks, in seconds.
    procedure Start_Every (R : in out Rate; Period : Duration);
 
-   --  Its period, as the library keeps it; zero if it was not started.
+   --  Returns the interval in seconds, or zero for an unstarted rate.
+   --  @param R Rate to inspect.
    function Period (R : Rate) return Duration;
 
-   --  Sleeps until the next tick. If one or more ticks already passed, it does not sleep,
-   --  counts them as missed and schedules from now.
+   --  Sleeps until the next tick or shutdown. When behind schedule, counts missed ticks
+   --  and sets the next tick one period from now. An unstarted rate raises Argument_Error.
+   --  @param R Started rate whose schedule and missed-tick count are updated.
    procedure Sleep (R : in out Rate);
 
-   --  Ticks that could not be kept.
+   --  Returns the total missed ticks since the last start, capped at Natural'Last.
+   --  An unstarted rate returns zero.
+   --  @param R Rate to inspect.
    function Missed (R : Rate) return Natural;
 
    --  Lets something through at most once per period: a message that a loop would otherwise

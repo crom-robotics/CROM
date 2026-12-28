@@ -34,3 +34,12 @@ export type {
 } from './maps.ts';
 // What the commands of crom say with --json (generated from crom-cli: crom generate ts --answers).
 export type * from './answers.ts';
+
+/**
+ * Converts a signed duration to milliseconds.
+ * @param nanoseconds - Duration in nanoseconds, such as the difference between two clock readings.
+ * @returns Signed milliseconds, including the fractional part.
+ */
+export function milliseconds(nanoseconds: bigint): number {
+  return Number(nanoseconds) / 1e6;
+}

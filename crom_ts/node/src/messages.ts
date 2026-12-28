@@ -25,8 +25,11 @@ const known = new Map<string, Codec>();
 
 /** What is installed: whole interfaces, and the types a topic can carry, each sorted. */
 export interface InstalledTypes {
+  /** Version of the installed-types response format. */
   version: number;
+  /** Packages that own the installed interfaces. */
   interfaces: string[];
+  /** Installed ROS type names. */
   types: string[];
 }
 

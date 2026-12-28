@@ -359,6 +359,7 @@ activity (`Set_Schedule`): `Run` raises `Argument_Error` for `On_Request` and
 `Cycle.Now` (a `Crom.Time`) and `Cycle.Late` tell the step about its cycle. As in
 `Ada.Real_Time`, a span between two instants is a `Crom.Time_Span`, with a sign; their arithmetic
 saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`.
+`Crom.Milliseconds (Span)` gives the signed span in fractional milliseconds as a `Long_Float`.
 `Crom.Request_Shutdown ("reason")` ends every run of the program (see Starting, stopping and
 errors).
 

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/** Inspect and remap ports of components in the domain.
+ * @module */
 // Rewiring components while they run, from outside (D-120), as `crom remap` does: their
 // ports, a remap all or nothing, and back where they were declared.
 //
@@ -33,6 +35,7 @@ const CComponent = koffi.struct('crom_remote_component_t', {
 });
 const CChange = koffi.struct('crom_remote_change_t', { size: 'size_t', kind: 'const char *', port: 'const char *', before: 'const char *', now: 'const char *' });
 const CRule = koffi.struct('crom_remote_rule_t', { port: 'const char *', topic: 'const char *' });
+/** @internal Native layouts used to read remote port information. */
 export const REMOTE_LAYOUT: Record<string, unknown> = {
   crom_remote_port_t: CPort,
   crom_remote_component_t: CComponent,
@@ -48,25 +51,37 @@ const remoteFree = lib.func('void crom_remote_free(void *)');
 
 /** A port of a component: `kind` is in, out, server, client, action_server or action_client. */
 export interface RemotePort {
+  /** Kind of communication endpoint. */
   kind: string;
+  /** Name declared by the component, which identifies the port in a remapping rule. */
   declared: string;
+  /** Name to which the port is currently bound. */
   current: string;
+  /** ROS type name of the port. */
   rosType: string;
 }
 
 /** A component that can be rewired; `machine:/node` names it from another machine. */
 export interface RemoteComponent {
+  /** Fully qualified component name. */
   node: string;
+  /** Process ID of the component. */
   pid: number;
+  /** Machine that runs the component. */
   machine: string;
+  /** Ports reported by the component. */
   ports: RemotePort[];
 }
 
 /** What a rule did to a port. */
 export interface RemoteChange {
+  /** Kind of endpoint remapped. */
   kind: string;
+  /** Declared name of the port that changed. */
   port: string;
+  /** Binding before the remap. */
   before: string;
+  /** Binding after the remap. */
   now: string;
 }
 

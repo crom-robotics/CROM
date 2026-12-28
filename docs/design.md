@@ -2830,7 +2830,9 @@ Python: `crom.activity`, `crom.run([...])`, `crom.now()`. Ada: `Create` and `Run
 
 **Rejected.** A function to name the process component (`crom::name("motor")`): it cost new `unsafe` in the C layer and the program's name is enough. Exposing the process component as a managed ROS 2 node: left open, not taken.
 
-**Status.** Implemented; the `ros2_with_crom` example uses it.
+**Status.** Implemented. A program with ROS 2 nodes runs its activities with them through
+`crom_ros2` (13.21: `crom::rclcpp::run`, `crom_ros2.rclpy.run`), which uses the component of
+the process for its activities and its event loops; the `ros2_with_crom` example uses it.
 
 ### 8.12 Starting and stopping: `init`, `ok`, `why` (D-129)
 
@@ -2847,7 +2849,7 @@ Names: Rust `crom::{init, init_with, ok, shutdown, why, Why}`; C `crom_init`, `c
 Decisions taken while building it:
 
 - **An ending of `run()` does not stop the program.** A component that reaches `Finalized`, or an `on_miss` reaction `Stop`, would otherwise stop the other components of the process. So there is no `Error` reason: `why()` is a signal or a request.
-- **No chaining of previous signal handlers.** A program that also uses rclcpp calls `rclcpp::init(..., SignalHandlerOptions::None)` and uses `crom::ok()`.
+- **No chaining of previous signal handlers.** A program that also uses rclcpp or rclpy starts both with `crom_ros2` (13.21: `crom::rclcpp::init`, `crom_ros2.rclpy.init`), which gives ROS 2 no handlers of its own.
 - **Uncaught errors.** `init` installs a hook that acts only if nobody catches the error: C++ `std::set_terminate` (a `crom::Error` is printed as `program: text` and the process exits with 1; anything else goes to the previous handler), Python a chained `sys.excepthook`, TypeScript `process.on('uncaughtException')` for `CromError`. A user's own `try` works as before. Stated cost: without a `try`, C++ does not guarantee destructors.
 - In TypeScript the signals are taken by the core for the whole program; a program with its own Node listeners does not call `init` and uses `handleSignals: false`. In Python, without `init` the signals are taken only while waiting (`KeyboardInterrupt` as usual); with `init` they belong to CROM for the whole program.
 
@@ -3362,10 +3364,10 @@ robot.activity("drive", crom::hz(20.0).inputs(scan), [&](crom::Cycle &) {...});
 schedule(crom::hz(10.0));                 // or crom::on_new_data(chatter_), crom::on_request(sum_)
 node.run();                               // crom::run(a, b, c): each with its schedule
 
-// 13. A ROS 2 program with CROM's scheduling, without a CROM component (D-124).
+// 13. A ROS 2 program with CROM's scheduling, without a CROM component (D-124), its nodes
+//     run with the activities by crom_ros2 (D-178): one init, executors in event loops.
 crom::Activity control("control", crom::every(2ms).deadline(1ms), [&](crom::Cycle &) {...});
-crom::Activity ros("ros", crom::hz(100.0), [&](crom::Cycle &) {rclcpp::spin_some(node);});
-crom::run(control, ros);
+crom::rclcpp::run(control, node);
 
 // 14. A rate read each time the component becomes active (D-147).
 activity("plan", crom::hz([this] {return frequency_.get();}), &Planner::plan);
@@ -4315,8 +4317,9 @@ whose daemon answers (`crom lifecycle get robot:/controller`, tested), and `crom
 set` acts on the components of this machine; from a program, `manager` (D-123) asks another
 component for a transition.
 
-**Life cycle when living with ROS 2 in one program** (D-93): pending for 1.0, described with
-D-93.
+**Life cycle when living with ROS 2 in one program** (D-93, D-178): apart. CROM's life
+cycle governs CROM's activities; the ROS 2 executors run in event loops that follow none
+(13.21), and ROS 2 nodes keep their own (managed nodes).
 
 **Status.** Discarded (own states), with `docs/features.md` saying how to do those cases.
 
@@ -6826,18 +6829,19 @@ violation of the one-definition rule.
    message that says what to include. Example: `ros2_types_cpp`.
 4. **A bridge inside the process.** An `rclcpp` callback converts and leaves the datum in a
    `Shared` or a `Mailbox` (the in-process exchange objects of D-87), and a CROM activity
-   takes it in its cycle. The `rclcpp` executor can itself be spun by an activity. Example
-   `ros2_with_crom`: an `rclcpp` node, a 500 Hz real-time control activity, an activity that
-   spins the executor and a 10 Hz report, joined by `Shared`.
+   takes it in its cycle. The `rclcpp` executor spins in an event loop of CROM, or in the
+   turns of an activity (`crom_ros2`, 13.21). Example `ros2_with_crom`: an `rclcpp` node, a
+   500 Hz real-time control activity and a 10 Hz report, joined by `Shared`, run together
+   by `crom::rclcpp::run`.
 5. **Scheduled loops without a component (see D-124).** An `rclcpp` program can create
    `crom::Activity` objects and call `crom::run` without ever creating a `crom::Component`.
    The activities belong to a hidden "component of the process" named after the program, which
    appears in `crom ps` but not in the ROS 2 graph, because the program already has its nodes.
    This is the gentlest way in: an existing node gains rate, deadline, reactions, real time
    and visibility, and keeps everything else.
-6. **Signals (see D-129).** One party takes Ctrl-C. The program calls
-   `rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None)` and
-   uses `crom::init` and `crom::ok()`. CROM does not chain to a handler installed before it.
+6. **Signals (see D-129).** One party takes Ctrl-C: CROM. `crom::rclcpp::init(argc, argv)`
+   (13.21) calls `crom::init` and then `rclcpp::init` with `SignalHandlerOptions::None`. CROM
+   does not chain to a handler installed before it.
 
 **Why.** Coexistence at the level of one process lets a team adopt CROM for the loop that
 needs determinism without splitting a node in two or porting its ROS 2 interfaces.
@@ -7122,6 +7126,104 @@ topics would queue values nobody needs.
 **Open.** Whether a topic declared `local` or with `integrity` changes anything here (it does
 not cross, or it crosses with its check); the bound of a blocked gateway on a link that never
 recovers (it falls behind and counts, it never blocks a writer).
+
+### 13.21 ROS 2 and CROM in one program: `crom_ros2` (D-178)
+
+**Status.** Implemented (2026-12-28): the core's event loops, `crom_ros2` for `rclcpp` and
+`rclpy`, the tests, and the `ros2_with_crom` examples. See "As implemented" below.
+
+**The problem.** A ROS 2 program that adds CROM's scheduling (D-124, the example
+`ros2_with_crom`) has to know two details nobody should have to know, and pays for a third:
+- two initialisations in a careful order: `crom::init`, then `rclcpp::init` with
+  `SignalHandlerOptions::None`, because CROM must keep Ctrl-C to stop its activities in order;
+- an activity that polls the executor (`crom::hz(100)` calling `executor.spin_some(0ms)`): up
+  to 10 ms added to every ROS 2 callback, CPU spent when nothing comes (against 3.3, "Light"),
+  and ports declared on an activity that only spins;
+- the same in Python with `rclpy`.
+
+**Decision.** A package `crom_ros2` in the CROM repository, the only part of CROM that depends
+on `rclcpp` and `rclpy`; the core keeps not depending on ROS 2. It only joins CROM and the two
+ROS 2 client libraries, which exist only in C++ and Python: scheduling, signals and life cycles
+stay in the core (the rule of 3.2 holds; `crom_dds_bridge` is the same kind of package).
+- **`crom::rclcpp::init(argc, argv)`** / **`crom_ros2.rclpy.init(args)`**: both
+  initialisations in the right order; CROM keeps the signals, ROS 2 gets its own arguments
+  (`--ros-args`). When CROM has stopped, ROS 2 is shut down.
+- **`crom::rclcpp::run(...)`** / **`crom_ros2.rclpy.run(...)`** take, mixed in any order,
+  CROM components, chains and activities, and ROS 2 nodes and executors. Loose nodes go to an
+  executor it makes; each executor spins (`spin()`, blocking) in a thread of CROM, so ROS 2
+  callbacks run when their messages come: no polling, no added latency. Ctrl-C or the end of the
+  run cancels the executors and stops everything in order; `crom ps` shows the ROS 2 thread of
+  the process for what it is.
+- **`crom::rclcpp::spin_at(node_or_executor, schedule)`** / **`spin_at(...)`**: the explicit
+  option for whoever wants ROS 2's callbacks to run at a rate CROM schedules (an activity of the
+  process that spins its executor), so they never compete with the other activities outside
+  their turn. Event-driven is the default.
+- **Life cycles stay apart.** `crom lifecycle set … deactivate` governs CROM's activities, not
+  ROS 2's callbacks: ROS 2 nodes have their own life cycle (managed nodes), and mixing the two
+  would confuse both.
+
+**What it replaces.** In programs with ROS 2: the two `init` calls, the activity that spins, the
+manual signal options. D-124 (activities of the process without a component) stays: it is what
+`crom_ros2` uses underneath.
+
+**Tests.** C++ and Python: one init, a program with activities, a node and an executor stopped by
+SIGINT in order (exit 0, no callback after the stop); a ROS 2 callback's latency with the event
+executor (no 10 ms quantum) against the old polling; `spin_at` runs callbacks only in its turns;
+CROM's process life cycle does not stop ROS 2 callbacks; ROS 2 arguments reach ROS 2. The site's
+`ros2_with_crom` examples and the Book's first part move to this form, and they are acceptance
+tests (D-173).
+
+**As implemented.**
+- **Event loops in the core** (`crom/src/event_loop.rs`). The thread of CROM an executor
+  spins in is one mechanism of the core, not of `crom_ros2`: a component keeps **event loops**
+  (`Component::event_loop(name, role, serve, stop)`, C `crom_event_loop_create` /
+  `crom_event_loop_destroy`, additive in ABI 1.14) until a run of it takes them, as it keeps
+  its activities (D-161). An event loop has no schedule and no life cycle: the run starts it,
+  in a thread named after it, once its activities go; when the run ends it asks it to stop
+  *after* the activities stopped and waits for it, calling `stop` again every 20 ms until
+  `serve` returned (an executor cancelled before it began to spin misses the first one). One
+  that ends, or fails, or panics, ends the run, with its error. Its name is one of the
+  component's activity names (`/program:rclcpp`). `crom ps` shows it with a status page of
+  its own in a new state, `CYCLE_SERVING`: `serving: events, no schedule [rclcpp executor,
+  event-driven, 1 node]`, never `stalled`, however quiet. The bindings adapt it for
+  `crom_ros2` only: C++ `crom::detail::EventLoop`, Python `crom._EventLoop` (and
+  `crom._run_things`, a run of the process with nothing but its loops); they are not a user
+  API.
+- **`crom_ros2`**, a package of the CROM repository (ament_cmake + ament_cmake_python): the
+  header-only `crom_ros2/rclcpp.hpp` (target `crom_ros2::crom_ros2`) and the module
+  `crom_ros2.rclpy`. `init` calls `crom::init` / `crom.init` and then, if ROS 2 is not up,
+  `rclcpp::init` / `rclpy.init` with no signal handlers, with the same arguments. ROS 2 is
+  shut down when a run ends with CROM stopped (`crom::ok()` false: Ctrl-C, `shutdown`), or at
+  exit (`atexit`); a run that ends by an activity leaves ROS 2 up.
+- **`run(...)`**: C++ variadic over components (by reference), activities and chains (a
+  `crom::Activity`, temporaries kept), nodes (anything with `get_node_base_interface()`, by
+  reference or `shared_ptr`) and executors (`rclcpp::Executor` and derived, by reference or
+  `shared_ptr`); Python over `crom.Component`, `crom.Activity`, `crom.Chain`,
+  `rclpy.node.Node` and `rclpy.executors.Executor`. Loose nodes go to one
+  `SingleThreadedExecutor`; each executor gets an event loop of the first component given, or
+  of the component of the process. C++: `spin()` until stopped (`cancel()`); Python:
+  `spin_until_future_complete` on a future that `stop` completes (rclpy has no `cancel`, and
+  `wake()` alone does not end a wait); the executor waits without the GIL. What a callback
+  throws ends the run and leaves `run`, before the run's own error.
+- **`spin_at(node_or_executor, schedule)`**: an activity of the process named
+  `rclcpp_spin` (`rclpy_spin`, then `_2`...), whose step runs the callbacks ready then: C++
+  `spin_some()`, Python up to 1000 handlers of `wait_for_ready_callbacks(0)`. Being an
+  activity, it follows the life cycle of the process.
+- **Measured** (C++ / Python, 111 messages at 37 Hz published from an activity through
+  `rmw_fastrtps_cpp`, one process, 3 runs each): a callback ran 0.19 / 0.48 ms after its
+  message at the median (p99 0.6 / 1.0 ms) when its executor spins in an event loop, against
+  4.9 / 5.4 ms (p99 9.8-10.4 / 10.2-10.4 ms) with the old activity that polls at 100 Hz, and
+  with less CPU (45 vs 56-67 ms, 111 vs 196 ms for the 3 s).
+- **Tests**: `crom/tests/event_loops.rs` (the loop serves while the activities run and stops
+  after them; a component with only a loop; a loop that fails or panics ends the run with its
+  error; a stop asked before the loop waits is asked again; `crom ps` sees it serving with its
+  role; deactivating the component does not stop it; names; a loop given up never runs; the
+  component of the process); `crom_ros2/test/test_rclcpp.cpp` and `test_rclpy.py`, each
+  scenario in a process of its own (`probe.cpp`, `probe.py`): SIGINT stops activities, a node
+  and an executor in order (exit 0, no callback after the stop, callbacks outside steps, ROS 2
+  down), deactivation leaves ROS 2's callbacks running, `--ros-args -r __node:=renamed`
+  reaches ROS 2, `spin_at` runs every callback inside its steps (`crom_in_step`), and the
+  latency of the event loop against the old polling (no 10 ms quantum).
 
 ## 14. Services, actions, parameters, TF and recording
 
@@ -15129,3 +15231,4 @@ When you add a decision, add its row.
 | D-175 | 13.20 What crosses machines is lost only where it is counted | 13.x, D-171, D-164 |
 | D-176 | 11.12 The description of a binary built for another machine | 11.3, 11.10, 20.3, D-169 |
 | D-177 | 5.20 A real-time input of a writer that grows | 5.19, D-166, D-171 |
+| D-178 | 13.21 ROS 2 and CROM in one program: `crom_ros2` | 8.11, D-124, D-93, 13.x |

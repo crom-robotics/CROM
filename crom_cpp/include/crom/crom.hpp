@@ -83,29 +83,30 @@ struct Options
   /// size, and otherwise a small start that grows when a message does not fit. Declared, it
   /// is where an elastic topic starts, and all there is in a fixed one.
   std::size_t capacity{detail::options_default().capacity};
-  /// How many readers a written topic admits at once.
+  /// Maximum simultaneous readers per writer. Defaults to 64.
   std::uint32_t max_readers{detail::options_default().max_readers};
   /// How many of them reading at once the writer never waits for. Zero (the default): a
   /// few to start with, more if they are needed; in a fixed topic, eight.
   std::uint32_t wait_free_readers{detail::options_default().wait_free_readers};
   /// The memory of a written topic is reserved whole from the start and never made again:
-  /// what does not fit is an error. What real time needs.
+  /// what does not fit is an error. Defaults to false, allowing growth.
   bool fixed{detail::options_default().fixed};
-  /// History depth announced on the ROS graph.
+  /// History depth announced on the ROS graph. Defaults to 10.
   std::uint32_t depth{detail::options_default().depth};
   /// Reliable (default) or best effort, as announced on the ROS graph.
   bool reliable{detail::options_default().reliable};
   /// Transient local or volatile (default), as announced on the ROS graph.
   bool transient_local{detail::options_default().transient_local};
   /// For an output: how many of its last messages are kept besides the latest one, so that
-  /// a reader that drains the topic misses none. Zero keeps only the latest value.
+  /// a reader that drains the topic misses none. Zero, the default, keeps only the latest value.
   std::uint32_t history{detail::options_default().history};
   /// Never leaves this machine: an output is not sent outside, an input is not fed from
-  /// outside, even when a node outside publishes the topic.
+  /// outside, even when a node outside publishes the topic. Defaults to false.
   bool local{detail::options_default().local};
   /// Its messages are checked: an output adds a check to each one, an input refuses what
   /// does not match (damaged, of another topic, without a check) as if it had not come. Every
   /// writer of the topic must add it: declare it where it is written too, or in the system.
+  /// Defaults to false.
   bool integrity{detail::options_default().integrity};
   /// For an output: how long each message is good for after it is published. Older, the
   /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
@@ -117,7 +118,9 @@ struct Options
   /// tries, and a read overtaken at every try is busy (`busy()`, D-177).
   bool wait_free{detail::options_default().wait_free};
 
-  /// Default options with another message capacity.
+  /// Builds default options with a caller-supplied capacity.
+  /// @param capacity Message size in bytes. Zero selects the capacity from the message type.
+  /// @return Connection options with all other fields at their defaults.
   static Options with_capacity(std::size_t capacity)
   {
     Options options;
@@ -467,6 +470,7 @@ struct ClientDeleter
 class Duration
 {
 public:
+  /// Zero duration, or a span converted from a chrono duration where supplied.
   constexpr Duration() = default;
 
   /// From any std::chrono duration (`500ms`, `std::chrono::seconds(2)`).
@@ -474,6 +478,7 @@ public:
   constexpr Duration(std::chrono::duration<Rep, Period> d)  // NOLINT(runtime/explicit): as chrono converts
   : ns_(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()) {}
 
+  /// Creates a duration from a signed count of nanoseconds.
   static constexpr Duration from_nanoseconds(std::int64_t ns) {return Duration(ns, 0);}
 
   /// From seconds, rounded to the nanosecond and saturated; NaN is Status::Argument.
@@ -488,8 +493,13 @@ public:
   template<typename Msg>
   static Duration from_msg(const Msg & msg) {return from_nanoseconds(crom_ns_from_msg(msg.sec, msg.nanosec));}
 
+  /// Returns the signed count of nanoseconds.
   constexpr std::int64_t nanoseconds() const {return ns_;}
+  /// Returns the duration in seconds.
   constexpr double seconds() const {return static_cast<double>(ns_) / 1e9;}
+  /// Returns signed milliseconds, including the fractional part.
+  constexpr double milliseconds() const {return static_cast<double>(ns_) / 1e6;}
+  /// Returns a signed std::chrono::nanoseconds value.
   constexpr std::chrono::nanoseconds to_chrono() const {return std::chrono::nanoseconds(ns_);}
 
   /// As a builtin_interfaces/msg/Duration (or anything with `sec` and `nanosec`): the
@@ -506,10 +516,15 @@ public:
     return msg;
   }
 
+  /// Adds the operands, saturating at the representable limits.
   Duration operator+(Duration other) const {return from_nanoseconds(crom_ns_add(ns_, other.ns_));}
+  /// Subtracts, or negates the operand in the unary form, with saturation.
   Duration operator-(Duration other) const {return from_nanoseconds(crom_ns_sub(ns_, other.ns_));}
+  /// Subtracts, or negates the operand in the unary form, with saturation.
   Duration operator-() const {return from_nanoseconds(crom_ns_sub(0, ns_));}
+  /// Adds the duration in place with saturation.
   Duration & operator+=(Duration other) {return *this = *this + other;}
+  /// Subtracts the duration in place with saturation.
   Duration & operator-=(Duration other) {return *this = *this - other;}
 
   /// Times `factor`, rounded to the nanosecond and saturated; NaN is Status::Argument.
@@ -520,11 +535,17 @@ public:
     return from_nanoseconds(ns);
   }
 
+  /// Whether the operands have the same nanosecond value.
   constexpr bool operator==(Duration other) const {return ns_ == other.ns_;}
+  /// Whether the operands have different nanosecond values.
   constexpr bool operator!=(Duration other) const {return ns_ != other.ns_;}
+  /// Whether the first value precedes the second.
   constexpr bool operator<(Duration other) const {return ns_ < other.ns_;}
+  /// Whether the first value precedes or equals the second.
   constexpr bool operator<=(Duration other) const {return ns_ <= other.ns_;}
+  /// Whether the first value follows the second.
   constexpr bool operator>(Duration other) const {return ns_ > other.ns_;}
+  /// Whether the first value follows or equals the second.
   constexpr bool operator>=(Duration other) const {return ns_ >= other.ns_;}
 
 private:
@@ -540,32 +561,47 @@ private:
 class Time
 {
 public:
+  /// Initializes an instant at the Unix epoch.
   constexpr Time() = default;
 
+  /// Constructs an instant from nanoseconds since the Unix epoch.
   static constexpr Time from_nanoseconds(std::int64_t ns) {return Time(ns);}
 
   /// From a builtin_interfaces/msg/Time (or anything with `sec` and `nanosec`).
   template<typename Msg>
   static Time from_msg(const Msg & msg) {return Time(crom_ns_from_msg(msg.sec, msg.nanosec));}
 
+  /// Nanoseconds since the Unix epoch.
   constexpr std::int64_t nanoseconds() const {return ns_;}
+  /// Seconds since the Unix epoch.
   constexpr double seconds() const {return static_cast<double>(ns_) / 1e9;}
 
   /// As a builtin_interfaces/msg/Time (or anything with `sec` and `nanosec`).
   template<typename Msg>
   Msg to_msg() const {return Duration::from_nanoseconds(ns_).to_msg<Msg>();}
 
+  /// Adds the operands, saturating at the representable limits.
   Time operator+(Duration d) const {return Time(crom_ns_add(ns_, d.nanoseconds()));}
+  /// Subtracts, or negates the operand in the unary form, with saturation.
   Time operator-(Duration d) const {return Time(crom_ns_sub(ns_, d.nanoseconds()));}
+  /// Subtracts, or negates the operand in the unary form, with saturation.
   Duration operator-(Time earlier) const {return Duration::from_nanoseconds(crom_ns_sub(ns_, earlier.ns_));}
+  /// Adds the duration in place with saturation.
   Time & operator+=(Duration d) {return *this = *this + d;}
+  /// Subtracts the duration in place with saturation.
   Time & operator-=(Duration d) {return *this = *this - d;}
 
+  /// Whether the operands have the same nanosecond value.
   constexpr bool operator==(Time other) const {return ns_ == other.ns_;}
+  /// Whether the operands have different nanosecond values.
   constexpr bool operator!=(Time other) const {return ns_ != other.ns_;}
+  /// Whether the first value precedes the second.
   constexpr bool operator<(Time other) const {return ns_ < other.ns_;}
+  /// Whether the first value precedes or equals the second.
   constexpr bool operator<=(Time other) const {return ns_ <= other.ns_;}
+  /// Whether the first value follows the second.
   constexpr bool operator>(Time other) const {return ns_ > other.ns_;}
+  /// Whether the first value follows or equals the second.
   constexpr bool operator>=(Time other) const {return ns_ >= other.ns_;}
 
 private:
@@ -635,11 +671,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(In<T>)
 
+  /// Takes ownership from the other object.
   In(In &&) noexcept = default;
+  /// Transfers ownership from the other object.
   In & operator=(In &&) noexcept = default;
 
   /// Fully qualified topic name.
@@ -808,6 +847,7 @@ public:
 
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(live_());}
+  /// Number of live writers on the topic.
   std::size_t writers() const {return crom_in_writers(live_());}
   /// How many messages of its topic it refused: a check that did not match, a damaged
   /// header, or bytes that could not be decoded (D-166). They were as if they had not come.
@@ -946,11 +986,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(Out<T>)
 
+  /// Takes ownership from the other object.
   Out(Out &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Out & operator=(Out &&) noexcept = default;
 
   /// Fully qualified topic name.
@@ -1041,11 +1084,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(GenericIn)
 
+  /// Takes ownership from the other object.
   GenericIn(GenericIn &&) noexcept = default;
+  /// Transfers ownership from the other object.
   GenericIn & operator=(GenericIn &&) noexcept = default;
 
   /// Fully qualified topic name.
@@ -1098,6 +1144,7 @@ public:
 
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(live_());}
+  /// Number of live writers on the topic.
   std::size_t writers() const {return crom_in_writers(live_());}
   /// How many messages of its topic it refused: a check that did not match, a damaged
   /// header, or bytes that could not be decoded (D-166). They were as if they had not come.
@@ -1144,11 +1191,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(GenericOut)
 
+  /// Takes ownership from the other object.
   GenericOut(GenericOut &&) noexcept = default;
+  /// Transfers ownership from the other object.
   GenericOut & operator=(GenericOut &&) noexcept = default;
 
   /// Fully qualified topic name.
@@ -1229,11 +1279,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(Param<T>)
 
+  /// Takes ownership from the other object.
   Param(Param &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Param & operator=(Param &&) noexcept = default;
 
   /// The value of the parameter. The reference is valid until the next call on it.
@@ -1283,7 +1336,9 @@ private:
 /// A request a server took and has not answered yet: it goes back with the answer.
 struct Ticket
 {
+  /// Identifier of the client that sent the request.
   std::uint64_t client = 0;
+  /// Sequence number of the request from that client.
   std::uint64_t seq = 0;
 };
 
@@ -1310,14 +1365,19 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(Server<S>)
 
+  /// Request message type of this endpoint.
   using Request = typename S::Request;
+  /// Response message type of this endpoint.
   using Response = typename S::Response;
 
+  /// Takes ownership from the other object.
   Server(Server &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Server & operator=(Server &&) noexcept = default;
 
   /// How many requests it lost: overwritten in their clients' histories before it took them
@@ -1462,14 +1522,19 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(Client<S>)
 
+  /// Request message type of this endpoint.
   using Request = typename S::Request;
+  /// Response message type of this endpoint.
   using Response = typename S::Response;
 
+  /// Takes ownership from the other object.
   Client(Client &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Client & operator=(Client &&) noexcept = default;
 
   /// How many of its calls it was told were lost (D-171): answers overwritten before it took
@@ -1649,15 +1714,21 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(ActionServer<A>)
 
+  /// Goal message type of this endpoint.
   using Goal = typename A::Goal;
+  /// Result message type of this endpoint.
   using Result = typename A::Result;
+  /// Feedback message type of this endpoint.
   using Feedback = typename A::Feedback;
 
+  /// Takes ownership from the other object.
   ActionServer(ActionServer &&) noexcept = default;
+  /// Transfers ownership from the other object.
   ActionServer & operator=(ActionServer &&) noexcept = default;
 
   /// Which goals this server takes: the others are rejected, and never reach the step.
@@ -1829,15 +1900,21 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(GoalsServer<A>)
 
+  /// Goal message type of this endpoint.
   using Goal = typename A::Goal;
+  /// Result message type of this endpoint.
   using Result = typename A::Result;
+  /// Feedback message type of this endpoint.
   using Feedback = typename A::Feedback;
 
+  /// Takes ownership from the other object.
   GoalsServer(GoalsServer &&) noexcept = default;
+  /// Transfers ownership from the other object.
   GoalsServer & operator=(GoalsServer &&) noexcept = default;
 
   /// Looks at what arrived. Every other call does it too; a step with nothing else to do
@@ -1975,7 +2052,9 @@ public:
 template<typename A>
 struct Outcome
 {
+  /// How the action goal ended.
   GoalStatus status;
+  /// Result returned for the action goal.
   typename A::Result result;
 };
 
@@ -1998,15 +2077,21 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(ActionClient<A>)
 
+  /// Goal message type of this endpoint.
   using Goal = typename A::Goal;
+  /// Result message type of this endpoint.
   using Result = typename A::Result;
+  /// Feedback message type of this endpoint.
   using Feedback = typename A::Feedback;
 
+  /// Takes ownership from the other object.
   ActionClient(ActionClient &&) noexcept = default;
+  /// Transfers ownership from the other object.
   ActionClient & operator=(ActionClient &&) noexcept = default;
 
   /// Whether a server of the action is there. A goal sent while there is none is asked
@@ -2208,7 +2293,9 @@ inline std::string to_string(Transition transition)
   return word != nullptr ? word : "unknown";
 }
 
+/// Writes the lifecycle state name.
 inline std::ostream & operator<<(std::ostream & out, State state) {return out << to_string(state);}
+/// Writes the lifecycle transition name.
 inline std::ostream & operator<<(std::ostream & out, Transition transition)
 {
   return out << to_string(transition);
@@ -2319,12 +2406,14 @@ struct StageCode;
 struct Runner;
 struct ActivityState;
 struct RunParts;
+class EventLoop;
 Schedule no_clock();
 std::shared_ptr<ActivityState> make_activity(
   crom_component_t * component, const std::string & name, const Schedule & schedule,
   std::function<void(Cycle &)> step, bool declared);
 }  // namespace detail
 
+/// Sets the trigger, timing bounds and scheduling requirements of a cycle.
 class Schedule
 {
 public:
@@ -2458,6 +2547,7 @@ public:
     return *this;
   }
 
+  /// The time between periodic cycles.
   std::chrono::nanoseconds period() const {return std::chrono::nanoseconds(c_.period_ns);}
 
   /// The step also runs as soon as one of `inputs` has new data, between the cycles of its
@@ -2618,6 +2708,7 @@ Schedule on(const Trigger & trigger);
 class Inputs
 {
 public:
+  /// Creates the set of inputs sampled together at the start of a cycle.
   Inputs() = default;
 
   /// The ports given: inputs, outputs, and the ends of shared states and mailboxes. Given
@@ -2637,14 +2728,18 @@ public:
     handles_.push_back(input.live_());
     ports_.push_back(crom_port_t{CROM_PORT_IN, input.live_()});
   }
+  /// Includes the input in the set sampled together at cycle start.
   template<typename T>
   void add(Out<T> & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.live_()});}
+  /// Includes the input in the set sampled together at cycle start.
   void add(GenericIn & input)
   {
     handles_.push_back(input.live_());
     ports_.push_back(crom_port_t{CROM_PORT_IN, input.live_()});
   }
+  /// Includes the input in the set sampled together at cycle start.
   void add(GenericOut & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.live_()});}
+  /// Includes the input in the set sampled together at cycle start.
   template<typename P>
   auto add(P & end) -> decltype(end.port_(), void())
   {
@@ -2710,6 +2805,7 @@ Schedule & Schedule::on_request(S & ... servers)
 class SpanName
 {
 public:
+  /// Prepares a name for use in a trace span.
   explicit SpanName(std::string name)
   : name_(std::move(name))
   {
@@ -2730,6 +2826,7 @@ private:
 class Span
 {
 public:
+  /// Transfers the active span. The moved-from object no longer records it.
   Span(Span && other) noexcept
   : cycle_(other.cycle_), step_(other.step_), owned_(std::move(other.owned_)), owns_(other.owns_),
     name_(owns_ ? owned_.c_str() : other.name_), start_(other.start_)
@@ -2741,6 +2838,7 @@ public:
   Span & operator=(const Span &) = delete;
   Span & operator=(Span &&) = delete;
 
+  /// Closes the span and records it in the trace.
   ~Span()
   {
     if (step_ != nullptr) {
@@ -2940,12 +3038,15 @@ inline std::ostream & operator<<(std::ostream & out, const RunReport & r)
 /// What stopped the program (D-129): the first cause, kept.
 struct Why
 {
+  /// Kind of request that stopped the process.
   enum class Kind
   {
     Signal,     ///< SIGINT (Ctrl-C) or SIGTERM: `signal` says which.
     Requested,  ///< The program asked, with crom::shutdown(): `text` is what it said.
   };
+  /// Whether the stop was requested by a signal or by the program.
   Kind kind{Kind::Requested};
+  /// Signal number when a signal requested shutdown.
   int signal{0};
   /// What it says, ready to print: "SIGINT (Ctrl-C)", or the reason given.
   std::string text;
@@ -3132,6 +3233,7 @@ struct Transform
     std::copy(rotation.begin(), rotation.end(), c.rotation);
     return c;
   }
+  /// Converts the C representation to a C++ transform.
   static Transform from_c(const crom_transform_t & c)
   {
     Transform made;
@@ -3330,25 +3432,38 @@ struct TfBroadcasterDeleter
 /// What the daemon says of the modes (D-105).
 struct ModeStatus
 {
+  /// Sequence number of the latest request.
   std::uint64_t number = 0;
+  /// Mode requested most recently.
   std::string asked;
+  /// Mode reached by the request, if any.
   std::optional<std::string> reached;
   /// CROM_MODE_CHANGING, CROM_MODE_REACHED or CROM_MODE_FAILED.
   int phase = CROM_MODE_CHANGING;
+  /// Reason recorded for the latest outcome.
   std::string cause;
+  /// Items that prevented the change from completing.
   std::vector<std::string> missing;
 };
 
 /// A change in the history of the modes.
 struct ModeEvent
 {
+  /// Time of the event on the wall clock in nanoseconds.
   std::int64_t wall_ns = 0;
+  /// Time of the event on the domain clock in nanoseconds.
   std::int64_t domain_ns = 0;
+  /// Mode at the start of the change, if any.
   std::optional<std::string> from;
+  /// Mode requested by the change.
   std::string to;
+  /// Reason recorded for the outcome.
   std::string cause;
+  /// How the change ended.
   int phase = CROM_MODE_CHANGING;
+  /// Elapsed time of the change.
   std::chrono::nanoseconds took{0};
+  /// Additional messages recorded during the change.
   std::vector<std::string> detail;
 };
 
@@ -3368,9 +3483,13 @@ enum class ModeHow
 /// any), why and how.
 struct ModeOutcome
 {
+  /// Whether the requested mode was reached.
   bool reached = false;
+  /// The resulting mode, when one is known.
   std::optional<std::string> now;
+  /// The reason given for the outcome.
   std::string why;
+  /// How an unsuccessful request ended.
   ModeHow how = ModeHow::None;
 };
 
@@ -3384,9 +3503,12 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
+  /// Takes ownership from the other object.
   ModeRequest(ModeRequest &&) noexcept = default;
+  /// Transfers ownership from the other object.
   ModeRequest & operator=(ModeRequest &&) noexcept = default;
 
   /// How it ended, or nothing while it changes.
@@ -3452,41 +3574,61 @@ struct CycleView
 {
   std::string name;   ///< the component, or component:activity
   std::string role;   ///< "chain rt", or empty
+  /// Time between consecutive cycles.
   std::chrono::nanoseconds period{0};
+  /// Time allowed to finish a cycle.
   std::chrono::nanoseconds deadline{0};
+  /// Number of the most recent cycle.
   std::uint64_t cycle = 0;
+  /// Number of cycles in which the step actually ran.
   std::uint64_t steps = 0;
+  /// Number of cycles held by an input freshness violation.
   std::uint64_t held = 0;
+  /// Number of cycles that ended after their deadline.
   std::uint64_t deadline_misses = 0;
+  /// Number of cycles that never started.
   std::uint64_t skipped = 0;
+  /// Duration of the most recent step.
   std::chrono::nanoseconds last_step{0};
+  /// Longest observed step duration.
   std::chrono::nanoseconds max_step{0};
+  /// Largest delay between the planned and actual start of a cycle.
   std::chrono::nanoseconds max_late{0};
   int rt_priority = 0;   ///< 0 under ordinary scheduling
   std::uint64_t lock_waits = 0;   ///< times a step waited for a guarded state (D-98)
+  /// Longest wait for guarded state.
   std::chrono::nanoseconds lock_max_wait{0};
+  /// Longest time a step held a guarded state.
   std::chrono::nanoseconds lock_max_hold{0};
 };
 
 /// A component as its pages say it (D-123).
 struct ComponentView
 {
+  /// Fully qualified component name.
   std::string node;
   std::optional<State> state;   ///< empty if it says none
   std::string cause;            ///< why a reaction took it out of work, or that it is stuck
   std::optional<std::chrono::nanoseconds> stuck;   ///< how long its stuck step had run
+  /// Process ID of the observed component.
   std::uint32_t pid = 0;
+  /// The component's main cycle and its activities.
   std::vector<CycleView> cycles;
 };
 
 /// A topic as its slots say it on this machine (D-123).
 struct TopicView
 {
+  /// Number of live writers on the topic.
   std::uint32_t writers = 0;
   std::optional<double> hz;     ///< since the look before; empty at the first
+  /// Age of the most recently published message, if known.
   std::optional<std::chrono::nanoseconds> age;
+  /// Size of the most recent message in bytes, if known.
   std::optional<std::size_t> size;
+  /// Shared memory occupied by the topic in bytes.
   std::uint64_t memory = 0;
+  /// How far behind the slowest live reader is, in messages, if known.
   std::optional<std::uint64_t> lag;
 };
 
@@ -3500,6 +3642,7 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   /// The topic now; its rate since the look before. Outside a step.
@@ -3543,6 +3686,7 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   /// What changed since the look before, as `crom top --json` says it (JSON text).
@@ -3621,27 +3765,37 @@ inline SystemWatch system_watch()
 class ParamSetting
 {
 public:
+  /// The value types accepted when setting a parameter remotely.
   using Value = std::variant<
     bool, std::int64_t, double, std::string, std::vector<std::uint8_t>, std::vector<bool>,
     std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>>;
 
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, bool value)
   : name_(std::move(name)), value_(value) {}
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, int value)
   : name_(std::move(name)), value_(static_cast<std::int64_t>(value)) {}
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, std::int64_t value)
   : name_(std::move(name)), value_(value) {}
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, double value)
   : name_(std::move(name)), value_(value) {}
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, const char * value)
   : name_(std::move(name)), value_(std::string(value)) {}
+  /// Creates a named setting with the supplied parameter value.
   ParamSetting(std::string name, std::string value)
   : name_(std::move(name)), value_(std::move(value)) {}
+  /// Creates a named setting with the supplied parameter value.
   template<typename Item>
   ParamSetting(std::string name, std::vector<Item> value)
   : name_(std::move(name)), value_(std::move(value)) {}
 
+  /// Returns the name of the parameter to change.
   const std::string & name() const {return name_;}
+  /// Returns the value the request should set.
   const Value & value() const {return value_;}
 
 private:
@@ -3652,8 +3806,10 @@ private:
 /// How a request to another component went: done, or not, with how and why (D-123).
 struct AskedOutcome
 {
+  /// Whether the request completed successfully.
   bool done = false;
   ModeHow how = ModeHow::None;   ///< Failed, Withdrawn (it will never be made) or InProgress
+  /// Text returned as the reason or response body.
   std::string why;
   std::string told;  ///< What was asked to be told: the JSON of Manager::system_view()
 };
@@ -3668,8 +3824,10 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
+  /// Looks at the request without waiting. An unfinished request has no outcome yet.
   std::optional<AskedOutcome> outcome()
   {
     std::int32_t phase = CROM_ASKED_PENDING, how = 0;
@@ -3730,6 +3888,7 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   /// Takes `node` through `transition`, never waiting.
@@ -3803,9 +3962,12 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
+  /// Takes ownership from the other object.
   Modes(Modes &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Modes & operator=(Modes &&) noexcept = default;
 
   /// The modes, from the most capable to the safest.
@@ -3928,11 +4090,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(Tf)
 
+  /// Takes ownership from the other object.
   Tf(Tf &&) noexcept = default;
+  /// Transfers ownership from the other object.
   Tf & operator=(Tf &&) noexcept = default;
 
   /// What takes data in `source` to `target` at an instant (nanoseconds since the Unix
@@ -4124,11 +4289,14 @@ public:
 
   /// Whether it is connected (D-160).
   bool connected() const {return handle_ != nullptr;}
+  /// Whether the object holds a valid handle.
   explicit operator bool() const {return connected();}
 
   CROM_SMART_PTR_DEFINITIONS(TfBroadcaster)
 
+  /// Takes ownership from the other object.
   TfBroadcaster(TfBroadcaster &&) noexcept = default;
+  /// Transfers ownership from the other object.
   TfBroadcaster & operator=(TfBroadcaster &&) noexcept = default;
 
   /// Tells where `child` is with respect to `parent` at an instant.
@@ -4210,8 +4378,10 @@ public:
     handle_.reset(handle);
   }
 
+  /// Takes ownership from the other object.
   Component(Component &&) noexcept = default;
 
+  /// Replaces this component with the one owned by the other object.
   Component & operator=(Component && other) noexcept
   {
     if (this != &other) {
@@ -4229,6 +4399,7 @@ public:
     return *this;
   }
 
+  /// Releases the component. Existing inputs and outputs keep their handles.
   virtual ~Component()
   {
     // Out of its group before its code for the transitions goes.
@@ -4387,6 +4558,12 @@ public:
 
   /// Connects to a topic for reading. The topic does not need to exist yet: get() returns
   /// null until someone writes it.
+  ///
+  /// @tparam T A CROM message type, or a ROS message type with its CROM conversion.
+  /// @param topic Topic name resolved in the component's namespace.
+  /// @param options Overrides the core's connection options.
+  /// @return The input handle.
+  /// @throws Error If the topic name is invalid or the existing topic type differs.
   template<typename T>
   In<T> connect_in(const std::string & topic, const Options & options = Options())
   {
@@ -4422,6 +4599,12 @@ public:
   }
 
   /// Connects to a topic for writing. A topic admits several writers.
+  ///
+  /// @tparam T A CROM message type, or a ROS message type with its CROM conversion.
+  /// @param topic Topic name resolved in the component's namespace.
+  /// @param options Settings for capacity, retained history and other connection behavior.
+  /// @return The output handle for this writer.
+  /// @throws Error If the topic name is invalid, the existing type differs, or the output cannot be created.
   template<typename T>
   Out<T> connect_out(const std::string & topic, const Options & options = Options())
   {
@@ -4460,6 +4643,7 @@ public:
   {
     return param<std::int64_t>(name, default_value, options);
   }
+  /// Declares a typed parameter with a default and additional parameter options.
   Param<std::string> param(
     const std::string & name, const char * default_value, const ParamOptions & options = {})
   {
@@ -4613,6 +4797,7 @@ public:
     return Manager(handle);
   }
 
+  /// Creates a transform buffer for this component and its cycle.
   Tf tf()
   {
     crom_tf_t * handle = nullptr;
@@ -4700,10 +4885,15 @@ public:
   {
     detail::check(crom_log_n(handle_.get(), static_cast<std::int32_t>(level), message.data(), message.size()));
   }
+  /// Writes a debug message, using the supplied format and arguments when present.
   void debug(const std::string & message) {log(Level::Debug, message);}
+  /// Writes an informational message, using the supplied format and arguments when present.
   void info(const std::string & message) {log(Level::Info, message);}
+  /// Writes a warning, using the supplied format and arguments when present.
   void warn(const std::string & message) {log(Level::Warn, message);}
+  /// Writes an error message, using the supplied format and arguments when present.
   void error(const std::string & message) {log(Level::Error, message);}
+  /// Writes a fatal-severity message, using the supplied format and arguments when present.
   void fatal(const std::string & message) {log(Level::Fatal, message);}
 
   /// The same with a format, as printf takes it: `component.warn("%d of %zu left", n, size)`.
@@ -4713,14 +4903,19 @@ public:
   {
     log(level, formatted(format, first, rest ...));
   }
+  /// Writes a debug message, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
   void debug(const char * format, First first, Rest ... rest) {log(Level::Debug, format, first, rest ...);}
+  /// Writes an informational message, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
   void info(const char * format, First first, Rest ... rest) {log(Level::Info, format, first, rest ...);}
+  /// Writes a warning, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
   void warn(const char * format, First first, Rest ... rest) {log(Level::Warn, format, first, rest ...);}
+  /// Writes an error message, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
   void error(const char * format, First first, Rest ... rest) {log(Level::Error, format, first, rest ...);}
+  /// Writes a fatal-severity message, using the supplied format and arguments when present.
   template<typename First, typename ... Rest>
   void fatal(const char * format, First first, Rest ... rest) {log(Level::Fatal, format, first, rest ...);}
 
@@ -4937,6 +5132,7 @@ private:
 
   friend class Sequence;
   friend struct detail::RunParts;
+  friend class detail::EventLoop;
 
   static RunReport report_of(crom_cycle_t * cycle)
   {
@@ -5534,6 +5730,7 @@ private:
     return add(component, Inputs(), std::forward<Step>(step), std::forward<OnTransition>(on_transition));
   }
 
+  /// Number of stages in the sequence.
   std::size_t size() const {return stages_.size();}
 
   /// A trigger of this sequence, called `name` in what is said about it: a stage raises it
@@ -5930,6 +6127,7 @@ public:
     return steps().add(component, ports, std::forward<Step>(step));
   }
 
+  /// Adds a callable step and transition handler with an explicit set of ports.
   template<typename Step, typename OnTransition,
     typename = std::enable_if_t<detail::callable_not_method<Step>&& detail::callable_not_method<OnTransition>>>
   Sequence::Stage & add(Component & component, const Inputs & ports, Step && step, OnTransition && on_transition)
@@ -5937,6 +6135,7 @@ public:
     return steps().add(component, ports, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
   }
 
+  /// Adds a callable step using the ports declared by the component.
   template<typename Step,
     typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>>>
   Sequence::Stage & add(Component & component, Step && step)
@@ -5952,6 +6151,7 @@ public:
     return steps().add(component, ports, method);
   }
 
+  /// Adds a component method as a step using the component's declared ports.
   template<typename C, typename M, typename R,
     typename = std::enable_if_t<std::is_base_of_v<Component, C>&& std::is_base_of_v<M, C>>>
   Sequence::Stage & add(C & component, R (M::* method)(Cycle &))
@@ -5966,6 +6166,7 @@ public:
     return steps().add(component, ports, object, method);
   }
 
+  /// Adds an object method as a step using the component's declared ports.
   template<typename O, typename M, typename R, typename = std::enable_if_t<std::is_base_of_v<M, O>>>
   Sequence::Stage & add(Component & component, O & object, R (M::* method)(Cycle &))
   {
@@ -5979,12 +6180,14 @@ public:
     return steps().add(component, ports);
   }
 
+  /// Adds the component using its overridden step() and declared ports.
   template<typename C, typename = std::enable_if_t<std::is_base_of_v<Component, C>>>
   Sequence::Stage & add(C & component)
   {
     return steps().add(component);
   }
 
+  /// Adds a callable step and transition handler using the component's declared ports.
   template<typename Step, typename OnTransition,
     typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>&& detail::callable_not_method<Step>&&
     detail::callable_not_method<OnTransition>>>
@@ -6038,6 +6241,7 @@ private:
 /// the order they were made, then those given), and one per chain.
 struct RunReports
 {
+  /// Report of each activity run.
   std::vector<RunReport> activities;
   /// Each chain, as a whole and each of its steps.
   std::vector<ChainReport> chains;
@@ -6336,6 +6540,69 @@ RunReports run(T & ... things)
   return parts.run();
 }
 
+namespace detail
+{
+// An event loop of the next run (D-178): `serve` waits for events from outside CROM (an
+// executor of ROS 2) in a thread of CROM until `stop` makes it return; `stop` is called when
+// the run ends, and again every 20 ms until `serve` returned. It follows no life cycle.
+// What crom_ros2 builds on; it lives until the run ends.
+class EventLoop
+{
+public:
+  EventLoop(
+    Component * component, const std::string & name, const std::string & role, std::function<void()> serve,
+    std::function<void()> stop)
+  : serve_(std::move(serve)), stop_(std::move(stop))
+  {
+    crom_event_loop_t * made = nullptr;
+    check(
+      crom_event_loop_create(
+        component ? component->handle_.get() : nullptr, name.c_str(), role.c_str(), &EventLoop::serve_fn,
+        &EventLoop::stop_fn, this, &made));
+    handle_.reset(made);
+  }
+  EventLoop(const EventLoop &) = delete;
+  EventLoop & operator=(const EventLoop &) = delete;
+
+  // What its code threw, thrown again here; nothing if it threw nothing.
+  void rethrow() const
+  {
+    if (error_) {
+      std::rethrow_exception(error_);
+    }
+  }
+
+private:
+  struct Deleter
+  {
+    void operator()(crom_event_loop_t * h) const noexcept {crom_event_loop_destroy(h);}
+  };
+  static bool serve_fn(void * user)
+  {
+    auto * self = static_cast<EventLoop *>(user);
+    try {
+      self->serve_();
+      return true;
+    } catch (...) {
+      self->error_ = std::current_exception();
+      return false;
+    }
+  }
+  static void stop_fn(void * user)
+  {
+    try {
+      static_cast<EventLoop *>(user)->stop_();
+    } catch (...) {
+    }
+  }
+
+  std::function<void()> serve_;
+  std::function<void()> stop_;
+  std::exception_ptr error_;
+  std::unique_ptr<crom_event_loop_t, Deleter> handle_;
+};
+}  // namespace detail
+
 /// What time it is by the clock of the domain (the system's, a simulator's or a
 /// recording's), for a program without a component (D-124). Inside a step, cycle.now().
 inline Time now()
@@ -6580,6 +6847,7 @@ template<typename T>
 class Mailbox
 {
 public:
+  /// Creates a named bounded mailbox with the supplied capacity.
   Mailbox(const std::string & name, std::size_t capacity)
   : cells_(std::make_shared<std::vector<std::optional<T>>>(capacity))
   {
@@ -6849,6 +7117,7 @@ class Throttle
 public:
   CROM_SMART_PTR_DEFINITIONS(Throttle)
 
+  /// Creates a throttle with the minimum time between allowed calls.
   explicit Throttle(std::chrono::nanoseconds period)
   {
     crom_throttle_t * created = nullptr;
@@ -6875,7 +7144,9 @@ class Rate
 public:
   CROM_SMART_PTR_DEFINITIONS(Rate)
 
-  /// A rate of `hz` cycles per second: a positive, finite number.
+  /// Creates a rate. The first tick is one period from now.
+  /// @param hz Positive, finite number of cycles per second.
+  /// @throws Error If the frequency is invalid or its reciprocal cannot be used as a period.
   explicit Rate(double hz)
   {
     crom_rate_t * created = nullptr;
@@ -6883,7 +7154,9 @@ public:
     handle_.reset(created);
   }
 
-  /// A rate given by its period, which must be greater than zero.
+  /// Creates a rate with a caller-supplied tick interval.
+  /// @param period Positive interval in nanoseconds.
+  /// @throws Error If the period is zero or negative.
   explicit Rate(std::chrono::nanoseconds period)
   {
     crom_rate_t * created = nullptr;
@@ -6891,15 +7164,17 @@ public:
     handle_.reset(created);
   }
 
+  /// The configured interval between ticks.
   std::chrono::nanoseconds period() const
   {
     return std::chrono::nanoseconds(crom_rate_period_ns(handle_.get()));
   }
 
-  /// Sleeps until the next tick.
+  /// Sleeps until the next tick or shutdown. When behind schedule, counts the missed
+  /// ticks and sets the next tick one period from now.
   void sleep() {detail::check(crom_rate_sleep(handle_.get()));}
 
-  /// Ticks that could not be kept.
+  /// Total ticks missed since creation, initially zero.
   std::uint64_t missed() const {return crom_rate_missed(handle_.get());}
 
 private:
@@ -7081,7 +7356,9 @@ inline std::optional<std::string> pinned()
 /// The epochs of the clock before and after a restart.
 struct Restarted
 {
+  /// Domain clock epoch before the restart.
   std::uint32_t before{0};
+  /// Domain clock epoch after the restart.
   std::uint32_t after{0};
 };
 

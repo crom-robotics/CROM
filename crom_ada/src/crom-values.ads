@@ -40,9 +40,12 @@ package Crom.Values is
    --  value for a whole step.
    type Shared is tagged limited private;
 
+   --  The single writing endpoint of an Ada shared value.
    type Shared_Writer is new Any_Port with private;
+   --  A reading endpoint of an Ada shared value.
    type Shared_Reader is new Any_Port with private;
 
+   --  Creates a shared value whose storage is managed by this Ada package.
    procedure Create (S : in out Shared; Name : String);
    --  Its writer: there is one (Argument_Error the second time).
    procedure Writer (S : in out Shared; W : in out Shared_Writer'Class);
@@ -52,6 +55,7 @@ package Crom.Values is
    --  Makes V the latest value, copied over one nobody looks at any more; never waits. From
    --  another activity while the one that owns it runs: Activity_Error.
    procedure Publish (W : in out Shared_Writer; V : Value);
+   --  Publishes V as the latest shared value and returns its sequence number.
    procedure Publish (W : in out Shared_Writer; V : Value; Seq : out Interfaces.Unsigned_64);
 
    --  Fills the next value in place and makes it the latest, without a copy: Fill gets a
@@ -59,6 +63,7 @@ package Crom.Values is
    --  times, one never written). If Fill raises, nothing is published.
    generic
       with procedure Fill (V : in out Value);
+   --  Uses the generic writer to fill the next buffer in place and publishes its sequence number.
    procedure Publish_In_Place (W : in out Shared_Writer; Seq : out Interfaces.Unsigned_64);
 
    --  A copy of the latest value, if there is one; in a step, the one of the start of its
@@ -69,6 +74,7 @@ package Crom.Values is
    --  change whatever the writer does while Look runs.
    generic
       with procedure Look (V : Value);
+   --  Pins the latest buffer and passes it to the generic reader if a value is available.
    procedure Read (R : in out Shared_Reader; Available : out Boolean);
 
    --  The number of the value Get or Read gave last (0: none yet).
@@ -82,9 +88,12 @@ package Crom.Values is
    --  once, and sending never waits. Capacity notices at a time.
    type Mailbox is tagged limited private;
 
+   --  A sending endpoint of a mailbox of Ada values.
    type Mailbox_Sender is new Any_Port with private;
+   --  The sole receiving endpoint of a mailbox of Ada values.
    type Mailbox_Receiver is new Any_Port with private;
 
+   --  Creates a named mailbox with room for Capacity values.
    procedure Create (B : in out Mailbox; Name : String; Capacity : Positive);
    --  A sender: as many as wanted, each usable from several tasks at once.
    procedure Sender (B : in out Mailbox; S : in out Mailbox_Sender'Class);
@@ -100,6 +109,7 @@ package Crom.Values is
    --  Hands every notice that arrived to Receive, in order, each once.
    generic
       with procedure Receive (V : Value);
+   --  Delivers each pending value once in arrival order and returns the number received.
    procedure Drain (R : in out Mailbox_Receiver; Count : out Natural);
 
 private

@@ -344,6 +344,7 @@ package body Crom is
    function To_Time_Span (D : Duration) return Time_Span is (Seconds_Span (Long_Float (D)));
    function Nanoseconds (S : Time_Span) return Interfaces.Integer_64 is (S.Ns);
    function Seconds (S : Time_Span) return Long_Float is (Long_Float (S.Ns) / 1.0E9);
+   function Milliseconds (S : Time_Span) return Long_Float is (Long_Float (S.Ns) / 1.0E6);
 
    function To_Duration (S : Time_Span) return Duration is
       Value : constant Long_Float := Long_Float (S.Ns) / 1.0E9;

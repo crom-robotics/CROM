@@ -45,13 +45,22 @@ class ModeStatus:
     """What the daemon says: the mode asked for, the one reached, how the change stands."""
 
     number: int
+    """Sequence number of the last mode request."""
+
     asked: str
-    #: The last mode reached whole, or None.
+    """Name of the requested mode."""
+
     reached: object
-    #: 'changing', 'reached' or 'failed'.
+    """The last mode reached whole, or None."""
+
     phase: str
+    """'changing', 'reached' or 'failed'."""
+
     cause: str
+    """Reason recorded for the outcome."""
+
     missing: tuple
+    """Items reported as missing for the requested change."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,14 +68,28 @@ class ModeEvent:
     """A change in the history."""
 
     wall_ns: int
+    """Event timestamp on the wall clock, in nanoseconds."""
+
     domain_ns: int
-    #: The mode it came from, or None.
+    """Event timestamp on the domain clock, in nanoseconds."""
+
     from_mode: object
+    """The mode it came from, or None."""
+
     to: str
+    """Name of the target mode."""
+
     cause: str
+    """Reason recorded for the change."""
+
     phase: str
+    """Phase recorded for the change: `'changing'`, `'reached'` or `'failed'`."""
+
     took: float
+    """Duration of the change in seconds."""
+
     detail: tuple
+    """Additional messages recorded during the change."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,9 +99,16 @@ class ModeOutcome:
     ``'in_progress'`` (taken, not finished in time) or ``'superseded'`` (another change)."""
 
     reached: bool
+    """Whether the requested mode was reached."""
+
     now: object = None
+    """Mode reported on failure, or `None` if unavailable or the request succeeded."""
+
     why: str = ''
+    """Reason reported for the failure, or an empty string."""
+
     how: str = ''
+    """Kind of unsuccessful outcome, or an empty string on success."""
 
 
 class _Status(ctypes.Structure):

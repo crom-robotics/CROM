@@ -962,8 +962,23 @@ A ROS 2 node does not have to become a component to use CROM. `ros2_with_crom` i
 its parameter `max_accel`; in the same program, with no component, a CROM activity
 (`crom::Activity`, of the process) drives a simulated motor at
 500 Hz in real time (where the system allows it), with a deadline, and brakes by itself
-when the last order is older than 0.2 s. The executor of `rclcpp` is spun by another
-activity, and the two sides meet in a `crom::Shared`: no lock, no thread of your own.
+when the last order is older than 0.2 s. The two sides meet in a `crom::Shared`: no lock,
+no thread of your own.
+
+The package `crom_ros2` joins them, with one init and one run:
+
+```cpp
+crom::rclcpp::init(argc, argv);                    // CROM and ROS 2: CROM keeps Ctrl-C
+auto node = std::make_shared<rclcpp::Node>("motor_bridge");
+// ... the activities control and report
+crom::rclcpp::run(control, report, node);          // the node's callbacks come as their messages do
+```
+
+The node's callbacks run when their messages arrive, in a thread of CROM that `crom ps`
+shows `serving`; deactivating the program stops CROM's activities, not ROS 2's callbacks.
+`crom::rclcpp::spin_at(node, crom::hz(100.0))` runs them at a rate instead. In Python it is
+`from crom_ros2 import rclpy as crom_rclpy`, `crom_rclpy.init()`, `crom_rclpy.run(control,
+report, node)` (`ros2_with_crom_py`).
 
 The types of CROM are in `crom::` (`crom::geometry_msgs::msg::TwistStamped`, in
 `crom/geometry_msgs/msg/twist_stamped.hpp`), so they live next to those of ROS 2, and
@@ -983,9 +998,10 @@ ros2 topic echo /motor/velocity --field twist.linear.x
 ```
 
 The motor ramps to 0.5 m/s at most at `max_accel`, and brakes to 0 when the publisher
-stops. `crom ps` shows `ros2_with_crom` (the program) with its three activities, the rate of
-each and how late the control loop ever started; ROS 2 sees only the node `motor_bridge`.
-Ctrl-C stops them in order and says how many control steps missed their deadline.
+stops. `crom ps` shows `ros2_with_crom` (the program) with its two activities, the rate of
+each and how late the control loop ever started, and the thread of ROS 2 serving; ROS 2
+sees only the node `motor_bridge`. Ctrl-C stops the activities, then ROS 2, and says how
+many control steps missed their deadline.
 
 ## Notes
 

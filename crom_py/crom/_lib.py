@@ -27,23 +27,58 @@ class Status(enum.IntEnum):
     """What went wrong. The values are those of ``crom_status_t``."""
 
     ARGUMENT = 1
+    """An argument is missing, malformed or outside the supported range."""
+
     NAME = 2
+    """A name violates the ROS naming rules."""
+
     DOMAIN = 3
+    """The domain identifier or shared-memory directory is invalid."""
+
     TYPE = 4
+    """The message type is unavailable or its definition is invalid."""
+
     TYPE_MISMATCH = 5
+    """The existing endpoint uses a different message type."""
+
     TOO_LARGE = 6
+    """The message exceeds the capacity of the topic's buffers."""
+
     MESSAGE = 7
+    """Message encoding or decoding failed."""
+
     SHM = 8
+    """The shared-memory operation failed, such as when every reader slot is occupied."""
+
     IO = 9
+    """A file-system or other input/output operation failed."""
+
     INTERNAL = 10
+    """CROM contained an internal failure. Release the affected handle."""
+
     UNANSWERED = 11
+    """A request received no answer within its deadline."""
+
     WOULD_BLOCK = 12
+    """The caller or execution context requires an operation that can finish without waiting."""
+
     TRANSFORM = 13
+    """The requested transform between frames was unavailable."""
+
     CLOSED = 14
+    """The handle is closed, or the system seal forbids the operation."""
+
     ACTIVITY = 15
+    """A port was assigned to or used by an activity that does not own it."""
+
     MODE = 16
+    """The requested system mode or its mode controller is unavailable."""
+
     POISONED = 17
+    """An interrupted update left the guarded state requiring recovery."""
+
     LOST = 18
+    """One or more service answers were overwritten before the client read them."""
 
 
 class Error(Exception):
@@ -267,6 +302,9 @@ DECODE_FN = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
 TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
+# The code of an event loop and its stop (1.14, D-178): crom_serve_fn, crom_stop_fn.
+SERVE_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
+STOP_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 # Writes a message into a buffer the library lends: crom_fill_fn.
 FILL_FN = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
@@ -616,6 +654,8 @@ def _declare(lib):
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_activity_destroy': (None, [void_p]),
+        'crom_event_loop_create': (c.c_int, [void_p, char_p, char_p, SERVE_FN, STOP_FN, void_p, out_ptr]),
+        'crom_event_loop_destroy': (None, [void_p]),
         'crom_activity_set_step': (c.c_int, [void_p, c.POINTER(CStage)]),
         'crom_activity_on_new_data_of': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
         'crom_activity_on_topics': (c.c_int, [void_p, c.POINTER(char_p), c.c_size_t]),

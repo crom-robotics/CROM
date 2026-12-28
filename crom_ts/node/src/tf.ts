@@ -85,6 +85,7 @@ export class Transform {
   /** A unit quaternion: x, y, z, w. */
   readonly rotation: Four;
 
+  /** Creates a transform from an XYZ translation and a quaternion in XYZW order. */
   constructor(translation: Three = [0, 0, 0], rotation: Four = [0, 0, 0, 1]) {
     this.translation = [...numbers(translation, 3, 'a translation')] as Three;
     this.rotation = [...numbers(rotation, 4, 'a rotation')] as Four;
@@ -283,6 +284,7 @@ export interface VelocityOptions {
 
 /** A transform between two frames at an instant. */
 export interface StampedTransform {
+  /** The transform from the source frame to the target frame. */
   transform: Transform;
   /** The instant it holds at, nanoseconds since the epoch; 0 between frames that never move. */
   stampNs: bigint;
@@ -411,6 +413,7 @@ export class Tf {
     check(tfUpdate(this.open()));
   }
 
+  /** Releases the transform buffer. */
   close(): void {
     if (this.handle) tfDestroy(this.handle);
     this.handle = null;
@@ -456,6 +459,7 @@ export class TfBroadcaster {
     check(tfSendStatic(this.open(), frame(parent, 'parent'), frame(child, 'child'), transform.c()));
   }
 
+  /** Releases the broadcaster and its outputs. */
   close(): void {
     if (this.handle) broadcasterDestroy(this.handle);
     this.handle = null;

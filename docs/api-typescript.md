@@ -257,7 +257,9 @@ Made before a run, the run goes on from where they left it, never back down (des
 component, are of the component of the process: the first, its main run, which drives its
 life cycle (`start`, `onTransition`); the others, its activities, which follow it. That
 component is one per process, called as the script; CROM sees it, ROS 2 does not. `now()`
-is the clock of the domain, in nanoseconds.
+is the clock of the domain, in nanoseconds. Pass a duration in signed `bigint` nanoseconds
+to `milliseconds()` from `@crom/node` or `@crom/types` to get fractional milliseconds as a
+`number`. For example, `milliseconds(now() - start)` converts the elapsed time since `start`.
 
 ### Activities and `run(...components)`
 
@@ -711,7 +713,8 @@ What needs either is not offered, by design:
 - **`follow` with code** (`follow_with`): the code of a follower would be called by the
   thread of its leader; it goes in the `onTransition` of the leader.
 - **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a
-  real-time loop of CROM in one program, which needs the threads above. A program of Node
+  real-time loop of CROM in one program (`crom_ros2`, for `rclcpp` and `rclpy`), which
+  needs the threads above and a client library of ROS 2 for the language. A program of Node
   talks to ROS 2 through the topics of CROM, as every component does.
 
 Not offered yet, though nothing stands in the way: the settings of a TF buffer (how far

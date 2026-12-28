@@ -654,7 +654,7 @@ impl<S: Source> Component<S> {
 }
 
 /// Several components that run one after the other, in a fixed order, in every cycle, in
-/// a thread CROM makes: a [`Sequence`] that [`run_all`] runs next to the activities, with
+/// a thread CROM makes: a [`Sequence`] that [`run`] runs next to the activities, with
 /// the same life cycle, barrier and end. What a chain is given becomes its own, as for an
 /// activity.
 pub struct Chain<'a> {
@@ -942,6 +942,7 @@ pub fn drive(
     on_transition: impl FnMut(Transition) -> Result<(), Error>,
     activities: Vec<Activity<'_>>,
     chains: Vec<Chain<'_>>,
+    loops: Vec<crate::EventLoop>,
 ) -> Result<Reports, Error> {
     let asks = |a: &Activity<'_>| matches!(&a.engine, Engine::Ready(r) if r.schedule.calls_in_thread());
     if activities.iter().any(asks) || chains.iter().any(|l| l.schedule.calls_in_thread()) {
@@ -956,6 +957,7 @@ pub fn drive(
         names,
         activities,
         chains,
+        loops,
     )
 }
 
@@ -1026,6 +1028,7 @@ pub struct Planned<'a, 'l> {
     names: Vec<String>,
     activities: Vec<Activity<'a>>,
     chains: Vec<Chain<'l>>,
+    loops: Vec<crate::EventLoop>,
     codes: CodesBack,
 }
 
@@ -1062,8 +1065,8 @@ impl CodesBack {
 impl Planned<'_, '_> {
     /// Runs it: see [`run`]. What it ends with, and the code to give back.
     pub fn run(self) -> (Result<Reports, Error>, CodesBack) {
-        let Planned { drivers, names, activities, chains, codes } = self;
-        (drive_all(drivers, names, activities, chains), codes)
+        let Planned { drivers, names, activities, chains, loops, codes } = self;
+        (drive_all(drivers, names, activities, chains, loops), codes)
     }
 }
 
@@ -1194,7 +1197,9 @@ pub fn plan_run<'a, 'l, S: Source>(
             return Err(e);
         }
     }
-    Ok(Planned { drivers, names, activities: all, chains, codes })
+    // Their event loops (D-178), in the order they were made.
+    let loops = components.iter().flat_map(|c| c.take_event_loops()).collect();
+    Ok(Planned { drivers, names, activities: all, chains, loops, codes })
 }
 
 // The code of a component for its transitions while a run holds it.
@@ -1221,6 +1226,7 @@ fn drive_all(
     names: Vec<String>,
     activities: Vec<Activity<'_>>,
     chains: Vec<Chain<'_>>,
+    loops: Vec<crate::EventLoop>,
 ) -> Result<Reports, Error> {
     // Each chain is traced as a whole under the first component of the run.
     let run_domain = drivers.first().and_then(|d| d.cycle.domain().cloned()).or_else(|| {
@@ -1356,6 +1362,18 @@ fn drive_all(
             }
             return Err(e);
         }
+        // The event loops (D-178), once every activity goes: they follow no life cycle.
+        let (loops, unmade) = crate::event_loop::start(threads, loops, &together);
+        if let Some(e) = unmade {
+            together.store(true, Ordering::SeqCst);
+            crate::event_loop::stop(loops);
+            for (_, _, handle) in handles {
+                if let Err(panic) = handle.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            return Err(e);
+        }
         // This thread drives the life cycles: nothing else, so a transition never waits for
         // a step of its own; or, with the activity or chain that runs here, between its steps.
         let mut here_done = None;
@@ -1387,6 +1405,7 @@ fn drive_all(
             Some(Done::Steps(report)) => chained[chain_here_at.unwrap_or(0)] = Some(report),
             None => {}
         }
+        let mut panicked = None;
         for (a, l, handle) in handles {
             match handle.join() {
                 Ok(Ok(Some(Done::Activity(report)))) => activities[a.unwrap_or(0)] = Some(report),
@@ -1395,8 +1414,17 @@ fn drive_all(
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }
-                Err(panic) => std::panic::resume_unwind(panic),
+                Err(panic) => {
+                    panicked.get_or_insert(panic);
+                }
             }
+        }
+        // The activities stopped: then the event loops, asked to stop and waited for.
+        if let Some(e) = crate::event_loop::stop(loops) {
+            first.get_or_insert(e);
+        }
+        if let Some(panic) = panicked {
+            std::panic::resume_unwind(panic);
         }
         match first {
             Some(e) => Err(e),

@@ -61,6 +61,7 @@ package Crom.Actions is
    --  Serves action Name of C, one goal at a time.
    procedure Serve (S : in out Server; C : in out Component'Class; Name : String; Opt : Options := Default_Options);
 
+   --  Sets how the server handles a new goal while pursuing another.
    procedure Set_When_Busy (S : in out Server; Busy : When_Busy);
 
    --  Looks at what arrived. Once per step, before the calls below.
@@ -68,6 +69,7 @@ package Crom.Actions is
 
    --  While no goal is pursued: the next goal asked for, to be taken or not with Decide.
    procedure Offer (S : in out Server; G : out Goal; Available : out Boolean);
+   --  Accepts or rejects the goal most recently offered by Take_Goal.
    procedure Decide (S : in out Server; Take : Boolean);
 
    --  Polls, and decides on the goals offered, oldest first, by what Wanted says of each,
@@ -75,6 +77,7 @@ package Crom.Actions is
    --  and the first exception is raised at the end.
    generic
       with function Wanted (G : Goal) return Boolean;
+   --  Tests pending goals with Wanted in arrival order until a goal is accepted.
    procedure Decide_All (S : in out Server);
 
    --  Polls, and takes the first goal offered without reading it: whether one was taken.
@@ -93,6 +96,7 @@ package Crom.Actions is
    --  Says how the goal being pursued ended, with its result: the server is free again.
    procedure Finish (S : in out Server; Status : Goal_Status; R : Result);
 
+   --  Releases the single-goal server and its port.
    procedure Close (S : in out Server);
 
    ------------------------------------------
@@ -101,6 +105,7 @@ package Crom.Actions is
 
    --  The name of a goal (unique_identifier_msgs/UUID).
    type Goal_Id is array (1 .. 16) of Interfaces.Unsigned_8;
+   --  A list of action goal identifiers.
    type Goal_Id_List is array (Positive range <>) of Goal_Id;
 
    --  Where a goal is: not known, accepted and not pursued yet, pursued, or pursued and asked
@@ -113,6 +118,7 @@ package Crom.Actions is
    --  is asked, with Schedule.On_Request.
    type Goals_Server is new Any_Port with private;
 
+   --  Connects a server that can pursue several goals for the named action.
    procedure Serve
      (S : in out Goals_Server; C : in out Component'Class; Name : String; Opt : Options := Default_Options);
 
@@ -126,6 +132,7 @@ package Crom.Actions is
    --  Accepts the goal (the server pursues it until Finish) or rejects it.
    procedure Decide (S : in out Goals_Server; Id : Goal_Id; Take : Boolean);
 
+   --  Returns the current state of Id, or Unknown if the server does not know it.
    function Status (S : in out Goals_Server; Id : Goal_Id) return Goal_State;
 
    --  The next goal asked to stop that the step was not told about yet. The server keeps
@@ -135,17 +142,20 @@ package Crom.Actions is
    --  The goals being pursued now.
    function Pursued (S : in out Goals_Server) return Goal_Id_List;
 
+   --  Publishes feedback for the goal identified by Id.
    procedure Send_Feedback (S : in out Goals_Server; Id : Goal_Id; F : Feedback);
 
    --  Says how a goal ended, with its result.
    procedure Finish (S : in out Goals_Server; Id : Goal_Id; Status : Goal_Status; R : Result);
 
+   --  Releases the multi-goal server and its port.
    procedure Close (S : in out Goals_Server);
 
    ----------------
    -- A client --
    ----------------
 
+   --  Sends goals or cancellation requests and reads feedback and results for an action.
    type Client is new Ada.Finalization.Limited_Controlled with private;
 
    --  Asks action Name. It does not need to be served yet.
@@ -183,6 +193,7 @@ package Crom.Actions is
    --  The same within Crom.Action_Timeout (60 s), as in every language.
    procedure Ask (Cl : in out Client; G : Goal; Status : out Goal_Status; R : out Result);
 
+   --  Releases the action client and its port.
    procedure Close (Cl : in out Client);
 
 private

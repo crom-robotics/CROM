@@ -840,7 +840,7 @@ impl Schedule {
     /// Whether the component offers the services of a managed node of ROS 2
     /// (`change_state`, `get_state`... of `lifecycle_msgs`, and `transition_event`), so
     /// that `ros2 lifecycle` and the lifecycle managers of ROS 2 drive it. By default,
-    /// a component that takes part in its transitions ([`Schedule::managed`]) or that
+    /// a component that takes part in its transitions or that
     /// does not start active offers them, and the others do not: they are the ones
     /// written to be driven. `crom lifecycle` works on every component either way.
     pub fn lifecycle_services(mut self, offered: bool) -> Self {
@@ -1179,7 +1179,7 @@ pub enum Begin {
     /// its sequence. Its component is not active, or it goes at a rate of its own and
     /// this is not one of its cycles.
     Rest,
-    /// Only with [`Schedule::managed`]: the component is asked to make this transition.
+    /// When transition handling is enabled, the component is asked to make this transition.
     /// Whoever drives the cycles runs its code for it and calls
     /// [`Cycle::transition_done`] to accept or refuse it.
     Transition(Transition),

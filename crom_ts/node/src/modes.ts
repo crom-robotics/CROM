@@ -64,6 +64,7 @@ const PHASES = ['changing', 'reached', 'failed'] as const;
 
 /** How a change of mode ended. */
 export interface ModeOutcome {
+  /** Whether the requested mode was reached. */
   reached: boolean;
   /** The mode it is in after a failure (a fallback, or the safe one); undefined for none. */
   now?: string;
@@ -75,11 +76,17 @@ export interface ModeOutcome {
 
 /** What the daemon says of the modes. */
 export interface ModeStatus {
+  /** Number of the latest mode request. */
   number: bigint;
+  /** Mode requested by the latest request. */
   asked: string;
+  /** Reached mode, or null when the change did not reach one. */
   reached?: string;
+  /** Current phase or terminal state of the request. */
   phase: (typeof PHASES)[number];
+  /** Reason recorded for the outcome. */
   cause: string;
+  /** Items that prevented the change from completing. */
   missing: string[];
   /** The modes, from the most capable to the safest. */
   names: string[];
@@ -87,13 +94,21 @@ export interface ModeStatus {
 
 /** A change in the history of the modes. */
 export interface ModeEvent {
+  /** Time of the event on the wall clock in nanoseconds. */
   wallNs: bigint;
+  /** Time of the event on the domain clock in nanoseconds. */
   domainNs: bigint;
+  /** Mode at the start of the change, if any. */
   from?: string;
+  /** Mode requested by the change. */
   to: string;
+  /** Reason recorded for the outcome. */
   cause: string;
+  /** Outcome of the change. */
   phase: (typeof PHASES)[number];
+  /** Elapsed time of the change. */
   took: number;
+  /** Additional messages recorded during the change. */
   detail: string[];
 }
 
@@ -254,6 +269,7 @@ export class Modes {
     }
   }
 
+  /** Releases the mode management handle. */
   close(): void {
     if (this.handle) modesDestroy(this.handle);
     this.handle = null;

@@ -287,6 +287,7 @@ report = component.run(step, hz=20.0, inputs=[scan])
 `crom.Time`, an instant of the clock of the domain; what is between two is a `crom.Duration`
 (`crom.Duration(0.5)` is half a second), with a sign. Their arithmetic saturates instead of
 overflowing, and `to_msg()` / `from_msg()` convert to and from `builtin_interfaces`.
+The `Duration.milliseconds` property gives signed fractional milliseconds as a `float`.
 `crom.shutdown('reason')` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`rt_metronome_py` in `crom_examples` measures it).
@@ -452,6 +453,37 @@ domain. A run takes either components or activities of the process: mixing them 
 `crom.Status.ARGUMENT`. That component is one per process, called as the script (`/motor_bridge` for
 `motor_bridge.py`); CROM sees it, ROS 2 does not. `run_process.py` and `ros2_with_crom.py` in
 `crom_examples` are complete programs.
+
+### ROS 2 and CROM in one program: `crom_ros2.rclpy`
+
+The package `crom_ros2` joins CROM and `rclpy` (D-178), and is the only part of CROM that
+imports it:
+
+```python
+from crom_ros2 import rclpy as crom_rclpy
+
+crom_rclpy.init()                         # crom.init and rclpy.init: CROM keeps Ctrl-C, ROS 2 gets --ros-args
+node = rclpy.create_node('motor_bridge')
+control = crom.activity('control', step, period=0.002)
+crom_rclpy.run(control, report, node)     # until Ctrl-C: activities, then ROS 2, stop in order
+crom_rclpy.run(robot, node, executor)     # components, nodes and executors, in any order
+crom_rclpy.run(control, crom_rclpy.spin_at(node, hz=100.0))   # callbacks in turns
+```
+
+- `run(*things)` takes, mixed, what `crom.run` takes (components, activities, chains) and
+  ROS 2 nodes and executors. Loose nodes go to one `SingleThreadedExecutor` it makes; each
+  executor spins in an **event loop** of CROM: a thread of the run with no schedule and no
+  life cycle, which `crom ps` shows as `serving` (`/ros2_with_crom_py:rclpy`). A callback
+  runs when its message comes, not at the next poll: the executor waits without the GIL. When the run ends the
+  activities stop first, then each executor is told to stop and waited for: no callback
+  runs after `run` returns. What a callback raises leaves `run`. It returns CROM's reports.
+- **Life cycles stay apart**: `crom lifecycle set /program deactivate` stops CROM's
+  activities, never ROS 2's callbacks.
+- `spin_at(node_or_executor, **schedule)` (the keywords of `crom.activity`) is the explicit
+  option: an activity of the process that runs the ready callbacks in each of its turns,
+  never outside them; it follows the life cycle of the process.
+- ROS 2 is shut down when a run ends with CROM stopped (Ctrl-C, `crom.shutdown()`), or when
+  the program exits.
 
 ### Waking on data, on requests and on triggers
 
