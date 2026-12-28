@@ -757,6 +757,8 @@ fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
     let playing = AtomicBool::new(true);
     let seen = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
+        // Told to stop on any way out, a failed assertion included: never a scope that waits for ever.
+        let _stop_on_exit = crom_shm::guard::defer(|| playing.store(false, Ordering::SeqCst));
         let watching = scope.spawn(|| {
             let schedule = crom::Schedule::every(Duration::from_millis(4)).handle_signals(false);
             let mut cycle = crom::Cycle::for_component(&watcher, schedule).unwrap();

@@ -84,6 +84,20 @@ impl Drop for TestDomain {
 /// Runs `f` when dropped, also when a panic unwinds: see [`crom_shm::guard::defer`].
 pub use crom_shm::guard::{defer, Defer};
 
+/// Asks the components `nodes` of `domain` to shut down if dropped while a panic unwinds: a
+/// run a test ends by a transition, or that ends by its own stages, never outlives a failed
+/// assertion, and the scope that joins it returns (`let _end = shutdown_on_panic(&d, &["/a"]);`
+/// before the run is spawned). Nothing here panics again.
+pub fn shutdown_on_panic<'a>(domain: &'a Domain, nodes: &'a [&'a str]) -> Defer<impl FnOnce() + 'a> {
+    defer(move || {
+        if std::thread::panicking() {
+            for node in nodes {
+                let _ = crate::manage::transition(domain, node, crate::Transition::Shutdown, Duration::from_secs(5));
+            }
+        }
+    })
+}
+
 /// Waits until `condition` is true, at most `timeout`; if it never is, panics saying `what`
 /// it waited for.
 pub fn wait_until(mut condition: impl FnMut() -> bool, what: &str, timeout: Duration) {

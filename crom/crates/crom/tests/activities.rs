@@ -544,6 +544,9 @@ fn shutting_the_component_down_ends_every_activity() {
         activities.push(activity);
     }
     let reports = std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = t.domain();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/robot"]);
         let c = &c;
         let run = s.spawn(move || crom::run(&[c], activities, vec![]).map(|r| r.activities));
         wait_for("the steps", || started.load(Ordering::SeqCst) > 4);

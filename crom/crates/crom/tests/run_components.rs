@@ -74,16 +74,6 @@ impl Drop for TestDomain {
     }
 }
 
-// Ends the run when dropped: a failed check inside a scope stops the run instead of
-// leaving the scope waiting for it forever.
-struct EndsRun(Arc<AtomicBool>);
-
-impl Drop for EndsRun {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 // Whether this machine lets a thread run real time: rates are promised only then (16.18).
 fn real_time_permitted() -> bool {
     std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
@@ -148,7 +138,6 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
         let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 5 && detected.load(Ordering::SeqCst) > 5);
         // Starting active, its code already saw configure and activate.
         let before = detector_saw.load(Ordering::SeqCst);
@@ -179,7 +168,6 @@ fn each_component_has_its_own_life_cycle_and_its_own_code_for_it() {
         let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let detector = &detector;
         let run = s.spawn(move || crom::run(&[detector], vec![again], vec![]));
-        let _ends = EndsRun(stop.clone());
         assert_eq!(t.ask("/detector", Transition::Deactivate), TRANSITION_OK);
         stop.store(true, Ordering::SeqCst);
         assert_eq!(t.ask("/detector", Transition::Activate), TRANSITION_OK);
@@ -202,7 +190,6 @@ fn a_component_starts_in_the_state_it_says() {
         let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("the detector", || detected.load(Ordering::SeqCst) > 10);
         assert_eq!(t.state_of("/camera"), Some(State::Unconfigured));
         assert_eq!(grabbed.load(Ordering::SeqCst), 0);
@@ -223,6 +210,9 @@ fn one_component_finalized_ends_the_run_of_all() {
     let grab = counting(&camera, "grab", &grabbed, &stop);
     let detect = counting(&detector, "detect", &detected, &stop);
     let reports = std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = Domain::with_dir(7, &t.dir).unwrap();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/camera", "/detector"]);
         let (camera, detector) = (&camera, &detector);
         let run = s.spawn(move || crom::run(&[camera, detector], vec![grab, detect], vec![]));
         wait_for("both working", || grabbed.load(Ordering::SeqCst) > 3 && detected.load(Ordering::SeqCst) > 3);
@@ -238,6 +228,9 @@ fn components_without_activities_stay_alive_until_the_run_is_ended() {
     let t = TestDomain::new();
     let (holder, other) = (t.component("holder"), t.component("other"));
     std::thread::scope(|s| {
+        // On a failed assertion the run is shut down, and the scope returns.
+        let domain = Domain::with_dir(7, &t.dir).unwrap();
+        let _end = crom::testing::shutdown_on_panic(&domain, &["/holder", "/other"]);
         let (holder, other) = (&holder, &other);
         let run = s.spawn(move || crom::run(&[holder, other], vec![], vec![]));
         // Alive: its services answer.
@@ -263,7 +256,6 @@ fn a_follower_is_driven_by_its_leader_in_the_same_run() {
         let _stop_on_exit = crom_shm::guard::defer(|| stop.store(true, Ordering::SeqCst));
         let (robot, arm) = (&robot, &arm);
         let run = s.spawn(move || crom::run(&[robot, arm], vec![wave], vec![]));
-        let _ends = EndsRun(stop.clone());
         wait_for("the arm", || moved.load(Ordering::SeqCst) > 3);
         assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
         let now = moved.load(Ordering::SeqCst);
