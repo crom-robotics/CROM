@@ -1228,6 +1228,15 @@ pub fn plan_run<'a, 'l, S: Source>(
             activity.owner.several.store(mine.len() > 1, Ordering::Release);
         }
     }
+    // A component with a single activity: every topic of it is that activity's (8.25 rule 1).
+    for (component, name) in components.iter().zip(&names) {
+        let mut mine = all.iter_mut().filter(|a| a.is_of(name));
+        if let (Some(only), None) = (mine.next(), mine.next()) {
+            if let Engine::Ready(Ready { cycle, .. }) | Engine::Waiting(cycle, _) = &mut only.engine {
+                cycle.own_all_of(*component);
+            }
+        }
+    }
     // Who shares each guarded state: the activities, and the chains with a step, of every
     // component of the run that uses it (D-161), each once.
     type Shared<'o> = (Box<dyn crate::guarded::Sharing>, Vec<&'o Arc<Owner>>);
