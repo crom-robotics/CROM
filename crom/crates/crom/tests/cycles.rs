@@ -138,20 +138,15 @@ fn a_component_has_one_main_cycle_and_others_with_a_name() {
     let _theirs = Cycle::for_component_as(&d, "fast", every(1)).unwrap();
 }
 
-// Shuts the component down if the test fails, so that its cycles end and the scope that
-// runs them returns.
-struct EndOnPanic<'a>(&'a TestDomain, &'a str);
-
-impl Drop for EndOnPanic<'_> {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        // Nothing here may panic again: that would abort the whole test binary.
-        let found = crom_shm::scan_status(&self.0.domain().status_dir()).unwrap_or_default();
-        if let Some((path, _)) = found.into_iter().find(|(_, info)| info.name == self.1) {
-            let _ = crom_shm::request(&path, Transition::Shutdown as u64, Duration::from_secs(5));
-        }
+// Shuts the component `name` down if the test fails, so that its cycles end and the scope that
+// runs them returns. Nothing here may panic again: that would abort the whole test binary.
+fn end_on_panic(t: &TestDomain, name: &str) {
+    if !std::thread::panicking() {
+        return;
+    }
+    let found = crom_shm::scan_status(&t.domain().status_dir()).unwrap_or_default();
+    if let Some((path, _)) = found.into_iter().find(|(_, info)| info.name == name) {
+        let _ = crom_shm::request(&path, Transition::Shutdown as u64, Duration::from_secs(5));
     }
 }
 
@@ -165,7 +160,7 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
     std::thread::scope(|scope| {
         // An assertion that fails ends the cycles too: otherwise the scope waits for them
         // for ever, and the failure is never told.
-        let _end = EndOnPanic(&t, "/robot");
+        let _end = crom::testing::defer(|| end_on_panic(&t, "/robot"));
         // Cycles with a name of their own (what an activity has): they follow the life cycle
         // the main one drives.
         let quick = scope.spawn(|| {
