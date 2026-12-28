@@ -7584,9 +7584,9 @@ recovers (it falls behind and counts, it never blocks a writer).
     seeds 2 and 3, 36 to 52 s): router a connected to router b twice within 0.6 s after one
     close ("Successfully connected to configured peer" twice), and router b then dropped what
     came ("zenoh::bug: Unknown source ZID", 16 000 to 18 600 times) until the next close and
-    connect mended it. It is `rmw_zenohd`'s (Zenoh 1.10.1), outside CROM; open: report it to
-    Zenoh with these logs (asking fmrico before posting), and look for a configuration that
-    avoids the second connect. The bench keeps failing on it, as it must.
+    connect mended it. It is a known limitation of `rmw_zenohd` (Zenoh 1.10.1), outside CROM
+    and not reported upstream (fmrico, 2026-12-28): the bench detects it and keeps failing on
+    it, as it must; no configuration of the routers was looked for.
   - What grew (cromd threads 19 to 25, descriptors 41 to 49; router b 9 to 11 threads) was, by
     the names the bench now gives (threads by pool, descriptors by kind, at the floors), the
     gateway's bridges for the other side (`cromd-forward`, `cromd-requests`, reply topics),
@@ -7793,6 +7793,13 @@ same; the bench's `two_machines` judges, as now, that no message is ever read wr
   the processor's CRC32C instruction, which the core does not use: it would take either a
   dependency that uses it or encapsulated `unsafe` (`std::arch`), both for fmrico. Open: that
   choice; the latency bench of 13.7 with and without, between two machines.
+- **After 1.0: the processor's CRC32C** (fmrico, 2026-12-28). The cost above is the software
+  CRC (slice by eight), the one function of the core for every check (D-110, D-166, D-185,
+  the black box: `integrity::crc32c`). With the processor's instruction (x86-64 SSE4.2,
+  AArch64 CRC) through `std::arch`, detected once per process, with the software CRC as the
+  fallback giving the same result and never a failure, a 48 KiB message would cost some 5 us
+  instead of 51; it needs encapsulated `unsafe` in `crom-shm`'s `sys.rs`, postponed until
+  after 1.0.
 - **Confirming the cause.** The instrumentation is kept (checksums at the put, at the return
   of a loan and at the receive; the bench keeps every message read wrong, whole); in the runs
   since it was added (16 full runs, 0 messages read wrong) the corruption did not come again.

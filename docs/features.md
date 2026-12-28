@@ -210,6 +210,10 @@ between them is cut:
   `rmw_zenohd`), both routers declare again what their side has, and everything resumes:
   nothing in CROM has to be started again. Past the routers' lease (60 s) the link closes
   whatever the traffic, and is made again the same way.
+- **A known limitation of the router.** With `rmw_zenohd` of Zenoh 1.10.1, a link that was closed
+  is sometimes made again twice at once, and the router at the other end then drops what comes
+  ("Unknown source ZID" in its log) until the link is closed and made again by the next cut. CROM
+  cannot mend it from its side; the stress bench detects it (`two_machines`, full level).
 - **What crosses is checked end to end** (D-185). Every message one CROM daemon sends to another
   (a sample, a request, a reply) carries a check of its bytes, its number and its stamp, made as
   it is read from shared memory; the receiving daemon verifies it before anything is written or
