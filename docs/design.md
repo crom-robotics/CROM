@@ -3882,7 +3882,15 @@ report and what the system shows, and a report. Every scenario is reproducible f
 - no crash, no hang (a watchdog per process), every process ends cleanly when told;
 - deadlines: no late cycle where real time is granted; elsewhere, counted and bounded;
 - resources bounded: RSS, descriptors and threads stop growing after warm-up; nothing left in
-  `/dev/shm` or the domain directory after the end; the daemon cleans after killed processes;
+  `/dev/shm` or the domain directory after the end; the daemon cleans after killed processes.
+  Growth is judged one way in every scenario (`watch.rs`): by the floors of the steady part,
+  each process from the end of its own warm-up, never by the highest samples, which also count
+  what a process holds a moment (a file being written, a round of the discoverer, a request
+  served); a server's descriptors follow its live clients (two per client, D-171). Where
+  descriptors run out (`exhaustion`), the bench counts them once the discoverer is done
+  (`discoverer::settle`): what a port given back took is free at once and a refused open keeps
+  nothing; how many fit again is said, not promised (an open, and the discoverer when another
+  process changes the domain, need one or two for a moment);
 - what the tools show matches what the scenario did.
 
 **Levels.**

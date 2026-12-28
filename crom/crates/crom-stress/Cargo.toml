@@ -17,3 +17,4 @@ path = "src/main.rs"
 
 [dependencies]
 crom.workspace = true
+crom-shm.workspace = true
