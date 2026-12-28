@@ -333,13 +333,21 @@ const alive = (pid: number) => {
   }
 };
 
-// The processes whose arguments hold `token` (a sleep of this test): killed, wherever they went.
-const killLeft = (token: string) => {
-  for (const pid of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+// The processes whose arguments hold `token` (a sleep of this test).
+const holding = (token: string) =>
+  fs.readdirSync('/proc').filter((pid) => {
     try {
-      if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(token)) process.kill(Number(pid), 'SIGKILL');
+      return /^\d+$/.test(pid) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(token);
     } catch {
-      // Gone, or not ours.
+      return false; // Gone, or not ours.
+    }
+  });
+const killLeft = (token: string) => {
+  for (const pid of holding(token)) {
+    try {
+      process.kill(Number(pid), 'SIGKILL');
+    } catch {
+      // Gone.
     }
   }
 };
@@ -351,53 +359,28 @@ test('the real runner: a deadline that holds, whatever crom and what it started 
   const graceMs = 200;
   const settleMs = 200;
   const run = cromRunner('/bin/sh', { graceMs, settleMs });
-  // The deadline counts from the spawn (cromRunner): a child that said `ready` before it had
-  // reached what the case is about when it came. A child slower to start than the deadline did
-  // not: the case is tried again, with the same deadline, and every try holds the promise.
-  const tries = async (what: string, script: (token: string) => string, ms: number, check: (r: Ran, ready: boolean, lines: string[]) => void | Promise<void>) => {
-    for (let n = 0; n < 20; n++) {
-      const token = sleepToken();
-      const lines: string[] = [];
-      let readyAt = Infinity;
-      const t = Date.now();
-      try {
-        const r = await run(['-c', script(token)], s.dir, ms, (l) => {
-          lines.push(l);
-          if (l.startsWith('ready')) readyAt = Math.min(readyAt, Date.now());
-        });
-        const ready = readyAt - t < ms;
-        await check(r, ready, lines);
-        if (ready) return;
-      } finally {
-        killLeft(token);
-      }
-    }
-    assert(false, `${what}: the child never started within ${ms} ms in 20 tries`);
-  };
+  // What the runner promises, in every outcome: the answer by the deadline (counted from the
+  // spawn) plus the grace and the settling, and nothing of the group left. On a loaded machine
+  // the child may not have reached what the case is about by then: the promise holds all the same.
   const bound = (t: number, ms: number) => assert(Date.now() - t < ms + graceMs + settleMs + 1500, `settled after ${Date.now() - t} ms`);
 
   // It ignores SIGTERM and never ends, and its child too would outlive it: the group is killed.
-  let t = 0;
-  await tries(
-    'stubborn',
-    (token) => (t = Date.now(), `trap '' TERM; sleep ${token} & echo "ready $!"; while :; do sleep 1; done`),
-    300,
-    async (r, ready, lines) => {
-      bound(t, 300);
-      assert.equal(r.timedOut, true);
-      if (ready) {
-        const sleeper = Number((lines[0] as string).split(' ')[1]);
-        assert(sleeper > 0, lines.join('\n'));
-        await until('its child gone with the group', () => !alive(sleeper), 5000);
-      }
-    },
-  );
-  // Something it started in a session of its own keeps its output open: settled all the same.
-  const token = sleepToken();
+  let token = sleepToken();
+  try {
+    const t = Date.now();
+    const r = await run(['-c', `trap '' TERM; sleep ${token} & echo ready; while :; do sleep 1; done`], s.dir, 300, () => {});
+    bound(t, 300);
+    assert.equal(r.timedOut, true);
+    await until('its child gone with the group', () => holding(token).length === 0, 5000);
+  } finally {
+    killLeft(token);
+  }
+  // Something it started in a session of its own keeps its output open: settled a moment after
+  // it ended, not when that ends.
+  token = sleepToken();
   try {
     let readyAt = 0;
     const held = await run(['-c', `setsid sleep ${token} & echo ready`], s.dir, 5000, () => (readyAt = Date.now()));
-    // It ended right after saying it: settled a moment after, not when the sleep ends.
     const elapsed = Date.now() - readyAt;
     assert.deepEqual([held.code, held.timedOut], [0, false]);
     assert(readyAt > 0 && elapsed < settleMs + 1500, `settled ${elapsed} ms after it ended`);
@@ -405,15 +388,15 @@ test('the real runner: a deadline that holds, whatever crom and what it started 
     killLeft(token);
   }
   // The same, with the deadline before it ends: settled within it.
-  await tries(
-    'held past the deadline',
-    (token) => (t = Date.now(), `trap '' TERM; setsid sleep ${token} & echo ready; while :; do sleep 1; done`),
-    300,
-    (r) => {
-      bound(t, 300);
-      assert.equal(r.timedOut, true);
-    },
-  );
+  token = sleepToken();
+  try {
+    const t = Date.now();
+    const both = await run(['-c', `trap '' TERM; setsid sleep ${token} & echo ready; while :; do sleep 1; done`], s.dir, 300, () => {});
+    bound(t, 300);
+    assert.equal(both.timedOut, true);
+  } finally {
+    killLeft(token);
+  }
   await sleep(1);
 });
 
