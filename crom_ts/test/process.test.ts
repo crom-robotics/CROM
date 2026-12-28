@@ -18,7 +18,7 @@
 import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { CromError, now, run, Status } from '@crom/node';
+import { CromError, info, log, now, run, Status, warn } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-process-${process.pid}`;
 // Gone when the process ends: what closes after the tests does not make it again.
@@ -42,6 +42,9 @@ test('a program runs cycles with no component: of the process, as one life cycle
   assert.equal(fast, 0, 'no step before the main run takes the process to work');
   const main = run({ hz: 50, onTransition: (t) => (seen.push(t), true) }, (cycle) => {
     slow++;
+    // Nothing in hand: it says things as the process.
+    info(`a step of the process says ${slow}`);
+    if (slow === 1) warn('and warns once');
     if (slow === 10) {
       done = true;
       cycle.stop();
@@ -51,6 +54,7 @@ test('a program runs cycles with no component: of the process, as one life cycle
   assert.equal(m.steps, 10);
   assert(a.steps > 10, `${a.steps} fast steps`);
   assert.deepEqual(seen, ['configure', 'activate']);
+  assert.throws(() => log('loud' as never, 'no such level'), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   // An activity has no life cycle of its own, and one name runs once at a time.
   await assert.rejects(
     run({ hz: 10, name: 'x', start: 'inactive' }, () => undefined),

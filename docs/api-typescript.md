@@ -100,6 +100,12 @@ A component says what it has to say as a node of ROS 2 does: `component.info(tex
 of ROS 2, and on `/rosout`. Below `info` they are left out unless the environment says
 otherwise (`CROM_LOG_LEVEL=debug`).
 
+`info('...')` from `@crom/node` (and `debug`, `warn`, `error`, `fatal`, `log(level, text)`),
+functions of the package, say it as the component of the process (D-124), for a program without a component of its own: a
+step of an activity of the process, a callback, main. The same line with the name of the
+program, on the console and in the black box, not on `/rosout` (the component of the process
+is out of the graph of ROS 2).
+
 ## Starting, stopping and errors
 
 A program starts and ends as in ROS 2: `init()` first, then work while `ok()` (or in a

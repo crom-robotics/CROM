@@ -67,7 +67,8 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket', 'Velocity',
     'Transform', 'Trigger', 'DataTrigger',
-    'action', 'action_timeout', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
+    'action', 'action_timeout', 'activity', 'debug', 'error', 'fatal', 'info', 'init', 'installed_types', 'log',
+    'message', 'now', 'ok', 'service', 'set_log_level', 'warn',
     'set_on_transition', 'start_in',
     'service_timeout', 'shutdown',
     'system_manager', 'system_modes', 'system_view', 'system_watch', 'type_definition', 'why',
@@ -4171,6 +4172,50 @@ def now():
     ns = ctypes.c_int64()
     _lib.check(_lib.lib.crom_now_ns(None, ctypes.byref(ns)))
     return Time(ns.value)
+
+
+def log(level, message):
+    """Say something for people as the component of the process (D-124), for a program without
+    a component of its own: a step of an activity of :func:`crom.activity`, a callback, the
+    script. On the console in the format of ROS 2 and in the black box (not on ``/rosout``: the
+    component of the process is out of the graph of ROS 2). It never waits for the console
+    (D-186). ``level`` is ``'debug'``, ``'info'``, ``'warn'``, ``'error'`` or ``'fatal'``."""
+    if level not in _LEVELS:
+        raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
+    text = str(message).encode('utf-8', 'surrogatepass')
+    _lib.check(_lib.lib.crom_log_n(None, _LEVELS[level], text, len(text)))
+
+
+def debug(message):
+    """Say something for whoever is debugging, as the process: see :func:`log`."""
+    log('debug', message)
+
+
+def info(message):
+    """Say that things go as expected, as the process: see :func:`log`."""
+    log('info', message)
+
+
+def warn(message):
+    """Say that something is odd, as the process: see :func:`log`."""
+    log('warn', message)
+
+
+def error(message):
+    """Say that something failed, as the process: see :func:`log`."""
+    log('error', message)
+
+
+def fatal(message):
+    """Say that something failed and the process cannot go on: see :func:`log`."""
+    log('fatal', message)
+
+
+def set_log_level(level):
+    """Leave out the messages of the process less serious than ``level``."""
+    if level not in _LEVELS:
+        raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
+    _lib.check(_lib.lib.crom_log_set_level(None, _LEVELS[level]))
 
 
 class Activity:

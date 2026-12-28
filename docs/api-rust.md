@@ -1125,6 +1125,12 @@ waiting. What the call is given is the caller's: a `format!` allocates, a fixed 
 A step has the component lent to its run, so it logs with a `Logger`
 made before `run`, like the inputs and outputs (its own `set_level` for its level).
 
+`crom::process::info("...")` (and `debug`, `warn`, `error`, `fatal`, `log(level, text)`,
+`set_log_level`), from anywhere and with nothing in hand (no `&mut`), says it as the component of the process (D-124), for a program without a component of its own: a
+step of an activity of the process, a callback, main. The same line with the name of the
+program, on the console and in the black box, not on `/rosout` (the component of the process
+is out of the graph of ROS 2); it allocates nothing in a step either.
+
 ## Events: outputs that keep their messages
 
 ```rust

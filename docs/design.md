@@ -2875,6 +2875,20 @@ Python: `crom.activity`, `crom.run([...])`, `crom.now()`. Ada: `Create` and `Run
 `crom_ros2` (13.21: `crom::rclcpp::run`, `crom_ros2.rclpy.run`), which uses the component of
 the process for its activities and its event loops; the `ros2_with_crom` example uses it.
 
+**What the process says (2026-12-28).** A step of an activity of the process has nothing to log
+with (in Rust the component is a `&'static`, in the other languages it is not the program's),
+and no step prints (13.23). So the process says things as its component, from anywhere:
+Rust `crom::process::{log, debug, info, warn, error, fatal, set_log_level}`; C a `NULL`
+component to `crom_log`, `crom_log_n` and `crom_log_set_level`; C++ `crom::info(...)` and the
+rest, printf-like as a component's; Python `crom.info(...)`; Ada `Crom.Log_Info (...)` without a
+component; TypeScript `info(...)` of `@crom/node`. One logger in the core (`crom::process`), made
+with the component of the process (`process::adopt`, also by the C layer that makes its own):
+the line of a component with the name of the program, the console queue of D-186 (no
+allocation, no system call in a step) and the black box. Not on `/rosout`: the component of the
+process stays out of the graph of ROS 2. Tests: `crom/tests/process.rs` (a real-time step that
+logs allocates nothing), `crom-sys/tests/process.rs`, `test_watch.cpp`, Python, Ada and
+TypeScript process tests; `run_process` and `ros2_with_crom` in every language.
+
 ### 8.12 Starting and stopping: `init`, `ok`, `why` (D-129)
 
 A program with its own loop stops in order with the pattern a ROS 2 programmer expects.

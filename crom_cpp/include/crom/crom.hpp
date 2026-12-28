@@ -71,6 +71,23 @@ namespace detail
 // The room of a line of the console of the core (D-186): a formatted message fits in it.
 inline constexpr std::size_t LOG_LINE = 1024;
 
+// printf into `text`; its length, at most what fits (a longer one is cut, and the console
+// says so).
+template<std::size_t N, typename ... Args>
+std::size_t printed(std::array<char, N> & text, const char * format, Args ... args)
+{
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+  const int length = std::snprintf(text.data(), text.size(), format, args ...);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+  return length > 0 ? std::min(static_cast<std::size_t>(length), text.size() - 1) : 0;
+}
+
 // The defaults of a connection, as the core says them (crom_options_default).
 inline crom_options_t options_default()
 {
@@ -5477,22 +5494,11 @@ private:
     return report;
   }
 
-  // printf into `text`; its length, at most what fits. A longer one is cut by one more than
-  // a line holds, so that the console sees it was cut.
+  // printf into `text`; its length, at most what fits (detail::printed).
   template<std::size_t N, typename ... Args>
   static std::size_t formatted(std::array<char, N> & text, const char * format, Args ... args)
   {
-    // The arguments are what the format says: checked by who writes it, as with printf.
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wformat-security"
-#pragma GCC diagnostic ignored "-Wformat-nonliteral"
-#endif
-    const int length = std::snprintf(text.data(), text.size(), format, args ...);
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-    return length > 0 ? std::min(static_cast<std::size_t>(length), text.size() - 1) : 0;
+    return detail::printed(text, format, args ...);
   }
 
   // The header this was compiled with and the library in use must speak the same interface.
@@ -7054,6 +7060,56 @@ inline Time now()
   std::int64_t ns = 0;
   detail::check(crom_now_ns(nullptr, &ns));
   return Time::from_nanoseconds(ns);
+}
+
+/// Says `message` as the component of the process (D-124), for a program without a
+/// component of its own: a step of a crom::Activity, a callback, main. On the standard error in
+/// the format of ROS 2 and in the black box (not on /rosout: the component of the process is
+/// out of the graph of ROS 2). It allocates nothing and never waits, also in a real-time step
+/// (D-186). `crom::info("%d of %zu left", n, size)`, as a component says things.
+inline void log(Level level, std::string_view message)
+{
+  detail::check(crom_log_n(nullptr, static_cast<std::int32_t>(level), message.data(), message.size()));
+}
+/// Says a debug message as the process; see crom::log.
+inline void debug(std::string_view message) {log(Level::Debug, message);}
+/// Says an informational message as the process; see crom::log.
+inline void info(std::string_view message) {log(Level::Info, message);}
+/// Says a warning as the process; see crom::log.
+inline void warn(std::string_view message) {log(Level::Warn, message);}
+/// Says an error as the process; see crom::log.
+inline void error(std::string_view message) {log(Level::Error, message);}
+/// Says a fatal-severity message as the process; see crom::log.
+inline void fatal(std::string_view message) {log(Level::Fatal, message);}
+
+/// The same with a format, as printf takes it, in a buffer of its own: nothing allocated.
+template<typename First, typename ... Rest>
+void log(Level level, const char * format, First first, Rest ... rest)
+{
+  std::array<char, detail::LOG_LINE + 1> text{};
+  const std::size_t length = detail::printed(text, format, first, rest ...);
+  log(level, std::string_view(text.data(), length));
+}
+/// Says a formatted debug message as the process.
+template<typename First, typename ... Rest>
+void debug(const char * format, First first, Rest ... rest) {log(Level::Debug, format, first, rest ...);}
+/// Says a formatted informational message as the process.
+template<typename First, typename ... Rest>
+void info(const char * format, First first, Rest ... rest) {log(Level::Info, format, first, rest ...);}
+/// Says a formatted warning as the process.
+template<typename First, typename ... Rest>
+void warn(const char * format, First first, Rest ... rest) {log(Level::Warn, format, first, rest ...);}
+/// Says a formatted error as the process.
+template<typename First, typename ... Rest>
+void error(const char * format, First first, Rest ... rest) {log(Level::Error, format, first, rest ...);}
+/// Says a formatted fatal-severity message as the process.
+template<typename First, typename ... Rest>
+void fatal(const char * format, First first, Rest ... rest) {log(Level::Fatal, format, first, rest ...);}
+
+/// Leaves out the messages of the process less serious than `level`.
+inline void set_log_level(Level level)
+{
+  detail::check(crom_log_set_level(nullptr, static_cast<std::int32_t>(level)));
 }
 
 namespace detail
