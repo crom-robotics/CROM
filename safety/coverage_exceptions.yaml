@@ -806,3 +806,15 @@ CE-136:
   kind: interleaving
   reason: "The same race, after the number was read: the writer moved the tail past the message meanwhile, and the number read is not trusted."
   shown_by: ["crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it"]
+CE-137:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(status) = self.status.as_ref().or(self.place_page.as_ref()) {"
+  never: "false"
+  kind: system
+  reason: "A cycle's status page is made with it, and a whole that keeps the place of its lone step has that step's page; missing only when the system could not make it."
+CE-138:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some((_, stage)) = stages.last_mut() {"
+  never: "false"
+  kind: defensive
+  reason: "A whole that runs one step alone is always given that step (a run of one activity, the steps of a chain are refused empty before)."

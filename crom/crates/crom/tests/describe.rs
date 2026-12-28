@@ -224,19 +224,20 @@ fn run_program(which: &str) {
             sensor.uses(&board);
             crom::run(&[&base, &sensor, &lone], vec![control, idle], vec![rt]).unwrap();
         }
-        // D-174: a declared schedule, and the activity it is (D-173 rule 3).
-        "declared" | "declared_activity" => {
+        // D-174: a declared schedule is the component's own cycle, as a run of the component by
+        // its clock (D-173 rule 3).
+        "declared" | "own_cycle" => {
             let mut c = component("listener");
             let input = text_in(&mut c, "/chatter");
             let out = text_out(&mut c, "/heard");
             let schedule = hz(10.0).on_new_data().at_most(50.0).deadline(Duration::from_millis(20));
-            let mut own = if which == "declared" {
-                c.schedule(schedule).unwrap()
+            if which == "declared" {
+                let mut own = c.schedule(schedule).unwrap();
+                own.step((input, out), never).unwrap();
+                crom::run(&[&c], vec![own], vec![]).unwrap();
             } else {
-                c.activity("listener", schedule).unwrap()
-            };
-            own.step((input, out), never).unwrap();
-            crom::run(&[&c], vec![own], vec![]).unwrap();
+                c.run(schedule, (input, out), never).unwrap();
+            }
         }
         "asked_rates" => {
             // Stages whose rates are asked (D-147): one that can be, and one that cannot yet.
@@ -247,6 +248,20 @@ fn run_program(which: &str) {
             sequence.add(&b, (), never).unwrap().hz_from(|| 20.0).on(&news).at_most_from(|| 40.0);
             sequence.add(&late, (), never).unwrap().hz_from(|| 0.0);
             sequence.run(hz(100.0)).unwrap();
+        }
+        "on_requests" => {
+            // Steps woken by requests (D-181): without at_most no least gap is said; with it, its
+            // gap, also when at_most is said before on_request; one on data keeps the period of
+            // its chain as its gap.
+            let (mut s, mut l, mut d) = (component("served"), component("limited"), component("data"));
+            let served = s.serve_bytes("/add", "t/srv/Add", Options::default()).unwrap();
+            let limited = l.serve_bytes("/sum", "t/srv/Add", Options::default()).unwrap();
+            let input = text_in(&mut d, "/chatter");
+            let mut chain = crom::Chain::new("serve", hz(10.0));
+            chain.add(&s, served, never).unwrap().on_request();
+            chain.add(&l, limited, never).unwrap().on_request().at_most(20.0);
+            chain.add(&d, input, never).unwrap().on_new_data();
+            chain.run_alone().unwrap();
         }
         "slow_start" => {
             let mut c = component("slow");
@@ -498,18 +513,25 @@ fn a_state_used_by_several_components_is_held_by_their_cycles_only() {
 }
 
 #[test]
-fn a_declared_schedule_is_described_as_the_activity_it_is() {
+fn a_declared_schedule_is_described_as_the_cycle_of_its_component() {
     let of = |which: &str| {
         let d = describe(which, &[("CROM_DESCRIBE", "1")], &[]);
         assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
         let text = d.stdout();
         nothing_left(&d.real);
-        // The program line names the test that ran: only the components are compared.
+        // One cycle, `/listener` (no `/listener:listener`), and no cycle that only drives.
         let y = description(&text);
-        assert_eq!(keys(&y, &["/listener", "crom", "cycles"]), ["listener"], "{text}");
+        assert_eq!(scalar(&y, &["/listener", "crom", "cycle", "period"]), "100ms", "{text}");
+        assert!(get(&y, &["/listener", "crom", "cycles"]).is_none(), "{text}");
+        assert!(!text.contains("listener:listener"), "{text}");
+        // The program line names the test that ran: only the components are compared.
         text.split_once("\n/listener:").map(|(_, rest)| rest.to_string()).unwrap_or_else(|| panic!("{text}"))
     };
-    assert_eq!(of("declared"), of("declared_activity"));
+    // The same, and the ports its step was given are its own, as for any activity.
+    let declared = of("declared");
+    let owns = "      owns: [\"input /chatter\", \"output /heard\"]\n";
+    assert!(declared.contains(owns), "{declared}");
+    assert_eq!(declared.replace(owns, ""), of("own_cycle"));
 }
 
 #[test]
@@ -522,6 +544,22 @@ fn a_rate_that_is_asked_is_said_as_it_would_be_now() {
     assert_eq!((of("/b", "period"), of("/b", "min_gap")), ("50ms".into(), "25ms".into()), "{text}");
     // One it cannot give yet: that of its sequence.
     assert_eq!(of("/late", "period"), "10ms", "{text}");
+    nothing_left(&d.real);
+}
+
+#[test]
+fn a_step_on_requests_without_at_most_says_no_least_gap() {
+    let d = describe("on_requests", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    let gap = |node: &str| {
+        get(&y, &[node, "crom", "cycle", "min_gap"])
+            .map(|_| scalar(&y, &[node, "crom", "cycle", "min_gap"]).to_string())
+    };
+    assert_eq!(gap("/served"), None, "{text}");
+    assert_eq!(gap("/limited").as_deref(), Some("50ms"), "{text}");
+    assert_eq!(gap("/data").as_deref(), Some("100ms"), "{text}");
     nothing_left(&d.real);
 }
 

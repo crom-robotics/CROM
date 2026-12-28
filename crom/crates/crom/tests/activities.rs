@@ -846,6 +846,14 @@ fn among_several_activities_an_output_is_written_only_by_the_one_that_owns_it() 
 // its component, with the component's code, as in a run of the component itself.
 #[test]
 fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
+    // The component's declared schedule makes it itself (D-174); an activity of it posts it to
+    // the cycle that drives the component.
+    for declared in [true, false] {
+        reaction_through_the_code(declared);
+    }
+}
+
+fn reaction_through_the_code(declared: bool) {
     let t = TestDomain::new();
     let mut actuator = t.component("actuator");
     let mut cmd = actuator.connect_in::<Text>("/cmd").unwrap();
@@ -856,7 +864,8 @@ fn a_reaction_of_an_activity_takes_its_component_through_its_code() {
         code.lock().unwrap().push(transition);
         Ok(())
     });
-    let mut own = actuator.schedule(every(10).on_stale(crom::Miss::Deactivate, 1)).unwrap();
+    let schedule = every(10).on_stale(crom::Miss::Deactivate, 1);
+    let mut own = if declared { actuator.schedule(schedule) } else { actuator.activity("apply", schedule) }.unwrap();
     own.step(cmd, |_, cmd| cmd.get().map(|_| ())).unwrap();
     let mut commander = t.component("commander");
     let mut out = commander.connect_out::<Text>("/cmd").unwrap();

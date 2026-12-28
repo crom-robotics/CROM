@@ -193,9 +193,11 @@ fn the_map_is_the_one_the_terminal_draws() {
     let now = View::take_all(&domain).unwrap();
     let map = model(Some(&before), &now, false);
     let talker = map.boxes.iter().find(|b| b.id == "/talker").unwrap();
-    let rt = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+    // A cycle of no real time may be late on a busy machine (16.18): then, and only then, a
+    // warning that says so.
+    let late = talker.detail.iter().any(|l| l.contains("(just now:"));
     assert_eq!(talker.kind, BoxKind::Component);
-    assert!(talker.health == Health::Ok || (!rt && talker.health == Health::Warn), "{:?}", talker.health);
+    assert_eq!(talker.health, if late { Health::Warn } else { Health::Ok }, "{:?}", talker.detail);
     let chatter = map.links.iter().find(|l| l.name == "/chatter").unwrap();
     assert_eq!((chatter.kind, chatter.health), (LinkKind::Topic, Health::Ok));
     assert!(chatter.rate > 0.0);

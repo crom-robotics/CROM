@@ -163,6 +163,10 @@ struct Source {
     // history), and where its writer was when the drain began.
     head: Option<Event>,
     end: u64,
+    // With a history: the last message a drain handed out as its latest value, the history
+    // not there yet (its writer sets the slot first, then its history: the ones before it
+    // are there). Overwritten in the history, it is not counted lost (D-171).
+    handed: u64,
 }
 
 // One message of a drain: when it was published, and whether its bytes are held by the
@@ -206,15 +210,19 @@ impl Source {
     // them how many never reached its writer (D-175).
     fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> Lost {
         self.head = None;
-        let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, .. } = self else {
+        let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, handed, .. } = self
+        else {
             return Lost::default();
         };
+        let latest = *handed;
         let mut lost_here = Lost::default();
         while let Some(past) = history.next_before(*end) {
-            lost_here.add(past.lost, past.lost_upstream);
+            // What it lost just before this one, but for the one handed out as the latest value.
+            let gap = past.lost - u64::from(latest != 0 && latest < past.seq && latest >= past.seq - past.lost);
+            lost_here.add(gap, past.lost_upstream);
             if past.seq <= *taken || past.seq == *declined {
                 // Said with the next message of its writer that comes out.
-                *lost += past.lost;
+                *lost += gap;
                 continue;
             }
             // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
@@ -228,7 +236,7 @@ impl Source {
                 Some(Refusal::Header)
             };
             if let Some(why) = why {
-                *lost += past.lost;
+                *lost += gap;
                 if past.seq > *refused {
                     *refused = past.seq;
                     reader.note_rejected();
@@ -236,7 +244,7 @@ impl Source {
                 }
                 continue;
             }
-            let (written, stamp, seq, lost) = (past.written.mono, past.stamp, past.seq, past.lost);
+            let (written, stamp, seq, lost) = (past.written.mono, past.stamp, past.seq, gap);
             *head = Some(Event { written, stamp, seq, lost, from_history: true });
             break;
         }
@@ -582,6 +590,11 @@ struct Sources {
     refused: crate::integrity::Refused,
     // Real-time reads overtaken at every try (D-177).
     busy: u64,
+    // Whether what is lost is said by its owner, which knows what the numbers of its writers
+    // stand for (the reply topic of a client, D-171), and what the drains lost since it last
+    // asked.
+    owner_says_lost: bool,
+    drained_lost: Lost,
 }
 
 impl Sources {
@@ -643,6 +656,8 @@ impl Sources {
             check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
             refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
             busy: 0,
+            owner_says_lost: false,
+            drained_lost: Lost::default(),
         };
         let start = Instant::now();
         loop {
@@ -766,6 +781,7 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
+                    handed: 0,
                 };
                 if unseen {
                     delta.dropped.push(source);
@@ -1014,6 +1030,8 @@ impl Sources {
             });
             if event.from_history {
                 lost_now.merge(self.list[index].advance(check, &mut refusals));
+            } else if self.list[index].history.is_some() {
+                self.list[index].handed = event.seq;
             }
             match result {
                 None => self.list[index].lost = lost,
@@ -1041,7 +1059,11 @@ impl Sources {
                 self.refused.note(why);
             }
         }
-        self.refused.note_lost(lost_now.total, lost_now.upstream);
+        if self.owner_says_lost {
+            self.drained_lost.merge(lost_now);
+        } else {
+            self.refused.note_lost(lost_now.total, lost_now.upstream);
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(accepted),
@@ -1391,6 +1413,7 @@ impl RawIn {
         }
         candidate.deferred = self.sources.deferred;
         candidate.busy = self.sources.busy;
+        candidate.owner_says_lost = self.sources.owner_says_lost;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = crate::record::Announced::publish(&self.endpoints, &record)?;
@@ -1681,11 +1704,24 @@ impl RawIn {
         self.sources.refused.lost()
     }
 
-    /// Of [`RawIn::lost`], how many never reached their writer: lost on the link between
-    /// machines before the gateway got them (D-175).
-    pub(crate) fn lost_upstream(&self) -> u64 {
-        self.sources.refused.lost_upstream()
+    // What it loses is said by its owner (`say_lost`), not by itself: the reply topic of a
+    // client, where a notice takes numbers of its own (D-171).
+    pub(crate) fn owner_says_lost(&mut self) {
+        self.sources.owner_says_lost = true;
     }
+
+    // What its drains lost since this was last asked: (how many, of them how many its writers
+    // left unused), for an owner that says them.
+    pub(crate) fn take_drained_lost(&mut self) -> (u64, u64) {
+        let lost = std::mem::take(&mut self.sources.drained_lost);
+        (lost.total, lost.upstream)
+    }
+
+    // Counts and says `n` messages lost, of which `upstream` never reached its writer (D-175).
+    pub(crate) fn say_lost(&mut self, n: u64, upstream: u64) {
+        self.sources.refused.note_lost(n, upstream);
+    }
+
 
     /// How many of its real-time reads were overtaken by a writer at every try (D-177).
     pub(crate) fn busy(&self) -> u64 {
@@ -1955,6 +1991,12 @@ impl RawOut {
             Some(f) => f.write(&self.record.topic, self.asked),
             None => crate::faults::Write::default(),
         }
+    }
+
+    // Leaves `n` numbers unused before the next message: its readers count them lost, as what
+    // never reached them (a notice of `n + 1` lost requests takes as many numbers, D-171).
+    pub(crate) fn skip(&mut self, n: u64) {
+        self.writer.skip(n);
     }
 
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {

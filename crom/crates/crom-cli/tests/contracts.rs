@@ -148,7 +148,8 @@ fn every_way_of_running_says_its_contract_and_is_one_task_of_it() {
             let (min_gap, sources) = gap(None, Source::Requests);
             Arrival::Sporadic { min_gap, sources }
         }),
-        ("both", Arrival::Mixed { period: ms(100), min_gap: Some(ms(100)), sources: vec![Source::Requests] }),
+        // On requests besides a clock, without at_most: each request as it comes (D-181).
+        ("both", Arrival::Mixed { period: ms(100), min_gap: None, sources: vec![Source::Requests] }),
         ("data", {
             let (min_gap, sources) = gap(None, Source::Data);
             Arrival::Sporadic { min_gap, sources }
@@ -182,8 +183,8 @@ fn every_way_of_running_says_its_contract_and_is_one_task_of_it() {
         let verdicts = analyse(&cs, &Machines::default(), &BTreeMap::new(), &Rigor::default());
         let response = verdicts.iter().find(|p| p.property == "response").unwrap();
         let (verdict, r) = match variant.trim_start_matches("act_") {
-            "request" | "data" => (Verdict::Unknown, None),
-            "mixed" | "both" => (Verdict::Pass, Some("R 4ms")),
+            "request" | "data" | "both" => (Verdict::Unknown, None),
+            "mixed" => (Verdict::Pass, Some("R 4ms")),
             _ => (Verdict::Pass, Some("R 2ms")),
         };
         assert_eq!(response.verdict, verdict, "{variant}: {}", response.text);

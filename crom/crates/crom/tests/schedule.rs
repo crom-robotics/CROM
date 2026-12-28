@@ -512,3 +512,109 @@ fn an_activity_on_data_runs_on_the_input_it_names_among_others() {
         assert!(took < Duration::from_secs(5), "it ran on the data, not at its period: {took:?}");
     });
 }
+
+// Sleeps until the clock of the machine is `at` past `offset` in its period of `period`.
+fn sleep_until_past(period: Duration, offset: Duration, at: Duration) {
+    let p = period.as_nanos() as u64;
+    let wait = (at.as_nanos() as u64 + p - past(now(), period, offset)) % p;
+    std::thread::sleep(Duration::from_nanos(wait));
+}
+
+// D-174: a declared schedule alone in its run (a step of a chain of one, in the calling thread)
+// keeps its place in an order. Started half a period away from it, every step is due there:
+// the instant each cycle was due (its start less its lateness) is at its offset, give or take
+// the time between the start of the cycle and its step.
+#[test]
+fn a_declared_schedule_alone_in_its_run_starts_at_its_place_in_the_order() {
+    let t = TestDomain::new();
+    let period = order_of_two(&t, "/first", "/second");
+    for wake in [Schedule::every(ms(50)), Schedule::every(ms(50)).on_new_data()] {
+        let mut second = t.component("second");
+        let input = second.connect_in::<ExampleString>("/count").unwrap();
+        let due: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let mut own = second.schedule(wake.handle_signals(false).max_cycles(10).deadline(ms(5))).unwrap();
+        let into = due.clone();
+        own.step(input, move |ctx, _| {
+            into.lock().unwrap().push(now() - ctx.late().as_nanos() as u64);
+            Ok(())
+        })
+        .unwrap();
+        sleep_until_past(period, ms(6), period / 2);
+        let started = now();
+        let reports = crom::run(&[&second], vec![own], vec![]).unwrap();
+        assert_eq!(reports.activities[0].steps, 10, "{reports:?}");
+        // Its place is waited for, not missed: no cycle over its deadline, none late.
+        assert_eq!(reports.activities[0].deadline_misses, 0, "{wake:?}: {reports:?}");
+        let off: Vec<u64> = due.lock().unwrap().iter().map(|d| past(*d, period, ms(6))).collect();
+        let p = period.as_nanos() as u64;
+        let near = |d: &u64| *d < ms(1).as_nanos() as u64 || *d > p - ms(1).as_nanos() as u64;
+        assert!(off.iter().all(near), "{wake:?}: ns past the place of each cycle: {off:?}");
+        // The first at the first place: it does not wait a period more once it is active.
+        let first = due.lock().unwrap()[0] - started;
+        assert!(first < period.as_nanos() as u64, "{wake:?}: first cycle {first} ns after the start");
+    }
+}
+
+// Runs `first` then `second` as declared schedules of this process, each alone in its run
+// (`alone`) or both in one run: what each place of the order did.
+fn relayed_declared(alone: bool) -> Relayed {
+    let t = TestDomain::new();
+    let period = order_of_two(&t, "/first", "/second");
+    let (firsts, seconds): (Steps, Steps) = Default::default();
+    let roles: Arc<Mutex<Vec<String>>> = Arc::default();
+    let first = t.component("first");
+    let mut second = t.component("second");
+    let input = second.connect_in::<ExampleString>("/count").unwrap();
+    let mut out_of = t.component("first_out");
+    let out = out_of.connect_out::<ExampleString>("/count").unwrap();
+    let mut a = first.schedule(every(50).max_cycles(30)).unwrap();
+    let f = firsts.clone();
+    a.step(out, move |ctx, out| {
+        let start = now();
+        std::thread::sleep(ms(2));
+        out.set(&ExampleString::new(ctx.number().to_string()))?;
+        f.lock().unwrap().push((start, now(), None));
+        Ok(())
+    })
+    .unwrap();
+    let mut b = second.schedule(every(50).max_cycles(30)).unwrap();
+    let (sc, r, dir) = (seconds.clone(), roles.clone(), t.domain().status_dir());
+    b.step(input, move |ctx, input| {
+        let start = now();
+        let got = input.get()?.map(|m| m.data.clone());
+        sc.lock().unwrap().push((start, now(), got));
+        if ctx.number() == 20 {
+            *r.lock().unwrap() = crom_shm::scan_status(&dir).unwrap().into_iter().map(|(_, i)| i.role).collect();
+        }
+        Ok(())
+    })
+    .unwrap();
+    if alone {
+        std::thread::scope(|s| {
+            let (first, a) = (&first, a);
+            s.spawn(move || crom::run(&[first], vec![a], vec![]).unwrap());
+            crom::run(&[&second], vec![b], vec![]).unwrap();
+        });
+    } else {
+        crom::run(&[&first, &second], vec![a, b], vec![]).unwrap();
+    }
+    let (f, s, r) = (firsts.lock().unwrap().clone(), seconds.lock().unwrap().clone(), roles.lock().unwrap().clone());
+    (period, f, s, r)
+}
+
+#[test]
+fn declared_schedules_of_one_process_relay_alone_or_in_one_run() {
+    for alone in [true, false] {
+        let (period, firsts, seconds, roles) = relayed_declared(alone);
+        let on_grid = firsts.iter().filter(|(s, _, _)| past(*s, period, ms(0)) < ms(3).as_nanos() as u64).count();
+        assert!(on_grid * 10 >= firsts.len() * 9, "alone {alone}, first: {firsts:?}");
+        // The second starts as the first ends, not at its offset of 6 ms.
+        let mut gaps = after_first(&firsts, &seconds, period);
+        gaps.sort_unstable();
+        assert!(gaps.len() >= 20, "alone {alone}: {gaps:?}");
+        let median = gaps[gaps.len() / 2];
+        assert!(median < ms(1).as_nanos() as u64, "alone {alone}: median gap {median} ns: {gaps:?}");
+        assert!(roles.iter().any(|r| r == "order c #2, +6 ms, relayed"), "alone {alone}: {roles:?}");
+        assert!(roles.iter().any(|r| r == "order c #1, +0 ms"), "alone {alone}: {roles:?}");
+    }
+}

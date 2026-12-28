@@ -3699,7 +3699,8 @@ class Sequence:
         soon as a server among them is asked: in all, also between the cycles of the sequence,
         which wakes up for it (D-156, D-161). For data, ``at_most`` is
         the most runs for data, besides those of its own rate; without it, as many as the
-        sequence has cycles.
+        sequence has cycles. With ``on_request`` and no ``at_most``, it runs on each request
+        as it comes (D-181), and ``crom check`` cannot bound it until it says one.
 
         ``hz`` and ``at_most`` can also be functions that give the rate: they are called
         each time the component becomes active, with no transition in progress and before
@@ -4071,7 +4072,7 @@ def _activity(component, name, step, *, hz=None, period=None, inputs=(), outputs
               max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
               on_daemon_lost=None, lifecycle_services=None, on_new_data_of=(), on_topics=(), hz_from=None,
               offset=None):
-    # No name: the schedule of the component, with its name (D-174).
+    # No name: the schedule of the component, its one cycle (D-174).
     if name is not None:
         _lib.text(name, 'the name of the activity')
     on_new_data, on_request, on, raises = tuple(on_new_data), tuple(on_request), tuple(on), tuple(raises)
@@ -4165,7 +4166,7 @@ class Activity:
     :func:`crom.activity` for the component of the process; run with :func:`crom.run`."""
 
     def __init__(self, component, name, step, schedule, ports, on=(), raises=(), wakes=((), (), None)):
-        # No name: the schedule of its component, with its name (D-174).
+        # No name: the schedule of its component, its one cycle (D-174).
         declared = name is None
         if declared:
             name = component.name

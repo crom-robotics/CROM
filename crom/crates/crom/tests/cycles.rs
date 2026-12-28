@@ -394,10 +394,13 @@ fn a_stage_goes_at_a_rate_of_its_own_without_drift() {
     for _ in 0..10 {
         let t = TestDomain::new();
         let (ran, report) = paced(&t, 30, &[10_000, 30_000, 25_000]);
-        // However it went, nobody runs more often than its rate, nor is held.
+        // However it went, nobody runs more often than its rate, nor is held. The instants
+        // that passed are the cycles that ran and those skipped (16.18: what holds on any load).
         assert_eq!(report.whole.steps, 30);
         assert_eq!(ran[0], (1..=30).collect::<Vec<u64>>());
-        assert!(ran[1].len() <= 10 && ran[2].len() <= 12, "{ran:?}");
+        let passed = 30 + report.whole.skipped;
+        let most = |period: u64| (passed * 10).div_ceil(period);
+        assert!(ran[1].len() as u64 <= most(30) && ran[2].len() as u64 <= most(25), "{ran:?} {passed}");
         assert!(report.stages.iter().all(|(_, stage)| stage.held == 0), "{report:?}");
         if report.whole.skipped == 0 {
             clean = Some((ran, report));

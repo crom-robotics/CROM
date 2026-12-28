@@ -860,7 +860,7 @@ ros2 run ros_gz_bridge parameter_bridge /world/default/control@ros_gz_interfaces
 ```
 
 The playgrounds of EasyNav bridge it already (`world_name:=` names the world). The example
-`lockstep` of [crom_examples](https://github.com/crom-robotics/crom_examples) shows the
+`system_lockstep` of [crom_examples](https://github.com/crom-robotics/crom_examples) shows the
 difference with an empty world.
 
 While the world cannot be driven (it is not there, or does not answer in 10 s, or a cycle

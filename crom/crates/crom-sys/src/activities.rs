@@ -813,8 +813,8 @@ pub unsafe extern "C" fn crom_activity_create(
     })
 }
 
-/// How `component` runs when it runs in one way (1.14, D-174): exactly crom_activity_create
-/// with the component's name, kept as its declared schedule.
+/// How `component` runs when it runs in one way (1.14, D-174): its one cycle, kept by it as an
+/// activity, which drives its life cycle in a run.
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_schedule(
     component: *mut crom_component_t,
@@ -860,8 +860,10 @@ fn make_activity(
             Some(name) => locked.activity(name, schedule)?,
             None => locked.schedule(schedule)?,
         };
-        let own = made.name().to_string();
-        (made, format!("{}:{own}", crom_core_name(&locked)?), own)
+        let label = made.label().to_string();
+        // A declared schedule is the component's main cycle: its transforms are the component's.
+        let own = if name.is_some() { made.name().to_string() } else { String::new() };
+        (made, label, own)
     };
     let tfs = component.tfs_of(&own);
     if let Some((stage, triggers)) = stage {

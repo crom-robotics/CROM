@@ -55,8 +55,10 @@ fn every(ms: u64) -> Schedule {
 fn the_steps_are_made_here_and_the_cycle_counts_them() {
     let t = TestDomain::new();
     let c = t.component("node");
-    let bridge = Bridge::start(Cycle::for_component(&c, every(10)).unwrap(), ()).unwrap();
+    // Before its cycles start: an instant taken after the first would shorten what is measured
+    // by however late this thread got here (16.18).
     let start = Instant::now();
+    let bridge = Bridge::start(Cycle::for_component(&c, every(10)).unwrap(), ()).unwrap();
     let mut steps = 0;
     while steps < 20 {
         match bridge.next(Some(Duration::from_secs(5))) {

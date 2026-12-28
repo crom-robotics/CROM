@@ -127,6 +127,12 @@ procedure Test_Api is
 
    procedure Test (Name : String) is
    begin
+      --  CROM_TEST_ONLY runs only the tests whose name contains it.
+      if Ada.Environment_Variables.Exists ("CROM_TEST_ONLY")
+        and then Ada.Strings.Fixed.Index (Name, Ada.Environment_Variables.Value ("CROM_TEST_ONLY")) = 0
+      then
+         return;
+      end if;
       Current := To_Unbounded_String (Name);
       Run;
    exception
@@ -4057,6 +4063,8 @@ procedure Test_Api is
 
    --  D-161: an activity woken by the requests of its server.
    Answered : Natural := 0 with Atomic;
+   --  Steps of Answers_Three, whatever they served.
+   Answer_Steps : Natural := 0 with Atomic;
 
    function Count_And_Add (R : Example_Interfaces.AddTwoInts_Request.Message)
      return Example_Interfaces.AddTwoInts_Response.Message is
@@ -5616,6 +5624,7 @@ procedure Test_Api is
    overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle);
    overriding procedure On_Step (H : in out Answers_Three; C : in out Crom.Cycle) is
    begin
+      Answer_Steps := Answer_Steps + 1;
       Answer_Counting (H.Server.all);
       if Answered >= 3 then
          Crom.Stop (C);
@@ -5705,8 +5714,8 @@ procedure Test_Api is
             Check (Ada.Calendar.Clock - Started >= 0.15, "not before the data came" & Boolean'Image (By_Name));
          end;
       end loop;
-      --  A step of a chain woken by requests: with a clock of 30 s alone the client, there before
-      --  the chain starts, would be told after 5 s that nobody answers.
+      --  A step of a chain woken by requests besides a clock of 30 s: the three in well under a
+      --  second.
       declare
          Q      : Crom.Activities.Sequence;
          Whole  : Crom.Run_Report;
@@ -5719,11 +5728,15 @@ procedure Test_Api is
          Code.Server := Server'Unchecked_Access;
          Answered := 0;
          Q.Create ("on_requests", Every (30.0));
+         --  Woken by requests besides a clock of 30 s: each request as it comes (D-181).
          Q.Add (Chained, Served, Code'Access, On_Request => True);
+         Started := Ada.Calendar.Clock;
          Client.Start (Asking'Unchecked_Access, "/asked173");
          Q.Run (Whole, Stages);
          Client.Done (Sums);
          Check (Sums = 9 and then Answered = 3, "answered as asked, between the cycles of the chain");
+         --  Not a latency (16.18): with the old rule the second waited for the clock, 30 s.
+         Check (Ada.Calendar.Clock - Started < 10.0, "each request as it comes, not once a cycle of 30 s");
       end;
       --  A step given to Run woken by its inputs: an activity of one step, run here.
       declare
@@ -5752,6 +5765,45 @@ procedure Test_Api is
          end;
       end;
    end What_Wakes_An_Activity_And_Its_Rate;
+
+   --  With At_Most a step of a chain on requests waits for its gap, never for its clock of 30 s:
+   --  the chain wakes for it when the gap ends (D-181). On any load (16.18) its runs are its
+   --  first, by the clock, and at most one per gap among the instants that passed (a run serves
+   --  every request there, also those that come while it serves).
+   procedure A_Step_On_Requests_With_At_Most_Waits_For_Its_Gap is
+      Dir     : constant String := New_Domain;
+      Chained : aliased Crom.Component;
+      Asking  : aliased Crom.Component;
+      Code    : aliased Answers_Three;
+      Server  : aliased Adders.Server;
+      Served  : Crom.Activities.Port_Set;
+      Q       : Crom.Activities.Sequence;
+      Whole   : Crom.Run_Report;
+      Stages  : Crom.Activities.Report_List (1 .. 1);
+      Client  : Connected_Asker;
+      Sums    : Natural;
+      Took    : Duration;
+      Started : Ada.Calendar.Time;
+   begin
+      Create (Chained, Dir, "limited181");
+      Create (Asking, Dir, "asker181");
+      Adders.Serve (Server, Chained, "/asked181");
+      Crom.Activities.Own (Served, Server);
+      Code.Server := Server'Unchecked_Access;
+      Answered := 0;
+      Answer_Steps := 0;
+      Q.Create ("on_requests", Every (30.0));
+      Q.Add (Chained, Served, Code'Access, At_Most => 0.2, On_Request => True);
+      Client.Start (Asking'Unchecked_Access, "/asked181");
+      Started := Ada.Calendar.Clock;
+      Q.Run (Whole, Stages);
+      Took := Ada.Calendar.Clock - Started;
+      Client.Done (Sums);
+      Check (Sums = 9 and then Answered = 3, "answered as asked");
+      Check (Answer_Steps <= 2 + Natural (Float'Floor (Float (Took) / 0.2)),
+             "at most one run per gap:" & Natural'Image (Answer_Steps) & " in" & Duration'Image (Took));
+      Check (Took < 10.0, "never for the clock:" & Duration'Image (Took));
+   end A_Step_On_Requests_With_At_Most_Waits_For_Its_Gap;
 
    --  A server of one goal at a time is a port: an activity owns it, and one closed before the
    --  run is said by the run (D-179).
@@ -6237,6 +6289,114 @@ procedure Test_Api is
    procedure T67 is new Test (What_Wakes_An_Activity_And_Its_Rate);
    procedure T68 is new Test (A_Single_Goal_Server_Is_A_Port);
 
+   --  D-174: a declared schedule is one cycle, its component's, which makes its transitions
+   --  between its steps; alone in its run it keeps its place in an order.
+
+   type Placed_Steps is new Crom.Activities.Step_Handler with record
+      Status  : Unbounded_String;
+      Runs    : Natural := 0;
+      Off     : Long_Long_Integer := 0;
+      Pages   : Natural := 0;
+      Task_Of : Ada.Task_Identification.Task_Id := Ada.Task_Identification.Null_Task_Id;
+   end record;
+
+   overriding procedure On_Step (H : in out Placed_Steps; C : in out Crom.Cycle);
+
+   --  The monotonic clock of the machine, in nanoseconds.
+   function Monotonic_Ns return Long_Long_Integer is
+      Seconds : Ada.Real_Time.Seconds_Count;
+      Rest    : Ada.Real_Time.Time_Span;
+   begin
+      Ada.Real_Time.Split (Ada.Real_Time.Clock, Seconds, Rest);
+      return Long_Long_Integer (Seconds) * 1_000_000_000
+        + Long_Long_Integer (Ada.Real_Time.To_Duration (Rest) * 1_000_000_000);
+   end Monotonic_Ns;
+
+   --  How far past +7 ms in its period of 20 ms an instant is, the nearer way round.
+   function Off_Place (At_Ns : Long_Long_Integer) return Long_Long_Integer is
+      Past : constant Long_Long_Integer := (At_Ns - 7_000_000) mod 20_000_000;
+   begin
+      return Long_Long_Integer'Min (Past, 20_000_000 - Past);
+   end Off_Place;
+
+   overriding procedure On_Step (H : in out Placed_Steps; C : in out Crom.Cycle) is
+      Due   : constant Long_Long_Integer := Monotonic_Ns - Long_Long_Integer (Crom.Late (C) * 1_000_000_000);
+      Found : Ada.Directories.Search_Type;
+      Item  : Ada.Directories.Directory_Entry_Type;
+      Pages : Natural := 0;
+   begin
+      H.Runs := H.Runs + 1;
+      H.Off := Long_Long_Integer'Max (H.Off, Off_Place (Due));
+      H.Task_Of := Ada.Task_Identification.Current_Task;
+      Ada.Directories.Start_Search (Found, To_String (H.Status), "*.status");
+      while Ada.Directories.More_Entries (Found) loop
+         Ada.Directories.Get_Next_Entry (Found, Item);
+         Pages := Pages + 1;
+      end loop;
+      Ada.Directories.End_Search (Found);
+      H.Pages := Natural'Max (H.Pages, Pages);
+   end On_Step;
+
+   type Placed_Code is new Crom.Transition_Handler with record
+      Said    : Unbounded_String;
+      Task_Of : Ada.Task_Identification.Task_Id := Ada.Task_Identification.Null_Task_Id;
+      Mixed   : Boolean := False;
+   end record;
+
+   overriding function On_Transition (H : in out Placed_Code; T : Crom.Transition) return Boolean;
+
+   overriding function On_Transition (H : in out Placed_Code; T : Crom.Transition) return Boolean is
+      use type Ada.Task_Identification.Task_Id;
+   begin
+      Append (H.Said, Crom.Transition'Image (T) & " ");
+      if H.Task_Of /= Ada.Task_Identification.Null_Task_Id and then H.Task_Of /= Ada.Task_Identification.Current_Task
+      then
+         H.Mixed := True;
+      end if;
+      H.Task_Of := Ada.Task_Identification.Current_Task;
+      return True;
+   end On_Transition;
+
+   procedure A_Declared_Schedule_Is_One_Cycle_In_Its_Place is
+      use type Ada.Task_Identification.Task_Id;
+      Dir    : constant String := New_Domain;
+      Placed : aliased Crom.Component;
+      Own    : aliased Crom.Activities.Activity;
+      Steps  : aliased Placed_Steps;
+      Code   : aliased Placed_Code;
+      None   : Crom.Activities.Port_Set;
+      Report : Crom.Run_Report;
+      Table  : Ada.Text_IO.File_Type;
+      Tab    : constant Character := Character'Val (9);
+      When_It_Runs : constant Crom.Schedule := Every (0.05, Max_Cycles => 10);
+   begin
+      --  An order of one place, at +7 ms of 20 ms, as `crom schedule set` writes it.
+      Ada.Directories.Create_Path (Dir);
+      Ada.Text_IO.Create (Table, Ada.Text_IO.Out_File, Dir & "/.schedule");
+      Ada.Text_IO.Put_Line (Table, "crom-schedule" & Tab & "1");
+      Ada.Text_IO.Put_Line
+        (Table, "order" & Tab & "c" & Tab & "0" & Tab & "/placed" & Tab & "20000000" & Tab & "7000000");
+      Ada.Text_IO.Close (Table);
+      Create (Placed, Dir, "placed");
+      Crom.Set_On_Transition (Placed, Code'Unchecked_Access);
+      Steps.Status := To_Unbounded_String (Dir & "/status");
+      Own.Set_Schedule (Placed, When_It_Runs, None, Steps'Access);
+      --  Half a period away from its place when it starts.
+      delay Duration ((30_000_000 - (Monotonic_Ns - 7_000_000) mod 20_000_000) mod 20_000_000) / 1_000_000_000;
+      Crom.Activities.Run (Placed, Report);
+      Check (Report.Steps = 10, "ten steps:" & Interfaces.Unsigned_64'Image (Report.Steps));
+      --  Each cycle due at its place, give or take the time between its start and its step.
+      Check (Steps.Off < 1_000_000, "at its place, worst" & Long_Long_Integer'Image (Steps.Off) & " ns away");
+      --  One page while it ran: the component's, no cycle that only drives it.
+      Check (Steps.Pages = 1, "one page:" & Natural'Image (Steps.Pages));
+      --  Its transitions made by its own cycle, in the task of its steps.
+      Check (To_String (Code.Said) = "CONFIGURE ACTIVATE ", "its transitions: " & To_String (Code.Said));
+      Check (not Code.Mixed and then Code.Task_Of = Steps.Task_Of, "transitions in the task of its steps");
+   end A_Declared_Schedule_Is_One_Cycle_In_Its_Place;
+
+   procedure T78 is new Test (A_Declared_Schedule_Is_One_Cycle_In_Its_Place);
+   procedure T79 is new Test (A_Step_On_Requests_With_At_Most_Waits_For_Its_Gap);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -6325,6 +6485,8 @@ begin
    T75 ("a mailbox end is declared empty, given later, and wakes an activity");
    T76 ("ports, inputs and triggers are found when the run starts, whatever the order");
    T77 ("a run mixes components and sequences");
+   T78 ("a declared schedule is one cycle, in its place in an order");
+   T79 ("a step on requests with At_Most waits for its gap, not for its clock");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

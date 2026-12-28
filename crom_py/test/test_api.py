@@ -3611,6 +3611,55 @@ def test_a_step_given_to_run_wakes_on_its_inputs_as_an_activity(domain):
     assert status_of(listener.run, listen, hz=1.0, hz_from=lambda: 1.0) == crom.Status.ARGUMENT
 
 
+def _serve_three_in_a_slow_chain(domain, at_most=None):
+    """Three requests asked in turn to a step of a chain with a clock of 30 s woken by requests,
+    at most ``at_most`` times per second if given: how many times the step ran and how long
+    the run took. On any load (16.18), with at_most its runs are its first, by the clock, and
+    at most one per gap among the instants that passed (a run serves every request there, also
+    those that come while it serves); with the old rule the second waited for the clock."""
+    node, asker = domain.component('server'), domain.component('asker')
+    server = node.serve(AddTwoInts, '/add181')
+    served, steps = [0], [0]
+
+    def answer(cycle):
+        steps[0] += 1
+        served[0] += server.serve(add)
+        if served[0] >= 3:
+            cycle.stop()
+
+    chain = crom.Sequence()
+    chain.add(node, answer, [server], on_request=True, at_most=at_most)
+    client = asker.client(AddTwoInts, '/add181')
+
+    def ask():
+        deadline = time.monotonic() + 10.0
+        while not client.server_ready() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        time.sleep(0.1)
+        for n in (1, 2, 3):
+            assert client.ask(AddTwoInts.Request(a=n, b=1), timeout=10.0).sum == n + 1
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    start = time.monotonic()
+    chain.run(period=30.0, handle_signals=False)
+    took = time.monotonic() - start
+    asking.join()
+    assert served[0] == 3
+    return steps[0], took
+
+
+def test_a_step_of_a_chain_with_a_slow_clock_serves_each_request_as_it_comes(domain):
+    # D-181: without at_most, each request as it comes, not once per cycle of the chain.
+    _, took = _serve_three_in_a_slow_chain(domain)
+    assert took < 10.0, took
+
+
+def test_with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock(domain):
+    steps, took = _serve_three_in_a_slow_chain(domain, at_most=5.0)
+    assert steps <= 2 + int(took / 0.2) and took < 10.0, (steps, took)
+
+
 def test_an_activity_answers_requests_as_they_come(domain):
     node, asker = domain.component('server'), domain.component('asker')
     server = node.serve(AddTwoInts, '/add161')
@@ -4233,6 +4282,64 @@ def test_a_schedule_and_activities_on_one_component_are_refused_by_the_run(domai
         crom.run(_Both(domain))
     assert caught.value.status == crom.Status.ARGUMENT
     assert 'make its step one more activity' in str(caught.value)
+
+
+# ---- A declared schedule is one cycle, which drives its component (D-174) ----
+
+class _Placed(crom.Component):
+    """Says when each of its cycles was due, the pages of status it sees, and its transitions."""
+
+    def __init__(self, domain, name, **when):
+        super().__init__(name, domain_id=8, shm_dir=domain.dir)
+        self._status = os.path.join(domain.dir, 'status')
+        self.due, self.pages, self.threads, self.told = [], [], [], []
+        self.schedule(**when)
+
+    def on_transition(self, transition):
+        self.told.append((transition, threading.get_ident()))
+        return True
+
+    def step(self, cycle):
+        self.due.append(time.monotonic_ns() - round(cycle.late * 1e9))
+        self.pages.append(sum(1 for f in os.listdir(self._status) if f.endswith('.status')))
+        self.threads.append(threading.get_ident())
+
+
+def test_a_declared_schedule_is_one_cycle_that_keeps_its_place_in_an_order(domain):
+    # An order of one place, at +7 ms of 20 ms, as `crom schedule set` writes it.
+    os.makedirs(domain.dir, exist_ok=True)
+    with open(os.path.join(domain.dir, '.schedule'), 'w') as table:
+        table.write('crom-schedule\t1\norder\tc\t0\t/placed\t20000000\t7000000\n')
+    placed = _Placed(domain, 'placed', period=0.05, max_cycles=10)
+    # Half a period away from its place when it starts.
+    p = 20_000_000
+
+    def past(at):
+        return (at + p - 7_000_000) % p
+
+    time.sleep(((p // 2 + p - past(time.monotonic_ns())) % p) / 1e9)
+    report = placed.run()
+    assert report.steps == 10
+    # Each cycle due at its place, give or take the time between its start and its step.
+    off = [past(d) for d in placed.due]
+    assert all(d < 2_000_000 or d > p - 2_000_000 for d in off), off
+    # One page while it ran: the component's, no cycle that only drives it.
+    assert placed.pages == [1] * 10
+    # Its transitions made by its own cycle, in the thread of its steps.
+    assert [t for t, _ in placed.told] == ['configure', 'activate']
+    assert all(thread == placed.threads[0] for _, thread in placed.told)
+
+
+def test_each_declared_schedule_drives_its_component_in_its_own_thread(domain):
+    a, b = _Placed(domain, 'a', period=0.003, max_cycles=30), _Placed(domain, 'b', period=0.005)
+    reports = crom.run(a, b)
+    assert reports.activities[0].stop == crom.Stop.MAX_CYCLES
+    # Two pages, one per component; each made its transitions in the thread of its steps.
+    assert set(a.pages) == {2}
+    assert a.threads[0] != b.threads[0]
+    for c in (a, b):
+        assert [t for t, _ in c.told] == ['configure', 'activate']
+        assert all(thread == c.threads[0] != threading.get_ident() for _, thread in c.told)
 
 
 # ---- What fmrico met writing programs by hand (D-179) ----

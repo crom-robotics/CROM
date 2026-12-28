@@ -367,6 +367,8 @@ tests, or an assumption of use that the integrator must make true.
 | CE-134 | `crom/crates/crom/src/io.rs` | `} else if inner.cycle.unusable(&inner.raw) {` | true | defensive: An input past its validity when the cycle began holds the cycle: no step views it (tested: the step does not run). |  |
 | CE-135 | `crom/crates/crom-shm/src/history.rs` | `if position >= word(&self.map, OFF_HEAD).load(SeqCst) \|\| position % 8 != 0 \|\| !self.intact(position) {` | true | interleaving: A message overwritten while a reader that opens looks for where it starts: the writer moves the tail past it between the reader's load of the tail and the check. The reader then has no start and the first gap is not counted (D-171). | `crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it` |
 | CE-136 | `crom/crates/crom-shm/src/history.rs` | `return (length <= self.max_payload && self.intact(position)).then_some(seq);` | false | interleaving: The same race, after the number was read: the writer moved the tail past the message meanwhile, and the number read is not trusted. | `crom/crates/crom-shm/src/history.rs::each_message_says_how_many_were_lost_just_before_it` |
+| CE-137 | `crom/crates/crom/src/run.rs` | `if let Some(status) = self.status.as_ref().or(self.place_page.as_ref()) {` | false | system: A cycle's status page is made with it, and a whole that keeps the place of its lone step has that step's page; missing only when the system could not make it. |  |
+| CE-138 | `crom/crates/crom/src/run.rs` | `if let Some((_, stage)) = stages.last_mut() {` | false | defensive: A whole that runs one step alone is always given that step (a run of one activity, the steps of a chain are refused empty before). |  |
 
 ## Tools
 

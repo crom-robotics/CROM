@@ -5121,6 +5121,64 @@ TEST(Run, an_activity_on_request_answers_as_it_is_asked)
   EXPECT_EQ(answered.load(), 4);
 }
 
+// A step of a chain with a clock of 30 s woken by requests serves each one as it comes
+// (D-181): three asked in turn, answered long before the clock (with the old rule the second
+// waited for it). With at_most it waits for its gap, never for the clock. What holds on any
+// load (16.18): its runs are its first, by the clock, and at most one per gap among the
+// instants that passed (a run serves every request there, also those that come meanwhile).
+// Gives how many times the step ran and how long the run took.
+static std::pair<int, std::chrono::nanoseconds> serve_three_in_a_slow_chain(double at_most)
+{
+  Domain domain;
+  auto node = domain.component("server");
+  auto server = node.serve<AddTwoInts>("/add");
+  auto asking = domain.component("asking");
+  auto client = asking.client<AddTwoInts>("/add");
+  std::atomic<int> served{0}, steps{0};
+  crom::Sequence chain;
+  auto & stage = chain.add(
+    node, crom::Inputs(server), [&](crom::Cycle & cycle) {
+      ++steps;
+      served += static_cast<int>(server.serve(add));
+      if (served >= 3) {
+        cycle.stop();
+      }
+    }).on_request();
+  if (at_most > 0.0) {
+    stage.at_most(at_most);
+  }
+  std::thread asker([&] {
+      for (int i = 0; i < 2000 && !client.server_ready(); ++i) {
+        std::this_thread::sleep_for(5ms);
+      }
+      std::this_thread::sleep_for(100ms);
+      for (std::int64_t n = 0; n < 3; ++n) {
+        client.call(numbers(n, 1));
+        for (int i = 0; i < 50000 && !client.take(); ++i) {
+          std::this_thread::sleep_for(200us);
+        }
+      }
+    });
+  const auto start = std::chrono::steady_clock::now();
+  chain.run(every(30s).handle_signals(false));
+  const auto took = std::chrono::steady_clock::now() - start;
+  asker.join();
+  EXPECT_EQ(served.load(), 3);
+  return {steps.load(), took};
+}
+
+TEST(Run, a_step_of_a_chain_with_a_slow_clock_serves_each_request_as_it_comes)
+{
+  EXPECT_LT(serve_three_in_a_slow_chain(0.0).second, 10s);
+}
+
+TEST(Run, with_at_most_a_step_on_requests_waits_for_its_gap_not_for_its_clock)
+{
+  const auto [steps, took] = serve_three_in_a_slow_chain(5.0);
+  EXPECT_LE(steps, 2 + took / 200ms) << steps << " runs in " << took.count() << " ns";
+  EXPECT_LT(took, 10s);
+}
+
 TEST(Run, a_trigger_of_the_component_wakes_an_activity_in_another_thread)
 {
   Domain domain;
@@ -5765,6 +5823,116 @@ TEST(Declared, a_trigger_of_one_component_wakes_the_schedule_of_another)
   const auto reports = crom::run(planner, follower);
   EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
   EXPECT_EQ(follower.followed.load(), 4);
+}
+
+// ---- A declared schedule is one cycle, which drives its component (D-174) ----
+
+namespace
+{
+
+std::uint64_t monotonic_ns()
+{
+  return static_cast<std::uint64_t>(
+    std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// How many pages of status a domain has: what `crom ps` lists.
+std::size_t pages(const Domain & domain)
+{
+  std::size_t n = 0;
+  for (const auto & entry : std::filesystem::directory_iterator(domain.dir() + "/status")) {
+    n += entry.path().extension() == ".status";
+  }
+  return n;
+}
+
+// Says when each of its cycles was due, the pages it sees, and its transitions with their thread.
+class Placed : public crom::Component
+{
+public:
+  Placed(const Domain & domain, const std::string & name, crom::Schedule when)
+  : crom::Component(name, "/", 6, domain.dir()), domain_(domain)
+  {
+    schedule(when.handle_signals(false));
+  }
+
+  void step(crom::Cycle & cycle) override
+  {
+    due.push_back(monotonic_ns() - static_cast<std::uint64_t>(cycle.late().count()));
+    seen.push_back(pages(domain_));
+    threads.push_back(std::this_thread::get_id());
+  }
+
+  bool on_transition(crom::Transition transition) override
+  {
+    told.emplace_back(transition, std::this_thread::get_id());
+    return true;
+  }
+
+  std::vector<std::uint64_t> due;
+  std::vector<std::size_t> seen;
+  std::vector<std::thread::id> threads;
+  std::vector<std::pair<crom::Transition, std::thread::id>> told;
+
+private:
+  const Domain & domain_;
+};
+
+}  // namespace
+
+TEST(Declared, a_declared_schedule_is_one_cycle_that_keeps_its_place_in_an_order)
+{
+  Domain domain;
+  // An order of one place, at +7 ms of 20 ms, as `crom schedule set` writes it.
+  std::filesystem::create_directories(domain.dir());
+  std::ofstream(domain.dir() + "/.schedule") << "crom-schedule\t1\norder\tc\t0\t/placed\t20000000\t7000000\n";
+  Placed placed(domain, "placed", every(50ms).max_cycles(10));
+  // Half a period away from its place when it starts.
+  const std::uint64_t p = 20000000;
+  const auto past = [&](std::uint64_t at) {return (at + p - 7000000) % p;};
+  std::this_thread::sleep_for(std::chrono::nanoseconds((p / 2 + p - past(monotonic_ns())) % p));
+  const auto report = placed.run();
+  EXPECT_EQ(report.steps, 10u);
+  // Each cycle due at its place, give or take the time between its start and its step.
+  for (const auto due : placed.due) {
+    const auto off = past(due);
+    EXPECT_TRUE(off < 1000000 || off > p - 1000000) << off << " ns past its place";
+  }
+  // One page while it ran: the component's, no cycle that only drives it.
+  for (const auto n : placed.seen) {
+    EXPECT_EQ(n, 1u);
+  }
+  // Its transitions made by its own cycle, in the thread of its steps (this one: it is alone).
+  ASSERT_EQ(placed.told.size(), 2u);
+  EXPECT_EQ(placed.told[0].first, crom::Transition::Configure);
+  EXPECT_EQ(placed.told[1].first, crom::Transition::Activate);
+  for (const auto & [transition, thread] : placed.told) {
+    EXPECT_EQ(thread, std::this_thread::get_id());
+  }
+}
+
+TEST(Declared, each_declared_schedule_drives_its_component_in_its_own_thread)
+{
+  Domain domain;
+  Placed a(domain, "a", every(3ms).max_cycles(30)), b(domain, "b", every(5ms));
+  const auto reports = crom::run(a, b);
+  ASSERT_EQ(reports.activities.size(), 2u);
+  EXPECT_EQ(reports.activities[0].stop, crom::Stop::MaxCycles);
+  // Two pages, one per component; each made its transitions in the thread of its steps.
+  for (const auto n : a.seen) {
+    EXPECT_EQ(n, 2u);
+  }
+  ASSERT_FALSE(a.threads.empty());
+  ASSERT_FALSE(b.threads.empty());
+  EXPECT_NE(a.threads[0], b.threads[0]);
+  for (const Placed * c : {&a, &b}) {
+    ASSERT_EQ(c->told.size(), 2u);
+    for (const auto & [transition, thread] : c->told) {
+      EXPECT_EQ(thread, c->threads[0]);
+      EXPECT_NE(thread, std::this_thread::get_id());
+    }
+  }
 }
 
 // ---- What fmrico met writing programs by hand (D-179) ----
