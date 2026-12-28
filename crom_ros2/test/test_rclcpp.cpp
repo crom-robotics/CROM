@@ -23,6 +23,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -182,8 +183,15 @@ protected:
     // A ROS 2 domain and a CROM directory of their own: nothing else is seen.
     setenv("ROS_DOMAIN_ID", std::to_string(20 + getpid() % 70).c_str(), 1);
     setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST", 1);
-    static std::string dir = "/tmp/crom_ros2_test_" + std::to_string(getpid());
-    setenv("CROM_SHM_DIR", dir.c_str(), 1);
+    setenv("CROM_SHM_DIR", dir().c_str(), 1);
+  }
+
+  static void TearDownTestSuite() {std::filesystem::remove_all(dir());}
+
+  static const std::string & dir()
+  {
+    static const std::string made = "/dev/shm/crom_ros2_test_" + std::to_string(getpid());
+    return made;
   }
 };
 

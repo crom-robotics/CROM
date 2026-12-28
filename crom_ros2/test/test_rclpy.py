@@ -17,6 +17,7 @@ per process), stopped with SIGINT as a user would and read from its stdout."""
 
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -33,7 +34,7 @@ PROBE = os.path.join(HERE, 'probe.py')
 
 @pytest.fixture(scope='module')
 def env():
-    shm = tempfile.mkdtemp(prefix='crom_ros2_py_')
+    shm = tempfile.mkdtemp(prefix='crom_ros2_py_', dir='/dev/shm')
     made = dict(os.environ)
     made.update({
         'ROS_DOMAIN_ID': str(20 + os.getpid() % 70),
@@ -42,7 +43,8 @@ def env():
         'CROM_AUTOSTART': '0',
         'PYTHONUNBUFFERED': '1',
     })
-    return made
+    yield made
+    shutil.rmtree(shm, ignore_errors=True)
 
 
 class Probe:
