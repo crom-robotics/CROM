@@ -396,7 +396,7 @@ impl Giving {
     // Says something about the writers of the input on the console, as its component.
     fn say(&self, text: &str) {
         let stamp = now_ns();
-        eprintln!("{}", crate::log::console_line(crate::log::Level::Warn, stamp, &self.who, text));
+        crate::report::say(crate::log::Level::Warn, stamp, &self.who, text);
     }
 
     // One round: releases what the input left, connects the writers that came, and hands

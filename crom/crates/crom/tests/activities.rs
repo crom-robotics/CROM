@@ -489,6 +489,22 @@ fn a_transition_withholds_cycles_and_a_stale_input_holds_them() {
 }
 
 #[test]
+fn a_cycle_is_never_held_by_the_activation_that_starts_it() {
+    // An activity is seen active once its activation is over: none of its cycles is withheld
+    // by it, so `max_cycles(n)` gives n steps when nothing else holds the component.
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    for run in 0..100 {
+        let mut counted = c.activity("count", every(1)).unwrap();
+        counted.step((), |_, _| Ok(())).unwrap();
+        let mut once = c.activity("once", every(1).max_cycles(1)).unwrap();
+        once.step((), |_, _| Ok(())).unwrap();
+        let reports = crom::run(&[&c], vec![counted, once], vec![]).map(|r| r.activities).unwrap();
+        assert_eq!((reports[1].steps, reports[1].held, reports[1].withheld), (1, 0, 0), "run {run}: {reports:?}");
+    }
+}
+
+#[test]
 fn a_refused_transition_leaves_every_activity_working() {
     let t = TestDomain::new();
     let c = t.component("robot");
@@ -1052,6 +1068,18 @@ fn each_report_carries_the_name_of_what_ran() {
     let reports = crom::run(&[&c], vec![a, b], vec![]).unwrap();
     let names: Vec<&str> = reports.activities.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["/named:fast", "/named:slow"]);
+    // The schedule of a component is its one cycle, named as the component (8.31).
+    let declared = t.component("declared");
+    let mut own = declared.schedule(every(2)).unwrap();
+    own.step((), |ctx, _| {
+        if ctx.number() == 2 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let reports = crom::run(&[&declared], vec![own], vec![]).unwrap();
+    assert_eq!(reports.activities.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["/declared"]);
 }
 
 // Whether this machine lets a thread run real time. When a cycle wakes is promised only to

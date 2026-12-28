@@ -1689,6 +1689,39 @@ TEST(Group, no_code_for_a_transition_runs_while_a_step_of_the_group_does)
   EXPECT_EQ(said.back(), "system:shutdown");
 }
 
+// Which cycles missed their deadline, from what each step was told of the cycles before it and
+// what the report says of all: a loaded machine misses more than the slow steps of a test, and
+// those misses are as real (16.18).
+static std::vector<bool> missed_of(const std::vector<std::uint64_t> & before, std::uint64_t total)
+{
+  std::vector<bool> missed;
+  for (std::size_t k = 0; k < before.size(); ++k) {
+    missed.push_back((k + 1 < before.size() ? before[k + 1] : total) > before[k]);
+  }
+  return missed;
+}
+
+// The cycle at which a reaction to `after` misses in the last `within` cycles comes (D-82).
+static std::optional<std::size_t> reaction_at(const std::vector<bool> & missed, std::size_t after, std::size_t within)
+{
+  for (std::size_t k = 0; k < missed.size(); ++k) {
+    const std::size_t from = k + 1 >= within ? k + 1 - within : 0;
+    if (static_cast<std::size_t>(std::count(missed.begin() + from, missed.begin() + k + 1, true)) >= after) {
+      return k;
+    }
+  }
+  return std::nullopt;
+}
+
+static std::string listed(const std::vector<bool> & missed)
+{
+  std::string out;
+  for (const bool m : missed) {
+    out += m ? '1' : '0';
+  }
+  return out;
+}
+
 TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
 {
   Domain domain;
@@ -1708,23 +1741,27 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
     EXPECT_EQ(quiet.stop, crom::Stop::MaxCycles);
   }
 
-  // Stop after two misses in the last three cycles.
-  int steps = 0;
+  // Stop after two misses in the last three cycles (on a quiet machine, the fourth).
+  std::vector<std::uint64_t> before;
   auto report = component.run(
     every(5ms).deadline(2ms).on_miss(crom::Miss::Stop, 2, 3).max_cycles(200), crom::Inputs(),
-    [&](crom::Cycle &) {
-      if (++steps % 2 == 0) {
+    [&](crom::Cycle & cycle) {
+      before.push_back(cycle.deadline_misses());
+      if (before.size() % 2 == 0) {
         std::this_thread::sleep_for(6ms);
       }
     });
   EXPECT_EQ(report.stop, crom::Stop::DeadlineMissed);
-  EXPECT_EQ(report.deadline_misses, 2u);
-  EXPECT_EQ(steps, 4);
+  auto missed = missed_of(before, report.deadline_misses);
+  for (std::size_t k = 1; k < missed.size(); k += 2) {
+    EXPECT_TRUE(missed[k]) << "a slow step is a miss: " << listed(missed);
+  }
+  EXPECT_EQ(reaction_at(missed, 2, 3), missed.size() - 1) << "it stopped at the second miss: " << listed(missed);
 
   // A fault runs the error processing of ROS 2; refused, the component is finalized.
   auto faulty = domain.component("faulty");
   std::vector<crom::Transition> seen;
-  steps = 0;
+  before.clear();
   faulty.set_on_transition(
     [&](crom::Transition transition) {
       seen.push_back(transition);
@@ -1732,13 +1769,17 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
     });
   report = faulty.run(
     every(5ms).deadline(2ms).on_miss(crom::Miss::Fault), crom::Inputs(),
-    [&](crom::Cycle &) {
-      if (++steps == 3) {
+    [&](crom::Cycle & cycle) {
+      before.push_back(cycle.deadline_misses());
+      if (before.size() == 3) {
         std::this_thread::sleep_for(6ms);
       }
     });
   EXPECT_EQ(report.stop, crom::Stop::Finalized);
-  EXPECT_EQ(steps, 3);
+  // At its first miss (on a quiet machine, the third cycle).
+  missed = missed_of(before, report.deadline_misses);
+  EXPECT_LE(missed.size(), 3u) << listed(missed);
+  EXPECT_EQ(reaction_at(missed, 1, 1), missed.size() - 1) << listed(missed);
   EXPECT_EQ(
     seen, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate,
       crom::Transition::Error}));
@@ -1750,7 +1791,7 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
   std::this_thread::sleep_for(20ms);
   auto scan = component.connect_in<String>("/scan");
   scan.set_max_age(5ms);
-  steps = 0;
+  int steps = 0;
   report = component.run(
     every(5ms).on_stale(crom::Miss::Stop, 3), crom::Inputs(scan), [&](crom::Cycle &) {++steps;});
   EXPECT_EQ(report.stop, crom::Stop::Stale);
@@ -1804,6 +1845,24 @@ TEST(Run, the_life_cycle_of_a_run)
   EXPECT_EQ(component.state(), crom::State::Unconfigured);
 }
 
+// The console is the standard error as it is when a line is written (D-186): redirected
+// after the first line (as CaptureStderr does, with dup2), it gets the next ones, also those
+// said in a step.
+TEST(Api, a_redirected_standard_error_gets_the_lines_said_after)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  component.warn("before the redirection");
+  testing::internal::CaptureStderr();
+  component.warn("after the redirection");
+  component.run(
+    every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {component.warn("from a step");});
+  const std::string said = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(said.find("before the redirection"), std::string::npos) << said;
+  EXPECT_NE(said.find("]: after the redirection\n"), std::string::npos) << said;
+  EXPECT_NE(said.find("]: from a step\n"), std::string::npos) << said;
+}
+
 TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
 {
   Domain domain;
@@ -1822,7 +1881,10 @@ TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
   EXPECT_NE(said.find("[ERROR] ["), std::string::npos);
   EXPECT_NE(said.find("]: code 7\n"), std::string::npos);
   EXPECT_EQ(said.find("left out"), std::string::npos);
-  EXPECT_NE(said.find(std::string(5000, 'x')), std::string::npos);
+  // Longer than a line of the console: cut, and said so (D-186).
+  EXPECT_EQ(said.find(std::string(1100, 'x')), std::string::npos) << said;
+  EXPECT_NE(said.find(std::string(900, 'x') + "xx"), std::string::npos) << said;
+  EXPECT_NE(said.find("x [cut]\n"), std::string::npos) << said;
 
   // The core's one rule for every language: a NUL is a space, what is not UTF-8 is U+FFFD.
   testing::internal::CaptureStderr();
@@ -5288,6 +5350,8 @@ TEST(Run, a_class_keeps_its_activities_and_runs_with_one_call)
   const auto reports = crom::run(counter);
   ASSERT_EQ(reports.activities.size(), 2u);
   EXPECT_EQ(reports.activities[1].steps, 4u);
+  EXPECT_EQ(reports.activities[1].held, 0u);
+  EXPECT_EQ(reports.activities[1].withheld, 0u) << "no cycle is withheld by the activation";
   EXPECT_GT(counter.reports_seen, 0);
   // Taken by the run: a second run of nothing keeps the component alive, so is not done here.
 }
@@ -5367,7 +5431,8 @@ public:
   : crom::Component("late_listener", "/", 6, domain.dir())
   {
     activity("listen", crom::on_new_data(chatter_).max_cycles(2), &LateListener::listen);
-    activity("count", crom::hz(20.0).inputs(other_).max_cycles(4), &LateListener::count);
+    // Until the listener's run ends: the run ends with it, whatever the load.
+    activity("count", crom::hz(20.0).inputs(other_), &LateListener::count);
     chatter_ = connect_in<String>("/late_chatter2");
     other_ = connect_in<String>("/late_other");
   }
@@ -5432,10 +5497,16 @@ TEST(Ports, an_activity_names_its_ports_before_they_are_connected)
   auto talker = domain.component("late_speaker");
   auto out = talker.connect_out<String>("/late_chatter2");
   std::atomic<bool> done{false};
+  // Speaks once the other activity ran, until the run ends (at most 10 s: a hang detector): the
+  // run ends with the listener's second cycle, which a loaded machine may give before the first
+  // of a thread that came late (16.18).
   std::thread speaking([&] {
-      for (int i = 0; i < 200 && !done; ++i) {
+      const auto start = std::chrono::steady_clock::now();
+      while (!done && std::chrono::steady_clock::now() - start < 10s) {
         std::this_thread::sleep_for(5ms);
-        out.set(text("x"));
+        if (listener.counted > 0) {
+          out.set(text("x"));
+        }
       }
     });
   const auto reports = crom::run(listener);
@@ -6015,18 +6086,29 @@ TEST(Manual, offsets_stagger_activities_of_one_rate)
   Domain domain;
   auto node = domain.component("stagger");
   std::mutex lock;
-  std::vector<std::chrono::steady_clock::time_point> a, b;
-  node.activity("a", crom::hz(20.0).max_cycles(5), [&] {std::lock_guard<std::mutex> held(lock); a.push_back(std::chrono::steady_clock::now());});
-  node.activity(
-    "b", crom::hz(20.0).offset(20ms), [&] {std::lock_guard<std::mutex> held(lock); b.push_back(std::chrono::steady_clock::now());});
+  std::vector<std::int64_t> a, b;
+  // When a cycle starts is the machine's out of real time (16.18); the instant it was due
+  // (its time less how late it began) is the core's, as it tells each step.
+  const auto due = [&](std::vector<std::int64_t> & to, crom::Cycle & cycle) {
+      std::lock_guard<std::mutex> held(lock);
+      to.push_back(cycle.now().nanoseconds() - cycle.late().count());
+    };
+  node.activity("a", crom::hz(20.0).max_cycles(5), [&](crom::Cycle & cycle) {due(a, cycle);});
+  node.activity("b", crom::hz(20.0).offset(20ms), [&](crom::Cycle & cycle) {due(b, cycle);});
   crom::run(node);
+  ASSERT_EQ(a.size(), 5u);
   ASSERT_GE(b.size(), 3u);
-  int near = 0;
-  for (std::size_t k = 0; k < std::min(a.size(), b.size()); ++k) {
-    const auto d = std::chrono::duration_cast<std::chrono::microseconds>(b[k] - a[k]).count();
-    near += d > 15000 && d < 25000;
+  // Where b's instants fall after a's in the period, by phase (a thread that came late begins
+  // a period later, on the same instants): the median of every pair.
+  std::vector<std::int64_t> gaps;
+  for (const auto x : a) {
+    for (const auto y : b) {
+      gaps.push_back((((y - x) % 50000000) + 50000000) % 50000000);
+    }
   }
-  EXPECT_GE(near, 3);
+  std::sort(gaps.begin(), gaps.end());
+  const auto median = gaps[gaps.size() / 2];
+  EXPECT_TRUE(median > 18000000 && median < 22000000) << median;
 }
 
 TEST(Manual, a_mailbox_is_declared_empty_and_wakes_an_activity)

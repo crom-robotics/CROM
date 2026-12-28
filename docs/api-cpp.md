@@ -979,7 +979,7 @@ declared of the family holds for each of it. A `crom::Guarded<T>` declared empty
   A port still not connected at the run, or destroyed before it, is a `crom::Error` that
   names the activity, the component, the port and how to connect it.
 - **Each report says what ran:** `RunReport::name` (`/ns/component:activity`
-  (`/talker:talker` for the schedule of a component), `/component:chain.name` for a chain); `operator<<` prints it first.
+  (`/talker` for the schedule of a component: its one cycle), `/component:chain.name` for a chain); `operator<<` prints it first.
 - **One origin per run.** Periodic activities of one run count their periods from the same
   instant, so those of the same rate fire together; `crom::hz(5.0).offset(50ms)` places one
   50 ms later (less than its period).

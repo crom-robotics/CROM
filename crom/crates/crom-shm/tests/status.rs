@@ -55,6 +55,8 @@ fn all(value: u64) -> CycleStatus {
         withheld: value,
         late_cause: 0,
         late_cause_ns: 0,
+        // A word of the process, outside the snapshot of the cycles (D-186).
+        console_lost: 0,
     }
 }
 
@@ -100,6 +102,7 @@ fn what_is_written_is_what_is_read() {
         withheld: 8,
         late_cause: 0,
         late_cause_ns: 0,
+        console_lost: 9,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

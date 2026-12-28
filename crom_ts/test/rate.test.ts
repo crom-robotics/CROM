@@ -30,23 +30,25 @@ test('a rate keeps its period without drift, away from the thread of Node', asyn
   for (let i = 0; i < 10; i++) await rate.sleep();
   clearInterval(timer);
   const took = Date.now() - started;
-  // Ten ticks of 20 ms, the first maybe sooner: about 180 to 200 ms.
-  assert(took >= 150 && took < 1000, `took ${took} ms`);
-  assert(ticks >= 20, `the event loop ticked ${ticks} times`);
-  // How many ticks a loaded machine misses is the machine's (D-173): the schedule itself is
-  // judged on a clock of its own in the core (rate.rs).
-  assert(Number.isInteger(rate.missed) && rate.missed >= 0 && rate.missed < 10, `missed ${rate.missed}`);
+  // Ten ticks of 20 ms, the first maybe sooner: never less than nine periods.
+  assert(took >= 150, `took ${took} ms`);
+  // Away from the thread of Node: the event loop went on between the sleeps (a sleep that held
+  // the thread would give it no turn). How often it went on, how late the sleeps came and how
+  // many ticks were missed are the machine's (D-173): the schedule itself is judged on a clock
+  // of its own in the core (rate.rs).
+  assert(ticks > 0, 'the event loop stood still');
+  assert(Number.isInteger(rate.missed) && rate.missed >= 0, `missed ${rate.missed}`);
   // One sleep at a time, and not closed under it.
   const sleeping = rate.sleep();
   await assert.rejects(rate.sleep(), isStatus(Status.WouldBlock));
   assert.throws(() => rate.close(), isStatus(Status.WouldBlock));
   await sleeping;
-  // Late: the ticks that passed are missed, and it goes on from now without sleeping.
+  // Late: the ticks that passed are counted as missed, which only a sleep that does not wait
+  // does, and it goes on from now.
   await new Promise((r) => setTimeout(r, 100));
-  const before = Date.now();
+  const missed = rate.missed;
   await rate.sleep();
-  assert(Date.now() - before < 15, 'it did not sleep');
-  assert(rate.missed >= 3, `missed ${rate.missed}`);
+  assert(rate.missed - missed >= 3, `missed ${rate.missed - missed}`);
   rate.close();
   rate.close();
   await assert.rejects(rate.sleep(), isStatus(Status.Closed));

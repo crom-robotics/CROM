@@ -196,22 +196,22 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
     let mut follow = planner.activity("follow", on_triggers().at_most(10.0)).unwrap();
     follow.on(&burst).unwrap();
     let r = runs.clone();
+    // The instant each run was due (its time less how late it began): at_most spaces those; a
+    // run that began late on a loaded machine comes closer to the next (16.18).
     follow
         .step((), move |ctx, _| {
-            // When it was due: a step that starts late is not measured closer to the next.
-            r.lock().unwrap().push(Instant::now() - ctx.late());
+            r.lock().unwrap().push(ctx.now().nanoseconds() - ctx.late().as_nanos() as i64);
             Ok(())
         })
         .unwrap();
     crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     let runs = runs.lock().unwrap().clone();
     assert!(!runs.is_empty(), "{runs:?}");
-    // In real time each run is due when it may: the gaps of when they were due are what
-    // at_most says.
+    // In real time each run starts when it may: the gaps of their starts are what at_most says.
     if realtime() {
         assert!(runs.len() >= 2, "{runs:?}");
         for pair in runs.windows(2) {
-            assert!(pair[1] - pair[0] >= Duration::from_millis(95), "closer than at_most: {runs:?}");
+            assert!(pair[1] - pair[0] >= 95_000_000, "closer than at_most: {runs:?}");
         }
     }
 }

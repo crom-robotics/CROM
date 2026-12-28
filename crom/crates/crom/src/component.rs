@@ -438,6 +438,8 @@ impl<S> Drop for Component<S> {
         }
         // What its ports leave behind is released by the discoverer (D-170): done before it goes.
         crom_shm::discoverer::settle(self.domain.shm_dir(), crate::io::SETTLE);
+        // What it said reaches the console before it goes (D-186).
+        crate::console::flush();
         if crate::describe::requested() {
             if let Ok(fqn) = names::node_fqn(&self.namespace, &self.name) {
                 crate::describe::component_gone(&fqn);

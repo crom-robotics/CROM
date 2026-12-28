@@ -42,7 +42,8 @@ pub enum Turn {
 /// The answer to a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
-    /// The step was made; `false` if it failed (the run ends).
+    /// The step was made; `false` if it is the last one (it failed, or asked to stop): the
+    /// run ends after it, and no other step is handed over.
     Stepped(bool),
     /// The transition is accepted, or not.
     Transition(bool),
@@ -156,8 +157,8 @@ impl Bridge {
                 };
                 drop(state);
                 match reply {
-                    Reply::Stepped(made) => {
-                        if !made {
+                    Reply::Stepped(goes_on) => {
+                        if !goes_on {
                             cycle.stop();
                         }
                         cycle.end(&mut ports);

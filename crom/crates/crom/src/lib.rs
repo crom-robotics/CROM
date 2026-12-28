@@ -71,6 +71,7 @@ mod activity;
 pub mod bridge;
 pub mod clock;
 mod component;
+pub mod console;
 pub mod contract;
 mod control;
 mod directory;

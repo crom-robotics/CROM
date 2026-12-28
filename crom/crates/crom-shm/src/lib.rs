@@ -268,7 +268,7 @@ pub use trace::{
     MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER, SPAN_STEP, SPAN_WITHHELD,
 };
 #[cfg(not(loom))]
-pub use worker::Worker;
+pub use worker::{of_crom, Worker};
 #[cfg(not(loom))]
 pub use writer::{remove_stale, Loan, Writer, WriterConfig};
 

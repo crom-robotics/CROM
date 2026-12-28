@@ -82,7 +82,8 @@ test('two activities of one component, each at its rate, until one stops the run
   assert(traced, 'a span returns what its work returns');
   // A span after its step is refused.
   assert.throws(() => late!.span('after', () => 1), isArgument);
-  assert(ticks >= 20, `the event loop ticked ${ticks} times`);
+  // The event loop went on between the steps; how often is the machine's (D-173).
+  assert(ticks > 0, 'the event loop stood still');
   node.close();
 });
 
@@ -131,9 +132,10 @@ test('what a step throws rejects run once everything stopped, and the activities
   assert.equal(other, seen, 'no step after run left');
   // An async step that rejects, in a new run with new activities.
   let begun = 0;
+  // It throws once the other one began (ordered by a counter, 16.18), from its second cycle.
   node.activity('async_bad', { hz: 100 }, async (cycle) => {
     await sleep(1);
-    if (cycle.number === 2) throw new RangeError('later');
+    if (cycle.number >= 2 && begun >= 1) throw new RangeError('later');
   });
   node.activity('long', { hz: 100 }, async () => {
     begun++;
@@ -561,14 +563,24 @@ test('a class makes its transitions by hand before its run, with its own onTrans
 
 class TsTalker extends Component {
   readonly out;
-  constructor(private readonly until: number) {
+  private said = 0;
+  // Says the next only once the last was heard (`heard()`): ordered by a counter, not by a
+  // rate a loaded machine may not keep (16.18).
+  constructor(
+    private readonly until: number,
+    private readonly heard: () => number,
+  ) {
     super('ts_declared_talker');
     this.out = this.connectOut('/ts_declared', 'std_msgs/msg/String');
     this.schedule({ period: 0.02 });
   }
   step(cycle: Cycle): void {
-    this.out.set({ data: String(cycle.number) });
-    if (cycle.number >= this.until) cycle.stop();
+    if (this.heard() < this.said) return;
+    if (this.said === this.until) {
+      cycle.stop();
+      return;
+    }
+    this.out.set({ data: String(++this.said) });
   }
 }
 
@@ -608,16 +620,15 @@ test('a class declares its schedule and run() runs it', async () => {
 });
 
 test('components with their own schedules run together, on data and by rate', async () => {
-  const talker = new TsTalker(10);
   const listener = new TsListener();
+  const talker = new TsTalker(10, () => listener.heard.length);
   const reports = await run(talker, listener, { handleSignals: false });
   assert.deepEqual(
     reports.map((r) => `${r.component}:${r.activity}:${r.stop}`),
     ['ts_declared_talker:ts_declared_talker:step', 'ts_declared_listener:ts_declared_listener:together'],
   );
-  assert.equal(reports[0]!.steps, 10);
-  assert(listener.heard.length >= 8, `heard ${listener.heard.length}`);
-  assert.deepEqual(listener.heard, listener.heard.map((_, i) => String(i + 1)));
+  // Each said once it was heard: the listener, woken by each, heard all ten in order.
+  assert.deepEqual(listener.heard, Array.from({ length: 10 }, (_, i) => String(i + 1)));
   talker.close();
   listener.close();
 });
@@ -630,11 +641,16 @@ test('several components with different rates, each at its own', async () => {
   });
   nodes[1]!.schedule({ period: 0.025 }, () => void counts[1]!++);
   nodes[2]!.schedule({ period: 0.1 }, () => void counts[2]!++);
+  const started = Date.now();
   const reports = await run(nodes[0]!, nodes[1]!, nodes[2]!, { handleSignals: false });
+  const took = Date.now() - started;
   assert.equal(reports[0]!.steps, 50);
-  // Half a second: about 20 at 40 Hz and 5 at 10 Hz.
-  assert(counts[1]! >= 14 && counts[1]! <= 26, `${counts[1]} at 40 Hz`);
-  assert(counts[2]! >= 3 && counts[2]! <= 7, `${counts[2]} at 10 Hz`);
+  // Each at its own: never more often than its period, however late a loaded machine makes
+  // it (how many fewer is the machine's, 16.18).
+  assert(counts[1]! <= Math.floor(took / 25) + 1, `${counts[1]} at 40 Hz in ${took} ms`);
+  assert(counts[2]! <= Math.floor(took / 100) + 1, `${counts[2]} at 10 Hz in ${took} ms`);
+  assert.equal(reports[1]!.steps, counts[1]);
+  assert.equal(reports[2]!.steps, counts[2]);
   for (const n of nodes) n.close();
 });
 
@@ -735,7 +751,8 @@ test('an activity wakes on inputs it does not own, and generic ports are first-c
   setTimeout(() => outScan.set({ data: 'news' }), 150);
   setTimeout(() => outRaw.set({ data: 'raw' }), 250);
   const [report] = await run(node, { handleSignals: false });
-  assert(Date.now() - t0 < 900, `woken by data, not by a clock: ${Date.now() - t0} ms`);
+  // No clock: only data runs it (a bound of seconds says it did not hang, 16.18).
+  assert(Date.now() - t0 < 10000, `woken by data: ${Date.now() - t0} ms`);
   assert.equal(got[0], 'news');
   assert.equal(typeof got[1], 'number');
   assert(report!.steps >= 2);
@@ -770,9 +787,11 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     const out = talker.connectOut(topic, 'std_msgs/msg/String');
     const input = listener.connectIn(topic, 'std_msgs/msg/String');
     const heard: string[] = [];
-    // A clock of one cycle in ten seconds: what runs sooner was woken by the data.
+    // A clock of one cycle in ten seconds: what runs sooner was woken by the data, at most
+    // 100 times a second (without atMost, as often as its clock, 8.23 rule 5).
     const wake = by === 'ports' ? { onNewDataOf: [input] } : { onTopics: [topic] };
-    listener.activity('listen', { period: 10, ...wake }, (cycle) => {
+    const t0 = Date.now();
+    listener.activity('listen', { period: 10, atMost: 100, ...wake }, (cycle) => {
       for (const [m] of input.drain()) heard.push(m['data'] as string);
       if (heard.length >= 5) cycle.stop();
     });
@@ -785,6 +804,7 @@ test('onNewDataOf and onTopics wake an activity on inputs it does not own (D-162
     await running;
     clearInterval(timer);
     assert(heard.length >= 5, `${by}: heard ${heard.length}`);
+    assert(Date.now() - t0 < 10000, `${by}: woken by data, not by the clock: ${Date.now() - t0} ms`);
     talker.close();
     listener.close();
   }

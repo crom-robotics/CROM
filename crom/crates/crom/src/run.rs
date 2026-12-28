@@ -59,6 +59,17 @@ pub fn in_step() -> bool {
     STEPS.with(|steps| steps.get() > 0)
 }
 
+thread_local! {
+    // Cycles this thread runs now (it began them and they are not gone): between their steps
+    // it is as much theirs as in them.
+    static CYCLES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether the calling thread runs cycles now.
+pub(crate) fn runs_cycles() -> bool {
+    CYCLES.with(Cell::get) > 0
+}
+
 // Refuses a call that waits when it is made inside a step. `instead` is what to use there.
 pub(crate) fn may_wait(name: &str, call: &str, instead: &str) -> Result<(), Error> {
     if in_step() {
@@ -527,11 +538,58 @@ const DAEMON_LOOK_EVERY: Duration = Duration::from_secs(2);
 struct DaemonWatch {
     // Where its beat is (computed once: looking again reserves nothing).
     beat: Option<std::path::PathBuf>,
-    view: Option<crom_shm::lifeline::WatchView>,
+    view: Option<Arc<crom_shm::lifeline::WatchView>>,
+    // Of a real-time cycle: the discoverer looks for the beat for it (D-187), and the domain
+    // it joined to do so.
+    looker: Option<(Arc<BeatLooker>, Arc<crom_shm::discoverer::Domain>)>,
     tried: Option<Instant>,
     seen: bool,
     silent_since: Option<Instant>,
     said_lost: bool,
+}
+
+// Looks for the beat of the daemon for a real-time cycle, in the discoverer of its process
+// (D-187): a real-time thread opens no file, since an open waits for the directory of the
+// domain, which any process that makes or removes a file there holds (a cycle was 18 ms late
+// so, in `open`, while a crowd of writers came and went). Found, it is handed over: reading it
+// is a load, never a call.
+struct BeatLooker {
+    path: std::path::PathBuf,
+    view: crom_shm::exchange::Published<Option<Arc<crom_shm::lifeline::WatchView>>>,
+    // When it last tried: at most every `DAEMON_LOOK_EVERY`, however many rounds the
+    // discoverer makes for other reasons (only the discoverer touches it).
+    tried: std::sync::Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for BeatLooker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BeatLooker").field("path", &self.path).finish()
+    }
+}
+
+impl crom_shm::discoverer::Job for BeatLooker {
+    fn run(&self, _: &crom_shm::discoverer::Change<'_>) -> Option<Duration> {
+        if self.view.read(Option::is_some) {
+            return None;
+        }
+        {
+            let mut tried = self.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(left) = tried.map(|at| DAEMON_LOOK_EVERY.saturating_sub(at.elapsed())).filter(|l| !l.is_zero())
+            {
+                return Some(left);
+            }
+            *tried = Some(Instant::now());
+        }
+        match crom_shm::lifeline::WatchView::open_at(&self.path) {
+            Some(view) => {
+                let view = Arc::new(view);
+                self.view.replace(|slot| *slot = Some(view));
+                None
+            }
+            // Looked for again a while later, as a cycle that opens it itself does.
+            None => Some(DAEMON_LOOK_EVERY),
+        }
+    }
 }
 
 /// How often, at most, the cycles say they missed their deadline.
@@ -1164,7 +1222,7 @@ pub enum Miss {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     /// What ran (D-179): the activity, `/namespace/component:activity`; the schedule of a
-    /// component, the activity named as it (`/talker:talker`); a chain, `/component:chain.name`.
+    /// component, its one cycle, named as the component (`/talker`, 8.31); a chain, `/component:chain.name`.
     pub name: String,
     /// Why it ended (the thread).
     pub stop: Stop,
@@ -1353,6 +1411,8 @@ pub struct Cycle {
     outer_step: usize,
     // This cycle holds the steps of the group out while a transition is made (D-87).
     holding: bool,
+    // The thread that began these cycles, counted in its `CYCLES` until they go.
+    runner: Option<std::thread::ThreadId>,
     // Ends these cycles when another activity of the same run ends (D-87).
     together: Option<Arc<std::sync::atomic::AtomicBool>>,
     // The leader's own transition up to undo, because a follower refused it.
@@ -1490,11 +1550,17 @@ impl Drop for Cycle {
         }
         if !in_step() {
             self.teller.after_step();
+            // What its run said reaches the console before it goes (D-186).
+            crate::console::flush();
         }
         self.leave_step();
         self.release();
+        if self.runner.take() == Some(std::thread::current().id()) {
+            CYCLES.with(|cycles| cycles.set(cycles.get().saturating_sub(1)));
+        }
         if let Some(life) = &self.life {
             if self.drives {
+                life.set_starting(false);
                 life.driver_ended();
             }
             if !self.follows {
@@ -1634,6 +1700,7 @@ impl Cycle {
             entered: false,
             outer_step: 0,
             holding: false,
+            runner: None,
             together: None,
             rollback: None,
             failed: None,
@@ -1822,7 +1889,7 @@ impl Cycle {
         cycle.daemon_bell = crate::directory::Directory::of(component.domain().shm_dir()).ok();
         let beat = crom_shm::lifeline::WatchView::path(component.domain().shm_dir());
         // Opened now, as the inputs do: a daemon already there costs no call between cycles.
-        cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat);
+        cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat).map(Arc::new);
         if cycle.daemon.view.is_none() {
             cycle.daemon.tried = Some(Instant::now());
         }
@@ -1855,6 +1922,8 @@ impl Cycle {
         self.state = now;
         let past = (now as u64) >= (self.schedule.start as u64);
         self.startup = if moved && !finalized && past { [None, None] } else { path(now, self.schedule.start) };
+        // Until it is there, the state an earlier run left (active, say) lets no step in.
+        component.life().set_starting(self.startup.iter().any(Option::is_some));
     }
 
     // The main cycle of a declared schedule (`declared_for`) takes the life cycle of
@@ -2009,6 +2078,7 @@ impl Cycle {
             withheld: self.report.withheld,
             late_cause: self.late_cause.0,
             late_cause_ns: self.late_cause.1,
+            console_lost: crate::console::lost(),
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -2039,18 +2109,42 @@ impl Cycle {
         true
     }
 
+    // A real-time cycle whose daemon was not there yet leaves looking for it to the discoverer
+    // of its process (D-187). If the discoverer cannot be joined it looks itself, as before.
+    fn look_for_beat_elsewhere(&mut self) {
+        let (Some(beat), None, None) = (&self.daemon.beat, &self.daemon.view, &self.daemon.looker) else { return };
+        let Some(base) = beat.parent() else { return };
+        let looker = Arc::new(BeatLooker {
+            path: beat.clone(),
+            view: crom_shm::exchange::Published::new(None, None),
+            tried: std::sync::Mutex::new(None),
+        });
+        let job: Arc<dyn crom_shm::discoverer::Job> = looker.clone();
+        if let Ok(domain) = crom_shm::discoverer::join(base, &job) {
+            self.daemon.looker = Some((looker, domain));
+        }
+    }
+
     // Whether the daemon of the domain is still there (Aud-9): its beat in shared memory,
     // read without a system call. Said when it goes (after the schedule's time) and when it
     // comes back; a reaction other than a warning acts as on a stale input.
     fn watch_daemon(&mut self) {
         let Some(beat) = &self.daemon.beat else { return };
         if self.daemon.view.is_none() {
-            // Opening is a system call: tried at most every few seconds, until it is there.
-            if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
-                return;
+            if let Some((looker, _)) = &self.daemon.looker {
+                // Of a real-time cycle: what the discoverer found, if it found it (a load).
+                self.daemon.view = looker.view.read(Clone::clone);
+                if self.daemon.view.is_none() {
+                    return;
+                }
+            } else {
+                // Opening is a system call: tried at most every few seconds, until it is there.
+                if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
+                    return;
+                }
+                self.daemon.tried = Some(Instant::now());
+                self.daemon.view = crom_shm::lifeline::WatchView::open_at(beat).map(Arc::new);
             }
-            self.daemon.tried = Some(Instant::now());
-            self.daemon.view = crom_shm::lifeline::WatchView::open_at(beat);
         }
         let Some(view) = &self.daemon.view else { return };
         let (miss, after) = self.schedule.daemon_lost;
@@ -2156,6 +2250,7 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        self.counted_in_thread();
         if let Some(failed) = self.failed.take() {
             return Err(failed);
         }
@@ -2216,6 +2311,8 @@ impl Cycle {
                 if let Some(e) = failure {
                     return Err(e);
                 }
+                // From now on it opens no file: the discoverer looks for the beat (D-187).
+                self.look_for_beat_elsewhere();
                 match RealTime::enter(priority, executor.cpus.first().copied()) {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
@@ -2954,6 +3051,10 @@ impl Cycle {
             accepted = false;
         }
         if accepted {
+            // Going active, the barrier is lifted first: no cycle is withheld by its activation.
+            if target == State::Active {
+                self.release();
+            }
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
             }
@@ -2963,6 +3064,10 @@ impl Cycle {
             self.teller.keep(Kind::Lifecycle, crate::log::Level::Warn, &self.label, refused.as_str());
             // What was left to reach the starting state makes no sense any more.
             self.startup = [None, None];
+        }
+        // At its starting state, or given up on it: the steps go by the state from now on.
+        if let Some(life) = self.life.as_ref().filter(|_| self.drives && self.startup.iter().all(Option::is_none)) {
+            life.set_starting(false);
         }
         // The state first: whoever asked reads it as soon as it has the answer.
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
@@ -2988,6 +3093,14 @@ impl Cycle {
             self.outer_step = crate::group::step_began(life);
         }
         entry
+    }
+
+    // Counts these cycles in the thread that begins them, once.
+    fn counted_in_thread(&mut self) {
+        if self.runner.is_none() {
+            self.runner = Some(std::thread::current().id());
+            CYCLES.with(|cycles| cycles.set(cycles.get().saturating_add(1)));
+        }
     }
 
     // A cycle given to the life cycle (a transition, a change of parameters, work in quiet):
@@ -3064,6 +3177,7 @@ impl Cycle {
     ///
     /// The rate, the real-time scheduling and the end of the run are those of `whole`.
     pub fn begin_within<P: Ports + ?Sized>(&mut self, whole: &Cycle, ports: &mut P) -> Result<Begin, Error> {
+        self.counted_in_thread();
         if self.step.is_some() {
             self.end(ports);
         }
@@ -4935,6 +5049,10 @@ impl std::fmt::Display for LateCauseText {
 // Whether a life cycle reached `start` once: activated once for one that starts active;
 // inactive or beyond for one that starts inactive; any other state is reached at once.
 fn reached(life: &crate::group::Life, start: State) -> bool {
+    // Not while its driver takes it there: an earlier run may have left it further.
+    if life.starting() {
+        return false;
+    }
     match start {
         State::Active => life.activations() > 0,
         State::Inactive => life.state() != State::Unconfigured,
@@ -5019,5 +5137,51 @@ mod miss_window_tests {
         // At most 64 cycles are kept.
         let all = (0..100).fold(0, |w, _| miss_window(w, true, 64));
         assert_eq!(all.count_ones(), 64);
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::{Begin, Cycle, Schedule, State, Transition};
+    use crate::group::Entry;
+    use std::time::Duration;
+
+    // Going active, the steps are let in before the component is seen active: a cycle of
+    // another activity that looked in between was held by the activation, and that held
+    // cycle took one of its `max_cycles` (a run of 4 that made 3 steps).
+    #[test]
+    fn a_component_is_seen_active_only_once_its_activation_lets_the_steps_in() {
+        let dir = std::path::PathBuf::from(format!("/dev/shm/crom-run-activation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let domain = crate::Domain::with_dir(7, &dir).unwrap();
+        let interfaces = crom_idl::MemorySource::new();
+        let component = crate::Component::builder("robot").domain(domain).interfaces(interfaces).build().unwrap();
+        let schedule = Schedule::every(Duration::from_millis(1)).managed(true).handle_signals(false);
+        let mut cycle = Cycle::for_component(&component, schedule).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            if let Begin::Transition(transition) = cycle.begin(&mut ()).unwrap() {
+                cycle.finish_transition(true);
+                // What a step of another activity finds as soon as the transition is made.
+                let life = component.life();
+                let entry = life.enter_step();
+                if entry == Entry::Entered {
+                    life.leave_step();
+                }
+                seen.push((transition, life.state(), entry));
+                // What transition_done does after finishing it.
+                cycle.release();
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (Transition::Configure, State::Inactive, Entry::Inactive),
+                (Transition::Activate, State::Active, Entry::Entered)
+            ]
+        );
+        drop(cycle);
+        drop(component);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
