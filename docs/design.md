@@ -4497,7 +4497,7 @@ a least gap (`a_step_on_requests_without_at_most_is_not_proven`).
 
 ### 8.36 A real-time thread opens no file (D-187)
 
-**Status.** Implemented (2026-12-28), pending fmrico's approval: found and fixed while closing a
+**Status.** Implemented and accepted (fmrico 2026-12-28): found and fixed while closing a
 failing test, before it was shown.
 
 **The problem.** `a_writer_replaced_in_a_crowded_domain_makes_no_real_time_cycle_late` (a cycle
