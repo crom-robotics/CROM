@@ -142,6 +142,67 @@ fn a_drain_says_what_was_lost_with_the_next_message_of_its_writer_and_the_ports_
     assert_eq!((last, typed.lost()), (vec![0], lost));
 }
 
+// A drain that comes between a writer's slot and its history takes the message as the latest
+// value; overwritten in the history before the next drain, it is not counted lost (D-171).
+// A raw writer of the slot and its history makes that moment.
+#[test]
+fn the_latest_value_a_drain_took_before_its_history_had_it_is_not_lost() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let hash = crom_idl::Registry::new({
+        let mut s = MemorySource::new();
+        s.insert(TEXT, "string data");
+        s
+    })
+    .description(TEXT)
+    .unwrap()
+    .hash();
+    let slot = crom_shm::slot_name("/raw", "99-0").unwrap();
+    let mut w = crom_shm::Writer::create(&t.dir, &slot, &hash.0, crom_shm::WriterConfig::new(64, 4)).unwrap();
+    let history = crom_shm::HistoryWriter::create(&crom_shm::history_path(&t.dir, &slot).unwrap(), 32, 4).unwrap();
+    let encoded = |n: u64| {
+        let mut out = Vec::new();
+        text(n).encode(&mut out).unwrap();
+        out
+    };
+    // Into the slot, and then into its history as an output does, unless held back: what it
+    // pushes is returned.
+    let mut publish = |n: u64, kept: bool| {
+        let bytes = encoded(n);
+        assert_eq!(w.set(&bytes, n as i64).unwrap(), n);
+        let mono = w.written_at();
+        let written = crom_shm::Written { mono, meta: w.header_check(n, mono), skipped: w.skipped() };
+        let push = move |history: &crom_shm::HistoryWriter| {
+            history.push_checked(&bytes, n, n as i64, crom::integrity::Check::NONE, written).unwrap();
+        };
+        if kept {
+            push(&history);
+        }
+        push
+    };
+    let _ = publish(1, true);
+    let mut input = c.connect_in_bytes("/raw", TEXT, Options::default()).unwrap();
+    let mut got = Vec::new();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!(got, [(1, 0)]);
+    // In the slot, not in its history yet: the drain takes it as the latest value.
+    let later = publish(2, false);
+    got.clear();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    assert_eq!(got, [(2, 0)]);
+    // Then in its history, and overwritten there with what came after it.
+    later(&history);
+    for n in 3..=12 {
+        let _ = publish(n, true);
+    }
+    got.clear();
+    input.drain(|_, i| got.push((i.seq, i.lost))).unwrap();
+    let (first, lost) = got[0];
+    assert!(first > 3, "the history overwrote what came after it: {got:?}");
+    assert_eq!(lost, first - 3, "lost just before, but for the one taken already: {got:?}");
+    assert_eq!(got.last().map(|g| g.0), Some(12));
+}
+
 #[test]
 fn what_a_drain_could_not_say_with_a_refused_message_it_says_with_the_next_one() {
     let t = TestDomain::new();

@@ -625,6 +625,8 @@ impl Drop for Writer {
         // Opened again and checked: its header may have been damaged since (then nothing is done).
         if let Ok(registry) = Registry::open(&self.paths.registry(self.nonce), self.nonce) {
             crate::registry::free_dead(&registry, &self.paths, self.nonce);
+            // Those still waiting to be taken are woken too: what it left is theirs (D-170).
+            registry.ring_acked();
         }
         let _ = std::fs::remove_file(self.paths.registry(self.nonce));
         self.epoch.bump();

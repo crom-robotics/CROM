@@ -245,7 +245,8 @@ impl Reader {
                 return true;
             }
             let left = timeout.saturating_sub(start.elapsed());
-            if left.is_zero() || self.header().closed.load(SeqCst) != 0 {
+            // A writer that closes rings it as well: taken() then says so.
+            if left.is_zero() {
                 return false;
             }
             if futex::wait(self.registry.acked(), rung, left).is_err() {

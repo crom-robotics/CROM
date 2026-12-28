@@ -379,7 +379,8 @@ impl Giving {
     // marked for everybody (what the daemon does). Lifelines are opened once each.
     fn mark_the_dead(&mut self) {
         let listed = crom_shm::lifeline::listed(&self.base);
-        self.lines.retain(|(id, line)| listed.contains(id) && !line.dead());
+        // Marking a death takes its file away: a line no longer listed is dropped.
+        self.lines.retain(|(id, _)| listed.contains(id));
         for id in listed {
             if !self.lines.iter().any(|(known, _)| *known == id) {
                 if let Some(line) = crom_shm::lifeline::Lifeline::open(&self.base, id.0, id.1) {
@@ -702,9 +703,9 @@ impl Sources {
                 let mut carried = None;
                 if joined.history.is_some() {
                     let same = |w: &str| lineage(w) == lineage(&joined.writer);
-                    if let Some(j) =
-                        done.iter_mut().rev().find(|j| j.history.is_some() && !j.superseded && same(&j.writer))
-                    {
+                    // The last of its lineage before it: never one superseded already, since what
+                    // superseded it comes after it, and is found first.
+                    if let Some(j) = done.iter_mut().rev().find(|j| j.history.is_some() && same(&j.writer)) {
                         j.superseded = true;
                         carried = j.carried.map(|(key, taken, good, refused, declined)| {
                             j.carried = Some((key, u64::MAX, good, refused, declined));
@@ -848,15 +849,16 @@ impl Sources {
         // Caught up, and what that round gave already taken: the discoverer gives before it
         // says it caught up, so a round that ended since the take above left it waiting.
         if !(self.domain.caught_up(now) && !self.taker.waiting()) && self.gave_up != Some(now) {
+            // Caught up first, then taken: what the round gave is there by then.
             loop {
                 let rounds = crom_shm::discoverer::rounds().rung();
-                self.take_prepared();
-                if self.domain.caught_up(now) && !self.taker.waiting() {
+                if self.domain.caught_up(now) {
                     break;
                 }
                 let left = CATCH_UP.saturating_sub(start.elapsed());
                 if left.is_zero() {
                     self.gave_up = Some(now);
+                    self.take_prepared();
                     return;
                 }
                 sleep_on_rounds(rounds, left);

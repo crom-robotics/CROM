@@ -39,6 +39,17 @@ fn writer_program() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
+// In a process of its own: a writer of /t of another type, until killed.
+#[test]
+fn other_type_writer_program() {
+    let Ok(dir) = std::env::var("CROM_LIVENESS_OTHER") else { return };
+    let slot = crom_shm::slot_name("/t", &format!("{}-0", std::process::id())).unwrap();
+    let mut w = crom_shm::Writer::create(Path::new(&dir), &slot, &[7; 32], crom_shm::WriterConfig::new(64, 4)).unwrap();
+    w.set(b"other", 1).unwrap();
+    w.announce();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
 struct Writer {
     child: std::process::Child,
     dir: PathBuf,
@@ -146,4 +157,37 @@ fn outside_cycles_a_dead_writer_is_seen_as_before() {
         assert!(killed.elapsed() < Duration::from_secs(2), "never seen gone");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+// A writer of another type is a clash, looked at again while it stays; once it dies the clash
+// goes with it, though its slot is still listed when it is looked at.
+#[test]
+fn a_writer_of_another_type_that_dies_is_no_clash_any_more() {
+    let dir = PathBuf::from(format!("/dev/shm/crom-liveness-{}-other", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = component(&dir, "reader");
+    let mut input = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "other_type_writer_program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_LIVENESS_OTHER", &dir)
+        .spawn()
+        .unwrap();
+    let mut writer = Writer { child, dir };
+    let start = Instant::now();
+    while input.get().is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(20), "the writer of another type never seen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Looked at again while it stays: still a clash.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(input.get().is_err());
+    writer.child.kill().unwrap();
+    writer.child.wait().unwrap();
+    let killed = Instant::now();
+    while input.get().is_err() {
+        assert!(killed.elapsed() < Duration::from_secs(5), "still a clash after its writer died");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!input.has_writer());
 }

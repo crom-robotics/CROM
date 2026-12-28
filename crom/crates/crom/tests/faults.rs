@@ -168,6 +168,10 @@ fn a_reader_sees_each_message_later() {
     t.fault("/late", Kind::Delay(Duration::from_millis(150)), 0, None);
     let written = Instant::now();
     out.set(&num(5)).unwrap();
+    // Held back; a writer that comes meanwhile does not lose it.
+    assert!(reader.take().unwrap().is_none());
+    let mut other = t.component("other");
+    let _other = other.connect_out_bytes("/late", NUM, Options::default()).unwrap();
     let seen = loop {
         if let Some((bytes, _)) = reader.take().unwrap() {
             break read_num(bytes);

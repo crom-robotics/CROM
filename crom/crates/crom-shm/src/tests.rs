@@ -521,6 +521,11 @@ fn a_writer_that_takes_over_continues_the_numbering() {
     // Once it has written, the numbering is its own: asking again changes nothing.
     writer.continue_from(7);
     assert_eq!(writer.set(b"b", 0).unwrap(), 43);
+    // Nor does taking over from another writer then.
+    let mut before = Writer::create(dir.path(), "/before", &HASH, WriterConfig::new(64, 1)).unwrap();
+    before.continue_from(99);
+    writer.take_over(&before);
+    assert_eq!(writer.set(b"c", 0).unwrap(), 44);
     drop(writer);
     // Past the end it stops at the maximum, never wraps.
     let mut writer = slot(&dir, 1);

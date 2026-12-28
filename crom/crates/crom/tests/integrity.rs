@@ -22,7 +22,7 @@ use crom::{BytesIn, BytesOut, Component, Domain, Options};
 use crom_idl::MemorySource;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const NUM: &str = "test_msgs/msg/Num";
 
@@ -415,4 +415,35 @@ fn a_damaged_write_time_does_not_make_a_message_live_longer() {
     // A new one, whole, is read.
     out.set(&num(4)).unwrap();
     assert_eq!(take(&mut input), Some(4));
+}
+
+// A slot of the topic that cannot be read (cut short) is an error each time it is looked at:
+// looked at again in a while, not only once (D-170).
+#[test]
+fn a_slot_that_cannot_be_read_is_an_error_each_time_it_is_looked_at_again() {
+    let t = TestDomain::new();
+    let mut c = t.component("reader");
+    let mut input = c.connect_in_bytes("/cut", NUM, Options::default()).unwrap();
+    // Where a writer of the topic would be, a file too short for a header.
+    let slot = crom_shm::slot_name("/cut", "97-0").unwrap();
+    let raw = crom_shm::Writer::create(&t.dir, &slot, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap();
+    let data = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.to_string_lossy().contains("97-0") && p.extension().is_some_and(|x| x == "data"))
+        .unwrap();
+    drop(raw);
+    std::fs::write(&data, [0u8; 8]).unwrap();
+    // A slot that comes and goes, for the discoverer to look.
+    let bump = crom_shm::slot_name("/bump", "1-0").unwrap();
+    drop(crom_shm::Writer::create(&t.dir, &bump, &[3; 32], crom_shm::WriterConfig::new(64, 4)).unwrap());
+    let start = Instant::now();
+    let mut errors = 0;
+    while errors < 3 {
+        assert!(start.elapsed() < Duration::from_secs(10), "{errors} errors");
+        if input.take().is_err() {
+            errors += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

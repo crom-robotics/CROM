@@ -235,7 +235,8 @@ fn cycles_at_a_fixed_rate_until_the_schedule_is_done() {
             break;
         }
         assert_eq!(tick.kind, CROM_TICK_STEP);
-        assert!(tick.now_ns > last_time && tick.late_ns >= 0 && tick.late_ns < 4 * MS, "{tick:?}");
+        // How late is a latency, promised to real-time cycles only (16.18).
+        assert!(tick.now_ns > last_time && tick.late_ns >= 0, "{tick:?}");
         // The time of the system never starts again by itself.
         assert_eq!(tick.time_reset, 0, "{tick:?}");
         last_time = tick.now_ns;
@@ -244,7 +245,8 @@ fn cycles_at_a_fixed_rate_until_the_schedule_is_done() {
     }
     let elapsed = start.elapsed();
     assert_eq!(numbers, (1..=20).collect::<Vec<u64>>());
-    assert!(elapsed >= Duration::from_millis(95) && elapsed < Duration::from_millis(160), "{elapsed:?}");
+    // Never sooner than its period says; later on a loaded machine.
+    assert!(elapsed >= Duration::from_millis(95), "{elapsed:?}");
     let r = report(cycle);
     assert_eq!((r.stop, r.steps, r.held, r.skipped), (CROM_STOP_MAX_CYCLES, 20, 0, 0), "{r:?}");
     assert!(r.max_step_ns >= 0 && r.max_late_ns >= 0);
@@ -512,6 +514,10 @@ fn misuse_is_an_error_and_changes_nothing() {
         ("what a stuck step does, unknown", crom_schedule_t { on_stuck: 7, ..good }),
         ("ending the process, but after when", crom_schedule_t { on_stuck: CROM_STUCK_EXIT, ..good }),
         ("stuck after a negative time", crom_schedule_t { stuck_after_ns: -1, ..good }),
+        // What wakes a step besides its clock, and the calling thread, are of an activity.
+        ("waking on data", crom_schedule_t { run_flags: CROM_RUN_ON_NEW_DATA, ..good }),
+        ("waking on requests", crom_schedule_t { run_flags: CROM_RUN_ON_REQUEST, ..good }),
+        ("in the calling thread", crom_schedule_t { run_flags: CROM_RUN_IN_CALLING_THREAD, ..good }),
     ] {
         assert_eq!(unsafe { crom_cycle_create(t.component, &bad, &mut cycle) }, CROM_ERR_ARGUMENT, "{what}");
         assert!(cycle.is_null() && !last_error().is_empty(), "{what}");
