@@ -404,7 +404,7 @@ Plan.Create (Base, "plan", Crom.Hz (10.0), None, Planner'Access);
 Crom.Activities.Run (Base, Reports);
 ```
 
-Nobody writes a task, a lock or a barrier. The ports given become the activity's own: while
+Nobody writes a task, a lock or a barrier. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes. The ports given become the activity's own: while
 it runs, its outputs are written from its step only (`Crom.Activity_Error` otherwise), and
 its inputs show during each step what their topics held when its cycle began. `Run` runs
 them until one ends (the others with `By_Together`); an exception of a step ends the run and
@@ -412,7 +412,7 @@ is raised by `Run` once everything stopped. `Reports` gets one report per activi
 order they were made, then for each chain its whole and one per step, as many as fit. A
 component with no activity lives until the run is stopped, answering its services. The
 handlers, the ports and the activities and chains must outlive the run.
-`activities.adb` in `crom_examples` is a complete program.
+`run_activities.adb` in `crom_examples` is a complete program.
 
 **A component that runs in one way** says so with `Set_Schedule` (D-174): exactly `Create`
 with the name of the component, an activity as `crom ps`, `crom check` and the trace see it,

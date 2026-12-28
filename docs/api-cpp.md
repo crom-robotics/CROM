@@ -429,7 +429,7 @@ Returning `false` refuses the transition: the component stays in the state it wa
 whoever asked is told. An exception is not a refusal but a failure: the transition is not made and the component goes through the error processing of ROS 2 (`on_transition` gets `crom::Transition::Error`: accepted, unconfigured; refused or thrown, finalized, and made anew to be used again), and then
 the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
 waiting for ever). The run ends with `crom::Stop::Finalized` when the component is shut
-down. `heater.cpp` in `crom_examples` is a complete program.
+down. `lifecycle_heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
@@ -567,7 +567,7 @@ Nobody writes a thread, a lock or a barrier.
 
 The ports of an activity are known before it runs. `inputs(...)` names the inputs (and shared
 readers and mailbox receivers) whose picture each cycle takes when it begins, and `outputs(...)` the outputs, shared writers and
-mailbox senders its step writes; both become the activity's own:
+mailbox senders its step writes; both become the activity's own. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes.
 
 ```cpp
 activity("control", crom::hz(100.0).inputs(scan_, odom_).outputs(cmd_), &Robot::control);
@@ -586,7 +586,7 @@ end with it (`crom::Stop::Together`), and what a step throws leaves `run` once e
 stopped. A component with no activity stays alive until the run is ended: in the graph,
 answering its services. `RunReports` has one report per activity (`reports.activities`, those
 the components kept first, in the order they were made) and, per chain, its whole and its
-steps (`reports.chains`); `std::cout << reports` prints them. `activities.cpp` in
+steps (`reports.chains`); `std::cout << reports` prints them. `run_activities.cpp` in
 `crom_examples` is a complete program.
 
 The thread that calls `crom::run` drives the life cycle of each component and applies its
@@ -770,8 +770,8 @@ the life cycles of their components. `crom::run(rt).chains.at(0)` runs it alone 
 its report (`rt.run_alone()` too, in the calling thread); next to activities in `crom::run` it runs in a thread of its own, or in
 the calling thread with `in_calling_thread()`. `crom trace` shows a chain as a whole too, as
 `/component:chain.name`, next to its steps. The components and their inputs must outlive the
-run. `pipeline.cpp` (a chain run alone), `two_rates.cpp` and `reconfigure.cpp` in
-`crom_examples` are complete programs.
+run. `chain_pipeline.cpp` (a chain run alone) and `run_reconfigure.cpp` (a chain at 100 Hz with
+a step at a rate of its own) in `crom_examples` are complete programs.
 
 What `add` returns says more about a step:
 
@@ -871,7 +871,7 @@ robot.when_quiet([&] {
 });
 ```
 
-`reconfigure.cpp` in `crom_examples` is a complete program.
+`run_reconfigure.cpp` in `crom_examples` is a complete program.
 
 The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. `component.in_quiet(work, timeout)` asks for it as `when_quiet` does and waits
 for it, from outside the run: it returns what `work` returns and rethrows what it throws. While
@@ -962,10 +962,11 @@ declared of the family holds for each of it. A `crom::Guarded<T>` declared empty
   port before it is connected; what it is connected to is found when the run starts:
 
   ```cpp
-  Talker() : crom::Component("talker")
+  Robot() : crom::Component("robot")
   {
-    schedule(crom::hz(1.0).outputs(chatter_));   // named here
-    chatter_ = connect_out<String>("/chatter");  // connected after: fine
+    activity("teleop", crom::hz(10.0).outputs(cmd_), &Robot::teleop);  // named here
+    activity("report", crom::hz(1.0), &Robot::report);
+    cmd_ = connect_out<Twist>("/cmd_vel");                              // connected after: fine
   }
   ```
 
@@ -1177,7 +1178,7 @@ from inside, saying `reason` (parameters are still read, and new ones declared),
 `component.unfreeze_parameters()`: what a system whose configuration was checked does
 before it moves. And
 `crom::Component(name, ns, {"prog", "--ros-args", "-p", "max_speed:=0.5"})` makes a
-component with a command line of its own. `cruise.cpp` in `crom_examples` is a complete
+component with a command line of its own. `params.cpp` in `crom_examples` is a complete
 program.
 
 ## Messages for people
@@ -1266,8 +1267,7 @@ is the largest request and the largest response. A server with no rate of its ow
 `while (crom::ok()) { if (service.wait(1s)) { service.serve(add); } }` (refused inside a
 step, which looks with `serve`). A server that runs in one way wakes when it is asked, and
 sleeps otherwise: `schedule(crom::on_request(service_))` in its constructor (D-174; see
-Waking on data, on requests and on triggers). `add_two_ints_server.cpp`,
-`add_two_ints_server_class.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
+Waking on data, on requests and on triggers). `add_two_ints_server.cpp` (a class) and `add_two_ints_client.cpp` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom::remote`

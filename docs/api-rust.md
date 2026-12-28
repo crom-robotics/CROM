@@ -407,7 +407,7 @@ of a managed node of ROS 2 (`<node>/change_state`, `get_state`, `get_available_s
 says otherwise. The requests are answered between cycles by the thread that runs them;
 where `lifecycle_msgs` is not installed there are no such services, and nothing else
 changes.
-The run ends with `Stop::Finalized` when the component is shut down. `heater.rs` in
+The run ends with `Stop::Finalized` when the component is shut down. `lifecycle_heater.rs` in
 `crom_examples` is a complete program.
 
 Several components of one process can have **one life cycle**: `sensors.follow(&system)?`,
@@ -445,7 +445,7 @@ plan.step(cmd_vel, |ctx, cmd_vel| { /* ... */ Ok(()) })?;
 let reports = crom::run(&[&base], vec![control, plan], vec![])?;
 ```
 
-Nobody writes a thread, a lock or a barrier. The ports given to `step` become the
+Nobody writes a thread, a lock or a barrier. With a single activity, nothing is named: every port is its own; with several, each names the outputs it writes. The ports given to `step` become the
 activity's: while it runs, its outputs are written from its step only (`Error::Activity`
 otherwise, from another activity or from anywhere else), and its inputs show, during each
 step, what their topics held when its cycle began. `activity.owns(&mut ports)?` makes ports
@@ -460,7 +460,7 @@ its component: a run takes every activity its components keep, in the order they
 before those it is given, so `crom::run(&[&base], vec![], vec![])` is enough. A component
 with no activity stays alive until the run is ended: in the graph, answering its services.
 `Reports` has one `RunReport` per activity (`reports.activities`) and one `ChainReport`
-per chain (`reports.chains`). `activities.rs` in `crom_examples` is a complete program.
+per chain (`reports.chains`). `run_activities.rs` in `crom_examples` is a complete program.
 
 The thread that calls `crom::run` drives the life cycle of each component and applies its
 parameters, with no step of any activity in progress: an activity that would start a step
@@ -597,7 +597,8 @@ in a thread of its own next to the activities (or in the calling thread, with
 `in_calling_thread()` in its schedule), with the same life cycles and the same end. The run
 drives the main cycles of the components it is given, so a step of one of them in a chain
 runs in cycles with a name (`.cycle("rt")`, below). `chain_pipeline.rs` (a chain run
-alone), `two_rates.rs` and `run_reconfigure.rs` in `crom_examples` are complete programs, and
+alone) and `run_reconfigure.rs` (a chain at 100 Hz with a step at a rate of its own) in
+`crom_examples` are complete programs, and
 EasyNav runs on two chains (real time and slow) and three activities.
 
 What `add` returns says more about a step (`StageSetup`):
@@ -623,7 +624,7 @@ one life cycle: its main cycles take it through it, and the others follow (their
 while the component is active; `component.state()` tells). No step of any of them runs
 while a transition is made or a change of parameters is applied: one that would start
 meanwhile holds its cycle instead of waiting. A component has one cycle with each name at
-a time. `two_rates.rs` in `crom_examples` is a complete program.
+a time. `run_reconfigure.rs` in `crom_examples` is a complete program.
 
 `.on_request()` of a step makes it run as soon as a server among its ports is asked, also
 between the cycles of the chain.
@@ -1093,7 +1094,7 @@ same way. Changes from outside are applied between cycles by the thread that run
 (`Component::run`); a component with a loop of its own calls
 `component.serve_parameters()` there. The first parameter of a component brings its
 parameter services with it (`rcl_interfaces`), and every change is told on
-`/parameter_events`. `cruise.rs` in `crom_examples` is a complete program.
+`/parameter_events`. `params.rs` in `crom_examples` is a complete program.
 
 ## Messages for people: `component.info` and `Logger`
 
