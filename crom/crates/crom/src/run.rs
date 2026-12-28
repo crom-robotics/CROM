@@ -29,7 +29,9 @@ use crate::service::Ticket;
 use crate::time::Time;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
-use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
+use crom_shm::{
+    shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED, CYCLE_WITHHELD,
+};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1175,7 +1177,8 @@ pub struct RunReport {
     pub stop: Stop,
     /// Cycles in which the step ran.
     pub steps: u64,
-    /// Cycles in which it did not, because an input broke its freshness contract.
+    /// Cycles in which it did not because a contract broke: an input's freshness, a mandatory
+    /// input missing (D-182). A fault, never a cycle given to the life cycle.
     pub held: u64,
     /// Cycles that finished after their deadline.
     pub deadline_misses: u64,
@@ -1194,6 +1197,9 @@ pub struct RunReport {
     /// Allocations made inside real-time steps, when the process watches them
     /// ([`Schedule::on_alloc`]).
     pub allocations: u64,
+    /// Cycles in which it did not because they were given to the life cycle: a transition, a
+    /// change of parameters or work in quiet under way (D-182). Normal operation, not `held`.
+    pub withheld: u64,
 }
 
 impl RunReport {
@@ -1240,7 +1246,9 @@ pub struct Tick {
 pub enum Begin {
     /// The step has to run now, and then [`Cycle::end`] has to be called.
     Step(Tick),
-    /// An input broke its freshness contract: the cycle was held, and is over.
+    /// The step did not run and the cycle is over: a contract broke (counted in
+    /// [`RunReport::held`]) or the cycle was given to the life cycle (counted in
+    /// [`RunReport::withheld`], D-182).
     Held(Tick),
     /// The run is over.
     Stop(Stop),
@@ -1582,6 +1590,7 @@ impl Cycle {
                 realtime: None,
                 budget_overruns: 0,
                 allocations: 0,
+                withheld: 0,
             },
             number: 0,
             scheduled: Instant::now(),
@@ -1945,6 +1954,7 @@ impl Cycle {
             watched: u64::from(crom_shm::watch::watched()),
             lost: self.lost,
             busy: self.busy,
+            withheld: self.report.withheld,
             // The processor the cycles are tied to, plus one (D-134).
             cpu: self
                 .rt
@@ -2288,7 +2298,7 @@ impl Cycle {
                         self.scheduled = Instant::now();
                         match self.enter_step() {
                             Entry::Entered => break,
-                            Entry::Barrier => return Ok(self.held_out()),
+                            Entry::Barrier => return Ok(self.withheld()),
                             Entry::Inactive => continue,
                         }
                     }
@@ -2300,7 +2310,7 @@ impl Cycle {
                     self.scheduled = Instant::now();
                     match self.enter_step() {
                         Entry::Entered => break,
-                        Entry::Barrier => return Ok(self.held_out()),
+                        Entry::Barrier => return Ok(self.withheld()),
                         Entry::Inactive => continue,
                     }
                 }
@@ -2355,7 +2365,7 @@ impl Cycle {
             if left.is_zero() || relay == Some(true) {
                 match self.enter_step() {
                     Entry::Entered => break,
-                    Entry::Barrier => return Ok(self.held_out()),
+                    Entry::Barrier => return Ok(self.withheld()),
                     Entry::Inactive => continue,
                 }
             }
@@ -2380,7 +2390,7 @@ impl Cycle {
                             Entry::Entered => break,
                             Entry::Barrier => {
                                 self.by_data = false;
-                                return Ok(self.held_out());
+                                return Ok(self.withheld());
                             }
                             Entry::Inactive => {
                                 self.by_data = false;
@@ -2904,9 +2914,9 @@ impl Cycle {
         entry
     }
 
-    // A cycle held because a transition or a change of parameters is under way: counted
-    // as held, the schedule goes on, and nothing waits (a real-time cycle never does).
-    fn held_out(&mut self) -> Begin {
+    // A cycle given to the life cycle (a transition, a change of parameters, work in quiet):
+    // counted as withheld, never as held (D-182); the schedule goes on, nothing waits.
+    fn withheld(&mut self) -> Begin {
         self.idled = false;
         self.number += 1;
         let started = Instant::now();
@@ -2922,12 +2932,12 @@ impl Cycle {
             deadline_misses: self.report.deadline_misses,
             skipped: self.report.skipped,
         };
-        self.report.held += 1;
+        self.report.withheld += 1;
         if let Some(trace) = &self.trace {
             let now = self.mono_ns(started);
-            trace.record(crom_shm::SPAN_HELD, now, now, self.mono_ns(self.scheduled));
+            trace.record(crom_shm::SPAN_WITHHELD, now, now, self.mono_ns(self.scheduled));
         }
-        self.advance(CYCLE_HELD);
+        self.advance(CYCLE_WITHHELD);
         Begin::Held(tick)
     }
 

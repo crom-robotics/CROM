@@ -753,7 +753,7 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     assert_eq!((cycle.status.held, cycle.stalled), (0, false));
     let ps = monitor::ps(&view);
     let line = ps.lines().find(|l| l.starts_with("/robot/worker ")).unwrap_or_else(|| panic!("{ps}"));
-    assert!(line.contains("running: 200 Hz, ") && line.contains(" steps, 0 held, "), "{ps}");
+    assert!(line.contains("running: 200 Hz, ") && line.contains(" steps, 0 held, 0 withheld, "), "{ps}");
     let json = monitor::ps_json(&view);
     assert!(
         json.contains(
@@ -775,6 +775,8 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     let (view, cycle) = wait_for("held cycles", &|c| c.state() == "held" && c.status.held >= 5, false);
     let steps = cycle.status.steps;
     assert!(monitor::ps(&view).contains("held: 200 Hz, "), "{}", monitor::ps(&view));
+    // A broken contract is never a cycle given to the life cycle (D-182).
+    assert_eq!(cycle.status.withheld, 0, "{cycle:?}");
     // Fresh data brings the steps back.
     wait_for("steps again", &|c| c.status.steps > steps, true);
 
@@ -803,6 +805,62 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     assert!(report.steps >= 5 && report.held >= 5 && report.deadline_misses >= 3, "{report:?}");
     assert!(cycle_of(&t.view()).is_none());
     assert!(crom_shm::scan_status(&t.domain().status_dir()).unwrap().is_empty());
+}
+
+// D-182: `crom ps` shows the cycles given to the life cycle (here, to work in quiet) apart from
+// those held by a broken contract: their own state and count, in the text and in --json.
+#[test]
+fn crom_ps_shows_withheld_cycles_apart_from_held_ones() {
+    use std::sync::atomic::AtomicBool;
+    let t = TestDomain::new();
+    let pilot = t.component("/robot", "pilot");
+    // Two activities: whichever does not drive the life cycle has cycles due during the work.
+    let mut activities = Vec::new();
+    for name in ["a", "b"] {
+        let mut activity = pilot.activity(name, crom::Schedule::hz(200.0).handle_signals(false)).unwrap();
+        activity.step((), |_, ()| Ok(())).unwrap();
+        activities.push(activity);
+    }
+    let (working, domain) = (AtomicBool::new(true), t.domain());
+    let withheld = |c: &monitor::CycleRow| c.state() == "withheld" && c.status.withheld >= 3;
+    let (view, cycle) = std::thread::scope(|s| {
+        let (pilot, working) = (&pilot, &working);
+        let run = s.spawn(move || crom::run(&[pilot], activities, vec![]));
+        // Work in quiet, one after another, while the listing is looked at.
+        s.spawn(move || {
+            while working.load(Ordering::SeqCst) {
+                let work = || {
+                    std::thread::sleep(Duration::from_millis(30));
+                    Ok(())
+                };
+                let _ = pilot.in_quiet(work, Duration::from_secs(20));
+            }
+            let _ =
+                crom::manage::transition(&domain, "/robot/pilot", crom::Transition::Shutdown, Duration::from_secs(20));
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let found = loop {
+            let view = t.view();
+            let cycles = monitor::nodes(&view).into_iter().filter_map(|n| n.cycle);
+            if let Some(cycle) = cycles.into_iter().find(|c| withheld(c)) {
+                break Some((view, cycle));
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        working.store(false, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+        found.unwrap_or_else(|| panic!("no withheld cycles: {}", monitor::ps(&t.view())))
+    });
+    assert_eq!(cycle.status.held, 0, "{cycle:?}");
+    let ps = monitor::ps(&view);
+    let text = format!("withheld: 200 Hz, {} steps, 0 held, {} withheld, ", cycle.status.steps, cycle.status.withheld);
+    assert!(ps.lines().any(|l| l.contains(&text)), "{ps}");
+    let json = monitor::ps_json(&view);
+    assert!(json.contains("\"state\":\"withheld\""), "{json}");
+    assert!(json.contains(&format!("\"held\":0,\"withheld\":{},", cycle.status.withheld)), "{json}");
 }
 
 #[test]
