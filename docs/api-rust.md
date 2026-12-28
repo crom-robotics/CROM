@@ -304,8 +304,9 @@ would round to zero is `Error::Argument` naming `what`.
   without drift. A cycle that takes longer than its period makes the ones it ran over be
   skipped, not replayed in a burst, and the schedule keeps its phase.
 - **Monitors.** `Schedule::deadline(d)` says how long a cycle may take (by default, the
-  period). The `RunReport` that `run` returns counts steps, held cycles, deadline misses and
-  skipped cycles, and gives the longest step and the longest late start.
+  period). The `RunReport` that `run` returns counts steps, held cycles, withheld cycles,
+  deadline misses and skipped cycles, and gives the longest step and the longest late start;
+  a broken contract (`held`) is told apart from a cycle given to the life cycle: a transition, a change of parameters or work in quiet (`withheld`, D-182).
 - **Reactions.** A missed deadline is said, at most every ten seconds.
   `Schedule::on_miss(Miss::Stop, 3, 5)` stops after 3 misses in the last 5 cycles (at most
   64); `Miss::Deactivate` takes the component to inactive, and `Miss::Fault` runs the error

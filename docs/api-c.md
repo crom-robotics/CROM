@@ -147,6 +147,9 @@ crom_schedule_t schedule = CROM_SCHEDULE_INIT;
 ## Reports, priority and offset (D-179, 1.14)
 
 `crom_run_report_t.name` (`CROM_RUN_REPORT_NAME_SIZE` bytes, NUL-terminated) says what ran;
+`crom_run_report_t.withheld` (and `crom_cycle_view_t.withheld`, fields at the end) counts the
+cycles given to the life cycle (a transition, a change of parameters, work in quiet), which
+`held`, a broken contract, never counts (D-182);
 `crom_schedule_t.priority` (0: from the deadline) and `offset_ns` (0: on the origin of the
 run). Port handles given in `crom_stage_t.ports` are used while the run lasts: a binding
 gives them when the run takes the activity (`crom_activity_set_step` before

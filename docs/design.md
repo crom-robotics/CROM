@@ -2505,7 +2505,8 @@ Terms used in this chapter:
 
 - **step**: the user function executed once per cycle.
 - **cycle**: one activation of a step: wait for the instant, take the picture of the inputs, check the contracts, run the step, account for it.
-- **held** cycle: a cycle whose step was not run because a contract failed (a stale mandatory input, a life-cycle transition in progress).
+- **held** cycle: a cycle whose step was not run because a contract failed (a stale or missing mandatory input). A fault, counted in `held`.
+- **withheld** cycle: a cycle whose step was not run because the run gave it to its life cycle (a transition, a change of parameters, work in quiet under way, D-182). Normal operation, counted in `withheld`, never in `held`.
 - **activity**: a named cycle of a component, with its own schedule, its own thread and its own ports.
 - **loop**: several activities, possibly of different components, run in order in one thread.
 - **status page**: a small shared-memory file per cycle where the core writes what the cycle does, read by `crom ps` and by other tools without the component noticing.
@@ -2696,7 +2697,7 @@ A component with real-time work and slow work (a localizer that predicts at 50 H
 1. **An activity** is one way a component executes, with its own requirements: `component.activity("predict", Schedule::every(20ms).deadline(5ms).realtime(...).cpu(2))`. It is the named cycle of D-64 (same `/comp:activity` name, same status page), which additionally **owns its ports** and whose **thread is CROM's**. `component.run(...)` is a component with one activity; the simple case does not change.
 2. **Ports belong to an activity**: inputs, outputs, servers, clients, actions and TF connected through the activity are its own; anything connected from the component belongs to its main activity. Consequences: a real-time activity fixes its outputs and defers discovery of its inputs in every language, because the core knows which they are; **one writer, one thread**: writing an output, answering a service or publishing feedback from another activity is `Error::Activity` (`CROM_ERR_ACTIVITY` = 15), at the cost of one thread-local read and one comparison; a freshness contract holds back only its own activity; and `crom check` knows exactly what each activity reads.
 3. **CROM creates, prioritises and stops the threads.** `crom::run(component, activities)` starts one thread per activity or loop. Priority is derived from the deadline if real time. Signals are handled in the calling thread; the first activity that ends, or the first error, stops all in order (`Stop::Together`, `CROM_STOP_TOGETHER` = 6), and there is one report per activity. **Nobody writes `std::thread`.**
-4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (cause `transition`, counted as held) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
+4. **One life cycle per component, with a barrier.** Transitions and parameter changes run outside the steps of **all** activities of the component and of its followers (D-68), in the thread that called `crom::run`, which is not real time. A pending transition makes each activity, when it begins a cycle, **withhold** that cycle (counted as withheld, never as held: D-182) instead of waiting; the driver waits until no activity is inside its step (with a warning at 1 s), runs the transition or applies the parameters, and releases. **A real-time activity never waits for a transition.** A transition requested from inside a step is left pending and executed afterwards.
 5. **Loops across components.** `crom::Loop rt("rt", schedule); rt.add(localizer.activity("predict")).add(controller.activity("compute"));` runs those activities in order in one thread. This is what `Sequence` was; a `Loop` is a `Sequence` with a name and its schedule that the run executes in a CROM thread, with the barrier and the joint stop. An activity with its own rate inside a loop is a stage with `.hz()`. The loop's wait does the between-cycles work of all its activities.
 6. **Cooperation between activities** without locks: `Shared` and `Mailbox` (section 8.8), and `Guarded` for large state (D-98).
 7. **Visibility**: the self-description (`--crom-describe`) lists activities with their schedule and ports (`owns`, `loop`); `crom ps` shows their role; `crom check` judges each activity's rate against its loop and warns precisely about real-time readers of elastic writers.
@@ -4562,7 +4563,7 @@ Two pieces, for a program that changes its own configuration while it runs:
   while it runs: its deadline and its real-time priority follow from it.
 - **Work in quiet.** `component.when_quiet(work)`, from any step and without waiting: the
   thread that leads the life cycle does it between cycles, with every step of the group
-  held (the same barrier as a transition). Inside, the program may take the group down, set
+  held out (the same barrier as a transition: the cycles due meanwhile are withheld, D-182). Inside, the program may take the group down, set
   parameters and take it up again. A transition asked from outside meanwhile waits in the
   mailbox, and none is lost. The work is code of the transitions of the component that asked
   for it (9.12), and `in_quiet` asks for it and waits for it from outside the run.
@@ -4727,7 +4728,7 @@ C++, Python and Ada.
 
 ### 9.13 A cycle held by a broken contract is not a cycle given to a transition (D-182)
 
-**Status.** Accepted (fmrico 2026-12-28).
+**Status.** Implemented.
 
 **Found by** the EasyNav port: a safety test asserts that its safety stage is never held by an
 expired status, and its reads of the navigation state through `in_quiet` (D-180) withheld one to
@@ -4754,6 +4755,23 @@ did not run).
 
 **Tests.** A run with a transition and a stale input counts each in its own counter; in_quiet
 reads withhold cycles and leave `held` at zero; every binding reports both; `crom ps` shows both.
+
+**As implemented.** The begin of a cycle (`Cycle::begin` in `run.rs`) counts `held` where the
+picture of its inputs breaks a contract, and `withheld` where its group refuses the step for a
+barrier (`Cycle::withheld`, which replaces `held_out`); both end the cycle with `Begin::Held`, so
+whoever drives cycles needs no new case. `RunReport::withheld`; `crom_run_report_t.withheld` and
+`crom_cycle_view_t.withheld`, fields at the end within 1.14 (a caller that gives a smaller struct
+gets none); every binding's run report and observed cycle view. The status page has a 24th word
+(`CycleStatus.withheld`, a page of before reads 0) and a state of its own, `CYCLE_WITHHELD`
+(`withheld` in `crom ps`, not a warning on the map; an older reader says it running); the trace a
+span `withheld` (`SPAN_WITHHELD`); the picture a 24th number of the cycle line (23 from an older
+machine read 0). `crom ps` says `N held, M withheld` and its `--json` and `crom usage --json` have
+`withheld` next to `held`. Reactions to stale inputs (`on_stale`), the map's health and the
+description never read withheld cycles. Tests: `activities.rs::a_transition_withholds_cycles_and_a_stale_input_holds_them`,
+`quiet.rs::reads_in_quiet_withhold_cycles_and_leave_held_at_zero`, `crom-cli monitor.rs::crom_ps_shows_withheld_cycles_apart_from_held_ones`,
+`picture.rs` (an older machine), crom-sys `work_in_quiet_from_c_withholds_cycles_and_holds_none`
+and the old-size report in `cycle.rs`, and a test in each binding (C++, Python, Ada: `in_quiet`;
+TypeScript, which has no `in_quiet`: a slow transition).
 
 ## 10. Time
 
@@ -12052,7 +12070,7 @@ here so that a new command is placed next to its relatives, not beside them.
 
 | Command | What it is for |
 |---|---|
-| `crom ps` | Components and nodes: where they run, state, ports, and per cycle its rate, steps, held, late, skipped and step time; first lines say the mode, the seal and what is lost |
+| `crom ps` | Components and nodes: where they run, state, ports, and per cycle its rate, steps, held, withheld, late, skipped and step time; first lines say the mode, the seal and what is lost |
 | `crom top` | Topics, live: writers and readers (here + outside), rate, age, size, memory, lag of the slowest reader |
 | `crom graph` | The map of who is connected to whom (D-74) |
 | `crom why <topic>` | A diagnosis in sentences, problems first: nobody writes, the writer is gone, types disagree, no reader places, a reader lags, kept here by policy, `cromd` not running or not reaching the router |

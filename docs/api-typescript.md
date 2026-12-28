@@ -208,7 +208,9 @@ The contract of the cycles is that of every language:
 
 - **`deadline`** (seconds, by default the period): how long a cycle may take before it counts
   as late. **`budget`**: how long the step takes at most; `crom check` counts on it, and a step
-  that takes longer is counted (`budgetOverruns` in the report) and said.
+  that takes longer is counted (`budgetOverruns` in the report) and said. The report's `held`
+  counts cycles a broken contract held, `withheld` those given to the life cycle (a
+  transition, a change of parameters, D-182).
 - **`onMiss`**: what a missed deadline does: `'warn'` (the default: said, at most every ten
   seconds), `'deactivate'`, `'fault'` (`onTransition` gets `'error'`) or `'stop'` (the run
   ends with `'deadline_missed'`); `['stop', 2, 5]` reacts after 2 misses in the last 5 cycles.
