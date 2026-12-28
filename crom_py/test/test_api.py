@@ -3710,12 +3710,14 @@ def test_activities_of_a_component_share_its_triggers_across_threads(domain):
     news = component.trigger('news')
     raised, woken = [], []
 
+    # Raised again once the raise before woke the other, four times: ordered by what each saw,
+    # not by a time, which only real time promises (16.18). The cycle number ends a hang.
     def raising(cycle):
-        if cycle.number % 5 == 0:
+        if len(woken) >= 4 or cycle.number >= 5000:
+            cycle.stop()
+        elif len(woken) == len(raised) and cycle.number % 5 == 0:
             raised.append(time.monotonic())
             news.raise_()
-        if cycle.number == 20:
-            cycle.stop()
 
     def woke(cycle):
         woken.append((time.monotonic(), threading.get_ident()))
@@ -3723,9 +3725,9 @@ def test_activities_of_a_component_share_its_triggers_across_threads(domain):
     component.activity('raising', raising, period=0.002, raises=[news])
     component.activity('woke', woke, on=[news])
     crom.run(component)
-    assert 3 <= len(woken) <= len(raised) == 4
-    # Each wake comes soon after its raise, and in a thread of its own.
-    assert all(any(0 <= w - r < 0.05 for r in raised) for w, _ in woken)
+    assert len(woken) == len(raised) == 4, (raised, woken)
+    # Each wake comes after its raise, and in a thread of its own.
+    assert all(w >= r for (w, _), r in zip(woken, raised)), (raised, woken)
     assert threading.get_ident() not in {t for _, t in woken}
     # A trigger of another component is not one of its own.
     foreign = domain.component('other').trigger('theirs')
