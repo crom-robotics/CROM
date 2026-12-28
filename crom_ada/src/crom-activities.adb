@@ -12,6 +12,10 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Ada.Containers.Doubly_Linked_Lists;
+with Ada.Strings.Fixed;
+with Ada.Tags;
+with Crom.C;
 with Crom.Glue;
 with GNAT.Threads;
 with Interfaces.C;
@@ -30,12 +34,7 @@ package body Crom.Activities is
 
    function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
-   function To_Duration (Ns : Interfaces.Integer_64) return Duration is
-   begin
-      return Duration (Long_Float (Ns) / 1.0E9);
-   exception
-      when Constraint_Error => return Duration'Last;
-   end To_Duration;
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration renames Crom.Glue.To_Duration;
 
    function To_C (S : Schedule) return Crom.C.Schedule is
      (Size           => Crom.C.Schedule_Size,
@@ -65,19 +64,11 @@ package body Crom.Activities is
         + (if S.On_Request then Crom.C.Run_On_Request else 0)
         + (if S.Without_Clock then Crom.C.Run_Without_Clock else 0)
         + (if S.In_Calling_Thread then Crom.C.Run_In_Calling_Thread else 0),
-      At_Most_Ns           => To_Ns (S.At_Most));
+      At_Most_Ns           => To_Ns (S.At_Most),
+      Priority             => Interfaces.Integer_32 (S.Priority),
+      Offset_Ns            => To_Ns (S.Offset));
 
-   function To_Report (R : Crom.C.Run_Report) return Run_Report is
-     (Reason            => Stop_Reason'Val (Integer (R.Stop)),
-      Steps             => R.Steps,
-      Held              => R.Held,
-      Deadline_Misses   => R.Deadline_Misses,
-      Skipped           => R.Skipped,
-      Max_Step          => To_Duration (R.Max_Step_Ns),
-      Max_Late          => To_Duration (R.Max_Late_Ns),
-      Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
-      Budget_Overruns   => R.Budget_Overruns,
-      Allocations       => R.Allocations);
+   function To_Report (R : Crom.C.Run_Report) return Run_Report renames Crom.Glue.To_Report;
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
@@ -189,15 +180,15 @@ package body Crom.Activities is
       return Asked (K.all, K.At_Most);
    end On_At_Most_C;
 
-   function Stage_Of (K : not null access Code; Ports : Port_Set) return Crom.C.Stage is
+   function Stage_Of (K : not null access Code; Ports : Crom.C.Port_Array) return Crom.C.Stage is
      (Size        => Crom.C.Stage_Size,
       Component   => System.Null_Address,
       Cycle       => System.Null_Address,
       Period_Ns   => 0,
       Deadline_Ns => 0,
       Start_State => 0,
-      Ports       => (if Ports.Count = 0 then System.Null_Address else Ports.Items (1)'Address),
-      Port_Count  => Interfaces.C.size_t (Ports.Count),
+      Ports       => (if Ports'Length = 0 then System.Null_Address else Ports (Ports'First)'Address),
+      Port_Count  => Interfaces.C.size_t (Ports'Length),
       Step        => On_Step_C'Access,
       Transition  => (if K.Transition = null then null else On_Transition_C'Access),
       User        => K.all'Address,
@@ -214,18 +205,47 @@ package body Crom.Activities is
    -- Port sets --
    ---------------
 
+   function Image (N : Natural) return String is (Ada.Strings.Fixed.Trim (Natural'Image (N), Ada.Strings.Left));
+
+   --  P by reference: what it is connected to is looked at when the run starts.
+   function Ref_Of (P : in out Any_Port'Class) return Port_Ref is
+     (Port => P'Unchecked_Access,
+      Life => Held (P.Life),
+      What => Ada.Strings.Unbounded.To_Unbounded_String (Ada.Tags.Expanded_Name (P'Tag)));
+
    procedure Own (Set : in out Port_Set; P : in out Any_Port'Class) is
    begin
-      if P.Handle = System.Null_Address or else P.Kind = 0 then
-         raise Argument_Error with "this port is not open, or was closed";
-      end if;
-      if Set.Count = Max_Ports then
+      if Natural (Set.Items.Length) = Max_Ports then
          raise Argument_Error with "at most" & Integer'Image (Max_Ports) & " ports";
       end if;
-      Set.Count := Set.Count + 1;
-      Set.Items (Set.Count) := (Kind => P.Kind, Handle => P.Handle);
+      Set.Items.Append (Ref_Of (P));
    end Own;
 
+   --  The ports Refs name now, for Whose: one finalized or not connected says which and why.
+   function Resolve (Refs : Port_Refs.Vector; Whose : String; Role : String) return Crom.C.Port_Array is
+      use Ada.Strings.Unbounded;
+      Count : constant Natural := Natural (Refs.Length);
+   begin
+      return Ports : Crom.C.Port_Array (1 .. Count) do
+         for Index in 1 .. Count loop
+            declare
+               R     : constant Port_Ref := Refs (Index);
+               Which : constant String :=
+                 Whose & ": " & Role & " " & Image (Index) & " of the " & Image (Count) & " it names (a "
+                 & To_String (R.What) & ")";
+            begin
+               if not Alive (R.Life) then
+                  raise Argument_Error with
+                    Which & " was finalized before the run: a port a run names lives while it runs";
+               end if;
+               if R.Port.Handle = System.Null_Address or else R.Port.Kind = 0 then
+                  raise Argument_Error with Which & " is not connected, or was closed: connect it before the run";
+               end if;
+               Ports (Index) := (Kind => R.Port.Kind, Handle => R.Port.Handle);
+            end;
+         end loop;
+      end return;
+   end Resolve;
 
    ----------------
    -- Activities --
@@ -233,17 +253,116 @@ package body Crom.Activities is
 
    type Handle_List is array (Positive range <>) of aliased System.Address with Convention => C;
 
-   function Handles_Of (Triggers : Trigger_List) return Handle_List is
+   --  Triggers by reference, each made already.
+   function Refs_Of (Triggers : Trigger_List) return Trigger_Refs.Vector is
    begin
-      return Handles : Handle_List (1 .. Triggers'Length) do
-         for Index in Triggers'Range loop
-            if Triggers (Index) = null or else Triggers (Index).Handle = System.Null_Address then
+      return Refs : Trigger_Refs.Vector do
+         for T of Triggers loop
+            if T = null or else T.Handle = System.Null_Address then
                raise Argument_Error with "a trigger is null, or was not created";
             end if;
-            Handles (Index - Triggers'First + 1) := Triggers (Index).Handle;
+            Refs.Append ((Trigger => T, Life => Held (T.Life)));
+         end loop;
+      end return;
+   end Refs_Of;
+
+   --  The triggers Refs name now, for Whose.
+   function Handles_Of (Refs : Trigger_Refs.Vector; Whose : String) return Handle_List is
+   begin
+      return Handles : Handle_List (1 .. Natural (Refs.Length)) do
+         for Index in Handles'Range loop
+            if not Alive (Refs (Index).Life) or else Refs (Index).Trigger.Handle = System.Null_Address then
+               raise Argument_Error with Whose & ": a trigger it names was finalized or closed before the run";
+            end if;
+            Handles (Index) := Refs (Index).Trigger.Handle;
          end loop;
       end return;
    end Handles_Of;
+
+   package Activity_Lists is new Ada.Containers.Doubly_Linked_Lists (Activity_Access);
+
+   --  The activities components keep, to be given their steps when their run starts.
+   protected Registry is
+      procedure Add (A : Activity_Access);
+      procedure Remove (A : Activity_Access);
+      function Kept_By (Component : System.Address) return Activity_List;
+   private
+      Items : Activity_Lists.List;
+   end Registry;
+
+   protected body Registry is
+      procedure Add (A : Activity_Access) is
+      begin
+         Items.Append (A);
+      end Add;
+
+      procedure Remove (A : Activity_Access) is
+         Where : Activity_Lists.Cursor := Items.Find (A);
+      begin
+         if Activity_Lists.Has_Element (Where) then
+            Items.Delete (Where);
+         end if;
+      end Remove;
+
+      function Kept_By (Component : System.Address) return Activity_List is
+         Count : Natural := 0;
+      begin
+         for A of Items loop
+            if A.Component = Component then
+               Count := Count + 1;
+            end if;
+         end loop;
+         return Result : Activity_List (1 .. Count) do
+            Count := 0;
+            for A of Items loop
+               if A.Component = Component then
+                  Count := Count + 1;
+                  Result (Count) := A;
+               end if;
+            end loop;
+         end return;
+      end Kept_By;
+   end Registry;
+
+   --  Gives the core what A names, found now, and its step (D-179): told what else wakes it,
+   --  then given its step (D-162). Once.
+   procedure Bind (A : in out Activity'Class) is
+      Whose : constant String := Ada.Strings.Unbounded.To_String (A.Whose);
+   begin
+      if A.Bound or else A.Handle = System.Null_Address then
+         return;
+      end if;
+      declare
+         Ports  : aliased constant Crom.C.Port_Array := Resolve (A.Ports, Whose, "port");
+         Inputs : aliased constant Crom.C.Port_Array := Resolve (A.Data_Of, Whose, "input whose data wakes it");
+         Raised : aliased constant Handle_List := Handles_Of (A.Raises, Whose);
+         Waking : aliased constant Handle_List := Handles_Of (A.On, Whose);
+         Data   : aliased Handle_List (1 .. Natural'Max (Inputs'Length, 1)) := (others => System.Null_Address);
+         Stage  : aliased Crom.C.Stage := Stage_Of (A.Code'Access, Ports);
+      begin
+         if Raised'Length > 0 then
+            Stage.Raises := Raised'Address;
+            Stage.Raises_Count := Interfaces.C.size_t (Raised'Length);
+         end if;
+         if Waking'Length > 0 then
+            Stage.On := Waking'Address;
+            Stage.On_Count := Interfaces.C.size_t (Waking'Length);
+         end if;
+         if Inputs'Length > 0 then
+            for Index in Inputs'Range loop
+               Data (Index) := Inputs (Index).Handle;
+            end loop;
+            Check
+              (Integer
+                 (Crom.C.Activity_On_New_Data_Of (A.Handle, Data'Address, Interfaces.C.size_t (Inputs'Length))));
+         end if;
+         Check (Integer (Crom.C.Activity_Set_Step (A.Handle, Stage'Access)));
+      end;
+      A.Bound := True;
+   end Bind;
+
+   function Component_Name (Handle : System.Address) return String is
+     (Interfaces.C.Strings.Value (Crom.C.Component_Name (Handle)));
 
    --  An activity of the component of Handle_C (Null_Address: of the process, D-124), or its
    --  declared schedule (Declared, D-174: Name is not used).
@@ -264,12 +383,9 @@ package body Crom.Activities is
       use Ada.Strings.Unbounded;
       type Text_Array is array (Positive range <>) of Interfaces.C.Strings.chars_ptr with Convention => C;
       Settings : aliased constant Crom.C.Schedule := To_C (S);
-      Stage    : aliased Crom.C.Stage;
       Handle   : aliased System.Address := System.Null_Address;
-      Raised   : aliased constant Handle_List := Handles_Of (Raises);
-      Waking   : aliased constant Handle_List := Handles_Of (On);
-      Of_Count : constant Natural := (if Data_Of = null then 0 else Data_Of.Count);
-      Inputs   : Handle_List (1 .. Natural'Max (Of_Count, 1)) := (others => System.Null_Address);
+      Raised   : constant Trigger_Refs.Vector := Refs_Of (Raises);
+      Waking   : constant Trigger_Refs.Vector := Refs_Of (On);
       Given    : Text_Array (1 .. Topics'Length) := (others => Interfaces.C.Strings.Null_Ptr);
       Status   : Integer := 0;
    begin
@@ -279,16 +395,18 @@ package body Crom.Activities is
       A.Code.Rate := (if Hz_From = null then null else Hz_From.all'Unchecked_Access);
       A.Code.Failed := False;
       A.Code.Kept := Handle_C /= System.Null_Address;
-      Stage := Stage_Of (A.Code'Access, Ports);
-      if Raised'Length > 0 then
-         Stage.Raises := Raised'Address;
-         Stage.Raises_Count := Interfaces.C.size_t (Raised'Length);
+      A.Component := Handle_C;
+      A.Ports := Ports.Items;
+      A.Raises := Raised;
+      A.On := Waking;
+      A.Data_Of.Clear;
+      if Data_Of /= null then
+         for Index in 1 .. Data_Of.Count loop
+            A.Data_Of.Append (Ref_Of (Data_Of.Items (Index).all));
+         end loop;
       end if;
-      if Waking'Length > 0 then
-         Stage.On := Waking'Address;
-         Stage.On_Count := Interfaces.C.size_t (Waking'Length);
-      end if;
-      --  Made first, told what else wakes it, then given its step (D-162).
+      A.Bound := False;
+      --  Made now, given its ports and its step when the run starts (D-179).
       if Declared then
          Check (Integer (Crom.C.Component_Schedule (Handle_C, Settings'Access, null, Handle'Access)));
       else
@@ -298,11 +416,13 @@ package body Crom.Activities is
                  (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, null, Handle'Access)));
       end if;
       A.Handle := Handle;
-      for Index in 1 .. Of_Count loop
-         Inputs (Index) := Data_Of.Items (Index).Handle;
-      end loop;
-      if Of_Count > 0 then
-         Check (Integer (Crom.C.Activity_On_New_Data_Of (Handle, Inputs'Address, Interfaces.C.size_t (Of_Count))));
+      A.Whose :=
+        To_Unbounded_String
+          ((if Handle_C = System.Null_Address then "activity '" & Name & "' of the process"
+            elsif Declared then "component '" & Component_Name (Handle_C) & "' (its schedule)"
+            else "activity '" & Name & "' of component '" & Component_Name (Handle_C) & "'"));
+      if Handle_C /= System.Null_Address then
+         Registry.Add (A'Unchecked_Access);
       end if;
       if Topics'Length > 0 then
          for Index in Topics'Range loop
@@ -314,7 +434,6 @@ package body Crom.Activities is
          end loop;
          Check (Status);
       end if;
-      Check (Integer (Crom.C.Activity_Set_Step (Handle, Stage'Access)));
    end Create_Of;
 
    procedure Create
@@ -372,6 +491,9 @@ package body Crom.Activities is
    begin
       A.Handle := System.Null_Address;
       if Handle /= System.Null_Address then
+         if A.Component /= System.Null_Address then
+            Registry.Remove (A'Unchecked_Access);
+         end if;
          Crom.C.Activity_Destroy (Handle);
       end if;
    end Finalize;
@@ -387,7 +509,9 @@ package body Crom.Activities is
       Check (Integer (Crom.C.Chain_Create (To_C (Name, "the name of the sequence"), Settings'Access, Handle'Access)));
       Finalize (Q);
       Q.Handle := Handle;
+      Q.Name := Ada.Strings.Unbounded.To_Unbounded_String (Name);
       Q.Count := 0;
+      Q.Added := 0;
    end Create;
 
    procedure Create (T : in out Trigger; Q : in out Sequence'Class; Name : String) is
@@ -524,10 +648,11 @@ package body Crom.Activities is
       On_New_Data   : Boolean := False;
       On_Request    : Boolean := False)
    is
-      Name   : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
-      Stage  : aliased Crom.C.Stage;
-      Raised : aliased constant Handle_List := Handles_Of (Raises);
-      Heard  : aliased constant Handle_List := Handles_Of (On);
+      use Ada.Strings.Unbounded;
+      Checked_Name : constant Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
+      Raised       : constant Trigger_Refs.Vector := Refs_Of (Raises);
+      Heard        : constant Trigger_Refs.Vector := Refs_Of (On);
+      pragma Unreferenced (Checked_Name);
    begin
       if Q.Handle = System.Null_Address then
          raise Argument_Error with "this sequence was not created, or already ran";
@@ -537,43 +662,79 @@ package body Crom.Activities is
       end if;
       declare
          K : Code renames Q.Codes (Q.Count + 1);
+         P : Stage_Plan renames Q.Plans (Q.Count + 1);
       begin
          K.Step := Handler.all'Unchecked_Access;
          K.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
          K.Rate := (if Hz_From = null then null else Hz_From.all'Unchecked_Access);
          K.At_Most := (if At_Most_From = null then null else At_Most_From.all'Unchecked_Access);
          K.Failed := False;
-         Stage := Stage_Of (K'Access, Ports);
+         --  Added to the core with its ports when the run starts (D-179).
+         P :=
+           (Component   => Handle_Of (Node),
+            Whose       =>
+              To_Unbounded_String
+                ("sequence '" & To_String (Q.Name) & "', step" & Positive'Image (Q.Count + 1) & " (component '"
+                 & Name (Node) & "')"),
+            Cycle_Name  => To_Unbounded_String (Cycle_Name),
+            Period      => Period,
+            Deadline    => Deadline,
+            At_Most     => At_Most,
+            On_New_Data => On_New_Data,
+            On_Request  => On_Request,
+            Ports       => Ports.Items,
+            Raises      => Raised,
+            On          => Heard);
       end;
-      Stage.Component := Handle_Of (Node);
-      Stage.Cycle := (if Cycle_Name = "" then System.Null_Address else Name'Address);
-      Stage.Period_Ns := To_Ns (Period);
-      Stage.Deadline_Ns := To_Ns (Deadline);
-      Stage.Raises := Raised'Address;
-      Stage.Raises_Count := Raised'Length;
-      Stage.On := Heard'Address;
-      Stage.On_Count := Heard'Length;
-      Stage.At_Most_Every_Ns := To_Ns (At_Most);
-      Stage.On_New_Data := Interfaces.C.C_bool (On_New_Data);
-      if On_Request then
-         Check (Integer (Crom.C.Chain_Add_On_Request (Q.Handle, Stage'Access)));
-      else
-         Check (Integer (Crom.C.Chain_Add (Q.Handle, Stage'Access)));
-      end if;
       Q.Count := Q.Count + 1;
    end Add;
 
-   function Length (Q : Sequence) return Natural is (Q.Count);
-
-   procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
-      Total  : aliased Crom.C.Run_Report := (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-      Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-      Status : Interfaces.C.int;
+   --  Gives the core the components of Q not given yet, their ports found now (D-179).
+   procedure Bind (Q : in out Sequence'Class) is
+      use Ada.Strings.Unbounded;
    begin
       if Q.Handle = System.Null_Address then
          raise Argument_Error with "this sequence was not created, or already ran";
       end if;
+      while Q.Added < Q.Count loop
+         declare
+            P      : Stage_Plan renames Q.Plans (Q.Added + 1);
+            Whose  : constant String := To_String (P.Whose);
+            Name   : aliased Interfaces.C.char_array := To_C (To_String (P.Cycle_Name), "the name of the cycle");
+            Ports  : aliased constant Crom.C.Port_Array := Resolve (P.Ports, Whose, "port");
+            Raised : aliased constant Handle_List := Handles_Of (P.Raises, Whose);
+            Heard  : aliased constant Handle_List := Handles_Of (P.On, Whose);
+            Stage  : aliased Crom.C.Stage := Stage_Of (Q.Codes (Q.Added + 1)'Access, Ports);
+         begin
+            Stage.Component := P.Component;
+            Stage.Cycle := (if Length (P.Cycle_Name) = 0 then System.Null_Address else Name'Address);
+            Stage.Period_Ns := To_Ns (P.Period);
+            Stage.Deadline_Ns := To_Ns (P.Deadline);
+            Stage.Raises := Raised'Address;
+            Stage.Raises_Count := Raised'Length;
+            Stage.On := Heard'Address;
+            Stage.On_Count := Heard'Length;
+            Stage.At_Most_Every_Ns := To_Ns (P.At_Most);
+            Stage.On_New_Data := Interfaces.C.C_bool (P.On_New_Data);
+            if P.On_Request then
+               Check (Integer (Crom.C.Chain_Add_On_Request (Q.Handle, Stage'Access)));
+            else
+               Check (Integer (Crom.C.Chain_Add (Q.Handle, Stage'Access)));
+            end if;
+         end;
+         Q.Added := Q.Added + 1;
+      end loop;
+   end Bind;
+
+   function Length (Q : Sequence) return Natural is (Q.Count);
+
+   procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
+      Total  : aliased Crom.C.Run_Report := Crom.C.Empty_Run_Report;
+      Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
+        (others => Crom.C.Empty_Run_Report);
+      Status : Interfaces.C.int;
+   begin
+      Bind (Q);
       Status := Crom.C.Chain_Run (Q.Handle, Total'Access, Each'Address, Interfaces.C.size_t (Q.Count));
       for Index in 1 .. Q.Count loop
          Reraise (Q.Codes (Index));
@@ -632,7 +793,7 @@ package body Crom.Activities is
       Activity_Handles : Address_List (1 .. Natural'Max (Activities'Length, 1)) := (others => System.Null_Address);
       Chain_Handles    : Address_List (1 .. Natural'Max (Chains'Length, 1)) := (others => System.Null_Address);
       Each             : array (1 .. Natural'Max (Reports'Length, 1)) of aliased Crom.C.Run_Report :=
-        (others => (Crom.C.Run_Report_Size, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        (others => Crom.C.Empty_Run_Report);
       Status           : Interfaces.C.int;
       Failed           : Boolean;
       Failure          : Ada.Exceptions.Exception_Occurrence;
@@ -654,6 +815,20 @@ package body Crom.Activities is
             raise Argument_Error with "a chain is null";
          end if;
          Chain_Handles (Index - Chains'First + 1) := Chains (Index).Handle;
+      end loop;
+      --  What each names is found now, whatever the order things were made in (D-179).
+      for Handle of Node_Handles (1 .. Nodes'Length) loop
+         for A of Registry.Kept_By (Handle) loop
+            Bind (A.all);
+         end loop;
+      end loop;
+      for A of Activities loop
+         Bind (A.all);
+      end loop;
+      for Q of Chains loop
+         if Q.Handle /= System.Null_Address then
+            Bind (Q.all);
+         end if;
       end loop;
       Process_Code.Failed := False;
       if Nodes'Length > 0 then

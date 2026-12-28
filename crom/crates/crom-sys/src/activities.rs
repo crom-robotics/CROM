@@ -1557,6 +1557,7 @@ pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
         realtime_priority: r.realtime.unwrap_or(0),
         budget_overruns: r.budget_overruns,
         allocations: r.allocations,
+        name: crate::c_name(&r.name),
     }
 }
 

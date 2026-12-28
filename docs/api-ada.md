@@ -597,6 +597,15 @@ asked each time the component becomes active, before its first step: `Hz_From` i
 `Period`, and `At_Most_From` (in hertz) instead of `At_Most`. One that cannot be ends the run.
 The rate of a chain itself does not change while it runs.
 
+`Crom.In_Quiet (Robot, Work, Timeout)` asks for the work as `When_Quiet` does and waits for it,
+from outside the run (D-180): what `Do_Work` leaves in `Work` is the answer, and what it raises
+is raised there. The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. While no run drives the group it runs at once in the
+calling task. `Closed_Error` if the run ends before it ran; `Unanswered_Error` if it did not
+start within `Timeout` (then it never runs; begun, it is waited for to its end);
+`Activity_Error` from a step of the group, `Would_Block_Error` from another step or from the
+task that does the work of the group while it is busy elsewhere (it could never start). In code
+for the transitions of the group, which holds it, it runs at once.
+
 `At_Most` is a duration; `Crom.At_Most_Hz (Crom.On_New_Data, 200.0)` gives it from a rate,
 checked by the core. A schedule without a clock (`On_New_Data`, `On_Request`, `On_Trigger`)
 has a period of zero: the core keeps its own pace between wake-ups.
@@ -661,6 +670,15 @@ other guarded state of the process whose name starts the same (`nav_state*`:
 `nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it
 once, with one `Set_Max_Hold` for any of them. One of a family is used by the users of its
 family, and `Create` refuses one of a live family with users of its own.
+
+## Reports, origins, offsets and priorities (D-179)
+
+`Run_Report.Name` says what ran. `Schedule.Priority` (1 to 90, with real time) and
+`Schedule.Offset` (within the period, after the origin every periodic activity of the run
+shares). Ports and triggers named by an activity or a sequence are found when the run
+starts: they may be connected after, and one not connected or finalized then is an
+`Argument_Error` that names it. A mailbox receiver among the ports of an activity on data
+wakes it on every message.
 
 ## Messages for people, and events
 

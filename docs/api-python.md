@@ -678,6 +678,20 @@ robot.when_quiet(configure_again)
 
 `reconfigure.py` in `crom_examples` is a complete program.
 
+`component.in_quiet(work, timeout)` asks for the work as `when_quiet` does and waits for it,
+from outside the run (D-180): it returns what `work()` returns and raises what it raises. It is
+code of the transitions of the component, in whatever state it is. While no run drives the
+group it runs at once in the calling thread. A `crom.Error`: `Status.CLOSED` if the run ends
+before it ran, `Status.UNANSWERED` if it did not start within `timeout` seconds (then it never
+runs; begun, it is waited for to its end), `Status.ACTIVITY` from a step of the group,
+`Status.WOULD_BLOCK` from another step or from the thread that does the work of the group while
+it is busy elsewhere (it could never start). In code for the transitions of the group, which
+holds it, it runs at once.
+
+```python
+state = robot.in_quiet(lambda: robot.state, 1.0)
+```
+
 ### Between activities, without locks
 
 ```python
@@ -704,6 +718,19 @@ error says so; a value that does not fit is `crom.Status.TOO_LARGE` and changes 
 There is no `Guarded` (large state shared in place, with priority inheritance) in Python:
 its own lock already serializes everything, so activities share a plain object. Nor real
 time, so `on_alloc` and allocation watching do not apply (`report.allocations` is 0).
+
+## What holds whatever the order (D-179)
+
+- Ports given to a schedule, an activity or a chain are kept and found when the run starts;
+  one closed before is an error that names the activity, the component and the port.
+- `RunReport.name` says what ran.
+- Periodic activities of one run share its origin; `offset=0.05` places one 50 ms after.
+  Python has no real time, so no priority.
+- `on_new_data=[receiver]` runs an activity on every message of a mailbox.
+- A `Cycle` kept after its step refuses `stop()` and `span()`.
+- `crom.run(loggers, chain)`: lists and tuples, mixed.
+- `message.header.stamp = cycle.now` and `crom.Time(message.header.stamp)` (also
+  `crom.Duration`).
 
 ## Actions
 

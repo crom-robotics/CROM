@@ -201,7 +201,7 @@ fn restart_asked(domain: &Domain) -> Result<Restarted, Error> {
     if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
         if !seal.faults {
             return Err(Error::Closed {
-                reason: "sealed without faults: allowed: its clock cannot be started again".into(),
+                reason: "sealed system: sealed without faults: allowed: its clock cannot be started again".into(),
             });
         }
     }

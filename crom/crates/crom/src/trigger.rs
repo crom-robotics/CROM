@@ -131,6 +131,12 @@ impl Trigger {
         self.0.bell.rung()
     }
 
+    // Rings a shared trigger from the core, outside any step: a mailbox that got a message
+    // (D-179). One atomic add, and a wake only while somebody sleeps.
+    pub(crate) fn ring(&self) {
+        self.0.bell.ring();
+    }
+
     pub(crate) fn bell(&self) -> &crom_shm::Bell {
         &self.0.bell
     }

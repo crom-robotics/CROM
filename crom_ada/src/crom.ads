@@ -261,7 +261,7 @@ package Crom is
    --  for tests. Whether it was made: not if it does not start from the state the group is
    --  in, nor if it is refused going up. What its own code raises is raised here.
    --  Argument_Error if C follows another component, or while a run drives its group (but
-   --  inside When_Quiet).
+   --  inside When_Quiet and In_Quiet).
    function Make_Transition (C : in out Component; T : Transition) return Boolean;
 
    --  Makes a lifecycle transition manually, invoking Handler for this component.
@@ -282,6 +282,17 @@ package Crom is
    --  An exception of Do_Work ends the run (Argument_Error says it); what is left when the run
    --  ends is not done. Work must live until it is done or the run ends.
    procedure When_Quiet (C : in out Component; Work : not null access Quiet_Work'Class);
+
+   --  Does Work as When_Quiet does and waits for it (D-180): what Do_Work leaves in Work is
+   --  the answer, and what it raises is raised here. It is code of the transitions of C: it
+   --  uses every guarded state the activities of C use, active or inactive. While no run
+   --  drives the group it runs at once in this task, and so it does in code for the
+   --  transitions of the group, which holds it. Closed_Error if the run ends before it ran;
+   --  Unanswered_Error if it did not start within Timeout (then it never runs; begun, it is
+   --  waited for to its end); Activity_Error from a step of the group; Would_Block_Error from
+   --  another step or from the task that does the work of the group, busy elsewhere (it could
+   --  never start): there use When_Quiet.
+   procedure In_Quiet (C : in out Component; Work : in out Quiet_Work'Class; Timeout : Duration);
 
    ------------
    -- Cycles --
@@ -406,6 +417,13 @@ package Crom is
       --  (D-161, activities) It runs in the task that calls Run, not in one CROM makes: at
       --  most one activity of a run says so.
       In_Calling_Thread : Boolean := False;
+      --  (D-179) The real-time priority of its task, from 1 to 90, with Realtime, used as
+      --  given and carried by its contract. Zero: the one its deadline gives.
+      Priority : Natural := 0;
+      --  (D-179) Where its cycles fall in their period: this long after the instants every
+      --  periodic activity of the run shares (its start, and a period after each), less than
+      --  the period. Activities of the same rate without one run together; with one, staggered.
+      Offset : Duration := 0.0;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -566,6 +584,9 @@ package Crom is
 
    --  What happened during a run.
    type Run_Report is record
+      --  (D-179) What ran: an activity, `/namespace/component:activity`; the schedule of a
+      --  component, its name; a sequence, `/component:sequence`.
+      Name : Ada.Strings.Unbounded.Unbounded_String;
       Reason : Stop_Reason := By_Step;
       --  Cycles in which the step ran.
       Steps : Interfaces.Unsigned_64 := 0;
@@ -753,10 +774,35 @@ private
    end record;
    overriding procedure Finalize (T : in out Throttle);
 
+   --  Whether an object still exists, for what names it by reference (D-179): an activity or a
+   --  sequence finds its ports and triggers when the run starts, and says so if one is gone.
+   type Anchor_Cell;
+   type Anchor_Access is access Anchor_Cell;
+
+   --  A component of the object named: its finalization, whatever the object's own does,
+   --  tells every Anchor_Ref.
+   type Anchor is new Ada.Finalization.Limited_Controlled with record
+      Cell : Anchor_Access := null;
+   end record;
+   overriding procedure Finalize (A : in out Anchor);
+
+   --  What names the object: copied freely, it says whether the object is still there.
+   type Anchor_Ref is new Ada.Finalization.Controlled with record
+      Cell : Anchor_Access := null;
+   end record;
+   overriding procedure Adjust (R : in out Anchor_Ref);
+   overriding procedure Finalize (R : in out Anchor_Ref);
+
+   --  A reference to the object A is a component of.
+   function Held (A : in out Anchor'Class) return Anchor_Ref;
+   --  Whether that object was not finalized yet.
+   function Alive (R : Anchor_Ref) return Boolean;
+
    type Any_Port is abstract new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
       --  Its kind for the C interface (crom_port_kind_t), set when it is opened.
       Kind   : Interfaces.Integer_32 := 0;
+      Life   : Anchor;
    end record;
 
    type Any_Input is abstract new Any_Port with null record;
