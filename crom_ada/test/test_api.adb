@@ -5139,15 +5139,29 @@ procedure Test_Api is
          Relayed : aliased Counts_Runs;
          Owned   : Crom.Activities.Port_Set;
          Again   : Crom.Activities.Report_List (1 .. 1);
-         Out_Raw : Strings.Output;
-         Seq     : Interfaces.Unsigned_64;
+         Done    : Boolean := False with Volatile;
+         --  Writes until the run ended (at most 4 s): data that comes while it runs.
+         task Raw_Writer;
+         task body Raw_Writer is
+            Out_Raw : Strings.Output;
+            Seq     : Interfaces.Unsigned_64;
+         begin
+            Strings.Connect (Out_Raw, Writer, "/raw162");
+            for K in 1 .. 200 loop
+               exit when Done;
+               delay 0.02;
+               Strings.Set (Out_Raw, Text ("raw"), Seq);
+            end loop;
+         exception
+            when Error : others =>
+               Check (False, "raw writer: " & Ada.Exceptions.Exception_Information (Error));
+         end Raw_Writer;
       begin
          Crom.Activities.Own (Owned, Raw);
          Relayed.Stop_At := 1;
          Relay.Create (Listener, "relay", Crom.On_New_Data, Owned, Relayed'Access);
-         Strings.Connect (Out_Raw, Writer, "/raw162");
-         Strings.Set (Out_Raw, Text ("raw"), Seq);
          Crom.Activities.Run (Listener, Again);
+         Done := True;
          Check (Relayed.Runs = 1, "a generic input wakes the activity that owns it");
       end;
    end An_Activity_Wakes_On_Inputs_It_Does_Not_Own;
