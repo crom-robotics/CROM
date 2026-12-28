@@ -163,10 +163,10 @@ struct Source {
     // history), and where its writer was when the drain began.
     head: Option<Event>,
     end: u64,
-    // With a history: the last message its writer wrote before this reader came. What it
-    // writes after comes through the history only (D-171): handed out as its latest value
-    // too, a message the history lost later would be counted lost once more.
-    before: u64,
+    // With a history: the last message a drain handed out as its latest value, the history
+    // not there yet (its writer sets the slot first), and the last one handed out before it.
+    // The history then counts it lost never, and what it skipped between them once (D-171).
+    handed: (u64, u64),
 }
 
 // One message of a drain: when it was published, and whether its bytes are held by the
@@ -191,17 +191,26 @@ impl Source {
     // copied: the history holds its bytes. Returns how many were lost meanwhile.
     fn advance(&mut self, check: Option<u32>, refusals: &mut Refusals) -> u64 {
         self.head = None;
-        let Source { history: Some(history), reader, taken, refused, declined, lost, end, head, .. } = self else {
+        let Source {
+            history: Some(history), reader, taken, refused, declined, lost, end, head, handed, superseded, ..
+        } = self
+        else {
             return 0;
         };
+        let (after, latest) = *handed;
         let mut lost_here = 0;
         while let Some(past) = history.next_before(*end) {
-            lost_here += past.lost;
+            // What it lost just before this one, but for the one handed out as the latest value.
+            let gap = past.lost - u64::from(latest != 0 && latest < past.seq && latest >= past.seq - past.lost);
             if past.seq <= *taken || past.seq == *declined {
-                // Said with the next message of its writer that comes out.
-                *lost += past.lost;
+                // Handed out already; or one before the latest value handed out, which never comes
+                // after it: lost. Said with the next message of its writer that comes out.
+                let skipped = u64::from(!*superseded && past.seq > after && past.seq < latest);
+                lost_here += gap + skipped;
+                *lost += gap + skipped;
                 continue;
             }
+            lost_here += gap;
             // A damaged header (D-166), or what does not match its check (D-110), is not handed out.
             let why = if reader.header_intact(past.seq, past.written.mono, past.written.meta) {
                 match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
@@ -213,7 +222,7 @@ impl Source {
                 Some(Refusal::Header)
             };
             if let Some(why) = why {
-                *lost += past.lost;
+                *lost += gap;
                 if past.seq > *refused {
                     *refused = past.seq;
                     reader.note_rejected();
@@ -221,7 +230,7 @@ impl Source {
                 }
                 continue;
             }
-            let (written, stamp, seq, lost) = (past.written.mono, past.stamp, past.seq, past.lost);
+            let (written, stamp, seq, lost) = (past.written.mono, past.stamp, past.seq, gap);
             *head = Some(Event { written, stamp, seq, lost, from_history: true });
             break;
         }
@@ -237,8 +246,7 @@ impl Source {
         self.head.or_else(|| {
             let current = self.reader.current()?;
             let seq = current.seq();
-            let past = self.history.is_none() || seq <= self.before;
-            (past && seq > self.taken && seq != self.declined).then(|| Event {
+            (seq > self.taken && seq != self.declined).then(|| Event {
                 written: current.write_time(),
                 stamp: current.stamp(),
                 seq,
@@ -262,8 +270,6 @@ struct Joined {
     // slot it moved from, in a reshape), and whether a later one moved on from it.
     carried: Option<(u64, u64, u64, u64, u64)>,
     superseded: bool,
-    // The last message its writer wrote before it was connected (`Source::before`).
-    before: u64,
 }
 
 /// What the discoverer hands an input when the writers of its topic change (D-170): the new
@@ -450,7 +456,6 @@ impl Giving {
                         at: Instant::now(),
                         carried: None,
                         superseded: false,
-                        before,
                     });
                 }
                 // Gone between the listing and now; or the sealed memory of a writer that died
@@ -715,7 +720,7 @@ impl Sources {
                 }
             }
             for joined in delta.joins.drain(..) {
-                let Joined { writer, reader, history, at, carried, superseded, before } = joined;
+                let Joined { writer, reader, history, at, carried, superseded } = joined;
                 let (key, taken, good, refused, declined) = carried.unwrap_or((0, 0, 0, 0, 0));
                 next.push(Source {
                     writer,
@@ -732,7 +737,7 @@ impl Sources {
                     joined: at,
                     head: None,
                     end: 0,
-                    before,
+                    handed: (0, 0),
                 });
                 *changes += 1;
             }
@@ -953,6 +958,7 @@ impl Sources {
             }
             let Some((index, event)) = next else { break };
             let source = &mut self.list[index];
+            let taken_before = source.taken;
             source.taken = source.taken.max(event.seq);
             // What was lost before it, and before the ones of its writer that did not come out.
             let lost = event.lost + std::mem::take(&mut source.lost);
@@ -970,6 +976,9 @@ impl Sources {
             });
             if event.from_history {
                 lost_now += self.list[index].advance(check, &mut refusals);
+            } else if self.list[index].history.is_some() {
+                let source = &mut self.list[index];
+                source.handed = (taken_before, event.seq);
             }
             match result {
                 None => self.list[index].lost = lost,
