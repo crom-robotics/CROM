@@ -98,6 +98,10 @@ pub fn main(role: &str, args: &str) -> i32 {
             return 2;
         }
     };
+    // A message read wrong is kept next to the logs, whole, to tell where it changed.
+    if let Some(dir) = std::path::Path::new(str_of(&args, "log")).parent() {
+        crate::wire::keep_bad_in(dir, str_of(&args, "name"));
+    }
     let log = match Log::create(std::path::Path::new(str_of(&args, "log"))) {
         Ok(l) => l,
         Err(e) => {
@@ -1103,9 +1107,9 @@ fn client(w: &mut Worker) -> Result<(), String> {
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        if let crom::Error::Lost { count, requests, .. } = &e {
+                        if let crom::Error::Lost { count, cause, .. } = &e {
                             k.told += count;
-                            k.told_requests += if *requests { *count } else { 0 };
+                            k.told_requests += if *cause == crom::Loss::ByServer { *count } else { 0 };
                         }
                         errors += 1;
                         if first_error.is_empty() {
@@ -1181,6 +1185,20 @@ fn hog(w: &mut Worker) -> Result<(), String> {
             return until_exit(w, || Value::Null);
         }
     };
+    // The descriptors it holds, once the discoverer is done with what changed: what its ports
+    // keep, not what is held a moment (a sample at any moment also counts those).
+    let base = c.domain().shm_dir().to_path_buf();
+    let unsettled = std::cell::Cell::new(0u64);
+    let held = || {
+        unsettled.set(unsettled.get() + u64::from(!crom_shm::discoverer::settle(&base, Duration::from_secs(10))));
+        std::fs::read_dir("/proc/self/fd").map(|d| d.count() as u64).unwrap_or(0)
+    };
+    // What each port took when it opened, and what a refused one kept (it must keep nothing).
+    let (mut out_costs, mut in_costs, mut kept_by_refused) = (Vec::new(), Vec::new(), 0u64);
+    // Free descriptors, of outputs [0] and inputs [1]: the fewest an open succeeded with, the
+    // most one was refused with (what the discoverer holds a moment makes them overlap).
+    let limit = u64_of(&a, "nofile");
+    let (mut least_ok, mut most_refused) = ([u64::MAX; 2], [0u64; 2]);
     let mut outs = Vec::new();
     let mut ins = Vec::new();
     let mut first_error = String::new();
@@ -1188,19 +1206,38 @@ fn hog(w: &mut Worker) -> Result<(), String> {
         "" => "/stress/hog",
         p => p,
     };
+    let mut before = held();
     for i in 0..most {
         let topic = format!("{prefix}/t{i}");
         match c.connect_out_bytes(&topic, wire::TYPE, options(&d)) {
-            Ok(p) => outs.push(p),
+            Ok(p) => {
+                outs.push(p);
+                let after = held();
+                least_ok[0] = least_ok[0].min(limit.saturating_sub(before));
+                out_costs.push(after.saturating_sub(before));
+                before = after;
+            }
             Err(e) => {
+                let after = held();
+                most_refused[0] = most_refused[0].max(limit.saturating_sub(before));
+                kept_by_refused += after.saturating_sub(before);
                 first_error = e.to_string();
                 break;
             }
         }
         if bool_of(&a, "readers") {
             match c.connect_in_bytes(&topic, wire::TYPE, options(&d)) {
-                Ok(p) => ins.push(p),
+                Ok(p) => {
+                    ins.push(p);
+                    let after = held();
+                    least_ok[1] = least_ok[1].min(limit.saturating_sub(before));
+                    in_costs.push(after.saturating_sub(before));
+                    before = after;
+                }
                 Err(e) => {
+                    let after = held();
+                    most_refused[1] = most_refused[1].max(limit.saturating_sub(before));
+                    kept_by_refused += after.saturating_sub(before);
                     first_error = e.to_string();
                     break;
                 }
@@ -1233,24 +1270,39 @@ fn hog(w: &mut Worker) -> Result<(), String> {
             }
         }
     }
-    // Some given back: as many can be opened again.
+    // Some given back: what they took when they opened is free again, at once.
     let back = outs.len().min(8);
+    let back_ins = ins.len().min(back);
+    let took: u64 =
+        out_costs[outs.len() - back..].iter().sum::<u64>() + in_costs[ins.len() - back_ins..].iter().sum::<u64>();
+    let full = held();
     outs.truncate(outs.len() - back);
-    ins.truncate(ins.len().saturating_sub(back));
+    ins.truncate(ins.len() - back_ins);
+    let freed = full.saturating_sub(held());
+    // Opened again: each as a first one, or refused at the limit keeping nothing.
     let mut reopened = 0u64;
-    let mut reopen_error = String::new();
+    let (mut reopen_error, mut reopen_costs) = (String::new(), Vec::new());
+    let mut before = held();
     for i in 0..back {
         match c.connect_out_bytes(&format!("{prefix}/again{i}"), wire::TYPE, options(&d)) {
             Ok(p) => {
                 reopened += 1;
                 outs.push(p);
+                let after = held();
+                least_ok[0] = least_ok[0].min(limit.saturating_sub(before));
+                reopen_costs.push(after.saturating_sub(before));
+                before = after;
             }
             Err(e) => {
+                let after = held();
+                most_refused[0] = most_refused[0].max(limit.saturating_sub(before));
+                kept_by_refused += after.saturating_sub(before);
                 reopen_error = e.to_string();
                 break;
             }
         }
     }
+    let first_cost = out_costs.first().copied().unwrap_or(0);
     w.log.event(
         "summary",
         vec![
@@ -1263,8 +1315,15 @@ fn hog(w: &mut Worker) -> Result<(), String> {
             ("read_ok", int(read_ok)),
             ("read_bad", int(read_bad)),
             ("given_back", int(back as u64)),
+            ("took", int(took)),
+            ("freed", int(freed)),
             ("reopened", int(reopened)),
             ("reopen_error", text(reopen_error)),
+            ("reopen_cost_differs", Value::Bool(reopen_costs.iter().any(|&k| k != first_cost))),
+            ("kept_by_refused", int(kept_by_refused)),
+            ("least_free_ok", text(format!("{least_ok:?}"))),
+            ("most_free_refused", text(format!("{most_refused:?}"))),
+            ("unsettled", int(unsettled.get())),
         ],
     );
     say("ready");

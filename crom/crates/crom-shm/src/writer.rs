@@ -226,6 +226,8 @@ pub struct Writer {
     /// Scratch bitmap for the hazard scan (no allocation when publishing).
     busy: Vec<u64>,
     seq: u64,
+    // Numbers left unused so far (`skip`).
+    skipped: u64,
     latest_idx: u32,
     /// How long its messages are good for (Aud-8), as its header says; 0: for ever.
     valid_for_ns: u64,
@@ -416,6 +418,7 @@ impl Writer {
             readers,
             busy: vec![0; protocol::busy_words(geometry.n_buffers)],
             seq: 0,
+            skipped: 0,
             latest_idx: 0,
             valid_for_ns,
             written_at: 0,
@@ -569,11 +572,31 @@ impl Writer {
         }
     }
 
+    /// Takes over from `before`, the writer of the slot it grew from: numbers its messages
+    /// after `before`'s and counts as its own the numbers `before` left unused, so that its
+    /// readers see no jump back and tell what never reached it as before. Only before the
+    /// first message; ignored after.
+    pub fn take_over(&mut self, before: &Writer) {
+        if self.seq == 0 {
+            self.skipped = before.skipped;
+            self.continue_from(before.seq);
+        }
+    }
+
     /// Leaves `n` numbers unused before its next message: its readers count them lost, as
     /// they count what its history overwrote. For a writer that relays another one and
     /// knows what never reached it (the gateway, D-175).
     pub fn skip(&mut self, n: u64) {
-        self.seq = self.seq.saturating_add(n).min(MAX_SEQ);
+        let seq = self.seq.saturating_add(n).min(MAX_SEQ);
+        self.skipped = self.skipped.saturating_add(seq - self.seq);
+        self.seq = seq;
+    }
+
+    /// How many numbers it left unused so far (`skip`): its history says it with each message,
+    /// so that a reader tells what never reached it from what it overwrote (D-175).
+    #[must_use]
+    pub fn skipped(&self) -> u64 {
+        self.skipped
     }
 
     /// Test hook: jumps the sequence counter (only without readers).

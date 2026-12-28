@@ -146,8 +146,10 @@ pub(crate) struct Refused {
     rarely: Rarely,
     // Values accepted with a stamp ahead of the clock (D-166): not fresh, counted, said.
     ahead: Rarely,
-    // Messages its writers' histories overwrote before it read them (D-171, rule 2).
+    // Messages its writers' histories overwrote before it read them (D-171, rule 2), and
+    // messages that never reached their writer: lost on the link between machines (D-175).
     lost: Rarely,
+    lost_upstream: Rarely,
 }
 
 impl Refused {
@@ -156,8 +158,9 @@ impl Refused {
     }
 
     fn every(teller: Teller, clock: Option<crate::Clock>, who: String, topic: &str, every: Duration) -> Self {
-        let (rarely, ahead, lost) = (Rarely::new(every), Rarely::new(every), Rarely::new(every));
-        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely, ahead, lost }
+        let (rarely, ahead, lost, lost_upstream) =
+            (Rarely::new(every), Rarely::new(every), Rarely::new(every), Rarely::new(every));
+        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely, ahead, lost, lost_upstream }
     }
 
     /// How many it refused.
@@ -183,18 +186,30 @@ impl Refused {
         self.ahead.total()
     }
 
-    /// Counts `n` messages lost: overwritten in a writer's history before they were read
-    /// (D-171); said now if it may be.
-    pub(crate) fn note_lost(&mut self, n: u64) {
+    /// Counts `n` messages lost (D-171), of which `upstream` never reached their writer (lost
+    /// on the link between machines, D-175) and the rest were overwritten in its history
+    /// before they were read; said now if it may be, each with its cause.
+    pub(crate) fn note_lost(&mut self, n: u64, upstream: u64) {
+        let upstream = upstream.min(n);
+        if n > upstream {
+            self.lost.count_many(n - upstream);
+        }
+        if upstream > 0 {
+            self.lost_upstream.count_many(upstream);
+        }
         if n > 0 {
-            self.lost.count_many(n);
             self.say();
         }
     }
 
-    /// How many messages were lost.
+    /// How many messages were lost, whatever the cause.
     pub(crate) fn lost(&self) -> u64 {
-        self.lost.total()
+        self.lost.total() + self.lost_upstream.total()
+    }
+
+    /// Of them, how many never reached their writer (lost on the link between machines).
+    pub(crate) fn lost_upstream(&self) -> u64 {
+        self.lost_upstream.total()
     }
 
     /// Says what was refused and not said yet, if it may now: never inside a step, at most
@@ -212,20 +227,37 @@ impl Refused {
             ));
             self.teller.tell(Kind::Late, Level::Warn, &self.who, stamp(), text.as_str());
         }
-        if let Some(n) = self.lost.due() {
-            let text = line(format_args!(
-                "lost {n} message(s) of {}: overwritten in their writer's history before they were read (read more \
-                 often, or a deeper history; said at most every {} s)",
-                self.topic,
-                SAY_EVERY.as_secs()
-            ));
-            self.teller.tell(Kind::Late, Level::Warn, &self.who, stamp(), text.as_str());
+        for (rarely, upstream) in [(&mut self.lost, false), (&mut self.lost_upstream, true)] {
+            if let Some(n) = rarely.due() {
+                let text = line(format_args!("{}", lost_words(n, &self.topic, upstream, SAY_EVERY)));
+                self.teller.tell(Kind::Late, Level::Warn, &self.who, stamp(), text.as_str());
+            }
         }
         let Some(why) = self.last else { return };
         let Some(n) = self.rarely.due() else { return };
         let text = line(format_args!("{}", refusal_words(n, &self.topic, "", why, SAY_EVERY)));
         self.teller.tell(Kind::Integrity, Level::Error, &self.who, stamp(), text.as_str());
     }
+}
+
+/// What losing says, by its cause: `lost <n> message(s) of <topic>: <cause> (said at most every
+/// <s> s)`. Overwritten in their writer's history before they were read (D-171), or, with
+/// `upstream`, lost before they reached this machine, on the link between machines (D-175).
+/// Allocates nothing.
+pub fn lost_words(n: u64, topic: &str, upstream: bool, every: std::time::Duration) -> impl std::fmt::Display + '_ {
+    struct Words<'a>(u64, &'a str, bool, u64);
+    impl std::fmt::Display for Words<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let cause = if self.2 {
+                "never reached this machine: lost on the link between machines (a link cut or congested; \
+                 counted by the gateway)"
+            } else {
+                "overwritten in their writer's history before they were read (read more often, or a deeper history)"
+            };
+            write!(f, "lost {} message(s) of {}: {cause} (said at most every {} s)", self.0, self.1, self.3)
+        }
+    }
+    Words(n, topic, upstream, every.as_secs())
 }
 
 /// What refusing says, for a reader and for the daemon alike: `refused <n> message(s) of
@@ -295,5 +327,30 @@ mod tests {
         assert_eq!(words, "refused 2 message(s) of /scan from outside: its check does not match: damaged, or of another topic (said at most every 10 s)");
         let words = refusal_words(1, "/scan", "", Refusal::Back, SAY_EVERY).to_string();
         assert!(words.starts_with("refused 1 message(s) of /scan: its number goes back"), "{words}");
+    }
+
+    #[test]
+    fn what_is_lost_is_counted_and_said_by_its_cause() {
+        let every = Duration::from_millis(50);
+        let mut r = Refused::every(Teller::default(), None, "/me".into(), "/scan", every);
+        r.note_lost(0, 0);
+        assert_eq!(r.lost(), 0);
+        // 5 lost, 2 of them on the link: each cause counted apart, the sum is what was lost.
+        r.note_lost(5, 2);
+        assert_eq!((r.lost(), r.lost.total(), r.lost_upstream.total()), (5, 3, 2));
+        // A relay never says more than was lost.
+        r.note_lost(1, 9);
+        assert_eq!((r.lost(), r.lost.total(), r.lost_upstream.total()), (6, 3, 3));
+        r.note_lost(4, 0);
+        assert_eq!((r.lost(), r.lost.total(), r.lost_upstream.total()), (10, 7, 3));
+        let here = lost_words(4, "/scan", false, SAY_EVERY).to_string();
+        assert_eq!(here, "lost 4 message(s) of /scan: overwritten in their writer's history before they were read (read more often, or a deeper history) (said at most every 10 s)");
+        let link = lost_words(2, "/scan", true, SAY_EVERY).to_string();
+        assert!(
+            link.starts_with(
+                "lost 2 message(s) of /scan: never reached this machine: lost on the link between machines"
+            ),
+            "{link}"
+        );
     }
 }

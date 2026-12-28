@@ -24,7 +24,7 @@
 //! answers; nobody reads the answers of another client.
 
 use crate::control::{ControlPort, Taken};
-use crate::error::{Error, MessageError};
+use crate::error::{Error, Loss, MessageError};
 use crate::io::{Message, RawIn, RawOut, SampleInfo};
 use crate::run::{Port, PortState};
 use crate::shape::Shape;
@@ -40,9 +40,7 @@ use std::time::{Duration, Instant};
 /// Which request a message is, or answers: 8 bytes before it.
 pub(crate) const HEADER: usize = 8;
 
-/// In the header of an answer: not an answer, but the requests from the number in the rest
-/// of the header on, as many as its 8 bytes of body say, which the server lost (D-171).
-pub(crate) const LOST_MARK: u64 = 1 << 63;
+pub(crate) use crom_core::endpoint::LOST_MARK;
 
 /// How long a wait of a client sleeps at most before looking whether the process is being
 /// shut down (Ctrl-C): a wait is never longer than this past it.
@@ -557,9 +555,10 @@ impl BytesServer {
         self.answers.follow(&mut self.requests, false);
         for i in 0..self.lost.len() {
             let (writer, first, count) = self.lost[i];
+            let (header, body) = crom_core::endpoint::lost_requests(first, count);
             self.buffer.clear();
-            self.buffer.extend_from_slice(&(LOST_MARK | first).to_le_bytes());
-            self.buffer.extend_from_slice(&count.to_le_bytes());
+            self.buffer.extend_from_slice(&header.to_le_bytes());
+            self.buffer.extend_from_slice(&body);
             // A client gone has nobody to tell; one that cannot be told counts it anyway.
             let _ = self.answers.send(self.answers.number(writer), &self.buffer);
         }
@@ -642,6 +641,8 @@ pub struct BytesClient {
     // by `take`; every call it was told was lost; and the last request it was told its
     // server lost (a second server tells it again).
     unsaid: u64,
+    // Of `unsaid`, how many were lost on the link between machines.
+    unsaid_on_link: u64,
     lost: u64,
     // Answers dropped: a second one to a request, or one to nothing it waits for.
     stray: u64,
@@ -692,7 +693,7 @@ impl Waiting {
 // calls lost: requests its server lost, or answers of its own.
 enum Got {
     Answer(u64, usize, usize),
-    Lost { requests: bool, count: u64 },
+    Lost { cause: Loss, count: u64 },
 }
 
 impl BytesClient {
@@ -706,6 +707,7 @@ impl BytesClient {
             waiting: Waiting::default(),
             answer: Vec::new(),
             unsaid: 0,
+            unsaid_on_link: 0,
             lost: 0,
             stray: 0,
             told: 0,
@@ -752,6 +754,7 @@ impl BytesClient {
         self.inbox.items.clear();
         self.waiting = Waiting::default();
         self.unsaid = 0;
+        self.unsaid_on_link = 0;
         Ok(())
     }
 
@@ -797,13 +800,14 @@ impl BytesClient {
     /// The next answer that arrived, with the number of the request it answers. `None`
     /// when there is none yet. [`Error::Lost`] once for each loss, before the answers that
     /// are left: answers overwritten before they were taken (it asked more than its server
-    /// keeps for it without looking), or requests its server lost (it called faster than the
-    /// server took them, D-171).
+    /// keeps for it without looking), requests its server lost (it called faster than the
+    /// server took them, D-171), or answers lost on the link between machines (D-175); its
+    /// `cause` says which.
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
         match self.next_got()? {
             None => Ok(None),
             Some(Got::Answer(seq, start, end)) => Ok(Some((seq, &self.inbox.bytes[start..end]))),
-            Some(Got::Lost { requests, count }) => Err(self.lost_error(requests, count)),
+            Some(Got::Lost { cause, count }) => Err(self.lost_error(cause, count)),
         }
     }
 
@@ -812,14 +816,24 @@ impl BytesClient {
         self.outside();
         loop {
             if self.inbox.items.is_empty() {
-                // Every answer on its topic is for it: what the core counts lost there is its own.
-                let unsaid = &mut self.unsaid;
+                // Every answer on its topic is for it: what the core counts lost there is its own,
+                // and of that, what never reached its writer was lost on the link (the gateway
+                // asked for it outside, D-175).
+                let (unsaid, upstream) = (&mut self.unsaid, self.replies.lost_upstream());
                 self.inbox.refill(&mut self.replies, |info, _| *unsaid += info.lost)?;
+                let on_link = self.replies.lost_upstream() - upstream;
+                self.unsaid_on_link = (self.unsaid_on_link + on_link).min(self.unsaid);
+            }
+            if self.unsaid_on_link > 0 {
+                let count = std::mem::take(&mut self.unsaid_on_link);
+                self.unsaid -= count;
+                self.lost += count;
+                return Ok(Some(Got::Lost { cause: Loss::OnLink, count }));
             }
             if self.unsaid > 0 {
                 let count = std::mem::take(&mut self.unsaid);
                 self.lost += count;
-                return Ok(Some(Got::Lost { requests: false, count }));
+                return Ok(Some(Got::Lost { cause: Loss::Overwritten, count }));
             }
             let Some((_, seq, start, end)) = self.inbox.items.pop_front() else { return Ok(None) };
             if seq & LOST_MARK != 0 {
@@ -831,7 +845,7 @@ impl BytesClient {
                 if end > first {
                     self.told = end - 1;
                     self.lost += end - first;
-                    return Ok(Some(Got::Lost { requests: true, count: end - first }));
+                    return Ok(Some(Got::Lost { cause: Loss::ByServer, count: end - first }));
                 }
                 continue;
             }
@@ -851,8 +865,8 @@ impl BytesClient {
         self.stray
     }
 
-    fn lost_error(&self, requests: bool, count: u64) -> Error {
-        Error::Lost { name: self.movable.name().to_string(), count, requests }
+    fn lost_error(&self, cause: Loss, count: u64) -> Error {
+        Error::Lost { name: self.movable.name().to_string(), count, cause }
     }
 
     /// How many of its calls it was told were lost (D-171, rule 2): answers overwritten in its

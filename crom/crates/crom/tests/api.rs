@@ -387,6 +387,26 @@ fn a_value_published_before_its_writer_left_is_still_read() {
 }
 
 #[test]
+fn a_writer_the_discoverer_connected_that_left_before_the_reader_looked_is_never_seen() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut stays = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
+    stays.set(&Text("old".into())).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&Text("old".into())));
+    {
+        let mut ghost = c.connect_out::<Text>("/t").unwrap();
+        ghost.set(&Text("unseen".into())).unwrap();
+        // The discoverer connects the ghost for the input while it is alive (D-170).
+        crom_shm::discoverer::settle(t.domain().shm_dir(), Duration::from_secs(2));
+    }
+    // It left before the input looked: the same as if the discoverer had come later.
+    assert!(!input.updated().unwrap());
+    assert_eq!(input.get().unwrap(), Some(&Text("old".into())));
+    assert_eq!(input.writers(), 1);
+}
+
+#[test]
 fn drain_gives_the_latest_of_each_writer() {
     let t = TestDomain::new();
     let mut c = t.component("node");

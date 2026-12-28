@@ -121,8 +121,10 @@ unsafe extern "C" fn named_step(user: *mut c_void, _step: *mut crom_step_t, tick
 
 unsafe extern "C" fn record_transition(user: *mut c_void, transition: i32) -> bool {
     let book = unsafe { &*(user as *const Book) };
+    // Decided before it is noted: whoever sees it noted knows the answer was given.
+    let accepted = book.refuse.load(Ordering::SeqCst) != transition;
     book.transitions.lock().unwrap().push(transition);
-    book.refuse.load(Ordering::SeqCst) != transition
+    accepted
 }
 
 fn stage(book: &Book, ports: &[crom_port_t]) -> crom_stage_t {
@@ -1166,6 +1168,96 @@ fn work_left_from_c_is_done_between_cycles_and_freed_once() {
     }
 }
 
+// What a work waited for from C saw: the thread it ran in, and the transitions it made.
+struct Waited {
+    component: *mut crom_component_t,
+    answer: crom_status_t,
+    thread: Mutex<Option<std::thread::ThreadId>>,
+    down_and_up: bool,
+}
+
+unsafe extern "C" fn waited_work(context: *mut c_void) -> crom_status_t {
+    let waited = unsafe { &*(context as *const Waited) };
+    *waited.thread.lock().unwrap() = Some(std::thread::current().id());
+    if waited.down_and_up {
+        for transition in [CROM_TRANSITION_DEACTIVATE, CROM_TRANSITION_ACTIVATE] {
+            let mut made = false;
+            let status =
+                unsafe { crom_component_transition(waited.component, transition, None, null_mut(), &mut made) };
+            assert_eq!((status, made), (CROM_OK, true), "{}", last_error());
+        }
+    }
+    waited.answer
+}
+
+// D-180: crom_component_in_quiet waits for the work and gives its status; at once in the
+// caller's thread with no run, in the thread of the run while one drives the component (and
+// the component is not held: the work makes transitions of it); its context on the stack.
+#[test]
+fn work_waited_for_from_c_runs_in_quiet_and_gives_its_status() {
+    let dir = TestDir::new();
+    let component = dir.component("waiter");
+    let second = 1_000_000_000;
+    let ask = |answer, down_and_up| {
+        let waited = Waited { component, answer, thread: Mutex::new(None), down_and_up };
+        let status = unsafe {
+            crom_component_in_quiet(component, Some(waited_work), &waited as *const Waited as *mut c_void, second * 20)
+        };
+        (status, waited.thread.into_inner().unwrap())
+    };
+    let here = std::thread::current().id();
+    // Refused before anything runs.
+    let context = null_mut();
+    unsafe {
+        assert_eq!(crom_component_in_quiet(component, None, context, second), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(null_mut(), Some(waited_work), context, second), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(component, Some(waited_work), context, 0), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_in_quiet(component, Some(waited_work), context, -1), CROM_ERR_ARGUMENT);
+    }
+    assert!(last_error().contains("timeout_ns must be positive"), "{}", last_error());
+    // No run: at once, here; its status is given back.
+    assert_eq!(ask(CROM_OK, false), (CROM_OK, Some(here)));
+    assert_eq!(ask(CROM_ERR_INTERNAL, false), (CROM_ERR_INTERNAL, Some(here)));
+    assert!(last_error().contains("its work in quiet gave status"), "{}", last_error());
+    let book = Book::default();
+    let (name, mut chained) = (c("rt"), null_mut());
+    let mut schedule = every_ms(2);
+    schedule.max_cycles = 100_000;
+    let mut stage = stage(&book, &[]);
+    let cycle = c("rt");
+    (stage.component, stage.cycle) = (component, cycle.as_ptr());
+    unsafe {
+        assert_eq!(crom_chain_create(name.as_ptr(), &schedule, &mut chained), CROM_OK);
+        assert_eq!(crom_chain_add(chained, &stage), CROM_OK, "{}", last_error());
+    }
+    let (component_at, chained_at) = (component as usize, chained as usize);
+    std::thread::scope(|s| {
+        let run = s.spawn(move || {
+            let chained = chained_at as *mut crom_chain_t;
+            let component = component_at as *mut crom_component_t;
+            unsafe { crom_run(component, CROM_STATE_ACTIVE, None, null_mut(), null(), 0, &chained, 1, null_mut(), 0) }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while book.steps.load(Ordering::SeqCst) < 3 {
+            assert!(std::time::Instant::now() < deadline, "no steps");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // In the thread of the run, transitions inside, and its status.
+        let (status, thread) = ask(CROM_OK, true);
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        assert!(thread.is_some_and(|t| t != here), "{thread:?}");
+        assert_eq!(ask(CROM_ERR_IO, false).0, CROM_ERR_IO);
+        book.stop_after.store(book.steps.load(Ordering::SeqCst) + 20, Ordering::SeqCst);
+        assert_eq!(run.join().unwrap(), CROM_OK, "{}", last_error());
+    });
+    // After the run, at once again.
+    assert_eq!(ask(CROM_OK, false), (CROM_OK, Some(here)));
+    unsafe {
+        crom_chain_destroy(chained);
+        crom_component_destroy(component);
+    }
+}
+
 // D-156: what the step of a stage on data was told in each of its runs.
 struct OnData {
     trigger: *mut crom_trigger_t,
@@ -1532,7 +1624,8 @@ unsafe extern "C" fn raise_shared_step(
             return status;
         }
     }
-    if n >= 20 {
+    // A step after the last raise: its listener has a period to serve it before the run ends.
+    if n >= 21 {
         assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
     }
     CROM_OK
@@ -1551,13 +1644,22 @@ fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
     let raises = [trigger];
     raising.raises = raises.as_ptr();
     raising.raises_count = 1;
-    let plan = activity(component, "plan", 2, &raising);
+    // In real time where permitted: a raise is served before the next one comes only then; on
+    // a loaded machine raises that came before their listener ran are one (16.18).
+    let mut plan_schedule = every_ms(2);
+    plan_schedule.realtime = CROM_REALTIME_IF_PERMITTED;
+    let (pname, mut plan) = (c("plan"), null_mut());
+    assert_eq!(
+        unsafe { crom_activity_create(component, pname.as_ptr(), &plan_schedule, &raising, &mut plan) },
+        CROM_OK
+    );
     let follow = Book::default();
     let mut listening = stage(&follow, &[]);
     listening.on = raises.as_ptr();
     listening.on_count = 1;
     let mut schedule = every_ms(1000);
     schedule.run_flags = CROM_RUN_WITHOUT_CLOCK;
+    schedule.realtime = CROM_REALTIME_IF_PERMITTED;
     let (fname, mut made) = (c("follow"), null_mut());
     assert_eq!(
         unsafe { crom_activity_create(component, fname.as_ptr(), &schedule, &listening, &mut made) },
@@ -1567,7 +1669,9 @@ fn a_trigger_of_the_component_wakes_an_activity_on_triggers_only() {
     );
     let status = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
     assert_eq!(status, CROM_OK, "{}", last_error());
-    assert_eq!(follow.steps.load(Ordering::SeqCst), 10, "once for each of the ten raises");
+    let rt = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+    let served = follow.steps.load(Ordering::SeqCst);
+    assert!(if rt { served == 10 } else { (1..=10).contains(&served) }, "{served} runs for the ten raises");
     // No clock and nothing that wakes it: refused when it is given its step.
     let mut lonely = stage(&Book::default(), &[]);
     lonely.on = null();
@@ -1778,10 +1882,15 @@ fn the_code_given_to_a_run_with_no_lists_refuses_and_is_asked_again() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 let found = crom_shm::scan_status(&status_dir).unwrap_or_default();
+                // SAFETY: the book outlives the run, which this thread ends.
+                let book = unsafe { &*(code as *const Book) };
+                // Inactive because it refused (its code was asked to activate), not on its way
+                // there: before, a loaded machine let this thread ask first, and the run's own
+                // activation then succeeded.
+                let refused = book.transitions.lock().unwrap().contains(&CROM_TRANSITION_ACTIVATE);
                 if let Some((path, info)) = found.into_iter().find(|(_, i)| i.name == "/picky") {
-                    if info.status.lifecycle == CROM_STATE_INACTIVE as u64 {
-                        // SAFETY: the book outlives the run, which this thread ends.
-                        unsafe { &*(code as *const Book) }.refuse.store(0, Ordering::SeqCst);
+                    if refused && info.status.lifecycle == CROM_STATE_INACTIVE as u64 {
+                        book.refuse.store(0, Ordering::SeqCst);
                         let asked = std::time::Duration::from_secs(10);
                         return crom_shm::request(&path, CROM_TRANSITION_ACTIVATE as u64, asked).unwrap();
                     }
@@ -1990,7 +2099,10 @@ fn a_step_made_through_turns_writes_its_outputs_and_fails_with_its_reason() {
             CROM_TICK_STEP => {
                 let why = c("the camera is gone");
                 assert_eq!(unsafe { crom_turns_fail(turns, id, why.as_ptr()) }, CROM_OK);
-                assert_eq!(unsafe { crom_turns_fail(turns, id, why.as_ptr()) }, CROM_ERR_ARGUMENT, "answered");
+                // Answered already: refused, as such, or as over if the failure ended the run
+                // first (crom.h: CROM_ERR_CLOSED once the turns are over).
+                let again = unsafe { crom_turns_fail(turns, id, why.as_ptr()) };
+                assert!(again == CROM_ERR_ARGUMENT || again == CROM_ERR_CLOSED, "answered: {again}");
             }
             CROM_TICK_STOP => break,
             CROM_TICK_REST => {}

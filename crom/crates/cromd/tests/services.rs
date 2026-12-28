@@ -728,7 +728,10 @@ fn a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client() {
         Ok(None) => None,
         other => Some(other),
     });
-    assert!(matches!(told, Err(crom::Error::Lost { count: 1, requests: false, .. })), "{told:?}");
+    assert!(matches!(told, Err(crom::Error::Lost { count: 1, cause: crom::Loss::OnLink, .. })), "{told:?}");
+    // Said by its cause, in every language (the text crosses the C interface as it is).
+    let text = told.unwrap_err().to_string();
+    assert!(text.contains("lost on the link between machines"), "{text}");
     assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: 5 })));
     assert_eq!(client.lost(), 1);
     // Where the tools look: the place of the client's reader in its reply topic.
@@ -744,6 +747,64 @@ fn a_request_asked_outside_that_gets_no_answer_is_told_lost_to_its_client() {
     assert_eq!(lost, 1);
     let stats = f.stats();
     assert_eq!((stats.queries_lost, stats.replies_in), (1, 1));
+}
+
+// Requests of a local client that its history overwrote before the gateway read them to ask
+// outside are told to the client as requests lost (D-171), as a local server tells them:
+// every request is answered or told lost, none in silence.
+#[test]
+fn requests_the_gateway_missed_are_told_lost_to_their_client() {
+    let f = Fixture::new();
+    let mut component = f.component("asker");
+    let options = Options { history: 1, ..Options::default() };
+    let mut client = component.client_with::<Add>("/add", options).unwrap();
+    let (_token, _queryable, asked) = f.external_server("/add", ADD);
+    eventually("the server to be seen", || client.server_ready().then_some(()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let serving = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if let Ok(a) = asked.recv_timeout(Duration::from_millis(20)) {
+                    answer_sum(&a);
+                }
+            }
+        })
+    };
+    // Bursts faster than the gateway asks outside, until it missed some. A burst is no longer
+    // than the history of the client's answers (16) and is taken whole before the next one:
+    // what the client is told is never overwritten, every loss is the gateway's.
+    let (mut sent, mut answered, mut requests_lost) = (0u64, 0u64, 0u64);
+    for _ in 0..200 {
+        for n in 0..16 {
+            client.call(&AddRequest { a: n, b: 1 }).unwrap();
+            sent += 1;
+        }
+        eventually("every request answered or told lost", || {
+            loop {
+                match client.take() {
+                    Ok(Some((_, r))) => {
+                        assert!(r.sum >= 1);
+                        answered += 1;
+                    }
+                    Ok(None) => break,
+                    Err(crom::Error::Lost { count, cause: crom::Loss::ByServer, .. }) => requests_lost += count,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            (answered + requests_lost == sent).then_some(())
+        });
+        if requests_lost > 0 {
+            break;
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    assert!(requests_lost > 0, "the gateway never missed a request in {sent}");
+    let stats = f.stats();
+    assert_eq!(stats.requests_lost, requests_lost);
+    assert_eq!(client.lost(), requests_lost);
+    assert_eq!(stats.errors, 0);
 }
 
 #[test]

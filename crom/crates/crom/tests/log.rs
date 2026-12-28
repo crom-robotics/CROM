@@ -148,13 +148,14 @@ fn a_component_says_things_itself_through_one_writer() {
     let mut said = Vec::new();
     assert_eq!(rosout.drain(|m, _| said.push((m.level, m.msg.clone()))).unwrap(), 4);
     assert_eq!(said, [(20, "ready".into()), (30, "late".into()), (40, "lost".into()), (50, "gone".into())]);
-    // One writer of /rosout however many times it says something.
-    assert_eq!(rosout.writers(), 1);
+    // One writer of /rosout per component, from when it is made (D-179), however many times
+    // it says something: the planner's and the watcher's.
+    assert_eq!(rosout.writers(), 2);
     planner.set_log_level(Level::Debug);
     assert!(planner.debug("now it counts"));
     planner.set_log_level(Level::Error);
     assert!(!planner.warn("left out") && planner.error("this one"));
-    assert_eq!(rosout.writers(), 1);
+    assert_eq!(rosout.writers(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

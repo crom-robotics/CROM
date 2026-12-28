@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x4948_5243; // "CRHI"
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 4;
 const OFF_PID: usize = 16;
@@ -44,8 +44,9 @@ const OFF_TAIL: usize = 56;
 const OFF_DATA: usize = 4096;
 // A record: its length (or the mark that the rest of the lap is unused), the sequence
 // number, the timestamp, its check (D-110), the monotonic time of its publication and the
-// header check of that time (D-166), and the payload padded to whole words.
-const RECORD_HEADER: u64 = 48;
+// header check of that time (D-166), how many numbers its writer had left unused by then
+// (D-175), and the payload padded to whole words.
+const RECORD_HEADER: u64 = 56;
 const SKIP: u64 = u64::MAX;
 /// Largest message a history holds.
 pub const MAX_HISTORY_PAYLOAD: usize = 1 << 24;
@@ -207,6 +208,7 @@ impl HistoryWriter {
         self.at(start + 24).store(check.word(), Relaxed);
         self.at(start + 32).store(written.mono, Relaxed);
         self.at(start + 40).store(written.meta, Relaxed);
+        self.at(start + 48).store(written.skipped, Relaxed);
         let mut chunks = bytes.chunks_exact(8);
         let mut position = start + RECORD_HEADER;
         for chunk in &mut chunks {
@@ -231,6 +233,20 @@ impl HistoryWriter {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Takes in what the history `old` of writer `before` kept, for writer `after` that takes
+    /// over from it (it grew to a new slot): a reader that never saw the old slot (it lived
+    /// between two of its looks) still gets all of it. Only what `old` kept intact goes, sealed
+    /// again by `after` (D-166).
+    pub fn carry(&self, old: &HistoryWriter, before: &crate::Writer, after: &crate::Writer) {
+        let Ok(Some(mut past)) = HistoryReader::open(&old.path, true) else { return };
+        past.read(|p| {
+            if before.header_check(p.seq, p.written.mono) == p.written.meta {
+                let written = Written { meta: after.header_check(p.seq, p.written.mono), ..p.written };
+                drop(self.push_checked(p.bytes, p.seq, p.stamp, p.check, written));
+            }
+        });
+    }
 }
 
 impl Drop for HistoryWriter {
@@ -239,14 +255,17 @@ impl Drop for HistoryWriter {
     }
 }
 
-/// When a message of a history was published, by the monotonic clock of the machine, and the
-/// header check its writer made of it (D-166, see [`crate::integrity::header_check`]).
+/// When a message of a history was published, by the monotonic clock of the machine, the
+/// header check its writer made of it (D-166, see [`crate::integrity::header_check`]), and
+/// how many numbers its writer had left unused by then (see [`crate::Writer::skipped`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Written {
     /// Monotonic time of the publication.
     pub mono: u64,
     /// Its header check.
     pub meta: u64,
+    /// Numbers its writer left unused up to this message: lost before they reached it (D-175).
+    pub skipped: u64,
 }
 
 /// One message of a history, as a reader gets it.
@@ -262,9 +281,12 @@ pub struct Past<'a> {
     pub check: Check,
     /// When it was published, and its header check (D-166).
     pub written: Written,
-    /// How many messages of its writer were overwritten just before it, before this
-    /// reader got to them (D-171, rule 2).
+    /// How many messages of its writer were lost just before it (D-171, rule 2): overwritten
+    /// before this reader got to them, or never written by it (`lost_upstream`).
     pub lost: u64,
+    /// Of `lost`, how many its writer never had: numbers it left unused because those messages
+    /// were lost before they reached it, on the link between machines (D-175).
+    pub lost_upstream: u64,
 }
 
 /// A history followed from outside.
@@ -273,8 +295,9 @@ pub struct HistoryReader {
     ring: u64,
     max_payload: u64,
     cursor: u64,
-    // Sequence number of the last message handed out.
+    // Sequence number of the last message handed out, and the numbers its writer had skipped then.
     last_seq: Option<u64>,
+    last_skipped: Option<u64>,
     scratch: Vec<u8>,
     // How much of `scratch` the last message given fills.
     held: usize,
@@ -330,6 +353,7 @@ impl HistoryReader {
             max_payload,
             cursor,
             last_seq: None,
+            last_skipped: None,
             scratch: vec![0; padded(max_payload) as usize],
             held: 0,
             pid,
@@ -365,6 +389,13 @@ impl HistoryReader {
     /// knows where it starts (it found a message when it opened, or it read one).
     pub fn expect_after(&mut self, seq: u64) {
         self.last_seq.get_or_insert(seq);
+    }
+
+    /// Its writer took over from one this reader read up to message `seq` (a writer that grew
+    /// to a new slot): the numbers up to it are not lost, wherever the reader started here.
+    pub fn continue_after(&mut self, seq: u64) {
+        self.last_seq = Some(seq);
+        self.last_skipped = None;
     }
 
     /// Process that writes it.
@@ -429,6 +460,8 @@ impl HistoryReader {
         // A file that lies cannot keep us here for ever: this many tries without getting
         // a message, and we leave.
         let mut patience = 10_000u32;
+        // Whether what was here was overwritten before it was read.
+        let mut overrun = false;
         loop {
             let head = word(&self.map, OFF_HEAD).load(SeqCst);
             if self.cursor >= head.min(end) || patience == 0 || head % 8 != 0 {
@@ -445,6 +478,7 @@ impl HistoryReader {
             if self.cursor < tail {
                 // What was here is gone; how many it was shows in the next sequence number.
                 self.cursor = tail;
+                overrun = true;
                 continue;
             }
             if self.cursor % 8 != 0 {
@@ -465,7 +499,8 @@ impl HistoryReader {
             }
             let (seq, stamp) = (self.at(position + 8), self.at(position + 16) as i64);
             let check = Check::from_word(self.at(position + 24));
-            let written = Written { mono: self.at(position + 32), meta: self.at(position + 40) };
+            let written =
+                Written { mono: self.at(position + 32), meta: self.at(position + 40), skipped: self.at(position + 48) };
             let words = (padded(length) / 8) as usize;
             for (index, chunk) in self.scratch.chunks_exact_mut(8).take(words).enumerate() {
                 chunk.copy_from_slice(&self_at(&self.map, self.ring, position + RECORD_HEADER + 8 * index as u64));
@@ -475,9 +510,18 @@ impl HistoryReader {
             }
             self.cursor = position + RECORD_HEADER + padded(length);
             let gap = self.last_seq.map_or(0, |last| seq.saturating_sub(last).saturating_sub(1));
+            // Of the gap, what its writer skipped since the last one read; before any was
+            // read, all of it unless this reader was overrun (then which is not known).
+            let upstream = match self.last_skipped {
+                Some(before) => written.skipped.saturating_sub(before).min(gap),
+                None if overrun => 0,
+                None => gap,
+            };
             self.last_seq = Some(seq);
+            self.last_skipped = Some(written.skipped);
             self.held = length as usize;
-            return Some(Past { bytes: &self.scratch[..length as usize], seq, stamp, check, written, lost: gap });
+            let bytes = &self.scratch[..length as usize];
+            return Some(Past { bytes, seq, stamp, check, written, lost: gap, lost_upstream: upstream });
         }
     }
 
@@ -653,6 +697,63 @@ mod tests {
         assert_eq!(again[0].1, lost);
         assert_eq!(lost + again.len() as u64, 20);
         drop((writer, empty, late));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // A relay (the gateway, D-175) skips the numbers of what never reached it: its readers
+    // tell those from what its history overwrote, however both mix.
+    #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
+    fn what_a_writer_skipped_is_told_apart_from_what_was_overwritten() {
+        crate::sealed::files_in_this_thread();
+        let d = dir("upstream");
+        let path = d.join("h.hist");
+        let writer = HistoryWriter::create(&path, 8, 4).unwrap();
+        let mut reader = HistoryReader::open(&path, true).unwrap().unwrap();
+        reader.expect_after(0);
+        let push = |seq: u64, skipped: u64| {
+            let written = Written { mono: seq, meta: 0, skipped };
+            writer.push_checked(&seq.to_le_bytes(), seq, 0, Check::NONE, written).unwrap();
+        };
+        let mut got = Vec::new();
+        let read = |reader: &mut HistoryReader, got: &mut Vec<(u64, u64, u64)>| {
+            got.clear();
+            reader.read(|p| got.push((p.seq, p.lost, p.lost_upstream)))
+        };
+        // Skipped before the first message it reads: all of it never reached the writer.
+        push(3, 2);
+        assert_eq!(read(&mut reader, &mut got), 2);
+        assert_eq!(got, [(3, 2, 2)]);
+        // Read in time, a skip of 5: lost upstream, nothing overwritten.
+        push(4, 2);
+        push(10, 7);
+        assert_eq!(read(&mut reader, &mut got), 5);
+        assert_eq!(got, [(4, 0, 0), (10, 5, 5)]);
+        // Overrun and skips at once: every tenth number skipped, more written than it keeps.
+        let mut skipped = 7;
+        for seq in 11..=59u64 {
+            if seq % 10 == 0 {
+                skipped += 1;
+            } else {
+                push(seq, skipped);
+            }
+        }
+        let lost = read(&mut reader, &mut got);
+        let tenths = |from: u64, to: u64| (from + 1..to).filter(|n| n % 10 == 0).count() as u64;
+        let mut before = 10;
+        for &(seq, l, u) in &got {
+            assert_eq!((l, u), (seq - before - 1, tenths(before, seq)), "after {before}: {got:?}");
+            before = seq;
+        }
+        assert_eq!(before, 59);
+        assert!(got[0].2 > 0 && got[0].2 < got[0].1, "both causes in one gap: {got:?}");
+        assert_eq!(lost + got.len() as u64, 49, "every number read or counted");
+        let last = 59;
+        // A writer that says it skipped more than the gap is not believed past the gap.
+        push(last + 1, skipped + 100);
+        assert_eq!(read(&mut reader, &mut got), 0);
+        assert_eq!(got, [(last + 1, 0, 0)]);
+        drop((writer, reader));
         let _ = std::fs::remove_dir_all(&d);
     }
 

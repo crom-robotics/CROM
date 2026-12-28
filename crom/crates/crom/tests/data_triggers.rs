@@ -84,6 +84,12 @@ fn every(ms: u64) -> Schedule {
     Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
+// Whether this machine lets a thread run real time. A latency or a rate is promised only to
+// real-time cycles: without it a test asserts only what holds on any load (16, timing rule).
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
 // A writer of `topic` in a thread of its own, publishing at the instants `at` after it
 // starts (once its slot exists), and saying when each publication was made.
 struct Publisher {
@@ -100,6 +106,8 @@ impl Publisher {
         let published = Arc::new(Mutex::new(Vec::new()));
         let (d, p) = (done.clone(), published.clone());
         let thread = std::thread::spawn(move || {
+            // Real time where the machine permits it: its publications come when it says.
+            let _rt = crom_shm::rt::RealTime::enter(20, None).ok();
             let mut out = component.connect_out::<Text>(&topic).unwrap();
             std::thread::sleep(delay);
             let start = Instant::now();
@@ -108,8 +116,9 @@ impl Publisher {
                     return;
                 }
                 std::thread::sleep((start + when).saturating_duration_since(Instant::now()));
-                out.set(&Text("x".into())).unwrap();
+                // Noted before it is published: whoever reads it runs after this instant.
                 p.lock().unwrap().push(Instant::now());
+                out.set(&Text("x".into())).unwrap();
             }
             while !d.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -159,29 +168,34 @@ fn a_stage_on_data_runs_as_soon_as_it_comes_and_the_clock_keeps_its_place() {
         .unwrap()
         .on(&scans)
         .at_most(100.0);
-    let report = sequence.run(every(100).max_cycles(15)).unwrap();
+    let rt = realtime();
+    let report = sequence.run(every(100).max_cycles(15).realtime(crom::Realtime::IfPermitted)).unwrap();
     let published = publisher.times();
     drop(publisher);
     let (ticks, runs) = (ticks.lock().unwrap().clone(), runs.lock().unwrap().clone());
-    assert_eq!(published.len(), 5, "the publisher ran: {published:?}");
-    // The clock: 15 cycles, a period apart, whatever data came in between.
+    // The clock: 15 cycles, whatever data came in between.
     assert_eq!(ticks.len(), 15, "{ticks:?}");
-    for pair in ticks.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(gap > Duration::from_millis(70) && gap < Duration::from_millis(130), "{gap:?}");
-    }
-    // Each publication is seen soon, not at the next cycle of the clock (up to 100 ms later).
-    for p in &published {
+    // Each publication made while the run went on is seen by a run for data after it.
+    for p in published.iter().filter(|p| **p < ticks[14]) {
         let seen = runs.iter().find(|(when, fired, ..)| *fired && when >= p).map(|(when, ..)| *when - *p);
         let seen = seen.unwrap_or_else(|| panic!("a publication never seen: {runs:?}"));
-        assert!(seen < Duration::from_millis(30), "seen {seen:?} after it was published");
+        // In real time: soon, not at the next cycle of the clock (up to 100 ms later), and the
+        // clock a period apart.
+        assert!(!rt || seen < Duration::from_millis(30), "seen {seen:?} after it was published");
+    }
+    if rt {
+        assert_eq!(published.len(), 5, "the publisher ran: {published:?}");
+        for pair in ticks.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap > Duration::from_millis(70) && gap < Duration::from_millis(130), "{gap:?}");
+        }
     }
     // Runs for data say so; those of the clock without data do not. A topic of another place
     // has nothing.
     assert!(runs.iter().all(|(_, fired, first, named, other)| fired == first && first == named && !other));
     assert!(runs.iter().any(|(_, fired, ..)| !fired));
     assert_eq!(report.stages[1].1.steps as usize, runs.len());
-    assert!(runs.len() >= 15 + 5 - 1, "clock runs and runs for data: {}", runs.len());
+    assert!(!rt || runs.len() >= 15 + 5 - 1, "clock runs and runs for data: {}", runs.len());
 }
 
 #[test]
@@ -272,13 +286,15 @@ fn on_new_data_watches_the_inputs_of_the_stage_and_a_writer_that_comes_later() {
         .unwrap()
         .every(Duration::from_secs(3600))
         .on_new_data();
-    sequence.run(every(250).max_cycles(5)).unwrap();
+    let rt = realtime();
+    sequence.run(every(250).max_cycles(5).realtime(crom::Realtime::IfPermitted)).unwrap();
     let published = late.times();
     drop(late);
     let got = got.lock().unwrap().clone();
     assert_eq!(published.len(), 1);
     let after = got.iter().find(|g| **g >= published[0]).map(|g| *g - published[0]);
-    assert!(after.is_some_and(|a| a < Duration::from_millis(60)), "{after:?} ({got:?})");
+    // Seen; in real time, soon.
+    assert!(after.is_some_and(|a| !rt || a < Duration::from_millis(60)), "{after:?} ({got:?})");
 }
 
 #[test]

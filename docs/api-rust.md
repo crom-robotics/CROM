@@ -707,6 +707,22 @@ robot.when_quiet(move || {
 
 `run_reconfigure.rs` in `crom_examples` is a complete program.
 
+The work is code of the transitions of the component that asked for it (D-180): it uses every guarded state the component's activities use, whatever state it is in, and nothing else. `component.in_quiet(work, timeout)` asks for it as `when_quiet` does and waits
+for it, from outside the run (a test, a supervisor, a tool): it returns what the work returns,
+its error is the caller's (the run goes on), and its panic goes on in the caller. While no run
+drives the group it runs at once in the calling thread. `Error::Closed` if the run ends before
+it ran; `Error::Unanswered` if it did not start within `timeout`, and then it never runs (begun,
+it is waited for to its end). In code for the transitions of the group, which holds it, it runs
+at once. From a step of the group it is `Error::Activity` (it would wait for itself);
+`Error::WouldBlock` from another step, and from the thread that does the work of the group while
+it is busy elsewhere (code of another group it drives), where it could never start: there
+`when_quiet`. Work left with `when_quiet` that the end of a run leaves
+undone is said once in the log.
+
+```rust
+let cmd = robot.in_quiet({ let state = state.clone(); move || state.with(|s| s.cmd_vel) }, Duration::from_secs(1))?;
+```
+
 ### Cooperation without locks: `Shared` and `Mailbox`
 
 ```rust
@@ -803,6 +819,13 @@ declared of the family holds for each of it.
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 
+## Reports, origins, offsets and priorities (D-179)
+
+`RunReport::name` says what ran. Periodic activities of one run count their periods from one
+origin; `Schedule::offset(d)` places one `d` later, `Schedule::priority(n)` gives its real-time
+priority (with `realtime`), carried by its contract. A `MailboxReceiver` among the ports of an
+activity on data (`Schedule::on_data()`) wakes it on every message.
+
 ## Services
 
 ```rust
@@ -841,7 +864,8 @@ before it started. An answer is not lost because the server that gave it has lef
 A loss is never silent (D-171): a client that asks more than its server keeps for it without
 looking, or that calls faster than its server takes (its requests overwritten in its own
 history, `Options::history` of the client), gets `Error::Lost` from `take` once for each
-loss (`requests` says which), then the answers kept; `Server::lost()` and `Client::lost()`
+loss (`cause`, a `crom::Loss`: `Overwritten` answers, requests lost `ByServer`, or answers lost
+`OnLink` between machines; its message says which in every language), then the answers kept; `Server::lost()` and `Client::lost()`
 count them, and `crom ps` shows them (`LOST`). `Client::wait` sleeps until an answer may have
 arrived (not in a step). `Options::capacity` is the
 largest request and the largest response. A server with no rate of its own waits for its

@@ -775,13 +775,13 @@ CE-131:
   kind: defensive
   reason: "The current sample of a writer, just pinned, is there."
 CE-132:
-  file: "crom/crates/crom/src/io.rs"
-  condition: "if let Ok(Some(mut past)) = HistoryReader::open(old.path(), true) {"
+  file: "crom/crates/crom-shm/src/history.rs"
+  condition: "let Ok(Some(mut past)) = HistoryReader::open(&old.path, true) else { return };"
   never: "false"
   kind: defensive
   reason: "The history of the slot a writer leaves is its own, open and of its format."
 CE-133:
-  file: "crom/crates/crom/src/io.rs"
+  file: "crom/crates/crom-shm/src/history.rs"
   condition: "if before.header_check(p.seq, p.written.mono) == p.written.meta {"
   never: "false"
   kind: defensive

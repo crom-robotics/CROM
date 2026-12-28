@@ -251,7 +251,7 @@ impl Bridge {
 
     /// What the cycles did, once the run is over.
     pub fn report(&self) -> Option<RunReport> {
-        self.shared.state().report
+        self.shared.state().report.clone()
     }
 }
 

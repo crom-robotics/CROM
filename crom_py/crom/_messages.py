@@ -536,6 +536,13 @@ class Message:
         # A misspelled field must not pass silently.
         if name not in self.__slots__:
             raise AttributeError(f"{self.TYPE} has no field '{name}'")
+        # A crom.Time or crom.Duration given to a field of that type of ROS 2 (D-179):
+        # ``message.header.stamp = cycle.now``.
+        kind = getattr(type(value), '_FIELD_TYPE', None)
+        if kind is not None:
+            field = next((f for f in self._fields if f.name == name), None)
+            if field is not None and field.base == 'nested' and field.cls.TYPE == kind:
+                value = value.to_msg(field.cls)
         object.__setattr__(self, name, value)
 
     def __eq__(self, other):

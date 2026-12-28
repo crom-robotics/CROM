@@ -776,6 +776,9 @@ pub fn reconfigure(scn: &mut Scn) -> Result<(), String> {
         ]),
     )?;
     scn.expect(comp, "ready", secs(20.0))?;
+    // It answers each client of its parameters on a reply topic of its own (D-171): two
+    // descriptors per setter's client, as they come and go.
+    scn.fds_follow_processes("tun", 2 * n);
     let mut setters = Vec::new();
     for k in 0..n {
         let via = if k % 2 == 0 { "sync" } else { "manager" };

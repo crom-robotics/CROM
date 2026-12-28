@@ -162,7 +162,7 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
     let rate = Rate::new(20.0);
     let ran: Arc<Mutex<Vec<Instant>>> = Arc::default();
     let changed: Arc<Mutex<Option<Instant>>> = Arc::default();
-    let mut rt = Chain::new("rt", every(2));
+    let mut rt = Chain::new("rt", every(2).realtime(crom::Realtime::IfPermitted));
     {
         let (from, rate, changed) = (system.clone(), rate.clone(), changed.clone());
         rt.add(&system, (), move |ctx, ()| {
@@ -199,9 +199,10 @@ fn a_group_goes_down_and_up_inside_a_run_with_its_new_rates() {
     let (ran, changed) = (ran.lock().unwrap(), changed.lock().unwrap().expect("the work was not done"));
     let before = ran.iter().filter(|at| **at < changed).count();
     let after = ran.len() - before;
-    // 400 ms at 20 Hz, and 400 ms at 100 Hz.
-    assert!((6..=10).contains(&before), "{before} before");
-    assert!((30..=42).contains(&after), "{after} after");
+    // 400 ms at 20 Hz, and 400 ms at 100 Hz, in real time; elsewhere it ran on both sides.
+    let rt = realtime();
+    assert!(if rt { (6..=10).contains(&before) } else { before > 0 }, "{before} before");
+    assert!(if rt { (30..=42).contains(&after) } else { after > 0 }, "{after} after");
     // Asked once for each time the group was active, and never in between.
     assert_eq!(rate.asked(), 2);
 }
@@ -279,14 +280,15 @@ fn listened(own: f64, most: f64, cycles: u64) -> Result<u64, Error> {
     let raiser = news.clone();
     sequence.add(&a, (), move |_, ()| raiser.raise()).unwrap().raises(&news);
     sequence.add(&b, (), |_, ()| Ok(())).unwrap().hz_from(move || own).on(&news).at_most_from(move || most);
-    Ok(sequence.run(every(2).max_cycles(cycles))?.stages[1].1.steps)
+    Ok(sequence.run(every(2).max_cycles(cycles).realtime(crom::Realtime::IfPermitted))?.stages[1].1.steps)
 }
 
 #[test]
 fn the_most_often_is_asked_too() {
     // 100 cycles of 2 ms, at most every 20 ms: 10, not 100.
     let steps = listened(0.01, 50.0, 100).unwrap();
-    assert!((9..=11).contains(&steps), "{steps}");
+    // 200 ms of a real-time sequence; elsewhere a skipped period stretches it.
+    assert!(if realtime() { (9..=11).contains(&steps) } else { steps >= 1 }, "{steps}");
     let less = reason(listened(50.0, 10.0, 10).unwrap_err());
     assert!(less.contains("at_most is less often than its own rate"), "{less}");
     let more = reason(listened(50.0, 1000.0, 10).unwrap_err());
@@ -322,10 +324,12 @@ fn one_of_its_two_rates_may_be_asked_and_the_other_given() {
             } else {
                 setup.hz(0.01).on(&news).at_most_from(move || most);
             }
-            Ok::<u64, Error>(sequence.run(every(2).max_cycles(100))?.stages[1].1.steps)
+            Ok::<u64, Error>(
+                sequence.run(every(2).max_cycles(100).realtime(crom::Realtime::IfPermitted))?.stages[1].1.steps,
+            )
         };
         let steps = run(50.0).unwrap();
-        assert!((9..=11).contains(&steps), "{asks_own}: {steps}");
+        assert!(if realtime() { (9..=11).contains(&steps) } else { steps >= 1 }, "{asks_own}: {steps}");
         let more = reason(run(1000.0).unwrap_err());
         assert!(more.contains("at_most is more often than its sequence"), "{asks_own}: {more}");
     }
@@ -548,11 +552,220 @@ fn a_step_sees_what_its_chain_counts_so_far() {
             Ok(())
         })
         .unwrap();
-    let report = sequence.run(every(20).max_cycles(9)).unwrap();
+    let report = sequence.run(every(20).max_cycles(9).realtime(crom::Realtime::IfPermitted)).unwrap();
     let seen = seen.lock().unwrap();
-    assert_eq!(seen[..3], [(0, 0); 3], "nothing late yet: {seen:?}");
-    assert!(seen[3].0 == 1 && seen[3].1 >= 2, "{seen:?}");
+    // What a step sees grows, and is what the run counts.
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1), "{seen:?}");
     assert_eq!(*seen.last().unwrap(), (report.whole.deadline_misses, report.whole.skipped));
-    assert_eq!(report.whole.deadline_misses, 2);
+    // The slow cycle 3 is late and skips two periods after it.
+    assert!(seen[3].0 >= 1 && seen[3].1 >= 2, "{seen:?}");
+    // In real time, nothing else is late.
+    if realtime() {
+        assert_eq!(seen[..3], [(0, 0); 3], "nothing late yet: {seen:?}");
+        assert!(seen[3].0 == 1, "{seen:?}");
+        assert_eq!(report.whole.deadline_misses, 2);
+    }
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+// Whether this machine lets a thread run real time: rates and lateness are promised only then
+// (16.18, the rule of time).
+fn realtime() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// Shuts the components down if the test fails while they run, so the run ends.
+struct Ends<'a>(&'a Domain, &'a [&'a str]);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for node in self.1 {
+                let _ = crom::manage::transition(self.0, node, Transition::Shutdown, Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+fn refused_as_activity(found: Result<u64, Error>) -> bool {
+    matches!(found, Err(Error::Activity { .. }))
+}
+
+// Work in quiet is code of the transitions of the component that asked for it (D-180): from
+// when_quiet and in_quiet it uses the guarded states its activities use, active and inactive
+// inside one run; another thread, and a state only another component uses, are refused it.
+// in_quiet from a step of its own group is Error::Activity, from another's WouldBlock; in the
+// code of its transitions it runs at once, in that of another group driven by the same thread
+// it is WouldBlock at once; before and after the run it runs at once.
+#[test]
+fn work_in_quiet_uses_the_guarded_states_of_its_component_active_and_inactive() {
+    let t = TestDomain::new();
+    let robot = Arc::new(t.component("robot"));
+    let other = Arc::new(t.component("other"));
+    let mut a = robot.activity("a", every(1)).unwrap();
+    let mut b = other.activity("b", every(2)).unwrap();
+    let plan = crom::Guarded::new("plan", 0u64, &[a.owner()]).unwrap();
+    let theirs = crom::Guarded::new("theirs", 0u64, &[b.owner()]).unwrap();
+    let (steps, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let from_steps = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (plan, steps, stop, robot, seen) =
+            (plan.clone(), steps.clone(), stop.clone(), robot.clone(), from_steps.clone());
+        a.step((), move |ctx, _| {
+            plan.with(|v| *v += 1)?;
+            if steps.fetch_add(1, SeqCst) == 0 {
+                seen.lock().unwrap().push(("own", robot.in_quiet(|| Ok(()), LONG).map_err(reason)));
+            }
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let (theirs, stop, robot, seen, once) =
+            (theirs.clone(), stop.clone(), robot.clone(), from_steps.clone(), Arc::new(AtomicBool::new(true)));
+        b.step((), move |ctx, _| {
+            theirs.with(|v| *v += 1)?;
+            if once.swap(false, SeqCst) {
+                seen.lock().unwrap().push(("other", robot.in_quiet(|| Ok(()), LONG).map_err(reason)));
+            }
+            if stop.load(SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    // In its own code for a transition the group is held: at once, in that thread, with the
+    // states its cycles use.
+    let in_hook = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (from, seen, plan) = (robot.clone(), in_hook.clone(), plan.clone());
+        robot.on_transition(move |_| {
+            let hook = std::thread::current().id();
+            let plan = plan.clone();
+            let found = from.in_quiet(move || Ok((std::thread::current().id() == hook, plan.with(|v| *v)?)), LONG);
+            seen.lock().unwrap().push(found.map_err(reason));
+            Ok(())
+        });
+    }
+    // In the code of another group, driven by the same thread: it could never start, so it
+    // is refused at once, not after its timeout.
+    let in_other = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (from, seen) = (robot.clone(), in_other.clone());
+        other.on_transition(move |_| {
+            let asked = Instant::now();
+            let found = from.in_quiet(|| Ok(()), LONG);
+            seen.lock().unwrap().push((matches!(found, Err(Error::WouldBlock { .. })), asked.elapsed()));
+            Ok(())
+        });
+    }
+    // Before the run, at once in this thread.
+    let here = std::thread::current().id();
+    assert!(robot.in_quiet(move || Ok(std::thread::current().id() == here), LONG).unwrap());
+    let quiet = |state: &crom::Guarded<u64>| {
+        let state = state.clone();
+        robot.in_quiet(move || state.with(|v| *v), LONG)
+    };
+    let left = |state: &crom::Guarded<u64>| {
+        let (state, (tx, rx)) = (state.clone(), std::sync::mpsc::channel());
+        robot.when_quiet(move || {
+            tx.send(state.with(|v| *v)).unwrap();
+            Ok(())
+        });
+        rx.recv_timeout(LONG).unwrap()
+    };
+    let domain = t.domain();
+    let ask = |transition| crom::manage::transition(&domain, "/robot", transition, LONG).unwrap();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| crom::run(&[&*robot, &*other], vec![a, b], vec![]).map(|r| r.activities));
+        // A failed assertion ends the run too, whatever state it is in.
+        let _ends = Ends(&domain, &["/robot", "/other"]);
+        wait_for("the steps", || steps.load(SeqCst) > 5);
+        for (state, next) in [(State::Active, Transition::Deactivate), (State::Inactive, Transition::Cleanup)] {
+            assert_eq!(robot.state(), state);
+            assert!(quiet(&plan).unwrap() > 0, "{state:?}");
+            assert!(left(&plan).unwrap() > 0, "{state:?}");
+            // A state only another component's activity uses, and any other thread: refused.
+            assert!(refused_as_activity(quiet(&theirs)), "{state:?}");
+            assert!(refused_as_activity(left(&theirs)), "{state:?}");
+            assert!(refused_as_activity(plan.with(|v| *v)), "{state:?}");
+            ask(next);
+        }
+        ask(Transition::Configure);
+        // An error of the work is the caller's; the run goes on.
+        let failed = robot.in_quiet(|| Err::<(), _>(crom::refuse("not now")), LONG).unwrap_err();
+        assert!(matches!(failed, Error::Refused(ref why) if why == "not now"), "{failed:?}");
+        ask(Transition::Activate);
+        let now = steps.load(SeqCst);
+        wait_for("steps after activating", || steps.load(SeqCst) > now);
+        stop.store(true, SeqCst);
+        run.join().unwrap().unwrap();
+    });
+    // After the run, at once again, and the state is anybody's.
+    assert!(robot.in_quiet(move || Ok(std::thread::current().id() == here), LONG).unwrap());
+    assert!(quiet(&plan).unwrap() > 0);
+    let seen = from_steps.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    for (who, found) in seen.iter() {
+        let why = found.as_ref().unwrap_err();
+        match *who {
+            "own" => assert!(why.contains("would wait for itself"), "{why}"),
+            _ => assert!(why.contains("in_quiet waits"), "{why}"),
+        }
+    }
+    let in_hook = in_hook.lock().unwrap();
+    // Configure and activate, and the four asked from outside.
+    assert!(in_hook.len() >= 6 && in_hook.iter().all(|r| matches!(r, Ok((true, _)))), "in the hook: {in_hook:?}");
+    let in_other = in_other.lock().unwrap();
+    assert!(
+        in_other.len() >= 2 && in_other.iter().all(|(refused, took)| *refused && *took < Duration::from_secs(1)),
+        "in another group's code: {in_other:?}"
+    );
+}
+
+// Work left with when_quiet that the end of the run leaves undone is said once (D-180).
+#[test]
+fn plain_work_left_at_the_end_of_a_run_is_said_once() {
+    let t = TestDomain::new();
+    std::fs::create_dir_all(&t.dir).unwrap();
+    std::fs::write(Domain::file_in(&t.dir, Domain::blackbox_settings), "ring\t262144\n").unwrap();
+    let c = Arc::new(t.component("c"));
+    let mut rt = Chain::new("rt", every(2));
+    let from = c.clone();
+    rt.add(&c, (), move |ctx, ()| {
+        // The first ends the run; the two behind it are left.
+        if ctx.number() == 1 {
+            from.when_quiet(|| Err(crom::refuse("over")));
+            from.when_quiet(|| Ok(()));
+            from.when_quiet(|| Ok(()));
+        }
+        Ok(())
+    })
+    .unwrap()
+    .cycle("rt");
+    let _ = crom::run(&[&*c], vec![], vec![rt]);
+    let ring = crom_shm::blackbox::BoxRing::open(&t.dir, 0).unwrap();
+    let (mut said, mut pos) = (Vec::new(), 0);
+    while let crom_shm::boxring::Read::Good(record, next) = ring.read(pos) {
+        let e = crom::blackbox::Entry::of(&record);
+        if e.text.contains("asked with when_quiet not done") {
+            said.push(e);
+        }
+        pos = next;
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("2 work(s)") && said[0].level == crom::Level::Warn, "{:?}", said[0]);
 }

@@ -338,6 +338,7 @@ pub fn exhaustion(scn: &mut Scn) -> Result<(), String> {
         let wrapper = vec!["prlimit".to_string(), format!("--nofile={nofile}:{nofile}"), "--".to_string()];
         let args = Value::obj(vec![
             ("most", int(most)),
+            ("nofile", int(nofile)),
             ("readers", Value::Bool(true)),
             ("port", Value::obj(vec![("size", int(256))])),
         ]);
@@ -364,9 +365,33 @@ pub fn exhaustion(scn: &mut Scn) -> Result<(), String> {
         if u64_of(&s, "write_errors") > 0 || u64_of(&s, "read_bad") > 0 {
             problems.push(format!("{name}: what it opened failed: {}", str_of(&s, "first_write_error")));
         }
-        if u64_of(&s, "reopened") != u64_of(&s, "given_back") {
-            problems.push(format!("{name}: could not open again after giving back: {}", str_of(&s, "reopen_error")));
+        // Exact, whatever the moment of the refusal: what a port given back took is free at
+        // once, and a refused open keeps nothing. How many fit again is not a promise: an open
+        // needs a descriptor or two for a moment, and so does the discoverer of the process
+        // when the domain changes (other processes open and close too), so the refusal comes
+        // with one free or with two. Said, not judged.
+        if u64_of(&s, "freed") != u64_of(&s, "took") {
+            problems.push(format!(
+                "{name}: gave back {} descriptors of the {} its ports took",
+                u64_of(&s, "freed"),
+                u64_of(&s, "took")
+            ));
         }
+        if u64_of(&s, "kept_by_refused") > 0 {
+            problems.push(format!("{name}: refused opens kept {} descriptors", u64_of(&s, "kept_by_refused")));
+        }
+        scn.metric(&format!("{name}_least_free_opened"), text(str_of(&s, "least_free_ok")));
+        scn.metric(&format!("{name}_most_free_refused"), text(str_of(&s, "most_free_refused")));
+        if u64_of(&s, "reopened") == 0 || bool_of(&s, "reopen_cost_differs") {
+            problems.push(format!(
+                "{name}: could not open again as at first after giving back: {}",
+                str_of(&s, "reopen_error")
+            ));
+        }
+        if u64_of(&s, "unsettled") > 0 {
+            problems.push(format!("{name}: its discoverer was not done within 10 s {} times", u64_of(&s, "unsettled")));
+        }
+        scn.metric(&format!("{name}_reopened"), int(u64_of(&s, "reopened")));
         scn.metric(&format!("{name}_opened"), int(u64_of(&s, "opened")));
         scn.metric(&format!("{name}_error"), text(str_of(&s, "first_error")));
     }

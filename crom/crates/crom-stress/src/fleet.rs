@@ -106,12 +106,14 @@ struct Machine {
     cromd: Option<Child>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Sample {
     t: f64,
     rss_kb: u64,
     fds: u64,
     threads: u64,
+    // Its threads by name: which ones grew, if they do.
+    names: std::collections::BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default)]
@@ -136,7 +138,14 @@ fn proc_sample(pid: u32, t: f64) -> Option<Sample> {
         return None;
     }
     let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u64;
-    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:") })
+    let mut names = std::collections::BTreeMap::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+        let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        // A pool numbers its threads (rx-0, rx-1): counted by the name of the pool.
+        let name = comm.trim().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-').to_string();
+        *names.entry(name).or_insert(0) += 1;
+    }
+    Some(Sample { t, rss_kb: field("VmRSS:"), fds, threads: field("Threads:"), names })
 }
 
 fn describe(status: Option<ExitStatus>) -> String {
@@ -863,35 +872,49 @@ impl Scn {
         ok
     }
 
-    // RSS, descriptors and threads stop growing after warm-up.
+    // RSS, descriptors and threads stop growing after warm-up, by the growth rule of the
+    // resource watcher (`watch.rs`): the floor of each half of the steady part. A sample taken
+    // at any moment also counts what is held a moment (a file being written, a round of the
+    // discoverer, a request served): the highest samples said those, not a leak.
     fn resources(&mut self) {
         let (Some(from), Some(until)) = self.steady else { return };
         let samples = self.watched.lock().unwrap_or_else(|e| e.into_inner()).samples.clone();
         let mut bad = Vec::new();
         let (mut most_rss, mut most_fds, mut tried) = (0u64, 0u64, 0usize);
         for (name, s) in &samples {
+            // Its own warm-up too, as the resource watcher does: a process started late (the
+            // daemon, started with the storm) warms as long.
+            let Some(first) = s.first() else { continue };
+            let from = from.max(first.t + from);
             let window: Vec<&Sample> = s.iter().filter(|x| x.t >= from && x.t <= until).collect();
             if window.len() < 6 {
                 continue;
             }
             tried += 1;
-            let half = window.len() / 2;
-            let max = |w: &[&Sample], f: fn(&Sample) -> u64| w.iter().map(|x| f(x)).max().unwrap_or(0);
-            let (a, b) = window.split_at(half);
-            let rss = (max(a, |x| x.rss_kb), max(b, |x| x.rss_kb));
-            let fds = (max(a, |x| x.fds), max(b, |x| x.fds));
-            let thr = (max(a, |x| x.threads), max(b, |x| x.threads));
-            most_rss = most_rss.max(rss.1);
-            most_fds = most_fds.max(fds.1);
-            let rss_slack = (rss.0 / 5).max(16 * 1024);
-            if rss.1 > rss.0 + rss_slack {
-                bad.push(format!("{name}: RSS {} -> {} KiB", rss.0, rss.1));
+            let halves =
+                |f: fn(&Sample) -> u64| crate::watch::floors(&window.iter().map(|x| f(x)).collect::<Vec<_>>(), 2);
+            most_rss = most_rss.max(window.iter().map(|x| x.rss_kb).max().unwrap_or(0));
+            most_fds = most_fds.max(window.iter().map(|x| x.fds).max().unwrap_or(0));
+            let none = None::<fn(u64) -> u64>;
+            if let Some(why) = crate::watch::grows(&halves(|x| x.rss_kb), |f| (f / 5).max(16 * 1024), none) {
+                bad.push(format!("{name}: RSS KiB {why}"));
             }
-            if fds.1 > fds.0 + 2 + self.fd_slack.get(name).copied().unwrap_or(0) {
-                bad.push(format!("{name}: descriptors {} -> {}", fds.0, fds.1));
+            let slack = 2 + self.fd_slack.get(name).copied().unwrap_or(0);
+            if let Some(why) = crate::watch::grows(&halves(|x| x.fds), |_| slack, none) {
+                bad.push(format!("{name}: descriptors {why}"));
             }
-            if thr.1 > thr.0 + 1 {
-                bad.push(format!("{name}: threads {} -> {}", thr.0, thr.1));
+            if let Some(why) = crate::watch::grows(&halves(|x| x.threads), |_| 1, none) {
+                // Which threads: those of the busiest sample of each half, by name.
+                let (a, b) = window.split_at(window.len() / 2);
+                let busiest =
+                    |w: &[&Sample]| w.iter().max_by_key(|x| x.threads).map(|x| x.names.clone()).unwrap_or_default();
+                let (before, after) = (busiest(a), busiest(b));
+                let grew: Vec<String> = after
+                    .iter()
+                    .filter(|(n, c)| **c > before.get(*n).copied().unwrap_or(0))
+                    .map(|(n, c)| format!("{n} {}->{c}", before.get(n).copied().unwrap_or(0)))
+                    .collect();
+                bad.push(format!("{name}: threads {why} ({})", grew.join(", ")));
             }
         }
         self.metric("max_rss_kib", int(most_rss));
