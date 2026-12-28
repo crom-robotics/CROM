@@ -4342,6 +4342,35 @@ time the warning is the one of today.
 watching thread that samples the real-time thread at its deadline (it would wake at the rate of
 the cycles: against 3.3, "light").
 
+### 8.34 The cycles of a chain begin when its components are at work (D-182)
+
+**Status.** Proposed (2026-12-28), not implemented: waiting for fmrico.
+
+**The problem** (EasyNav `SafetyModuleTest` under load; reproduced with no load in release,
+`crom/tests/first_instant.rs`, 5 to 15 of 300 runs: "whole 5, stage 4, ran 4"). The whole of a
+chain of a run is a cycle made `Active` and unmanaged from the start
+(`Cycle::keeping_time(Schedule { start: Active, managed: false, .. })`, `run_whole`), while its
+stages follow the life cycle of their components, which the run drives in another thread as
+soon as it lets the threads go. When the chain's first cycle comes before the driver took its
+component to `Active`, the stage rests (state `Unconfigured`: seen with the stage's cycle, its
+instant equal to the whole's), and the whole counts a step in which nothing of it ran:
+`whole.steps` is one more than the steps of its only stage, and `max_cycles` ends the chain a
+cycle early. It is not the first instant of the grid decided twice: the stage of a chain is
+driven (`begin_within`) and takes the whole's instant.
+
+**Proposal.** A cycle of a chain is a cycle of its components: the whole of a chain of a run
+begins its grid when the first of its components reaches its starting state (the run's first
+transitions), as an activity's cycle does (it starts afresh on activation, 2177 of `run.rs`);
+before, it waits on the life cycle of its components, not counting, not late. Once begun, a
+cycle in which its components are not at work stays what it is today (a stage whose component
+is shut down sits out and the others go on).
+
+**Tests.** `first_instant.rs` 3000 of 3000; a chain of two components one of which starts
+inactive begins with the other; the existing tests of stages that sit out.
+
+**Rejected.** Not counting a whole cycle in which no stage ran (it hides a chain whose
+components never come to work).
+
 ## 9. The life cycle
 
 ### 9.1 Every component has a life cycle, compatible with ROS 2's (D-42)
@@ -15737,3 +15766,4 @@ When you add a decision, add its row.
 | D-179 | 8.32 What writing programs by hand taught | 8.3, 8.8, 8.10, 13.11, 15.16 |
 | D-180 | 9.12 Work in quiet is the code of the transitions, and may be waited for | 8.9, 9.9, D-147, D-167 |
 | D-181 | 8.33 A late real-time cycle says why it was late (proposed) | 8.3, 8.13, 8.22, SR-30 |
+| D-182 | 8.34 The cycles of a chain begin when its components are at work (proposed) | 8.25, D-179 |
