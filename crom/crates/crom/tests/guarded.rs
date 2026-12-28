@@ -54,6 +54,14 @@ fn every(ms: u64) -> Schedule {
     Schedule::every(Duration::from_millis(ms)).handle_signals(false)
 }
 
+// Runs for `d` of processor time of this thread: a hold outside real time is measured so.
+fn busy(d: Duration) {
+    let start = crom_shm::rt::thread_cpu_now();
+    while crom_shm::rt::thread_cpu_now().saturating_sub(start) < d {
+        std::hint::spin_loop();
+    }
+}
+
 #[test]
 fn the_state_is_reached_inside_with_only_and_clones_are_the_same_state() {
     let g = Guarded::new("costmap", vec![0u8; 1000], &[]).unwrap();
@@ -279,7 +287,7 @@ fn a_thread_that_waits_is_counted_with_how_long_it_waited() {
         std::thread::spawn(move || {
             g.with(|v| {
                 *v = 1;
-                std::thread::sleep(Duration::from_millis(60));
+                busy(Duration::from_millis(60));
             })
             .unwrap()
         })
@@ -312,8 +320,8 @@ fn the_most_it_is_held_is_declared_and_every_longer_hold_counted() {
     // Declared again before it runs: the last one holds.
     g.max_hold(Duration::from_millis(20)).unwrap();
     g.with(|v| *v = 1).unwrap();
-    g.with(|_| std::thread::sleep(Duration::from_millis(30))).unwrap();
-    g.with(|_| std::thread::sleep(Duration::from_millis(1))).unwrap();
+    g.with(|_| busy(Duration::from_millis(30))).unwrap();
+    g.with(|_| busy(Duration::from_millis(1))).unwrap();
     assert_eq!(g.stats().hold_overruns, 1, "{:?}", g.stats());
     // While its user runs, its most cannot change.
     let refused = Arc::new(AtomicU64::new(0));
@@ -358,7 +366,7 @@ fn late_program() {
     {
         let (grid, holds) = (grid.clone(), holds.clone());
         map.step((), move |ctx, _| {
-            grid.with(|_| std::thread::sleep(Duration::from_millis(12)))?;
+            grid.with(|_| busy(Duration::from_millis(12)))?;
             holds.fetch_add(1, Ordering::SeqCst);
             if ctx.number() >= 15 {
                 ctx.stop();
@@ -373,8 +381,9 @@ fn late_program() {
         control
             .step((), move |ctx, _| {
                 grid.with(|cells| cells[0] += 1)?;
-                // Its own page, once it waited a few times: what `crom ps` reads.
-                if ctx.number() == 40 {
+                // Its own page, once it waited a few times: what `crom ps` reads (a skipped
+                // cycle moves its number past any given one).
+                if ctx.number() >= 40 && page.lock().unwrap().is_none() {
                     let found = crom_shm::scan_status(&dir).unwrap();
                     *page.lock().unwrap() =
                         found.into_iter().find(|(_, i)| i.name.ends_with("control")).map(|(_, i)| i.status);
@@ -423,4 +432,138 @@ fn a_family_is_named_with_a_last_star_and_used_as_any_other() {
     }
     assert!(crom::describe::in_family("state_pose", "state*") && crom::describe::in_family("state*", "state*"));
     assert!(!crom::describe::in_family("other", "state*") && !crom::describe::in_family("state", "state"));
+}
+
+// A hold outside a real-time step is what its thread ran, not what passed: a holder that
+// sleeps, or that the real-time ones preempt, holds for its processor time (crom ps, the
+// statistics and the overruns say that).
+#[test]
+fn a_hold_outside_real_time_is_measured_by_what_its_thread_ran() {
+    let g = Guarded::new("pose", 0u64, &[]).unwrap();
+    g.max_hold(Duration::from_millis(10)).unwrap();
+    let start = std::time::Instant::now();
+    g.with(|_| std::thread::sleep(Duration::from_millis(40))).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(40));
+    let stats = g.stats();
+    assert!(stats.max_hold < Duration::from_millis(10), "{stats:?}");
+    assert_eq!(stats.hold_overruns, 0, "{stats:?}");
+    // What it ran counts, all of it.
+    g.with(|_| busy(Duration::from_millis(15))).unwrap();
+    let stats = g.stats();
+    assert!(stats.max_hold >= Duration::from_millis(15), "{stats:?}");
+    assert_eq!(stats.hold_overruns, 1, "{stats:?}");
+}
+
+// A holder of no real time, preempted inside its hold by a busy real-time thread on its
+// processor, reports what it ran, not the wall time the real-time thread took from it.
+#[test]
+fn a_holder_preempted_by_a_real_time_thread_reports_its_processor_time() {
+    let Some(cpu) = crom_shm::rt::current_cpu() else { return };
+    let g = Guarded::new("nav", 0u64, &[]).unwrap();
+    let (inside, done) =
+        (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let busy_rt = {
+        let (inside, done) = (inside.clone(), done.clone());
+        std::thread::spawn(move || {
+            // Without the permission there is nothing to show: the test says so and passes.
+            let Ok(_rt) = crom_shm::rt::RealTime::enter(10, Some(cpu)) else {
+                done.store(true, Ordering::SeqCst);
+                return false;
+            };
+            // Asleep (the holder runs) until the holder is inside; then 40 ms of its processor.
+            while !inside.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_millis(40) {
+                std::hint::spin_loop();
+            }
+            done.store(true, Ordering::SeqCst);
+            true
+        })
+    };
+    let holder = {
+        let g = g.clone();
+        std::thread::spawn(move || {
+            let _pinned = crom_shm::rt::Pinned::enter(cpu).unwrap();
+            let start = std::time::Instant::now();
+            g.with(|_| {
+                inside.store(true, Ordering::SeqCst);
+                while !done.load(Ordering::SeqCst) {
+                    std::hint::spin_loop();
+                }
+            })
+            .unwrap();
+            start.elapsed()
+        })
+    };
+    let wall = holder.join().unwrap();
+    if !busy_rt.join().unwrap() {
+        eprintln!("no real-time scheduling allowed here: nothing preempted the holder");
+        return;
+    }
+    let held = g.stats().max_hold;
+    assert!(wall >= Duration::from_millis(40), "{wall:?}");
+    // It ran a little before the real-time thread woke and a little after: far from 40 ms.
+    assert!(held < Duration::from_millis(20), "held {held:?} in {wall:?} of wall time");
+}
+
+// The most each holder holds it (D-139): named as crom ps names it, zero for one that never
+// holds it, before they run, of its users only; each hold is watched against the most of its
+// own holder, and the state's for the others.
+// Verifies SR-45.
+#[test]
+fn the_most_each_holder_holds_it_is_declared_and_watched_per_holder() {
+    let ms = Duration::from_millis;
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let mut quick = c.activity("quick", every(2)).unwrap();
+    let mut slow = c.activity("slow", every(2)).unwrap();
+    let g = Guarded::new("plan", 0u64, &[quick.owner(), slow.owner()]).unwrap();
+    for bad in ["", "two words", "/base:", "base:quick", "/base/"] {
+        assert!(matches!(g.max_hold_of(bad, ms(1)), Err(Error::Argument(m)) if m.contains("names no holder")), "{bad}");
+    }
+    let stranger = g.max_hold_of("/other:x", ms(1));
+    assert!(matches!(stranger, Err(Error::Argument(m)) if m.contains("not one of its users")));
+    g.max_hold(ms(1)).unwrap();
+    g.max_hold_of("/base:quick", Duration::ZERO).unwrap();
+    g.max_hold_of("/base:slow", ms(1)).unwrap();
+    // Said again: the last holds. Its own thread (its transitions) is one of its holders too.
+    g.max_hold_of("/base:slow", ms(50)).unwrap();
+    g.max_hold_of("/base", ms(50)).unwrap();
+    assert_eq!(g.declared_hold_of("/base:quick"), Some(Duration::ZERO));
+    assert_eq!(g.declared_hold_of("/base:slow"), Some(ms(50)));
+    assert_eq!(g.declared_hold_of("/base:other"), None);
+    assert_eq!(g.declared_hold(), Some(ms(1)));
+    // From no holder: the state's most.
+    g.with(|_| busy(ms(3))).unwrap();
+    assert_eq!(g.stats().hold_overruns, 1);
+    let (quick_holds, refused) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    {
+        let (g, quick_holds, refused) = (g.clone(), quick_holds.clone(), refused.clone());
+        quick
+            .step((), move |ctx, _| {
+                g.with(|v| *v += 1)?;
+                quick_holds.fetch_add(1, Ordering::SeqCst);
+                if matches!(g.max_hold_of("/base:quick", ms(1)), Err(Error::Activity { .. })) {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                }
+                if ctx.number() >= 5 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    {
+        let g = g.clone();
+        // Longer than the state's most, shorter than its own: never an overrun.
+        slow.step((), move |_, _| g.with(|_| busy(ms(3)))).unwrap();
+    }
+    crom::run(&[&c], vec![quick, slow], vec![]).map(|r| r.activities).unwrap();
+    let holds = quick_holds.load(Ordering::SeqCst);
+    assert_eq!(refused.load(Ordering::SeqCst), holds);
+    // Every hold of the one that never holds it is over its most, and none of the other's.
+    assert_eq!(g.stats().hold_overruns, 1 + holds, "{:?}", g.stats());
+    assert_eq!(g.declared_hold_of("/base:quick"), Some(Duration::ZERO));
 }

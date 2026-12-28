@@ -789,6 +789,10 @@ private package Crom.C is
    function Guarded_Set_Max_Hold (Guarded : System.Address; Most_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_guarded_set_max_hold";
 
+   function Guarded_Set_Max_Hold_Of
+     (Guarded : System.Address; Holder : char_array; Most_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_guarded_set_max_hold_of";
+
    procedure Guarded_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_guarded_destroy";
 

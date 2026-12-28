@@ -97,7 +97,12 @@ restart:                    # what falls is put back to work, a bounded number o
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
 sections:                   # the most each guarded state is held, measured on the robot (crom check)
-  costmap: 300us
+  costmap: 300us            # by any holder
+  nav_state*:               # by each holder: an activity, a chain by its name, a component's own thread
+    /sensors_node:sense: 0  # never holds it
+    /system_node:goals: 100us
+    slow: 550us
+    /system_node: 200us     # the thread that makes its transitions
 timing:                     # jitter of activations and cost of a switch, for every machine (crom check)
   jitter: 50us
   switch: 5us
@@ -156,6 +161,16 @@ the robot, a driver, gets `describe: no` (the profiles of `crom deploy init` put
 theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in
 `build/crom_deploy/<machine>`, to read them.
+
+`budgets:` and `sections:` are what `crom check` counts on for the response times, measured
+on the robot, and they win over what the code declares. A section is the longest a guarded
+state is held: for any holder (`costmap: 300us`), or for each holder named
+(`nav_state*: {/sensors_node:sense: 0, /system_node:goals: 100us, slow: 550us}`), named as
+`crom ps` names them: an activity `/component:activity`, a chain by its name, or a component
+`/component` for its own thread (its cycle, or the one that makes its transitions). `0` says
+that holder never holds it. A holder the file does not name takes the figure for any holder,
+or its code's; one the system does not have is a warning. Each holder of less priority
+blocks once with its own figure, so a holder that never holds it adds nothing.
 
 ## The order of a machine: `schedule:`
 

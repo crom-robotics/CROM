@@ -43,13 +43,15 @@
 # raised 2026-12-25: D-167 shared guarded: crom_component_uses_guarded, one unsafe fn and one block (fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-25: D-177: crom_in_busy, crom_tf_broadcaster_create_with, crom_tf_broadcaster_create forwarding (crom-sys 650 -> 654 with the others; fmrico OK 2026-12-25, 1.0 plan)
 # raised 2026-12-28: D-178 (unsafe raises granted by fmrico for D-178, 2026-12-28): crom_event_loop_create/destroy (one unsafe fn and one block each), the calls of the caller's serve and stop, their two function types, Send and Sync of the code given (crom-sys 654 -> 664)
+# raised 2026-12-28: holds measured by what their thread ran (fmrico 2026-12-28, unsafe raises granted): clock_gettime(CLOCK_THREAD_CPUTIME_ID) in crom-shm/src/sys.rs, one block (crom-shm 69 -> 70)
+# raised 2026-12-28: holds per holder (fmrico 2026-12-28, unsafe raises granted): crom_guarded_set_max_hold_of, one unsafe fn and one block (crom-sys 664 -> 666 after D-178)
 crom 0
 crom-cli 0
 crom-core 0
 crom-formats 0
 crom-idl 0
-crom-shm 69
+crom-shm 70
 crom-stress 0
-crom-sys 664
+crom-sys 666
 crom-zenoh 54
 cromd 0

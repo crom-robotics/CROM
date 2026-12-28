@@ -647,8 +647,12 @@ it while they run (`Crom.Activity_Error` from anywhere else); before and after, 
 other. Its lock inherits priority, and free it costs one atomic operation. `Set_Max_Hold`,
 before its users run, declares the most any `Use_State` holds it: the blocking `crom check`
 counts for the activities of more priority; a longer hold is counted
-(`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Statistics` gives
-what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
+(`Hold_Overruns` in `Statistics`) and said by the cycle of the step. `Set_Max_Hold_Of
+(Grid, "/component:activity", 0.000_3)` declares it for one holder (a sequence by its name,
+`"/component"` for its own task), 0.0 for one that never holds it: `crom check` counts each
+holder's own. The code of the transitions of a component uses what its activities use, also
+while they run. A hold outside a real-time step is measured by what its task ran.
+`Statistics` gives what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
 program. A name that ends with `*` is a family (D-150): it stands for itself and for every
 other guarded state of the process whose name starts the same (`nav_state*`:
 `nav_state_pose`, `nav_state_map`), also those made while it runs. The description says it

@@ -1733,6 +1733,23 @@ pub unsafe extern "C" fn crom_guarded_set_max_hold(guarded: *const crom_guarded_
     })
 }
 
+/// Declares the most `holder` holds it, `most_ns` >= 0 (0: it never holds it), before its
+/// users run: see [`crom::Guarded::max_hold_of`] (ABI 1.14, D-139).
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_set_max_hold_of(
+    guarded: *const crom_guarded_t,
+    holder: *const c_char,
+    most_ns: i64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
+        let (guarded, holder) = unsafe { (shared(guarded, "guarded")?, text(holder, "holder")?) };
+        let most = u64::try_from(most_ns).map_err(|_| argument("the most it is held cannot be negative"))?;
+        guarded.inner.max_hold_of(holder, Duration::from_nanos(most))?;
+        Ok(())
+    })
+}
+
 /// A shared state called `name`, for messages of `capacity` bytes at most.
 #[no_mangle]
 pub unsafe extern "C" fn crom_shared_create(

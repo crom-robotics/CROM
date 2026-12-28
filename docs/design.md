@@ -2729,11 +2729,11 @@ is only for messages so far.
 
 1. **The data is inside the lock.** Rust `Guarded::new(name, value, &[&a, &b])`; C++ `crom::Guarded<Costmap> g("costmap", value, {&a, &b})`; Ada generic `Crom.Activities.Guarded_States`. Access is only through `with(|state| ...)`, which returns what the closure returns and releases on exit, also on an exception or a panic; that exit poisons it until `recover(|state| ...)` (D-168, section 8.30). There is no loose `lock`/`unlock` and no reference to the data outside `with`. Memory is reserved at creation.
 2. **Priority inheritance** with the Linux PI futex (`FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`): uncontended, one atomic operation and no system call; contended, the holder rises to the waiter's priority until it releases.
-3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known.
+3. **Declared users.** The activities (or loops) that use it are given at creation; a `with` from another activity is `Error::Activity`. Before the run, there is no restriction (to prepare the state). A state declared for nobody is anybody's, also while activities run: what a whole program shares (a blackboard whose keys are made while it runs, also used by the code of the transitions) has nobody to declare. Its description gives it to every cycle of the process, and `crom check` counts it for all of them. A state of several components is declared with each of them (`component.uses(&state)`, D-167): then its holders are known. The code of the transitions of a component is a user of every state its cycles use (9.1): it runs in the thread that drives the life cycle, between steps, also while the activities run, and a `with` from it is allowed then; the transitions of a component none of whose activities or chains use it are refused it. That thread is one more holder for the analysis, of no real time (the description says what it holds under `transitions:`, 11.11).
 4. **No nesting.** A `with` inside another `with`, of the same or another `Guarded`, is an error: no deadlock by construction.
-5. **Measured and visible.** Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
+5. **Measured and visible.** A hold is measured on the monotonic clock in a real-time step (no system call there), and elsewhere on the processor clock of its thread (`CLOCK_THREAD_CPUTIME_ID`, a system call): a holder of no real time preempted by the real-time chain held for what it ran, not for the time it was preempted (EasyNav saw 1.6 ms "holds" of 267 us on one processor). Linux has no processor clock of a thread without a system call, and a real-time holder is preempted only by threads of more priority, whose interference the analysis counts apart. What the processor clock leaves out: a holder that sleeps or waits for I/O inside a `with` holds for that time and it is not counted (keep that work outside, as the usage guide says). Per activity: number of waits, longest wait, longest hold, in the status page (`crom ps`: `guarded: N waits (max X), held max Y`) and `--json`; the longest wait of each step is a span `wait:<name>` in the trace; a deadline missed while waiting says so ("it waited 12104us for 'grid', held by map").
 6. **`crom check`.** The description lists the guarded states each cycle may hold (`locks:`, D-167); there is a warning if a real-time activity shares with one that is not, or if two real-time ones share with deadlines ten times apart.
-7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does; a family is named as in the code, `nav_state*: 1ms`, and its section holds for each of it). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
+7. **The most it is held (Aud-5, D-139).** `max_hold(d)` declares the longest section of a `Guarded` (Rust, C++ `max_hold`, C `crom_guarded_set_max_hold`, Ada `Set_Max_Hold`; before its users run), or the system file declares it (`sections: {costmap: 300us}`, which wins, as `budgets:` does; a family is named as in the code, `nav_state*: 1ms`, and its section holds for each of it). Each holder may declare its own (11.11 says each contract declares each state it may hold with its longest hold): `max_hold_of(holder, d)` (C `crom_guarded_set_max_hold_of`, C++ `max_hold_of`, Ada `Set_Max_Hold_Of`), and in the file `nav_state*: {/sensors_node:sense: 0, /system_node:goals: 100us, slow: 550us}`; a holder is named as `crom ps` names it, an activity `/component:activity`, a chain by its name, a component `/component` for its own thread (its cycle, or the one that makes its transitions), and zero says it never holds it. Per holder wins over the figure for every holder; the file wins over the code. A holder that is not one of its users is refused (when they are known, and when a run shares it). The description says it per cycle (`locks: {costmap: 300us}`) and it is the blocking term of the response times (11.6). It is also watched: a `with` that holds longer is counted (`hold_overruns` in the statistics, the report and the status page) and said at most every 10 s. A late cycle always names who held what it waited for: each activity notes the thread that runs it, and a waiter finds the holder by the thread id that the lock word itself holds.
 
 Implementation: `crom_shm::PiLock` is a word holding the owner's thread id (compare-and-swap 0→tid uncontended; the PI futex otherwise). `crom::Guarded<T>` itself has no `unsafe`: the `PiLock` stands in front of a `std::Mutex` that is never contended and only hands over the value. In C: `crom_guarded_create`, `crom_guarded_share`, `crom_guarded_with`, `crom_guarded_stats`, `crom_guarded_destroy`. `share` is a separate call because in C++ an activity is a description whose C handle is born inside `crom::run()`, while the `Guarded` is made before (the steps capture it).
 
@@ -2745,15 +2745,16 @@ Usage guide: `Shared` for the latest small or medium value; `Mailbox` for notice
 
 **Rules.**
 - No raw lock/unlock API and no reference escaping `with`.
-- Uncontended `with`: no allocation and no system call (guarded by tests).
+- Uncontended `with`: no allocation; no system call in a real-time step, and outside one only the processor clock of its thread, twice (guarded by tests).
 - Users are declared; nesting is an error.
 - Not offered in Python (its interpreter lock already serialises everything; it uses `Shared` and `Mailbox`) nor in TypeScript.
 
-**Status.** Implemented in Rust, C, C++ and Ada (example `costmap_guard`, which declares `max_hold` of 1 ms). `crom check --live` does not report hold times.
+**Status.** Implemented in Rust, C, C++ and Ada (example `costmap_guard`, which declares `max_hold` of 1 ms). Transitions as users, holds per holder and holds by processor time: implemented (fixes found by EasyNav's safety mode, 2026-12-28). `crom check --live` does not report hold times. A state of a family is not watched against the most of its family at run time (its own most only): open.
 
 **Families (D-150).** A name that ends in `*` (`nav_state*`) declares a family: that state and
 every other of the process whose name begins the same, made or still to be made. The
-description says the family once, with one `max_hold` for all. As the number of its members
+description says the family once, with one `max_hold` for all (or one per holder,
+`max_hold_of`). As the number of its members
 is not known, the analysis bounds their blocking by the lower-priority tasks (each can hold
 one, since they do not nest), not by the states. One of a family is used by the users of its
 family, whether it is made before or after the family is shared (the core keeps the states of
@@ -4148,6 +4149,7 @@ Every component that hands its loop to CROM has the life cycle of a ROS 2 manage
 - "The step only runs in `Active`" is enforced in the core, never in a binding.
 - Requests to a component from outside go through the one mailbox mechanism; reuse it instead of adding a channel. Looking at it stays free of system calls.
 - Transition code never runs inside a step, and never concurrently with a step of its component or group (D-87, D-71).
+- The transitions of a component use what its cycles use: every guarded state shared by its activities and chains is reached from its transition code, also while they run (8.9).
 
 **Status.** Implemented, in every language. The life cycle is exactly the one of ROS 2: the own states of the original design were discarded (section 9.8).
 
@@ -5271,9 +5273,13 @@ equation adds to C and to the interference:
   task i, over the states that i or a task of higher or equal priority uses (push-through
   blocking) and the holders j of lower priority in the same process (other threads: the steps
   of a chain are one thread and never block each other), `B_i = min(Σ_k max_j
-  h_jk, Σ_j max_k h_jk)`, where h is the declared most held (`max_hold`, or `sections:` in the
-  file). The holders are all the contracts that declare the state, with real time or not.
-  A family of states (D-150) counts once per lower-priority holder. `UNKNOWN` when a holder's
+  h_jk, Σ_j max_k h_jk)`, where h_jk is the most holder j holds state k: declared for that
+  holder (`max_hold_of`, or `sections:` per holder in the file), else for the state
+  (`max_hold`, or `sections:` for any holder); zero for a holder that never holds it. The
+  holders are all the contracts that declare the state, with real time or not, and the thread
+  that only drives the life cycle of a component (its transitions use what its cycles use,
+  8.9), a holder of no real time named as the component. A family of states (D-150) counts
+  once per lower-priority holder, each with its own figure. `UNKNOWN` when a holder's
   section is not declared (CK-73), when the state has no declared users (any thread may hold
   it), or when its users are not all on the one processor of the task (blocking across
   processors is outside the model, CK-76).
@@ -5334,7 +5340,11 @@ presented as a guarantee.
 **Limits (not in 1.0).** Exact global multi-processor analysis; cache and memory
 interference; EDF; guarantees for work that is not real time; statistical worst-case costs
 (pWCET). Budgets are monitored, not enforced: enforcement by the kernel (`SCHED_DEADLINE`)
-is the design of D-103, kept for after 1.0.
+is the design of D-103, kept for after 1.0. Each activation pays only the steps it runs
+(fmrico, 2026-12-28, after 1.0): today a mixed arrival pays the whole cost of the task once
+per stream (its clock and its data each bring a step of every step of a chain); a chain
+whose cycles of data run only the steps woken by data would pay, per stream, the steps each
+runs, a tighter bound that needs the cost of each step per stream in the model.
 
 **Rules.**
 - The analysis uses the runtime's own rules (`priority_for`, the schedule table, the loop
@@ -5687,7 +5697,13 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   ones too), with no second counter: a step whose cycles are over (its `max_cycles`, a
   reaction that stops) ends its chain, and the report says why (`Stop::MaxCycles`...).
 - The thread that only drives the life cycle of a component of a run (`driver`) runs no step:
-  it has no contract to say or to seal, and is not described.
+  it has no contract to say or to seal. What the transitions it makes may hold is described
+  (version 3, `transitions: {locks: ...}` under the component): every state the cycles of
+  the component may hold, with what was declared for the component (`/component`) or for the
+  state; `crom check` reads it (`check::Component::transitions`) as a holder of no real time
+  named as the component, on the processors of its process, the same thread as the cycle of
+  the component if it has one. In a run of one activity, or of several components, the
+  driver shares its thread with others: counted apart, a bound.
 - The description (`crom__describe` version 2) writes the contract: `period`, `min_gap`,
   `sources` (`data`, `requests`, `trigger <name>`), `deadline`, `realtime` (`try` or
   `required`), `priority`, `cpus`, `budget`, `start`, `chains`, `raises`, `owns`, `locks`
@@ -5709,6 +5725,32 @@ priority inheritance across CPUs: outside what can be proven simply; such system
   clock (`ClockState::until`, I15).
 - Holds per step are carried (`Lock::per_step`) but nothing declares them yet: no API gives
   them, so they read as unknown and the blocking formula does not use them.
+- **Holds per holder (EasyNav's safety mode).** Each holder declares the most it holds each
+  state: `Guarded::max_hold_of(holder, d)` and `declared_hold_of` (C
+  `crom_guarded_set_max_hold_of`, additive in 1.14; C++ `max_hold_of`; Ada
+  `Set_Max_Hold_Of`), and `sections:` per holder in the system file (`deploy::system::Holds`,
+  `timing::Machines::sections_by`). The description writes each cycle's hold from what its
+  holder declared (`describe::guarded_hold_of`; a step of a chain is held by its chain), so a
+  `Lock` of a contract is that holder's; zero (`0ns`) is a holder that never holds it, read
+  and written as any other hold. `timing::Machines::sections_of` applies the file, per holder
+  before for any holder, to each activity, to each chain by its name and to each thread of
+  transitions; B is as before, each holder of less priority once with its own figure. A
+  holder named in the file that the system does not have is a warning. At run time each hold
+  is watched against its holder's own most (`hold_overruns`). Tests:
+  `the_blocking_takes_the_section_of_each_holder` (EasyNav: 0 + 100 + 50 + 550 + 200 us =
+  900 us instead of 5 x 550 us), `the_file_says_the_section_of_each_holder`,
+  `the_blocking_per_holder_is_never_below_what_a_simulator_sees` (priority inheritance tick
+  by tick, holders preempting each other inside their sections),
+  `a_description_says_what_the_transitions_of_a_component_hold`,
+  `a_description_of_version_3_is_read`,
+  `the_most_each_holder_holds_it_is_declared_and_watched_per_holder` (and from C,
+  `the_most_each_holder_holds_a_guarded_state_is_declared_from_c`),
+  `a_state_used_by_several_components_is_held_by_their_cycles_only` (the description, per
+  holder and of the transitions), and
+  `the_transitions_of_a_component_use_the_guarded_states_its_activities_use` (Rust and C++).
+- **After 1.0: each activation pays only the steps it runs.** A mixed arrival (a clock and
+  data) pays today the whole cost of the task for each stream; paying, per stream, only the
+  steps that stream runs is a tighter bound kept for after 1.0 (fmrico, 2026-12-28; 11.6).
 - **A chain is one thread (fixes found by the EasyNav port).** A trigger of a chain or
   sequence is described as `chain trigger <name>` (`contract::Source::ChainTrigger`), one of a
   component as `trigger <name>`; only what wakes the thread from outside is an arrival

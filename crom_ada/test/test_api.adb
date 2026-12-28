@@ -2632,6 +2632,28 @@ procedure Test_Api is
          when Crom.Argument_Error => null;
       end;
       Grids.Set_Max_Hold (Grid, 0.000_000_001);
+      --  Per holder (D-139): named as crom ps names it, of its users, zero for one that never
+      --  holds it; the core says what it does not take.
+      declare
+         type Holder_Names is array (Positive range <>) of String (1 .. 9);
+      begin
+         for Bad_Holder of Holder_Names'("two words", "/other:x ") loop
+            begin
+               Grids.Set_Max_Hold_Of (Grid, Ada.Strings.Fixed.Trim (Bad_Holder, Ada.Strings.Right), 0.001);
+               Check (False, "a holder that is not one of its users was taken");
+            exception
+               when Crom.Argument_Error => null;
+            end;
+         end loop;
+      end;
+      begin
+         Grids.Set_Max_Hold_Of (Grid, "/base:map", -1.0);
+         Check (False, "a negative most was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Grids.Set_Max_Hold_Of (Grid, "/base:control", 0.0);
+      Grids.Set_Max_Hold_Of (Grid, "/base", 0.000_2);
       --  Before they run, anybody; never nested, and nothing runs inside.
       Grids.Use_State (Grid, Nested);
       Check (Nested.Refused, "a guarded state inside another is refused");

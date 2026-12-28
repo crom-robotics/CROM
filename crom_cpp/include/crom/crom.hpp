@@ -7020,6 +7020,15 @@ public:
     detail::check(crom_guarded_set_max_hold(handle_.get(), most.count()));
   }
 
+  /// Declares the most `holder` holds it (0: it never holds it), over max_hold() for that
+  /// holder, before its users run: an activity ("/component:activity"), a chain by its name,
+  /// or a component ("/component") for its own thread, its cycle or the one that makes its
+  /// transitions (D-139). What `crom check` counts for that holder, and watched as max_hold().
+  void max_hold_of(const std::string & holder, std::chrono::nanoseconds most)
+  {
+    detail::check(crom_guarded_set_max_hold_of(handle_.get(), holder.c_str(), most.count()));
+  }
+
   /// What it measured.
   GuardedStats stats() const
   {

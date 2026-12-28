@@ -784,7 +784,14 @@ hold; `crom ps` says the same for each activity, the trace marks each wait (`wai
 and a late cycle says what it waited for and who held it. `max_hold(d)`, before its users
 run, declares the most a `with` holds it: what `crom check` counts as the blocking of the
 activities of more priority; a longer hold is counted (`hold_overruns` in `stats()`)
-and said by the cycle of the step. Keep inside only what needs it:
+and said by the cycle of the step. `max_hold_of(holder, d)` declares it for one holder,
+named as `crom ps` names it (`/component:activity`, a chain by its name, or `/component` for
+its own thread), zero for one that never holds it: `crom check` counts each holder's own
+(`declared_hold_of` reads it). The code of the transitions of a component uses what its
+activities use, also while they run; `crom check` counts the thread that makes them as one
+more holder, of no real time. A hold is measured on the monotonic clock in a real-time step,
+and elsewhere by what its thread ran (a holder preempted by the real-time ones is not holding
+then). Keep inside only what needs it:
 copy out, or write in, the least. `costmap_guard` in `crom_examples` is a complete program.
 A name that ends with `*` is a family (D-150): it stands for itself and for every other guarded
 state of the process whose name starts the same (`nav_state*`: `nav_state_pose`,
