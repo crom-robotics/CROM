@@ -1335,6 +1335,9 @@ pub struct Cycle {
     // The life cycle of the component, which every cycle of it sees: the main one says
     // where it is, the others follow.
     life: Option<Arc<crate::group::Life>>,
+    // Of the whole of a chain of a run (D-183): the life cycles of its components and the state
+    // each starts in; its cycles begin when the first of them reached it, emptied then.
+    begins_with: Vec<(Arc<crate::group::Life>, State)>,
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
@@ -1608,6 +1611,7 @@ impl Cycle {
             logical: None,
             led: Vec::new(),
             life: None,
+            begins_with: Vec::new(),
             follows: false,
             entered: false,
             outer_step: 0,
@@ -1813,6 +1817,19 @@ impl Cycle {
             cycle.set_role(&planned.describe());
         }
         Ok(cycle)
+    }
+
+    // The whole of a chain of a run begins its cycles when the first of its components reaches
+    // its starting state (D-183): before, it waits as an inactive cycle waits. Only for life
+    // cycles another thread drives: a stage that makes the transitions of its component takes
+    // it there in these very cycles, which then begin at once.
+    pub(crate) fn begin_with_components(&mut self, stages: &[&Cycle]) {
+        if stages.iter().any(|stage| stage.life.is_some() && !stage.follows) {
+            self.begins_with.clear();
+            return;
+        }
+        self.begins_with =
+            stages.iter().filter_map(|stage| stage.life.clone().map(|life| (life, stage.schedule.start))).collect();
     }
 
     /// Makes this cycle keep time for `stage`, a cycle that starts with
@@ -2204,7 +2221,12 @@ impl Cycle {
             if self.state == State::Finalized {
                 return Ok(if self.driven { Begin::Stop(Stop::Finalized) } else { self.finish(Stop::Finalized) });
             }
-            if self.state != State::Active {
+            // The whole of a chain of a run begins when one of its components is at work (D-183).
+            if !self.begins_with.is_empty() && self.begins_with.iter().any(|(life, start)| reached(life, *start)) {
+                self.begins_with.clear();
+                self.scheduled = self.fresh_start();
+            }
+            if self.state != State::Active || !self.begins_with.is_empty() {
                 if self.driven {
                     // A stage that is not active sits this cycle out, and owes nothing
                     // when it comes back: no cycle of its own, no trigger that waited.
@@ -4374,6 +4396,12 @@ impl<'a> Sequence<'a> {
         if let Some(label) = alone {
             whole.label = label.to_string();
         }
+        // Of a run: its cycles begin when its components are at work (D-183), as the driver of
+        // the run takes them there in another thread.
+        if together.is_some() {
+            let cycles: Vec<&Cycle> = stages.iter().map(|(_, stage)| stage.cycle()).collect();
+            whole.begin_with_components(&cycles);
+        }
         // The time of the sequence is the time of its components.
         for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
@@ -4730,6 +4758,17 @@ fn own_topics(stage: &mut (dyn Stage + '_), inputs: bool, requests: bool) -> (Ve
 /// a run of `/system`. No cycle can have it: the name of a cycle has no dot.
 pub(crate) fn chain_trace_name(component: &str, name: &str) -> String {
     format!("{component}:chain.{name}")
+}
+
+// Whether a life cycle reached `start` once: active now or before for one that starts active
+// (one never taken through its transitions is active from the start, activated never);
+// inactive or beyond for one that starts inactive; any other state is reached at once.
+fn reached(life: &crate::group::Life, start: State) -> bool {
+    match start {
+        State::Active => life.activations() > 0 || life.state() == State::Active,
+        State::Inactive => life.activations() > 0 || matches!(life.state(), State::Inactive | State::Active),
+        _ => true,
+    }
 }
 
 // An instant on the monotonic clock of the store (nanoseconds), as the traces say it. One

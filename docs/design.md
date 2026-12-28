@@ -4344,7 +4344,7 @@ the cycles: against 3.3, "light").
 
 ### 8.34 The cycles of a chain begin when its components are at work (D-183)
 
-**Status.** Accepted (fmrico, 2026-12-28).
+**Status.** Implemented (accepted by fmrico, 2026-12-28).
 
 **The problem** (EasyNav `SafetyModuleTest` under load; reproduced with no load in release,
 `crom/tests/first_instant.rs`, 5 to 15 of 300 runs: "whole 5, stage 4, ran 4"). The whole of a
@@ -4370,6 +4370,15 @@ inactive begins with the other; the existing tests of stages that sit out.
 
 **Rejected.** Not counting a whole cycle in which no stage ran (it hides a chain whose
 components never come to work).
+
+**As implemented.** `run_whole` gives the whole of a chain or sequence of a run the life
+cycles of its stages and the state each starts in (`Cycle::begin_with_components`); until the
+first of them reached it (one that starts active: activated once; one that starts inactive:
+inactive or beyond), the whole waits as an inactive cycle waits (its ports attended, slices of
+its period, nothing counted, nothing late), and its grid then starts afresh. A sequence run
+alone in its thread drives its own components and is as before. Tests:
+`first_instant.rs` (3000 of 3000 in release, 300 per battery run: before, 5 to 15 of 300 failed),
+and a chain of an active and an inactive component that begins with the first.
 
 ## 9. The life cycle
 
