@@ -133,7 +133,7 @@ package body Crom.Activities.Guarded_States is
            (Crom.C.Guarded_Set_Max_Hold_Of
               (G.Handle, Interfaces.C.To_C (Holder),
                (if Most >= 9.0E9 then Interfaces.Integer_64'Last
-                elsif Most < 0.0 then -1
+                elsif Most < 0.0 then Interfaces.Integer_64'First
                 else Interfaces.Integer_64 (Long_Float (Most) * 1.0E9)))));
    end Set_Max_Hold_Of;
 

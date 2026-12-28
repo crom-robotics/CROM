@@ -493,7 +493,8 @@ impl<T> Guarded<T> {
     }
 
     // The most this thread may hold it: what its holder declared, or what the state did.
-    // Names compared, nothing allocated.
+    // Names compared, nothing allocated. The lock of the holds is taken before that of the
+    // users, as everywhere.
     fn limit_here(&self, here: u64) -> Option<u64> {
         let inner = &*self.inner;
         let of_state = Some(inner.limit_ns.load(Ordering::Relaxed)).filter(|l| *l != 0);
@@ -613,6 +614,9 @@ impl<T> Guarded<T> {
                 "'{name}' is of a family of guarded states: its users are those of its family"
             )));
         }
+        // The holders declared, taken first: never the lock of the holds inside that of the users.
+        let declared: Vec<Arc<str>> =
+            self.inner.holds.read().unwrap_or_else(PoisonError::into_inner).iter().map(|(h, _)| h.clone()).collect();
         {
             let mut now = self.inner.users.write().unwrap_or_else(PoisonError::into_inner);
             if now.iter().any(|u| u.runs()) {
@@ -622,9 +626,8 @@ impl<T> Guarded<T> {
                 });
             }
             let given: Vec<Arc<Owner>> = users.iter().map(|u| (*u).clone()).collect();
-            let holds = self.inner.holds.read().unwrap_or_else(PoisonError::into_inner);
             if !given.is_empty() {
-                holders_known(name, &given, holds.iter().map(|(h, _)| &**h))?;
+                holders_known(name, &given, declared.iter().map(|h| &**h))?;
             }
             *now = given;
         }
