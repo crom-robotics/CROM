@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 // it (D-125: a tool outside CROM reads it as `crom ps` does).
 pub use crom_core::endpoint::{Direction, EndpointRecord};
 pub use crom_idl::TypeHash;
-pub use crom_shm::{CycleStatus, ReaderInfo, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
+pub use crom_shm::{
+    CycleStatus, ReaderInfo, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_RUNNING, CYCLE_SERVING, CYCLE_STOPPED,
+};
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -4201,6 +4201,50 @@ class RunReports:
     """One per chain: its report as a whole and one per step, ``(whole, stages)``."""
 
 
+class _EventLoop:
+    """An event loop of the next run (D-178): ``serve()`` waits for events from outside CROM
+    (an executor of ROS 2) in a thread of CROM until ``stop()`` makes it return; ``stop`` is
+    called when the run ends, and again every 20 ms until ``serve`` returned. It follows no
+    life cycle. What ``crom_ros2`` builds on; keep it until the run ends."""
+
+    def __init__(self, component, name, role, serve, stop):
+        self.error = None
+
+        def call_serve(_user):
+            # Nothing may be raised through the C interface: kept, raised after the run.
+            try:
+                serve()
+                return True
+            except BaseException as error:  # noqa: B902 - raised when the run is over
+                self.error = error
+                return False
+
+        def call_stop(_user):
+            try:
+                stop()
+            except BaseException:  # noqa: B902 - asked again in 20 ms
+                pass
+
+        self._serve, self._stop = _lib.SERVE_FN(call_serve), _lib.STOP_FN(call_stop)
+        made = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_event_loop_create(
+            None if component is None else component._get(), _lib.text(name, 'the name of the event loop'),
+            _lib.text(role, 'the role'), self._serve, self._stop, None, ctypes.byref(made)))
+        self._made = made
+
+    def close(self):
+        """Destroys it: one a run did not take is never run."""
+        if self._made is not None:
+            _lib.lib.crom_event_loop_destroy(self._made)
+            self._made = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 def run(*things):
     """Run what it is given until one of its activities ends, or until SIGINT or SIGTERM
     (D-161): components (every activity each one made), activities of the process
@@ -4215,6 +4259,11 @@ def run(*things):
     """
     if not things:
         raise Error(Status.ARGUMENT, 'crom.run(): what it runs')
+    return _run_things(things)
+
+
+def _run_things(things):
+    # crom.run, also with nothing: the component of the process alone, with its event loops.
     components = [t for t in things if isinstance(t, Component)]
     activities = [t for t in things if isinstance(t, Activity)]
     chains = [t for t in things if isinstance(t, Chain)]

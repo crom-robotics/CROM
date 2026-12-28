@@ -2099,6 +2099,25 @@ void crom_turns_destroy(crom_turns_t * turns);
 /** Destroys an activity (one that ran, or never did). */
 void crom_activity_destroy(crom_activity_t * activity);
 
+/** (1.14, D-178) An event loop: a thread of a run for code that waits for events from outside
+ * CROM (the executor of a ROS 2 client library), with no schedule and no life cycle. */
+typedef struct crom_event_loop_t crom_event_loop_t;
+/** The code of an event loop: waits for events until asked to stop; false if it failed. */
+typedef bool (*crom_serve_fn)(void * user);
+/** Asks an event loop to stop: may be called more than once, from another thread. */
+typedef void (*crom_stop_fn)(void * user);
+/** Makes an event loop of `component` (NULL: the component of the process) called `name`
+ * (letters, digits and `_`), shown by `crom ps` as `serving` with `role`. The next run of the
+ * component calls `serve(user)` in a thread of its own; when the run ends (after its
+ * activities stopped), `stop(user)` is called, and again every 20 ms until `serve` returns.
+ * `serve` returning ends the run, with an error if it returned false. Deactivating the
+ * component does not stop it. `user` lives until that run ends. */
+crom_status_t crom_event_loop_create(
+  crom_component_t * component, const char * name, const char * role, crom_serve_fn serve, crom_stop_fn stop,
+  void * user, crom_event_loop_t ** created);
+/** Destroys an event loop: one a run did not take yet is never run. */
+void crom_event_loop_destroy(crom_event_loop_t * event_loop);
+
 /** From now on, what this thread looks up in the transforms of a component (crom_tf_*) is
  * what the cycle of `activity` took when it began: for a step of it made outside the threads
  * of CROM (crom_turns_next). NULL: what the cycles of this thread took (ABI 1.14). */

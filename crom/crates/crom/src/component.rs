@@ -289,6 +289,7 @@ impl<S: Source> ComponentBuilder<S> {
             log: Mutex::new(None),
             run_life: Arc::new(Mutex::new(RunLife { start: crate::State::Active, code: None })),
             kept: Mutex::new(Vec::new()),
+            loops: Mutex::new(Vec::new()),
             guarded: Mutex::new(Vec::new()),
         })
     }
@@ -384,6 +385,8 @@ pub struct Component<S = ShareDirs> {
     run_life: Arc<Mutex<RunLife>>,
     // The activities it keeps until a run takes them (D-161), in the order they were kept.
     kept: Mutex<Vec<KeptActivity>>,
+    // The event loops it keeps until a run takes them (D-178).
+    loops: Mutex<Vec<crate::event_loop::KeptEventLoop>>,
     // Its guarded states (D-161): a run shares them among its activities and chains.
     guarded: Mutex<Vec<Box<dyn crate::guarded::Sharing>>>,
 }
@@ -525,6 +528,25 @@ impl<S: Source> Component<S> {
         list.retain(|k| k.lock().unwrap_or_else(PoisonError::into_inner).is_some());
         list.push(kept.clone());
         kept
+    }
+
+    // Keeps `event_loop` until a run takes it, and gives the place it is kept in (D-178).
+    pub(crate) fn keep_event_loop(&self, event_loop: crate::EventLoop) -> crate::event_loop::KeptEventLoop {
+        let kept = Arc::new(Mutex::new(Some(event_loop)));
+        let mut list = self.loops.lock().unwrap_or_else(PoisonError::into_inner);
+        list.retain(|k| k.lock().unwrap_or_else(PoisonError::into_inner).is_some());
+        list.push(kept.clone());
+        kept
+    }
+
+    /// Every event loop it keeps, taken out, in the order they were kept: for a run made by
+    /// the bindings ([`crate::drive`]).
+    #[doc(hidden)]
+    pub fn take_event_loops(&self) -> Vec<crate::EventLoop> {
+        let mut list = self.loops.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = list.iter().filter_map(|k| k.lock().unwrap_or_else(PoisonError::into_inner).take()).collect();
+        list.clear();
+        taken
     }
 
     // Registers a guarded state it uses, once, for runs to share.

@@ -302,6 +302,9 @@ DECODE_FN = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
 TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
+# The code of an event loop and its stop (1.14, D-178): crom_serve_fn, crom_stop_fn.
+SERVE_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
+STOP_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 # Writes a message into a buffer the library lends: crom_fill_fn.
 FILL_FN = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
@@ -651,6 +654,8 @@ def _declare(lib):
         'crom_activity_create': (c.c_int, [
             void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
         'crom_activity_destroy': (None, [void_p]),
+        'crom_event_loop_create': (c.c_int, [void_p, char_p, char_p, SERVE_FN, STOP_FN, void_p, out_ptr]),
+        'crom_event_loop_destroy': (None, [void_p]),
         'crom_activity_set_step': (c.c_int, [void_p, c.POINTER(CStage)]),
         'crom_activity_on_new_data_of': (c.c_int, [void_p, c.POINTER(void_p), c.c_size_t]),
         'crom_activity_on_topics': (c.c_int, [void_p, c.POINTER(char_p), c.c_size_t]),
