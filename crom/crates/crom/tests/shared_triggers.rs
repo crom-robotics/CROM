@@ -197,15 +197,17 @@ fn at_most_bounds_the_runs_for_a_trigger_and_loses_no_raise() {
     follow.on(&burst).unwrap();
     let r = runs.clone();
     follow
-        .step((), move |_, _| {
-            r.lock().unwrap().push(Instant::now());
+        .step((), move |ctx, _| {
+            // When it was due: a step that starts late is not measured closer to the next.
+            r.lock().unwrap().push(Instant::now() - ctx.late());
             Ok(())
         })
         .unwrap();
     crom::run(&[&planner], vec![plan, follow], vec![]).map(|r| r.activities).unwrap();
     let runs = runs.lock().unwrap().clone();
     assert!(!runs.is_empty(), "{runs:?}");
-    // In real time each run starts when it may: the gaps of their starts are what at_most says.
+    // In real time each run is due when it may: the gaps of when they were due are what
+    // at_most says.
     if realtime() {
         assert!(runs.len() >= 2, "{runs:?}");
         for pair in runs.windows(2) {
